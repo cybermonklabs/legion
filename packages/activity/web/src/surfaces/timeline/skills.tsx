@@ -1,7 +1,11 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import type { Receipt, Selection } from "../../../../shared/contract";
+import {
+  type Receipt,
+  replicaStatusUnavailable,
+  type Selection,
+} from "../../../../shared/contract";
 import {
   type SkillRead,
   sessionSkillsSchema,
@@ -10,7 +14,7 @@ import {
   workflowSkillSessionsSchema,
 } from "../../../../shared/skills";
 import { ActivityReadError, isStaleGeneration, readActivity } from "../../api";
-import { LoadError } from "../../receipt";
+import { LoadError, ReplicaStatusNotice } from "../../receipt";
 import { stamp } from "./present";
 
 const labels: Record<SkillRead["state"], string> = {
@@ -191,7 +195,9 @@ function SkillEvidence({
     },
   });
   if (query.isPending) return <p role="status">Loading skill reads…</p>;
-  if (query.error) {
+  const replicaHeld =
+    query.error instanceof ActivityReadError && query.error.code === "skills_replica_held";
+  if (query.error && !(replicaHeld && query.data)) {
     const stale = isStaleGeneration(query.error);
     return (
       <>
@@ -204,14 +210,20 @@ function SkillEvidence({
       </>
     );
   }
+  if (!query.data) return null;
   const [{ reads, earlierReads, offered, callsObserved, appended, workerRole, cutCoverage }] =
     query.data.sessions;
   const historyChecked = earlierReads !== null;
+  const replicaCoverage = query.data.receipt.coverage.filter(
+    ({ source, detail }) =>
+      (source === "transcripts.system_prompts" || source === "events.session_invalidations") &&
+      detail === replicaStatusUnavailable
+  );
   const priorReads = earlierReads ?? [];
   const unread = unmatchedSkillOffers(
     offered ?? [],
     [...reads, ...priorReads],
-    historyChecked && !appended
+    historyChecked && !appended && !replicaHeld && replicaCoverage.length === 0
   );
   const notObserved = unread[0]?.state === "not_observed";
   return (
@@ -222,6 +234,19 @@ function SkillEvidence({
         </h3>
         <p className="ins-note break-all">{session}</p>
         {parent && <p className="ins-note break-all">Parent session {parent}</p>}
+        {replicaHeld && query.error && (
+          <>
+            <p className="ins-note">
+              Showing skill evidence read at {new Date(query.dataUpdatedAt).toISOString()}.
+            </p>
+            <LoadError error={query.error} reload={() => void query.refetch()} />
+          </>
+        )}
+        {replicaCoverage.length > 0 && (
+          <p className="ins-note">
+            <ReplicaStatusNotice coverage={replicaCoverage} />
+          </p>
+        )}
         {cutCoverage && (
           <p className="ins-note">
             {cutCoverage.state}. {cutCoverage.detail}

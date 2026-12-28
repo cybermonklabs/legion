@@ -38,6 +38,8 @@ function store(state: {
   hidden?: Set<string>;
   rowless?: Set<string>;
   hiddenRowless?: Set<string>;
+  linkOnly?: "loading" | "replaced" | "rowless";
+  resetOnly?: string;
 }): Sources {
   const missing = (sessionId: string) =>
     state.replaced.has(sessionId) ||
@@ -56,7 +58,7 @@ function store(state: {
       yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
     },
     async *memberships() {
-      if (member("linked"))
+      if (member("linked") || state.linkOnly)
         yield {
           issueKey: "DEMO-1",
           host,
@@ -67,9 +69,12 @@ function store(state: {
           endedAt: 90,
           evidence: ["title"],
           claimPeriods: [{ from: 10, to: 90 }],
+          ...(state.linkOnly && { sessionRowState: state.linkOnly }),
         };
     },
-    async *experiments(cut) {
+    async *experiments(cut, _signal, onSessionRow) {
+      if (state.resetOnly && wanted(cut, state.resetOnly))
+        onSessionRow?.({ host, sessionId: state.resetOnly, state: "rowless" });
       for (const sessionId of ["trial-a", "trial-b", "early", "plain"])
         if (wanted(cut, sessionId) && member(sessionId))
           yield {
@@ -84,6 +89,7 @@ function store(state: {
           };
     },
     experimentHosts: { modern: host, legacy: null },
+    experimentDefinition: "row-state-fixture",
     async *visibleSessions(cut, _signal, onSessionRow) {
       for (const key of cut.sessions ?? [])
         if (state.replaced.has(key.sessionId)) onSessionRow?.({ ...key, state: "replaced" });
@@ -176,6 +182,82 @@ const empty = () => ({
   ended: new Set<string>(),
 });
 
+test("an issue link with no committed session row names the missing member as unknown until its row is present", async () => {
+  const model = openModel(":memory:");
+  const state: Parameters<typeof store>[0] = { ...empty(), linkOnly: "loading" };
+  try {
+    const first = await model.refresh(store(state), c0, signal());
+    expect(rows(model, "linked")).toEqual({ memberships: 0, experiments: 0, spans: 0, claims: 0 });
+    expect(lines(model, unknownSessionsSource)).toEqual([
+      {
+        state: "unknown",
+        detail: expect.stringMatching(/trials.*issue link.*no committed session row/),
+      },
+    ]);
+    expect(readSessionCutCoverage(model.db, first.id, host, "linked")?.state).toBe("unknown");
+    state.linkOnly = undefined;
+    state.changed = new Set(["linked"]);
+    await model.refresh(store(state), c1, signal());
+    expect(rows(model, "linked")).toMatchObject({ memberships: 1, spans: 1, claims: 1 });
+    expect(lines(model, unknownSessionsSource)).toEqual([]);
+  } finally {
+    model.close();
+  }
+});
+
+test.each(["loading", "replaced", "rowless"] as const)(
+  "a link-only %s member keeps its preceding membership and observation",
+  async (reason) => {
+    const model = openModel(":memory:");
+    const state: Parameters<typeof store>[0] = { ...empty() };
+    try {
+      await model.refresh(store(state), c0, signal());
+      expect(rows(model, "linked")).toMatchObject({ memberships: 1, claims: 1 });
+      state.linkOnly = reason;
+      state.changed = new Set(["linked"]);
+      const held = await model.refresh(store(state), c1, signal());
+      expect(rows(model, "linked")).toMatchObject({ memberships: 1, claims: 1 });
+      expect(
+        model.db
+          .query("SELECT state, reason, data_at FROM session_cut_notes WHERE session_id = ?")
+          .get("linked")
+      ).toEqual({ state: "held", reason, data_at: 200 });
+      expect(readSessionCutCoverage(model.db, held.id, host, "linked")?.state).toBe("held");
+    } finally {
+      model.close();
+    }
+  }
+);
+
+test("an unchanged reset-only key stays unknown in an incremental refresh", async () => {
+  const model = openModel(":memory:");
+  const full = openModel(":memory:");
+  const source = store({ ...empty(), resetOnly: "reset-only" });
+  try {
+    await model.refresh(source, c0, signal());
+    await model.refresh(source, c1, signal());
+    await full.refresh(source, c1, signal());
+    const expected = [
+      {
+        state: "unknown",
+        detail:
+          "On trials, a batch the cut committed names 1 session, but the store holds no session row of it, so its span at the cut is unknown: reset-only.",
+      },
+    ];
+    expect(lines(full, unknownSessionsSource)).toEqual(expected);
+    expect(lines(model, unknownSessionsSource)).toEqual(expected);
+    expect(rows(model, "reset-only")).toEqual({
+      memberships: 0,
+      experiments: 0,
+      spans: 0,
+      claims: 0,
+    });
+  } finally {
+    full.close();
+    model.close();
+  }
+});
+
 test("a replaced member that the last generation had is held with its reason and the age of its data", async () => {
   const model = openModel(":memory:");
   const state = { ...empty(), changed: new Set<string>() };
@@ -253,7 +335,7 @@ test("a first refresh names a member whose committed rows the store replaced as 
 
 test("a span taken from a later row clipped to the cut is labelled approximate, and an exact one is not", async () => {
   const model = openModel(":memory:");
-  const state = { ...empty(), approximate: new Set(["trial-b"]) };
+  const state: Parameters<typeof store>[0] = { ...empty(), approximate: new Set(["trial-b"]) };
   try {
     await model.refresh(store(state), c0, signal());
     expect(rows(model, "trial-b")).toMatchObject({ experiments: 1, spans: 1 });
@@ -264,6 +346,7 @@ test("a span taken from a later row clipped to the cut is labelled approximate, 
       "On trials, the store could not prove the session row at the cut for 1 session. When both endpoints are recorded, the page shows the newest times clipped to the cut as approximate: trial-b."
     );
     state.approximate = new Set();
+    state.changed = new Set(["trial-b"]);
     await model.refresh(store(state), c1, signal());
     expect(lines(model, approximateSessionsSource)).toEqual([]);
   } finally {

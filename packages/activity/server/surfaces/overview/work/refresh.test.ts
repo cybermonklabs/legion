@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { openModel } from "../../../model";
 import type { SurfacePreparation } from "../../../model/surface-steps";
-import { formFieldLimitBytes, type Params, type StoreReader } from "../../../sources/store";
+import type { Params, StoreReader } from "../../../sources/store";
 import type { ReadCut } from "../../../sources/types";
 import { checkinMigrations } from "../checkin";
 import { workMigrations, workRefresh } from "./index";
@@ -430,7 +430,7 @@ test("the comment change read names the kept estimate comments in parts under th
       `[${(value as string[]).map((item) => `'${item}'`).join(",")}]`;
     for (const { params } of reads)
       for (const name of ["keptKeys", "keptIds"])
-        expect(Buffer.byteLength(field(params[name]))).toBeLessThanOrEqual(formFieldLimitBytes);
+        expect(Buffer.byteLength(field(params[name]))).toBeLessThanOrEqual(131_072);
     expect(reads.flatMap(({ params }) => params.keptIds as string[])).toEqual(ids);
     expect(rowsOf(db)).toEqual(kept);
   } finally {

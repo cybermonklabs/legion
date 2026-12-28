@@ -11,6 +11,8 @@ import {
   type Experiment,
   experimentListSchema,
   experimentSchema,
+  toolDayCutLimit,
+  toolDaySource,
 } from "../../../../server/surfaces/experiment/contract";
 import {
   type Coverage,
@@ -162,6 +164,8 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
   const sessionCoverage = receipt.coverage.filter(({ source }) =>
     sessionCutCoverageSources.includes(source)
   );
+  const toolCoverage = receipt.coverage.find(({ source }) => source === toolDaySource);
+  const toolLimit = toolCoverage ? toolDayCutLimit : null;
   const unknownCount =
     total.sessions === 0 && sessionCoverage.some(({ state }) => state === "unknown");
   const sessionCount = unknownCount
@@ -213,13 +217,16 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
           <Stat
             label="Model cost"
             value={experiment.cost?.usd == null ? "Unknown" : dollars.format(experiment.cost.usd)}
-            detail={
+            detail={[
               experiment.cost === null
                 ? "Not read yet"
                 : experiment.cost.perFunctionUsd === null
                   ? "Cost per graded function not shown; see the notes below"
-                  : `${dollars.format(experiment.cost.perFunctionUsd)} per graded function`
-            }
+                  : `${dollars.format(experiment.cost.perFunctionUsd)} per graded function`,
+              experiment.cost && toolLimit && `Cost coverage uses tool records. ${toolLimit}`,
+            ]
+              .filter(Boolean)
+              .join(" ")}
           />
         </dl>
         <SessionCoverage coverage={sessionCoverage} />
@@ -256,6 +263,9 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
                   </span>
                   <span className="tabular-nums">
                     {role.usd === null ? "Cost unknown" : dollars.format(role.usd)}
+                    {toolLimit && (
+                      <small className={`block ${textMutedOnSurface}`}>{toolLimit}</small>
+                    )}
                   </span>
                   <span className="col-span-2 @min-[40rem]:col-span-1">
                     <TimeBar value={role.parts} />
@@ -296,6 +306,7 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
                           {[
                             session.usd === null ? "cost unknown" : dollars.format(session.usd),
                             ...session.tools.map((tool) => `${tool.class} ${hours(tool.ms)}`),
+                            (session.tools.length > 0 || session.usd !== null) && toolLimit,
                             session.cutCoverage &&
                               `${session.cutCoverage.state}. ${session.cutCoverage.detail}`,
                           ]
@@ -322,6 +333,14 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
             {clock.format(new Date(experiment.tools.from))} to{" "}
             {clock.format(new Date(experiment.tools.through))} UTC, in whole hours.
           </p>
+          {toolCoverage && (
+            <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
+              {toolCoverage.source}. {toolLimit}
+            </p>
+          )}
+          <ReplicaStatusNotice
+            coverage={receipt.coverage.filter(({ source }) => source === "events.tool_call_days")}
+          />
           <ToolTable tools={experiment.tools} roles={roles.map((role) => role.role)} />
           {experiment.others && experiment.others.sessions > 0 && (
             <div className={`mt-4 rounded-md bg-surface-muted p-3 text-sm`}>
@@ -337,7 +356,7 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
                 {experiment.others.tools
                   .map((tool) => `${tool.class} ${hours(tool.ms)}`)
                   .join(", ")}
-                .
+                . {toolLimit}
               </p>
             </div>
           )}

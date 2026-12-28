@@ -68,6 +68,7 @@ const tables: Record<string, string> = {
     ('DEMO-6','fixture-late','late-batch',${time(-100)},${time(-50)},'title','','worker',0,1))`,
   "transcripts.sessions": `values('host String, session_id String, batch Int32, title Nullable(String), cwd Nullable(String), path Nullable(String), role Nullable(String), started_at Nullable(DateTime64(3)), ended_at Nullable(DateTime64(3))',
     ('${h}','${s}',1,'Legion worker · DEMO-1','/legion/workspaces/example/job/demo-1',NULL,NULL,${time(6)},${time(990)}),
+    ('${h}','old-comment',1,NULL,NULL,NULL,NULL,NULL,NULL),
     ('${h}','stale-link',0,NULL,'/legion/workspaces/example/job/demo-6',NULL,NULL,${time(-100)},${time(2000)}),
     ('${h}','stale-link',1,'Legion worker · DEMO-6',NULL,NULL,NULL,${time(-100)},${time(3000)}),
     ('fixture-late','late-batch',1,'Legion worker · DEMO-6',NULL,NULL,NULL,${time(-100)},${time(3000)}),
@@ -1040,22 +1041,56 @@ export async function verifyCutGuard(
     "steady",
     "usage",
   ];
-  const sessions = await read(cutSessionsSql({ toolCalls: true, sessionsLatest: true }), [
+  const sessionParams: BoundParameters = [
     ["hosts", `[${keys.map(() => quote(guardHost)).join(",")}]`],
     ["observedAt", observedAt],
     ["sessions", `[${keys.map(quote).join(",")}]`],
-  ]);
-  assert.deepEqual(
-    rows(sessions).map(({ sessionId, reason }) => [sessionId, reason]),
+  ];
+  for (const [depends, expected] of [
     [
-      ["call", "unproven_call"],
-      ["first-row", "unproven_call"],
-      ["no-start", "unproven_call"],
-      ["reset", "reset"],
-      ["reset-empty", "reset"],
-      ["session-row", "newer_session_row"],
-    ]
-  );
+      {},
+      [
+        ["reset", "reset"],
+        ["reset-empty", "reset"],
+      ],
+    ],
+    [
+      { toolCalls: true },
+      [
+        ["call", "unproven_call"],
+        ["first-row", "unproven_call"],
+        ["no-start", "unproven_call"],
+        ["reset", "reset"],
+        ["reset-empty", "reset"],
+      ],
+    ],
+    [
+      { sessionsLatest: true },
+      [
+        ["reset", "reset"],
+        ["reset-empty", "reset"],
+        ["session-row", "newer_session_row"],
+      ],
+    ],
+    [
+      { toolCalls: true, sessionsLatest: true },
+      [
+        ["call", "unproven_call"],
+        ["first-row", "unproven_call"],
+        ["no-start", "unproven_call"],
+        ["reset", "reset"],
+        ["reset-empty", "reset"],
+        ["session-row", "newer_session_row"],
+      ],
+    ],
+  ] as const) {
+    const sessions = await read(cutSessionsSql(depends), sessionParams);
+    assert.deepEqual(
+      rows(sessions).map(({ sessionId, reason }) => [sessionId, reason]),
+      expected,
+      `refused sessions for ${JSON.stringify(depends)}`
+    );
+  }
   let clock = guardCut.observedAt + openLoadWait.cutAgeMs - 10_000;
   const waits: string[] = [];
   const wait: OpenLoadWait = {

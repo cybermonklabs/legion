@@ -1,4 +1,6 @@
 import { type Database, SQLiteError } from "bun:sqlite";
+import { replicaStatusUnavailable } from "../../shared/contract";
+import { ReplicaCutError } from "../sources/replica";
 import { StoreResponseError, StoreUnavailableError } from "../sources/store";
 import type { ReadCut } from "../sources/types";
 
@@ -47,6 +49,8 @@ export interface SurfaceStepContext {
   };
   /** The surface's last good preparation, or null if it has none. */
   last: SurfacePreparation | null;
+  /** A stored read without the current replica checks cannot serve as an incremental base. */
+  resetCheckpoint?: boolean;
   /** When the budget ends (`Date.now()` milliseconds). A partial step stops early enough to write. */
   budgetEndsAt: number;
 }
@@ -117,8 +121,22 @@ export interface RefreshStep {
  */
 export const surfaceStepBudgetMs = 60_000;
 
+const replicaFailurePrefix = "the replica check reported ";
+
+/** Commits history coverage in the same transaction as a provisional fill. */
+export function keepUnknownReplicaCoverage(db: Database, sources: readonly string[]) {
+  if (sources.length === 0) return;
+  const insert = db.query(`INSERT INTO coverage (source, state, detail)
+    SELECT ?1, 'unknown', ?2 WHERE NOT EXISTS (
+      SELECT 1 FROM coverage WHERE source = ?1 AND detail = ?2
+    )`);
+  for (const source of sources) insert.run(source, replicaStatusUnavailable);
+  db.run("UPDATE generation SET replica_proof_generation_id = NULL");
+}
+
 /** Plain words for why a read failed. */
 export function readFailureCause(error: unknown) {
+  if (error instanceof ReplicaCutError) return `${replicaFailurePrefix}${error.reason}`;
   if (error instanceof StoreUnavailableError) return "the store did not answer";
   if (error instanceof StoreResponseError) {
     if (error.clickHouseCode === 241)
@@ -150,10 +168,11 @@ export function surfacePreparation(db: Database, surface: string): SurfacePrepar
   if (!db.query("SELECT 1 FROM sqlite_schema WHERE name = 'surface_history_status'").get())
     return preparation;
   const failure = db
-    .query<{ reason: string }, [string]>(
-      "SELECT reason FROM surface_history_status WHERE surface = ? AND failed_waits >= 3 AND reason IS NOT NULL"
+    .query<{ reason: string }, [string, string]>(
+      `SELECT reason FROM surface_history_status WHERE surface = ?
+       AND (failed_waits >= 3 OR reason LIKE ?) AND reason IS NOT NULL`
     )
-    .get(surface);
+    .get(surface, `${replicaFailurePrefix}%`);
   return failure ? { ...preparation, historyError: failure.reason } : preparation;
 }
 
@@ -178,7 +197,8 @@ export async function prepareSurfaces(
   steps: readonly RefreshStep[],
   cut: ReadCut,
   signal: AbortSignal,
-  budgetMs: number
+  budgetMs: number,
+  replicaChecked = false
 ): Promise<Prepared[]> {
   if (steps.length === 0) return [];
   const bySurface = new Map<string, RefreshStep[]>();
@@ -197,12 +217,24 @@ export async function prepareSurfaces(
     else stepSignal.addEventListener("abort", () => reject(stepSignal.reason), { once: true });
   });
   stopped.catch(() => undefined);
-  const lasts = new Map([...bySurface.keys()].map((name) => [name, surfacePreparation(db, name)]));
+  const reads = db.query<{ generation: string }, [string]>(
+    "SELECT generation_id AS generation FROM surface_replica_reads WHERE surface = ?"
+  );
+  const lasts = new Map(
+    [...bySurface.keys()].map((name) => {
+      const last = surfacePreparation(db, name);
+      const resetCheckpoint =
+        replicaChecked &&
+        last?.generation != null &&
+        reads.get(name)?.generation !== last.generation;
+      return [name, { last: resetCheckpoint ? null : last, resetCheckpoint }];
+    })
+  );
   db.run("PRAGMA query_only = ON");
   try {
     return await Promise.all(
       [...bySurface].map(async ([surface, list]): Promise<Prepared> => {
-        const context = { db, generation, last: lasts.get(surface) ?? null, budgetEndsAt };
+        const context = { db, generation, last: null, ...lasts.get(surface), budgetEndsAt };
         // The steps of one surface are kept or dropped together, so one that fails stops the rest.
         const local = new AbortController();
         const surfaceSignal = AbortSignal.any([stepSignal, local.signal]);
@@ -275,7 +307,8 @@ export function writeSurfaces(
   prepared: readonly Prepared[],
   generation: string,
   observedAt: number,
-  budgetMs: number
+  budgetMs: number,
+  replicaChecked = false
 ) {
   const keep = db.query(`INSERT INTO surface_preparations VALUES (?1, ?2, ?3, ?4, NULL, NULL)
     ON CONFLICT (surface) DO UPDATE SET generation_id = ?2, observed_at = ?3, complete_from = ?4,
@@ -300,6 +333,11 @@ export function writeSurfaces(
       // The state is written in the savepoint too, so a failure here also rolls the write back.
       else {
         keep.run(item.surface, generation, observedAt, item.completeFrom);
+        if (replicaChecked)
+          db.run(`INSERT OR REPLACE INTO surface_replica_reads VALUES (?, ?)`, [
+            item.surface,
+            generation,
+          ]);
         if (item.completeFrom === null && item.steps.some((step) => step.prepareHistory))
           db.run("DELETE FROM surface_history_status WHERE surface = ?", [item.surface]);
         else if (item.historyAdvanced)

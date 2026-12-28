@@ -101,6 +101,13 @@ const lagStates = [
     answer: "empty",
     rawEvents: true,
   },
+  {
+    name: "a messages part becomes queued after the change read",
+    missing: "transcripts.messages",
+    answer: "empty",
+    queued: true,
+    onlyAfterRead: true,
+  },
   { name: "a read-only replica", missing: "transcripts.loads", answer: "empty", readOnly: true },
   {
     name: "an expired Keeper session",
@@ -132,6 +139,7 @@ for (const state of lagStates) {
     const switchReplica = "switchReplica" in state;
     const queued = "queued" in state;
     const noStatus = "noStatus" in state;
+    let changesRead = false;
     const server = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
@@ -146,7 +154,8 @@ for (const state of lagStates) {
           rows = replicaStatusRows(
             sql,
             (name) => {
-              const behind = lagging && name === state.missing;
+              const behind =
+                lagging && name === state.missing && (!("onlyAfterRead" in state) || changesRead);
               if (behind && noStatus) return null;
               const logOnly =
                 !queued &&
@@ -168,6 +177,7 @@ for (const state of lagStates) {
             "rawEvents" in state ? ["events.github_deliveries"] : []
           );
         } else if (sql === queries.changes) {
+          changesRead = true;
           if (lagging && changeRead) replica = "fixture-replica-b";
           const previous = Number(form.get("param_previous"));
           if (
@@ -246,12 +256,22 @@ for (const state of lagStates) {
       phase = "lagging";
       if ("upgrade" in state) {
         const { proveReplica: _unguarded, ...oldSources } = sources;
-        await model.refresh(oldSources, laggedCut, signal);
+        const surfaceCheckpoints: (number | null)[] = [];
+        const surface: RefreshStep = {
+          surface: "fixture",
+          async prepare(_cut, _signal, { last }) {
+            surfaceCheckpoints.push(last?.observedAt ?? null);
+            return () => undefined;
+          },
+        };
+        await model.refresh(oldSources, laggedCut, signal, [surface]);
         model.db.run("UPDATE generation SET replica_proof_generation_id = id");
         expect(members()).toEqual([]);
         phase = "recovered";
-        await model.refresh(sources, recoveredCut, signal);
+        await model.refresh(sources, recoveredCut, signal, [surface]);
         expect(members()).toEqual([["updated"]]);
+        await model.refresh(sources, recoveredCut, signal, [surface]);
+        expect(surfaceCheckpoints).toEqual([null, null, recoveredCut.observedAt]);
         return;
       }
       const error = await model
@@ -279,6 +299,98 @@ for (const state of lagStates) {
     }
   });
 }
+
+test.each([
+  ["hidden tool-day status", "events.tool_call_days", null],
+  [
+    "an ambiguous first log entry",
+    "events.session_invalidations",
+    { log_pointer: 0, log_max_index: 0 },
+  ],
+] as const)(
+  "publishes provisionally with %s and keeps reading changes",
+  async (_name, missing, status) => {
+    const known = [
+      "events.dispatch_events",
+      "events.github_deliveries",
+      "events.ci_runs",
+      "events.ci_jobs",
+      "events.tool_call_days",
+      "events.issue_facts",
+      "events.project_visibility",
+      "events.project_visibility_ranked",
+      "events.ci_markers",
+      "events.issue_timeline_rows",
+    ];
+    let degraded = false;
+    let queuedMessage = false;
+    const changes: number[] = [];
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(request) {
+        const form = await request.formData();
+        const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+        if (sql === queries.changes) changes.push(Number(form.get("param_previous")));
+        const rows = sql.includes("FROM system.replicas")
+          ? replicaStatusRows(
+              sql,
+              (table) =>
+                degraded && table === missing
+                  ? status
+                  : { queue_size: queuedMessage && table === "transcripts.messages" ? 1 : 0 },
+              known
+            )
+          : [];
+        return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {
+          headers: { "X-ClickHouse-Server-Display-Name": "fixture-a" },
+        });
+      },
+    });
+    const model = openModel(":memory:");
+    const sources = createSources({ ACTIVITY_TRANSCRIPT_STORE_URL: server.url.href });
+    const proof = () =>
+      model.db
+        .query<{ stamp: string | null }, []>(
+          "SELECT replica_proof_generation_id AS stamp FROM generation"
+        )
+        .get()?.stamp;
+    const unknown = () =>
+      model.db
+        .query("SELECT source, detail FROM coverage WHERE detail = ?")
+        .values("Replica status unavailable. Results may be incomplete.");
+    try {
+      const healthy = await model.refresh(sources, firstCut, signal);
+      expect(unknown()).toEqual([]);
+      expect(proof()).toEqual(expect.stringContaining(healthy.id));
+
+      degraded = true;
+      const provisional = await model.refresh(sources, laggedCut, signal);
+      expect(provisional.observedAt).toBe(laggedCut.observedAt);
+      expect(unknown()).toEqual([
+        [missing, "Replica status unavailable. Results may be incomplete."],
+      ]);
+      expect(proof()).toBeNull();
+
+      queuedMessage = true;
+      await expect(model.refresh(sources, recoveredCut, signal)).rejects.toThrow(
+        "replication is behind for transcripts.messages"
+      );
+      expect(model.current()?.id).toBe(provisional.id);
+      expect(model.current()?.observedAt).toBe(laggedCut.observedAt);
+      queuedMessage = false;
+      await model.refresh(sources, recoveredCut, signal);
+      expect(unknown()).toEqual([
+        [missing, "Replica status unavailable. Results may be incomplete."],
+      ]);
+      expect(proof()).toBeNull();
+      expect(changes).toEqual([firstCut.to - 15 * minute, laggedCut.to - 15 * minute]);
+    } finally {
+      model.close();
+      await server.stop(true);
+    }
+  }
+);
 
 test("holds published Activity points while a committed message part is queued", async () => {
   const nextFrom = from + 10 * minute;

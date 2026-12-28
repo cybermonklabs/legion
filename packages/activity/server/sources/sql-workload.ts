@@ -673,9 +673,19 @@ export async function runSqlWorkload(read: ReadSql) {
     assert.equal(all.status, 200);
     const allTimeline = timelineSchema.parse(await all.json());
     const rankedIssues = allTimeline.issues.rows.map(({ key }) => key);
-    assert(rankedIssues.includes("A-DEMO-9"));
-    assert(rankedIssues.includes("DEMO-9"));
+    assert(rankedIssues.includes("DEMO-1"));
+    assert(rankedIssues.includes("DEMO-6"));
+    assert(!rankedIssues.includes("A-DEMO-9"));
+    assert(!rankedIssues.includes("DEMO-9"));
     assert(!rankedIssues.includes("DEMO-007"));
+    const unknownLinks = allTimeline.receipt.coverage.find(
+      ({ source, state, detail }) =>
+        source === "sessions unknown at the cut" &&
+        state === "unknown" &&
+        detail?.includes("have issue links")
+    );
+    assert.match(unknownLinks?.detail ?? "", /membership-only/);
+    assert.match(unknownLinks?.detail ?? "", /other-project/);
     const links = allTimeline.receipt.coverage.find(({ source }) => source === "issue links");
     assert.equal(links?.state, "unknown");
     assert.match(links.detail ?? "", /^Rejected membership rows with invalid issue keys: 1\./);

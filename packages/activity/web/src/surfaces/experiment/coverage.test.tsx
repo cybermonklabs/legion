@@ -102,6 +102,74 @@ test("Experiment shows merge counts with the replica status limit", () => {
   expect(markup).toContain("/demo/repo/pull/17");
 });
 
+test("Experiment shows the store cutoff limit beside tool totals, session tools, and tool-derived cost", () => {
+  const markup = page({
+    ...emptyPage,
+    receipt: {
+      ...emptyPage.receipt,
+      coverage: [
+        ...emptyPage.receipt.coverage,
+        {
+          source: "events.tool_call_days_scoped",
+          host: null,
+          through: window.to,
+          state: "partial",
+          detail: "Tool time may include writes after the cut.",
+        },
+      ],
+    },
+    cost: { usd: 4, unpriced: 0, uncosted: 0, perFunctionUsd: 2 },
+    roles: [
+      {
+        role: "worker",
+        sessions: 1,
+        parts: null,
+        states: {},
+        usd: 4,
+        top: [
+          {
+            host: "fixture-host",
+            sessionId: "fixture-session",
+            role: "worker",
+            issueKey: null,
+            title: "Fixture worker",
+            workMs: 1_500,
+            parts: null,
+            usd: 4,
+            tools: [{ class: "nested agent run", ms: 2_300 }],
+          },
+        ],
+      },
+    ],
+    tools: {
+      from: window.from,
+      through: window.to,
+      classes: [{ class: "git", ms: 3_600_000, calls: 2, byRole: { worker: 3_600_000 } }],
+    },
+    others: {
+      hosts: ["fixture-host"],
+      sessions: 1,
+      usd: 1,
+      tools: [{ class: "dispatch/legion cli", ms: 1_100 }],
+    },
+  });
+  const panel = markup.match(/<section[^>]+aria-labelledby="experiment-tools".*?<\/section>/s)?.[0];
+  expect(panel).toContain("events.tool_call_days_scoped");
+  expect(panel).toContain("Tool time may include writes after the cut.");
+  expect(panel).toContain("git");
+  const summary = markup.match(/<section[^>]+aria-label="Summary".*?<\/section>/s)?.[0];
+  expect(summary).toContain("$2 per graded function");
+  expect(summary).toContain("Tool time may include writes after the cut.");
+  const session = markup.match(
+    /<li[^>]*>[^<>]*(?:(?!<\/li>).)*Fixture worker(?:(?!<\/li>).)*<\/li>/s
+  )?.[0];
+  expect(session).toContain("nested agent run");
+  expect(session).toContain("Tool time may include writes after the cut.");
+  const others = panel?.match(/Their most tool time:.*?<\/p>/s)?.[0];
+  expect(others).toContain("dispatch/legion cli");
+  expect(others).toContain("Tool time may include writes after the cut.");
+});
+
 test.each([
   ["approximate", "The transcript times were clipped to the cut."],
   ["held", "The page shows the data of 1 Jan, 00:00 UTC."],

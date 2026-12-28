@@ -57,9 +57,9 @@ A failed refresh leaves the last complete generation available and records the r
 That rule holds for the core's own reads.
 The observation cut includes loads committed before it.
 Each refresh samples the readable backing tables' replication status before reading source rows, and accepts answers only from the backend that answered the checks.
-A required table with unproven status or an answer from another backend leaves the saved generation and its change window in place.
-The receipt identifies raw event sources whose replica status was unavailable even though their public views could answer.
-A writer that finds a generation without the current core replica proof reads the whole retained window before reusing its incremental checkpoint.
+A readable source with replica lag or a response from another backend leaves the saved data, its age and its read checkpoint in place.
+Sources whose status is hidden or ambiguous can keep reading changes, with an incomplete-results notice and no verified replica stamp.
+The first refresh after a writer without these checks rebuilds each retained read from the store before it reuses that read's checkpoint.
 The [source reader guide](server/sources/README.md#replica-lag) describes the counters and the limits of the check.
 A present session row from one of those batches proves the session existed at the cut.
 The session batch index records touches, including resets and writes to messages and calls, so it can help identify a replaced row but cannot establish existence or membership.
@@ -107,7 +107,7 @@ Surfaces with a history step fill older data during the writer's wait, leaving 2
 The partial surface whose last full turn was oldest fills first and keeps the wait until it completes or stops making progress.
 A completion can leave time for the next surface.
 History reads in short statements against the committed cut and reads published core data through `context.generation`.
-An Experiment history read checks its own backend before fetching a part.
+Experiment and Pulls history check their own backend before and after fetching each part.
 Its short write and the earlier checkpoint commit together while the generation and previous checkpoint still match.
 History failure keeps current data and its age.
 Coverage shows the last history error after three full turns without a part.
@@ -190,13 +190,15 @@ Legacy trial IDs come from the configured host and working directory.
 Path, folder, title and parent metadata that decide membership or visibility come from committed rows.
 When the store cannot prove that the retained row is the one at the cut, membership uses the newest surviving committed row and marks its metadata approximate.
 Transcript spans use the newest available values clipped to the observation in that case, with their own approximate label.
-Issue links remain an independent source of membership evidence.
+An issue link needs a committed session row at the cut before it can add a member with values.
+A link without such a row holds the previously published member's values at their original age, or reports the link and missing session row as unknown for its host.
 The writer publishes the session labels with the same generation as its rows.
 Experiment and Timeline show the labels beside affected sessions and report the affected hosts in coverage beside the totals.
 Lack of an issue link does not exclude a session from an experiment.
 A bucket counts sessions with recorded activity, not agents simultaneously at work.
 The source preserves counts per minute and the first and last event times in each minute.
-An incremental refresh rereads a session when its stored points straddle the new start within one minute, because filtering the previous first and last points can hide the new first point or change its count.
+When an unchanged session's stored points straddle the new window start within one minute, the writer rereads only the rest of that minute and replaces those points.
+Filtering the previous first and last points alone can hide the new first point or change its count.
 Windows shorter than a minute do not show activity density because the source can omit interior events.
 State totals retain the classifier's labels.
 The read model keeps no raw intervals.

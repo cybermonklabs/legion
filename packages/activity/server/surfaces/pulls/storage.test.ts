@@ -28,7 +28,7 @@ import {
   type Step,
   StoreRefusal,
 } from "./sql-fixture-store";
-import { pullsStep, rowsPerStatement } from "./storage";
+import { pullsStep } from "./storage";
 import { type UnitLink, unitUrl } from "./units";
 
 const states = await replayStates();
@@ -651,6 +651,30 @@ describe("the surface step contract", () => {
     expect(filled.tables).toEqual(await fresh("a fill in history parts"));
   });
 
+  test("Pulls history keeps its existing values and checkpoint while GitHub parts are queued", async () => {
+    const writer = pullsWriter(states, undefined, fillSizes);
+    try {
+      const generation = await writer.publish({
+        state: "history",
+        cut: historyCut,
+        history: false,
+        replicaLagging: true,
+      });
+      const before = writer.kept();
+      if (before?.completeFrom == null) throw new Error("The initial fill is not pending.");
+      expect(loadedPulls(writer.db).size).toBe(0);
+      await writer.wait(30_000);
+      expect(writer.kept()).toEqual({
+        ...before,
+        generation: generation.id,
+        historyError: expect.stringContaining("replication is behind for events.github_deliveries"),
+      });
+      expect(loadedPulls(writer.db).size).toBe(0);
+    } finally {
+      await writer.close();
+    }
+  });
+
   test("a history part loads the newest receipts first, and a refresh during the fill keeps its checkpoint", async () => {
     const { credited, receivedSince } = historyRows();
     const filled = await historyFills.keeps(states);
@@ -1054,7 +1078,7 @@ describe("a history part's write", () => {
   });
 
   test("writes its event rows in at most one statement per bounded chunk of rows, plus one delete", async () => {
-    const units = 2 * rowsPerStatement + 5;
+    const units = 4_373;
     const runs = Array.from({ length: units }, (_, i) =>
       run(1_000 + i, credited[i % credited.length] ?? 1, "success")
     );
@@ -1064,7 +1088,7 @@ describe("a history part's write", () => {
       const eventWrites = sql.filter((text) =>
         /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|DELETE\s+FROM)\s+pulls_event\b/i.test(text)
       );
-      expect(eventWrites.length).toBeLessThanOrEqual(Math.ceil(units / rowsPerStatement) + 1);
+      expect(eventWrites.length).toBeLessThanOrEqual(4);
     } finally {
       model.close();
     }

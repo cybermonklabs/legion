@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Sources } from "../sources/types";
-import { openModel, publishCacheKiB, type RefreshStep } from "./index";
+import { openModel, type RefreshStep } from "./index";
 
 const signal = () => new AbortController().signal;
 
@@ -39,7 +39,7 @@ test("a publish runs with the larger page cache, and the connection's cache is b
   };
   try {
     await model.refresh(source(), { from: 0, to: 100, observedAt: 200 }, signal(), [watch]);
-    expect(seen).toEqual([-publishCacheKiB]);
+    expect(seen).toEqual([-1_048_576]);
     expect(cacheSize()).toBe(resting);
     const move = (operation: string) => {
       if (operation === "publishing the generation")
@@ -50,7 +50,7 @@ test("a publish runs with the larger page cache, and the connection's cache is b
         onOperation: move,
       })
     ).rejects.toThrow("Activity refresh failed while publishing the generation.");
-    expect(seen).toEqual([-publishCacheKiB]);
+    expect(seen).toEqual([-1_048_576]);
     expect(cacheSize()).toBe(resting);
   } finally {
     model.close();

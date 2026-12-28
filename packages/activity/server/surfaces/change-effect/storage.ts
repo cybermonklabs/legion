@@ -88,10 +88,7 @@ export const migrations: readonly Migration[] = [
   },
 ];
 
-/** Heads of runs, and revisions branches were pushed to, received in this span before now get
- * their ancestry each refresh; it covers a seven-day baseline before a change and a seven-day
- * comparison after it. It ends at the current time, not at the read model's cut, because a
- * comparison reads the store's runs whatever window the timeline retains. */
+/** Recent run heads and pushed revisions cover seven days of baseline and seven of comparison at the observation cut. */
 export const headSpanMs = 16 * 24 * 3_600_000;
 
 /** A checked change off the default branch that no refresh has checked for this long is dropped
@@ -219,7 +216,6 @@ export function mirrorStep({
   windows,
   changes = [],
   remote = (repository) => `https://github.com/${repository}.git`,
-  now = Date.now,
   deadlineMs,
 }: {
   store: StoreReader;
@@ -230,7 +226,6 @@ export function mirrorStep({
   /** Configured changes, checked whether or not the store holds their merge. */
   changes?: readonly { repository: string; revision: string }[];
   remote?: (repository: string) => string;
-  now?: () => number;
   deadlineMs?: number;
 }): RefreshStep {
   const message = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
@@ -242,14 +237,16 @@ export function mirrorStep({
   });
   return {
     surface,
-    async prepare(_cut, signal, { db }) {
+    async prepare(cut, signal, { db, resetCheckpoint }) {
       if (repositories.length === 0) return () => undefined;
-      const end = now();
-      const last = db
-        .query<{ read_to: number; visible: string | null }, [string]>(
-          "SELECT read_to, visible FROM change_effect_received_read WHERE scope = ?"
-        )
-        .get(scope);
+      const end = cut.observedAt ?? cut.to;
+      const last = resetCheckpoint
+        ? null
+        : db
+            .query<{ read_to: number; visible: string | null }, [string]>(
+              "SELECT read_to, visible FROM change_effect_received_read WHERE scope = ?"
+            )
+            .get(scope);
       const named = db
         .query<{ repository: string }, []>(
           "SELECT repository FROM change_effect_received UNION SELECT repository FROM change_effect_run_heads"

@@ -1,12 +1,15 @@
 import { Database, SQLiteError } from "bun:sqlite";
-import { eventReplicaStatusSources, sessionsBeingAddedSource } from "../../shared/contract";
+import {
+  eventReplicaStatusSources,
+  replicaStatusUnavailable,
+  sessionsBeingAddedSource,
+} from "../../shared/contract";
 import { experimentKeyedSessions } from "../sources/experiments";
 import { dispatchMarkerId, memberKeyedSessions } from "../sources/queries";
 import {
   ReplicaCutError,
   replicaProofStampPrefix,
   replicaRefreshFailure,
-  replicaStatusUnavailable,
   requireReplicaScope,
   unavailableReplicaStatus,
   withReplicaScope,
@@ -499,7 +502,10 @@ export function sessionRowsDetail(
     | "approximate_membership"
     | "approximate_both"
     | "loading"
-    | "unknown_membership",
+    | "unknown_membership"
+    | "linked_loading"
+    | "linked_replaced"
+    | "linked_rowless",
   host: string,
   sessions: readonly string[]
 ) {
@@ -516,6 +522,14 @@ export function sessionRowsDetail(
     return `On ${host}, the store could not prove the session row at the cut for ${count}. When both endpoints are recorded, the page shows the newest times clipped to the cut as approximate: ${names}.`;
   if (state === "unknown_membership")
     return `On ${host}, the older committed rows could not establish experiment membership at the cut for ${count}: ${names}.`;
+  if (state === "linked_loading" || state === "linked_replaced" || state === "linked_rowless") {
+    const why = {
+      linked_loading: "the store has no committed session row yet",
+      linked_replaced: "the store holds only later session rows",
+      linked_rowless: "a committed batch names the session but the store holds no session row",
+    }[state];
+    return `On ${host}, ${count} ${one ? "has an issue link" : "have issue links"}, but ${why}. Activity at the cut is unknown for ${names}.`;
+  }
   const unknown = `so ${their} ${one ? "span" : "spans"} at the cut ${one ? "is" : "are"} unknown: ${names}.`;
   if (state === "replaced")
     return `On ${host}, the store has only later session rows for ${count} named by a committed batch, ${unknown}`;
@@ -641,6 +655,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run(`CREATE TEMP TABLE changed_sessions (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
+    db.run(`CREATE TEMP TABLE stage_activity_boundary (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
+    ) WITHOUT ROWID, STRICT`);
     // Sessions this refresh keeps with their last data: the store showed no row of a committed batch
     // for them at the cut.
     db.run(`CREATE TEMP TABLE stage_held_sessions (
@@ -728,9 +745,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     `SELECT id IS NOT NULL AND waiting_rows_generation_id = id AND experiment_definition IS ?1 AS same
       FROM generation`
   );
-  const replicaProofReady = db.query<{ ready: number }, []>(
-    `SELECT id IS NOT NULL AND replica_proof_generation_id = '${replicaProofStampPrefix}' || id
-      AS ready FROM generation`
+  const replicaReadReady = db.query<{ ready: number }, []>(
+    "SELECT id IS NOT NULL AND replica_read_generation_id = id AS ready FROM generation"
   );
   const checkpoint =
     db.query(`UPDATE generation SET id = ?, start_at = ?, end_at = ?, observed_at = ?,
@@ -741,14 +757,21 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     experiment_keys_generation_id = ?1, waiting_rows_generation_id = ?1,
     link_rows_generation_id = ?1,
     replica_proof_generation_id = CASE WHEN ?7 THEN '${replicaProofStampPrefix}' || ?1 END,
+    replica_read_generation_id = CASE WHEN ?8 THEN ?1 END,
     experiment_definition = ?6, certified_generation_id = NULL`);
   const changed = db.query("INSERT OR IGNORE INTO changed_sessions VALUES (?, ?)");
-  const refreshActivityBoundary = db.query(`INSERT OR IGNORE INTO changed_sessions
+  const refreshActivityBoundary = db.query(`INSERT OR IGNORE INTO stage_activity_boundary
     SELECT a.host, a.session_id FROM activity a
-    WHERE a.at >= ?1 AND a.at < ?2 AND EXISTS (
+    WHERE a.at >= ?1 AND a.at < ?2
+    AND (a.host, a.session_id) NOT IN (SELECT host, session_id FROM changed_sessions)
+    AND (a.host, a.session_id) NOT IN (SELECT host, session_id FROM stage_held_sessions)
+    AND EXISTS (
       SELECT 1 FROM activity b WHERE b.host = a.host AND b.session_id = a.session_id
         AND b.at >= ?2 AND b.at < ?3
     )`);
+  const activityBoundaryKeys = db.query<SessionKey, []>(
+    "SELECT host, session_id AS sessionId FROM stage_activity_boundary ORDER BY host, session_id"
+  );
   const readChanges = db.query<{ host: string; sessionId: string }, []>(
     `SELECT c.host, c.session_id AS sessionId FROM changed_sessions c
     WHERE EXISTS (SELECT 1 FROM stage_memberships m WHERE (m.host, m.session_id) = (c.host, c.session_id))
@@ -795,7 +818,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     if (spansDescribe(db, previousGeneration))
       db.run(`INSERT OR IGNORE INTO stage_session_spans
         SELECT s.host, s.session_id, s.from_at, s.to_at FROM ${sessionSpans(db, previousGeneration)} s
-        JOIN stage_held_sessions h USING (host, session_id) WHERE h.reason <> 'loading'`);
+        JOIN stage_held_sessions h USING (host, session_id)
+        WHERE h.reason <> 'loading' OR EXISTS (
+          SELECT 1 FROM stage_session_rows n WHERE (n.host, n.session_id) = (s.host, s.session_id)
+          AND n.state = 'linked_loading'
+        )`);
   };
   // A held session keeps all its rows: it is not a changed session of this refresh.
   const releaseHeldChanges = () => {
@@ -809,6 +836,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     GROUP BY host, reason ORDER BY reason, host`);
   const noteSessionRow = db.query(`INSERT INTO stage_session_rows VALUES (?1, ?2, ?3)
     ON CONFLICT (host, session_id) DO UPDATE SET state = CASE
+      WHEN excluded.state GLOB 'linked_*' THEN excluded.state
+      WHEN stage_session_rows.state GLOB 'linked_*' THEN stage_session_rows.state
       WHEN excluded.state IN ('replaced', 'rowless') THEN excluded.state
       WHEN stage_session_rows.state = 'approximate_membership' AND excluded.state = 'approximate'
         THEN 'approximate_both'
@@ -818,12 +847,16 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     []
   >(
     `SELECT host, state, json_group_array(session_id) AS sessions FROM (
-      SELECT host, state, session_id FROM stage_session_rows ORDER BY host, state, session_id
+      SELECT host, state, session_id FROM stage_session_rows
+      WHERE (host, session_id) NOT IN (${heldKeys})
+      ORDER BY host, state, session_id
     ) GROUP BY host, state ORDER BY state, host`
   );
   const cutHeld = db.query(`INSERT OR IGNORE INTO stage_cut_held
     SELECT ?1, ?2, CASE
-      WHEN ?3 IS NULL THEN NULL
+      WHEN ?3 IS NULL OR NOT EXISTS (
+        SELECT 1 FROM activity WHERE host = ?1 AND session_id = ?2 AND at >= ?4 AND at < ?5
+      ) THEN NULL
       WHEN EXISTS (SELECT 1 FROM cut_held_sessions WHERE host = ?1 AND session_id = ?2)
         THEN (SELECT data_at FROM cut_held_sessions WHERE host = ?1 AND session_id = ?2)
       ELSE ?3 END`);
@@ -840,7 +873,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   ) =>
     stageEach([null], () => {
       for (const { host, sessionId } of keys)
-        cutHeld.run(host, sessionId, previous?.observedAt ?? null);
+        cutHeld.run(host, sessionId, previous?.observedAt ?? null, from, to);
       dropCutHeldPoints.run();
       if (previous) keepCutHeldPoints.run(from, to);
     });
@@ -848,7 +881,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     { host: string; sessions: number; dataAt: number | null },
     []
   >(`SELECT host, count(*) AS sessions, min(data_at) AS dataAt FROM stage_cut_held
-    GROUP BY host ORDER BY host`);
+    GROUP BY host, data_at IS NULL ORDER BY host, data_at IS NULL`);
   // The sessions that are members in this refresh's reads and were no members of the last
   // generation, after the first `?2` of them by their newest work: an open link counts as working
   // at the observation `?1`, then the latest end, then the latest start.
@@ -873,7 +906,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     "SELECT DISTINCT host, session_id AS sessionId FROM stage_experiment_memberships"
   );
   const experimentRereads = `SELECT host, session_id FROM changed_sessions
-    UNION SELECT host, session_id FROM held_sessions`;
+    UNION SELECT host, session_id FROM held_sessions
+    UNION SELECT host, session_id FROM session_cut_notes
+      WHERE state = 'unknown' AND reason NOT GLOB 'linked_*'`;
   const rereadExperiments = db.query<SessionKey, []>(
     `SELECT host, session_id AS sessionId FROM (${experimentRereads}) ORDER BY host, sessionId`
   );
@@ -882,8 +917,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       SELECT ${tableColumns.experiment_memberships} FROM experiment_memberships
       UNION ALL SELECT ${tableColumns.experiment_memberships} FROM waiting_experiment_memberships
     ) k WHERE started_at < ?2 AND coalesce(ended_at, started_at) >= ?1
-      AND NOT EXISTS (SELECT 1 FROM changed_sessions c WHERE c.host = k.host AND c.session_id = k.session_id)
-      AND NOT EXISTS (SELECT 1 FROM held_sessions h WHERE h.host = k.host AND h.session_id = k.session_id)`);
+      AND NOT EXISTS (SELECT 1 FROM (${experimentRereads}) c
+        WHERE (c.host, c.session_id) = (k.host, k.session_id))`);
   const keptLinks = `SELECT issue_key, host, session_id, started_at, ended_at, 0 AS unreadable
       FROM memberships
     UNION ALL SELECT issue_key, host, session_id, started_at, ended_at, 0 FROM waiting_memberships
@@ -897,6 +932,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const pickLinkKeys = db.query(`INSERT OR IGNORE INTO stage_link_keys
     SELECT host, session_id FROM changed_sessions
     UNION SELECT host, session_id FROM held_sessions
+    UNION SELECT host, session_id FROM session_cut_notes WHERE reason GLOB 'linked_*'
     UNION SELECT k.host, k.session_id FROM (${keptLinks}) k
       LEFT JOIN transcript_ends e ON (e.host, e.session_id) = (k.host, k.session_id)
       WHERE k.unreadable = 1 OR k.started_at IS NULL OR NOT (${linkIn} OR ${linkOut})
@@ -1361,7 +1397,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     surfaces: Awaited<ReturnType<typeof prepareSurfaces>>,
     surfaceBudgetMs: number,
     experimentDefinition: string | null,
-    provenReplica: boolean
+    replica: { checked: boolean; verified: boolean }
   ): Generation {
     if ((reader.current()?.id ?? null) !== (previous?.id ?? null))
       throw new Error("The published generation changed during refresh.");
@@ -1387,6 +1423,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         db.query(
           `DELETE FROM ${table} WHERE (host, session_id) IN (SELECT host, session_id FROM changed_sessions)`
         ).run();
+        if (table === "activity")
+          db.query(`DELETE FROM activity WHERE at >= ? AND at < ?
+            AND (host, session_id) IN (SELECT host, session_id FROM stage_activity_boundary)
+            AND (host, session_id) NOT IN (SELECT host, session_id FROM stage_cut_held)
+          `).run(cut.from, Math.floor(cut.from / 60_000) * 60_000 + 60_000);
       } else {
         db.query(`DELETE FROM ${table}`).run();
       }
@@ -1455,14 +1496,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
       cut.observedAt,
       Date.now(),
       experimentDefinition,
-      Number(provenReplica)
+      Number(replica.verified),
+      Number(replica.checked)
     );
     if (compare) stageProjectWorkDays(db, fromDay, toDay, 1, id);
     publishProjectWorkFalls(db, id);
     for (const write of apply) {
       if (write(db, id) !== undefined) throw new Error("A refresh step must write synchronously.");
     }
-    keptSteps = writeSurfaces(db, surfaces, id, cut.observedAt, surfaceBudgetMs);
+    keptSteps = writeSurfaces(db, surfaces, id, cut.observedAt, surfaceBudgetMs, replica.checked);
     const publishedAt = Date.now();
     db.run("UPDATE generation SET published_at = ?", [publishedAt]);
     recordRefreshTime.run(Math.max(0, publishedAt - cut.observedAt));
@@ -1483,7 +1525,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     ensureTimelineIndexes: () => ensureTimelineIndexes.immediate(),
     hasCertifiedGeneration,
     sameExperimentSource: (sources) =>
-      (sources.proveReplica === undefined || replicaProofReady.get()?.ready === 1) &&
+      (sources.proveReplica === undefined || replicaReadReady.get()?.ready === 1) &&
       savedExperimentSource.get(experimentDefinitionOf(sources))?.same === 1,
     async refresh(
       sources,
@@ -1531,6 +1573,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         operation = stage("preparing the read model");
         for (const table of names) db.query(`DELETE FROM stage_${table}`).run();
         db.query("DELETE FROM changed_sessions").run();
+        db.run("DELETE FROM stage_activity_boundary");
         db.run("DELETE FROM stage_changed_work");
         db.run("DELETE FROM stage_retained_work");
         db.run("DELETE FROM stage_failed_recovery");
@@ -1544,26 +1587,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         db.run("DELETE FROM stage_session_rows");
         db.run("DELETE FROM stage_cut_held");
         db.run("DELETE FROM stage_link_keys");
-        if (sources.proveReplica) {
-          const unavailable = new Set(unavailableReplicaStatus());
-          const previouslyUnverified = db.query(
-            "SELECT 1 FROM coverage WHERE source = ? AND state = 'unknown'"
-          );
-          const checkedPrevious = replicaProofReady.get()?.ready === 1;
-          for (const source of eventReplicaStatusSources) {
-            if (
-              unavailable.has(source) ||
-              (previous && (!checkedPrevious || previouslyUnverified.get(source) !== null))
-            )
-              coverage.run(source, null, null, "unknown", replicaStatusUnavailable, null);
-          }
-        }
+        const replicaChecked = sources.proveReplica !== undefined;
         let sessionCut = cut;
         const staged = stageWrites();
         const delta =
           previous &&
           hasCertifiedGeneration() &&
-          (sources.proveReplica === undefined || replicaProofReady.get()?.ready === 1) &&
+          (!replicaChecked || replicaReadReady.get()?.ready === 1) &&
           sources.changedSessions &&
           (!sources.experiments || experimentCoverage.get() !== null) &&
           from >= previous.from &&
@@ -1673,20 +1703,22 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               transcriptEnd.run(link.host, link.sessionId, link.transcriptTo);
           });
         };
+        const linksWithoutRows = new Map<string, "loading" | "replaced" | "rowless">();
         for await (const row of staged.read(
           sources.memberships(named ? { ...cut, sessions: keys } : cut, signal, rejected)
         )) {
           signal.throwIfAborted();
           if (!isNamed(row)) continue;
           const sessionRowState = row.sessionRowState;
-          if (sessionRowState)
+          if (sessionRowState && sessionRowState !== "approximate") {
+            linksWithoutRows.set(`${row.host}\u0000${row.sessionId}`, sessionRowState);
             staged.add(() =>
-              noteSessionRow.run(
-                row.host,
-                row.sessionId,
-                sessionRowState === "approximate" ? "approximate_membership" : sessionRowState
-              )
+              noteSessionRow.run(row.host, row.sessionId, `linked_${sessionRowState}`)
             );
+            continue;
+          }
+          if (sessionRowState === "approximate")
+            staged.add(() => noteSessionRow.run(row.host, row.sessionId, "approximate_membership"));
           const span = row.claimSpan ?? { from: row.startedAt, to: row.endedAt };
           const evidence =
             !row.evidence.includes("claim") &&
@@ -1810,13 +1842,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // and the coverage says so with the reason. A session the store shows that is no member any
         // more leaves. A full refresh reads every member again, held sessions with them, so their
         // data is then of this cut and the coverage says that.
-        if (previous && sources.visibleSessions) {
+        if (previous && (sources.visibleSessions || linksWithoutRows.size > 0)) {
           const missing = missingMembers.all(from);
           if (missing.length > 0) {
             operation = stage("reading which sessions the store shows");
             const shown = new Set<string>();
             const unproven = new Map<string, HeldReason>();
-            for await (const row of sources.visibleSessions(
+            const visible = sources.visibleSessions?.(
               { ...cut, sessions: missing },
               signal,
               ({ host, sessionId, state }) => {
@@ -1825,7 +1857,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
                   state === "approximate" ? "membership" : state
                 );
               }
-            )) {
+            );
+            for await (const row of visible ?? []) {
               signal.throwIfAborted();
               shown.add(`${row.host}\u0000${row.sessionId}`);
             }
@@ -1833,8 +1866,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             const previousObservedAt = previous.observedAt;
             stageEach(missing, ({ host, sessionId }) => {
               const key = `${host}\u0000${sessionId}`;
-              const reason = unproven.get(key);
-              if (shown.has(key) && reason === undefined) return;
+              const reason = linksWithoutRows.get(key) ?? unproven.get(key);
+              if (reason === undefined && (shown.has(key) || !visible)) return;
               const before = heldBefore.get(host, sessionId);
               const firstHeldAt = before?.firstHeldAt ?? observedAt;
               const refreshes = (before?.refreshes ?? 0) + 1;
@@ -2126,9 +2159,6 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           db.run(
             "INSERT OR IGNORE INTO changed_sessions SELECT host, session_id FROM cut_held_sessions"
           );
-          const boundaryMinute = Math.floor(from / 60_000) * 60_000;
-          if (boundaryMinute < from)
-            refreshActivityBoundary.run(boundaryMinute, from, boundaryMinute + 60_000);
           releaseHeldChanges();
           sessionCut = { ...delta, sessions: readChanges.all() };
         }
@@ -2393,8 +2423,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             );
           });
         }
-        if (delta === null && experimentSessions.length > 0)
-          sessionCut = { ...cut, sessions: allSessionKeys.all() };
+        if (delta === null && (experimentSessions.length > 0 || linksWithoutRows.size > 0))
+          sessionCut = {
+            ...cut,
+            sessions: allSessionKeys
+              .all()
+              .filter(({ host, sessionId }) => !linksWithoutRows.has(`${host}\u0000${sessionId}`)),
+          };
         const stageWork = createWorkStager(db, from, to);
         extents.clear();
         const rememberExtent = (
@@ -2422,19 +2457,50 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             if (signal.aborted || !(error instanceof SessionCoverageError)) throw error;
             holdCutRefused(error.keys, previous, from, to);
           }
-          // One line for each host; the receipt shows lines without a host in every scope.
-          for (const { host, sessions, dataAt } of cutHeldByHost.all())
-            coverage.run(
-              "sessions changed after the cut",
-              null,
-              null,
-              dataAt === null ? "unknown" : "partial",
-              dataAt === null
-                ? unknownAfterCutDetail(host, sessions)
-                : changedAfterCutDetail(host, sessions, dataAt),
-              null
-            );
         }
+        const boundaryMinute = Math.floor(from / 60_000) * 60_000;
+        const boundaryEnd = Math.min(to, boundaryMinute + 60_000);
+        if (delta && boundaryMinute < from) {
+          refreshActivityBoundary.run(boundaryMinute, from, boundaryEnd);
+          const sessions = activityBoundaryKeys.all();
+          if (sessions.length > 0) {
+            operation = stage("reading the first partial minute of activity");
+            try {
+              for await (const row of staged.read(
+                sources.activity({ ...sessionCut, to: boundaryEnd, sessions }, signal)
+              )) {
+                signal.throwIfAborted();
+                staged.add(() => activity.run(row.host, row.sessionId, row.at, row.count));
+              }
+            } catch (error) {
+              if (signal.aborted || !(error instanceof SessionCoverageError)) throw error;
+              for (const { host, sessionId } of error.keys)
+                cutHeld.run(host, sessionId, previous?.observedAt ?? null, from, to);
+              db.run(`DELETE FROM stage_activity WHERE (host, session_id) IN (
+                SELECT host, session_id FROM stage_activity_boundary
+                INTERSECT SELECT host, session_id FROM stage_cut_held
+              )`);
+            }
+          }
+        } else if (!delta && previous && linksWithoutRows.size > 0) {
+          db.query(`INSERT INTO stage_activity (${tableColumns.activity})
+            SELECT ${tableColumns.activity} FROM activity
+            WHERE at >= ? AND at < ? AND (host, session_id) IN (
+              SELECT host, session_id FROM stage_session_rows WHERE state GLOB 'linked_*'
+              INTERSECT ${heldKeys}
+            )`).run(from, to);
+        }
+        for (const { host, sessions, dataAt } of cutHeldByHost.all())
+          coverage.run(
+            "sessions changed after the cut",
+            null,
+            null,
+            dataAt === null ? "unknown" : "partial",
+            dataAt === null
+              ? unknownAfterCutDetail(host, sessions)
+              : changedAfterCutDetail(host, sessions, dataAt),
+            null
+          );
         const spanCut =
           readProofs && delta ? { ...sessionCut, sessions: spanRefreshKeys.all() } : sessionCut;
         if (spanCut.sessions?.length !== 0) {
@@ -2455,6 +2521,15 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             }
           }
         }
+        if (delta)
+          db.run(`INSERT OR IGNORE INTO stage_session_rows
+            SELECT host, session_id, reason FROM session_cut_notes n
+            WHERE n.state = 'approximate'
+              AND (n.host, n.session_id) IN (${memberSessions})
+              AND (n.host, n.session_id) NOT IN (
+                SELECT host, session_id FROM changed_sessions
+                UNION SELECT host, session_id FROM stage_changed_work
+              )`);
         for (const { host, state, sessions } of sessionRowsByHost.all())
           coverage.run(
             state.startsWith("approximate") ? approximateSessionsSource : unknownSessionsSource,
@@ -2726,9 +2801,28 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           surfaceSteps,
           cut,
           signal,
-          surfaceBudgetMs
+          surfaceBudgetMs,
+          replicaChecked
         );
         signal.throwIfAborted();
+        let replicaVerified = replicaChecked;
+        if (sources.proveReplica) {
+          operation = stage("rechecking the store replica");
+          await sources.proveReplica(signal);
+          const unavailable = new Set(unavailableReplicaStatus());
+          const previouslyUnverified = db.query(
+            "SELECT 1 FROM coverage WHERE source = ? AND state = 'unknown' AND detail = ?"
+          );
+          for (const source of eventReplicaStatusSources) {
+            if (
+              unavailable.has(source) ||
+              previouslyUnverified.get(source, replicaStatusUnavailable)
+            ) {
+              replicaVerified = false;
+              coverage.run(source, null, null, "unknown", replicaStatusUnavailable, null);
+            }
+          }
+        }
         requireReplicaScope();
         operation = stage("publishing the generation");
         const started = performance.now();
@@ -2743,7 +2837,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               surfaces,
               surfaceBudgetMs,
               experimentDefinitionOf(sources),
-              sources.proveReplica !== undefined
+              { checked: replicaChecked, verified: replicaVerified }
             )
           );
         } finally {
@@ -2774,7 +2868,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           error instanceof HostCoverageError
             ? hostRefusalReason(error)
             : error instanceof ReplicaCutError
-              ? replicaRefreshFailure
+              ? error.reason === "replication status is unreadable"
+                ? replicaRefreshFailure
+                : `${replicaRefreshFailure} The replica check reported ${error.reason}.`
               : `Activity refresh failed while ${operation}${code}.`;
         // Receipts show fixed words for any recorded failure; the service shows this reason until
         // the first generation, also before the writer's own report reaches it.

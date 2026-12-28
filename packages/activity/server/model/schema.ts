@@ -386,6 +386,13 @@ const replicaProof: Migration = {
   sql: "ALTER TABLE generation ADD COLUMN replica_proof_generation_id TEXT",
 };
 
+const replicaReadCheckpoint: Migration = {
+  id: "core.032",
+  sql: `ALTER TABLE generation ADD COLUMN replica_read_generation_id TEXT;
+    CREATE TABLE surface_replica_reads (surface TEXT PRIMARY KEY, generation_id TEXT NOT NULL)
+      WITHOUT ROWID, STRICT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -419,6 +426,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     cutHeldSessions,
     sessionCutNotes,
     replicaProof,
+    replicaReadCheckpoint,
     ...migrations,
   ];
   const ids = new Set<string>();

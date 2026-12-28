@@ -623,7 +623,6 @@ async function sliceModel(rows: readonly StoreRow[], windows: Window[] = []) {
   const reads: Record<string, unknown>[] = [];
   const store = sliceStore(rows, reads);
   const setting = { windows, repositories: ["example/project"], failing: false };
-  let observedAt = 3;
   return {
     reads,
     setting,
@@ -639,9 +638,8 @@ async function sliceModel(rows: readonly StoreRow[], windows: Window[] = []) {
         root,
         repositories: setting.repositories,
         windows: setting.windows,
-        now: () => at,
       });
-      await model.refresh(empty, { from: 1, to: 2, observedAt: observedAt++ }, signal, [step]);
+      await model.refresh(empty, { from: 1, to: 2, observedAt: at }, signal, [step]);
       const last = asked.length > before ? asked.at(-1) : undefined;
       if (!last) return null;
       return {

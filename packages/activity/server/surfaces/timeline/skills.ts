@@ -1,9 +1,11 @@
 import { z } from "zod";
+import { type Coverage, replicaStatusUnavailable } from "../../../shared/contract";
 import { type SessionSkills, workflowSkillSessionSchema } from "../../../shared/skills";
 import { HttpError } from "../../http";
 import { iso } from "../../selection";
 import { parseSkillLoads, parseSkillOffers } from "../../skill-loads";
 import { sessionRowsAtCut } from "../../sources/queries";
+import { ReplicaCutError, unavailableReplicaStatus, withReplicaScope } from "../../sources/replica";
 import {
   isRecoveryReadFailure,
   operatorCause,
@@ -345,7 +347,7 @@ type SkillSelection = {
   selectedRole?: string | null;
 };
 
-type SkillSections = Pick<SessionSkills, "sessions">;
+type SkillSections = Pick<SessionSkills, "sessions"> & { replicaCoverage?: Coverage[] };
 
 /** Keep each read in the host-qualified session that made it. */
 export async function readSessionSkills(
@@ -353,6 +355,39 @@ export async function readSessionSkills(
   selection: SkillSelection,
   signal: AbortSignal,
   period: SkillPeriod = "all"
+): Promise<SkillSections> {
+  if (period === "before" || !store.proveReplica)
+    return readSkillEvidence(store, selection, signal, period);
+  try {
+    return await withReplicaScope(async () => {
+      await store.proveReplica?.(signal);
+      const result = await readSkillEvidence(store, selection, signal, period);
+      await store.proveReplica?.(signal);
+      const replicaCoverage: Coverage[] = unavailableReplicaStatus().map((source) => ({
+        source,
+        host: null,
+        through: null,
+        state: "unknown",
+        detail: replicaStatusUnavailable,
+      }));
+      return replicaCoverage.length === 0 ? result : { ...result, replicaCoverage };
+    }, "skillOffers")();
+  } catch (error) {
+    if (error instanceof ReplicaCutError)
+      throw new HttpError(
+        503,
+        "skills_replica_held",
+        `The skill evidence read is held. The replica check reported ${error.reason}.`
+      );
+    throw error;
+  }
+}
+
+async function readSkillEvidence(
+  store: StoreReader,
+  selection: SkillSelection,
+  signal: AbortSignal,
+  period: SkillPeriod
 ): Promise<SkillSections> {
   const { selectedRole, ...cut } = selection;
   let calls: Pick<SkillSections["sessions"][number], "callsObserved" | "reads" | "earlierReads"> = {

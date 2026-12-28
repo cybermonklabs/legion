@@ -7,8 +7,9 @@ import type {
   SurfaceStepContext,
   WriteGeneration,
 } from "../../model";
+import { keepUnknownReplicaCoverage } from "../../model/surface-steps";
 import { cutGuard, type OpenLoadWait, openLoadWait, refuseCut } from "../../sources/cut-guard";
-import { withReplicaScope } from "../../sources/replica";
+import { unavailableReplicaStatus, withReplicaScope } from "../../sources/replica";
 import {
   type Params,
   partsWithinFieldLimit,
@@ -544,14 +545,17 @@ export function refresh(
         if (from >= to) return null;
         const hosts = checkExperimentHosts(generation, readKeptHosts(db));
         const observed = cut.observedAt ?? cut.to;
-        const part = await withReplicaScope(async () => {
+        const { part, unavailable } = await withReplicaScope(async () => {
           if (hosts.length > 0) await store.proveReplica?.(signal);
-          return atCut(store, loadWait, hosts, observed, signal, () =>
+          const part = await atCut(store, loadWait, hosts, observed, signal, () =>
             readPart(store, hosts, from, to, observed, signal)
           );
+          if (hosts.length > 0) await store.proveReplica?.(signal);
+          return { part, unavailable: unavailableReplicaStatus() };
         }, "experimentHistory")();
         const write: WriteGeneration = (writer) => {
           writePart(writer, part);
+          keepUnknownReplicaCoverage(writer, unavailable);
           return undefined;
         };
         return from <= cut.from ? write : { write, completeFrom: from };

@@ -29,6 +29,7 @@ export function publishActivityIndex(db: Database, full: boolean): void {
         // packed origin before the first surviving point needs to be rebuilt.
         `WITH affected AS MATERIALIZED (
           SELECT host, session_id FROM changed_sessions
+          UNION SELECT host, session_id FROM stage_activity_boundary
           UNION
           SELECT host, session_id FROM activity_index
           WHERE origin < coalesce((SELECT min(at) FROM activity), 9223372036854775807)

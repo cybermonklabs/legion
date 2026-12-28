@@ -29,7 +29,16 @@ export const eventReplicaStatusSources: readonly string[] = [
   "events.github_deliveries",
   "events.ci_runs",
   "events.ci_jobs",
+  "events.ci_markers",
+  "events.issue_facts",
+  "events.issue_timeline_rows",
+  "events.project_visibility",
+  "events.project_visibility_ranked",
+  "events.session_invalidations",
+  "events.tool_call_days",
 ];
+
+export const replicaStatusUnavailable = "Replica status unavailable. Results may be incomplete.";
 
 /** Receipt sources for approximate, held or unknown session rows at the cut. */
 export const sessionCutCoverageSources: readonly string[] = [

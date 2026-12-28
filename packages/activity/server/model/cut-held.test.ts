@@ -14,6 +14,7 @@ function store(state: {
   refused?: Set<string>;
   hostRefused?: HostCoverageStatus;
   hostWaitedMs?: number;
+  absent?: Set<string>;
 }): Sources {
   const sessions = ["steady", "moved"];
   const wanted = (cut: { sessions?: readonly SessionKey[] }, sessionId: string) =>
@@ -23,7 +24,7 @@ function store(state: {
       yield { key: "DEMO-1", project: "DEMO", title: null, status: null, ancestors: [] };
     },
     async *memberships() {
-      for (const sessionId of sessions)
+      for (const sessionId of sessions.filter((id) => !state.absent?.has(id)))
         yield {
           issueKey: "DEMO-1",
           host,
@@ -37,7 +38,7 @@ function store(state: {
     },
     async *activity(cut) {
       const read: SessionKey[] = [];
-      for (const sessionId of sessions)
+      for (const sessionId of sessions.filter((id) => !state.absent?.has(id)))
         if (wanted(cut, sessionId)) {
           read.push({ host, sessionId });
           for (const at of state.points[sessionId] ?? [])
@@ -152,6 +153,39 @@ test("a session a store change after the cut refuses keeps its last points, and 
     await model.refresh(store(state), c3, signal());
     expect(points(model, "moved")).toEqual([60, 90]);
     expect(lines(model)).toEqual([]);
+  } finally {
+    model.close();
+  }
+});
+
+test("a refused new member has unknown activity beside the age of a held member on the same host", async () => {
+  const model = openModel(":memory:");
+  const state: Parameters<typeof store>[0] = {
+    points: { steady: [30, 60], moved: [90] },
+    absent: new Set(["moved"]),
+  };
+  try {
+    await model.refresh(store(state), c0, signal());
+    state.absent = undefined;
+    state.changed = new Set(["steady", "moved"]);
+    state.refused = new Set(["steady", "moved"]);
+    await model.refresh(store(state), c1, signal());
+    expect(points(model, "steady")).toEqual([30, 60]);
+    expect(points(model, "moved")).toEqual([]);
+    expect(
+      model.db
+        .query<{ session_id: string; data_at: number | null }, []>(
+          "SELECT session_id, data_at FROM cut_held_sessions ORDER BY session_id"
+        )
+        .all()
+    ).toEqual([
+      { session_id: "moved", data_at: null },
+      { session_id: "steady", data_at: 300 },
+    ]);
+    expect(lines(model)).toEqual([
+      { state: "unknown", detail: expect.stringMatching(/1 session on east.*unknown/) },
+      { state: "partial", detail: expect.stringMatching(/1 session on east.*activity of/) },
+    ]);
   } finally {
     model.close();
   }

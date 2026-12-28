@@ -155,6 +155,13 @@ test("the first generation reads Experiment hours for its new member host", asyn
   expect(result.members).toEqual([{ host: member.host, sessionId: member.sessionId }]);
   expect(result.costs).toEqual([cost]);
   expect(result.tools).toEqual([tool]);
+  expect(result.page.receipt.coverage).toContainEqual({
+    source: "events.tool_call_days_scoped",
+    host: null,
+    through: "2026-12-27T07:00:00.000Z",
+    state: "partial",
+    detail: expect.stringContaining("Tool time may include writes after the cut."),
+  });
   expect(result.hosts).toEqual([{ host: member.host }]);
   expect(result.preparation).toMatchObject({
     generation: result.generation,
@@ -281,8 +288,8 @@ test("Experiment history keeps its checkpoint when the published members have no
   }
 });
 
-test.each(["lagging", "mixed", "queued usage", "queued reset"] as const)(
-  "Experiment history refuses %s and fills the same cut after recovery",
+test.each(["lagging", "mixed", "queued usage", "queued reset", "hidden tool days"] as const)(
+  "Experiment history handles %s replica status at the pinned cut",
   async (fault) => {
     const range = { ...cut, from: Date.parse("2026-12-25T12:00:00Z") };
     const firstCompleteHour = Date.parse("2026-12-26T00:00:00Z");
@@ -307,10 +314,17 @@ test.each(["lagging", "mixed", "queued usage", "queued reset"] as const)(
         let backend = lagging ? "behind" : healthyBackend;
         let answer: readonly object[];
         if (sql.includes("FROM system.replicas")) {
-          answer = replicaStatusRows(sql, (name) => ({
-            log_pointer: lagging && name === "transcripts.loads" ? "20" : "21",
-            queue_size: name === queuedTable ? "1" : "0",
-          }));
+          answer = replicaStatusRows(
+            sql,
+            (name) =>
+              phase === "fault" && fault === "hidden tool days" && name === "events.tool_call_days"
+                ? null
+                : {
+                    log_pointer: lagging && name === "transcripts.loads" ? "20" : "21",
+                    queue_size: name === queuedTable ? "1" : "0",
+                  },
+            ["events.tool_call_days"]
+          );
         } else if (sql === cutHostsSql) {
           const batch = lagging ? 1 : 2;
           answer = [
@@ -379,7 +393,26 @@ test.each(["lagging", "mixed", "queued usage", "queued reset"] as const)(
 
       phase = "fault";
       await model.fillHistory(Date.now() + 5_000, signal);
-      expect(preparation()).toEqual(before);
+      if (fault === "hidden tool days") {
+        expect(preparation()).toEqual({ ...before, completeFrom: null });
+        expect(tools()).toEqual([
+          [earlierHour, 1500],
+          [call.hour, 1500],
+        ]);
+        expect(
+          model.db
+            .query("SELECT state, detail FROM coverage WHERE source = ?")
+            .get("events.tool_call_days")
+        ).toEqual({
+          state: "unknown",
+          detail: "Replica status unavailable. Results may be incomplete.",
+        });
+        return;
+      }
+      expect(preparation()).toEqual({
+        ...before,
+        historyError: expect.stringMatching(/the replica check reported/),
+      });
       expect(tools()).toEqual([[call.hour, 1500]]);
       expect(costs()).toEqual([[call.hour, 2.75]]);
       expect(

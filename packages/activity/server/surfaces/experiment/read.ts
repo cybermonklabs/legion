@@ -4,7 +4,13 @@ import { HttpError } from "../../http";
 import { readSessionCutCoverage, surfacePreparation, unknownSessionsSource } from "../../model";
 import { readWork } from "../../model/work-sums";
 import { type Bindings, experimentScopeSql, iso, type SelectionRead } from "../../selection";
-import type { DeliveredKind, Experiment, ExperimentList } from "./contract";
+import {
+  type DeliveredKind,
+  type Experiment,
+  type ExperimentList,
+  toolDayCutLimit,
+  toolDaySource,
+} from "./contract";
 import { readGraded } from "./graded";
 import { experimentSurface, hourMs } from "./storage";
 
@@ -371,7 +377,22 @@ export function readExperiment(db: Database, read: SelectionRead): Experiment {
   }
   db.run("DROP TABLE temp.experiment_read_sessions");
   return {
-    receipt: read.receipt,
+    receipt:
+      toolsRead && toolThrough !== null
+        ? {
+            ...read.receipt,
+            coverage: [
+              ...read.receipt.coverage,
+              {
+                source: toolDaySource,
+                host: null,
+                through: iso(toolThrough),
+                state: "partial",
+                detail: `${toolDayCutLimit} This affects totals by class and role, session tool times, and model cost coverage and cost per graded function.`,
+              },
+            ],
+          }
+        : read.receipt,
     graded,
     delivered: {
       rule: deliveredRule,

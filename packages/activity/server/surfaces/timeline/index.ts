@@ -215,7 +215,12 @@ function skillsRoute(
       if (model.current()?.id !== receipt.generation) throw staleGeneration();
       const cutCoverage = mappedCoverage ?? child?.cutCoverage ?? visit?.cutCoverage;
       const [session] = result.sessions;
-      return { receipt, sessions: [{ ...session, ...(cutCoverage && { cutCoverage }) }] };
+      return {
+        receipt: result.replicaCoverage
+          ? { ...receipt, coverage: [...receipt.coverage, ...result.replicaCoverage] }
+          : receipt,
+        sessions: [{ ...session, ...(cutCoverage && { cutCoverage }) }],
+      };
     },
   });
 }

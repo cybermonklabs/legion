@@ -154,7 +154,6 @@ async function sliceModel(store: Store) {
   const root = await temp();
   const { git, asked } = askingGit(root);
   const reads: { kind: string; since: number }[] = [];
-  let observedAt = 3;
   return {
     reads,
     async refreshAt(at: number) {
@@ -165,9 +164,8 @@ async function sliceModel(store: Store) {
         root,
         repositories,
         windows: [],
-        now: () => at,
       });
-      await model.refresh(empty, { from: 1, to: 2, observedAt: observedAt++ }, signal, [step]);
+      await model.refresh(empty, { from: 1, to: 2, observedAt: at }, signal, [step]);
       return {
         asked: Object.fromEntries(
           [...asked].map(([repository, { heads, revisions }]) => [
@@ -242,6 +240,30 @@ const rows = (): Row[] => [
     written: t0 - 2 * day,
   },
 ];
+
+test("the Change Effect refresh only retains receipts written before its observation cut", async () => {
+  const fixture = rows();
+  fixture.push({
+    repository: shown,
+    table: "push",
+    fact: "github.after-cut",
+    revision: sha(8),
+    received: t0 - day,
+    written: t0 + 1,
+  });
+  const state = await sliceModel({ rows: fixture, hidden: new Set() });
+  try {
+    const result = await state.refreshAt(t0);
+    expect(result.receipts).toContainEqual({ repository: shown, kind: "head", revision: sha(2) });
+    expect(result.receipts).not.toContainEqual({
+      repository: shown,
+      kind: "head",
+      revision: sha(8),
+    });
+  } finally {
+    state.close();
+  }
+});
 
 async function visibilityChange(hiddenBefore: boolean) {
   const store: Store = { rows: rows(), hidden: new Set(hiddenBefore ? [changing] : []) };

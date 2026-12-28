@@ -214,6 +214,7 @@ test("refreshes the first partial activity minute for an unchanged member", asyn
   const before = { from: minute + 20_000, to: minute + window + 20_000 };
   const after = { from: minute + 40_000, to: minute + window + 40_000 };
   let changeReads = 0;
+  const activityReads: { from: number; to: number }[] = [];
   const input: Sources = {
     ...source(),
     async *memberships() {
@@ -231,6 +232,7 @@ test("refreshes the first partial activity minute for an unchanged member", asyn
       yield { ...key, from: minute + 25_000, to: minute + 55_000 };
     },
     async *activity(cut) {
+      activityReads.push({ from: cut.from, to: cut.to });
       if (
         (cut.observedAt ?? cut.to) <= minute + 55_000 ||
         (cut.sessions &&
@@ -269,8 +271,10 @@ test("refreshes the first partial activity minute for an unchanged member", asyn
       { at: minute + 45_000, count: 1 },
       { at: minute + 50_000, count: 1 },
     ]);
+    activityReads.length = 0;
     await incremental.refresh(input, { ...after, observedAt: after.to }, signal());
     expect(changeReads).toBe(1);
+    expect(activityReads).toEqual([{ from: minute + 40_000, to: minute + 60_000 }]);
     expect(incremental.db.query(points).all()).toEqual(full.db.query(points).all());
     expect(incremental.db.query(index).all()).toEqual(full.db.query(index).all());
   } finally {

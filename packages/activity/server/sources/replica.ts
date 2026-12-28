@@ -16,7 +16,6 @@ const activityTables = [
   "transcripts.tool_calls",
   "events.issue_sessions",
   "events.session_batches",
-  "events.session_invalidations",
   "events.session_intervals_cuts",
   "events.session_intervals_epochs",
   "events.session_state_sets",
@@ -25,13 +24,31 @@ const activityTables = [
 const proofTables = {
   activity: { required: activityTables, extra: eventReplicaStatusSources },
   experimentHistory: { required: experimentHistoryTables, extra: ["events.tool_call_days"] },
+  pullsHistory: {
+    required: [],
+    extra: [
+      "events.github_deliveries",
+      "events.ci_runs",
+      "events.ci_jobs",
+      "events.issue_timeline_rows",
+      "events.project_visibility",
+      "events.project_visibility_ranked",
+    ],
+  },
+  skillOffers: {
+    required: [
+      "transcripts.loads",
+      "transcripts.resets",
+      "transcripts.messages",
+      "transcripts.tool_calls",
+    ],
+    extra: ["events.session_invalidations", "transcripts.system_prompts"],
+  },
 };
 type ReplicaProof = keyof typeof proofTables;
 
 /** Distinguishes a generation checked for value parts from one checked only for identity rows. */
 export const replicaProofStampPrefix = "value-parts-v1:";
-
-export const replicaStatusUnavailable = "Replica status unavailable. Results may be incomplete.";
 
 const counter = z
   .union([z.number().int().nonnegative(), z.string().regex(/^\d+$/)])
@@ -111,6 +128,7 @@ export async function proveReplica(read: StoreReader, signal: AbortSignal) {
   current.checking = true;
   const { required, extra } = proofTables[current.proof];
   const tables = [...required, ...extra];
+  const requiredTables = new Set<string>(required);
   const tableFilter = `FROM system.replicas WHERE (database, table) IN (${tables
     .map((name) => {
       const [database, table] = name.split(".");
@@ -121,11 +139,12 @@ export async function proveReplica(read: StoreReader, signal: AbortSignal) {
     log_max_index ${tableFilter}`;
   const queueSql = `SELECT database, table, is_readonly, is_session_expired,
     queue_size, parts_to_check, lost_part_count ${tableFilter}`;
-  const unavailable = new Set<string>();
+  const unavailable = new Set(current.unavailable);
+  const missingRequired = new Set<string>();
   const check = async <Row extends z.output<typeof status>>(
     sql: string,
     schema: z.ZodType<Row>,
-    healthy: (row: Row) => boolean
+    verdict: (row: Row) => "ready" | "unknown" | "lagging"
   ) => {
     const missing = new Set(tables);
     for await (const row of read(sql, {}, (raw) => schema.parse(raw), signal)) {
@@ -135,20 +154,27 @@ export async function proveReplica(read: StoreReader, signal: AbortSignal) {
       if (row.is_readonly !== 0n) throw new ReplicaCutError(`${table} is read-only`);
       if (row.is_session_expired !== 0n)
         throw new ReplicaCutError(`${table} lost its Keeper session`);
-      if (!healthy(row)) throw new ReplicaCutError(`replication is behind for ${table}`);
+      const state = verdict(row);
+      if (state === "lagging") throw new ReplicaCutError(`replication is behind for ${table}`);
+      if (state === "unknown") unavailable.add(table);
     }
-    const missingRequired = required.filter((table) => missing.has(table));
-    if (missingRequired.length > 0)
-      throw new ReplicaCutError(`no replication status for ${missingRequired.join(", ")}`);
-    for (const table of missing) unavailable.add(table);
+    for (const table of missing) {
+      if (requiredTables.has(table)) missingRequired.add(table);
+      else unavailable.add(table);
+    }
   };
   try {
-    await check(logSql, log, (row) => row.log_pointer > row.log_max_index);
-    await check(
-      queueSql,
-      queue,
-      (row) => row.queue_size === 0n && row.parts_to_check === 0n && row.lost_part_count === 0n
+    await check(logSql, log, (row) => {
+      if (row.log_pointer > row.log_max_index) return "ready";
+      return row.log_pointer === 0n && row.log_max_index === 0n ? "unknown" : "lagging";
+    });
+    await check(queueSql, queue, (row) =>
+      row.queue_size === 0n && row.parts_to_check === 0n && row.lost_part_count === 0n
+        ? "ready"
+        : "lagging"
     );
+    if (missingRequired.size > 0)
+      throw new ReplicaCutError(`no replication status for ${[...missingRequired].join(", ")}`);
     if (current.backend === undefined) throw new ReplicaCutError("missing backend identity");
     current.unavailable = [...unavailable];
   } catch (cause) {

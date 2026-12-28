@@ -23,7 +23,7 @@ import {
 } from "./fixture";
 import { checkinMigrations, checkinRefresh, type PullHoldsReader } from "./index";
 import { dispatchLink } from "./links";
-import { dispatchRowsPerStatement, windowSliceMs } from "./storage";
+import { windowSliceMs } from "./storage";
 
 const kept = (observedAt: number): SurfacePreparation => ({
   generation: "first",
@@ -591,7 +591,7 @@ test("a refresh's write keeps each Dispatch event's first row and moves its rece
 });
 
 test("a full refresh writes its Dispatch rows in at most one statement per bounded chunk of rows, plus one delete", async () => {
-  const count = 2 * dispatchRowsPerStatement + 5;
+  const count = 3_645;
   const rows = Array.from({ length: count }, (_, i) =>
     dispatch(String(i + 1), "comment.created", i % 100, { id: `comment-${i}`, body: "Note" })
   );
@@ -607,9 +607,7 @@ test("a full refresh writes its Dispatch rows in at most one statement per bound
     const dispatchWrites = sql.filter((text) =>
       /^\s*(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|DELETE\s+FROM)\s+checkin_dispatch\b/i.test(text)
     );
-    expect(dispatchWrites.length).toBeLessThanOrEqual(
-      Math.ceil(count / dispatchRowsPerStatement) + 1
-    );
+    expect(dispatchWrites.length).toBeLessThanOrEqual(4);
   } finally {
     model.close();
   }

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import type { StoreReader } from "../../sources/store";
-import { StoreResponseError } from "../../sources/store";
+import { createReader, type StoreReader, StoreResponseError } from "../../sources/store";
+import { replicaStatusRows, storeAnswer } from "../../sources/store.fixture";
 import { readSessionSkills, skillHistoryCallsQuery } from "./skills";
 
 const start = Date.parse("2025-01-01T00:00:00Z");
@@ -221,4 +221,77 @@ test("a tool result after the window end cannot prove a load inside it", async (
     state: "unknown",
     reason: "completion-missing",
   });
+});
+
+test.each([
+  ["all", "healthy"],
+  ["all", "hidden"],
+  ["window", "lagging"],
+  ["before", "lagging"],
+] as const)("Skill evidence %s handles %s prompt replication", async (period, replica) => {
+  const statements: string[] = [];
+  const incoming = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(request) {
+      const form = await request.formData();
+      const sql = String(form.get("query"));
+      statements.push(sql);
+      const rows = sql.includes("FROM system.replicas")
+        ? replicaStatusRows(
+            sql,
+            (table) =>
+              table !== "transcripts.system_prompts"
+                ? { queue_size: 0 }
+                : replica === "hidden"
+                  ? null
+                  : { queue_size: replica === "lagging" ? 1 : 0 },
+            ["transcripts.system_prompts"]
+          )
+        : [
+            {
+              sessionId: "worker",
+              callsObserved: 0,
+              candidates: [],
+              changed: 0,
+              payload: period === "before" ? null : '"<skills>\\n- example: An offer.\\n</skills>"',
+            },
+          ];
+      return storeAnswer(rows.map((row) => JSON.stringify(row)).join("\n"), {
+        headers: { "X-ClickHouse-Server-Display-Name": "skills-replica" },
+      });
+    },
+  });
+  try {
+    const read = createReader({ ACTIVITY_TRANSCRIPT_STORE_URL: incoming.url.href });
+    const result = readSessionSkills(read, target, new AbortController().signal, period);
+    if (period === "window") {
+      await expect(result).rejects.toMatchObject({
+        code: "skills_replica_held",
+        message: expect.stringContaining("replication is behind for transcripts.system_prompts"),
+      });
+      expect(statements.some((sql) => sql.includes("AS p FINAL"))).toBe(false);
+    } else if (period === "before") {
+      expect((await result).sessions[0]?.offered).toBeNull();
+      expect(statements).toHaveLength(1);
+      expect(statements[0]).not.toContain("system_prompts");
+    } else {
+      expect((await result).sessions[0]?.offered).toEqual(["example"]);
+      expect((await result).replicaCoverage ?? []).toEqual(
+        replica === "hidden"
+          ? [
+              {
+                source: "transcripts.system_prompts",
+                host: null,
+                through: null,
+                state: "unknown",
+                detail: "Replica status unavailable. Results may be incomplete.",
+              },
+            ]
+          : []
+      );
+    }
+  } finally {
+    await incoming.stop(true);
+  }
 });

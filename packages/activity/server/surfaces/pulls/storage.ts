@@ -1,5 +1,7 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import type { PartialWrite, RefreshStep, SurfaceStepContext, WriteGeneration } from "../../model";
+import { keepUnknownReplicaCoverage } from "../../model/surface-steps";
+import { unavailableReplicaStatus, withReplicaScope } from "../../sources/replica";
 import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 import { preparePulls, pullsSurface } from "./schema";
@@ -466,10 +468,11 @@ export function pullsStep(
     observedAt: number,
     signal: AbortSignal,
     db: Database,
-    update?: { since: number; changed: ReadonlySet<string>; credited: ReadonlyMap<string, Census> }
+    update?: { since: number; changed: ReadonlySet<string>; credited: ReadonlyMap<string, Census> },
+    fresh = false
   ) {
-    if (newestRead?.observedAt === observedAt) return newestRead.newest;
-    const cut = newestCut(db);
+    if (!fresh && newestRead?.observedAt === observedAt) return newestRead.newest;
+    const cut = fresh ? null : newestCut(db);
     let newest: Map<string, number | null>;
     if (cut === observedAt) newest = keptNewest(db);
     else if (update && cut === update.since) {
@@ -670,7 +673,13 @@ export function pullsStep(
       ];
       if (!keepsNewest)
         reads.push(async (reading) => {
-          newest = await readNewest(observedAt, reading, context.db);
+          newest = await readNewest(
+            observedAt,
+            reading,
+            context.db,
+            undefined,
+            context.resetCheckpoint
+          );
         });
       if (kept && since !== null)
         reads.push(async (reading) => {
@@ -786,7 +795,7 @@ export function pullsStep(
         : { write, completeFrom };
     },
 
-    async prepareHistory(
+    prepareHistory: withReplicaScope(async function prepareHistory(
       cut: ReadCut,
       signal: AbortSignal,
       context: SurfaceStepContext
@@ -800,6 +809,7 @@ export function pullsStep(
       const size = Math.min(partPulls, pullsPerRead);
       const predicted = historySlowdown * (readMs + readMsPerPull * size) + historyWriteMs;
       if (now() + predicted > context.budgetEndsAt) return null;
+      await store.proveReplica?.(signal);
       const credited = creditCensus(context.db, observedAt);
       const loaded = loadedPulls(context.db);
       const newest = await readNewest(observedAt, signal, context.db);
@@ -819,6 +829,8 @@ export function pullsStep(
       const part = [...firstBehind, ...fresh];
       const reading = loader(credited, cut, observedAt, signal);
       await reading.read(part);
+      await store.proveReplica?.(signal);
+      const unavailable = unavailableReplicaStatus();
       historySlowdown = reading.stats.slowdown;
       const end = prefixWithin(
         part,
@@ -851,6 +863,7 @@ export function pullsStep(
         const touched = [...kept, ...written];
         writeLoaded(db, reading.collected, kept, written, touched, credited, cut.from);
         writeBehind(db, updated, new Map());
+        keepUnknownReplicaCoverage(db, unavailable);
         preparePulls(
           db,
           { generation, captured: stamp?.captured ?? observedAt, observedAt },
@@ -874,7 +887,7 @@ export function pullsStep(
       if (completeFrom !== null) return { write, completeFrom };
       newestRead = undefined;
       return write;
-    },
+    }, "pullsHistory"),
   };
 }
 

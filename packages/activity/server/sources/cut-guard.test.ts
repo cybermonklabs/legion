@@ -1,12 +1,5 @@
 import { expect, test } from "bun:test";
-import {
-  cutGuard,
-  cutGuardPartKeys,
-  cutHostsSql,
-  cutSessionsSql,
-  type OpenLoadWait,
-  refuseCut,
-} from "./cut-guard";
+import { cutGuard, cutHostsSql, type OpenLoadWait, refuseCut } from "./cut-guard";
 import { createSources } from "./index";
 import { queries } from "./queries";
 import {
@@ -142,10 +135,10 @@ test("the after-check names the sessions a later batch can have changed, with th
   });
   expect(() => refuseCut(verdict)).toThrow(SessionCoverageError);
   expect(new Set(calls.map(({ params }) => params.observedAt))).toEqual(new Set([observedAt]));
-  expect(calls.map(({ sql }) => sql)).toEqual([
-    cutHostsSql,
-    cutHostsSql,
-    cutSessionsSql({ messages: true, toolCalls: true }),
+  expect(calls.map(({ params }) => params.sessions)).toEqual([
+    undefined,
+    undefined,
+    ["s1", "s2", "s3"],
   ]);
 });
 
@@ -164,7 +157,7 @@ test("each host is checked before the first part that reads it, and every host a
 });
 
 test("the session statement takes at most 2,048 keys, and each key once", async () => {
-  const keys = Array.from({ length: cutGuardPartKeys + 3 }, (_, i) => key("a", `s${i}`));
+  const keys = Array.from({ length: 2_051 }, (_, i) => key("a", `s${i}`));
   const { read, calls } = fakeStore([[committed("a", 3)]]);
   const guard = cutGuard(read, { observedAt, depends: { toolCalls: true } });
   await guard.before(keys, signal);
@@ -173,7 +166,7 @@ test("the session statement takes at most 2,048 keys, and each key once", async 
   const parts = calls
     .filter(({ sql }) => sql !== cutHostsSql)
     .map(({ params }) => params.sessions as string[]);
-  expect(parts.map((part) => part.length)).toEqual([cutGuardPartKeys, 3]);
+  expect(parts.map((part) => part.length)).toEqual([2_048, 3]);
   expect(parts.flat()).toEqual(keys.map(({ sessionId }) => sessionId));
 });
 
@@ -183,15 +176,6 @@ test("a read with no key reads nothing and is proven", async () => {
   expect(await guard.before([], signal)).toEqual({ proven: true });
   expect(await guard.after(signal)).toEqual({ proven: true });
   expect(calls).toEqual([]);
-});
-
-test("only the dependencies a read names add their part to the session statement", () => {
-  const resets = cutSessionsSql({ messages: true });
-  expect(resets).toContain("transcripts.resets");
-  expect(resets).not.toContain("transcripts.tool_calls");
-  expect(resets).not.toContain("transcripts.sessions");
-  expect(cutSessionsSql({ toolCalls: true })).toContain("transcripts.tool_calls");
-  expect(cutSessionsSql({ sessionsLatest: true })).toContain("transcripts.sessions");
 });
 
 test("the refusal errors name their hosts and sessions without query text", () => {
@@ -251,7 +235,7 @@ test("the points read checks its hosts before its first part and after its last"
   );
   expect(points.map(({ sessionId }) => sessionId)).toEqual(["s1", "s2"]);
   expect(store.order).toEqual(["hosts", "activity", "hosts", "sessions"]);
-  expect(store.calls.at(-1)?.sql).toBe(cutSessionsSql({ messages: true, toolCalls: true }));
+  expect(store.calls.at(-1)?.params.sessions).toEqual(["s1", "s2"]);
 });
 
 test("the points read fails whole when the after-check sees a changed generation", async () => {

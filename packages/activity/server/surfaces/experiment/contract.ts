@@ -9,6 +9,9 @@ const dollars = z.number().nonnegative();
 /** A class of tool call as the pipeline names it, and its time. */
 const classTime = z.strictObject({ class: z.string().min(1), ms: milliseconds });
 
+export const toolDaySource = "events.tool_call_days_scoped";
+export const toolDayCutLimit = "Tool time may include writes after the cut.";
+
 export const deliveredKinds = ["proof", "link", "other"] as const;
 export type DeliveredKind = (typeof deliveredKinds)[number];
 
