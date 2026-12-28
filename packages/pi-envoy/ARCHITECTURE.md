@@ -48,7 +48,7 @@ claude-envoy is the same design for Claude Code.
   The parent also routes ordinary topics to the main-thread conversations that follow them.
   Subagent interests are not restored as the parent's on resume.
 
-- A Legion controller is told every event delivered to its conversation; a person's targeted Dispatch request is checked against Dispatch's stored copy first.
+- A Legion controller is told every event delivered to its conversation; a person's Dispatch post to it is first checked against Dispatch's stored copy.
 
 - In a controller process, transport diagnostics go to the host session's notification and log.
   Gap notices, failed-delivery cards, and shell results remain in its conversation.

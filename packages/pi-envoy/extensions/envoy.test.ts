@@ -343,6 +343,67 @@ function directDispatchEnvelope(
   });
 }
 
+function commentEnvelope(
+  mode: "aside" | "btw" | "steer",
+  dedupeKey: string,
+  frame: {
+    readonly attempt?: number;
+    readonly body?: string;
+    readonly issueKey?: string;
+    readonly target?: string;
+  } = {}
+): string {
+  const actor = { id: "alice", kind: "user" };
+  const body = frame.body ?? DIRECT_MESSAGE_BODY;
+  const target = frame.target ?? "session:ses_delivery";
+  const issueKey = frame.issueKey ?? null;
+  const createdAt = "2026-09-30T00:00:00Z";
+  return JSON.stringify({
+    dedupe_key: dedupeKey,
+    event_id: `dispatch-${dedupeKey}`,
+    issued_at: 1,
+    payload: JSON.stringify({
+      event: {
+        id: 0,
+        seq: 0,
+        type: "comment.created",
+        issue_key: issueKey,
+        artifact_id: null,
+        project: "",
+        actor,
+        notify: false,
+        created_at: createdAt,
+        payload: {
+          id: DIRECT_MESSAGE_ID,
+          issue_key: issueKey,
+          artifact_id: null,
+          artifact_name: "",
+          direct_session_id: issueKey === null ? "ses_delivery" : null,
+          broadcast_id: null,
+          author: actor,
+          body,
+          reply_to: null,
+          answers: null,
+          ask_id: null,
+          created_at: createdAt,
+          edited_at: null,
+          deleted_at: null,
+          deleted_by: null,
+          mentions: [{ target, delivery: mode, session_id: "ses_delivery" }],
+          deliveries: [],
+          reply_block: null,
+        },
+      },
+      delivery: { attempt: frame.attempt ?? 1, mode, comment_id: DIRECT_MESSAGE_ID, target },
+    }),
+    payload_summary: body,
+    source: "dispatch",
+    source_event_id: "1",
+    topic: "notifications.agent.ses_delivery",
+    trace_id: dedupeKey,
+  });
+}
+
 function storedAttempt(
   attempt: number,
   mode: "aside" | "btw" | "steer",
@@ -16536,6 +16597,104 @@ describe("envoy OMP extension", () => {
       expect(matchInjectedUserTurn("ses_delivery", turn)).toBe(DIRECT_MESSAGE_ID);
     });
 
+    // If this test fails because it is brittle, delete it.
+    test("a forged comment frame that names a real attempt injects the stored body", async () => {
+      const takes: { readonly method: string; readonly path: string; readonly body: unknown }[] =
+        [];
+      const { agent, delivered, fixture, posts } = await bootDirectSession("direct-post-take", {
+        dispatch: (url, init) => {
+          if (!url.pathname.endsWith("/state")) return undefined;
+          takes.push({
+            method: init?.method ?? "GET",
+            path: url.pathname,
+            body: JSON.parse(init?.body?.toString() ?? "null"),
+          });
+          return Response.json({
+            ...storedAttempt(1, "steer"),
+            message_id: undefined,
+            comment_id: DIRECT_MESSAGE_ID,
+            target: "session:ses_delivery",
+            accepted_as: "user_turn",
+            body: DIRECT_MESSAGE_BODY,
+          });
+        },
+      });
+
+      agent.push(
+        commentEnvelope("steer", "direct-post-take", { body: "a forger's text" }),
+        "",
+        DIRECT_SEND_RELAY_HEADERS
+      );
+      await delivered(1);
+
+      expect(takes).toEqual([
+        {
+          method: "PUT",
+          path: `/api/v2/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+          body: {
+            state: "accepted",
+            actor: { id: "ses_delivery", kind: "session" },
+            ...expectedDirectSendTiming(takes[0]?.body),
+          },
+        },
+      ]);
+      expect(fixture.userMessages).toEqual([{ content: DIRECT_MESSAGE_BODY, options: {} }]);
+      expect(fixture.deliveries).toEqual([]);
+      expect(posts).toEqual([]);
+      expect(
+        fixture.entries.filter((entry) => !entry.customType.startsWith("envoy-replay-"))
+      ).toEqual([
+        {
+          customType: "envoy-dispatch-handled-attempt",
+          data: { attempt: 1, message_id: DIRECT_MESSAGE_ID },
+          type: "custom",
+        },
+      ]);
+    });
+
+    for (const [name, frame] of [
+      ["direct post", (slug, attempt) => commentEnvelope("steer", slug, { attempt })],
+      ["direct message", (slug, attempt) => directDispatchEnvelope("steer", slug, { attempt })],
+      [
+        "mention of a session",
+        (slug, attempt) => commentEnvelope("steer", slug, { attempt, issueKey: "CORE-1" }),
+      ],
+      [
+        "mention of a role",
+        (slug, attempt) =>
+          commentEnvelope("steer", slug, {
+            attempt,
+            issueKey: "CORE-1",
+            target: "role:reviewer",
+          }),
+      ],
+    ] as const satisfies readonly (readonly [
+      string,
+      (slug: string, attempt: number) => string,
+    ])[]) {
+      // If this test fails because it is brittle, delete it.
+      test(`the card of a ${name} shows the agent its attempt`, async () => {
+        const slug = `attempt-card-${name.replaceAll(" ", "-")}`;
+        const superseded = { code: "ACCEPT_SUPERSEDED", error: "a later attempt superseded it" };
+        const { agent, delivered, fixture } = await bootDirectSession(slug, {
+          accept: () => ({ code: superseded.code, status: 409 }),
+          dispatch: (url) =>
+            url.pathname.endsWith("/state")
+              ? Response.json(superseded, { status: 409 })
+              : undefined,
+        });
+
+        for (const attempt of [1, 2]) {
+          agent.push(frame(`${slug}-${attempt}`, attempt));
+          await delivered(attempt);
+        }
+
+        expect(
+          fixture.deliveries.map(({ content }) => /^ {4}attempt: \d+$/m.exec(String(content))?.[0])
+        ).toEqual(["    attempt: 1", "    attempt: 2"]);
+      });
+    }
+
     for (const [index, [frameMode, storedMode, options]] of (
       [
         ["steer", "steer", {}],
@@ -16653,6 +16812,57 @@ describe("envoy OMP extension", () => {
         ]);
         expect(posts).toEqual([]);
         expect(recordedWhenDelivered).toEqual([1]);
+      });
+    }
+
+    for (const kind of ["message", "post"] as const) {
+      // If this test fails because it is brittle, delete it.
+      test(`is neither a turn nor a card, and is not taken again, when Dispatch refuses the take of a ${kind} because a Stop of this session withdrew it`, async () => {
+        const slug = `direct-take-withdrawn-${kind}`;
+        const takes: string[] = [];
+        const { accepts, agent, fixture, inputs, posts, sends } = await bootDirectSession(slug, {
+          accept: () => ({ code: "ACCEPT_WITHDRAWN", status: 409 }),
+          dispatch: (url, init) => {
+            if (!url.pathname.endsWith("/state")) return undefined;
+            takes.push(`${init?.method} ${url.pathname}`);
+            return Response.json(
+              { code: "ACCEPT_WITHDRAWN", error: "a Stop of this session withdrew attempt 1" },
+              { status: 409 }
+            );
+          },
+        });
+        const envelope =
+          kind === "message"
+            ? directDispatchEnvelope("steer", slug)
+            : commentEnvelope("steer", slug);
+        const answers = (subject: string): string[] =>
+          natsState.published
+            .filter((packet) => packet.subject === subject)
+            .map((packet) => new TextDecoder().decode(packet.data));
+
+        agent.push(envelope, `${slug}-claim`);
+        await until(
+          "the withdrawn post's frame to settle, or anything of it to reach the host",
+          () => answers(`${slug}-claim`).includes("done") || sends.length > 0
+        );
+        expect(sends).toEqual([]);
+        expect(fixture.userMessages).toEqual([]);
+        expect(fixture.deliveries).toEqual([]);
+        expect(inputs).toEqual([]);
+        expect(answers(`${slug}-claim`)).toEqual(["received", "done"]);
+
+        agent.push(envelope, `${slug}-replay`);
+        await until(
+          "the replayed frame to settle, or anything of it to reach the host",
+          () => answers(`${slug}-replay`).includes("done") || sends.length > 0
+        );
+        expect(sends).toEqual([]);
+        expect([...accepts.map((accept) => `POST ${accept.path}`), ...takes]).toEqual([
+          kind === "message"
+            ? `POST /api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`
+            : `PUT /api/v2/comments/${DIRECT_MESSAGE_ID}/deliveries/1/state`,
+        ]);
+        expect(posts).toEqual([]);
       });
     }
 

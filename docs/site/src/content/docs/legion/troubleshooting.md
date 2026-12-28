@@ -1141,9 +1141,9 @@ What brings a root's architect back depends on where its tree stands:
   On a root whose work merged, the pair starts one next change of it instead.
 
   ```sh
-  dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
+  dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' | jq .last_seq
   legion issue status <KEY> backlog --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
-  dispatch api --path /api/v1/issues/<KEY> | jq .last_seq
+  dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' | jq .last_seq
   legion issue status <KEY> todo    --sequence <last_seq> --config legion.yaml --operator-token-file operator-token
   ```
 
