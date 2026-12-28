@@ -453,20 +453,21 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 			if replacement != "" {
 				if !resumed {
+					var judgedPod *corev1.Pod
 					var standing error
 					if ending != "" {
-						standing = r.recordedPodStands(bounded, pod)
+						judgedPod, standing = pod, r.recordedPodStands(bounded, pod)
 					} else {
 						standing = r.noPodStands(bounded, s)
 					}
 					if standing != nil {
 						return fail("end the pod it judged", standing)
 					}
-					names := recordedEnd(s, pod)
+					names := recordedEnd(s, judgedPod)
 					if live {
 						names = displacement{uid: pod.UID, kind: kind, op: carried}
 					}
-					if s, err = r.suspendFenced(bounded, s, pod, holds, names); err != nil {
+					if s, err = r.suspendFenced(bounded, s, judgedPod, holds, names); err != nil {
 						return fail("suspend its sandbox", err)
 					}
 					if old, err = r.awaitPodGone(bounded, s, true); err != nil {
