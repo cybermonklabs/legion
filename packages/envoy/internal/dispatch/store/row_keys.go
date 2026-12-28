@@ -165,6 +165,11 @@ type followerStatements struct {
 }
 
 func (l RowSecurityList) followers(name string) (statements followerStatements, found bool, err error) {
+	if name == "events" {
+		// Pages hold uuids, and an event has a number. Chains of events that name events are short, so the fill's next
+		// walk over the table finds each one that was stored before the event that it names.
+		return followerStatements{}, false, nil
+	}
 	waits, follows := l.ownSources(name)
 	conditions := slices.Clone(follows)
 	for _, on := range waits {

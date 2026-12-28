@@ -89,7 +89,7 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 // files run, and looks at the rows after the key fill.
 func TestARowWrittenBetweenTwoFilesOfTheReleaseEndsWithTheLastKeys(t *testing.T) {
 	t.Parallel()
-	const stampsStand = 20261225193612
+	const stampsStand = 20261225193626
 	write := func(t *testing.T, database *Store) {
 		t.Helper()
 		changeRow(t, database, `insert into events (type, actor, payload, notify, seq)
@@ -138,4 +138,60 @@ func TestARowWrittenBetweenTwoFilesOfTheReleaseEndsWithTheLastKeys(t *testing.T)
 			contentWant(t, database, `select project_key from issue_sessions`, "SEEDA")
 		})
 	}
+}
+
+// TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys: the tables of contentStampedAlone take writes without a
+// stamp while the tables that take keys from them have theirs. A change of a parent passes such a row by, and the key
+// fill comes after the last migration.
+func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
+	t.Parallel()
+	const others = 20261225193612
+	database := openMigratedTestStore(t, others)
+	stamped := readNames(t, database.Pool, `select tgrelid::regclass::text from pg_catalog.pg_trigger where tgname = 'zz_row_security_stamp'`)
+	var followers []string
+	for name, table := range RowSecurityClasses {
+		if slices.Contains(contentStampedAlone, name) {
+			if slices.Contains(stamped, name) {
+				t.Fatalf("%s has its stamp at migration %d, so no row is written before it", name, others)
+			}
+			continue
+		}
+		if slices.Contains(stamped, name) && slices.ContainsFunc(table.edges(), func(edge RowSecurityParent) bool { return slices.Contains(contentStampedAlone, edge.Table) }) {
+			followers = append(followers, name)
+		}
+	}
+	slices.Sort(followers)
+	if want := []string{"outbox_role_copy_expiries", "project_access_changes", "word_questions"}; !slices.Equal(followers, want) {
+		t.Fatalf("the tables that take keys from %v are %v, want %v: write a row of each new one below", contentStampedAlone, followers, want)
+	}
+	tables := slices.Concat(contentStampedAlone, followers)
+	seedContentProjects(t, database)
+	seedContentCatalog(t, database, tables)
+	for _, statement := range []string{
+		`insert into artifacts (id, project_key, slug, name, kind, created_by)
+			values ('7c000000-0000-4000-8000-000000000001', 'SEEDA', 'gap', 'gap', 'file', '{"kind":"user","id":"carol"}')`,
+		`insert into events (type, artifact_id, actor, payload, notify, seq)
+			values ('artifact.created', '7c000000-0000-4000-8000-000000000001', '{"kind":"user","id":"carol"}', '{}', false, 900001)`,
+		`insert into events (type, actor, payload, notify, seq)
+			select 'role.undelivered', '{"kind":"system","id":"dispatch"}', jsonb_build_object('event_id', id, 'role', 'nobody'), false, 900002 from events where seq = 900001`,
+		`insert into project_access_changes (event_id) select id from events where seq = 900001`,
+		`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at)
+			select id, 'nobody', 1, 900001, 'gap', now(), now() from events where seq = 900001`,
+		`insert into word_questions (person, source, event_id, text_key, written_at, day)
+			select 'carol', 'event', id, 'gap', now(), current_date from events where seq = 900001`,
+		`update artifacts set project_key = 'SEEDB' where id = '7c000000-0000-4000-8000-000000000001'`,
+	} {
+		contentExec(t, database, statement)
+	}
+	for _, name := range tables {
+		if countRowSecurityRows(t, database, name, "("+rowSecurityMetadataOf(t, name).Complete+") is not true") == 0 {
+			t.Errorf("every row of %s has its keys at migration %d, so the fill has nothing to do", name, others)
+		}
+	}
+	migrateAbove(t, database, others, latestVersion)
+	fillRowSecurityKeys(t, database)
+	requireRowSecurityExpectedKeys(t, database, tables)
+	contentWant(t, database, `select string_agg(coalesce(subject_project, array_to_string(target_project_keys, ',')), ' ' order by seq) from events where seq in (900001, 900002)`, "SEEDB SEEDB")
+	contentWant(t, database, `select concat_ws(' ', c.project_key, x.project_key, w.project) from events e join project_access_changes c on c.event_id = e.id
+		join outbox_role_copy_expiries x on x.event_id = e.id join word_questions w on w.event_id = e.id where e.seq = 900001`, "SEEDB SEEDB SEEDB")
 }
