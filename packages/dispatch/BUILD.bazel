@@ -1335,6 +1335,20 @@ _MULTIPROCESS_PHASES = [
     )
 ] + [
     (
+        "dashplain_%d" % shard,
+        [
+            "dashboard",
+            "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
+        ],
+        _MULTIPROCESS_DASHBOARD_SPECS + ["e2e/multiprocess-shard-weights.json"],
+        [],
+    )
+    for shard in range(
+        1,
+        _MULTIPROCESS_DASHBOARD_SHARDS + 1,
+    )
+] + [
+    (
         "define_recovery_" + case,
         ["define-recovery-" + case.replace("_", "-")],
         [
