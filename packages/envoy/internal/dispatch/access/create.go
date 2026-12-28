@@ -30,7 +30,8 @@ type CreatedProject struct {
 	DefaultAssignee string
 }
 
-// CreateProject creates a public project under its owner lock and appends project.created in tx.
+// CreateProject creates a project of the default visibility under its owner lock and appends
+// project.created in tx.
 func CreateProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project NewProject, by model.Actor) (CreatedProject, model.Event, error) {
 	return createProject(ctx, tx, ev, project, false, by)
 }
@@ -52,20 +53,20 @@ func createProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project Ne
 	case ranked && !again:
 		return refused(fmt.Errorf("%w: %s", ErrRankOrderHeld, project.Key))
 	}
-	visibility := model.ProjectPublic
-	if again {
-		visibility = model.ProjectPrivate
-	}
 	owner, err := OwnerAllowed(ctx, tx, project.DefaultAssignee)
 	if err != nil {
 		return refused(err)
 	}
+	insert := `insert into projects (key, name, default_assignee) values ($1, $2, $3)`
+	if again {
+		insert = `insert into projects (key, name, default_assignee, visibility) values ($1, $2, $3, 'private')`
+	}
 	var created CreatedProject
-	err = tx.QueryRow(ctx, `
-		insert into projects (key, name, default_assignee, visibility) values ($1, $2, $3, $4)
-		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at
-	`, project.Key, project.Name, owner, visibility).Scan(
-		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions, &created.DefaultAssignee, &created.CreatedAt)
+	var visibility string
+	err = tx.QueryRow(ctx, insert+`
+		returning key, name, gated_steps, default_repo, proven_sessions, default_assignee, created_at, visibility
+	`, project.Key, project.Name, owner).Scan(
+		&created.Key, &created.Name, &created.GatedSteps, &created.DefaultRepo, &created.ProvenSessions, &created.DefaultAssignee, &created.CreatedAt, &visibility)
 	if store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
 		return refused(fmt.Errorf("%w: %s", ErrProjectExists, project.Key))
 	}
