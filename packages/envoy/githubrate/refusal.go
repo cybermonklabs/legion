@@ -47,6 +47,9 @@ func saidRank(kind LimitKind) int {
 }
 
 func ruleMessage(message string) (said LimitKind, permission bool) {
+	if strings.Contains(message, "rate limit") {
+		return SecondaryLimit, false
+	}
 	if isSecondaryRefusalMessage(message) {
 		return SecondaryLimit, false
 	}
