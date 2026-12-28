@@ -244,10 +244,7 @@ export function claimAnswered(
     if (lease.host.kind === "none") return change({ ...lease, previous: undefined, stray: epoch });
     return change({ ...held, epoch }, { kind: "held" }, mail);
   }
-  if (answer.reason === "not_allowed") {
-    if (lease.host.kind === "wish") return deny(lease, true);
-    return change({ ...lease, isRefused: true, readDue: true });
-  }
+  if (answer.reason === "not_allowed") return deny(lease, true);
   return heldByOther(lease, answer.holder, now, random);
 }
 
@@ -268,9 +265,7 @@ export function readAnswered(
     claimedAt: isLast && (!isMine || named.handed_back) ? NEVER : before.claimedAt,
   };
   const isLossOpen = before.holderBy !== undefined && dueWish(lease) === undefined;
-  if (answer.result === "not_allowed") {
-    return lease.host.kind === "wish" ? deny(lease, false) : change({ ...lease, isRefused: true });
-  }
+  if (answer.result === "not_allowed") return deny(lease, false);
   if (answer.result === "no_lease") {
     if (isLossOpen) return toldLost(lease);
     if (lease.epoch !== undefined) {
@@ -298,7 +293,7 @@ export function readAnswered(
   }
   if (lease.leaving !== undefined) return change({ ...lease, epoch }, undefined, "hold");
   if (!mayClaim(lease)) return change({ ...lease, stray: epoch });
-  return change({ ...renewed, host: granted(lease.host) });
+  return change(renewed);
 }
 
 function granted(host: Lease["host"]): Lease["host"] {

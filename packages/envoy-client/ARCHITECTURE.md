@@ -74,7 +74,8 @@ What calls the lease has seven duties, which the lease does not check:
 - It passes on an answer that names no epoch (`superseded`, `claimAgain`, `notAllowed`) only where the epoch it was asked under is the one that the lease holds now.
 
 - It says in `settled` whether the host has answered its open calls and the service the receipts for them.
-  Only the release of a role that the host lets go waits for that; a role that the rights refuse, and an epoch that a late claim brought, go at once.
+  Only the release of a role that the host lets go waits for that, also under an epoch that a late claim brings it meanwhile.
+  A role that the rights refuse, and an epoch that no hold covers, go at once.
 
 - It acts on `mail`: at `hold` it reads the mailbox from the start under the epoch of the lease, and at `lose` it gives the host nothing more.
 
@@ -83,6 +84,7 @@ What calls the lease has seven duties, which the lease does not check:
 
 - Each word of the host is a wish of its own, also the same word again.
   Only a definite answer to a claim that went out for that wish ends it, or `not_allowed`, whichever call brings that.
+  In place of a claim by force that named no epoch and had no answer goes a `read`, and that one ends the wish too where it names another holder.
   Neither the answer to an older claim, nor the word `lost`, nor new rights end it: another session can have taken the role and let it go since the older claim went out, and then nobody would have the role.
 
 - An epoch that a `superseded` or a `not_allowed` has ended never holds again, also where the answer to an older claim still brings it.

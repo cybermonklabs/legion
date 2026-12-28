@@ -914,7 +914,6 @@ describe("the host's request", () => {
     const desk = new Desk().silent("claim").start().silent("release");
     const { open } = desk.lease;
     desk.lease = giveUp(desk.lease, "hand_back");
-    desk.lease = { ...desk.lease, leaving: undefined };
     if (open !== undefined) desk.answer(open).run();
     desk.lease = want(desk.lease, desk.now);
     expect(desk.repeat().since()).toEqual(["claim soft", "hand_back 1", "hand_back 1"]);
@@ -999,5 +998,28 @@ describe("the host's request", () => {
       "claim soft",
     ]);
     expect(desk.told).toEqual(["held", "held"]);
+  });
+
+  test("A1: a refused role goes before its receipts are answered, also one that the host has let go", () => {
+    const refused = { result: "refused", reason: "not_allowed" } as const;
+    const claiming = new Desk().start().silent("claim");
+    claiming.lease = giveUp(connected(claiming.lease, claiming.now), "hand_back");
+    const claimed = new Desk().start().silent("claim");
+    claimed.lease = connected(claimed.lease, claimed.now);
+    claimed.run().lease = giveUp(claimed.lease, "hand_back");
+    expect(nextCall(claiming.lease, claiming.now, false)).toEqual({});
+    claimed.take(claimAnswered(claimed.lease, refused, claimed.now, least));
+    const looking = new Desk().start().silent("read");
+    looking.lease = heartbeat(looking.lease, looking.now);
+    looking.run().lease = giveUp(looking.lease, "hand_back");
+    looking.take(readAnswered(looking.lease, { result: "not_allowed" }, looking.now, least));
+    for (const { lease, now, told } of [claimed, looking]) {
+      expect(nextCall(lease, now, false).call).toEqual({
+        verb: "release",
+        epoch: 1n,
+        mode: "release",
+      });
+      expect(told).toEqual(["held"]);
+    }
   });
 });
