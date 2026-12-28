@@ -1,4 +1,4 @@
--- 20261225052556_close_request_status_rows.up.sql — the daemon's status rows are its admission
+-- 20261228084511_close_request_status_rows.up.sql — the daemon's status rows are its admission
 -- write and its close request alone.
 --
 -- Dispatch alone commits an issue's status: the daemon no longer sets a status back
@@ -18,7 +18,7 @@
 -- next change's todo again when it starts one. A close row this release queued stays a close row
 -- that release writes as done, so let the queued close rows run before the rollback and, after it,
 -- release each issue that release keeps in the workflow while Dispatch shows it done
--- (docs/rollbacks/20261225052556_close_request_status_rows.md). Stop the daemons first.
+-- (docs/rollbacks/20261228084511_close_request_status_rows.md). Stop the daemons first.
 -- internal/store's TestTheCloseRequestMigrationAndItsWayBack runs this block.
 --
 -- begin;
@@ -39,7 +39,7 @@
 -- create trigger status_write_ids_truncate_fence before truncate on status_write_ids
 --   for each statement execute function legion_tree_fence();
 -- delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'close-refused';
--- delete from schema_version where version = 20261225052556;
+-- delete from schema_version where version = 20261228084511;
 -- commit;
 delete from outbox where kind = 'dispatch_status' and payload->>'kind' in ('reassert', 'next-change-todo');
 delete from outbox where kind in ('notice', 'controller_notice') and payload->>'kind' = 'status-reasserted';

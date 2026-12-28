@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const closeRequestRowsVersion = 20261225052556
+const closeRequestRowsVersion = 20261228084511
 
 func TestTheCloseRequestMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
