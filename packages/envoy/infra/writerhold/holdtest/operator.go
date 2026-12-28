@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -75,12 +78,21 @@ func Name(i int) string { return "pvc-" + Pod(i) }
 // each reconnect is decided again under the row's phase at that moment. The connection is closed
 // when the stack's test ends, so one a test leaves open stops reconnecting there.
 func (s *Stack[B, I]) ConnectOperator(context.Context) (*nats.Conn, error) {
-	nc, err := nats.Connect(s.Cluster.URL(), append(s.OperatorCredential(), nats.Name("envoy-infra hold"),
+	nc, err := nats.Connect(strings.Join(s.operatorURLs, ","), append(s.OperatorCredential(), nats.Name("envoy-infra hold"),
 		nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(100*time.Millisecond), nats.Timeout(10*time.Second))...)
 	if err == nil {
 		s.t.Cleanup(nc.Close)
 	}
 	return nc, err
+}
+
+// KeepOperatorOff leaves member i out of the servers each later ConnectOperator dials, its
+// reconnects included, and answers the member, for a test that reloads it. A reload that changes a
+// server's tags or static users closes every client the auth callout admitted there (nats-server's
+// calloutInputsChanged), and a request sent before that client has reconnected fails.
+func (s *Stack[B, I]) KeepOperatorOff(i int) *testnats.Server {
+	s.operatorURLs = slices.Delete(s.Cluster.URLs(), i, i+1)
+	return s.Cluster.Servers[i]
 }
 
 // ProtectedBuckets are the KV buckets whose streams the hold protects by name: the session

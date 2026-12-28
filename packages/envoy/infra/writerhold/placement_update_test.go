@@ -104,9 +104,8 @@ func TestHoldAnUpdateJetStreamCannotPlaceYetIsMadeOncePlacementIsPossible(t *tes
 			h := newHeldStack(t)
 			h.seedProtectedStreams()
 			ctx := context.Background()
+			member := h.s.KeepOperatorOff(2)
 			id, js := h.updateHold(row.deleted...)
-			cluster := h.s.Cluster // its members, for the plant
-			member := cluster.Servers[len(cluster.Servers)-1]
 			config := member.Config(t)
 			require.NoError(t, member.Reload(t, config+"\nserver_tags: [\"!jetstream\"]\n"), "setup: reload with the exclude tag")
 			conn, err := h.s.ConnectOperator(ctx)

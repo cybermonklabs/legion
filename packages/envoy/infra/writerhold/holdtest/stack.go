@@ -88,6 +88,7 @@ type Stack[B any, I any] struct {
 	tokens        *tokenTable
 	pool          *pgxpool.Pool
 	verifyKey     ed25519.PublicKey
+	operatorURLs  []string
 	operatorToken string
 	mintProbe     func(subject string, audience []string, expiry time.Time) string
 	probeToken    string
@@ -225,7 +226,7 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 	// SeedProtectedStreams makes the topology table's streams, whose byte limits each member reserves.
 	cluster := StartCluster(t, keys)
 	s := &Stack[B, I]{Cluster: cluster, Keys: keys, Broker: deps.Broker, ProbeIssuer: deps.ProbeIssuer, t: t, tokens: tokens,
-		pool: deps.Pool, verifyKey: deps.VerifyKey, operatorToken: deps.OperatorToken, mintProbe: deps.MintProbe, probeToken: probe,
+		pool: deps.Pool, verifyKey: deps.VerifyKey, operatorURLs: cluster.URLs(), operatorToken: deps.OperatorToken, mintProbe: deps.MintProbe, probeToken: probe,
 		services: services, protected: protected, schema: schema}
 	// The auth service's hold view reads the broker's tables and shares the first broker process's
 	// floor of the row with its routes, as cmd/cipherd wires one process (deps.HoldView);

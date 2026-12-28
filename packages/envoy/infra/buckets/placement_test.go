@@ -71,6 +71,8 @@ func TestHoldARecreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible(t *testi
 	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRecreate)
 	h.s.HoldWithoutTheSteps(t, id)
 
+	member := h.s.KeepOperatorOff(2)
+
 	// The bucket the recreate makes again: deleted inside the hold, as a recreate stopped after its
 	// delete leaves it, so the recreate's delete finds it gone and goes on to its create.
 	nc, err := h.s.ConnectOperator(ctx)
@@ -86,7 +88,7 @@ func TestHoldARecreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible(t *testi
 		t.Fatalf("setup: delete KV_%s: %v", bus.InterestBucket, err)
 	}
 
-	member, config := excludeOneMember(t, nc, js, h.s.Cluster.Servers)
+	config := excludeFromPlacement(t, nc, js, member)
 
 	stdout := &signalWriter{mark: "JetStream could not place it yet", seen: make(chan struct{})}
 	lifted := make(chan struct{})
@@ -119,14 +121,13 @@ func TestHoldARecreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible(t *testi
 	}
 }
 
-// excludeOneMember reloads the last of members with the server tag "!jetstream"
-// (jsExcludePlacement), which takes it out of placement, and makes a three-copy create of
-// KV_envoy_interests as the operator on nc until JetStream refuses it with code 10005, so the plant
-// has taken; a create placed before the tag took is deleted again, so the bucket is absent after it.
-// It answers the member and its configuration, for the reload that lifts the tag.
-func excludeOneMember(t *testing.T, nc *natsgo.Conn, js natsgo.JetStreamContext, members []*testnats.Server) (*testnats.Server, string) {
+// excludeFromPlacement reloads member with the server tag "!jetstream" (jsExcludePlacement), which
+// takes it out of placement, and makes a three-copy create of KV_envoy_interests as the operator on
+// nc until JetStream refuses it with code 10005, so the plant has taken; a create placed before the
+// tag took is deleted again, so the bucket is absent after it. It answers the member's
+// configuration before the tag, for the reload that lifts it.
+func excludeFromPlacement(t *testing.T, nc *natsgo.Conn, js natsgo.JetStreamContext, member *testnats.Server) string {
 	t.Helper()
-	member := members[len(members)-1]
 	config := member.Config(t)
 	if err := member.Reload(t, config+"\nserver_tags: [\"!jetstream\"]\n"); err != nil {
 		t.Fatalf("setup: reload with the exclude tag: %v", err)
@@ -149,7 +150,7 @@ func excludeOneMember(t *testing.T, nc *natsgo.Conn, js natsgo.JetStreamContext,
 		}
 	})
 	t.Logf("setup: a three-copy create is refused: %v", refused)
-	return member, config
+	return config
 }
 
 // A restore JetStream never places (one member of three out of placement, never put back) runs
@@ -163,6 +164,7 @@ func TestHoldARestoreJetStreamNeverPlacesStopsAtOneLimit(t *testing.T) {
 	ctx := context.Background()
 	id := h.s.Prepare(t, holdrecord.WorkflowBucketsRestore)
 	h.s.HoldWithoutTheSteps(t, id)
+	member := h.s.KeepOperatorOff(2)
 	nc, err := h.s.ConnectOperator(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +182,7 @@ func TestHoldARestoreJetStreamNeverPlacesStopsAtOneLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	member, config := excludeOneMember(t, nc, js, h.s.Cluster.Servers)
+	config := excludeFromPlacement(t, nc, js, member)
 	t.Cleanup(func() { _ = member.Reload(t, config) })
 
 	const limit = 4 * time.Second
