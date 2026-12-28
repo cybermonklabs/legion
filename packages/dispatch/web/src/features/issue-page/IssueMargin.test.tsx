@@ -2866,6 +2866,86 @@ test("the Labels row says a Legion label whose setter Dispatch does not know is 
   }
 });
 
+test("the Labels row says a person's Legion label on a triage issue whose last status change Dispatch does not know is not handed over, and says nothing where a fact it needs is known or the label is not a person's", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  const cases: readonly {
+    readonly name: string;
+    readonly status: IssueDetails["status"];
+    readonly labels: readonly string[];
+    readonly statusSeq: number | null;
+    readonly by: string | null;
+    readonly line: string | null;
+  }[] = [
+    {
+      name: "a person's label, status_seq null",
+      status: "triage",
+      labels: ["bug", "legion"],
+      statusSeq: null,
+      by: "user",
+      line: STATE_LINES.legion_status_move_unknown,
+    },
+    {
+      name: "a person's label, status_seq known",
+      status: "triage",
+      labels: ["bug", "legion"],
+      statusSeq: 3,
+      by: "user",
+      line: null,
+    },
+    {
+      name: "out of triage",
+      status: "todo",
+      labels: ["bug", "legion"],
+      statusSeq: null,
+      by: "user",
+      line: null,
+    },
+    {
+      name: "a session's label",
+      status: "triage",
+      labels: ["bug", "legion"],
+      statusSeq: null,
+      by: "session",
+      line: null,
+    },
+    { name: "no label", status: "triage", labels: ["bug"], statusSeq: null, by: null, line: null },
+    {
+      name: "a label whose setter Dispatch does not know",
+      status: "triage",
+      labels: ["bug", "legion"],
+      statusSeq: null,
+      by: "unknown",
+      line: STATE_LINES.legion_label_unknown,
+    },
+  ];
+  const lines = [STATE_LINES.legion_status_move_unknown, STATE_LINES.legion_label_unknown];
+  try {
+    for (const { name, status, labels, statusSeq, by, line } of cases) {
+      getIssue.mockResolvedValue({
+        ...issue,
+        labels: [...labels],
+        status,
+        status_seq: statusSeq,
+        legion_label_seq: by === "user" || by === "session" ? 4 : null,
+        legion_label_by: by,
+      });
+      const view = renderDetails();
+      try {
+        const row = await waitFor(() => rowAt("labels"));
+        const drawn = lines.filter((words) => within(row).queryByText(words) !== null);
+        expect(drawn, `${name}: the lines under the labels`).toEqual(line === null ? [] : [line]);
+      } finally {
+        view.unmount();
+        getIssue.mockClear();
+      }
+    }
+  } finally {
+    priorities.mockRestore();
+    restore();
+  }
+});
+
 test("Advances opens the priorities' picker with the focus in its search box, and Escape gives the focus back and writes nothing", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();

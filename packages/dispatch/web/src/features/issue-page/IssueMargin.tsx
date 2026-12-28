@@ -92,6 +92,33 @@ export const PARENT_ERROR_ID = "issue-parent-error";
  *  Dispatch does not know which event added it (null means the issue carries no such label). */
 export const LEGION_LABEL_BY_UNKNOWN = "unknown";
 
+function legionLabelLine(
+  issue: Pick<IssueDetails, "status" | "labels" | "status_seq" | "legion_label_by">,
+): string | null {
+  if (issue.legion_label_by === LEGION_LABEL_BY_UNKNOWN) {
+    return STATE_LINES.legion_label_unknown;
+  }
+  const labelled = (issue.labels ?? []).some((label) => label.toLowerCase() === "legion");
+  if (
+    issue.status === "triage" &&
+    labelled &&
+    issue.legion_label_by === "user" &&
+    issue.status_seq === null
+  ) {
+    return STATE_LINES.legion_status_move_unknown;
+  }
+  return null;
+}
+
+function LegionLabelLine({ issue }: { readonly issue: IssueDetails }) {
+  const line = legionLabelLine(issue);
+  return line === null ? null : (
+    <p className={`basis-full text-xs ${pageQuietText}`} data-legion-label-unknown="">
+      {line}
+    </p>
+  );
+}
+
 function closedStoppedNote(
   write: { readonly isClosed: boolean; readonly stopped: boolean },
   what: string,
@@ -378,11 +405,7 @@ export function IssueMarginPanel({
             saving={writes.labels.isPending}
             variant="rail"
           />
-          {issue.legion_label_by === LEGION_LABEL_BY_UNKNOWN ? (
-            <p className={`basis-full text-xs ${pageQuietText}`} data-legion-label-unknown="">
-              {STATE_LINES.legion_label_unknown}
-            </p>
-          ) : null}
+          <LegionLabelLine issue={issue} />
         </Row>
         {}
         {advances.length === 0 ? null : (
