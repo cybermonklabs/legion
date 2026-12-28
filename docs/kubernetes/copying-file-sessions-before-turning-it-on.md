@@ -88,6 +88,7 @@ Its Sandbox goes, and its volume and session go with it, so the controller this 
 
 6. **After the new daemon runs, retry the failed architects.**
    A claim whose recorded session step 4 reported `missing` starts a fresh agent at its next launch: its launcher finds no row of that session, and the daemon posts the loss on the issue ([Selecting the store](selecting-the-store.md#selecting-the-store)).
+   So does a claim that records a session id and no session file, although its session was copied: the import runs before Oh My Pi has made the table `omp_session_files_ids`, Oh My Pi makes it empty, and the launcher looks a session id up in that table alone.
 
    Retry each failed architect with `legion claims retry --claim <token> --operator-token-file <file>`.
    A daemon-launched controller is retried by its keeper; a workflow claim a stop left queued starts fresh when the workflow starts it.

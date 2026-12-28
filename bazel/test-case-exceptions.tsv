@@ -6541,9 +6541,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestThePoolRefusesToRunAsRoot"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestThePoolURLReadsBackToItsSocketDirectory"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestThePoolURLRefusesASocketDirectoryWithAComma"]	300	-
-//packages/daemon/internal/ompsessions:ompsessions_test	go	["TestTitlesLimitsTheHeadToBytesAcrossParts"]	300	-
-//packages/daemon/internal/ompsessions:ompsessions_test	go	["TestTitlesListsTheColumnOrTheContentsTitle"]	300	-
-//packages/daemon/internal/ompsessions:ompsessions_test	go	["TestTitlesReadsTheHeaderOfAnOhMyPiWrittenRow"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestValidInstanceIsTheConnectorsRule"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestValidWriterAudienceIsAProvidersFullResourceName"]	300	-
 //packages/daemon/internal/ompsessions:ompsessions_test	go	["TestWrittenFindsOnlyASessionTheTableHoldsAndWhenItWasWritten"]	300	-

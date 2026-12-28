@@ -135,7 +135,7 @@ func TestStartUnderSQLStorageResumesASessionNamedByItsIDAlone(t *testing.T) {
 		}
 		defer conn.Close(context.Background())
 		for path, at := range rows {
-			if _, err := ompsessions.Import(context.Background(), conn, path, []byte("{}\n"), at); err != nil {
+			if _, err := ompsessions.Import(context.Background(), conn, path, []byte(`{"type":"session","version":3,"id":"`+session+`"}`+"\n"), at); err != nil {
 				t.Fatal(err)
 			}
 		}
