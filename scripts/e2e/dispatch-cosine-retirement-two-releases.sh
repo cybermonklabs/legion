@@ -396,7 +396,7 @@ past_documents reader "$reader_url"
 graph_check
 read_entry_fields
 until_true 420 "the retirement release to log its deferred attempt" \
-  head_logged 'dispatch: the retirement of an index is deferred behind maintenance of its table; trying again later'
+  head_logged 'dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later'
 waited=$((SECONDS - waits_at))
 note "the drop gave up after about ${waited}s behind the maintenance (pgmigrate.IndexBuildLockTimeout is 300s)"
 ((waited >= 240 && waited <= 400)) || fail "the drop gave up after ${waited}s; want about its 300s bound"
