@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net"
 	"net/http"
@@ -45,6 +46,7 @@ func (w *slowWriter) Flush() {
 
 type durationRig struct {
 	handler  http.Handler
+	server   *server
 	observer *accesslog.Observer
 	registry *metrics.Registry
 	clock    *clocktest.Fake
@@ -55,7 +57,7 @@ func newDurationRig(t *testing.T) durationRig {
 	t.Helper()
 	clock := clocktest.Held()
 	registry := metrics.New()
-	handler, _, _ := newTestServer(t, testServerOptions{clock: clock, files: filestest.NewMemory(), documentSocket: true})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{clock: clock, files: filestest.NewMemory(), documentSocket: true})
 	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
 	observer := accesslog.NewObserver(registry, methods)
 	server := httptest.NewUnstartedServer(handler)
@@ -64,7 +66,7 @@ func newDurationRig(t *testing.T) durationRig {
 	}
 	server.Start()
 	testcleanup.Add(t, server.Close)
-	return durationRig{handler: handler, observer: observer, registry: registry, clock: clock, url: server.URL}
+	return durationRig{handler: handler, server: served, observer: observer, registry: registry, clock: clock, url: server.URL}
 }
 
 func (rig durationRig) series(t *testing.T, route, code string) (int64, float64) {
@@ -161,11 +163,16 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 	going := func(prefix string) streamingCase {
 		return func(t *testing.T, rig durationRig, route string) {
 			seedGoingProject(t, rig.handler, "GOS")
-			asked := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", map[string]any{"words": "pelicans", "project": "GOS"}, "alice")
+			asked := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/going-requests", map[string]any{"words": "pelicans", "project": "GOS"}, "alice")
 			if asked.Code != http.StatusCreated {
 				t.Fatalf("ask: %d %s", asked.Code, asked.Body.String())
 			}
 			run := decodeBody[askedRun](t, asked)
+			goingRig := goingRoutesRig{handler: rig.handler, server: rig.server}
+			if frames := goingRig.awaitTerminal(t, run.ID); len(frames) != 1 ||
+				frames[0] != fmt.Sprintf(`1 %s {"code":"%s"}`, contracts.GoingEventError, contracts.GoingErrorNoModelConfigured) {
+				t.Fatalf("the record holds %v, want the one no-model-configured frame", frames)
+			}
 			rig.requireTimedAtItsLastWrite(t, route, "4xx", prefix+"00000000-0000-4000-8000-000000000000/stream", "alice")
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", prefix+run.ID+"/stream", "alice")
 		}
@@ -212,7 +219,6 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			rig.requireTimedAtItsLastWrite(t, route, "4xx", owner+"/artifacts/"+file.Slug+"/versions/9", "alice")
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", bySlug(owner, file), "alice")
 		},
-		"GET /api/v1/going/requests/{id}/stream": going("/api/v1/going/requests/"),
 		"GET /api/v2/going-requests/{id}/stream": going("/api/v2/going-requests/"),
 		"GET /api/v1/asks/{id}/rewrites/stream":  rewriteDraft("/api/v1/asks/"),
 		"GET /api/v2/asks/{id}/rewrites/stream":  rewriteDraft("/api/v2/asks/"),

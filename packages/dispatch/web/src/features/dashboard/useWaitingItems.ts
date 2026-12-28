@@ -229,10 +229,18 @@ export interface WaitingView {
   readonly loaded: boolean;
 }
 
-export function useWaitingItems(issueKey: string): WaitingView {
+export interface WaitingOptions {
+  readonly fullIssue?: boolean;
+  readonly trees?: boolean;
+}
+
+export function useWaitingItems(
+  issueKey: string,
+  { fullIssue = false, trees = false }: WaitingOptions = {}
+): WaitingView {
   const whoAmI = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data;
   const viewer = whoAmI?.login;
-  const issue = useQuery({ ...issueQuery(issueKey), ...EVENT_FRESH }).data;
+  const issue = useQuery({ ...issueQuery(issueKey, fullIssue), ...EVENT_FRESH }).data;
   const asks = useQuery({ ...issueOpenAsksQuery(issueKey), ...EVENT_FRESH }).data;
   const decisions = useQuery({ ...issueDecisionsQuery(issueKey, true), ...EVENT_FRESH }).data;
   const changeDocuments = useMemo(
@@ -246,7 +254,7 @@ export function useWaitingItems(issueKey: string): WaitingView {
       ...EVENT_FRESH,
     })),
   });
-  const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH }).data;
+  const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH }).data;
   const replies = useQuery({ ...dashboardRepliesQuery(issueKey), ...EVENT_FRESH }).data;
   const loaded =
     whoAmI !== undefined &&

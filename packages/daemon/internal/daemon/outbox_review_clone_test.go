@@ -84,7 +84,7 @@ func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 	other := liveClaim(2, otherToken, rig.sup.deps.PluginContract)
 	other.Token, other.Project, other.Tree, other.Issue, other.Role = otherToken, "legion", "LEGION-209", "LEGION-209", claim.RoleImplementer
 	other.State = supervise.StateIdle
-	machine, _, err := createPinnedForTest(t, rig.sup, t.Context(), other, "")
+	machine, _, err := createPinnedForTest(t, rig.sup, t.Context(), other)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +148,7 @@ func TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Key, Issue: issue.Key, Role: role, State: supervise.StateQueued}, "")
+		machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Key, Issue: issue.Key, Role: role, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -172,11 +172,11 @@ func TestCustomReviewWorkKeepsTheWorkspaceUntilItsClaimRetires(t *testing.T) {
 		if _, err := os.Stat(retired); err != nil {
 			t.Fatalf("a live review claim's issue lost its retired clone %s: %v", retired, err)
 		}
-		if err := machine.Handle(ctx, supervise.RequestStop{Claim: machine.Claim().Token, By: supervise.SuspendedByOperator}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestStop{Claim: machine.Claim().Token, By: supervise.AskedByOperator}); err != nil {
 			t.Fatal(err)
 		}
-		if got := machine.Claim().State; got != supervise.StateRetired {
-			t.Fatalf("stopped custom review claim is %s, want retired", got)
+		if got := machine.Claim().State; got != supervise.StateQueued {
+			t.Fatalf("stopped custom review claim is %s, want queued, its session ended", got)
 		}
 	}
 	if err := runner.execute(ctx, row); err != nil || removals != 1 {
