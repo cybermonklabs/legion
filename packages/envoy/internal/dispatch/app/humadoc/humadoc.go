@@ -73,8 +73,10 @@ func Build(version int, inputs Inputs) (Part, error) {
 		served = append(served, operation)
 	}
 
-	// Every type is in the registry now, so the pass finishes each schema before an advised answer
-	// copies one.
+	// The pass finishes the schemas that the registry holds when it runs, so the two that the document
+	// itself names are in it first, and an advised answer copies a finished one.
+	b.hold(routing.ErrorBody{})
+	registry.Schema(inputs.Sets.WriteRecipients, true, "")
 	routing.FinishSchemas(registry, version, inputs.Sets)
 	if err := b.readComponents(inputs.Sets.WriteRecipients); err != nil {
 		return Part{}, err

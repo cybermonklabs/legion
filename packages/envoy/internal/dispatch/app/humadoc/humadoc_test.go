@@ -210,12 +210,12 @@ func requireJSON(t *testing.T, what string, got json.RawMessage, want string) {
 
 type exportQuery struct {
 	Format string `query:"format"`
-	Rows   int    `query:"rows" required:"true" min:"1" max:"50"`
+	Limit  int    `query:"limit" required:"true" min:"1" max:"50"`
 }
 
 // TestTheHumaPartStatesWhatTheDecoderLeavesOut states an operation whose own handler parses its
-// query, whose bounds and requirement come from the struct's tags, and an upload that takes no
-// JSON body.
+// query, so that a limit has the bounds of its own tags, which the decoder takes from the list
+// bounds and refuses on a field; and an upload that takes no JSON body.
 func TestTheHumaPartStatesWhatTheDecoderLeavesOut(t *testing.T) {
 	set := routing.NewSet("exports", routing.Policy{NoSession: true})
 	routing.Declare(set, routing.Operation[struct{}, noteOutput]{
@@ -251,7 +251,7 @@ func TestTheHumaPartStatesWhatTheDecoderLeavesOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireJSON(t, "the undecoded query", read.Parameters, `[{"name":"format","in":"query","schema":{"type":"string"}},
-		{"name":"rows","in":"query","required":true,"schema":{"type":"integer","minimum":1,"maximum":50}}]`)
+		{"name":"limit","in":"query","required":true,"schema":{"type":"integer","minimum":1,"maximum":50}}]`)
 	var upload struct {
 		Body struct {
 			Content map[string]json.RawMessage `json:"content"`
@@ -262,5 +262,68 @@ func TestTheHumaPartStatesWhatTheDecoderLeavesOut(t *testing.T) {
 	}
 	if len(upload.Body.Content) != 1 || upload.Body.Content["multipart/form-data"] == nil {
 		t.Errorf("the upload states the bodies %s, want multipart/form-data alone", part.Paths["/api/v2/exports"]["post"])
+	}
+}
+
+// TestTheHumaPartStatesBytesByTheirMediaTypesAlone states an operation that answers bytes and one
+// that streams: each media type is stated with no schema, and nothing of the schema or the
+// Content-Type header that Huma derives from the output type is left.
+func TestTheHumaPartStatesBytesByTheirMediaTypesAlone(t *testing.T) {
+	set := routing.NewSet("files", routing.Policy{NoSession: true})
+	routing.Declare(set, routing.Operation[routing.In[struct{}, struct{}], routing.Raw]{
+		Huma: huma.Operation{Method: http.MethodGet, Path: "/files/raw", Description: "Read a file."},
+	})
+	routing.Declare(set, routing.Operation[routing.In[struct{}, struct{}], routing.Stream]{
+		Huma: huma.Operation{Method: http.MethodGet, Path: "/files/stream", Description: "Follow a file."},
+	})
+	inputs := testInputs()
+	inputs.Operations = nil
+	mediaTypes := []string{"application/json", "text/event-stream"}
+	for index, facts := range set.Operations() {
+		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Responses: []routing.ResponseEntry{
+			{Status: http.StatusOK, Description: "The file.", ContentTypes: mediaTypes[index : index+1]},
+		}})
+	}
+	part, err := Build(2, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, path := range []string{"/api/v2/files/raw", "/api/v2/files/stream"} {
+		var read struct {
+			Responses json.RawMessage `json:"responses"`
+		}
+		if err := json.Unmarshal(part.Paths[path]["get"], &read); err != nil {
+			t.Fatal(err)
+		}
+		requireJSON(t, path, read.Responses, `{"200":{"description":"The file.","content":{"`+mediaTypes[index]+`":{}}},"default":`+defaultRefusal+`}`)
+	}
+}
+
+// TestTheDocumentsOwnSchemasKeepTodaysRules builds a part whose operations name neither a write's
+// recipients nor the plain refusal: the two schemas that the document adds follow the rules of the
+// version as every other does, open in /api/v1 with no keyword and closed in /api/v2.
+func TestTheDocumentsOwnSchemasKeepTodaysRules(t *testing.T) {
+	for version, closed := range map[int]string{1: "", 2: `"additionalProperties":false,`} {
+		inputs := testInputs()
+		inputs.Operations = nil
+		part, err := Build(version, inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, members := range map[string]string{
+			"WriteRecipients": `"properties":{"known":{"type":"boolean"}},"required":["known"]`,
+			"ErrorBody":       `"properties":{"code":{"type":"string"},"error":{"type":"string"}},"required":["code","error"]`,
+		} {
+			var schema map[string]json.RawMessage
+			if err := json.Unmarshal(part.Schemas[name], &schema); err != nil {
+				t.Fatal(err)
+			}
+			delete(schema, "description")
+			stated, err := json.Marshal(schema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireJSON(t, name, stated, `{"type":"object",`+closed+members+`}`)
+		}
 	}
 }
