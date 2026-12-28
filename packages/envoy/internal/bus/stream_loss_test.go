@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -35,22 +36,37 @@ func TestStreamLossMemoryChecksAnOlderMessageAfterANewerPulledMessageIsIntact(t 
 	}
 }
 
-func TestStreamLossMemoryOverItsCapDropsItsOldestMessagesButTheOneReadNext(t *testing.T) {
+func TestStreamLossMemoryOverItsCapDropsItsOldestMessagesAndCountsThem(t *testing.T) {
 	t.Parallel()
-	stored := func(second int) storedEnd { return storedEnd{seq: uint64(second), time: time.Unix(int64(second), 0)} }
-	l := &streamLosses{streamID: "stream", unchecked: []storedEnd{stored(1), stored(2), stored(3)}}
-	var want []uint64
-	for second := 4; len(l.pulled) < rememberedMost-1; second++ {
-		l.pulled, want = append(l.pulled, stored(second)), append(want, uint64(second))
+	start := time.Unix(1_000, 0)
+	stored := func(second int) storedEnd {
+		return storedEnd{seq: uint64(second), time: start.Add(time.Duration(second) * time.Second)}
 	}
-	l.take("stream", stored(100))
-	var kept []uint64
-	for _, message := range l.unchecked[1:] {
-		kept = append(kept, message.seq)
+	seconds := func(from, to int) (messages []storedEnd) {
+		for second := from; second <= to; second++ {
+			messages = append(messages, stored(second))
+		}
+		return messages
 	}
-	slices.Sort(kept)
-	if l.unchecked[0].seq != 1 || !slices.Equal(kept, want) {
-		t.Fatalf("the memory holds %d and then %v, want 1, the one that is read next, and then the newest %v", l.unchecked[0].seq, kept, want)
+	l := &streamLosses{streamID: "stream", unread: []storedEnd{stored(3), stored(2), stored(1)}}
+	for _, tc := range []struct {
+		pulled             []storedEnd
+		after              time.Duration
+		newest, oldest, of int
+	}{
+		{pulled: seconds(4, rememberedMost+2), newest: rememberedMost + 2, oldest: 3, of: 2},
+		{pulled: seconds(101, 103), after: 59 * time.Second, newest: 103, oldest: 6},
+		{after: time.Minute, newest: 103, oldest: 6, of: 3},
+		{after: 3 * time.Minute, newest: 103, oldest: 6},
+	} {
+		l.pulled = tc.pulled
+		if logged := l.take("stream", storedEnd{}, start.Add(tc.after)); logged != tc.of {
+			t.Errorf("%s after the first line the memory has %d messages to log as dropped unread, want %d: one line a minute, for all since the last", tc.after, logged, tc.of)
+		}
+		newestFirst := slices.IsSortedFunc(l.unread, func(a, b storedEnd) int { return b.time.Compare(a.time) })
+		if len(l.unread) != rememberedMost || !newestFirst || l.unread[0] != stored(tc.newest) || l.unread[rememberedMost-1] != stored(tc.oldest) {
+			t.Fatalf("the memory holds %v, want the %d newest messages, from %d down to %d", l.unread, rememberedMost, tc.newest, tc.oldest)
+		}
 	}
 }
 
@@ -58,13 +74,13 @@ func TestStreamLossMemoryIsEmptiedByAnotherStreamAndNotByTheFirstOneRead(t *test
 	t.Parallel()
 	stored := func(seq uint64) storedEnd { return storedEnd{seq: seq, time: time.Unix(int64(seq), 0)} }
 	l := &streamLosses{pulled: []storedEnd{stored(7)}}
-	l.take("stream", stored(9))
-	if !slices.Equal(l.unchecked, []storedEnd{stored(7)}) {
-		t.Fatalf("after the first read of the stream the memory checks %v, want the message pulled before it, at 7", l.unchecked)
+	l.take("stream", stored(9), time.Now())
+	if !slices.Equal(l.unread, []storedEnd{stored(7)}) {
+		t.Fatalf("after the first read of the stream the memory reads %v, want the message pulled before it, at 7", l.unread)
 	}
-	l.take("another stream", stored(2))
-	if len(l.unchecked) != 0 || !slices.Equal(l.pulled, []storedEnd{stored(2)}) {
-		t.Fatalf("after the read of another stream the memory checks %v and holds %v, want none of the first stream's messages", l.unchecked, l.pulled)
+	l.skipped = 1
+	if logged := l.take("another stream", stored(2), time.Now()); len(l.unread) != 0 || logged != 0 || !slices.Equal(l.pulled, []storedEnd{stored(2)}) {
+		t.Fatalf("after the read of another stream the memory reads %v, holds %v and logs %d as dropped, want none of the first stream's messages", l.unread, l.pulled, logged)
 	}
 }
 
@@ -139,22 +155,27 @@ func TestACallWithTimeToSpareStopsWaitingForACheckThatNeverAnswers(t *testing.T)
 	}
 }
 
+type withoutPauses struct{ clock.Clock }
+
+func (withoutPauses) Sleep(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+
 func TestALossOfManyRememberedMessagesIsOneLossBesideAnEarlierOne(t *testing.T) {
 	t.Parallel()
 	const remembered = 20
 	for _, tc := range []struct {
 		name          string
-		checksBefore  int
+		readsBefore   int
 		oldestIsKnown bool
 	}{
 		{name: "messages follow the loss at once"},
-		{name: "nothing follows the loss until two checks have found it", checksBefore: 2},
+		{name: "nothing follows the loss until two reads of the stream have shown it", readsBefore: 2},
 		{name: "another listener's record names the loss by its oldest message", oldestIsKnown: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			uri, logs := testnats.URL(t), captureLogs()
 			owner, consumers := streamOwner(t, uri), sessionListener(t, uri, logs.logger)
+			consumers.losses.clock = withoutPauses{clock.Real()}
 			ctx, heard := testwait.Context(t), make(chan time.Time, 2*lossesMost)
 			consumers.SetStreamLossObserver(func(first time.Time) { heard <- first })
 			store := func(body string) storedEnd {
@@ -171,6 +192,7 @@ func TestALossOfManyRememberedMessagesIsOneLossBesideAnEarlierOne(t *testing.T) 
 				if err != nil {
 					t.Fatalf("read the stream: %v", err)
 				}
+				consumers.awaitNoWalk(t)
 				return state
 			}
 			store("survives both losses")
@@ -192,7 +214,7 @@ func TestALossOfManyRememberedMessagesIsOneLossBesideAnEarlierOne(t *testing.T) 
 				consumers.rememberPulled(message.seq, message.time)
 			}
 			lose()
-			for range tc.checksBefore {
+			for range tc.readsBefore {
 				read()
 			}
 			afterLater := store("stored after the later loss")
@@ -200,17 +222,11 @@ func TestALossOfManyRememberedMessagesIsOneLossBesideAnEarlierOne(t *testing.T) 
 				store("fills the lost sequences")
 			}
 			if tc.oldestIsKnown {
-				if err := consumers.learnLoss(ctx, lost[0].time); err != nil {
+				if err := consumers.learn(ctx, consumers.losses.streamID, lost[0].time); err != nil {
 					t.Fatalf("learn of the later loss by its oldest message: %v", err)
 				}
 			}
-			state, l := read(), &consumers.losses
-			for checks := 1; len(l.unchecked) > 0 || len(l.pulled) > 1; checks++ {
-				if checks > remembered {
-					t.Fatalf("after %d checks the memory still holds %d messages unchecked and %d for the next check", checks, len(l.unchecked), len(l.pulled))
-				}
-				state = read()
-			}
+			state := read()
 			if known, want := consumers.carriedLosses(), []string{recordTime(earlier.time), recordTime(lost[remembered-1].time)}; !slices.Equal(known, want) {
 				t.Errorf("the listener knows the losses %v, want the earlier one and the later one once, by its newest message: %v", known, want)
 			}
@@ -266,42 +282,5 @@ func TestTheOldestOfSeventeenLossesStaysForgotten(t *testing.T) {
 	}
 	if lines := logs.recordsWithMsg(t, "the listener forgets the oldest of the stream's losses, since it keeps no more"); len(lines) != 1 {
 		t.Errorf("the listener logged that it forgets a loss %d times, want once, also when another message of that loss is learned: %v", len(lines), lines)
-	}
-}
-
-func TestTheEndOfAReadWhoseCheckGotNoPlaceIsRemembered(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	owner, consumers := streamOwner(t, uri), sessionListener(t, uri, nil)
-	ctx := testwait.Context(t)
-	store := func(body string) {
-		t.Helper()
-		publishStored(t, owner, contracts.LegacyAgentSubject("ses_no_place"), body)
-	}
-	store("survives the loss")
-	lose := loseBackTo(t, uri)
-	store("the end of the read whose check gets no place")
-
-	start := time.Now()
-	held := clocktest.New(start)
-	consumers.losses.clock = held
-	consumers.losses.checking <- struct{}{}
-	read := consumers.joinStreamRead()
-	if _, err := read.wait(ctx); err != nil {
-		t.Fatalf("read the stream: %v", err)
-	}
-	held.AwaitArmedAt(t, "the end of the check's wait for its place", start.Add(lossCheckWait))
-	held.Set(start.Add(lossCheckWait))
-	testwait.Receive(t, "the check to give up its place", read.checked)
-	testwait.Receive(t, "the place that the test took", consumers.losses.checking)
-	consumers.losses.clock = nil
-
-	lose()
-	store("stored after the loss")
-	if _, err := consumers.checkedState(ctx, consumers.joinStreamRead(), 0); err != nil {
-		t.Fatalf("read the stream after the loss: %v", err)
-	}
-	if losses := consumers.carriedLosses(); len(losses) != 1 {
-		t.Fatalf("the listener knows the losses %v, want the one: it had read the lost message as the stream's end", losses)
 	}
 }

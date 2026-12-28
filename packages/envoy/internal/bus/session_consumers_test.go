@@ -3296,7 +3296,8 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 			hold := testnats.StartReplyHold(t, url)
 			var consumers *SessionConsumers
 			var sendsUntilCut atomic.Int32
-			options := answered(t, WithStreamSubjectsRefresh(time.Hour), WithPullClock(clocktest.Held()), withBeforeRequestSend(func() {
+			waitsForTheCheck := WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now())))
+			options := answered(t, waitsForTheCheck, WithStreamSubjectsRefresh(time.Hour), WithPullClock(clocktest.Held()), withBeforeRequestSend(func() {
 				if sendsUntilCut.Add(-1) != 0 {
 					return
 				}
@@ -3373,7 +3374,6 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 				})
 				consumers.SetCreateFault(func(name string) error {
 					if name == counter {
-						consumers.losses.checking <- struct{}{}
 						sendsUntilCut.Store(1)
 					}
 					return nil
@@ -3384,9 +3384,6 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 			err = call()
 			consumers.SetInfoFault(nil)
 			consumers.SetCreateFault(nil)
-			if row.restart {
-				testwait.Receive(t, "the check's slot that the count's create took", consumers.losses.checking)
-			}
 			if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) ||
 				!strings.Contains(err.Error(), consumerAPI("CREATE", counter)) {
 				t.Fatalf("the narrowing call returned %v; want the counting consumer %s's unsent create loss", err, counter)

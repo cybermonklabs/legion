@@ -168,7 +168,7 @@ func sessionConsumersOn(client *Client, inactiveThreshold time.Duration, logger 
 		pullHeartbeat:     min(sessionPullHeartbeat, pullExpires/2),
 		pullClock:         client.pullClock,
 		logger:            cmp.Or(logger, client.log()),
-		losses:            streamLosses{checking: make(chan struct{}, 1), pulled: make([]storedEnd, 0, rememberedMost)},
+		losses:            streamLosses{learning: make(chan struct{}, 1), pulled: make([]storedEnd, 0, rememberedMost)},
 	}
 	if client.consumerNames == consumernames.ModeFresh {
 		s.fresh = newFreshSessions(s)

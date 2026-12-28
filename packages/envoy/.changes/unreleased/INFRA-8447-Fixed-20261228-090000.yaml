@@ -10,11 +10,13 @@ body: |-
   and their stop lines give the reason `stream_loss`. The listener writes one WARN line for each loss,
   `the stream lost its newest messages`. The records on `notifications.envoy.resume.<session id>`
   carry two new fields, `consumer_created` and `losses`; an older listener ignores them. A loss stays
-  hidden where no listener involved had seen the lost messages, and for one more look where the hub
-  answers too slowly for the check. Where a relay restart drops a topic from a consumer that stood
-  past the stream's end, the listener now writes the WARN line `listener left a topic out of the
-  session's consumer filter` with the number of messages it passes over; before, it counted none
-  there and wrote no line.
+  hidden where no listener involved had seen the lost messages. A listener reads the messages it
+  remembers again one at a time, in the background; where the hub takes more than about a second for
+  each answer, it drops the oldest unread and writes the WARN line `the listener dropped messages that
+  it had no time to read again, so it misses a loss that only they show`, at most once a minute.
+  Where a relay restart drops a topic from a consumer that stood past the stream's end, the listener
+  now writes the WARN line `listener left a topic out of the session's consumer filter` with the
+  number of messages it passes over; before, it counted none there and wrote no line.
 time: 2026-12-28T09:00:00Z
 custom:
   Issue: INFRA-8447

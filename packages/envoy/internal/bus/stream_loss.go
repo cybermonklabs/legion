@@ -16,13 +16,14 @@ import (
 )
 
 const (
-	lossCheckWait   = time.Second
-	lossRereadPause = 250 * time.Millisecond
-	lossReadsAtOnce = 4
-	lossLife        = 72 * time.Hour
-	lossesMost      = 16
-	rememberedMost  = 65
-	lossRestartsFor = 10 * time.Minute
+	lossCheckWait      = time.Second
+	lossReadWait       = 5 * time.Second
+	lossRereadPause    = 250 * time.Millisecond
+	lossLife           = 72 * time.Hour
+	lossesMost         = 16
+	rememberedMost     = 65
+	lossUnreadLogEvery = time.Minute
+	lossRestartsFor    = 10 * time.Minute
 
 	callsAfterAKeep         = 13
 	callsAfterAFreshStart   = 14
@@ -45,17 +46,21 @@ func (l streamLoss) reaches(at time.Time) bool {
 }
 
 type streamLosses struct {
-	clock     clock.Clock
-	checking  chan struct{}
-	unchecked []storedEnd
+	clock    clock.Clock
+	learning chan struct{}
 
-	mu       sync.Mutex
-	streamID string
-	pulled   []storedEnd
-	second   int64
-	known    []streamLoss
-	dropped  time.Time
-	learned  func(first time.Time)
+	mu            sync.Mutex
+	streamID      string
+	pulled        []storedEnd
+	second        int64
+	unread        []storedEnd
+	walk          chan struct{}
+	skipped       int
+	skippedLogged time.Time
+	knownOf       string
+	known         []streamLoss
+	dropped       time.Time
+	learned       func(first time.Time)
 }
 
 // SetStreamLossObserver has learned called with the stored time of the first message after each loss
@@ -78,27 +83,32 @@ func (s *SessionConsumers) rememberPulled(seq uint64, stored time.Time) {
 	}
 	if len(l.pulled) == rememberedMost {
 		l.pulled = slices.Delete(l.pulled, 1, 2)
+		l.skipped++
 	}
 	l.pulled, l.second = append(l.pulled, message), second
 }
 
-func (l *streamLosses) take(streamID string, end storedEnd) {
+// take hands the messages remembered since the last read of the stream to the walk, and answers how many
+// were dropped unread and are to be logged now.
+func (l *streamLosses) take(streamID string, end storedEnd, now time.Time) (skipped int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.streamID != "" && l.streamID != streamID {
-		l.unchecked, l.pulled, l.known, l.dropped = nil, l.pulled[:0], nil, time.Time{}
+		l.unread, l.pulled, l.skipped = nil, l.pulled[:0], 0
 	}
 	l.streamID = streamID
-	for _, message := range slices.Backward(l.pulled) {
-		l.unchecked = append(l.unchecked, message)
-	}
-	if len(l.unchecked) > rememberedMost {
-		slices.SortFunc(l.unchecked[1:], func(a, b storedEnd) int { return b.time.Compare(a.time) })
-		l.unchecked = l.unchecked[:rememberedMost]
+	l.unread = append(l.unread, l.pulled...)
+	slices.SortFunc(l.unread, func(a, b storedEnd) int { return b.time.Compare(a.time) })
+	if over := len(l.unread) - rememberedMost; over > 0 {
+		l.unread, l.skipped = l.unread[:rememberedMost], l.skipped+over
 	}
 	if l.pulled = l.pulled[:0]; end.seq > 0 {
 		l.pulled = append(l.pulled, end)
 	}
+	if l.skipped > 0 && now.Sub(l.skippedLogged) >= lossUnreadLogEvery {
+		skipped, l.skipped, l.skippedLogged = l.skipped, 0, now
+	}
+	return skipped
 }
 
 func (s *SessionConsumers) checkedState(ctx context.Context, read *streamRead, callsAfter int) (sessionStreamState, error) {
@@ -127,66 +137,92 @@ func (c *Client) readClock(ctx context.Context) clock.Clock {
 	return c.ownClock()
 }
 
-func (s *SessionConsumers) checkLosses(streamID string, end storedEnd) {
+func (s *SessionConsumers) lossReadsWithin(wait time.Duration) (context.Context, context.CancelFunc) {
 	clk := cmp.Or(s.losses.clock, s.client.ownClock())
-	ctx, cancel := clock.WithShownTimeout(clk, context.WithValue(context.Background(), readClockKey{}, clk), lossCheckWait)
+	return clock.WithShownTimeout(clk, context.WithValue(context.Background(), readClockKey{}, clk), wait)
+}
+
+func (s *SessionConsumers) checkLosses(streamID string, end storedEnd) {
+	ctx, cancel := s.lossReadsWithin(lossCheckWait)
 	defer cancel()
-	l := &s.losses
+	if skipped := s.losses.take(streamID, end, s.client.ownClock().Now()); skipped > 0 {
+		s.logger.Warn("the listener dropped messages that it had no time to read again, so it misses a loss that only they show",
+			slog.Int("messages", skipped), slog.String("stream_id", streamID))
+	}
+	s.learnFromLane(ctx, streamID)
 	select {
-	case l.checking <- struct{}{}:
-		defer func() { <-l.checking }()
+	case <-s.joinWalk():
 	case <-ctx.Done():
-		if end.seq > 0 {
-			s.rememberPulled(end.seq, end.time)
-		}
-		return
-	}
-	l.take(streamID, end)
-	var last StoredMessage
-	var err error
-	var lane sync.WaitGroup
-	lane.Go(func() { last, err = s.client.lastStoredMessageOnce(ctx, SessionResumeSubjectPrefix+">") })
-	firstErr := s.findFirst(ctx)
-	if firstErr == nil {
-		s.checkRemembered(ctx)
-	}
-	lane.Wait()
-	var record SessionResumeRecord
-	if firstErr != nil || err != nil || json.Unmarshal(last.Data, &record) != nil || record.StreamID != streamID {
-		return
-	}
-	for _, at := range record.Losses {
-		_ = s.learnLoss(ctx, timeOf(at))
 	}
 }
 
-func (s *SessionConsumers) checkRemembered(ctx context.Context) {
-	l := &s.losses
-	for len(l.unchecked) > 0 {
-		batch := l.unchecked[:min(lossReadsAtOnce, len(l.unchecked))]
-		var stored [lossReadsAtOnce]storedEnd
-		var errs [lossReadsAtOnce]error
-		var reads sync.WaitGroup
-		for i, message := range batch {
-			reads.Go(func() { stored[i], errs[i] = s.client.storedAt(ctx, message.seq) })
-		}
-		reads.Wait()
-		for i, message := range batch {
-			lost, err := errs[i] == nil && !stored[i].time.Equal(message.time), errs[i]
-			if errors.Is(err, nats.ErrMsgNotFound) {
-				lost, err = s.endedBelow(ctx, message.seq)
-			}
-			if err == nil && lost {
-				err = s.learnLoss(ctx, message.time)
-			}
-			if err != nil {
-				return
-			}
-			if l.unchecked = l.unchecked[1:]; lost {
-				return
-			}
+func (s *SessionConsumers) learnFromLane(ctx context.Context, streamID string) {
+	var record SessionResumeRecord
+	var lost []time.Time
+	last, err := s.client.lastStoredMessageOnce(ctx, SessionResumeSubjectPrefix+">")
+	if err == nil && json.Unmarshal(last.Data, &record) == nil && record.StreamID == streamID {
+		for _, at := range record.Losses {
+			lost = append(lost, timeOf(at))
 		}
 	}
+	_ = s.learn(ctx, streamID, lost...)
+}
+
+// joinWalk starts a walk where none runs. The channel closes when the walk finds a loss, or ends.
+func (s *SessionConsumers) joinWalk() <-chan struct{} {
+	l := &s.losses
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.walk == nil {
+		l.walk = make(chan struct{})
+		go s.walkUnread()
+	}
+	return l.walk
+}
+
+// walkUnread reads the remembered messages again, the newest first, until none is left or a read gets no
+// answer. It reads one at a time: nats-server lets no write into the stream while a read of a stored
+// message loads its block, and reads beside each other hold a write up for longer.
+func (s *SessionConsumers) walkUnread() {
+	l := &s.losses
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for len(l.unread) > 0 {
+		streamID, message := l.streamID, l.unread[0]
+		l.mu.Unlock()
+		lost, err := s.checkRemembered(streamID, message)
+		l.mu.Lock()
+		if err != nil {
+			break
+		}
+		if i := slices.Index(l.unread, message); i >= 0 {
+			l.unread = slices.Delete(l.unread, i, i+1)
+		}
+		if lost {
+			close(l.walk)
+			l.walk = make(chan struct{})
+		}
+	}
+	close(l.walk)
+	l.walk = nil
+}
+
+func (s *SessionConsumers) checkRemembered(streamID string, message storedEnd) (lost bool, err error) {
+	ctx, cancel := s.lossReadsWithin(lossReadWait)
+	defer cancel()
+	stored, err := s.client.storedAt(ctx, message.seq)
+	gone := errors.Is(err, nats.ErrMsgNotFound)
+	if err != nil && !gone || err == nil && stored.time.Equal(message.time) {
+		return false, err
+	}
+	ctx, cancelConfirm := s.lossReadsWithin(lossReadWait)
+	defer cancelConfirm()
+	if gone {
+		if lost, err := s.endedBelow(ctx, message.seq); !lost {
+			return false, err
+		}
+	}
+	return true, s.learn(ctx, streamID, message.time)
 }
 
 func (s *SessionConsumers) endedBelow(ctx context.Context, seq uint64) (bool, error) {
@@ -199,6 +235,36 @@ func (s *SessionConsumers) endedBelow(ctx context.Context, seq uint64) (bool, er
 	}
 	info, err = s.client.leaderStreamInfo(ctx, nil)
 	return err == nil && info.State.LastSeq < seq, err
+}
+
+// learn adds the losses of the messages stored at those times. The walk and a read of the lane can both
+// learn, and each builds on the losses known so far, so they take turns, and only a learner changes them.
+func (s *SessionConsumers) learn(ctx context.Context, streamID string, lost ...time.Time) error {
+	l := &s.losses
+	select {
+	case l.learning <- struct{}{}:
+		defer func() { <-l.learning }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	l.mu.Lock()
+	past := l.streamID != streamID
+	if !past && l.knownOf != streamID {
+		l.knownOf, l.known, l.dropped = streamID, nil, time.Time{}
+	}
+	l.mu.Unlock()
+	if past {
+		return nil
+	}
+	if err := s.findFirst(ctx); err != nil {
+		return err
+	}
+	for _, at := range lost {
+		if err := s.learnLoss(ctx, at); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // findFirst asks for the first message after the newest loss while it has none. No other loss lacks
@@ -271,9 +337,9 @@ func (s *SessionConsumers) learnLoss(ctx context.Context, at time.Time) error {
 		l.known = slices.Delete(l.known, 0, 1)
 	}
 	l.mu.Unlock()
-	s.logger.Warn("the stream lost its newest messages", slog.Time("lost_message_stored_at", at), slog.Uint64("first_seq_after_loss", first.seq), slog.String("stream_id", l.streamID))
+	s.logger.Warn("the stream lost its newest messages", slog.Time("lost_message_stored_at", at), slog.Uint64("first_seq_after_loss", first.seq), slog.String("stream_id", l.knownOf))
 	if forgets {
-		s.logger.Warn("the listener forgets the oldest of the stream's losses, since it keeps no more", slog.Time("lost_message_stored_at", oldest.at), slog.String("stream_id", l.streamID))
+		s.logger.Warn("the listener forgets the oldest of the stream's losses, since it keeps no more", slog.Time("lost_message_stored_at", oldest.at), slog.String("stream_id", l.knownOf))
 	}
 	s.tellFirst(first)
 	return nil
@@ -284,7 +350,7 @@ func (s *SessionConsumers) carriedLosses() (carried []string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for _, loss := range l.known {
-		if now.Sub(loss.at) < lossLife {
+		if l.knownOf == l.streamID && now.Sub(loss.at) < lossLife {
 			carried = append(carried, recordTime(loss.at))
 		}
 	}
@@ -315,7 +381,7 @@ func (s *SessionConsumers) judge(read sessionStreamState, past bool, seq uint64,
 	l, now := &s.losses, s.client.ownClock().Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.streamID != read.id {
+	if l.knownOf != read.id {
 		return judged
 	}
 	for _, loss := range l.known {
