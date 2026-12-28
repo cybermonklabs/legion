@@ -54,7 +54,7 @@ func TestAWriteTooLargeWithItsImageLinksIsStoredWithoutThem(t *testing.T) {
 			t.Fatalf("the write = %v, want it taken", err)
 		}
 	}
-	const asked, answers = ":::ask{#flip urgency=\"med\" multiple=\"false\" state=\"open\"}\n", "\n- Ship: Release it\n- Hold: Wait for review\n:::\n"
+	const asked, answers = ":::ask{#flip urgency=\"med\" multiple=\"false\"}\n", "\n- Ship: Release it\n- Hold: Wait for review\n:::\n"
 	filler := strings.Repeat("a", pmdoc.MaxDocumentBytes-len(linked)-len(asked)-len(answers)-100) + "\n\n"
 	question := strings.TrimSpace(strings.Repeat("Ship? ", 40))
 	for _, write := range []struct {
