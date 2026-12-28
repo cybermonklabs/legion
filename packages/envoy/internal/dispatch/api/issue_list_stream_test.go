@@ -560,7 +560,6 @@ func TestAListingByRouteStatusStartsItsBoundBeforeItAsksForTheSessions(t *testin
 		case asked <- time.Now():
 		default:
 		}
-		time.Sleep(100 * time.Millisecond)
 		_, _ = io.WriteString(w, "[]")
 	}))
 	testcleanup.Add(t, listener.Close)

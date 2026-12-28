@@ -488,8 +488,6 @@ func pairsWithin(deviation, half float64) int {
 	return pairs
 }
 
-// studentUpper995 is the 99.5th percentile of Student's t with that many degrees of freedom, by the
-// Cornish-Fisher expansion, which is within 0.001 of it from 19 degrees on.
 func studentUpper995(degrees int) float64 {
 	const (
 		z  = 2.5758293
