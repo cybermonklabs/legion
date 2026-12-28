@@ -264,6 +264,11 @@ func (c *Consumers) logWakeTrustRefusal(ctx context.Context, err error) {
 	c.spec.Logger.LogAttrs(ctx, slog.LevelError, "intake: project wake intake refused", attrs...)
 }
 
+// projectWakeRetryCap is the longest wait between two retries of the project durable, and the
+// bound of one retry. A retry is no message's work, so a message's ack wait does not bound it: its
+// trust transaction, name record and broker calls may wait as long as boot's do.
+const projectWakeRetryCap = 30 * time.Second
+
 func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) error {
 	if p := c.projectWake.Load(); p != nil {
 		return c.consumeConsumer(ctx, p.consumer, p.progress, handlers)
@@ -282,7 +287,7 @@ func (c *Consumers) runProjectWake(ctx context.Context, handlers []Handler) erro
 		project, err := c.retryProjectWake(ctx)
 		if err != nil {
 			c.logWakeTrustRefusal(ctx, err)
-			delay = min(2*delay, 30*time.Second)
+			delay = min(2*delay, projectWakeRetryCap)
 		} else {
 			delay = initial
 		}
@@ -300,7 +305,7 @@ func (c *Consumers) retryProjectWake(ctx context.Context) (*projectWake, error) 
 		}
 		c.waitingForWakeTrustMount = false
 	}
-	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), c.spec.AckWait)
+	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), projectWakeRetryCap)
 	defer cancel()
 	stream, err := c.js.Stream(work, notificationStream)
 	if err != nil {
