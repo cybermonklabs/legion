@@ -1376,7 +1376,6 @@ test("switching readers leaves an offscreen linked card where the reader put it 
     await page.mouse.wheel(0, 960);
     await expect.poll(() => margin.evaluate((el) => el.scrollTop)).toBeGreaterThan(650);
     await nextFrames(page);
-    const top = await margin.evaluate((el) => el.scrollTop);
     await expect(linkedCard).not.toBeInViewport();
     const locations = await page.evaluateHandle(() => {
       const moves: { before: number; after: number }[] = [];
@@ -1389,7 +1388,11 @@ test("switching readers leaves an offscreen linked card where the reader put it 
       return moves;
     });
     // Drive the same native method once, then clear the control before changing readers.
-    await margin.evaluate((el) => el.scrollTo({ top: el.scrollTop - 10 }));
+    const top = await margin.evaluate((el) => {
+      const before = el.scrollTop;
+      el.scrollTo({ top: before - 10 });
+      return before;
+    });
     expect(await locations.jsonValue()).toEqual([{ before: top, after: top - 10 }]);
     await margin.evaluate((el, value) => { el.scrollTop = value; }, top);
     await nextFrames(page);

@@ -548,19 +548,24 @@ test("each line of a wrapped title opens the editor and shares its focus ring @p
       await page.setViewportSize({ width, height: 900 });
       await page.evaluate(() => document.fonts.ready);
       const title = await heading.evaluate((node) => {
-        const style = getComputedStyle(node);
-        const measure = document.createElement("canvas").getContext("2d");
-        if (!measure) throw new Error("No title measurement");
-        measure.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-        const available = node.clientWidth - 8;
-        const sample = "Verify the release window and preserve the selected discussion during a change of reader. ";
-        const words = sample.repeat(12).split(" ");
-        let text = "";
-        for (const word of words) {
-          text = `${text} ${word}`.trim();
-          if (measure.measureText(text).width >= available * 2.25) break;
+        const label = node.querySelector("span");
+        if (label === null) throw new Error("The title has no painted label");
+        const previous = label.textContent;
+        const range = document.createRange();
+        const words = "Verify the release window and preserve the selected discussion during a change of reader. ".repeat(12).trim().split(" ");
+        try {
+          let text = "";
+          for (const word of words) {
+            text = text === "" ? word : `${text} ${word}`;
+            label.textContent = text;
+            range.selectNodeContents(label);
+            const lines = new Set(Array.from(range.getClientRects(), (rect) => rect.top));
+            if (lines.size === 3) return text;
+          }
+          throw new Error("The seed could not produce a three-line title");
+        } finally {
+          label.textContent = previous;
         }
-        return text;
       });
       await patchIssue(issue.key, { title });
       await page.goto(address);
@@ -580,7 +585,13 @@ test("each line of a wrapped title opens the editor and shares its focus ring @p
         const range = document.createRange();
         range.selectNodeContents(span);
         const ring = getComputedStyle(button, "::after");
-        const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0);
+        const widestByLine = new Map<number, DOMRect>();
+        for (const rect of range.getClientRects()) {
+          if (rect.width > (widestByLine.get(rect.top)?.width ?? 0)) {
+            widestByLine.set(rect.top, rect);
+          }
+        }
+        const rects = [...widestByLine.values()].sort((a, b) => a.top - b.top);
         return {
           focus: ring.boxShadow,
           height: Number.parseFloat(ring.height),
