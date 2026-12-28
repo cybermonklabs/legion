@@ -8,12 +8,12 @@ type (
 )
 
 // WithFenceStep returns ctx carrying step in the Legion fence's slot, which every transaction this
-// pool opens under ctx, or a context derived from it, takes before it commits (BeforeCommit), ahead
-// of the request-write steps and the commit mark (WithBeforeRequestWriteCommit, WithBeforeCommit), so
-// a transaction the fence refuses marks no key committed. The API puts the step of a Legion daemon's
-// write here (legion.TransactionStep); WithBeforeRequestWriteCommit, WithoutRequestWriteCommit,
-// WithBeforeCommit and WithoutBeforeCommit leave it as it is. A second call replaces the step of the
-// first.
+// pool opens under ctx, or a context derived from it, takes before it commits (BeforeCommit), but a
+// ReadSnapshot, which is read-only and takes none, ahead of the request-write steps and the commit
+// mark (WithBeforeRequestWriteCommit, WithBeforeCommit), so a transaction the fence refuses marks no
+// key committed. The API puts the step of a Legion daemon's write here (legion.TransactionStep);
+// WithBeforeRequestWriteCommit, WithoutRequestWriteCommit, WithBeforeCommit and WithoutBeforeCommit
+// leave it as it is. A second call replaces the step of the first.
 func WithFenceStep(ctx context.Context, step BeforeCommit) context.Context {
 	return context.WithValue(ctx, fenceStepKey{}, step)
 }

@@ -2074,8 +2074,8 @@ func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
 }
 
 // WithBeforeRequestWriteCommit adds a step on every transaction a store.Pool opens under ctx or a
-// context derived from it, after the fence's step (WithFenceStep) and before ordinary steps. Steps
-// in this slot run in installation order. An independent side effect must use
+// context derived from it, but a ReadSnapshot, after the fence's step (WithFenceStep) and before
+// ordinary steps. Steps in this slot run in installation order. An independent side effect must use
 // WithoutRequestWriteCommit to omit them without removing ordinary steps.
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
@@ -2090,8 +2090,9 @@ func WithoutRequestWriteCommit(ctx context.Context) context.Context {
 
 // WithBeforeCommit returns ctx carrying step in the ordinary steps' slot, which every transaction
 // this pool opens under ctx, or a context derived from it, takes before it commits (BeforeCommit),
-// after the fence's step (WithFenceStep) and the request-write steps. A keyed write marks its
-// Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go).
+// but a ReadSnapshot, which is read-only and takes none, after the fence's step (WithFenceStep) and
+// the request-write steps. A keyed write marks its Idempotency-Key committed this way, in the
+// transaction of the write itself (api/request_keys.go).
 // A step already in the slot stays: it runs first, then step, and the first error ends the commit,
 // so a layer that installs its step inside another's keeps both; the fence's slot stays as it is.
 // A transaction already failed when its caller commits it skips the steps: pgx answers that
