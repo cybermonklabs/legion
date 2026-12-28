@@ -529,7 +529,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Only a test process takes the deadline override, never a real deployment; its setting row owns the accepted forms, and a build's `settings` subcommand prints the settings that build takes.
   A test waiting for a complete pass uses its own give-up moment rather than letting a short loop period interrupt that pass.
 
-- Every pass also records itself in `ci_reconcile_passes`, which is that line in a table anyone can read a day later, and one thing the line does not carry: how the pass ended.
+- Every pass also records itself in `ci_reconcile_passes`, which is that line in a table anyone can read a day later, and two things the line does not carry: how the pass ended, and the heads it owed a CI read.
   The pass writes its row when it starts, with its process's `server_processes` instance id and the moment it started, and fills the rest in when it ends: the end time, four counts its line carries (`rest_requests`, the line's `requests`; `records`; `heads`; and `heads_known`, the line's `heads_unread`) and how it ended (`complete`, `deadline`, `rate_limit` or `cancelled`, which are the whole set the column's check allows).
   `heads_known` keeps its name and now counts the heads a pass took up, the line's `heads_unread`, where the release before counted the open heads its listing knew.
   The columns the release before this one also filled — the GraphQL queries and points, the REST reads answered `304`, the heads read over REST and the cursor — belong to the open pull request listing that release walked, and this release leaves them null: the release before still writes them while the two serve side by side, and no answer reads them.

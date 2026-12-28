@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -15,17 +14,17 @@ const (
 	horizonObserveEvery = 5 * time.Second
 )
 
-func (s *server) registerInstruments(registry *metrics.Registry, set roles.Set) {
+func (s *server) registerInstruments(registry *metrics.Registry) {
 	if registry == nil {
 		return
 	}
 	registry.NewGaugeSetFunc(socketsGauge,
 		"Open WebSocket connections by kind: live, the GET /ws/live sockets from their upgrade to their close, a refused one waiting for its page's close reply included; document, the document sockets from their upgrade to their close, a refused one included",
 		s.openSockets)
-	if s.deps.Store == nil || !set.Has(roles.API) && !set.Has(roles.Worker) {
-		return
-	}
-	registry.NewGaugeFunc(horizonLagSeconds,
+}
+
+func (s *server) startHorizonObserver() {
+	s.deps.Metrics.NewGaugeFunc(horizonLagSeconds,
 		"Seconds the oldest observation of the event log's safe horizon has waited to be proven, in whole seconds: how long the oldest open event write has held every live reader of the event log back; 0 when none waits",
 		func() int64 { return int64(s.horizon().Lag() / time.Second) })
 	s.horizonObserver.Go(s.observeHorizon)

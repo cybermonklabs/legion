@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -113,8 +114,9 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 	}
 	_, natsURL := testnats.Start(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		NATSURL: natsURL,
-		Env:     map[string]string{"DISPATCH_TEST_DB_SAMPLE_INTERVAL": "1s", "DISPATCH_TEST_DB_SIZE_INTERVAL": "1s"},
+		NATSURL:     natsURL,
+		SettleDelay: time.Hour,
+		Env:         map[string]string{"DISPATCH_TEST_DB_SAMPLE_INTERVAL": "1s", "DISPATCH_TEST_DB_SIZE_INTERVAL": "1s"},
 	})
 	process.waitHealthy(t)
 	for p := range scale.projects {
@@ -156,10 +158,16 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 			t.Fatalf("session %d's comment on %s: %s", i, key, commented)
 		}
 	}
-	for _, document := range documents {
+	for i, document := range documents {
 		editor := process.openEditorAs(t, document.login, document.artifactID, "before\n")
 		defer editor.Close()
+		if i == 0 {
+			replaceText(t, editor, "before", "after")
+		}
 	}
+	testwait.Eventually(t, "the edit's round trip on /metrics", func() bool {
+		return metricSample(t, scrapeMetrics(t, process), `envoy_dispatch_room_round_trip_seconds_count{outcome="applied"}`) > 0
+	})
 	awaitDatabaseReads(t, process)
 	return scrapeNewSeries(t, ctx, process.url("/metrics"))
 }

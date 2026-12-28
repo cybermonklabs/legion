@@ -1133,7 +1133,7 @@ type RouteMux interface {
 // Wait blocks until every keyed write's handler, every delivery a handler detached from its
 // request (a broadcast's recipients) and the comment lists' warm-up (WarmCommentLists) have
 // settled, and until the hub, every live socket (and every subscription it ran), the relay, the
-// horizon's observer (registerInstruments) and the test hooks' listener have ended. Call it only
+// horizon's observer (StartHorizonObserver) and the test hooks' listener have ended. Call it only
 // after lifetime has been cancelled and before the database pool closes.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
@@ -1165,6 +1165,7 @@ func (s *server) background() Background {
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
+		StartHorizonObserver: s.startHorizonObserver,
 	}
 }
 
@@ -1233,6 +1234,11 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
+	// StartHorizonObserver registers the gauge of the safe horizon's lag and starts the loop that
+	// observes the horizon for it, which ends with the server's lifetime (startHorizonObserver).
+	// Only a process whose roles open the horizon's pool calls it, once, on a server registered
+	// with a Store and a metrics registry.
+	StartHorizonObserver func()
 }
 
 func (s *server) waitBackground() {
@@ -1503,7 +1509,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
 	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
-	s.registerInstruments(deps.Metrics, set)
+	s.registerInstruments(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)

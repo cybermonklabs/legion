@@ -52,7 +52,8 @@ func TestHorizonLagRisesWhileAnOlderWriterHoldsAndClears(t *testing.T) {
 	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 	horizonClock := clocktest.New(start)
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{metrics: registry, horizonClock: horizonClock})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{metrics: registry, horizonClock: horizonClock})
+	served.background().StartHorizonObserver()
 	lag := func() int64 {
 		t.Helper()
 		read, ok := gaugeOf(t, registry, horizonLagSeconds, "")
