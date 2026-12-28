@@ -309,7 +309,7 @@ const roleNamespaceDrain = 2 * time.Second
 
 var roleDrainBound = roleNamespaceDrain
 
-var coverAdminDir = mountAdminDir
+var coverAdminDir = mountEmptyReadOnlyDir
 
 const (
 	roleDrainEmptied = "the role's namespace emptied"
@@ -317,6 +317,10 @@ const (
 )
 
 const RoleInitSetupFailedExit = 71
+
+const RoleLeftExit = 1
+
+var ErrRoleLeft = errors.New("role-init: it cannot tell that nothing of the role still runs")
 
 func (c RoleInitConfig) validate() error {
 	if err := c.RoleCover.validate("role-init"); err != nil {

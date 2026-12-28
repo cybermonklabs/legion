@@ -119,10 +119,6 @@ func (w *cutWindow) touch(minutes int) {
 	w.h.GitHub.Edit(20, func(pull *mergewindowtest.Pull) { pull.UpdatedAt = cutAt(minutes) })
 }
 
-// envelope is the payload the intake takes for e: for a `pull_request` event, the listener's own
-// (contracts.GithubEnvelope) over the webhook body GitHub sends for p, which cuts a long body and
-// carries the inputs of the whole one; with noInputs, without them, as a listener of an earlier
-// release sends it.
 func (w *cutWindow) envelope(t *testing.T, id string, e cutEvent, p cutPull) map[string]string {
 	t.Helper()
 	head := w.heads[p.head]
@@ -383,7 +379,7 @@ func TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt(t *testing.T) {
 			event:  &cutEvent{kind: "pr", action: "auto_merge_enabled", at: 1},
 			intake: []string{commits},
 			head:   cutHead{issue: "LINK-1", read: false, complete: false}, first: cutFree, writes: [2]int{1, 0},
-			reads:  []string{pulls, commits}},
+			reads: []string{pulls, commits}},
 		{name: "a cut auto-merge at a head whose push GitHub refused the commit list of", before: committed,
 			after: with(committed, func(p *cutPull) {
 				p.head, p.commits = "xb", []string{"feat: more of the work\n\nDispatch: LINK-3"}

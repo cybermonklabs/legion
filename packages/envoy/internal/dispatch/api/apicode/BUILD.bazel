@@ -1,5 +1,9 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# scripts/search-measure/dispatch_read_test reads this list, so that a 5xx code added
+# here cannot quietly become a refusal that client never tries again.
+exports_files(["codes.go"])
+
 go_library(
     name = "apicode",
     srcs = glob(

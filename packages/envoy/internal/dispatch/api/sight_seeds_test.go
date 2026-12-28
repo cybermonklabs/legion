@@ -53,6 +53,7 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 	tour.publishRoleHolderSessionSet(t, issue, tourSessionHolders(issue))
 	created := dispatchRequest(t, tour.handler, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": sightHidden, "title": "A finished HIDDEN issue", "spec": "# Spec\n\nHIDDEN's finished passage.",
+		"labels": []string{"HIDDEN-area"},
 	}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("file HIDDEN's finished issue: %d %s", created.Code, created.Body.String())
@@ -115,7 +116,6 @@ func seedHiddenReads(t *testing.T, tour *routeTour, f *sightFixture) {
 			t.Fatalf("propose HIDDEN's constraint: %d %s", state.Code, state.Body.String())
 		}
 	}
-	fillCoverageCounts(t, tour.database)
 	for path, body := range map[string]string{
 		"/api/v1/comments/" + f.hidden.comment: "A remark on HIDDEN, corrected.",
 		"/api/v1/messages/" + f.hidden.message: "A note on HIDDEN, corrected.",

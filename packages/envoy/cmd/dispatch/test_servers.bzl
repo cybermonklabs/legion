@@ -9,6 +9,7 @@ STAMPED = {
     "dispatch_test_decisions_b": ("envoy-dispatch-decisions-b", "decisions-build-b"),
     "dispatch_test_merge_group_cancel": ("envoy-dispatch-merge-group-cancel", "6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c"),
     "dispatch_test_nats_down": ("envoy-dispatch-nats-down", "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"),
+    "dispatch_test_worker_alone": ("envoy-dispatch-worker-alone", "a10ea10ea10ea10ea10ea10ea10ea10ea10ea10e"),
 }
 
 SERVER_TAG = "testhooks"

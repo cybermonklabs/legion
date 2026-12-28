@@ -126,7 +126,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 			return fmt.Errorf("read the inbox: %w", err)
 		}
 		defer endReadOnly(importCtx, importer)
-		_, err = importer.Exec(importCtx, `set transaction snapshot '`+snapshot+`'`)
+		_, err = importer.Exec(importCtx, `set transaction snapshot `+store.QuoteLiteral(snapshot))
 		done()
 		if err != nil {
 			return fmt.Errorf("import the inbox read's snapshot: %w", err)

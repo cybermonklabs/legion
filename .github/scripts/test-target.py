@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+from contextlib import ExitStack
 from decimal import Decimal, InvalidOperation
 import hashlib
 import json
@@ -8,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import stat
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -21,6 +23,11 @@ INT32_MAX = 2**31 - 1
 INT64_MAX = 2**63 - 1
 MAX_DURATION_SECONDS = 315_576_000_000
 GENERATED_LOG_MARKER = "Generated test.log (if the file is not UTF-8, then this may be unreadable):"
+TEST_STATUSES = {
+    "NO_STATUS", "PASSED", "FLAKY", "TIMEOUT", "FAILED", "INCOMPLETE", "REMOTE_FAILURE", "FAILED_TO_BUILD",
+    "TOOL_HALTED_BEFORE_TESTING",
+}
+STRATEGIES = {"linux-sandbox", "processwrapper-sandbox", "worker", "local", "remote"}
 
 
 def write_json(path, value):
@@ -93,6 +100,37 @@ def check(args):
     check_checkout(args.tested_checkout, args.output, request_at(args.output))
 
 
+def cache(args):
+    sha = request_at(args.output)["tested_sha"]
+    repository = os.environ["GITHUB_REPOSITORY"]
+
+    def ask(path):
+        return json.loads(subprocess.check_output(["gh", "api", f"repos/{repository}/{path}"], text=True))
+
+    def heads_at_the_commit(branch):
+        return (
+            isinstance(branch, dict) and isinstance(branch.get("name"), str) and branch["name"] != ""
+            and isinstance(branch.get("commit"), dict) and branch["commit"].get("sha") == sha
+        )
+
+    branches = ask(f"commits/{sha}/branches-where-head")
+    if not isinstance(branches, list) or not all(map(heads_at_the_commit, branches)):
+        raise ValueError(f"GitHub answered with no list of branches whose head is {sha}")
+    use = bool(branches)
+    if not use:
+        comparison = ask(f"compare/main...{sha}?per_page=1")
+        standing = comparison.get("status") if isinstance(comparison, dict) else None
+        if standing not in ("ahead", "behind", "diverged", "identical"):
+            raise ValueError(f"GitHub did not say where {sha} stands against main")
+        use = standing in ("behind", "identical")
+    write_json(args.output / "cache.json", {"tested_sha": sha, "shared_cache": use})
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        output.write(f"use={str(use).lower()}\n")
+    print(f"shared build cache for {sha}: " + (
+        "used" if use else f"not used, since the commit is neither the head of a branch of {repository} nor on main"
+    ))
+
+
 def run(args):
     request = request_at(args.output)
     check_checkout(args.tested_checkout, args.output, request)
@@ -148,13 +186,13 @@ def run(args):
     )
     (args.output / "testlogs-path").write_text(logs.strip() + "\n")
     command = [
-        "bazel", "test", "--config=ci",
+        "bazel", "test", "--config=ci", "--nocache_test_results",
         f"--build_metadata=COMMIT_SHA={request['tested_sha']}",
         f"--build_metadata=WORKFLOW_COMMIT_SHA={request['workflow_sha']}",
         "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion",
         f"--build_event_json_file={args.output / 'bep.json'}",
         "--build_event_json_file_path_conversion=false",
-        "--remote_download_outputs=all",
+        "--remote_download_minimal", "--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$", "--jobs=64",
         *request["labels"],
     ]
     write_json(args.output / "command.json", command)
@@ -284,8 +322,6 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
         or identity not in completed[(label, configuration)]
     ):
         raise ValueError("missing configured/completed Go result binding")
-    if result.get("cachedLocally") or result.get("executionInfo", {}).get("cachedRemotely"):
-        raise ValueError("Go result was reused, not executed")
     root = report_root(destination / "test.xml")
     if generated_wrapper(root):
         raise ValueError("Bazel-generated wrapper is not native Go case evidence")
@@ -369,7 +405,165 @@ def bind_go_cases(checkout, label, destination, identity, result, producer, conf
     return len(passed), events_path
 
 
-def retain_unverified_reports(output, logs, labels, errors):
+def diagnostic_path(relative):
+    parts = list(relative.parts)
+    while parts and (
+        parts[0] == "test_attempts"
+        or re.fullmatch(r"(?:shard_[1-9][0-9]*_of_[1-9][0-9]*(?:_run_[1-9][0-9]*_of_[1-9][0-9]*)?|run_[1-9][0-9]*_of_[1-9][0-9]*)", parts[0])
+    ):
+        parts.pop(0)
+    return len(parts) > 1 and (
+        parts[0] == "test.outputs" or re.fullmatch(r"attempt_[1-9][0-9]*\.outputs", parts[0])
+        or (
+            parts[0] == "test.outputs_manifest"
+            or re.fullmatch(r"attempt_[1-9][0-9]*\.outputs_manifest", parts[0])
+        ) and len(parts) == 2 and parts[1] in {"MANIFEST", "ANNOTATIONS", "ANNOTATIONS.pb"}
+    )
+
+
+def diagnostic_identity(label, relative):
+    identity = {"label": label}
+    for part in relative.parts:
+        match = re.fullmatch(r"shard_([1-9][0-9]*)_of_[1-9][0-9]*(?:_run_([1-9][0-9]*)_of_[1-9][0-9]*)?", part)
+        if match:
+            identity["shard"] = int(match[1])
+            if match[2]:
+                identity["run"] = int(match[2])
+        match = re.fullmatch(r"run_([1-9][0-9]*)_of_[1-9][0-9]*", part)
+        if match:
+            identity["run"] = int(match[1])
+        match = re.fullmatch(r"attempt_([1-9][0-9]*)\.(?:log|xml|outputs|outputs_manifest)", part)
+        if match:
+            identity["attempt"] = int(match[1])
+        if part in {"test.outputs", "test.outputs_manifest"} or re.fullmatch(r"attempt_[1-9][0-9]*\.outputs(?:_manifest)?", part):
+            break
+    return identity
+
+
+def retain_diagnostic(output, logs, label, source, destination, identity, item=None):
+    package, target = label[2:].split(":")
+    root = logs / package / target
+    relative = source.relative_to(logs)
+    source.relative_to(root)
+    if any(part in {".", ".."} for part in relative.parts) or any(
+        (logs / parent).is_symlink() for parent in (relative, *relative.parents)
+    ) or not source.resolve().is_relative_to(root):
+        raise ValueError(f"unsafe diagnostic source: {source}")
+    if not stat.S_ISREG(source.stat().st_mode):
+        raise ValueError(f"diagnostic source is not a regular file: {source}")
+    destination_relative = destination.relative_to(output)
+    if (
+        destination.exists() or destination.is_symlink()
+        or any((output / parent).is_symlink() for parent in destination_relative.parents)
+        or not destination.resolve().is_relative_to(output)
+    ):
+        raise ValueError(f"diagnostic destination collision or escape: {destination_relative}")
+    digest = hashlib.sha256()
+    size = 0
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as handles:
+        source_directory = os.open(logs, directory_flags)
+        handles.callback(os.close, source_directory)
+        for part in relative.parent.parts:
+            source_directory = os.open(part, directory_flags, dir_fd=source_directory)
+            handles.callback(os.close, source_directory)
+        destination_directory = os.open(output, directory_flags)
+        handles.callback(os.close, destination_directory)
+        for part in destination_relative.parent.parts:
+            try:
+                os.mkdir(part, dir_fd=destination_directory)
+            except FileExistsError:
+                pass
+            destination_directory = os.open(part, directory_flags, dir_fd=destination_directory)
+            handles.callback(os.close, destination_directory)
+        created = False
+        try:
+            descriptor = os.open(
+                destination.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o666, dir_fd=destination_directory,
+            )
+            with os.fdopen(descriptor, "wb") as retained:
+                created = True
+                descriptor = os.open(
+                    source.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=source_directory,
+                )
+                with os.fdopen(descriptor, "rb") as original:
+                    if not stat.S_ISREG(os.fstat(original.fileno()).st_mode):
+                        raise ValueError(f"diagnostic source is not a regular file: {source}")
+                    while chunk := original.read(65536):
+                        retained.write(chunk)
+                        digest.update(chunk)
+                        size += len(chunk)
+            if item is not None:
+                if item.get("digest") and digest.hexdigest() != item["digest"]:
+                    raise ValueError(f"diagnostic differs from BEP output digest: {source}")
+                if "length" in item and size != item["length"]:
+                    raise ValueError(f"diagnostic differs from BEP output length: {source}")
+        except (OSError, ValueError):
+            if created:
+                os.unlink(destination.name, dir_fd=destination_directory)
+            raise
+    return {
+        "label": label, "source": relative.as_posix(), "report": destination_relative.as_posix(),
+        "identity": identity, "evidence": "UNVERIFIED", "size_bytes": size, "sha256": digest.hexdigest(),
+    }
+
+
+def retain_bound_diagnostics(output, logs, labels, results, errors):
+    retained = []
+    pending = {}
+    for label in labels:
+        package, target = label[2:].split(":")
+        for identity, result in results.get(label, []):
+            for item in result.get("testActionOutput", []):
+                name = item.get("name", "")
+                if not (
+                    name in {
+                        "test.outputs", "test.outputs_manifest",
+                        "test.outputs_manifest__ANNOTATIONS", "test.outputs_manifest__ANNOTATIONS.pb",
+                        "test.outputs_manifest__MANIFEST", "test.outputs__outputs.zip",
+                    }
+                    or name.startswith(("test.outputs/", "test.outputs_manifest/"))
+                ):
+                    continue
+                try:
+                    if any(part in {"", ".", ".."} for part in name.split("/")):
+                        raise ValueError(f"unsafe diagnostic name: {name}")
+                    uri = urlsplit(item.get("uri", ""))
+                    decoded = unquote(uri.path)
+                    if (
+                        uri.scheme != "file" or uri.netloc or uri.query or uri.fragment
+                        or not decoded.startswith("/") or ".." in decoded.split("/") or "." in decoded.split("/")
+                        or logs is None
+                    ):
+                        raise ValueError(f"missing or nonlocal diagnostic: {name}")
+                    source = Path(decoded)
+                    relative = source.relative_to(logs / package / target)
+                    if not diagnostic_path(relative):
+                        raise ValueError(f"diagnostic outside test.outputs representation: {name}")
+                    destination = output / "diagnostics" / source.relative_to(logs)
+                    pending.setdefault(destination, []).append((label, source, identity, item))
+                except (OSError, ValueError) as error:
+                    errors.append(f"{label}: cannot retain {name}: {error}")
+    for destination, sources in pending.items():
+        if len(sources) != 1:
+            errors.append(f"diagnostic destination collision: {destination.relative_to(output)}")
+            continue
+        label, source, result_identity, item = sources[0]
+        identity = {"label": label}
+        if result_identity.get("configuration", {}).get("id"):
+            identity["configuration"] = result_identity["configuration"]
+        for key in ("run", "shard", "attempt"):
+            if key in result_identity:
+                identity[key] = result_identity[key]
+        try:
+            retained.append(retain_diagnostic(output, logs, label, source, destination, identity, item))
+        except (OSError, ValueError) as error:
+            errors.append(f"{label}: cannot retain diagnostic {source}: {error}")
+    return retained
+
+
+def retain_unverified_reports(output, logs, labels, errors, diagnostic_errors):
     retained = []
     if logs is None:
         return retained
@@ -378,41 +572,49 @@ def retain_unverified_reports(output, logs, labels, errors):
         relative_root = Path(package) / target
         root = logs / relative_root
         if any((logs / parent).is_symlink() for parent in (relative_root, *relative_root.parents)):
+            diagnostic_errors.append(f"{label}: cannot retain diagnostics through a target symlink")
             continue
         try:
             if not root.resolve().is_relative_to(logs) or not root.is_dir():
                 continue
             for directory, directories, files in os.walk(root, followlinks=False, onerror=lambda error: errors.append(f"{label}: cannot retain diagnostics: {error}")):
                 directory = Path(directory)
+                within_outputs = any(
+                    part == "test.outputs" or re.fullmatch(r"attempt_[1-9][0-9]*\.outputs", part)
+                    for part in directory.relative_to(root).parts
+                )
+                for name in directories:
+                    if (directory / name).is_symlink() and (
+                        within_outputs or name in {"test.outputs", "test.outputs_manifest"}
+                        or re.fullmatch(r"attempt_[1-9][0-9]*\.outputs(?:_manifest)?", name)
+                    ):
+                        diagnostic_errors.append(f"{label}: cannot retain diagnostic directory symlink: {directory / name}")
                 directories[:] = sorted(
                     name for name in directories
                     if not (directory / name).is_symlink()
                     and (
-                        name == "test_attempts"
+                        within_outputs or name in {"test_attempts", "test.outputs", "test.outputs_manifest"}
+                        or re.fullmatch(r"attempt_[1-9][0-9]*\.outputs(?:_manifest)?", name)
                         or re.fullmatch(r"(?:shard_[1-9][0-9]*_of_[1-9][0-9]*(?:_run_[1-9][0-9]*_of_[1-9][0-9]*)?|run_[1-9][0-9]*_of_[1-9][0-9]*)", name)
                     )
                 )
                 for name in sorted(files):
                     source = directory / name
+                    diagnostic = diagnostic_path(source.relative_to(root))
                     if not (
-                        name in {"test.log", "test.xml"}
+                        diagnostic or name in {"test.log", "test.xml"}
                         or directory.name == "test_attempts" and re.fullmatch(r"attempt_[1-9][0-9]*\.(?:log|xml)", name)
-                    ) or source.is_symlink():
+                    ):
                         continue
                     try:
-                        resolved = source.resolve()
-                        if not resolved.is_relative_to(root) or not resolved.is_file():
-                            continue
                         relative = source.relative_to(logs)
                         destination = output / "unverified-reports" / relative
-                        destination.parent.mkdir(parents=True, exist_ok=True)
-                        shutil.copyfile(source, destination)
-                        retained.append({
-                            "label": label, "source": relative.as_posix(),
-                            "report": destination.relative_to(output).as_posix(), "evidence": "UNVERIFIED",
-                        })
+                        retained.append(retain_diagnostic(
+                            output, logs, label, source, destination,
+                            diagnostic_identity(label, source.relative_to(root)),
+                        ))
                     except (OSError, ValueError) as error:
-                        errors.append(f"{label}: cannot retain {source}: {error}")
+                        (diagnostic_errors if diagnostic else errors).append(f"{label}: cannot retain {source}: {error}")
         except (OSError, ValueError) as error:
             errors.append(f"{label}: cannot retain diagnostics: {error}")
     return retained
@@ -487,7 +689,7 @@ def read_bep_event(line):
     if "code" in finished.get("exitCode", {}):
         bep_integer(finished["exitCode"]["code"], "exitCode code", INT32_MIN, INT32_MAX)
     summary = event.get("testSummary", {})
-    for name in ("totalRunCount", "runCount", "shardCount"):
+    for name in ("totalRunCount", "runCount", "shardCount", "totalNumCached"):
         if name in summary:
             bep_integer(summary[name], f"testSummary {name}", 0, INT32_MAX)
     result = event.get("testResult", {})
@@ -526,10 +728,52 @@ def read_bep_event(line):
     return event
 
 
+def attempt_lines(label, summary, attempts, records):
+    """A line for each result the BEP holds of a label, and one for the results it lacks.
+
+    Each value is a number, a word of a fixed set or UNKNOWN; no text of a BEP or a report is printed.
+    A BEP message leaves out a flag that is false, so a flag is unknown only where its message is absent or empty.
+    The runner name of a cache hit is no known strategy: it does not say how the test was confined.
+    """
+    def number(value):
+        return value if type(value) is int and 1 <= value <= INT32_MAX else "UNKNOWN"
+
+    def known(value, words):
+        return value if value in words else "UNKNOWN"
+
+    def flag(message, name):
+        return "UNKNOWN" if not message else "yes" if message.get(name) else "no"
+
+    runs = number(summary.get("runCount", 1)) if summary else "UNKNOWN"
+    shards = max(1, summary.get("shardCount", 0)) if summary else "UNKNOWN"
+    cases = {(record["run"], record["shard"], record["attempt"]): record["cases"] for record in records}
+    lines = []
+    found = set()
+    for identity, result in attempts:
+        run, shard, attempt = (number(identity.get(key)) for key in ("run", "shard", "attempt"))
+        found.add((run, shard))
+        execution = result.get("executionInfo")
+        lines.append(
+            f"attempt {label} run={run}/{runs} shard={shard}/{shards} attempt={attempt} "
+            f"status={known(result.get('status'), TEST_STATUSES)} "
+            f"strategy={known((execution or {}).get('strategy'), STRATEGIES)} "
+            f"cached_locally={flag(result, 'cachedLocally')} cached_remotely={flag(execution, 'cachedRemotely')} "
+            f"cases={number(cases.get((run, shard, attempt)))}"
+        )
+    if "UNKNOWN" in (runs, shards):
+        lines.append(f"missing {label} results=UNKNOWN")
+    else:
+        present = sum("UNKNOWN" not in place and place[0] <= runs and place[1] <= shards for place in found)
+        if present < runs * shards:
+            lines.append(f"missing {label} results={runs * shards - present}/{runs * shards}")
+    return lines
+
+
 def collect(args):
     request = request_at(args.output)
     errors = []
     counts = {}
+    diagnostic_errors = []
     evidence = {}
     candidates = {}
     summaries = {}
@@ -628,6 +872,7 @@ def collect(args):
                     results.setdefault(label, []).append((result_id, event.get("testResult", {})))
     except OSError as error:
         errors.append(f"missing BEP: {error}")
+    diagnostic_results = results.copy()
     finished = finished_count == 1 and finished_code == 0
     if not finished or not last_message or bep_malformed:
         errors.append("BEP has no successful, complete buildFinished stream")
@@ -653,6 +898,8 @@ def collect(args):
             errors.append(f"{label}: missing or non-passing test summary")
         if not attempts or summary.get("totalRunCount") != len(attempts):
             errors.append(f"{label}: missing test attempts")
+        if summary.get("totalNumCached", 0) > 0:
+            errors.append(f"{label}: summary counts a result that was reused, not executed")
         package, target = label[2:].split(":")
         seen = set()
         for identity, result in attempts:
@@ -667,6 +914,8 @@ def collect(args):
                 errors.append(f"{label}: attempt status is {result.get('status', 'missing')}")
             if result.get("executionInfo", {}).get("strategy") == "remote":
                 errors.append(f"{label}: test executed remotely")
+            if result.get("cachedLocally") or result.get("executionInfo", {}).get("cachedRemotely"):
+                errors.append(f"{label}: test result was reused, not executed")
             run_number, shard, attempt = numbers
             destination = args.output / "test-reports" / package / target / f"run-{run_number}-shard-{shard}-attempt-{attempt}"
             outputs = {}
@@ -739,7 +988,12 @@ def collect(args):
             or any(run > runs or shard > shards for run, shard in coordinates)
         ):
             errors.append(f"{label}: missing run or shard results")
-    unverified = retain_unverified_reports(args.output, logs, request["labels"], errors) if errors else []
+    diagnostics = retain_bound_diagnostics(
+        args.output, logs, request["labels"], diagnostic_results, diagnostic_errors,
+    )
+    unverified = retain_unverified_reports(
+        args.output, logs, request["labels"], errors, diagnostic_errors,
+    ) if errors else []
     if not errors:
         for label, attempts in candidates.items():
             for record, certification in attempts:
@@ -750,7 +1004,14 @@ def collect(args):
         "request_id": request["request_id"], "labels": request["labels"],
         "evidence": request["evidence"], "termination": termination, "exit_code": exit_code,
         "cases": counts, "report_evidence": evidence, "unverified_reports": unverified, "errors": errors,
+        "diagnostics": diagnostics, "diagnostic_errors": diagnostic_errors,
     })
+    lines = [
+        line for label in request["labels"]
+        for line in attempt_lines(label, summaries.get(label, (None, None))[1], results.get(label, []), evidence.get(label, []))
+    ]
+    for line in lines or ["missing NONE results=UNKNOWN"]:
+        print(f"{line} request={'refused' if errors else 'accepted'}")
     if errors:
         raise ValueError("\n".join(errors))
     wrappers = [label for label in request["labels"] if any(item["provenance"] == "bazel_generated_wrapper" for item in evidence.get(label, []))]
@@ -773,11 +1034,12 @@ def main():
     for name in ("check", "run", "collect"):
         command = commands.add_parser(name)
         command.add_argument("--tested-checkout", type=Path, required=True)
-    for command in (prepare_parser, *[commands.choices[name] for name in ("check", "run", "collect")]):
+    commands.add_parser("cache")
+    for command in commands.choices.values():
         command.add_argument("--output", type=lambda value: Path(value).resolve(), required=True)
     args = parser.parse_args()
     try:
-        {"prepare": prepare, "check": check, "run": run, "collect": collect}[args.command](args)
+        {"prepare": prepare, "check": check, "cache": cache, "run": run, "collect": collect}[args.command](args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"test-target: {error}", file=sys.stderr)
         return 1
