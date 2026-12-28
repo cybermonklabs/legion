@@ -647,7 +647,9 @@ func TestTaskTesterSettlesWhenOnlyVerificationBasisClears(t *testing.T) {
 func TestTaskTesterSettlesAsStaleAfterReleaseOfItsExactInput(t *testing.T) {
 	f := newTaskSettlementFixture(t, joinedTask(), map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}})
 	joined := f.take(t, "join", f.team)
-	f.reportJoin(t, joined, taskWorkflowHead, taskWorkflowHead)
+	joiner := f.worker(t, "session-joiner")
+	joinBinding := f.confirmAt(t, joined, joiner, taskWorkflowHead)
+	f.reportFor(t, joined, joinBinding, joiner, report.Facts{Summary: "Joined work", Verdict: "pass", Commit: taskWorkflowHead})
 	attempt := f.take(t, "test", f.team)
 	tester := f.worker(t, "session-tester")
 	binding := f.confirmAt(t, attempt, tester, taskWorkflowHead)
@@ -655,8 +657,10 @@ func TestTaskTesterSettlesAsStaleAfterReleaseOfItsExactInput(t *testing.T) {
 	receipt := f.reportFor(t, attempt, binding, tester, report.Facts{Summary: "Tested the original input", Commit: taskWorkflowHead, Body: "{}"})
 	f.requireStoredDecision(t, receipt.ID, "waiting")
 	release := closeReportedTask(t, f, "join", joined)
+	ended := slices.Clone(release.Launches)
+	ended[0].BindingID = joinBinding
 	wantStatus(t, "release the exact input before the test checks settle", f.call(t, http.MethodPost, "/tasks/join/release/open", f.daemon,
-		report.TaskOpenInput{TeamRun: f.team, ReleaseID: release.ReleaseID, Ended: release.Launches}), http.StatusOK)
+		report.TaskOpenInput{TeamRun: f.team, ReleaseID: release.ReleaseID, Ended: ended}), http.StatusOK)
 	f.publishAt(t, taskWorkflowHead, nil, checkStateAt{check: "functional-proof", state: "yes", version: 1})
 	f.requireStoredDecision(t, receipt.ID, "stale")
 	got := taskAttemptIn(t, f.workflow(t), attempt)
