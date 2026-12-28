@@ -470,6 +470,9 @@ export default defineConfig({
           timeout: 60_000,
           wait: { stdout: stubListening },
         },
+  grep: /the first draw of 20 highlighted code blocks/,
+  retries: 0,
+  repeatEach: 3,
   projects: heldFromHostNetwork(
     harnessProcessCount === 2
       ? multiprocessProjects
