@@ -108,7 +108,7 @@ exit 1
 	if _, err := io.WriteString(input, lifecycleFixtureEvent); !errors.Is(err, io.EOF) {
 		t.Fatalf("the event that ended the role program returned %v, want EOF", err)
 	}
-	if err := input.Close(); err != nil {
+	if err := input.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
 		t.Fatal(err)
 	}
 	if got := stderr.String(); got != cause {
