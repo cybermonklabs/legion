@@ -1179,6 +1179,16 @@ A `GET`, any other `PUT`, `DELETE` or the read-only `deliveryRank` and `delivery
 again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request
 runs, and a `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the
 answer's `Retry-After` passes, three sends at most.
+A read, which is each `GET` and the two read-only POSTs, also goes out once more when no answer comes
+(`second-ask.ts`): after 10 s without progress (`READ_SILENCE_MS`), or at once when its connection
+breaks before the whole answer is here. The headers and each part of the body are progress.
+Each request of a read has a connection and a credential of its own: on a kept connection that breaks,
+Bun sends a `GET` again by itself, with the same single-use proof, and Dispatch answers that with 401.
+A silent first request goes on beside the repeat. The first whole answer counts and ends the other
+request, but a 408, 429 or 5xx ends nothing while the other request still runs: a busy Dispatch may
+refuse the repeat of a read it is about to answer. One repeat is all a read gets, however often it is sent, and the client's deadline
+bounds every send. A server that no connection reaches gets no repeat,
+and a read that ends within those 10 s, as a hook's does, starts no timer for them.
 No Dispatch request follows a redirect
 (`redirect: "manual"`): Dispatch's API
 answers none, and followed, a 301, 302 or 303 turns a write's `POST` into a `GET` whose 2xx would
@@ -1826,7 +1836,7 @@ something may have (`write-outcome.ts`). If the broker refuses the new trade, th
 the broker's words, unless an attempt of a keyed write may have landed: then that write asks again
 on its pacing, and with no ask left it is `DispatchWriteUnsettledError`. `dispatch api`'s request,
 its GET or its write, goes through one `#send`: one resend after `401 BROKER_TOKEN_NOT_ACTIVE`, and
-never on a pacing. Its GET is never `DispatchWriteUnsettledError`. Its write is one, of one attempt
+never on a pacing. Its GET also gets a read's one repeat when no answer comes. Its GET is never `DispatchWriteUnsettledError`. Its write is one, of one attempt
 and no key, where Dispatch answers it with its own 5xx, but for its `503 BROKER_UNAVAILABLE`, its
 `503 PROOF_STORE_UNAVAILABLE` and its `503 CHECK_STATES_UNSETTLED`, a test handoff's definite
 refusal that recorded nothing, which the command prints as the refusal it is, or where it got no
@@ -2324,8 +2334,9 @@ credential goes to no other server and no other route. Except for a session move
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 GET also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, each time once the answer's
 `Retry-After` passes (1 s where it names none), at most three sends and no wait past the
-command's deadline; and once more after Dispatch answers that the token it presented is not live
-(Dispatch authenticated nothing, so nothing ran). It follows no redirect and sends no
+command's deadline; once more after Dispatch answers that the token it presented is not live
+(Dispatch authenticated nothing, so nothing ran); and a GET once more after 10 s without progress,
+beside the first request, or at once when its connection breaks. It follows no redirect and sends no
 `Idempotency-Key`. A write may or may
 not have taken effect when it failed in transport after it went out, its answer's body broke off
 after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx
