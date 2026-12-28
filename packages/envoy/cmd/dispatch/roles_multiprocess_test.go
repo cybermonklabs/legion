@@ -190,8 +190,14 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		testwait.Eventually(t, "/metrics of DISPATCH_ROLES="+setting.value+" to serve "+store.DBXidNextMetric, func() bool {
 			return metricSample(t, scrapeMetrics(t, p), store.DBXidNextMetric) > 0
 		})
-		if got, want := strings.Contains(scrapeMetrics(t, p), "# TYPE "+store.DBTableBytesMetric+" "), setting.set&workerRole != 0; got != want {
-			t.Errorf("DISPATCH_ROLES=%q serves %s: %t, want %t", setting.value, store.DBTableBytesMetric, got, want)
+		scrape := scrapeMetrics(t, p)
+		for name, want := range map[string]bool{
+			store.DBTableBytesMetric:             setting.set&workerRole != 0,
+			"envoy_dispatch_horizon_lag_seconds": setting.set&(apiRole|workerRole) != 0,
+		} {
+			if got := strings.Contains(scrape, "# TYPE "+name+" "); got != want {
+				t.Errorf("DISPATCH_ROLES=%q serves %s: %t, want %t", setting.value, name, got, want)
+			}
 		}
 		fields := roleLogFields(t, p, roleBootLog)
 		wantDemand := store.ConnectionsFor(setting.set, store.DefaultPoolSizes(setting.set))
@@ -240,6 +246,13 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 		}
 	}
 	for i, p := range processes {
+		faults := p.logLines("event horizon's pool")
+		if settings[i].set == roomsRole {
+			faults = p.logLines("level=ERROR")
+		}
+		if len(faults) != 0 {
+			t.Errorf("DISPATCH_ROLES=%q logged:\n%s", settings[i].value, strings.Join(faults, "\n"))
+		}
 		stopRepairBoot(t, p)
 		if roleRegistryHas(t, database, instances[i]) {
 			t.Errorf("registry still holds %s after %s exited", instances[i], tags[i])
