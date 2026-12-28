@@ -130,6 +130,10 @@ func (e SessionEntry) CredentialRecorded() bool {
 	return e.CredentialAt != 0 && e.CredentialAt == e.UpdatedAt
 }
 
+func (e SessionEntry) ScopeRecorded() bool {
+	return len(e.Projects) > 0 || e.CredentialRecorded()
+}
+
 type TmuxPlace = listenerwire.TmuxPlace
 
 const DeliveryConsumer = "consumer"
@@ -253,7 +257,7 @@ func (c cachedSession) expired(now time.Time) bool {
 }
 
 type lastSeenSession struct {
-	lastSeen  int64
+	entry     SessionEntry
 	expiresAt time.Time
 }
 
@@ -1422,25 +1426,58 @@ func (r *SessionRegistry) uncachedLocked(entry kvwatch.Entry, now time.Time) (Se
 }
 
 func (r *SessionRegistry) LastSeen(sessionID string) int64 {
+	return r.LastSeenEntry(sessionID).UpdatedAt
+}
+
+func (r *SessionRegistry) LastSeenEntry(sessionID string) SessionEntry {
 	now := r.now()
 	r.mu.RLock()
 	defer r.mu.RUnlock()
+	return r.lastSeenLocked(sessionID, now)
+}
+
+// GoneIDs lists, sorted, every session the registry reads gone that it still knows of: each row the
+// cache holds whose state is gone (Lookup: past the gone horizon, or past its deadline while it is
+// retained), and each whose row left the cache within the retention, which LastSeen answers a final
+// heartbeat for. GET /v1/sessions?include=unresponsive reads it for the sessions that have no entry
+// to the routes and may still run (cmd/listener's listedWithoutEntry). It takes only the shared
+// lock and changes nothing.
+func (r *SessionRegistry) GoneIDs() []string {
+	now := r.now()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ids := make([]string, 0, len(r.lastSeen))
+	for id := range r.lastSeen {
+		if _, cached := r.cache.Get(id); !cached && r.lastSeenLocked(id, now).UpdatedAt != 0 {
+			ids = append(ids, id)
+		}
+	}
+	for id, cs := range r.cache.All() {
+		if r.stateOf(cs.entry, now) == Gone || r.lastSeenLocked(id, now).UpdatedAt != 0 {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (r *SessionRegistry) lastSeenLocked(sessionID string, now time.Time) SessionEntry {
 	if cs, ok := r.cache.Get(sessionID); ok {
 		if !cs.expired(now) {
-			return 0
+			return SessionEntry{}
 		}
 		if !r.following() {
-			return cs.entry.UpdatedAt
+			return cs.entry
 		}
-		if seen, ok := r.lastSeenRecord(cs.entry.UpdatedAt, r.departedLocked(cs, now)); ok && !seen.expired(now) {
-			return seen.lastSeen
+		if seen, ok := r.lastSeenRecord(cs.entry, r.departedLocked(cs, now)); ok && !seen.expired(now) {
+			return seen.entry
 		}
 	}
 	seen, ok := r.lastSeen[sessionID]
 	if !ok || seen.expired(now) {
-		return 0
+		return SessionEntry{}
 	}
-	return seen.lastSeen
+	return seen.entry
 }
 
 type ListEntry struct {
@@ -1546,7 +1583,7 @@ func (r *SessionRegistry) sweptLocked(sessionID string, removed *cachedSession) 
 
 func (r *SessionRegistry) retireLocked(sessionID string, row *cachedSession, now time.Time) time.Time {
 	left := r.departedLocked(row, now)
-	r.retainLastSeenLocked(sessionID, row.entry.UpdatedAt, left)
+	r.retainLastSeenLocked(sessionID, row.entry, left)
 	return left.Add(r.retention())
 }
 
@@ -1560,8 +1597,8 @@ func (r *SessionRegistry) departedLocked(row *cachedSession, now time.Time) time
 	return row.expiresAt
 }
 
-func (r *SessionRegistry) retainLastSeenLocked(sessionID string, lastSeen int64, left time.Time) {
-	seen, ok := r.lastSeenRecord(lastSeen, left)
+func (r *SessionRegistry) retainLastSeenLocked(sessionID string, entry SessionEntry, left time.Time) {
+	seen, ok := r.lastSeenRecord(entry, left)
 	if !ok {
 		return
 	}
@@ -1571,9 +1608,9 @@ func (r *SessionRegistry) retainLastSeenLocked(sessionID string, lastSeen int64,
 	r.lastSeen[sessionID] = seen
 }
 
-func (r *SessionRegistry) lastSeenRecord(lastSeen int64, left time.Time) (lastSeenSession, bool) {
-	if r.ttl <= 0 || lastSeen <= 0 {
+func (r *SessionRegistry) lastSeenRecord(entry SessionEntry, left time.Time) (lastSeenSession, bool) {
+	if r.ttl <= 0 || entry.UpdatedAt <= 0 {
 		return lastSeenSession{}, false
 	}
-	return lastSeenSession{lastSeen: lastSeen, expiresAt: left.Add(r.retention())}, true
+	return lastSeenSession{entry: entry, expiresAt: left.Add(r.retention())}, true
 }

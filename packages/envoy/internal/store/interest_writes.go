@@ -459,10 +459,11 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		if err != nil {
 			return InterestRemoval{}, err
 		}
-		if err := r.deregisterInterests(ctx, sessionID, record.Topics, weighed, superseded, sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
+		took, err := r.deregisterInterests(ctx, sessionID, record.Topics, weighed, superseded, sent)
+		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
 			return InterestRemoval{}, err
 		}
-		return InterestRemoval{Superseded: superseded}, nil
+		return InterestRemoval{Superseded: superseded, TookTopic: took}, nil
 	}
 	release.handsBack = release.ClientInstanceID == "" && !release.Force
 	kept, superseded, err := r.releaseRoleClaims(ctx, sessionID, topics, release)
@@ -474,22 +475,25 @@ func (r *Registry) Remove(ctx context.Context, sessionID string, topics []string
 		return InterestRemoval{Removed: removed, Superseded: superseded}, nil
 	}
 	others := r.otherFormsHeld(ctx, sessionID, removed)
-	err = r.removeInterestTopics(ctx, sessionID, removed, sent)
+	took, err := r.removeInterestTopics(ctx, sessionID, removed, sent)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return InterestRemoval{Superseded: superseded}, nil
 	}
 	if err != nil {
 		return InterestRemoval{}, err
 	}
-	return InterestRemoval{Removed: slices.Concat(removed, others), Superseded: superseded}, nil
+	return InterestRemoval{Removed: slices.Concat(removed, others), Superseded: superseded, TookTopic: took}, nil
 }
 
 type InterestRemoval struct {
 	Removed    []string
 	Superseded []string
+	// TookTopic says the write that landed took a topic off the stored row; Removed also names
+	// topics the row never held.
+	TookTopic bool
 }
 
-func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, weighed, superseded []string, sent kvchunk.Sent) error {
+func (r *Registry) deregisterInterests(ctx context.Context, sessionID string, topics, weighed, superseded []string, sent kvchunk.Sent) (bool, error) {
 	keep := func(topic string) bool {
 		role, ok := roleOfTopic(topic)
 		return ok && (slices.Contains(superseded, role) || !slices.Contains(weighed, role))
@@ -537,7 +541,7 @@ var ErrInterestTopicsNotRemoved = errors.New("the interest record changed under 
 
 var ErrInterestTopicsNotMerged = errors.New("the interest record changed under every attempt to merge topics into it")
 
-func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) error {
+func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, topics []string, sent kvchunk.Sent) (bool, error) {
 	for attempt := range interestWriteAttempts {
 		from := readCache
 		if attempt > 0 {
@@ -552,7 +556,7 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 		case errors.Is(err, ErrMalformedInterest) && len(topics) == 0:
 			deleted, err := r.deleteInterestAt(ctx, sessionID, revision, read.layout, sent)
 			if err != nil || deleted {
-				return err
+				return deleted, err
 			}
 			continue
 		case errors.Is(err, ErrMalformedInterest):
@@ -560,19 +564,19 @@ func (r *Registry) removeInterestTopics(ctx context.Context, sessionID string, t
 				slog.String("session_id", sessionID),
 				slog.Any("topics", topics),
 			)
-			return nil
+			return false, nil
 		case err != nil:
-			return err
+			return false, err
 		}
-		if written, err := r.writeRemovedRow(ctx, sessionID, Remove(read.Interest, topics), revision, read.layout, sent); err != nil || written {
-			return err
+		if written, took, err := r.writeRemovedRow(ctx, sessionID, Remove(read.Interest, topics), len(read.Topics), revision, read.layout, sent); err != nil || written {
+			return took, err
 		}
 	}
-	return fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",
+	return false, fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",
 		sessionID, ErrInterestTopicsNotRemoved, interestWriteAttempts)
 }
 
-func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID string, keep func(topic string) bool, sent kvchunk.Sent) error {
+func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID string, keep func(topic string) bool, sent kvchunk.Sent) (bool, error) {
 	for attempt := range interestWriteAttempts {
 		from := readCache
 		if attempt > 0 {
@@ -584,7 +588,7 @@ func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID str
 		switch {
 		case ends:
 		case err != nil:
-			return err
+			return false, err
 		case from == readCache && revision == 0:
 			continue
 		case slices.ContainsFunc(read.Topics, keep):
@@ -597,24 +601,24 @@ func (r *Registry) removeInterestTopicsExcept(ctx context.Context, sessionID str
 				continue
 			case errors.Is(err, ErrMalformedInterest):
 				r.logger().Warn("registry left an interest record it cannot decode unchanged", slog.String("session_id", sessionID))
-				return nil
+				return false, nil
 			}
-			return err
+			return false, err
 		}
 		item := read.Interest
 		item.Topics = kept
-		if written, err := r.writeRemovedRow(ctx, sessionID, item, revision, read.layout, sent); err != nil || written {
-			return err
+		if written, took, err := r.writeRemovedRow(ctx, sessionID, item, len(read.Topics), revision, read.layout, sent); err != nil || written {
+			return took, err
 		}
 	}
-	return fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",
+	return false, fmt.Errorf("remove topics from %s's interest record: %w after %d attempts",
 		sessionID, ErrInterestTopicsNotRemoved, interestWriteAttempts)
 }
 
-func (r *Registry) writeRemovedRow(ctx context.Context, sessionID string, item Interest, revision uint64, layout kvchunk.Layout, sent kvchunk.Sent) (bool, error) {
+func (r *Registry) writeRemovedRow(ctx context.Context, sessionID string, item Interest, previousTopics int, revision uint64, layout kvchunk.Layout, sent kvchunk.Sent) (bool, bool, error) {
 	roles, err := r.controllerLaneRoles(ctx, sessionID, item.Topics)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	item.Topics = dropPrivateStreamTopics(sessionID, roles, item.Topics)
 	if !item.Stopped {
@@ -622,14 +626,14 @@ func (r *Registry) writeRemovedRow(ctx context.Context, sessionID string, item I
 	}
 	buf, err := encodeInterest(item)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	written, epoch, err := r.putInterestAt(ctx, sessionID, item, buf, revision, layout, sent)
 	if err != nil || !written.Stored {
-		return false, err
+		return false, false, err
 	}
 	r.recordInterest(storedRow{Interest: item, layout: written.Layout}, written.Revision, epoch, nil)
-	return true, nil
+	return true, len(item.Topics) < previousTopics, nil
 }
 
 func first(value string, fallback string) string {
