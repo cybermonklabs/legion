@@ -47,9 +47,10 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/going/eval/eval_test.tsv",
     embed = [":eval"],
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/going/chips",
+        "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/events",

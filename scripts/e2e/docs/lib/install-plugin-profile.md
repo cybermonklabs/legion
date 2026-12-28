@@ -1,6 +1,6 @@
 # lib/install-plugin-profile.sh
 
-Installs one of this checkout's two plugins, `@sjawhar/pi-envoy` or `@sjawhar/pi-legion`, into a named OMP profile, packed the way the release packs it, so a stage proof runs the branch-built plugins and the user's own profiles are never touched.
+Installs `@sjawhar/pi-envoy` or `@sjawhar/pi-legion` into a named OMP profile, packed the way the release packs it, so a stage proof runs the branch-built plugins and the user's own profiles are never touched.
 A Legion pane needs both — the daemon's boot gate refuses `pi-legion` without `pi-envoy` — so every stage calls it twice, with a `--dest` of its own each time.
 
 ```sh
@@ -16,7 +16,7 @@ Each item below names a flag, then what it means.
 
 - `--package <pi-envoy|pi-legion>`
 
-  the plugin to install, by its directory under `packages/`; any other value is refused, since the other workspace packages are not plugins.
+  the plugin to install, by its directory under `packages/`; any other value is refused.
   The listing below is checked by that package's npm name.
 
 - `--profile <name>`
