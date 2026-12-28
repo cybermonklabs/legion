@@ -117,6 +117,7 @@ func wantClaimView(t *testing.T, where string, view map[string]any, stored super
 }
 
 func TestEveryClaimSurfaceServesTheClaimWordsFromTheEntryAndTheStoredStateBelowIt(t *testing.T) {
+	t.Parallel()
 	states := claimStates(t)
 	if len(states) != len(wordOfStoredState) {
 		t.Fatalf("read the claim states %q from the supervise package, want the %d this test names a word for", states, len(wordOfStoredState))
@@ -188,6 +189,7 @@ func jsonBytes(t *testing.T, value any) []byte {
 }
 
 func TestTheStateLaneServesAClaimsWordAndInTurnFromTheEntryAndTheStoredStateBelowIt(t *testing.T) {
+	t.Parallel()
 	claimMove := func(old, moved string) stateevent.FieldChange {
 		return stateevent.FieldChange{Field: stateevent.FieldClaim, Role: claim.RoleImplementer, Old: json.RawMessage(old), New: json.RawMessage(moved)}
 	}

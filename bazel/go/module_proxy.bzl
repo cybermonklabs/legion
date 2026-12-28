@@ -220,11 +220,13 @@ go_module_proxy_repository = repository_rule(
 
 def _extract_go_module_proxy_impl(ctx):
     out = ctx.actions.declare_directory(ctx.label.name)
+    tar_root = ctx.attr._tar_files.label.workspace_root
+    tar_files = {f.path: f for f in ctx.files._tar_files}
     ctx.actions.run(
         arguments = ["-xf", ctx.file.archive.path, "-C", out.dirname, "--one-top-level=" + out.basename],
-        executable = ctx.attr._tar[DefaultInfo].files_to_run,
+        executable = tar_files[tar_root + "/root/usr/bin/tar"],
         execution_requirements = {"block-network": "1"},
-        inputs = [ctx.file.archive],
+        inputs = [ctx.file.archive, tar_files[tar_root + "/host-runtime.json"]],
         mnemonic = "ExtractGoModuleProxy",
         outputs = [out],
     )
@@ -234,7 +236,7 @@ extract_go_module_proxy = rule(
     implementation = _extract_go_module_proxy_impl,
     attrs = {
         "archive": attr.label(mandatory = True, allow_single_file = [".tar"]),
-        "_tar": attr.label(default = "@tar//:tar", executable = True, cfg = "exec"),
+        "_tar_files": attr.label(default = Label("@tar//:files"), cfg = "exec"),
     },
 )
 

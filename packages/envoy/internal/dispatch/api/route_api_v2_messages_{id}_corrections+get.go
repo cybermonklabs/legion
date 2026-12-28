@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/messages/{id}/corrections", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/messages/{id}/corrections", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Read:  declaredRead("GET /api/v1/messages/{id}/history"),
 		Description: "The bodies an edit or a delete of this message replaced, each with the actor that replaced it " +

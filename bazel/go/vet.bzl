@@ -264,7 +264,7 @@ def vet_tag_sources(packages):
         if owner == module and not any([_tag_scan_skips_dir(part) for part in package[len(module):].split("/")])
     ]
 
-def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, tags = [], tag_sources = []):
+def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, tags = [], tag_sources = [], tag_set_test_tags = []):
     """Vets the given package aggregates and checks any derived tag matrix."""
     go_vet_test(
         name = name,
@@ -301,6 +301,7 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
         size = "small",
         args = ["--in", package, "bazel/go/vet-tag-sets.sh", "//%s:%s" % (package, name), goos, goarch] + sets,
         test = ":%s_tag_sets_command" % name,
+        tags = tag_set_test_tags,
         tools = [
             "go",
             "source_tree",
