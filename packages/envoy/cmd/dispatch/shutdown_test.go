@@ -105,7 +105,7 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	deadline, err := serveUntilStopped(ctx, stop, server, startServing(stop, server, listener), service, database.Pool,
-		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
 	}
@@ -849,7 +849,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
 		_, err := serveUntilStopped(ctx, cancel, server, startServing(cancel, server, listener), documentService,
-			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 		served <- err
 	}()
 	cancel()

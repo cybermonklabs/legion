@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -184,6 +185,7 @@ type Outbox struct {
 	// keptStream is the stream's identity as the expiry pass last took it (readKeptExpiries). Only
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
+	unsent     *oldestUnsent
 	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
 	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
 	// pass reads and writes it.
@@ -215,12 +217,23 @@ func New(deps Deps) *Outbox {
 		intentWake:  make(chan struct{}, 1),
 		standbyWake: make(chan struct{}, 1),
 		clock:       clock.Real(),
+		unsent:      newOldestUnsent(clock.Real()),
 	}
 	if deps.Clock != nil {
 		o.clock = deps.Clock
 	}
 	if deps.KeptLanes != nil {
 		o.deps.KeptLanes = boundedKeptLanes{reader: deps.KeptLanes, clock: &o.clock}
+	}
+	if deps.Metrics != nil {
+		deps.Metrics.NewOptionalGaugeFunc(OldestUnsentMetric,
+			"The age in whole seconds of the oldest committed event the outbox still owes a destination, an event in back-off included: served by the process that holds the publisher hold alone, 0 when it owes none, and no sample when its last read failed or is older than 30 s.",
+			func() (int64, bool) {
+				if !o.Publishing() {
+					return 0, false
+				}
+				return o.unsent.value()
+			})
 	}
 	return o
 }
@@ -631,6 +644,13 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 	var disconnectedFor, retryDue <-chan time.Time
 	expiries := time.NewTicker(keptExpiryReadEvery)
 	defer expiries.Stop()
+	o.unsent.serve(true)
+	defer o.unsent.serve(false)
+	var reader sync.WaitGroup
+	defer reader.Wait()
+	reads, endReads := context.WithCancel(poolguard.ForConcurrentWorker(ctx))
+	defer endReads()
+	reader.Go(func() { o.unsent.readEvery(reads, cmp.Or(o.deps.UnsentReads, o.deps.Store.Pool)) })
 	due, expiriesDue := true, false
 	for {
 		if !o.deps.Publisher.Connected() {
@@ -755,8 +775,7 @@ type scanEnd struct {
 // as a stopping process's batch does. It returns why it stopped, once every batch it started
 // has returned, each fenced by the hold's deadline itself. A wake it took and did not use is
 // given back (signal), so the scan serve starts next sees it. Every batch that sent anything is
-// logged as a sent batch with this process's instance, the span of event ids it sent, how many
-// events it sent at least one envelope of (sent) and how many it marked published (published).
+// logged as a sent batch (sentBatchAttrs).
 func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps := o.deps
 	deps.lanes = newLanes(o.signal)
@@ -811,8 +830,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 			inflight--
 			batch := ran.batch
 			if batch.sent > 0 {
-				slog.Info("dispatch outbox: sent batch", "instance", o.instance,
-					"sent", batch.sent, "published", batch.published, "first_id", batch.firstID, "last_id", batch.lastID, "started", batch.started)
+				slog.Info(sentBatchMessage, sentBatchAttrs(o.instance, batch)...)
 			}
 			switch {
 			case ran.err != nil:
@@ -844,6 +862,13 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 			}
 		}
 	}
+}
+
+const sentBatchMessage = "dispatch outbox: sent batch"
+
+func sentBatchAttrs(instance uuid.UUID, batch batchResult) []any {
+	return append([]any{"instance", instance, "sent", batch.sent, "published", batch.published,
+		"first_id", batch.firstID, "last_id", batch.lastID, "started", batch.started}, batch.commitToAck.logAttrs()...)
 }
 
 type ranBatch struct {

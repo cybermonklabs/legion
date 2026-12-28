@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Under `DISPATCH_TEST_HOOKS=1` Dispatch takes two test hooks: `DISPATCH_TEST_ROUTE_DELAY` delays a
+  named route inside its timed boundary and `DISPATCH_TEST_PLANT_ITEM` adds one planted item to a
+  named route's answer.
+time: 2026-12-27T22:13:28Z
+custom:
+    Issue: INFRA-7159

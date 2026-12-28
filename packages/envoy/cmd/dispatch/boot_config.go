@@ -69,6 +69,8 @@ type bootConfig struct {
 	BlockIndexTestWake            bool
 	CursorFillBatchSize           int
 	SettleDelay                   time.Duration
+	TestRouteHooks                api.TestRouteHooks
+	FinalMetricsLog               bool
 	SettlementResumePeriod        time.Duration
 	StreamKeepPeriod              time.Duration
 	MarkWait                      time.Duration

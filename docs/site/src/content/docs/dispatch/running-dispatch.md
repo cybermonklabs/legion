@@ -788,7 +788,8 @@ mounted under, with `HEAD` beside `GET`, or `other` for any other method. `route
 pattern the request line names, or `unmatched` or `refused`. `code` is the status class, `1xx` to
 `5xx` (a status of 600 or more counts as `5xx`), where a request its client closed counts as `4xx`
 and one whose handler panicked as `5xx`. Those two read the request as its handler left it, so
-they reach a reply; an answer that streams keeps the class it was counted under at its first byte.
+they reach a reply and a file download; a websocket's upgrade and an event stream keep the class
+they were counted under at their first byte.
 Its 26 buckets run from 5 milliseconds to 60 seconds and hold each response-time limit Dispatch is
 judged by (0.3, 0.5, 1, 2 and 2.5 seconds), so the count of requests at or under a limit is exact.
 A series appears at the first request it counts. `/healthz`, `/livez`, `/metrics` and the web
