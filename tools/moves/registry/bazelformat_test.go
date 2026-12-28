@@ -19,16 +19,31 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-func shapeBuild(dir, visibility string) string {
+func shapeBuild(importpath, visibility string) string {
 	return `load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "shape",
     srcs = ["shape.go"],
-    importpath = "github.com/sjawhar/legion/` + dir + `",
+    importpath = "` + importpath + `",
     visibility = ["` + visibility + `"],
 )
 `
+}
+
+func goImportPath(t *testing.T, files map[string]string, dir string) string {
+	t.Helper()
+	for root := dir; ; root = path.Dir(root) {
+		text, present := files[path.Join(root, "go.mod")]
+		for line := range strings.Lines(text) {
+			if module, found := strings.CutPrefix(line, "module "); found {
+				return path.Join(strings.TrimSpace(module), strings.TrimPrefix(dir, root))
+			}
+		}
+		if present || root == "." {
+			t.Fatalf("the tree has no go.mod with a module line at or above %s", dir)
+		}
+	}
 }
 
 func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *testing.T) {
@@ -59,7 +74,7 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 	const source = "package shape\n\n// N is the fixture package's one declaration.\nconst N = 1\n"
 	files := headTree(t, runfile(t, "LEGION_REGISTRY_BAZEL_TREE"))
 	files[old+"/shape.go"] = source
-	files[old+"/BUILD.bazel"] = shapeBuild(old, "//tools/formatfixture:__subpackages__")
+	files[old+"/BUILD.bazel"] = shapeBuild(goImportPath(t, files, old), "//tools/formatfixture:__subpackages__")
 	dir := testrepo.Init(t, files)
 	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
 	m := manifest.Manifest{ID: "20261223120000-shape", Kind: manifest.FileRename,
@@ -73,7 +88,7 @@ func TestDeclaredRegistryRegeneratesABazelFormatMapOnTheHeadsModuleGraph(t *test
 	testrepo.Commit(t, dir, map[string]string{manifest.RegistryDir + "/" + m.ID + "/manifest.json": string(text) + "\n"}, nil, "the map alone")
 	head := testrepo.Commit(t, dir, map[string]string{
 		moved + "/shape.go":    source,
-		moved + "/BUILD.bazel": shapeBuild(moved, "//visibility:public"),
+		moved + "/BUILD.bazel": shapeBuild(goImportPath(t, files, moved), "//visibility:public"),
 	}, []string{old + "/shape.go", old + "/BUILD.bazel"}, "the move")
 
 	out, err := projectInputs(t, projector, dir, "head", base, head)
