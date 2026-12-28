@@ -67,7 +67,6 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.EventsPublished = outboxEventsPublished
-		deps.Metrics = met
 	}
 	running := outbox.New(deps)
 	if natsClient != nil {
