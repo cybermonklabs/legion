@@ -7,7 +7,7 @@ import (
 var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/issues/{key}/messages",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerSignedIn},
 	Sight:   sightPath,
 	Description: "List an issue's message threads: every root message, oldest first, each with its deliveries and its replies. " + threadPageDescription(
 		"A message thread is a root message and every message under it at any depth, and its row is the list's row with last_activity_at.",
