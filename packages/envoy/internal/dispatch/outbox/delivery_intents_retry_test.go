@@ -14,11 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// mentionSupersededText is the cause the base settles an attempt with when a later attempt of the
-// same mention delivered the comment in its place (api's mentionSupersededError, written by
-// supersedeCommentDelivery), which the relay writes for an older mention intent a Retry's intent
+// mentionSupersededText is the cause an attempt that was tried ends with when a later attempt of the
+// same mention delivered the comment in its place (api's unsentMentionReason of its
+// mentionSupersededError), which the relay writes for an older mention intent a Retry's intent
 // delivered (plan v9, the outcome table).
-const mentionSupersededText = "not sent: a later attempt of this mention superseded it"
+const mentionSupersededText = "a later attempt of this mention superseded it; the mention may already have been delivered"
 
 // TestARelayGivesUpAnIntentAfterADay: a mention whose sends fail in the transport is tried again on
 // the outbox's back-off for a day, holding its key meanwhile, and is then given up

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -357,16 +358,16 @@ func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.
 	}
 }
 
-// The relay's settle transaction locks the publisher hold as its last statement before the commit,
-// the order lockPublisherHold documents and inHolderTransaction keeps (the simplify pass's reuse
-// note). A share lock taken before the writes is held while they wait - an attempt row another
-// sender holds, an owner row - and the hold's own renewal, which writes that same row, waits
-// behind it; past the hold's TTL less its margin the process loses the hold it is still working
-// under.
+// The relay writes in two transactions around its send, the first try's and the settle's, and each
+// locks the publisher hold as its last statement before the commit, the order lockPublisherHold
+// documents and inHolderTransaction keeps. A share lock taken before the writes is held while they
+// wait - an attempt row another sender holds, an owner row - and the hold's own renewal, which
+// writes that same row, waits behind it; past the hold's TTL less its margin the process loses the
+// hold it is still working under.
 //
-// The fence the outbox hands the relay reads the attempt row inside the settle's own transaction
-// here, so what it reads says where in that transaction it ran: the settled state once the writes
-// are made, and `pending` where it ran before them.
+// The fence the outbox hands the relay reads the intent and its attempt inside the relay's own
+// transaction here, so what it reads says where in that transaction it ran: the first try, or the
+// settled state, once the write is made, and the row without it where it ran before the write.
 func TestTheRelaysSettleFencesItsHoldAfterItsWrites(t *testing.T) {
 	t.Parallel()
 	const session = "s-fence-order"
@@ -387,8 +388,10 @@ func TestTheRelaysSettleFencesItsHoldAfterItsWrites(t *testing.T) {
 		recorded.Hold = func(ctx context.Context, tx pgx.Tx) error {
 			state := "unread"
 			if err := tx.QueryRow(ctx, `
-				select state from comment_deliveries where comment_id = $1 and target = $2 and attempt = $3
-			`, relayed.PostID, relayed.Target, relayed.Attempt).Scan(&state); err != nil {
+				select d.state || case when i.first_tried_at is null then ', not tried' else ', tried' end
+				from comment_deliveries d, delivery_intents i
+				where d.comment_id = $1 and d.target = $2 and d.attempt = $3 and i.id = $4
+			`, relayed.PostID, relayed.Target, relayed.Attempt, relayed.ID).Scan(&state); err != nil {
 				state = "unread: " + err.Error()
 			}
 			mu.Lock()
@@ -405,15 +408,14 @@ func TestTheRelaysSettleFencesItsHoldAfterItsWrites(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(fenced) != 1 || fenced[0] != model.DeliveryStateSent {
-		t.Fatalf("the settle's fence read the attempt as %v, want [%s] once: the hold's lock is the last statement "+
-			"before the commit, so the attempt row is written by the time the fence runs",
-			fenced, model.DeliveryStateSent)
+	if want := []string{"pending, tried", "sent, tried"}; !slices.Equal(fenced, want) {
+		t.Fatalf("the relay's fences read the attempt as %q, want %q: the hold's lock is the last statement before "+
+			"each commit, so the first try, then the attempt row, is written by the time the fence runs", fenced, want)
 	}
 }
 
-// The relay stamps first_tried_at right before the send that first reaches the listener, after the
-// claims that try makes, and never again: the listener take-over window is counted from it
+// The relay stamps first_tried_at right before the send that first reaches the listener, with the
+// last claim that try makes, and never again: the listener take-over window is counted from it
 // (intentShouldRetry).
 func TestTheRelayStampsTheIntentsFirstTry(t *testing.T) {
 	t.Parallel()
@@ -435,8 +437,8 @@ func TestTheRelayStampsTheIntentsFirstTry(t *testing.T) {
 		t.Fatalf("the settled intent %+v names no first try, want the moment right before the relay's send: "+
 			"the listener take-over window is counted from it", settled)
 	}
-	if settled.ClaimedAt == nil || !settled.FirstTriedAt.After(*settled.ClaimedAt) {
-		t.Fatalf("the settled intent's first try %v is not after its claim %v, want it stamped once the try that sent it had claimed it",
+	if settled.ClaimedAt == nil || !settled.FirstTriedAt.Equal(*settled.ClaimedAt) {
+		t.Fatalf("the settled intent's first try %v is not its last claim %v, want it stamped with the claim renewed for the send",
 			settled.FirstTriedAt, settled.ClaimedAt)
 	}
 }

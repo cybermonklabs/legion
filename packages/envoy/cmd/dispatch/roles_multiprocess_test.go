@@ -2786,7 +2786,7 @@ func (r *workerAloneRig) checkResume() {
 		strings.TrimSuffix(r.owed.key, ":steer"))
 	requireDeliveredOnce(r.t, &dispatchPair{database: r.db, a: r.p, b: r.p}, r.listener, 0, r.owed)
 	r.waitSQL(`select exists (select from comment_deliveries where comment_id = $1::uuid and attempt = 1
-		and state = 'failed' and error = 'not sent: the comment no longer mentions this target')`, r.unsendable)
+		and state = 'failed' and error = 'the comment no longer mentions this target; the mention may already have been delivered')`, r.unsendable)
 	var receipts int
 	r.scan(`select count(*) from events where type = 'comment.delivery' and payload->>'comment_id' = $1`,
 		[]any{r.unsendable}, &receipts)

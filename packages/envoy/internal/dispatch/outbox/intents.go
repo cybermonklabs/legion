@@ -453,8 +453,7 @@ func (o *Outbox) relayIntentLane(
 		relaying = relaying[1:]
 		switch {
 		case errors.Is(answer.err, model.ErrSendTurnStopped):
-			// An intent before it did not settle, which stopped the lane already: this one made
-			// no send and left its intent as it found it.
+			stopped = true
 		case errors.Is(answer.err, errIntentFenced):
 			fenced, stopped = true, true
 		case answer.err != nil:

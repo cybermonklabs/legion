@@ -179,6 +179,9 @@ What the two processes share, and what each keeps to itself:
 
 - A send that failed says when Dispatch first tried it and when it stopped.
   The relay writes `first_tried_at` right before its first try of an intent, so an intent that ends before that keeps none.
+  Before every try it locks the attempt, then checks that the attempt is still pending and that no other sender holds its claim, renews the claim for the send, and checks the publisher hold (`api/relay_intent.go`, `stampTry`).
+  The lock is a statement of its own, because the outbox can renew the claim while the relay waits for the row.
+  An attempt that had ended ends its intent with no send, and an attempt that another sender took is left to that sender.
   A try includes looking up the session, so an intent that the look-up's answer ends, such as one for a session that does not take the mode, has a first try and no send.
   On an attempt that its intent ended failed, the API serves that time and the intent's `settled_at` as `first_tried_at` and `stopped_at` (`api/delivery_attempt_times.go`); no stored event carries either.
   The API leaves `first_tried_at` out where the reason starts with `not sent:` and no failed try was counted, whatever the row holds.
