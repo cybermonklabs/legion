@@ -9,9 +9,10 @@ import (
 )
 
 type serverLiveState struct {
-	liveSockets  liveSocketSet
-	socketAccess store.AccessChanges
-	liveKinds    map[string]liveKind
+	liveSockets         liveSocketSet
+	upgradedLiveSockets atomic.Int64
+	socketAccess        store.AccessChanges
+	liveKinds           map[string]liveKind
 
 	natsExit natsExitWait
 
