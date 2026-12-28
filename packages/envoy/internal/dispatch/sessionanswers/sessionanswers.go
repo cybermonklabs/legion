@@ -138,6 +138,24 @@ func ownWrite(bound string) string {
 		  and i.created_at = (select own_write.created_at from events own_write where ` + condition + `)`
 }
 
+// MessageReplacedUntried is the error of a message's attempt that a Retry in another mode replaced
+// and that Dispatch never tried to send, as model.MessageSupersededByModeChange is that of one it may
+// have sent. Its words are a stored format too.
+const MessageReplacedUntried = "not sent: replaced by a retry in another mode"
+
+// MessageReplacedErrors are both errors of an attempt that a Retry in another mode replaced: the
+// message is still on its way, by a later attempt, so the answers list keeps it.
+var MessageReplacedErrors = []string{model.MessageSupersededByModeChange, MessageReplacedUntried}
+
+// MessageReplacedError is the one of MessageReplacedErrors for an attempt that Dispatch never tried
+// to send (untried), or may have sent.
+func MessageReplacedError(untried bool) string {
+	if untried {
+		return MessageReplacedUntried
+	}
+	return model.MessageSupersededByModeChange
+}
+
 // attemptKind is what the list reads of the delivery attempts of one kind of post: receipt, the
 // type of their receipt event; posts, the table of the posts, and attempts, that of their
 // attempts, whose column post holds the post's id; keyedByTarget, whether an attempt's key holds
@@ -157,7 +175,7 @@ var (
 	// A broadcast copy is a message of its own, which its intent names as the post.
 	messageAttempts = attemptKind{
 		receipt: "message.delivery", posts: "messages", attempts: "message_deliveries", post: "message_id",
-		superseded: model.MessageReplacedErrors,
+		superseded: MessageReplacedErrors,
 	}
 )
 

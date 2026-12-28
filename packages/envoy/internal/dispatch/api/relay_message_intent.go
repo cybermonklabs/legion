@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -115,7 +116,7 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		return resolvedDelivery{}, nil, err
 	}
 	if stands {
-		failure := model.MessageReplacedError(m.intent.FirstTriedAt == nil)
+		failure := sessionanswers.MessageReplacedError(m.intent.FirstTriedAt == nil)
 		return resolvedDelivery{}, &relaySettle{
 			claim: claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: &failure, updateAttempt: true,

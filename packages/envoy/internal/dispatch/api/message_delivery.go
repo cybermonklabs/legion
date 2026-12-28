@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/roleholder"
 )
@@ -504,7 +505,7 @@ func (s *server) recordPendingMessageDelivery(
 		pending.resolved = resolved
 		if stranded.SessionID != "" && stranded.Delivery != resolved.Delivery {
 			stranded.MessageID, stranded.State = message.ID, "failed"
-			failure := model.MessageReplacedError(untried)
+			failure := sessionanswers.MessageReplacedError(untried)
 			stranded.Error = &failure
 			if err := tx.QueryRow(ctx, `
 				update message_deliveries set state = 'failed', error = $3, claimed_at = now()
@@ -707,7 +708,7 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		}
 	}
 	input.Error = lineFeedsOf(input.Error)
-	if input.Error != nil && slices.Contains(model.MessageReplacedErrors, *input.Error) {
+	if input.Error != nil && slices.Contains(sessionanswers.MessageReplacedErrors, *input.Error) {
 		writeError(w, r, apicode.InvalidMessage, "error holds the words Dispatch writes for an attempt that a Retry in another mode replaced; say in other words why this attempt failed")
 		return
 	}

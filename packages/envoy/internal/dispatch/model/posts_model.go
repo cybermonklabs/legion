@@ -146,26 +146,10 @@ const (
 )
 
 // MessageSupersededByModeChange is the error of a message's attempt that a Retry in another mode
-// superseded once the relay may have sent it, and MessageReplacedUntried that of one it never tried,
-// each in the attempt's row and in its message.delivery receipt: the message is still on its way, by
-// a later attempt, where every other failure ends its delivery (sessionanswers.pendingIntents). Two
-// builds serve one store while a release rolls, so their words are a stored format.
-const (
-	MessageSupersededByModeChange = "superseded by a retry in another mode; it may already have been delivered"
-	MessageReplacedUntried        = "not sent: replaced by a retry in another mode"
-)
-
-// MessageReplacedErrors are both texts of an attempt that a Retry in another mode replaced.
-var MessageReplacedErrors = []string{MessageSupersededByModeChange, MessageReplacedUntried}
-
-// MessageReplacedError is the one of MessageReplacedErrors for an attempt that the relay tried, or
-// never did.
-func MessageReplacedError(untried bool) string {
-	if untried {
-		return MessageReplacedUntried
-	}
-	return MessageSupersededByModeChange
-}
+// superseded, in its row and in its message.delivery receipt: the message is still on its way, by a
+// later attempt, where every other failure ends its delivery (sessionanswers.pendingIntents). Two
+// builds serve one store while a release rolls, so its words are a stored format.
+const MessageSupersededByModeChange = "superseded by a retry in another mode; it may already have been delivered"
 
 // DeliveryStates are the states a comment or message delivery attempt may hold.
 var DeliveryStates = []string{DeliveryStatePending, DeliveryStateSent, DeliveryStateQueued, DeliveryStateFailed}
