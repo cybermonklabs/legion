@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "issues_test",
+    size = "small",
     srcs = [
         "main_test.go",
         "projects_name_repository_test.go",
