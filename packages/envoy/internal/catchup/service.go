@@ -30,6 +30,7 @@ const StopLimit = 10 * time.Second
 
 const (
 	storeTimeout = 3 * time.Second
+	askLimit     = 500 * time.Millisecond
 
 	requestsAtOnce = 1 << 15
 	pendingBytes   = 64 << 20
@@ -141,11 +142,22 @@ func (s *Service) answerRefused(err error) {
 	})
 }
 
-func (l *login) noConnection() string {
-	if err := l.LastError(); err != nil {
-		return fmt.Sprintf("%s has no connection to NATS: %s", l.user, natsconn.ConnectionClass(err))
+func (l *login) trouble(limit <-chan time.Time) string {
+	answer := l.asked.DoChan("", func() (any, error) {
+		if l.IsConnected() {
+			return "", nil
+		}
+		if err := l.LastError(); err != nil {
+			return fmt.Sprintf("%s has no connection to NATS: %s", l.user, natsconn.ConnectionClass(err)), nil
+		}
+		return l.user + " has no connection to NATS", nil
+	})
+	select {
+	case found := <-answer:
+		return found.Val.(string)
+	case <-limit:
+		return l.user + " waits for a NATS server that does not answer"
 	}
-	return l.user + " has no connection to NATS"
 }
 
 func refusesSubscription(err error) bool {
@@ -171,14 +183,17 @@ func (s *Service) health() listenerwire.Health {
 	if p == nil || health.Status == listenerwire.HealthDegraded {
 		return health
 	}
+	limit := time.NewTimer(askLimit)
+	defer limit.Stop()
 	for _, l := range p.both() {
-		if l.IsConnected() {
+		trouble := l.trouble(limit.C)
+		if trouble == "" {
 			continue
 		}
 		if health.Status == listenerwire.HealthHealthy {
 			health.Status = listenerwire.HealthDegraded
 		}
-		health.Error = l.noConnection()
+		health.Error = trouble
 		return health
 	}
 	return health

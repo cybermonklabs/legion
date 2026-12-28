@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -32,8 +33,9 @@ const (
 
 type login struct {
 	*nats.Conn
-	user string
-	ends atomic.Int64
+	user  string
+	ends  atomic.Int64
+	asked singleflight.Group
 }
 
 type logins struct {

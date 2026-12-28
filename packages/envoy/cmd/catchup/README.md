@@ -99,8 +99,8 @@ It finds no break itself. It writes when the last record was stored, and the rea
 ## Observations
 
 - `GET /healthz`: 200 while the process runs; its body is `listenerwire.Health`.
-- `GET /readyz`: 200 once the heartbeats are subscribed and the replica has read the service's own record, or that there is none yet. 503 before that, so also while the store does not answer that first read or refuses it. 503 too while a login has no connection, while the bucket is missing or allows no direct get and until it has been read again, and during a stop. Its body says why, and names the bucket, or the login and the last error of its connection.
-  While a login tries a server that hangs, both can take 5 seconds to answer, since the NATS client holds the connection during each try. A liveness probe has to wait longer than that.
+- `GET /readyz`: 200 once the heartbeats are subscribed and the replica has read the service's own record, or that there is none yet. 503 before that, so also while the store does not answer that first read or refuses it. 503 too while a login has no connection, while the bucket is missing or allows no direct get and until it has been read again, and during a stop. Its body says why, and names the bucket, or the login and the kind of its connection's last error.
+  Both answer within a second whatever the servers do. While a login tries a server that hangs, the NATS client gives no answer about its connection for seconds, so after half a second the page says "waits for a NATS server that does not answer": `/healthz` with 200, `/readyz` with 503.
 - `GET /metrics`: Prometheus text.
 
 | Metric | What it counts |
@@ -139,3 +139,4 @@ The replica first writes its own record no more, leaves behind a sign-in that is
 Then it answers what it has taken and closes both connections.
 It exits 0 when it has sent an answer to each heartbeat that it took, and 1 otherwise. An answer that the server refused counts as sent.
 Where the answering connection is lost at that moment, it waits the 10 seconds and exits 1, since nobody can say what the server had still sent it.
+A stop that comes while a new pair of logins has just subscribed, at the start or in a renewal, closes that pair at once. A heartbeat that it had taken by then stays without an answer although the program exits 0, and the session asks again.

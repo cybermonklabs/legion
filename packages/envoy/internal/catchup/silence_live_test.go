@@ -158,6 +158,33 @@ func TestAStopEndsInTimeWhereTheConnectionIsLost(t *testing.T) {
 	require.ErrorContains(t, err, "the stop did not end within 10s")
 }
 
+func TestTheHealthPagesDoNotWaitForServersThatHang(t *testing.T) {
+	t.Parallel()
+	d := openDoor(t, startHeldStore(t).url)
+	r := startReplica(t, d.url)
+	came := d.knocks.Load()
+	d.sayNothing()
+	d.cut()
+	r.awaitReady(t, http.StatusServiceUnavailable)
+	var longest time.Duration
+	said := map[string]bool{}
+	testwait.Until(t, "each login to try the servers twice", func() (int64, bool) {
+		for path, want := range map[string]int{"/healthz": http.StatusOK, "/readyz": http.StatusServiceUnavailable} {
+			began := time.Now()
+			code, body := r.get(path)
+			longest = max(longest, time.Since(began))
+			require.Equal(t, want, code, "%s: %s", path, body)
+			said[path] = said[path] || strings.Contains(body, "waits for a NATS server that does not answer")
+		}
+		tries := d.knocks.Load() - came
+		return tries, tries >= 4
+	})
+	require.Less(t, longest, time.Second, "a page waits for the servers")
+	require.Equal(t, map[string]bool{"/healthz": true, "/readyz": true}, said)
+	d.letThrough()
+	r.awaitReady(t, http.StatusOK)
+}
+
 func TestNoTextOfAServerThatCanHoldASecretIsPassedOn(t *testing.T) {
 	t.Parallel()
 	const secret = "a-piece-of-a-credential"

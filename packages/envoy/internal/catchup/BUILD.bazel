@@ -29,6 +29,7 @@ go_library(
         "//packages/envoy/presence",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@org_golang_x_sync//singleflight",
     ],
 )
 
@@ -74,8 +75,8 @@ go_test(
 go_tagged_test(
     name = "catchup_natslive_test",
     size = "small",
-    args = ["-test.parallel=8"],
     of = "catchup_test",
+    args = ["-test.parallel=8"],
     deadline = 60,
     tag = "natslive",
 )
