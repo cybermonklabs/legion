@@ -161,16 +161,16 @@ packages/envoy/loadtest/cluster/cluster.sh all \
 
 `all` seeds the copy, runs the selected series, soak and replay, collects results and tears down.
 A runner pod drives load; separate pods run Postgres, listener and the three-node NATS hub.
-Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to production's CPU and `--dispatch-memory`.
+Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-compute-class`), and Dispatch to production's CPU and `--dispatch-memory`; the runner's memory is `--runner-memory` (16Gi).
 `--pg-volume`, or `--source-size-gib` × `--claim-multiple`, sizes the Postgres claim with 30% free.
 With `up --database cloudsql`, the run's database is outside the pod, named by `--db-host`, `--db-port`, `--db-instance` and login Secret `--db-login-secret`; the target guard refuses production's address and any instance outside `--instance-prefix`.
 The runner uses credentials made for this copy; pods carry a billing label under `LOADTEST_BILLING_LABEL_KEY` (`cluster.sh --help`).
 
-**The migrate step.** When `up` finds `envoy-dispatch migrate` in Dispatch's image, every Dispatch start and roll (`cluster.sh --help`) first runs `migrate-<deployment>` (`manifests/dispatch-migrate.yaml`), then starts servers with `DISPATCH_MIGRATE_STEP=on` and waits for `/readyz`.
+**The migrate step.** When `up` finds `envoy-dispatch migrate` in Dispatch's image, every Dispatch start and roll first runs `migrate-<deployment>` (`manifests/dispatch-migrate.yaml`), then starts servers with `DISPATCH_MIGRATE_STEP=on` and waits for `/readyz`.
 A failed Job stops the command, logging to `logs/migrate-<deployment>.log`.
 Builds without `migrate` migrate at boot and wait for `/healthz`; `up --no-migrate-job` skips the Job; `--migrate-deadline` (1800 s) bounds it and the rank Job.
 
-**The layout.** `up --layout split` runs `dispatch` (`api,rooms`) and `dispatch-worker` (`worker`) with separate replicas, sizes and pools (`--api-replicas`, `--api-cpu`, `--api-memory`, `--api-pools DISPATCH_POOL_SIZE_SHARED=48,...`, and `--worker-*`), saved in *state.json*.
+**The layout.** `up --layout split` runs `dispatch` (`api,rooms`) and `dispatch-worker` (`worker`) with separate replicas, sizes and pools (`--api-*` and `--worker-*`), saved in *state.json*.
 Load Services target only `api` pods; cgroup samples name each Deployment.
 Default `--layout all` runs one Deployment; `replay-prepare` and `all` require it, while `replay-mix` refuses `--fleet` and `--rollback-after-ddl` under `split`.
 `--grace-seconds` (35) and `--prestop-seconds` (5) set pod shutdown; both 0 disable production shutdown.
@@ -376,7 +376,8 @@ Each `replay-mix`/`tenfold --report-note TEXT`, repeatable, is a line under *REP
 | `load.sent_over_offered`, `.live_sessions_over_scheduled` | At least 0.95 of the schedule sent, and at least 0.95 of the scheduled live sessions held, gated under `-floors tenfold`. |
 | `db.cpu.p95_1m`, `.max_1m` | The database's CPU over its limit in 1-minute means, p95 at most 0.65 and highest at most 0.85, from *db-cpu.json* (Postgres pod samples) or *cloudsql-cpu.json* (Cloud Monitoring, for a database outside the pod), gated; unmeasured with no CPU file or sample, or samples of under 90% of the window's minutes. |
 | `db.disk.<device>.writes_per_s`, `.bytes_per_s`, `.writes_per_s_peak_5s`, `.bytes_per_s_peak_5s` | Writes and bytes a second on each whole disk of the Postgres pod's node over the window, and their highest between two samples (*db-cpu.json*'s `disk`); reported, as every process on the node writes there. A left-out disk, or a `disk` with only a reason, is one unmeasured `db.disk.<device>.writes_per_s` or `db.disk.writes_per_s`. |
-| `db.connections.max` | The run's peak of connections to database `dispatch` (*summary.json* `resources.pg_conns_total.max`), at most Dispatch's share of production's max_connections, 1,453: 2,000 less the other databases' 544 and PostgreSQL's 3. The reason names the copy's own (*copy-meta.json*) and what the run used beyond the share. Reported in every layout; unmeasured without the peak. |
+| `db.connections.max` | The run's peak of connections to database `dispatch` (*summary.json* `resources.pg_conns_total.max`), at most Dispatch's share of production's max_connections, 1,453: 2,000 less the other databases' 544 and PostgreSQL's 3. The reason names the copy's own (*copy-meta.json*) and what the run used beyond the share. Reported; unmeasured without the peak. |
+| `runner.memory.peak` | The runner's highest working set over the run (*cgroup.jsonl*), beside its memory.max. Reported; unmeasured without a sample. |
 | `db.wal.fsync_mean_ms.p95`, `.max` | The mean WAL fsync time of each window minute holding a fsync, from *pg-statements.json*'s `wal_fsync` (`pg_stat_io` object `wal`, read each minute, `track_wal_io_timing` on). Reported; unmeasured without such a minute. |
 | `db.slow_commits`, `db.slow_writes.<insert\|update\|delete\|select\|other>` | Statements of 1 s or more ending in the window (*postgres.log*'s `log_min_duration_statement` lines): COMMITs, and the rest by first word, with the highest and the minutes. Reported; unmeasured without a UTC-stamped *postgres.log* (*postgres-window.json* says why). |
 | `copy.db.slow_*`, `seed.db.slow_*` | The same over the copy's and the seed's spans, from `postgres-<stage>.log` followed from start to end (`postgres-<stage>.json`); reported, unmeasured with its reason. |
@@ -418,7 +419,7 @@ Sizing joins pool gauges to acquire labels; legacy labels remain readable. `disp
 
 ## Command help
 
-The executables accept both `--help` and `-h`; `natsmem` and `webhook-corpus`, which Go runs directly, print theirs on stderr.
+The executables accept both `--help` and `-h`; `natsmem` and `webhook-corpus` print theirs on stderr.
 
 | Program or helper | From `packages/envoy/loadtest` |
 | --- | --- |
@@ -462,7 +463,7 @@ The executables accept both `--help` and `-h`; `natsmem` and `webhook-corpus`, w
 
 - `--github-fake` answers decoded shapes, not GitHub facts; without it, no App or seeded heads exist. `--merges-per-day` supplies missing copy delivery settings from agent-infra.
 
-- Outside services, the local stack's embedder included, are stand-ins, never production endpoints. Rewrite returns its input and Define a fixed sentence. Sampled service timings exclude recorded database waits and remain upper bounds on service time.
+- Outside services, the local stack's embedder included, are stand-ins. Rewrite returns its input and Define a fixed sentence. Sampled service timings exclude recorded database waits and remain upper bounds on service time.
   `--file-store-sample` uses request lines of routes that can call storage, which do not distinguish stored bytes from database-held bytes.
   Embedding queries use their sample; document batches, which have no per-call record, take the positive `--stub-embed-documents-latency`.
   Legion replays failed reads as failures and holds publishing during the stopped-worker phase except its M-fold step-3 schedule.

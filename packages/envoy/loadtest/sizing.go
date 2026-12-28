@@ -703,6 +703,76 @@ func databaseConnectionsMeasure(in judgeInput) measure {
 	return m
 }
 
+const (
+	measureRunnerMemoryPeak = "runner.memory.peak"
+	cgroupRunnerRole        = "runner"
+)
+
+type runnerMemoryReading struct {
+	PeakBytes  int64     `json:"peak_bytes,omitempty"`
+	At         time.Time `json:"at,omitzero"`
+	MemoryMax  string    `json:"memory_max,omitempty"`
+	Samples    int       `json:"samples,omitempty"`
+	From       time.Time `json:"from,omitzero"`
+	To         time.Time `json:"to,omitzero"`
+	Unmeasured string    `json:"unmeasured,omitempty"`
+}
+
+func readStepRunnerMemory(step string) *runnerMemoryReading {
+	path := filepath.Join(step, "cgroup.jsonl")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return &runnerMemoryReading{Unmeasured: "the step holds no cgroup.jsonl, the sampler's readings of each container every 5 s"}
+	}
+	end := time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
+	samples, err := readCgroupSamplesBy(path, time.Time{}, end, end, func(s *cgroupSample) string {
+		if s.Role != cgroupRunnerRole || s.Container != cgroupRunnerRole {
+			return ""
+		}
+		return cgroupRunnerRole
+	})
+	if err != nil {
+		return &runnerMemoryReading{Unmeasured: "cgroup.jsonl was not read: " + err.Error()}
+	}
+	rs := samples[cgroupRunnerRole]
+	if rs == nil {
+		return &runnerMemoryReading{Unmeasured: "cgroup.jsonl holds no sample of the runner pod's runner container"}
+	}
+	_, good, _ := rs.series()
+	if len(good) == 0 {
+		return &runnerMemoryReading{Unmeasured: fmt.Sprintf("cgroup.jsonl holds %d samples of the runner pod's runner container, and none read its memory", len(rs.in))}
+	}
+	r := &runnerMemoryReading{Samples: len(good), From: good[0].At, To: good[len(good)-1].At}
+	for i := range good {
+		if ws := good[i].workingSet(); i == 0 || ws > r.PeakBytes {
+			r.PeakBytes, r.At, r.MemoryMax = ws, good[i].At, good[i].MemoryMax
+		}
+	}
+	return r
+}
+
+func runnerMemoryMeasure(r *runnerMemoryReading) measure {
+	switch {
+	case r == nil:
+		return unmeasuredReport(measureRunnerMemoryPeak, unitGiB, judgeInputFile+" holds no runner_memory: the loadgen judge-input that wrote it read no cgroup.jsonl")
+	case r.Unmeasured != "":
+		return unmeasuredReport(measureRunnerMemoryPeak, unitGiB, r.Unmeasured)
+	}
+	gib := func(bytes float64) float64 { return math.Round(gibOf(bytes)*100) / 100 }
+	peak := gib(float64(r.PeakBytes))
+	read := fmt.Sprintf("the runner container's highest working set (memory.current less inactive_file), at %s, of its %d good samples in cgroup.jsonl from %s to %s",
+		r.At.UTC().Format(time.RFC3339), r.Samples, r.From.UTC().Format(time.RFC3339), r.To.UTC().Format(time.RFC3339))
+	limit, err := strconv.ParseFloat(r.MemoryMax, 64)
+	if err != nil || limit <= 0 {
+		m := unmeasuredReport(measureRunnerMemoryPeak, unitGiB, fmt.Sprintf("%s; that sample's memory.max, %q, is no limit in bytes", read, r.MemoryMax))
+		m.Value = &peak
+		return m
+	}
+	m := atMostMeasure(measureRunnerMemoryPeak, peak, gib(limit), unitGiB)
+	m.Gated = false
+	m.Reason = read + ", beside that sample's memory.max"
+	return m
+}
+
 func parseCPUQuantity(q string) (float64, error) {
 	q = strings.TrimSpace(q)
 	if milli, ok := strings.CutSuffix(q, "m"); ok {

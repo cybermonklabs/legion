@@ -3174,7 +3174,7 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     "RUNNER_IMAGE=mirror.gcr.io/library/debian@$digest")
   mapfile -t -O "${#values[@]}" values < <(pg_tier 16 60 | jq -r '"PG_TIER=\(.tier)", "PG_CPU=\(.cpu)", "PG_MEMORY=\(.memory)",
     (.settings | to_entries[] | "PG_\(.key | ascii_upcase)=\(.value)")')
-  values+=(PG_VOLUME=100Gi NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
+  values+=(PG_VOLUME=100Gi NATS_CLAIM=114Gi DISPATCH_MEMORY=32Gi RUNNER_MEMORY=16Gi "PG_PASSWORD=$(random_hex 24)" "DISPATCH_TOKEN=$(random_hex 32)" "LISTENER_TOKEN=$(random_hex 32)" "SIGNING_KEY=$(random_hex 32)"
     "PUSH_VAPID_KEY=$(printf 'v%.0s' {1..43})"
     "STUB_CHAT_KEY=$(random_hex 32)" "SIGN_IN_CLIENT_SECRET=$(random_hex 32)" SIGN_IN_ISSUER_IP=10.96.0.77 "STUB_BROKER_KEY=$(random_hex 32)" LEGION_STATE_TOKEN_URLS=
     "ACCOUNT_JWT=fake-jose-header.fake-claims.fake-signature" "OIDC_KEY_ID=$(printf 'k%.0s' {1..43})"
@@ -4096,6 +4096,62 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
   fail "up's refusal of a two-pod runner Job does not name both pods: $(cat "$tmp/out")"
 run_cluster down --namespace "$ns"
 pass "the runner is a Job of one pod: up applies a batch/v1 Job with backoffLimit 0, restartPolicy Never, activeDeadlineSeconds 43200 and no ttlSecondsAfterFinished, resolves and records its one generated pod, every exec and cp names that pod, down deletes the Job with --cascade=foreground, and a Job of two pods makes up refuse naming both"
+}
+
+part_runner_memory() {
+
+local run_dir runner bad old
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-memory
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "up exited $RC: $(cat "$tmp/out")"
+run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
+runner=$(doc_of Job runner "$fake/created.yaml")
+{ [ "$(grep -cE '^ +memory: ' <<<"$runner")" = 2 ] && [ "$(grep -cxF '              memory: 16Gi' <<<"$runner")" = 2 ]; } ||
+  fail "up with no --runner-memory does not request and limit 16Gi for the runner: $runner"
+[ "$(jq -r .runner_memory "$run_dir/state.json")" = 16Gi ] ||
+  fail "state.json does not keep the runner's default memory, 16Gi: $(jq -c .runner_memory "$run_dir/state.json")"
+old=$tmp/runner-memory-old-state.json
+jq 'del(.runner_memory)' "$run_dir/state.json" >"$old"
+# shellcheck disable=SC2030,SC2031 # STATE is cluster.sh's, set in this subshell alone
+[ "$(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  STATE=$old
+  manifest_values | grep '^RUNNER_MEMORY='
+)" = RUNNER_MEMORY=16Gi ] || fail "a state.json that records no runner_memory does not render the runner at 16Gi"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-memory-given
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --runner-memory 40Gi
+((RC == 0)) || fail "up --runner-memory 40Gi exited $RC: $(cat "$tmp/out")"
+run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
+runner=$(doc_of Job runner "$fake/created.yaml")
+{ [ "$(grep -cE '^ +memory: ' <<<"$runner")" = 2 ] && [ "$(grep -cxF '              memory: 40Gi' <<<"$runner")" = 2 ]; } ||
+  fail "up --runner-memory 40Gi does not request and limit 40Gi for the runner: $runner"
+[ "$(jq -r .runner_memory "$run_dir/state.json")" = 40Gi ] ||
+  fail "state.json does not keep --runner-memory 40Gi: $(jq -c .runner_memory "$run_dir/state.json")"
+# shellcheck disable=SC2030,SC2031 # STATE is cluster.sh's, set in this subshell alone
+[ "$(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  STATE=$run_dir/state.json
+  manifest_values | grep '^RUNNER_MEMORY='
+)" = RUNNER_MEMORY=40Gi ] || fail "a later render of the run does not take the runner's memory from state.json"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down exited $RC: $(cat "$tmp/out")"
+
+for bad in 0Gi 97Gi 16 16G 16Mi 1.5Gi 016Gi; do
+  reset_fake
+  export LOADTEST_CLUSTER_ROOT=$tmp/root-runner-memory-$bad
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --runner-memory "$bad"
+  { ((RC != 0)) && grep -qF -- "up: --runner-memory '$bad' is not a whole number of Gi from 1 to 96" "$tmp/out"; } ||
+    fail "up took --runner-memory $bad, or refused it without naming it and the bound: exit $RC: $(cat "$tmp/out")"
+  no_create || fail "up created something before refusing --runner-memory $bad"
+done
+pass "up requests and limits the runner's memory at --runner-memory, 16Gi by default, keeps it in state.json for every later render (16Gi where a state.json records none), and refuses a value that is no whole number of Gi from 1 to 96 by name before anything is created"
 }
 
 readonly cloudsql_secret=scratch1 cloudsql_prod_addr=10.0.0.9 cloudsql_prefix=loadtest-clone-

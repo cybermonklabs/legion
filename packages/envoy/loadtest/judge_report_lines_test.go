@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -263,5 +264,78 @@ func TestThePeakConnectionsAreReportedBesideDispatchsShareOfProductionsMaxConnec
 		!strings.Contains(m.Reason, "summary.json holds no resources.pg_conns_total reading, so the run's peak is not known beside "+share) ||
 		!strings.Contains(m.Reason, `the copy's max_connections is not known: copy-meta.json's postgres.settings.max_connections, which meta.json holds as copy, is ""`) {
 		t.Errorf("a step with no connections reading and no copy gives db.connections.max %+v, want reported, unmeasured, saying neither was read", m)
+	}
+}
+
+// TestTheRunnersPeakWorkingSetIsReportedBesideItsLimit: runner.memory.peak gives the highest working
+// set (memory.current less inactive_file) of the runner container's good samples in the step's
+// cgroup.jsonl, which the sampler writes every 5 s across the run, in GiB beside that sample's
+// memory.max, with the time it was read. Another role's larger working set, a larger memory.current
+// that is mostly inactive files and a failed read do not make it. The line is reported, never gated;
+// with no cgroup.jsonl, or one holding no good sample of the runner, it is unmeasured with the reason.
+func TestTheRunnersPeakWorkingSetIsReportedBesideItsLimit(t *testing.T) {
+	t.Parallel()
+	const id = "runner.memory.peak"
+	const gib = int64(1) << 30
+	good := func(at time.Time, role, deployment, container string, current, inactive int64, limit string) string {
+		return fmt.Sprintf(`{"at":"%s","role":"%s","deployment":"%s","pod":"%s-7x9kq","container":"%s","usage_usec":5000000,"throttled_usec":0,"cpu_max":"800000 100000","memory_current":%d,"inactive_file":%d,"memory_max":"%s","diskstats":[],"error":""}`,
+			at.Format(time.RFC3339Nano), role, deployment, role, container, current, inactive, limit)
+	}
+	failed := func(at time.Time) string {
+		return fmt.Sprintf(`{"at":"%s","role":"runner","deployment":"","pod":"runner-7x9kq","container":"runner","usage_usec":null,"throttled_usec":null,"cpu_max":"","memory_current":null,"inactive_file":null,"memory_max":"","error":"the kubectl exec stream ended or went silent for 30 s: "}`,
+			at.Format(time.RFC3339Nano))
+	}
+	limit := fmt.Sprint(16 * gib)
+	writeSamples := func(dir string, lines ...string) {
+		if err := os.WriteFile(filepath.Join(dir, "cgroup.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	dir := judgeInputFixture(t)
+	writeSamples(dir,
+		good(winStart.Add(-2*time.Hour), "runner", "", "runner", 6*gib, gib, limit),
+		good(winStart.Add(10*time.Minute), "dispatch", "dispatch", "envoy-dispatch", 30*gib, 0, fmt.Sprint(32*gib)),
+		good(winStart.Add(10*time.Minute), "runner", "", "runner", 12*gib, gib/2, limit),
+		good(winStart.Add(20*time.Minute), "runner", "", "runner", 13*gib, 4*gib, limit),
+		failed(winStart.Add(25*time.Minute)))
+	readAssembledInput(t, dir)
+	rep, md, _ := judgeStep(t, dir)
+	m := measureByID(t, rep.Measures, id)
+	if m.Gated || m.State != measurePass || m.Value == nil || *m.Value != 11.5 || m.Unit != unitGiB ||
+		m.Limit == nil || *m.Limit != 16 || m.Comparison != compareAtMost {
+		t.Errorf("%s is %+v (value %v, limit %v), want reported, pass, 11.5 GiB at most 16", id, m, shown(m.Value), shown(m.Limit))
+	}
+	if !strings.Contains(m.Reason, "2026-12-01T12:10:00Z") {
+		t.Errorf("%s's reason does not give the peak's time, 2026-12-01T12:10:00Z:\n%s", id, m.Reason)
+	}
+	if !strings.Contains(md, "| "+id+" | pass (reported) | 11.5 GiB | <= 16 |") {
+		t.Errorf("REPORT.md does not show %s as reported, 11.5 GiB at most 16:\n%s", id, md)
+	}
+	if _, named := reportExit(rep.Measures); slices.Contains(named, id) {
+		t.Errorf("the exit names %s among %v", id, named)
+	}
+
+	for _, c := range []struct {
+		name  string
+		lines []string
+	}{
+		{"no cgroup.jsonl", nil},
+		{"no good sample of the runner", []string{
+			good(winStart.Add(10*time.Minute), "dispatch", "dispatch", "envoy-dispatch", 30*gib, 0, fmt.Sprint(32*gib)),
+			failed(winStart.Add(25 * time.Minute))}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := judgeInputFixture(t)
+			if c.lines != nil {
+				writeSamples(dir, c.lines...)
+			}
+			readAssembledInput(t, dir)
+			rep, _, _ := judgeStep(t, dir)
+			m := measureByID(t, rep.Measures, id)
+			if m.Gated || m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, "cgroup.jsonl") {
+				t.Errorf("with %s, %s is %+v, want reported, unmeasured, naming cgroup.jsonl", c.name, id, m)
+			}
+		})
 	}
 }
