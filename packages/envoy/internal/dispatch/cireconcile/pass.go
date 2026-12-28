@@ -610,7 +610,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	}
 	before, err := writer.ReadHead(pull.owner, pull.repo, number, head.sha)
 	judged := err == nil
-	if err := r.readWorkflowRuns(ctx, pull, before, &answer, c); err != nil {
+	if err := r.readRuns(ctx, pull, before, false, &answer, c); err != nil {
 		if at := r.stopAt(err, scope); at != nil {
 			r.leftUnstamped(ctx, writer, head, false)
 			return at
@@ -802,7 +802,7 @@ func (r *Reconciler) takeUpWholeReadVia(ctx context.Context, writer Writer, head
 		pull.owner, pull.repo = gitHubOwner, gitHubName
 	}
 	before, _ := writer.ReadHead(pull.owner, pull.repo, number, head.sha)
-	if err := r.readWorkflowRuns(ctx, pull, before, &answer, c); err != nil {
+	if err := r.readRuns(ctx, pull, before, false, &answer, c); err != nil {
 		return r.stopAt(err, scope)
 	}
 	c.heads++

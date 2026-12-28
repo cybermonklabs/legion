@@ -219,9 +219,9 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // has finished then reaches the record and the head settles; one GitHub still runs leaves the
 // record as it was, and the listener asks again later.
 //
-// For a suite short in a later attempt (cistore.HeadRecord.ShortReruns) the answer also lists the
-// jobs of its workflow run's latest attempt, once, and writes onto each check run it read the
-// attempt GitHub gives the job of the same id. A re-run that keeps jobs of the attempt before is
+// For a suite short in a later attempt (cistore.HeadRecord.ShortReruns) the answer, as each whole
+// read of a head, also lists the jobs of its workflow run's latest attempt and writes onto each
+// check run it read the attempt GitHub gives the job of the same id. A re-run that keeps jobs is
 // short so: GitHub gives each job it keeps a new id in the new attempt and sends no webhook of it,
 // and the check run says nothing of its attempt. An attempt that starts between the two lists has
 // other ids, so it places none of the runs read, and the head stays held. A job list GitHub
@@ -616,10 +616,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	answer, err := r.readWhole(ctx, pull, c)
 	if err == nil {
 		held, _ := writer.ReadHead(head.Owner, head.Repo, head.Number, head.SHA)
-		err = r.readWorkflowRuns(ctx, pull, held, &answer, c)
-		if err == nil {
-			err = r.readRerunJobs(ctx, pull, held, lastTry, &answer, c)
-		}
+		err = r.readRuns(ctx, pull, held, lastTry, &answer, c)
 	}
 	if err != nil {
 		if at := r.stopAt(err, scope); at != nil {

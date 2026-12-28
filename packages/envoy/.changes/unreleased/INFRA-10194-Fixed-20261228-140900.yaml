@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A commit of a fork's pull request settles again after only its failed jobs ran again, and so does one whose re-run lost the webhook of its start. Every whole read Dispatch makes of a commit now lists the jobs of a re-run that is short of its runs, and looks the workflow run up where its id is not on record.
+time: 2026-12-28T14:09:00Z
+custom:
+  Issue: INFRA-10194
