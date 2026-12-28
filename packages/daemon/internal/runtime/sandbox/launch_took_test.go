@@ -233,8 +233,8 @@ func TestARecordedVolumeDeleteIsMadeOnlyOnceItsSandboxIsGone(t *testing.T) {
 		refuseDelete bool
 		want         runtime.ActState
 	}{
-		{name: "the launch stops before it deletes the Sandbox", stopAtRecord: true, want: runtime.ActUncertain},
-		{name: "the API server refuses the Sandbox's delete", refuseDelete: true, want: runtime.ActUncertain},
+		{name: "the launch stops before it deletes the Sandbox", stopAtRecord: true, want: runtime.ActSuspended},
+		{name: "the API server refuses the Sandbox's delete", refuseDelete: true, want: runtime.ActSuspended},
 		{name: "the launch deletes the Sandbox", want: runtime.ActMade},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

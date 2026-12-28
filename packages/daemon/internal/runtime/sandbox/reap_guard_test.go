@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -323,5 +324,46 @@ func TestControllerReapRefusalLeavesTheControllerRecoverable(t *testing.T) {
 	}
 	if s := g.sandbox(loc.Sandbox.Name); s != nil {
 		t.Fatalf("controller Sandbox after recovery = %+v, want it deleted", s)
+	}
+}
+
+func TestALaunchTheVolumeGuardRefusesRecordsNothingAndAsksTheDaemonNothing(t *testing.T) {
+	t.Parallel()
+	var takes tookLaunches
+	var mu sync.Mutex
+	asks := 0
+	store := &claimsForReap{
+		fakeStore: newFakeStore(),
+		claims: []supervise.Claim{{
+			Token: rootToken, Project: testProject, Tree: testTree, Issue: testTree,
+			Session: "ses_unimported", SessionFile: "/sessions/ses_unimported.jsonl",
+		}},
+	}
+	g := supersededIssue(t, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) {
+		o.Store = store
+		o.LaunchTakes = func(ctx context.Context, taken runtime.TakenPod) error {
+			takes.record(ctx, taken)
+			return nil
+		}
+		o.DisplacementHolds = func(context.Context, runtime.Displacement) error {
+			mu.Lock()
+			defer mu.Unlock()
+			asks++
+			return nil
+		}
+	}))
+	g.connectRunning(otherToken, 1)
+	g.launcher(workerToken)
+	_, err := g.r.Spawn(g.ctx, workerSpec(t))
+	if err == nil || !strings.Contains(err.Error(), "refuse to reap volume") {
+		t.Fatalf("the launch answered %v, want the session-volume guard's refusal", err)
+	}
+	if taken := takes.all(); len(taken) != 0 {
+		t.Fatalf("the launch recorded %+v before the guard refused, want nothing recorded: a refused replacement takes nothing", taken)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if asks != 0 {
+		t.Fatalf("the launch asked the daemon %d times before the guard refused, want no ask: a go holds the pod's other roles, and no refusal may come after it", asks)
 	}
 }

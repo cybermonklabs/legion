@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -31,6 +32,7 @@ type displacementLaunch struct {
 	mu         sync.Mutex
 	state      runtime.ActState
 	readErr    error
+	readsRT    bool
 	stands     error
 	beforeAsk  func(ctx context.Context)
 	afterGo    func(ctx context.Context)
@@ -104,11 +106,15 @@ func (l *displacementLaunch) askAt(ctx context.Context, generation uint64, ident
 	err := l.rig.s.displacementHolds(ctx, runtime.Displacement{
 		Claim: l.token, Issue: podUpdateIssue, Generation: generation, Start: identity, PodUID: podUpdatePod, Live: l.live,
 		Round: round, Taken: taken,
-		Read: func(_ context.Context, act runtime.RecordedAct) (runtime.ActState, error) {
+		Read: func(ctx context.Context, act runtime.RecordedAct) (runtime.ActState, error) {
 			l.mu.Lock()
-			defer l.mu.Unlock()
 			l.read = append(l.read, act)
-			return l.state, l.readErr
+			state, err, fromRuntime := l.state, l.readErr, l.readsRT
+			l.mu.Unlock()
+			if fromRuntime {
+				err = l.rig.rt.ReadAct(ctx, podUpdateIssue, act, func(_ context.Context, read runtime.ActState) error { state = read; return nil })
+			}
+			return state, err
 		},
 		Stands: func(context.Context) error {
 			l.mu.Lock()
@@ -314,6 +320,29 @@ func TestALaunchWaitsToDisplaceItsSandboxWhileARecordedActOnItCannotBeSettled(t 
 				t.Fatalf("the daemon read %d acts %v, want %d", len(launch.read), launch.read, tc.readsActs)
 			}
 		})
+	}
+}
+
+func TestALaunchGoesPastAnotherClaimsActOnItsSuspendedSandboxThatNoTryOfThatClaimSettles(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, heldStartRole(claim.RoleImplementer), heldStartRole(claim.RoleTester))
+	tester := rig.claimOf(claim.RoleTester)
+	op := rig.recordStartAct(podUpdateIssue, tester.Token, tester.Generation, &runtime.StartIdentity{Generation: tester.Generation, PlanTask: "the-tester's-task"},
+		runtime.VolumeAct("uid-sandbox"))
+	rig.rt.ScriptSuspendedOver(podUpdatePod)
+	rig.rt.ScriptSandboxSuspended("uid-sandbox")
+	launch := newDisplacementLaunch(rig, claim.RoleImplementer, false)
+	launch.set(func(l *displacementLaunch) { l.readsRT = true })
+	err := rig.start(claim.RoleImplementer)
+	launch.want(t, "over the tester's act on the suspended Sandbox, which only a launch settles while the tester tries no launch", 1, 1)
+	if err != nil {
+		t.Fatalf("the start answered %v, want it made", err)
+	}
+	if len(launch.read) != 1 || launch.read[0] != runtime.VolumeAct("uid-sandbox") {
+		t.Fatalf("the daemon read the acts %v, want the tester's act read once", launch.read)
+	}
+	if !rig.actStands(op) {
+		t.Fatal("the tester's record is gone, want it kept: the hold decides only whether the launch goes")
 	}
 }
 
@@ -944,6 +973,80 @@ func TestATaskForAnotherRoleOfThePodWaitsOnceTheDaemonLetsTheLaunchGo(t *testing
 	}
 	if c := rig.claimOf(claim.RoleTester); c.State == supervise.StateWorking {
 		t.Fatal("the tester entered a turn in the pod the launch was let go to end")
+	}
+}
+
+type markingHoldStore struct {
+	supervise.Store
+	mark func()
+}
+
+func (s *markingHoldStore) HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+	held, err := s.Store.HoldPodReplacement(ctx, token, round, opened, hold)
+	s.mark()
+	return held, err
+}
+
+func TestAProjectReleaseThatMarksWhileTheDaemonAnswersLeavesNoRecordOfTheTryAndNoSiblingHold(t *testing.T) {
+	t.Parallel()
+	release := &projectRelease{}
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(st supervise.Store) supervise.Store {
+		return &markingHoldStore{Store: st, mark: func() { release.mark() }}
+	}}, heldStartRole(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	rig.s.plan.release = release
+	rig.reportsNothingRunning(claim.RoleTester)
+	launch := newDisplacementLaunch(rig, claim.RoleImplementer, true)
+	launch.generation = rig.claimOf(claim.RoleImplementer).Generation + 1
+	launch.set(func(l *displacementLaunch) { l.takes = true })
+	err := launch.ask(rig.ctx)
+	if !errors.Is(err, runtime.ErrProjectReleased) {
+		t.Fatalf("the daemon answered %v, want the project release's refusal: the release marked while the daemon held the tester, and no refusal may come after a go", err)
+	}
+	if !release.held() {
+		t.Fatal("premise: the release did not mark while the daemon answered")
+	}
+	took := launch.takenOps()
+	if len(took) != 1 || rig.actStands(took[0]) {
+		t.Fatalf("the record of what the refused try would take (%v) stands, want it forgotten", took)
+	}
+	rig.settleAll()
+	if hold := rig.claimOf(claim.RoleTester).PodReplacement; hold != (supervise.PodReplacementHold{}) {
+		t.Fatalf("the tester keeps the hold %+v of the refused launch, want it released", hold)
+	}
+	if c, found, err := rig.st.ReadClaim(rig.ctx, rig.tokens[claim.RoleTester]); err != nil || !found || c.PodReplacement != (supervise.PodReplacementHold{}) {
+		t.Fatalf("the store keeps the tester's hold %+v of the refused launch (found %t, %v), want it released", c.PodReplacement, found, err)
+	}
+}
+
+func TestAWaitingLaunchReleasesTheSiblingWhoseHoldFailed(t *testing.T) {
+	t.Parallel()
+	for _, committed := range []bool{false, true} {
+		name := "the store wrote nothing"
+		if committed {
+			name = "the store wrote the hold and its answer was lost"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fault := &preparationAckStore{prepare: true, committed: committed}
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{claimStore: func(st supervise.Store) supervise.Store {
+				fault.Store = st
+				return fault
+			}}, heldStartRole(claim.RoleImplementer), readyWorker(claim.RoleTester))
+			rig.reportsNothingRunning(claim.RoleTester)
+			launch := newDisplacementLaunch(rig, claim.RoleImplementer, true)
+			launch.generation = rig.claimOf(claim.RoleImplementer).Generation + 1
+			err := launch.ask(rig.ctx)
+			if !displacementWaits(err) || !strings.Contains(err.Error(), errPreparationAck.Error()) {
+				t.Fatalf("the daemon answered %v, want a wait that names the tester's failed hold", err)
+			}
+			rig.settleAll()
+			if hold := rig.claimOf(claim.RoleTester).PodReplacement; hold != (supervise.PodReplacementHold{}) {
+				t.Fatalf("the tester keeps the hold %+v that failed, want it released with the launch's wait", hold)
+			}
+			if c, found, err := rig.st.ReadClaim(rig.ctx, rig.tokens[claim.RoleTester]); err != nil || !found || c.PodReplacement != (supervise.PodReplacementHold{}) {
+				t.Fatalf("the store keeps the tester's hold %+v that failed (found %t, %v), want it released", c.PodReplacement, found, err)
+			}
+		})
 	}
 }
 

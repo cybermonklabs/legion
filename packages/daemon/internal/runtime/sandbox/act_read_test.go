@@ -6,8 +6,10 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -61,4 +63,46 @@ func TestAReplacementsRecordIsReadUnderItsPodsTurnFromTheAPIServer(t *testing.T)
 			t.Fatalf("ReadAct answered %v, decided=%t, state %d; want the act not made", err, decided, state)
 		}
 	})
+}
+
+func TestAVolumeActReadsSuspendedOnlyWhileItsSandboxIsSuspendedAndNotBeingDeleted(t *testing.T) {
+	t.Parallel()
+	name, err := issueSandboxName(testProject, testTree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := claimLabels(claim.RoleTester)
+	deleting := func(u k8sruntime.Object) k8sruntime.Object {
+		at := metav1.Now()
+		u.(metav1.Object).SetDeletionTimestamp(&at)
+		u.(metav1.Object).SetFinalizers([]string{metav1.FinalizerDeleteDependents})
+		return u
+	}
+	for _, tc := range []struct {
+		name    string
+		objects []k8sruntime.Object
+		want    runtime.ActState
+	}{
+		{name: "a suspended Sandbox", objects: []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox", modeSuspended, labels)},
+			want: runtime.ActSuspended},
+		{name: "a suspended Sandbox being deleted", objects: []k8sruntime.Object{deleting(sandboxObject(t, name, "uid-sandbox", modeSuspended, labels))},
+			want: runtime.ActUncertain},
+		{name: "a running Sandbox whose pod is missing", objects: []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox", modeRunning, labels)},
+			want: runtime.ActUncertain},
+		{name: "control: a running Sandbox with its live pod", objects: []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox", modeRunning, labels),
+			podObject(name, "uid-pod-live", "uid-sandbox", labels, runningStatus())}, want: runtime.ActNotMade},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, tc.objects, withoutController())
+			state, decided := runtime.ActUncertain, false
+			err := g.r.ReadAct(g.ctx, testTree, runtime.VolumeAct("uid-sandbox"), func(_ context.Context, read runtime.ActState) error {
+				state, decided = read, true
+				return nil
+			})
+			if err != nil || !decided || state != tc.want {
+				t.Fatalf("ReadAct answered %v, decided=%t, state %d; want state %d", err, decided, state, tc.want)
+			}
+		})
+	}
 }

@@ -308,3 +308,54 @@ func TestARelabelForANewTreeAsksTheDaemonBeforeItSuspendsTheSandbox(t *testing.T
 		t.Fatalf("after the daemon let the launch go the pod is %v, locator %+v; want a new pod in place of %s", pod, loc, old)
 	}
 }
+
+func TestALaunchOverASuspendedSandboxGoesPastAnActNoOtherTrySettlesAndResetsTheVolume(t *testing.T) {
+	t.Parallel()
+	var took tookLaunches
+	var mu sync.Mutex
+	var other runtime.RecordedAct
+	var read []runtime.ActState
+	answer := func(ctx context.Context, d runtime.Displacement) error {
+		mu.Lock()
+		act := other
+		mu.Unlock()
+		if act.Takes == "" {
+			return nil
+		}
+		state, err := d.Read(ctx, act)
+		mu.Lock()
+		read = append(read, state)
+		mu.Unlock()
+		if err != nil || state == runtime.ActUncertain {
+			return fmt.Errorf("another claim's act %+v on the Sandbox reads %d (%v): %w", act, state, err, runtime.ErrDisplacementWaits)
+		}
+		return nil
+	}
+	g, loc := suspendedKept(t, true, withOptions(func(o *Options) {
+		o.DisplacementHolds = answer
+		o.LaunchTook = took.record
+	}))
+	suspended := g.sandbox(loc.Sandbox.Name)
+	if suspended.Annotations[volumeResetAnnotation] == "" {
+		t.Fatal("the suspension wrote no reset mark, so this case proves nothing")
+	}
+	old := suspended.UID
+	mu.Lock()
+	other = runtime.VolumeAct(string(old))
+	mu.Unlock()
+	_, err := relaunchKept(g, g.r, loc)
+	mu.Lock()
+	states := slices.Clone(read)
+	mu.Unlock()
+	if err != nil {
+		t.Fatalf("the launch answered %v, the other claim's act on the suspended Sandbox read as %v; want the launch let go: only a launch settles an act on a suspended Sandbox, and the claim that recorded it may never try again",
+			err, states)
+	}
+	if len(states) == 0 {
+		t.Fatal("the launch went over the other claim's act with no read of it, so this case proves nothing")
+	}
+	if s := g.sandbox(loc.Sandbox.Name); s == nil || s.UID == old {
+		t.Fatalf("after the launch the issue's Sandbox is %+v, want a new Sandbox in place of %s", s, old)
+	}
+	took.want(t, volumeTaken(old), "the volume it keeps", "no live pod")
+}

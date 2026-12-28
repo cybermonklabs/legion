@@ -95,6 +95,7 @@ type Runtime struct {
 	replaced              map[string]string
 	built                 int
 	sandboxGone           map[string]bool
+	sandboxSuspended      map[string]bool
 	turn                  sync.Mutex
 	holdResume            func()
 	holdProbe             func(runtime.Locator)

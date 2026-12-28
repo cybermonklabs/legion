@@ -28,6 +28,7 @@ type releaseRecord struct {
 	replacementsErr  error
 	forgetErr        error
 	activityRead     func(claim.Token)
+	previous         json.RawMessage
 
 	mu           sync.Mutex
 	finishes     int
@@ -72,8 +73,8 @@ func (s *releaseRecord) finishWrites() int {
 	return s.finishes
 }
 
-func (*releaseRecord) ReadProjectRelease(context.Context, string) (store.ProjectRelease, bool, error) {
-	return store.ProjectRelease{}, false, nil
+func (s *releaseRecord) ReadProjectRelease(context.Context, string) (store.ProjectRelease, bool, error) {
+	return store.ProjectRelease{ID: 1, Result: s.previous}, s.previous != nil, nil
 }
 
 func (*releaseRecord) ProjectReleaseStopSet(context.Context, string) ([]store.ProjectReleaseClaim, error) {

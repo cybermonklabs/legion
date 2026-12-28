@@ -41,6 +41,25 @@ func TestALaunchsVolumeRecordSettlesOnlyOnceItsSandboxIsGone(t *testing.T) {
 	}
 }
 
+func TestALaunchsVolumeRecordOverASuspendedSandboxStandsAndTellsNothing(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	rig.rt.ScriptSuspendedOver(podUpdatePod)
+	rig.rt.ScriptSandboxSuspended(keptSandboxUID)
+	if err := rig.s.recordLaunchTakes(rig.ctx, volumeResetTaken(rig, "launch-reset-1", "")); err != nil {
+		t.Fatalf("record the launch's replacement of the Sandbox and its volume: %v", err)
+	}
+	for range roundSweeps {
+		rig.tick()
+	}
+	if told := rig.architectNotices(record.WorkspaceTakenNotice); len(told) != 0 {
+		t.Fatalf("the architect was told %+v while the Sandbox stands suspended with its kept volume, want nothing", told)
+	}
+	if records := rig.replacementRecords(); records != 1 {
+		t.Fatalf("the store holds %d records while the Sandbox stands suspended with its kept volume, want the launch's record standing", records)
+	}
+}
+
 func TestALaunchsVolumeRecordWhoseSandboxRunsALivePodIsForgotten(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))

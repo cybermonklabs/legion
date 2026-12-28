@@ -174,6 +174,7 @@ const (
 	ActUncertain ActState = iota
 	ActNotMade
 	ActMade
+	ActSuspended
 )
 
 type ActReader interface {

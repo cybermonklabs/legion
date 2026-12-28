@@ -32,6 +32,15 @@ func (r *Runtime) ScriptSandboxGone(uid string) {
 	r.sandboxGone[uid] = true
 }
 
+func (r *Runtime) ScriptSandboxSuspended(uid string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sandboxSuspended == nil {
+		r.sandboxSuspended = map[string]bool{}
+	}
+	r.sandboxSuspended[uid] = true
+}
+
 func (r *Runtime) HoldReplacePod(hold func()) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
