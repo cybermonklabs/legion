@@ -294,7 +294,10 @@ func TestALoggedRefusalIsWrittenAsTheObserverWritesIt(t *testing.T) {
 // TestTheObserverWritesASeenLinePerSourceAndHour: the first answer the observer sees from a source
 // in a clock hour writes github_quota_seen, naming the credential, the App and the resource, so a
 // reader can tell a credential's hour with no refusal from an hour this process never saw it; a
-// second answer in that hour writes none, and the next hour's first writes one again.
+// second answer in that hour writes none, and the next hour's first writes one again. The hours a
+// source was seen in are a set: an answer of hour H that reaches the observer after one of H+1, as
+// one whose body its caller read for minutes does, writes none, and neither does the next answer of
+// H+1.
 func TestTheObserverWritesASeenLinePerSourceAndHour(t *testing.T) {
 	t.Parallel()
 	hour := time.Unix(1_900_000_000, 0).Truncate(time.Hour)
@@ -310,6 +313,10 @@ func TestTheObserverWritesASeenLinePerSourceAndHour(t *testing.T) {
 	call(t, client, url+"/repos/acme/widgets", "Bearer ghs_first", "outbox")
 	call(t, client, url+"/repos/acme/widgets", "Bearer a-persons-token", "outbox")
 	now = hour.Add(70 * time.Minute)
+	call(t, client, url+"/repos/acme/widgets", "Bearer ghs_first", "outbox")
+	now = hour.Add(55 * time.Minute)
+	call(t, client, url+"/repos/acme/widgets", "Bearer ghs_first", "outbox")
+	now = hour.Add(80 * time.Minute)
 	call(t, client, url+"/repos/acme/widgets", "Bearer ghs_first", "outbox")
 	type seen struct {
 		Installation, App, Resource string
