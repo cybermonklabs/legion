@@ -3,7 +3,7 @@
 
 use crate::facts::{Facts, Map, NoteNo, Notes};
 use crate::file;
-use crate::message::{Answer, Complete, Ended, Kept, Observer, Question, Unit};
+use crate::message::{Answer, Complete, Ended, Fact, Kept, Load, Observer, Question, Unit};
 use crate::place::Search;
 use crate::profile::{self, Class, Span};
 use crate::sets::{FactSet, KEPT_SETS, Left};
@@ -158,7 +158,7 @@ impl Store {
     }
 
     fn open_with(dir: &Path, with_records: bool) -> Result<Self> {
-        for part in ["records", "objects", "withdrawals", "scratch", "halves", "originals", "sets"] {
+        for part in ["records", "objects", "withdrawals", "scratch", "halves", "originals", "sets", "loads"] {
             fs::create_dir_all(dir.join(part)).on(dir.join(part).display())?;
         }
         let layers = dir.join("layers");
@@ -222,6 +222,25 @@ impl Store {
         sets.insert(0, set);
         sets.truncate(KEPT_SETS);
         self.replace(&self.dir.join(sets_of(&maker)), &file::write_sets(&self.facts, &maker, &sets))
+    }
+
+    /// What the load program of this version of this plug-in read when it was recorded last, each with its answer then
+    /// ([`crate::load`]). None where it was never recorded.
+    pub fn load(&mut self, maker: &Maker, load: &Load) -> Result<Vec<Fact>> {
+        self.read(&load_of(maker, load), |_, bytes| {
+            let (form, read): (String, Vec<Fact>) =
+                serde_json::from_slice(bytes).map_err(|error| Error::new(error.to_string()))?;
+            if form != LOADS {
+                return Err(Error::new(format!("it is not of the form {LOADS:?}")));
+            }
+            Ok(read)
+        })
+    }
+
+    /// Keeps what this load read, in place of what it read before.
+    pub fn keep_load(&self, maker: &Maker, load: &Load, read: &[Fact]) -> Result<()> {
+        let bytes = serde_json::to_vec(&(LOADS, read)).map_err(|error| Error::new(error.to_string()))?;
+        self.replace(&self.dir.join(load_of(maker, load)), &bytes)
     }
 
     /// Notes that the result of the record with this name was used.
@@ -802,6 +821,16 @@ fn layers_of(maker: &Maker) -> String {
 /// Where the fact sets of a version of a plug-in are.
 fn sets_of(maker: &Maker) -> String {
     format!("sets/{}", world::digest(format!("{}\0{}", maker.plugin, maker.version).as_bytes()))
+}
+
+/// The form of the file of a load.
+const LOADS: &str = "incremental load 1";
+
+/// Where what a load of a version of a plug-in read is. Another program, other arguments or other paths that it leaves out
+/// are another load.
+fn load_of(maker: &Maker, load: &Load) -> String {
+    let named = serde_json::to_string(&(&maker.plugin, &maker.version, load)).unwrap_or_default();
+    format!("loads/{}", world::digest(named.as_bytes()))
 }
 
 /// Removes what is at a path, if something is there.

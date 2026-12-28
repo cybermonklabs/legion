@@ -400,6 +400,39 @@ impl Today {
         self.grounds.get(&key).map(|(answer, notes)| (answer, notes.as_slice()))
     }
 
+    /// Each answer that rests on this note, as a layer or as what this run grounded, with who asks it.
+    pub fn resting_on(&self, note: NoteNo) -> Vec<(Key, Answer)> {
+        let layers = self.layers.iter().filter(|(_, layer)| layer.notes.contains(&note));
+        let mut all: Vec<(Key, Answer)> = layers.map(|(key, layer)| (*key, layer.found.answer.clone())).collect();
+        let grounds =
+            self.grounds.iter().filter(|(key, (_, notes))| notes.contains(&note) && !self.layers.contains_key(key));
+        all.extend(grounds.map(|(key, (answer, _))| (*key, answer.clone())));
+        all.sort_unstable_by_key(|(key, _)| *key);
+        all
+    }
+
+    /// Puts a note in place of another one in each layer and in what this run grounded, or where there is none, drops each
+    /// layer and each ground that rests on it.
+    pub fn replace_note(&mut self, old: NoteNo, new: Option<NoteNo>) {
+        match new {
+            Some(new) => {
+                let lists = self.layers.values_mut().map(|layer| &mut layer.notes);
+                for notes in lists.chain(self.grounds.values_mut().map(|(_, notes)| notes)) {
+                    notes.iter_mut().filter(|one| **one == old).for_each(|one| *one = new);
+                }
+            }
+            None => {
+                let dropped: Vec<Key> =
+                    self.layers.iter().filter(|(_, layer)| layer.notes.contains(&old)).map(|(key, _)| *key).collect();
+                for key in dropped {
+                    self.layers.remove(&key);
+                    self.confirmed.remove(&key);
+                }
+                self.grounds.retain(|_, (_, notes)| !notes.contains(&old));
+            }
+        }
+    }
+
     /// The answer for this asker. What nobody found is not known.
     pub fn answer(&self, asker: Option<AskerNo>, question: QuestionNo) -> &Answer {
         self.found.get(&self.key(asker, question)).map_or(&Answer::Unknown, |found| &found.answer)

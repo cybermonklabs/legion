@@ -204,6 +204,30 @@ See to it that what your program started ends with it.
   Then name an output there `{"path": ["lib", "words.idx"]}`, and not by its path from the root.
   If the directory is another one next time, the engine puts the kept output there, and the unit does not run.
 
+### A program that loads the project
+
+If your program loads the whole project before it answers, as a pipeline tool reads its pipeline file, its answers rest on all that the load read, and nobody watches your program in an ordinary run.
+Name a program that loads the project in the same way:
+
+```json
+{"plugin": {"speaks": 3, "name": "toy", "version": "1", "load": {"command": ["toy", "--load"], "leaves_out": [".toy"]}}}
+```
+
+- Then say `{"load": "project"}` among what an answer rests on, where the answer comes from your load.
+  The engine starts the load program under the [general recorder](../observer/README.md), with the variables and in the directory of your program, at the same time as your program, and only where something that the load read last time is not the same now.
+  Another command or other `leaves_out` is another load.
+- The load program says the same first line as your program, with the same name and version, then answers `answer` requests until its input ends.
+  It runs no unit and marks nothing.
+- What the load reads at a path of `leaves_out`, or below it, does not count, such as a directory that each run writes to.
+  A path there that an answer names in `rests_on` counts as any other.
+- Once the units ended, the engine asks the load program, in one request, each answer of this run that rests on the load.
+  It compares the answer, or the digest of the value, and not the text or what the answer rests on.
+- Where every answer is the same, the recorder saw all that the load used, and all of it is still as the load read it, the engine keeps what it read: the next run starts no load program, and an answer that rests on the load holds while all of that is the same.
+  Else standard error says `load: not recorded: …` with why, nothing that rests on the load is kept, the run leaves no set for a run without your program, and the next run starts the load program again.
+  An answer that says it is not all, a null, a gap, or a load that fails is such a reason.
+- With `INCREMENTAL_PROFILE`, the counts say how long the engine waited for the load program after the units (`load_wait_ms`) and its CPU time (`load_cpu_ms`).
+- `status` starts no load program: an answer that rests on the load holds only where the load that was kept still does.
+
 ### What does not know where it is
 
 A result can be used in another checkout, and an output in another directory, because a record says what is below a place and not where the place is.
@@ -340,7 +364,8 @@ The store is a directory.
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
 `incremental-engine withdraw` writes them.
 `stamps` keeps the digest of each file for as long as its time, size and inode stay the same.
-`layers`, `stamps` and `sets` only save time, and can be deleted at any moment.
+`loads` keeps, for each load program, what it read when its answers were last the same as those of the plug-in, in JSON that starts with its format; a file of another form counts as none.
+`layers`, `stamps`, `sets` and `loads` only save time, and can be deleted at any moment.
 `sets` keeps, for each version of a plug-in, what the last 5 runs of all units rested on.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
 One engine at most works in a project directory at a time; another one ends with an error.

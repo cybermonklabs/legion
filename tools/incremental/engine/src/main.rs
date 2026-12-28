@@ -3,7 +3,7 @@
 use incremental::drive::{End, Now, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
-use incremental::message::{Answer, Observer, Question, Why};
+use incremental::message::{Answer, Load, Observer, Question, Why};
 use incremental::plugin::{Plugin, Program};
 use incremental::sets::{self, Left, Settings};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
@@ -234,6 +234,30 @@ fn start(options: &Options, world: &World, store: &mut Store) -> Result<Program>
     Program::start_with(starter, options.plugin.clone(), world.place(""))
 }
 
+/// Starts the load program that the plug-in names, under the recorder, with the variables and in the directory of the
+/// plug-in, where what the load read when it was recorded last is not all the same now ([`incremental::load`]).
+fn start_load(options: &Options, engine: &mut Engine, load: &Load, root: PathBuf) -> Option<Program> {
+    if engine.hold_load(load).inspect_err(|error| eprintln!("load: not recorded: {error}")).unwrap_or(true) {
+        return None;
+    }
+    let given = options
+        .given()
+        .unwrap_or_else(|| std::env::vars_os().filter_map(|(name, _)| name.into_string().ok()).collect());
+    let accepted = options.watch.accepted.iter().filter(|one| *one != PLUG_IN).cloned().collect();
+    let watch = Watch { given, accepted, stamps: engine.stamps(), unmarked: true };
+    let command = load.command.iter().map(OsString::from).collect();
+    match recorder(watch).and_then(|starter| Program::launch(starter, command, root)) {
+        Ok(program) => {
+            engine.begin_load();
+            Some(program)
+        }
+        Err(error) => {
+            eprintln!("load: not recorded: it did not start: {error}");
+            None
+        }
+    }
+}
+
 fn run(options: &Options) -> Result<bool> {
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
@@ -243,9 +267,15 @@ fn run(options: &Options) -> Result<bool> {
         let (name, version) = (plugin.name(), plugin.version());
         eprintln!("the plug-in is {name} {version}, and --maker says {} {}", named.plugin, named.version);
     }
+    let (load, root) = (plugin.load().cloned(), world.place(""));
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
+    let loader = load.and_then(|load| start_load(options, &mut engine, &load, root));
     let ends = drive(&mut engine, &options.units, options.jobs)?;
     let left = if options.units.is_empty() { Some(engine.left(&ends, settings(options))?) } else { None };
+    let left = match loader {
+        Some(program) => engine.end_load(program, left)?,
+        None => left,
+    };
     tell_clocks(&engine);
     note_counts(&engine);
     let lines = engine.lines();
@@ -288,7 +318,12 @@ fn note_counts(engine: &Engine) {
 fn say_status(options: &Options) -> Result<()> {
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
+    let load = plugin.load().cloned();
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
+    // Nothing runs here, so no load program starts: an answer that rests on the load holds only where its record does.
+    if let Some(load) = load {
+        engine.hold_load(&load)?;
+    }
     for (unit, now) in status(&mut engine, &options.units)? {
         match now {
             Now::Holds(by) => println!("holds     {unit}: {}", seen(by)),

@@ -123,6 +123,15 @@ fn usage() -> ([f64; 4], f64) {
     ([ticks(14), ticks(15), ticks(16), ticks(17)], max_mb)
 }
 
+/// The user and system CPU milliseconds of the children that this process waited for so far, from `/proc/self/stat`. Zero
+/// where that file is not there.
+pub fn children_cpu_ms() -> u64 {
+    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    let fields: Vec<&str> = stat.rsplit_once(')').map_or("", |(_, rest)| rest).split_whitespace().collect();
+    let ticks = |at: usize| fields.get(at - 3).and_then(|one| one.parse::<u64>().ok()).unwrap_or(0);
+    (ticks(16) + ticks(17)) * 10
+}
+
 /// The line, for a process that began at `began`.
 pub fn line(began: Instant) -> Value {
     let mut classes = Map::new();
