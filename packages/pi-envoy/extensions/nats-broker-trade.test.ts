@@ -518,32 +518,47 @@ describe("envoy OMP extension", () => {
   );
 
   test(
-    "the keeper's warning of a refused token reaches the session as a notice, once",
+    "the keeper's log of a refused token is not shown in the session pane (R1: retryable, log only)",
     inRow(async () => {
       const { minted } = brokerPod(() => "grant");
       const { context, notifications } = noticeContext("ses_keeper_notice");
-      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?keeper-notice");
-      const fixture = createPi();
-      await envoyExtension(fixture.pi);
-      const stop = rowSessionShutdown(fixture, context);
-      const refused = () =>
-        notifications.filter((message) =>
+      const logged: string[] = [];
+      const stopSink = rowLogSink((entry) => {
+        if (entry.level === "warn" && entry.message.includes("refused the connection's live broker token")) {
+          logged.push(entry.message);
+        }
+      });
+      try {
+        const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?keeper-notice");
+        const fixture = createPi();
+        await envoyExtension(fixture.pi);
+        const stop = rowSessionShutdown(fixture, context);
+        await onPassClock(async (clock) => {
+          await clock.waitOn("the start", fixture.handlers.get("session_start")?.({}, context));
+          expect(natsState.presented.map((token) => minted.get(token))).toEqual([
+            "ses_keeper_notice",
+          ]);
+          for (const read of natsState.statusReaders) {
+            read({ type: "error", data: "AUTHORIZATION_VIOLATION" });
+          }
+          await clock.steppingUntil(
+            "the refused-token log line",
+            () => logged.length > 0,
+            2_000,
+            100
+          );
+        });
+        expect(logged).toEqual([
+          "envoy: the NATS server refused the connection's live broker token (AUTHORIZATION_VIOLATION): the auth service is away, or the token was revoked; the connection keeps redialling, and at the second refusal the token is dropped and another traded",
+        ]);
+        const refused = notifications.filter((message) =>
           message.includes("refused the connection's live broker token")
         );
-      await onPassClock(async (clock) => {
-        await clock.waitOn("the start", fixture.handlers.get("session_start")?.({}, context));
-        expect(natsState.presented.map((token) => minted.get(token))).toEqual([
-          "ses_keeper_notice",
-        ]);
-        for (const read of natsState.statusReaders) {
-          read({ type: "error", data: "AUTHORIZATION_VIOLATION" });
-        }
-        await clock.hold("the notice of the refused token", () => refused().length > 0);
-      });
-      expect(refused()).toEqual([
-        "envoy: the NATS server refused the connection's live broker token (AUTHORIZATION_VIOLATION): the auth service is away, or the token was revoked; the connection keeps redialling, and at the second refusal the token is dropped and another traded",
-      ]);
-      await stop();
+        expect(refused, "refused-token message must not reach the session pane (R1: retryable, log only)").toEqual([]);
+        await stop();
+      } finally {
+        stopSink();
+      }
     })
   );
 
@@ -1155,7 +1170,7 @@ describe("envoy OMP extension", () => {
   );
 
   test(
-    "a broker token renewal that fails while the token in hand is live is logged with its count and shown in no pane, and the pane is told once that token has lapsed",
+    "a broker token renewal that fails while the token in hand is live is logged with its count and shown in no pane, and the pane stays empty through lapse (R1: retryable, log only)",
     inRow(async () => {
       let grants = 0;
       const tokenFile = join(configDirectory, "projected-token");
@@ -1184,6 +1199,7 @@ describe("envoy OMP extension", () => {
           logged.push(entry.message);
         }
       });
+      // Intentional dynamic import: each test needs a fresh module instance
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?nats-credential-renewal-routed"
       );
@@ -1211,19 +1227,18 @@ describe("envoy OMP extension", () => {
           3_000,
           100
         );
-        expect(shown()).toEqual([]);
-        await clock.steppingUntil(
-          "the pane's warning once the token lapsed",
-          () => shown().length > 0,
-          4_000,
-          100
-        );
-        expect(shown()).toEqual([
-          expect.stringContaining("envoy: the NATS connection's broker token "),
-        ]);
-        expect(shown()[0]).toMatch(
-          /; it is tried again, and the connection reconnects once a token is live \(\d+ renewals? failed since \S+\)$/
-        );
+        expect(shown(), "no pane notification while the token in hand is live").toEqual([]);
+        const loggedBefore = logged.length;
+        // Advance past the token's 4 s expiry to reach the lapse state.
+        await clock.steps(5_000, 100);
+        expect(
+          logged.length,
+          "the keeper keeps logging retries through lapse"
+        ).toBeGreaterThan(loggedBefore);
+        expect(
+          shown(),
+          "no pane notification even after lapse (R1: automatic retry through lapse produces no warning)"
+        ).toEqual([]);
         await clock.waitOn("the shutdown", stop());
       });
     })
