@@ -58,17 +58,31 @@ var readerPlants = map[string]string{
 	"comment_fallback_copies.destination": `'notifications.agent.` + plantedID + `.' || ctid::text`,
 	"comment_fallback_copies.target": `'session:` + plantedID + `', session_id = null
 		where ctid = (select min(ctid) from public.comment_fallback_copies)`,
-	"delivery_pull_requests.attribution_title_keys": `array['` + plantedIssue + `'], attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}'`,
-	"document_blocks.node_id":                       `'agent/` + plantedID + `/notes#b-1'`,
-	"document_edit_notices.last_editor":             `'ACTOR', due_at = now()`,
-	"events.issue_key":                              `'` + plantedIssue + `', project_key = null, artifact_id = null where id = (select max(id) from public.events)`,
-	"events.project_key":                            `'` + plantedProject + `', issue_key = null, artifact_id = null where id = (select min(id) from public.events)`,
-	"issues.claimed_by":                             `'ACTOR', claimed_at = now()`,
-	"merge_bot_stagings.members":                    `'[ACTOR]'`,
-	"near_copy_checks.issue_key":                    `'` + plantedIssue + `', outcome = 'passed', reason = null, spec = null`,
-	"spec_check_run_reads.reason":                   `'` + plantedIssue + `', outcome = 'refused', reason_code = 'REFUSED', results = 0`,
-	"request_keys.response":                         `convert_to('ACTOR', 'UTF8'), status = 200`,
-	"request_keys.headers":                          `'ACTOR', status = 200`,
+	"delivery_pull_requests.attribution_title_keys":   plantedAttribution("title_keys"),
+	"delivery_pull_requests.attribution_cited_issues": plantedAttribution("cited_issues"),
+	"delivery_pull_requests.attribution_branch_keys":  plantedAttribution("branch_keys"),
+	"delivery_pull_requests.attribution_commit_keys":  plantedAttribution("commit_keys"),
+	"document_blocks.node_id":                         `'agent/` + plantedID + `/notes#b-1'`,
+	"document_edit_notices.last_editor":               `'ACTOR', due_at = now()`,
+	"events.issue_key":                                `'` + plantedIssue + `', project_key = null, artifact_id = null where id = (select max(id) from public.events)`,
+	"events.project_key":                              `'` + plantedProject + `', issue_key = null, artifact_id = null where id = (select min(id) from public.events)`,
+	"issues.claimed_by":                               `'ACTOR', claimed_at = now()`,
+	"merge_bot_stagings.members":                      `'[ACTOR]'`,
+	"near_copy_checks.issue_key":                      `'` + plantedIssue + `', outcome = 'passed', reason = null, spec = null`,
+	"spec_check_run_reads.reason":                     `'` + plantedIssue + `', outcome = 'refused', reason_code = 'REFUSED', results = 0`,
+	"request_keys.response":                           `convert_to('ACTOR', 'UTF8'), status = 200`,
+	"request_keys.headers":                            `'ACTOR', status = 200`,
+}
+
+// plantedAttribution names the private issue in one of the four columns that are filled together or not at all.
+func plantedAttribution(column string) string {
+	value := `array['` + plantedIssue + `']`
+	for _, other := range []string{"title_keys", "cited_issues", "branch_keys", "commit_keys"} {
+		if other != column {
+			value += fmt.Sprintf(", attribution_%[1]s = coalesce(attribution_%[1]s, '{}')", other)
+		}
+	}
+	return value
 }
 
 const plantedApproval = `'{"artifact_id":"00000000-0000-0000-0000-000000000001","name":"spec","version":1,"requested_version":1,"approved":{"by":ACTOR},
@@ -263,10 +277,11 @@ func publishReaderRows(t *testing.T, tx pgx.Tx, agent plantedAgent, columns []re
 			table.KeyColumn(): project + "::text", "owner": "case when " + project + " is null then 'session:" + plantedID + "' end",
 			table.PartiesColumn(): "case when " + project + " is null then '{}'::text[] end", "reader_person": "null",
 			"target_project_key": "''", "target_project_keys": "'{}'", "target_owner_required": "false", "target_parties": "'{}'",
+			"copied_project_keys": "'{}'", "copied_owner_required": "false", "copied_parties": "'{}'", "copied_reader_people": "'{}'",
 		}
 		var set []string
-		for _, key := range RowSecurityColumns(RowSecurityClasses, name) {
-			if slices.ContainsFunc(columns, func(column readerColumn) bool { return column.Table == name && column.Column == key.Name }) {
+		for _, key := range rowSecurityStoredColumns(RowSecurityClasses, name) {
+			if values[key.Name] != "" && slices.ContainsFunc(columns, func(column readerColumn) bool { return column.Table == name && column.Column == key.Name }) {
 				set = append(set, pgx.Identifier{key.Name}.Sanitize()+" = "+values[key.Name])
 			}
 		}
@@ -615,8 +630,20 @@ func TestTheReadLoginReadsNoLinkOfAnAgentThatLeftForAPrivateProject(t *testing.T
 	}
 }
 
+// readerFillKinds are the ways in which a column that stays open can name something hidden.
+var readerFillKinds = []string{
+	"an agent, by its id",
+	"an agent, by the address of what it keeps",
+	"an agent or a role, by kind and id",
+	"an issue or a second project, for which the rule asks",
+	"the project of the row, or one that it points at",
+	"what the row takes its stored keys from",
+}
+
 // readerFill puts one name into one column, in rows whose other columns name only what is public.
 type readerFill struct {
+	// kind is one of readerFillKinds.
+	kind string
 	// set holds NAME where the name goes.
 	set string
 	// names says of each name whether the login reads the row that has it.
@@ -638,16 +665,16 @@ func readerFills(columns []readerColumn) map[string][]readerFill {
 	forPrivate := strings.NewReplacer("exists (select from public.agent_sessions agent", "not exists (select from public.agent_sessions agent", "home.visibility = 'public'))", "home.visibility = 'private'))").Replace
 	noRule := func(string) string { return "true" }
 
-	fills := map[string][]readerFill{"agent_sessions.id": {{set: `id = id`, names: agents, unasked: noRule, probe: "private-agent"}}}
+	fills := map[string][]readerFill{"agent_sessions.id": {{kind: "an agent, by its id", set: `id = id`, names: agents, unasked: noRule, probe: "private-agent"}}}
 	add := func(table, column string, fill readerFill) {
 		fills[table+"."+column] = append(fills[table+"."+column], fill)
 	}
 	for table, nodes := range readerNamedNodes {
 		for _, node := range nodes {
 			for kind, id := range map[string]string{"session": "NAME", "artifact": "agent/NAME/notes", "page": "session/NAME"} {
-				add(table, node[1], readerFill{set: node[0] + ` = '` + kind + `', ` + node[1] + ` = '` + id + `'`, names: namedAgents, unasked: forPrivate, probe: unknown})
+				add(table, node[1], readerFill{kind: "an agent or a role, by kind and id", set: node[0] + ` = '` + kind + `', ` + node[1] + ` = '` + id + `'`, names: namedAgents, unasked: forPrivate, probe: unknown})
 			}
-			add(table, node[1], readerFill{set: node[0] + ` = 'role', ` + node[1] + ` = 'NAME'`, names: roles, unasked: noRule, probe: "legion-vellum-controller"})
+			add(table, node[1], readerFill{kind: "an agent or a role, by kind and id", set: node[0] + ` = 'role', ` + node[1] + ` = 'NAME'`, names: roles, unasked: noRule, probe: "legion-vellum-controller"})
 		}
 	}
 	for table, column := range readerNamedAgents {
@@ -655,16 +682,16 @@ func readerFills(columns []readerColumn) map[string][]readerFill {
 		if plant := readerPlants[table+"."+column]; plant != "" {
 			set = column + " = " + strings.ReplaceAll(plant, plantedID, "NAME")
 		}
-		add(table, column, readerFill{set: set, names: namedAgents, unasked: forPrivate, probe: unknown})
+		add(table, column, readerFill{kind: "an agent, by its id", set: set, names: namedAgents, unasked: forPrivate, probe: unknown})
 	}
 	for table, column := range readerNamedAddresses {
-		add(table, column, readerFill{set: column + ` = 'agent/NAME/notes#b-1'`, names: namedAgents, unasked: forPrivate, probe: unknown})
+		add(table, column, readerFill{kind: "an agent, by the address of what it keeps", set: column + ` = 'agent/NAME/notes#b-1'`, names: namedAgents, unasked: forPrivate, probe: unknown})
 	}
 	keys := readerKeyRows(RowSecurityClasses)
 	for _, column := range columns {
 		table, quoted := RowSecurityClasses[column.Table], pgx.Identifier{column.Column}.Sanitize()
 		if table.agentOwned() && column.Column == "session_id" && fills[column.name()] == nil {
-			add(column.Table, column.Column, readerFill{set: quoted + ` = 'NAME'`, names: agents, follow: true, probe: unknown})
+			add(column.Table, column.Column, readerFill{kind: "what the row takes its stored keys from", set: quoted + ` = 'NAME'`, names: agents, follow: true, probe: unknown})
 		}
 		fill := readerFill{set: quoted + " = " + plantedValue(column), names: map[string]bool{"PUB": true, plantedProject: false}, probe: plantedProject}
 		if strings.Contains(fill.set, plantedIssue) {
@@ -673,15 +700,16 @@ func readerFills(columns []readerColumn) map[string][]readerFill {
 		fill.set = strings.ReplaceAll(fill.set, fill.probe, "NAME")
 		switch {
 		case slices.Contains(table.keyedColumns(), column.Column):
-			fill.follow = true
+			fill.kind, fill.follow = "what the row takes its stored keys from", true
 			if readerPlants[column.name()] == "" {
 				fill.set += " where " + quoted + " is not null"
 			}
 		case column.Column == table.secondProject(), slices.Contains(readerNamedIssues[column.Table], column.Column):
 			own := pgx.Identifier{column.Table, column.Column}.Sanitize()
+			fill.kind = "an issue or a second project, for which the rule asks"
 			fill.unasked = strings.NewReplacer("coalesce("+own+" = any(", "coalesce(null = any(", "coalesce(substring("+own+" from ", "coalesce(substring(null from ").Replace
 		case slices.Contains(keys, column.name()):
-			fill.unasked = noRule
+			fill.kind, fill.unasked = "the project of the row, or one that it points at", noRule
 			if column.Column == table.KeyColumn() && RowSecurityClasses.HoldsOwner(column.Table) {
 				fill.set += ", owner = null, " + table.PartiesColumn() + " = null"
 			}
@@ -785,7 +813,12 @@ func TestTheReadLoginJudgesEachColumnByItself(t *testing.T) {
 	columns := readerColumns(t, tx)
 	relations := readerRelations(t, tx)
 	readerExec(t, tx, `set local session_replication_role = replica`)
-	publishReaderRows(t, tx, plantedAgent{}, columns)
+	publishReaderRows(t, tx, plantedAgent{project: "PUB"}, columns)
+	for table, column := range readerNamedAgents {
+		if err := setReaderRows(t, tx, table, column+" = 'public-agent' where "+column+" is not null"); err != nil {
+			t.Fatalf("name a public agent in %s: %v", table, err)
+		}
+	}
 	readerExec(t, tx, `insert into public.agent_sessions (id, project_key, owner, parties) values ('public-agent', 'PUB', null, null),
 			('private-agent', '`+plantedProject+`', null, null), ('projectless-agent', null, 'session:projectless-agent', '{}');
 		insert into public.issues (key, project_key, number, title, created_by, rank)
@@ -823,6 +856,8 @@ func TestTheReadLoginJudgesEachColumnByItself(t *testing.T) {
 	}
 
 	closed, open, targets := 0, 0, []string{}
+	// controls counts, by kind of column, the times that the login read the hidden name once its protection was gone.
+	controls := map[string]int{}
 	unfilled := map[string][]string{}
 	fills := readerFills(columns)
 	for _, column := range columns {
@@ -839,6 +874,8 @@ func TestTheReadLoginJudgesEachColumnByItself(t *testing.T) {
 				readerExec(t, tx, readerGrant(name))
 				if shown, _ := readerSearch(t, tx, login, plantedWords, relations[column.Table]); !slices.Contains(shown, name) {
 					t.Errorf("control: with %s granted back the login finds the name in %q (%v)", name, shown, err)
+				} else {
+					controls["closed, of type "+column.Type]++
 				}
 				readerExec(t, tx, `rollback to savepoint fill; release savepoint fill`)
 				continue
@@ -860,6 +897,8 @@ func TestTheReadLoginJudgesEachColumnByItself(t *testing.T) {
 				}
 				if rows, _ := read(column, fill, fill.probe, nil, fill.unasked != nil); rows == 0 {
 					t.Errorf("control: with %s left out of the rule the login reads no row of %s with %s", name, column.Table, strings.ReplaceAll(fill.set, "NAME", fill.probe))
+				} else {
+					controls[fill.kind]++
 				}
 				if less, found := withoutTarget(column); fill.follow && found {
 					targets = append(targets, name)
@@ -881,6 +920,14 @@ func TestTheReadLoginJudgesEachColumnByItself(t *testing.T) {
 	}
 	if !slices.Contains(targets, "issue_filings.root_key") {
 		t.Errorf("control: no rule was tried without issue_filings.root_key, only without %q", targets)
+	}
+	for _, kind := range readerFillKinds {
+		if controls[kind] == 0 {
+			t.Errorf("control: no column names %s", kind)
+		}
+	}
+	for _, kind := range slices.Sorted(maps.Keys(controls)) {
+		t.Logf("without its protection the login read the hidden name %d times: %s", controls[kind], kind)
 	}
 	t.Logf("filled one at a time: %d closed columns and %d open ones, %d of them also with a rule that keeps the row's other targets", closed, open, len(targets))
 	for _, reason := range slices.Sorted(maps.Keys(unfilled)) {
