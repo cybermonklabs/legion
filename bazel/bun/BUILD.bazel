@@ -10,12 +10,14 @@ exports_files(
         "case-hook.ts",
         "case-timeout.sh",
         "ci-fault-proxy.py",
+        "check-optional-packages.mjs",
         "finalize-cyclic-bins.mjs",
         "install-key.ts",
         "output.sh",
         "proof-sdk-offline.sh",
         "proof_sdk_offline.bzl",
         "runner.sh",
+        "testdata/registry.mjs",
     ],
     visibility = ["//visibility:public"],
 )
@@ -46,6 +48,34 @@ tool_harness_test(
         "BUN_CAP_TEST_CHECKER": "$(rlocationpath //bazel/casecap:check)",
     },
     tools = ["tar"],
+)
+
+tool_harness_test(
+    name = "check_optional_packages_test",
+    size = "small",
+    src = "check-optional-packages.test.sh",
+    data = [
+        "check-optional-packages.mjs",
+        "testdata/registry.mjs",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["bun"],
+)
+
+tool_harness_test(
+    name = "proof_sdk_offline_bad_archive_test",
+    size = "small",
+    src = "proof-sdk-offline.test.sh",
+    data = [
+        "ci-fault-proxy.py",
+        "proof-sdk-offline.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "tar",
+        "zstd",
+    ],
 )
 
 harness_test(
