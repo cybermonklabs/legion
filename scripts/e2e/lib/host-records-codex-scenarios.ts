@@ -1,3 +1,4 @@
+import { testerCodex } from "./host-records-tester";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
@@ -637,6 +638,7 @@ export class CodexScenarios {
     await this.crash(host, "after-append", "person", "hook");
   }
   async run(schedule: Schedule, dir: string): Promise<void> {
+    if (schedule.case === "tester") return testerCodex(this, schedule, dir);
     mkdirSync(dir, { recursive: true });
     const from = this.hosts.length;
     try {

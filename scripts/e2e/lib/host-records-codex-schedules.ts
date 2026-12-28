@@ -39,6 +39,12 @@ export const codexSchedules: readonly CodexSchedule[] = [
   { host: "codex", case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
   { host: "codex", case: "expiry", name: "reconnect-losses", placement: ["local"] },
   { host: "codex", case: "expiry", name: "unread-losses", placement: ["local"] },
+  { host: "codex", case: "tester", name: "restart", placement: ["local"] },
+  { host: "codex", case: "tester", name: "reconnect", placement: ["local"] },
+  { host: "codex", case: "tester", name: "second-third", placement: ["local"] },
+  { host: "codex", case: "tester", name: "owed", placement: ["local"] },
+  { host: "codex", case: "tester", name: "restart-main-plugin", placement: ["local"], base: true },
+  { host: "codex", case: "tester", name: "unplaced-main-plugin", placement: ["local"], base: true },
   { host: "codex", case: "event-restore", name: "database-restore", placement: ["local"] },
 ];
 
@@ -51,6 +57,7 @@ export const codexCases = [
   "follows",
   "origin",
   "expiry",
+  "tester",
   "event-restore",
   "all",
 ] as const;

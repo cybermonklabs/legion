@@ -58,6 +58,13 @@ export const schedules: readonly Schedule[] = [
   { case: "receipt-time", name: "periodic-save-control", placement: ["local", "pod"] },
   { case: "event-restore", name: "database-restore", placement: ["local"] },
   { case: "rollback", name: "new-old-new", placement: ["pod"] },
+  { case: "tester", name: "restart", placement: ["local"] },
+  { case: "tester", name: "reconnect", placement: ["local"] },
+  { case: "tester", name: "reconnect-both", placement: ["local"] },
+  { case: "tester", name: "second-third", placement: ["local"] },
+  { case: "tester", name: "owed", placement: ["local"] },
+  { case: "tester", name: "restart-main-plugin", placement: ["local"], base: true },
+  { case: "tester", name: "unplaced-main-plugin", placement: ["local"], base: true },
 ];
 const relayCases = [
   "startup",
@@ -72,6 +79,7 @@ const relayCases = [
   "expiry",
   "receipt-time",
   "event-restore",
+  "tester",
   "all",
 ];
 const podCases = [
@@ -158,7 +166,7 @@ export async function selectedSchedules(
         (selection.host === undefined || item.host === selection.host) &&
         item.placement.includes(selection.placement) &&
         (selection.case === "all" || item.case === selection.case) &&
-        (selection.schedule === undefined || item.name === selection.schedule)
+        (selection.schedule === undefined || selection.schedule.split(",").includes(item.name))
     )
     .sort(
       (left, right) => Number(left.case === "receipt-time") - Number(right.case === "receipt-time")
