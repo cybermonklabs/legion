@@ -94,7 +94,7 @@ func TestGoingSourceWriterOrdersBothCommentsBeforeItsRequest(t *testing.T) {
 			}
 			startWriter := func() <-chan error {
 				return startRemovalLockBackground(t, context.WithValue(writerCtx, goingSourceWriterKey{}, true), "the source writer", func(ctx context.Context) error {
-					return rig.served.recordGoingSources(ctx, question.ID, hits, texts)
+					return rig.served.recordGoingSources(ctx, question.ID, hits, texts, nil)
 				})
 			}
 

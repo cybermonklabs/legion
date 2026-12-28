@@ -2,20 +2,12 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-func socketViewerKey(viewer model.Viewer) string {
-	if viewerSeesEveryRow(viewer) {
-		return ""
-	}
-	encoded, _ := json.Marshal(viewer)
-	return string(encoded)
-}
 
 func (h *deliveryHub) readerContext(ctx context.Context, spec deliveryLiveSpec) (context.Context, error) {
 	reader := *spec.reader
@@ -84,11 +76,11 @@ func (h *deliveryHub) renewReaderLocked(g *hubGeneration, sub *deliverySub, view
 			return
 		}
 	}
-	spec.forReader(reader, epoch)
+	spec.forReader(reader)
 	sub.caller, sub.readerEpoch = reader, epoch
 	if spec.key == view.spec.key {
-		view.spec.reader, view.spec.readerEpoch = &reader, epoch
-		if withheld && view.body != nil && (!view.dirty || viewerSeesEveryRow(viewer)) {
+		view.spec.reader = &reader
+		if withheld && view.body != nil && (!view.dirty || access.SeesEveryRow(viewer)) {
 			h.answerLocked(g, sub)
 		}
 		return

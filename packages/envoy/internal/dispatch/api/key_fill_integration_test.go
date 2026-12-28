@@ -31,7 +31,7 @@ func startKeyFill(t *testing.T, database *store.Store, c clock.Clock, pacing Fil
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		runKeyFillOn(ctx, c, database, leases, pacing)
+		runKeyFillOn(ctx, c, database, leases, pacing, 0)
 	}()
 	stop = sync.OnceFunc(func() {
 		cancel()

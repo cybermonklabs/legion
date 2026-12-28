@@ -532,7 +532,7 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 		{"A alone", sight(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A"}})},
 		{"A and B, restricted", sight(model.Viewer{Restricted: true, Sees: []string{"A", "B"}})},
 		{"A and B, held to A", sight(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A", "B"}, HeldTo: "A"})},
-		{"no viewer", listAnswerSight(context.Background())},
+		{"no viewer", listAnswerSight(context.WithValue(context.Background(), expectsLostReader{}, new(atomic.Pointer[string])))},
 	} {
 		if other, taken := keyed[viewer.key]; taken {
 			t.Errorf("the viewers %q and %q share the key %q, want a key each", other, viewer.name, viewer.key)

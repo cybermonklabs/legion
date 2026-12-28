@@ -14,9 +14,9 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 	return s.goingSearchForRequest(origin, project, author, caller, "")
 }
 
-func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]going.Body, error) {
-	texts, _, err := goingItemTextProtected(ctx, pool, hits, runes)
-	return texts, err
+func goingItemText(ctx context.Context, pool *store.Pool, viewer model.Viewer, hits []going.Hit, runes int) (map[string]going.Body, []string, error) {
+	texts, counted, _, err := goingItemTextProtected(withHeldViewer(ctx, viewer), pool, viewer, hits, runes)
+	return texts, counted, err
 }
 
 func goingNamedIssues(ctx context.Context, pool *store.Pool, keys []string, project string, viewer model.Viewer) ([]going.Hit, error) {

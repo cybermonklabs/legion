@@ -95,6 +95,10 @@ var eventKeyFamilies = []eventKeyFamily{
 		"message.answered", eventByPerson, `'{}'::jsonb`,
 		"k.key, '-infinity', 'infinity'", []string{"topic", "since", "through"},
 		"t.published_destinations @>", "(t.published_destinations || '{}'::text[]) @>", "published_destinations @>"},
+	{"dispatch_person_words_form_event_keys", "text[], timestamptz, timestamptz", "events_person_words_destinations",
+		"comment.created", eventByPerson, `'{}'::jsonb`,
+		"KEYS, '-infinity', 'infinity'", []string{"forms", "since", "through"},
+		"t.published_destinations &&", "(t.published_destinations || '{}'::text[]) &&", "published_destinations &&"},
 }
 
 func eventKeyFamilyOf(t *testing.T, function string) eventKeyFamily {
@@ -515,6 +519,7 @@ func TestTheFunctionsWithATimeBoundFindNothingAfterIt(t *testing.T) {
 		{"dispatch_issue_blocker_event_keys", "k.key, '2026-12-01T10:00:00Z'"},
 		{"dispatch_session_failed_delivery_event_keys", "k.key, '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z'"},
 		{"dispatch_person_words_event_keys", "k.key, '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z'"},
+		{"dispatch_person_words_form_event_keys", "KEYS, '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z'"},
 	} {
 		family := eventKeyFamilyOf(t, bounded.function)
 		family.call = bounded.call

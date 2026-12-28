@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -214,8 +215,8 @@ func (c *commentListCache) nearlyFull() bool {
 }
 
 func (s *server) commentListReader(ctx context.Context) (string, error) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	viewer := viewerFrom(ctx)
+	if access.SeesEveryRow(viewer) {
 		return "", nil
 	}
 	if !viewer.Open {

@@ -131,7 +131,7 @@ func TestEdgeReferenceFramesUseRecordedProjectAndHideUnknownItems(t *testing.T) 
 			{Kind: "artifact", ID: "unknown-file", Ref: "dispatch://agent/hidden-session/artifact/secret-name"},
 		},
 	}), subject, "")
-	verdict := edgeFrameVerdict(nil, payloadSession, []string{"ALPHA"}, subject, data)
+	verdict := edgeFrameVerdict(nil, []string{"ALPHA"}, storedScope(payloadSession, subject, data))
 	if verdict.action != framePass || !bytes.Contains(verdict.data(data), []byte("visible-document-ask")) ||
 		bytes.Contains(verdict.data(data), []byte("private-file")) || bytes.Contains(verdict.data(data), []byte("hidden-session")) {
 		t.Fatalf("edge reference projection: %+v %s", verdict, verdict.data(data))

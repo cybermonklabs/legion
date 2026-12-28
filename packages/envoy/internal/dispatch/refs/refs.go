@@ -511,7 +511,7 @@ func seenByEach(ctx context.Context, q store.Queryer, writers []model.Actor) (fu
 	}
 	return func(reference model.ChangedReference) bool {
 		return !slices.ContainsFunc(viewers, func(viewer model.Viewer) bool {
-			if viewer.SeesEveryRow() {
+			if access.SeesEveryRow(viewer) {
 				return false
 			}
 			if reference.Project == nil || *reference.Project == "" {

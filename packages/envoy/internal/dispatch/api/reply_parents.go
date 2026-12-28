@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -76,8 +77,8 @@ func blankPosts(encoded []byte, named []namedPost, readable map[string]bool) ([]
 }
 
 func (s *server) hideNamedPosts(ctx context.Context, encoded []byte) ([]byte, bool, error) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	viewer := viewerFrom(ctx)
+	if access.SeesEveryRow(viewer) {
 		return encoded, false, nil
 	}
 	named := namedPosts(encoded)

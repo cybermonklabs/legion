@@ -195,18 +195,19 @@ func TestIssueWriteSurfaceHidesUnseenTargetsUnderRLS(t *testing.T) {
 	}
 }
 
-func TestIssueWriteBodyTargetsStayMissingBeforeOtherInvalidFields(t *testing.T) {
+func TestIssueWritesRefuseAHiddenTargetInTheOrderOfAMissingOne(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
-		for _, relation := range []string{"parent", "blocked_by", "needs_add", "rank_before", "rank_after"} {
+		for relation, code := range map[string]string{
+			"parent": "PARENT_INPUT", "blocked_by": "BLOCKED_BY_INPUT", "needs_add": "BLOCKED_BY_INPUT", "rank_before": "RANK_INPUT", "rank_after": "RANK_INPUT",
+		} {
 			t.Run(version+"/"+relation, func(t *testing.T) {
 				database := storetest.Open(t)
 				seedIssueWriteProjects(t, database)
 				mounted := newRLSServer(t, database, true, testServerOptions{})
 				seedIssueWriteRow(t, database, "PUB-1", "", "triage", "M", nil)
 				seedIssueWriteRow(t, database, "PRIV-1", "", "triage", "N", nil)
-				takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
-				body := func(key string) map[string]any {
-					fields := map[string]any{"title": "", "priority": 9}
+				body := func(key string, more map[string]any) map[string]any {
+					fields := maps.Clone(more)
 					switch relation {
 					case "parent":
 						fields[relation] = key
@@ -219,26 +220,87 @@ func TestIssueWriteBodyTargetsStayMissingBeforeOtherInvalidFields(t *testing.T) 
 					}
 					return fields
 				}
-				path := "/api/" + version + "/issues/PUB-1"
-				hidden := issueWriteRequest(t, mounted, "bob", http.MethodPatch, path, body("PRIV-1"))
-				missing := issueWriteRequest(t, mounted, "bob", http.MethodPatch, path, body("PRIV-999999"))
-				requireEquivalentIssueWrite(t, hidden, missing, "PRIV-1")
-				code, _ := refusalOf(t, hidden)
-				want := map[string]string{"parent": "PARENT_INPUT", "blocked_by": "BLOCKED_BY_INPUT", "needs_add": "BLOCKED_BY_INPUT", "rank_before": "RANK_INPUT", "rank_after": "RANK_INPUT"}[relation]
-				if hidden.Code != http.StatusBadRequest || code != want {
-					t.Fatalf("body target did not precede unrelated invalid fields: %d %s; want %s", hidden.Code, hidden.Body, want)
+				patch := func(person, key string, more map[string]any) *httptest.ResponseRecorder {
+					return issueWriteRequest(t, mounted, person, http.MethodPatch, "/api/"+version+"/issues/PUB-1", body(key, more))
 				}
-				if relation == "parent" || relation == "blocked_by" {
-					create := func(key string) map[string]any {
-						fields := body(key)
-						fields["project"] = "PUB"
-						return fields
-					}
-					hidden = issueWriteRequest(t, mounted, "bob", http.MethodPost, "/api/"+version+"/issues", create("PRIV-1"))
-					missing = issueWriteRequest(t, mounted, "bob", http.MethodPost, "/api/"+version+"/issues", create("PRIV-999999"))
+				bodies := map[string]map[string]any{code: {}, "INVALID_ISSUE": {"title": "", "priority": 9}}
+				everything := map[string]*httptest.ResponseRecorder{}
+				for want, more := range bodies {
+					everything[want] = patch("alice", "PRIV-999999", more)
+				}
+				takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+				for want, more := range bodies {
+					hidden, missing := patch("bob", "PRIV-1", more), patch("bob", "PRIV-999999", more)
 					requireEquivalentIssueWrite(t, hidden, missing, "PRIV-1")
-					if code, _ := refusalOf(t, hidden); code != want {
-						t.Fatalf("create body target did not precede invalid title/priority: %d %s", hidden.Code, hidden.Body)
+					if got, _ := refusalOf(t, hidden); hidden.Code != http.StatusBadRequest || got != want {
+						t.Errorf("a hidden target beside %v answers %d %s, want %s", more, hidden.Code, hidden.Body, want)
+					}
+					if everything := everything[want]; everything.Code != missing.Code || everything.Body.String() != missing.Body.String() {
+						t.Errorf("a missing target beside %v answers %d %s to a caller who misses an issue, and %d %s to one who sees them all",
+							more, missing.Code, missing.Body, everything.Code, everything.Body)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAnIssueCreateRefusesAHiddenTargetInTheOrderOfAMissingOne(t *testing.T) {
+	const near = "Paint the harbour lamp before the winter storms arrive"
+	for _, version := range []string{"v1", "v2"} {
+		for relation, code := range map[string]string{"parent": "PARENT_INPUT", "blocked_by": "BLOCKED_BY_INPUT"} {
+			t.Run(version+"/"+relation, func(t *testing.T) {
+				database := storetest.Open(t)
+				seedIssueWriteProjects(t, database)
+				mounted := newRLSServer(t, database, true, testServerOptions{})
+				above := issueWriteRequest(t, mounted, "alice", http.MethodPost, "/api/v1/issues", map[string]any{"project": "PUB", "title": near, "force": true})
+				requireTaken(t, "file the issue that a title comes close to", above, http.StatusCreated)
+				seedIssueWriteRowIn(t, database, "PRIV", "PRIV-10", decodeBody[model.Issue](t, above).Key, "triage", "N", new(0))
+				tokens := map[string]string{"alice": personalTokenOwnedBy(t, database, "alice", model.ScopePerson), "bob": personalTokenOwnedBy(t, database, "bob", model.ScopePerson)}
+				rows := map[string]struct {
+					fields map[string]any
+					code   string
+				}{
+					"a blank title":            {map[string]any{"title": ""}, "INVALID_ISSUE"},
+					"a bad priority":           {map[string]any{"title": "Oil the north gate", "priority": 9}, ""},
+					"a title near another":     {map[string]any{"title": near}, "POSSIBLE_DUPLICATE"},
+					"nothing else to refuse":   {map[string]any{"title": "Oil the north gate"}, code},
+					"the same, without a gate": {map[string]any{"title": near, "force": true}, code},
+				}
+				everything := map[string]*httptest.ResponseRecorder{}
+				for _, private := range []bool{false, true} {
+					if private {
+						takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+					}
+					for name, row := range rows {
+						for _, signedIn := range []bool{true, false} {
+							create := func(person, key string) *httptest.ResponseRecorder {
+								body := maps.Clone(row.fields)
+								body["project"], body[relation] = "PUB", key
+								if relation == "blocked_by" {
+									body[relation] = []string{key}
+								}
+								if signedIn {
+									return issueWriteRequest(t, mounted, person, http.MethodPost, "/api/"+version+"/issues", body)
+								}
+								body["actor"] = sessionActor()
+								return mounted.serve(t, brokerRequest(t, http.MethodPost, "/api/"+version+"/issues", body, "Bearer "+tokens[person], ""))
+							}
+							place := fmt.Sprintf("%s, signed in %t", name, signedIn)
+							if !private {
+								everything[place] = create("alice", "PRIV-999999")
+								continue
+							}
+							missing, hidden, everything := create("bob", "PRIV-999999"), create("bob", "PRIV-10"), everything[place]
+							requireEquivalentIssueWrite(t, hidden, missing, "PRIV-10")
+							if missing.Code != everything.Code || missing.Body.String() != everything.Body.String() {
+								t.Errorf("%s: a missing %s answers %d %s to a caller who misses an issue, and %d %s to one who sees them all",
+									place, relation, missing.Code, missing.Body, everything.Code, everything.Body)
+							}
+							if got, _ := refusalOf(t, hidden); row.code != "" && got != row.code {
+								t.Errorf("%s: a hidden %s answers %d %s, want %s", place, relation, hidden.Code, hidden.Body, row.code)
+							}
+						}
 					}
 				}
 			})

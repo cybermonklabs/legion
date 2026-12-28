@@ -935,20 +935,19 @@ func checksumsOf(database *store.Store) ([]string, error) {
 }
 
 const documentSearchOwed = `
-	select (select count(*) from document_search_backfill where not done),
-	       (select count(*) from (select artifact_id, max(number) as number from artifact_versions
-	                               where markdown is not null group by 1) latest
-	          left join document_search held using (artifact_id)
-	         where held.number is distinct from latest.number)`
+	select count(*) from (select artifact_id, max(number) as number from artifact_versions
+	                       where markdown is not null group by 1) latest
+	  left join document_search held using (artifact_id)
+	 where held.number is distinct from latest.number`
 
 func assertNoOwedWork(t *testing.T, database *store.Store) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, documentSearchFills, documentSearchRows, stale, staleDocuments, search int
+	var blocks, grammar, items, excerpts, documentSearchRows, stale, staleDocuments, search int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
 		Scan(&blocks, &grammar, &items, &excerpts); err != nil {
 		t.Fatalf("count the owed work: %v", err)
 	}
-	if err := database.Pool.QueryRow(context.Background(), documentSearchOwed).Scan(&documentSearchFills, &documentSearchRows); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), documentSearchOwed).Scan(&documentSearchRows); err != nil {
 		t.Fatalf("count the document_search work owed: %v", err)
 	}
 	if err := database.Pool.QueryRow(context.Background(), staleExcerptCounts).Scan(&stale, &staleDocuments); err != nil {
@@ -965,7 +964,6 @@ func assertNoOwedWork(t *testing.T, database *store.Store) {
 		{"bodies owed a grammar pass", grammar},
 		{"items owed a block index", items},
 		{"mentions owed an excerpt", excerpts},
-		{"document_search fills not marked done", documentSearchFills},
 		{"documents whose document_search row is missing or behind their latest version", documentSearchRows},
 		{"mentions whose excerpt is older than their document's latest version and would be owed again", stale},
 		{"documents holding a mention whose excerpt freshness is behind their latest version", staleDocuments},

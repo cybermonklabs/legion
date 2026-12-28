@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -892,7 +893,7 @@ func (s *server) authorizeStoredFollow(w http.ResponseWriter, r *http.Request, s
 		s.writeAuthenticationError(w, r, err)
 		return false
 	}
-	if !resolved || viewerSeesEveryRow(viewer) {
+	if !resolved || access.SeesEveryRow(viewer) {
 		return true
 	}
 	every, err := s.seesEveryProject(r.Context(), viewer)

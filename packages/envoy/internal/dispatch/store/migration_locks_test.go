@@ -24,16 +24,8 @@ const firstLockFormVersion = 20261225163002
 
 const longestLockWait = 3 * time.Second
 
-// lockFormExceptions names the migrations with neither lock form, each with its reason.
-var lockFormExceptions = map[string]string{
-	"20261225163002_graph_edges_security_invoker.up.sql":    "the change that this one stands on gives the view its wait",
-	"20261225163003_delivery_views_security_invoker.up.sql": "the change that this one stands on takes the views at once",
-	"20261225194950_issue_row_security.up.sql":              "the runner locks issues with NOWAIT before the file, until the change that this one stands on gives the file its wait",
-}
-
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation applies each new migration behind what the runner
-// does before it, and reads its locks. From firstLockFormVersion on, each has one of the two lock forms. An entry of
-// lockFormExceptions whose migration has one fails too, so that no exception outlives its reason.
+// does before it, and reads its locks. From firstLockFormVersion on, each has one of the two lock forms.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -236,9 +228,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261225163002_graph_edges_security_invoker": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		"20261225163003_delivery_views_security_invoker": {},
-		"20261225163004_request_projection_owners":       {},
-		"20261225163005_role_for_build_function":         {},
+		"20261225163003_delivery_views_security_invoker":                     {},
+		"20261225163004_request_projection_owners":                           {},
+		"20261225163005_role_for_build_function":                             {},
+		"20261225163012_ci_repair_needs_security_invoker":                    {},
+		"20261225163013_ci_lane_serving_security_invoker":                    {},
+		"20261225163014_pull_request_serving_window_checks_security_invoker": {},
+		"20261225163015_ci_receipt_uncovered_security_invoker":               {},
 		"20261225194950_issue_row_security": {
 			"issues": {"AccessExclusiveLock"},
 		},
@@ -518,15 +514,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			}
 			checkLocks(m, locks, wantAbove, hasWant)
 			if m.Version >= firstLockFormVersion {
-				failures := form.errors(standing)
-				reason, excepted := lockFormExceptions[m.Name]
-				switch {
-				case excepted && len(failures) == 0:
-					t.Errorf("%s has a lock form now: take out its exception (%s)", m.Name, reason)
-				case !excepted:
-					for _, failure := range failures {
-						t.Errorf("%s %s", m.Name, failure)
-					}
+				for _, failure := range form.errors(standing) {
+					t.Errorf("%s %s", m.Name, failure)
 				}
 			}
 			if err := tx.Commit(ctx); err != nil {
@@ -618,11 +607,6 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			t.Fatalf("apply %s: %v", m.Name, execErr)
 		}
 		checkLocks(m, observed, wantAbove, hasWant)
-	}
-	for name := range lockFormExceptions {
-		if !pendingSet[strings.TrimSuffix(name, ".up.sql")] {
-			t.Errorf("lockFormExceptions names %s, which is not among this change's migrations", name)
-		}
 	}
 }
 

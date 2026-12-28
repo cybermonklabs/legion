@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -136,6 +137,10 @@ func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Con
 	keyErr := s.freeKeyThenClose(ctx, pooled, key, keyName)
 	pgmigrate.DiagnoseLockTimeout(ctx, err)
 	return errors.Join(err, keyErr)
+}
+
+func (s *Store) BuildSearchIndexesOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) ([]string, error) {
+	return s.onBounds(c, lockTimeout, statementTimeout).BuildSearchIndexes(ctx)
 }
 
 func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (built []string, err error) {
@@ -271,7 +276,7 @@ func (s *Store) searchIndexWatchConn(ctx context.Context) (*pgx.Conn, func(), er
 	defer cancel()
 	pooled, err := s.Pool.Acquire(waiting)
 	if err != nil {
-		return nil, nil, fmt.Errorf("take a connection of the shared pool for the index build's lock watch: %w", err)
+		return nil, nil, fmt.Errorf("take a connection of the system pool for the index build's lock watch: %w", err)
 	}
 	return pooled.Conn(), pooled.Release, nil
 }

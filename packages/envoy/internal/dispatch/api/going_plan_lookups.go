@@ -45,7 +45,7 @@ func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.A
 	if err != nil {
 		return nil, err
 	}
-	b.inherits = !viewerSeesEveryRow(b.viewer)
+	b.inherits = !access.SeesEveryRow(b.viewer)
 	return b, nil
 }
 
@@ -77,6 +77,7 @@ func goingVisibilityActor(actor model.Actor) model.Actor {
 }
 
 func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {
+	ctx = withHeldViewer(ctx, b.viewer)
 	var args struct {
 		Issue    string `json:"issue"`
 		Artifact string `json:"artifact"`

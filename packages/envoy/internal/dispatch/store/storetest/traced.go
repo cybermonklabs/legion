@@ -29,7 +29,7 @@ func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config
 	if err != nil {
 		t.Fatalf("open a second pool on the same database: %v", err)
 	}
-	reopened := store.NewPool(opened)
+	reopened := store.NewPool(opened, defaultDecorators...)
 	closeThroughTheSharedWait(t, "a second pool on the test's database", reopened)
 	return reopened
 }
@@ -66,6 +66,17 @@ func (c *StatementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ p
 }
 
 func (c *StatementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (c *StatementCounter) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if data.Batch != nil {
+		c.count.Add(int64(len(data.Batch.QueuedQueries)))
+	}
+	return ctx
+}
+
+func (c *StatementCounter) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (c *StatementCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func (c *StatementCounter) Count() int64 {
 	return c.count.Load()
@@ -133,10 +144,10 @@ func (r *StatementRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, da
 func (r *StatementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (r *StatementRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	queued, viewed := store.CallersStatements(data.Batch)
-	if !viewed {
+	if data.Batch == nil {
 		return ctx
 	}
+	queued, _ := store.CallersStatements(data.Batch)
 	r.mu.Lock()
 	for _, statement := range queued {
 		r.sql = append(r.sql, statement.SQL)

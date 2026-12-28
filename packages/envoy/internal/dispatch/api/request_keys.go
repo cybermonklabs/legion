@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/hopheader"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1116,9 +1117,13 @@ func (s *server) answerHeldKey(
 	}
 	switch state {
 	case keyReused:
+		earlier := fmt.Sprintf("%s %s with different content", held.method, held.path)
+		if held.path != r.URL.Path && viewerHidesRows(r.Context()) {
+			earlier = "another request"
+		}
 		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
-			"%s %q was already used for %s %s with different content; this request was not run: a changed request needs a new key",
-			contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
+			"%s %q was already used for %s; this request was not run: a changed request needs a new key",
+			contracts.IdempotencyKeyHeader, key, earlier), nil)
 	case keyRecovered:
 		stored := held.storedSuccess()
 		if stored != nil && !route.resumes {
@@ -1249,7 +1254,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
-	hidesRows := resolved && !viewerSeesEveryRow(viewer)
+	hidesRows := resolved && !access.SeesEveryRow(viewer)
 	if hidesRows && held.status != nil && *held.status >= 200 && *held.status <= 299 {
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 		if s.replayGoingRunState(w, r, held) {
@@ -1758,8 +1763,9 @@ func (a *keyedAnswer) deliver() {
 }
 
 func sweepRequestKeys(ctx context.Context, pool *store.Pool) error {
-	_, err := pool.Exec(ctx, `
-		delete from request_keys where created_at < now() - make_interval(secs => $1)
-	`, contracts.IdempotencyKeyTTL.Seconds())
-	return err
+	return deleteSweepBatches(ctx, pool, `
+		delete from request_keys where ctid in (
+			select ctid from request_keys where created_at < now() - make_interval(secs => $1) limit $2
+		)
+	`, contracts.IdempotencyKeyTTL.Seconds(), maintenanceSweepBatch)
 }

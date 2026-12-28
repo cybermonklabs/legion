@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -95,7 +96,7 @@ var (
 )
 
 func textsForViewer[T any](ctx context.Context, everyRow, limited T) T {
-	if viewer, known := viewerFrom(ctx); known && viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewerFrom(ctx)) {
 		return everyRow
 	}
 	return limited
@@ -116,10 +117,10 @@ func listingSource(namesAdvances bool) issueListingSource {
 }
 
 func issueSummaryQuery(pinned, paged, readAdvances bool, source issueListingSource, limited bool) string {
-	return orderedIssueListingQuery(issueListFilters, issuePriorityFilterTermsOver(issueListProjectFilter, limited), issueListFiltersParameters, pinned, paged, readAdvances, source, issueListOrder, "", limited)
+	return orderedIssueListingQuery(issueListFilters, issueListProjectFilter, issueListFiltersParameters, pinned, paged, readAdvances, source, issueListOrder, "", limited)
 }
 
-func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, pageFilters string, limited bool) string {
+func orderedIssueListingQuery(filters, projectFilter string, parameters int, pinned, paged, readAdvances bool, source issueListingSource, order, pageFilters string, limited bool) string {
 	param := nextParameters(parameters)
 	pinnedJoin := ""
 	if pinned {
@@ -129,12 +130,13 @@ func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pin
 	if paged {
 		seed = listingPageSeed
 	}
-	reads := listingReadsOf(source, seed, limited)
+	reads := listingReadsOf(source, seed, projectFilter, limited)
+	priorityTerms := issuePriorityFilterTermsOver(projectFilter, limited)
 	if limited {
-		arm, _, _ := strings.Cut(strings.TrimPrefix(filters, "where "), "\n")
-		reads.filterTerms = strings.Replace(reads.filterTerms, issueListProjectFilter, strings.TrimSpace(arm), 1)
-		filters = strings.Replace(filters, issueListParentFilter, issueListParentFilterLimited, 1)
-		pageFilters = strings.Replace(pageFilters, issueListParentFilter, issueListParentFilterLimited, 1)
+		filters = replaceTerm(filters, issueListParentFilter, issueListParentFilterLimited)
+		if pageFilters != "" {
+			pageFilters = replaceTerm(pageFilters, issueListParentFilter, issueListParentFilterLimited)
+		}
 	}
 	values := reads.values
 	advancesColumns := issueAdvancesColumns
@@ -178,6 +180,13 @@ func orderedIssueListingQuery(filters, priorityTerms string, parameters int, pin
 	` + issueSummaryJoins(readAdvances, values, listingProgressJoin(source, paged), issueMovedJoin) + `
 	order by ` + order + `
 ` + items
+}
+
+func replaceTerm(statement, term, limited string) string {
+	if strings.Count(statement, term) != 1 {
+		panic("api: a listing for a caller who may not see every issue does not hold once the term it narrows: " + term)
+	}
+	return strings.Replace(statement, term, limited, 1)
 }
 
 type issueListingSource int
@@ -244,7 +253,7 @@ func listingProgressJoin(source issueListingSource, paged bool) string {
 	return issueProgressGroupedJoin
 }
 
-func listingReadsOf(source issueListingSource, seed string, limited bool) listingReads {
+func listingReadsOf(source issueListingSource, seed, projectFilter string, limited bool) listingReads {
 	const chain = "subjects_chain"
 	walked := func(componentsOn func(string) string, live string) (walk, valueTerms string) {
 		walk, priorityTerms := refs.IssueChainTerm(chain, seed)+`, `, refs.IssuePriorityTermsOn(chain)
@@ -266,12 +275,12 @@ func listingReadsOf(source issueListingSource, seed string, limited bool) listin
 		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTermsStored, issueAdvancesTermsStored
 		reads.values, reads.valueTerms = listingValuesResolved, issueResolvedTerms+`, `+issueComponentsTermsResolved
 	case listingAtCut:
-		reads.filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsWalking(advancesLiveAtCut, true, nil, limited)
+		reads.filterTerms = prioritiesLiveAtCutTerm + `, ` + issueAdvancesFilterTermsWalking(advancesLiveAtCut, true, nil, projectFilter, limited)
 		reads.advancesTerms = advancesWalked(issueAdvancesLiveAtCut)
 		reads.filtered = issueListFilteredAtCut
 		reads.walk, reads.valueTerms = walked(issueComponentsTermsAtCutOn, issueAdvancesLiveAtCut)
 	default:
-		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTermsWalking(advancesLiveNow, false, nil, limited), advancesWalked(prioritystore.AdvancesLiveJoin)
+		reads.filterTerms, reads.advancesTerms = issueAdvancesFilterTermsWalking(advancesLiveNow, false, nil, projectFilter, limited), advancesWalked(prioritystore.AdvancesLiveJoin)
 		reads.walk, reads.valueTerms = walked(issueComponentsTermsOn, prioritystore.AdvancesLiveJoin)
 	}
 	return reads
@@ -507,7 +516,7 @@ const advancesLiveNow = `priority_nodes n on n.kind = '` + prioritystore.KindPri
 
 const advancesLiveAtCut = `priorities_live_at_cut n on n.id = newest.to_id`
 
-func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias string) string, limited bool) string {
+func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias string) string, projectFilter string, limited bool) string {
 	seedJoin, seedSeen, childSeen := "", "", ""
 	narrow := `and (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)`
 	if seen != nil {
@@ -531,7 +540,7 @@ func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias st
 	if limited {
 		advancing = `advances_candidates as (
 		select i.key from issues i where (cardinality($11::text[]) > 0 or $12::boolean or $13::boolean)
-			and not $15::boolean and ` + issueListProjectFilter + ` and ` + issueListOpenFilter + `
+			and not $15::boolean and ` + projectFilter + ` and ` + issueListOpenFilter + `
 	), advancing as (
 		select c.issue_key as key, (c.ids || c.inherited) && $11::text[] as named
 		from dispatch_issue_inherited_values(array(select key from advances_candidates), ` + asof.CutArgument + `) c
@@ -620,12 +629,12 @@ func inheritedAdvancesOriginTerms(keys string) string {
 }
 
 func issuePriorityFilterTermsOver(projectFilter string, limited bool) string {
-	resolved := refs.IssuePriorityTermsOver("priority_candidates", "priority_inherited")
+	resolved := refs.IssuePriorityTermsOfRows("priority_candidates", "priority_inherited")
 	if limited {
-		resolved = refs.IssuePriorityReadTerms("priority_candidates", "priority_inherited")
+		resolved = refs.IssuePriorityReadTermsOfRows("priority_candidates", "priority_inherited")
 	}
 	return `priority_candidates as (
-		select i.key from issues i
+		select i.key, i.parent_key, i.priority from issues i
 		where (cardinality($7::smallint[]) > 0 or $8::boolean) and i.priority is null
 		  and ` + projectFilter + ` and ` + issueListOpenFilter + `
 	), ` + resolved + `, priority_none as (
@@ -2042,8 +2051,8 @@ var (
 )
 
 func issueRowReadQuery(ctx context.Context, key string, progress bool) (string, []any) {
-	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	viewer := viewerFrom(ctx)
+	if access.SeesEveryRow(viewer) {
 		return issueRowStatementAt(ctx, progress), []any{key}
 	}
 	_, atCut := asof.CutFrom(ctx)

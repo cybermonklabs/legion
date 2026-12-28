@@ -17,7 +17,7 @@
 # $GITHUB_ENV as the SDK repository's path under the output base, external/<repository>, not the
 # path it resolves to: go takes its root from its executable's resolved path, which a repository
 # contents cache moves to a new directory with each entry, and GOROOT is in each test's key
-# (.bazelrc's test:ci --test_env=GOROOT), so the keys would change with each entry.
+# (.bazelrc's --test_env=GOROOT), so the keys would change with each entry.
 #
 # The SDK must be the Go go.work names (go-version.sh reads it): a repository map that names no
 # repository it should, a defs.bzl that names no SDK, an SDK whose bin/go is no executable go, or a

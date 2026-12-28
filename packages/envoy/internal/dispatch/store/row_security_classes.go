@@ -842,6 +842,7 @@ var RowSecurityClasses = RowSecurityList{
 	"dashboard_build_assets":                   {Class: RowSecurityNone},
 	"dashboard_builds":                         {Class: RowSecurityNone},
 	"duty_holds":                               {Class: RowSecurityNone},
+	"duty_lease_generations":                   {Class: RowSecurityNone},
 	"duty_passes":                              {Class: RowSecurityNone},
 	"embedder_active":                          {Class: RowSecurityNone, Surface: "content"},
 	"embeddings_rate_limit":                    {Class: RowSecurityNone, Surface: "content"},

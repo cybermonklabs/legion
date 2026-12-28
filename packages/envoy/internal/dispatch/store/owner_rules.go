@@ -183,23 +183,32 @@ func (t *requestTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	return &requestTx{Tx: savepoint, role: t.role, ofOwner: ofOwner, viewerContext: t.viewerContext, viewer: t.viewer}, nil
 }
 
-func requestTxOf(tx pgx.Tx) *requestTx {
+// WrappedTx is a transaction that a Decorator wrapped. The store looks through it for the reader and the
+// role of a request's transaction. A caller sends its statements through the wrapper, never past it.
+type WrappedTx interface {
+	pgx.Tx
+	Unwrapped() pgx.Tx
+}
+
+func unwrapped(tx pgx.Tx) pgx.Tx {
 	for {
 		switch wrapped := tx.(type) {
-		case *cutTx:
-			tx = wrapped.Tx
+		case WrappedTx:
+			tx = wrapped.Unwrapped()
 		case *trackedTx:
 			tx = wrapped.Tx
-		case *requestTx:
-			return wrapped
 		default:
-			return nil
+			return tx
 		}
 	}
 }
 
-// TransactionContext returns the context returned by this transaction's viewer source.
-// It unwraps store transaction wrappers and returns nil when no source ran.
+func requestTxOf(tx pgx.Tx) *requestTx {
+	request, _ := unwrapped(tx).(*requestTx)
+	return request
+}
+
+// TransactionContext returns the context returned by this transaction's viewer source, and nil when no source ran.
 func TransactionContext(tx pgx.Tx) context.Context {
 	request := requestTxOf(tx)
 	if request == nil {
@@ -300,7 +309,7 @@ func (o ownerReads) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 	if err != nil {
 		return nil, finish(err)
 	}
-	return &viewedRows{Rows: rows, end: finish, release: func() {}}, nil
+	return &viewedRows{Rows: rows, end: finish}, nil
 }
 func (o ownerReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	rows, err := o.Query(ctx, sql, args...)
@@ -316,13 +325,13 @@ func (o ownerStatements) Query(ctx context.Context, sql string, args ...any) (pg
 	if err := o.pool.guard(ctx); err != nil {
 		return nil, err
 	}
-	return o.pool.query(ctx, true, sql, args)
+	return o.pool.query(context.WithValue(ctx, ownerStatementKey{}, true), sql, args)
 }
 func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := o.pool.guard(ctx); err != nil {
 		return errRow{err: err}
 	}
-	return o.pool.queryRow(ctx, true, sql, args)
+	return o.pool.conn.QueryRow(context.WithValue(ctx, ownerStatementKey{}, true), sql, args...)
 }
 
 type ownerSwitches struct{ to, back int }

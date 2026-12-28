@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -127,7 +128,7 @@ func (s *server) readsRefusalItems(ctx context.Context, items []refusalItem) (bo
 	if err != nil {
 		return false, err
 	}
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return true, nil
 	}
 	rows := keyedAnswerProjection{server: s, ctx: ctx, seen: make(map[[2]string]bool, len(items))}

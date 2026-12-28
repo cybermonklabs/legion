@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -128,7 +129,7 @@ type roleHolderAnswer[A any] interface {
 }
 
 func visibleRoleHolderAnswer[A roleHolderAnswer[A]](ctx context.Context, s *server, viewer model.Viewer, answer A) (A, error) {
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return answer, nil
 	}
 	seen, err := s.sessionsInList(ctx, answer.sessions(), viewer)
