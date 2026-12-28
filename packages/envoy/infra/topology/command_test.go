@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -73,11 +72,7 @@ func startHub(t *testing.T, binary string, prepare bool) *commandHub {
 	adminSeed, adminKey := testnats.User(t)
 	seed, public := testnats.User(t)
 	grant := natsgrant.Topology()
-	startCluster := testnats.LargeFileStoreLimit.StartClusterWithCallout
-	if runtime.GOOS == "linux" {
-		startCluster = testnats.LargeFileStoreLimit.StartClusterWithCalloutOnMemoryFilesystem
-	}
-	cluster := startCluster(t, 3, keys,
+	cluster := testnats.LargeFileStoreLimit.StartClusterWithCallout(t, 3, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}},
 		testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})
 	url := cluster.Servers[0].URL()

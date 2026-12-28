@@ -33,6 +33,19 @@ func StartCluster(t testing.TB, n int) *Cluster {
 
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
+	cluster := noFileStoreLimit.startCluster(t, memoryDirectoryOrDisk(t), n, config)
+	cluster.awaitInitial(t)
+	return cluster
+}
+
+// StartClusterOnDisk starts an n-member cluster that keeps its stores on the disk, for a test about
+// the disk or one that writes more than a cluster in memory may hold. Every other start keeps a
+// cluster's stores in memory where there is room. At least one cluster test has to use
+// StartClusterOnDisk: production's clusters keep their stores on a disk, and no other testnats
+// cluster runs that path.
+func StartClusterOnDisk(t testing.TB, n int, config string) *Cluster {
+	t.Helper()
+	t.Logf("testnats: the cluster's stores are on the disk, as its test asks")
 	cluster := noFileStoreLimit.startCluster(t, "", n, config)
 	cluster.awaitInitial(t)
 	return cluster
@@ -43,7 +56,7 @@ func StartClusterConfigWithSeed(t testing.TB, n int, config, seed string) *Clust
 	if seed == "" {
 		t.Fatal("a readiness user seed is required")
 	}
-	cluster := noFileStoreLimit.startCluster(t, "", n, config)
+	cluster := noFileStoreLimit.startCluster(t, memoryDirectoryOrDisk(t), n, config)
 	cluster.readySeed = seed
 	cluster.awaitInitial(t)
 	return cluster
@@ -75,7 +88,7 @@ const noFileStoreLimit FileStoreLimit = 0
 func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
 	l.require(t)
-	cluster := l.startCluster(t, "", n, "")
+	cluster := l.startCluster(t, memoryDirectoryOrDisk(t), n, "")
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -126,7 +139,15 @@ func (l FileStoreLimit) startCluster(t testing.TB, parent string, n int, config 
 		members[i].Store(server)
 		cluster.Servers[i] = server
 	}
-	t.Cleanup(func() { stopClusterInCleanup(t, cluster.Servers) })
+	t.Cleanup(func() {
+		if parent == "" {
+			stopClusterInCleanup(t, cluster.Servers)
+			return
+		}
+		reportFullMemory(t, cluster.Servers)
+		stopClusterInCleanup(t, cluster.Servers)
+		requireStoresWithinRoom(t, parent)
+	})
 	return cluster
 }
 
