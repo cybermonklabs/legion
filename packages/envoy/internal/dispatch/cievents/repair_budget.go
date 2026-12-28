@@ -310,9 +310,7 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 			}
 		}
 	}
-	if err := held(); err != nil {
-		return nil, err
-	}
+	_ = held
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
