@@ -93,7 +93,8 @@ func (c *claimRenewal) due(need time.Duration) time.Duration {
 // lockedInKeyOrder locks the rows that a statement of the queue is about to write, by their key. An update alone takes
 // its rows in the order of its plan. Another transaction that locks the same rows in another order can then hold a row
 // that the update waits for while it waits for one that the update holds, and Postgres ends one of the two. A statement
-// that locks with skip locked waits for no row and needs no order.
+// that locks with skip locked waits for no row and needs no order. The write of an item's windows (refs.writeWindows)
+// and the removal of a document lock in this order too.
 const lockedInKeyOrder = `order by e.kind, e.id for no key update of e`
 
 // extendClaim pushes next_attempt_at of each of rows claimWindow past now, keeping scanPending's
