@@ -1342,6 +1342,24 @@ class BuildTest(JobFixture):
         self.assertEqual(builds[1][:3], ["go", "build", "-o"])
         self.assertNotIn("-ldflags", builds[1])
 
+    def test_only_a_commit_whose_build_gives_a_test_setting_gets_the_tagged_server(self):
+        hooked = self.build("change", self.other)
+        hooked["rows"]["DISPATCH_TEST_HOOKS"] = "1"
+        self.plan["builds"] = [self.build("main"), hooked]
+        run = self.job()
+        run.trees.update({self.commit: self.tool, self.other: self.tool})
+        builds = []
+
+        def command(args, **_):
+            builds.append((args[-1], args[2:4] == ["-tags", "testhooks"]))
+            return 0, ""
+
+        with patch.object(run, "command", side_effect=command), run.stage("builds"):
+            run.build(self.commit, "dispatch", "envoy-dispatch")
+            run.build(self.other, "dispatch", "envoy-dispatch")
+            run.build(self.other, "dispatch-migrate")
+        self.assertEqual(builds, [("./cmd/dispatch", False), ("./cmd/dispatch", True), ("./cmd/dispatch-migrate", False)])
+
 
 class RoundTripTest(unittest.TestCase):
     def test_only_the_named_version_inside_copy_is_removed(self):
