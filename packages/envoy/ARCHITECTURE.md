@@ -121,7 +121,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The API package starts no bare goroutine: each runs on a counted owner (`duty.Work`, or a `duty.Group`, which counts its own), and shutdown joins them before the pools close.
   Agent subscriptions and agent interrupts wait on the agent stream's NATS connection, which nothing in this process can cut, so shutdown waits for them until the exit deadline and then passes them with a WARN that names them.
-  Detached work, GitHub snippet fetches, read workers and agent interrupts are closed only once HTTP has drained, since a request may start them until then.
+  Detached work, socket handlers, GitHub snippet fetches, read workers and agent interrupts are closed only once HTTP has drained, since a request may start them until then.
+  A socket's handler and the credential checks it runs are joined there because net/http stops tracking a connection at its upgrade, so HTTP's drain does not wait for it.
   The exit deadline cancels each shared snippet fetch from its start, also one a request still waits on while HTTP drains, and a cancelled fetch releases its cross-process claim on a short bound of its own.
   Shutdown runs its joins beside its database-silence probe: if the database stops answering first, one WARN names each join that started and has not returned, a held boot repair, fill or intake by its own name, and each kind of the API's work still running with its count.
   The process then exits without closing the pool, and without waiting again for the intakes that shutdown took over.

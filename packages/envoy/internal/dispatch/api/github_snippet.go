@@ -14,7 +14,6 @@ import (
 	"strconv"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -354,6 +353,7 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 			}
 			claim, won, err := backing.Claim(ctx, repository, store.GitHubCacheKey(readKey))
 			if err != nil {
+				releaseGitHubSnippetClaim(ctx, backing, claim)
 				return gitHubSnippetFile{}, err
 			}
 			if !won {
@@ -474,11 +474,15 @@ func (c *gitHubSnippetFiles) shared(
 		read = &gitHubSnippetRead{done: make(chan struct{})}
 		c.reads[key] = read
 		if !c.running.Go(func() {
-			readCtx, cancel := context.WithTimeout(githubrate.WithCaller(context.WithoutCancel(ctx), GitHubCaller), store.GitHubSnippetReadTimeout)
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), store.GitHubSnippetReadTimeout)
 			defer cancel()
 			stopAtExit := onContextEnd(c.exit, cancel)
 			defer stopAtExit()
-			file, err := fetch(readCtx)
+			var file gitHubSnippetFile
+			err := c.exit.Err()
+			if err == nil {
+				file, err = fetch(readCtx)
+			}
 			c.mu.Lock()
 			keep(file, err)
 			delete(c.reads, key)

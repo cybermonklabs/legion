@@ -105,8 +105,8 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 		}
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	deadline, err := serveUntilStopped(ctx, stop, startServing(stop, server, listener), shutdownPlan{
-		server: server, documents: service, pool: database.Pool, armExit: arm, closeAfterDrain: func() {},
+	deadline, err := serveUntilStopped(ctx, stop, startServing(stop, server, listener), nil, arm, shutdownPlan{
+		server: server, documents: service, pool: database.Pool, closeAfterDrain: func() {},
 		running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
 	})
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
@@ -863,8 +863,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
-		_, err := serveUntilStopped(ctx, cancel, startServing(cancel, server, listener), shutdownPlan{
-			server: server, documents: documentService, pool: database.Pool, armExit: func(time.Time) {},
+		_, err := serveUntilStopped(ctx, cancel, startServing(cancel, server, listener), nil, func(time.Time) {}, shutdownPlan{
+			server: server, documents: documentService, pool: database.Pool,
 			intakes: &intakeJoin{steps: []shutdownStep{{"delivery_intakes", stopIntakes}}}, closeAfterDrain: func() {},
 			running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
 		})
@@ -1086,13 +1086,7 @@ func TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget(t *testin
 
 func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 	t.Helper()
-	ctx := context.Background()
-	pool, relay := relayedPool(t)
-	if _, err := pool.Exec(ctx, "select 1"); err != nil {
-		t.Fatalf("open a shared connection through the relay: %v", err)
-	}
-	documentService := docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Events: events.NewBroker()})
-	relay.freeze()
+	pool, documentService := silentDatabase(t)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen for the request in flight: %v", err)
@@ -1111,18 +1105,42 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 
 	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	began := time.Date(2026, time.November, 17, 9, 0, 0, 0, time.UTC)
+	decided := shutdownOnASilentDatabase(t, shutdownPlan{
+		server: server, documents: documentService, pool: pool, closeAfterDrain: func() {}, running: noneRunning, deregister: func() {},
+	}, "the request still in flight", true)
+	t.Logf("the shutdown decided to exit %v after it began, on its clock", decided)
+	if bound := stopGrace - shutdownExitReserve; decided > bound {
+		t.Errorf("the shutdown decided to exit %v after it began with the database unanswering, want by %v: stopGrace (%v) less shutdownExitReserve (%v), the reserve the process keeps to close NATS and exit in",
+			decided, bound, stopGrace, shutdownExitReserve)
+	}
+	if !strings.Contains(logged.String(), `msg="dispatch: settle documents with requests still in flight"`) {
+		t.Errorf("the request was not in flight when the drain's share ended:\n%s", logged.String())
+	}
+	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "the shutdown did not say it exits")
+}
+
+func silentDatabase(t *testing.T) (*store.Pool, *docs.Service) {
+	t.Helper()
+	pool, relay := relayedPool(t)
+	if _, err := pool.Exec(context.Background(), "select 1"); err != nil {
+		t.Fatalf("open a shared connection through the relay: %v", err)
+	}
+	documentService := docs.New(docs.Deps{Store: &store.Store{Pool: pool}, Events: events.NewBroker()})
+	relay.freeze()
+	return pool, documentService
+}
+
+func shutdownOnASilentDatabase(t *testing.T, plan shutdownPlan, held string, requestInFlight bool) time.Duration {
+	t.Helper()
+	began := time.Date(2026, time.December, 28, 9, 0, 0, 0, time.UTC)
 	fake := clocktest.New(began)
-	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
-	probes := shutdownProbes(0)
-	probes.clock = fake
+	plan.httpDrain = httpDrainBeforeDocuments
+	plan.probes = shutdownProbes(0)
+	plan.probes.clock = fake
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, shutdownPlan{
-			server: server, documents: documentService, pool: pool, closeAfterDrain: func() {}, running: noneRunning,
-			deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: probes,
-		}, exitDeadline)
+		shutdown(fake, plan, began.Add(stopGrace-shutdownExitReserve))
 	}()
 	step := func(what string, at time.Time) {
 		t.Helper()
@@ -1131,27 +1149,21 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 		}
 		fake.Set(at)
 	}
-	at := began.Add(httpDrainBeforeDocuments)
-	step("the HTTP drain's share", at)
+	at := began
+	if requestInFlight {
+		at = at.Add(httpDrainBeforeDocuments)
+		step("the HTTP drain's share", at)
+	}
 	for probe := 1; probe <= silentProbes; probe++ {
 		if probe > 1 {
-			at = at.Add(probes.pause)
+			at = at.Add(plan.probes.pause)
 			step(fmt.Sprintf("the pause after probe %d", probe-1), at)
 		}
-		at = at.Add(probes.probeTimeout)
+		at = at.Add(plan.probes.probeTimeout)
 		step(fmt.Sprintf("probe %d's bound", probe), at)
 	}
-	testwait.Receive(t, fmt.Sprintf("the shutdown's return once probe %d failed", silentProbes), done)
-	decided := fake.Now().Sub(began)
-	t.Logf("the shutdown decided to exit %v after it began, on its clock", decided)
-	if bound := exitDeadline.Sub(began); decided > bound {
-		t.Errorf("the shutdown decided to exit %v after it began with the database unanswering, want by %v: stopGrace (%v) less shutdownExitReserve (%v), the reserve the process keeps to close NATS and exit in",
-			decided, bound, stopGrace, shutdownExitReserve)
-	}
-	if !strings.Contains(logged.String(), `msg="dispatch: settle documents with requests still in flight"`) {
-		t.Errorf("the request was not in flight when the drain's share ended:\n%s", logged.String())
-	}
-	requireSaysTheDatabaseStoppedAnswering(t, logged.String(), "the shutdown did not say it exits")
+	testwait.Receive(t, fmt.Sprintf("the shutdown's return once probe %d failed with %s", silentProbes, held), done)
+	return fake.Now().Sub(began)
 }
 
 func awaitArmedUnlessReturned(t *testing.T, fake *clocktest.Fake, returned <-chan struct{}, what string, at time.Time) bool {

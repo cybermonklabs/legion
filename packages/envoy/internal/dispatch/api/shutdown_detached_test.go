@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestBackgroundCloseAfterDrainCancelsAHeldSnippetFetchAtTheExitDeadline(t *testing.T) {
+func TestTheExitDeadlineCancelsAHeldSnippetFetchThatCloseAfterDrainWaitsFor(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		served := register(http.NewServeMux(), t.Context(), Deps{})
@@ -60,13 +60,33 @@ func TestBackgroundCloseAfterDrainCancelsAHeldSnippetFetchAtTheExitDeadline(t *t
 	})
 }
 
-func TestASnippetFetchRunsOnItsStartingRequestsValuesAndTheAPIsCaller(t *testing.T) {
+func TestASnippetFetchThatStartsOnceTheExitDeadlinePassedSettlesCancelledWithoutFetching(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		served := register(http.NewServeMux(), t.Context(), Deps{})
+		served.githubSnippets.init()
+		served.background().ArmExit(time.Now())
+		fetched := false
+		_, err := served.githubSnippets.shared(t.Context(), "late", func() (gitHubSnippetFile, bool, error) {
+			return gitHubSnippetFile{}, false, nil
+		}, func(gitHubSnippetFile, error) {}, func(context.Context) (gitHubSnippetFile, error) {
+			fetched = true
+			return gitHubSnippetFile{content: "fetched past the exit deadline"}, nil
+		})
+		if fetched || !errors.Is(err, context.Canceled) {
+			t.Fatalf("a snippet fetch that started once the exit deadline passed fetched=%t and settled with %v, want no fetch and %v", fetched, err, context.Canceled)
+		}
+	})
+}
+
+func TestASnippetFetchRunsOnItsStartingRequestsValuesAndCallerKind(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		served := register(http.NewServeMux(), t.Context(), Deps{})
 		served.githubSnippets.init()
 		type requestValue struct{}
-		request, leave := context.WithCancel(context.WithValue(t.Context(), requestValue{}, "the starting request's value"))
+		tagged := githubrate.WithCaller(context.WithValue(t.Context(), requestValue{}, "the starting request's value"), ResultsCaller)
+		request, leave := context.WithCancel(tagged)
 		defer leave()
 		type fetchValues struct {
 			value  any
@@ -85,9 +105,9 @@ func TestASnippetFetchRunsOnItsStartingRequestsValuesAndTheAPIsCaller(t *testing
 			})
 		}()
 		got := testwait.Receive(t, "the shared snippet fetch to start", seen)
-		if got.value != "the starting request's value" || got.caller != GitHubCaller {
-			t.Fatalf("the snippet fetch ran with the request value %v and the GitHub caller %q, want %q and %q",
-				got.value, got.caller, "the starting request's value", GitHubCaller)
+		if got.value != "the starting request's value" || got.caller != ResultsCaller {
+			t.Fatalf("the snippet fetch ran with the request value %v and the GitHub caller %q, want %q and its starting request's %q",
+				got.value, got.caller, "the starting request's value", ResultsCaller)
 		}
 	})
 }
@@ -97,7 +117,11 @@ func TestAnHTTPRequestWaitingOnASnippetFetchIsAnsweredAtTheExitDeadlineWhileHTTP
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
 	arrived, release := rig.github.hold("*")
 	defer release()
-	listening := httptest.NewServer(rig.handlers[0])
+	served := make(chan time.Time, 1)
+	listening := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rig.handlers[0].ServeHTTP(w, r)
+		served <- time.Now()
+	}))
 	t.Cleanup(listening.Close)
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, listening.URL+snippetTarget(snippetRepository, snippetCommit, "main.go", 10, 12), nil)
 	if err != nil {
@@ -138,8 +162,9 @@ func TestAnHTTPRequestWaitingOnASnippetFetchIsAnsweredAtTheExitDeadlineWhileHTTP
 		t.Fatalf("the snippet request was answered %s after the exit deadline, want between 0 and 1s, well before the fetch's own %s bound",
 			late, store.GitHubSnippetReadTimeout)
 	}
-	if drainedAt := testwait.Receive(t, "HTTP to drain once the snippet request was answered", drained); drainedAt.Before(got.at) {
-		t.Fatalf("HTTP drained at %s, before the snippet request it waited on was answered at %s", drainedAt, got.at)
+	servedAt := testwait.Receive(t, "the snippet request's handler to return", served)
+	if drainedAt := testwait.Receive(t, "HTTP to drain once the snippet request was answered", drained); drainedAt.Before(servedAt) {
+		t.Fatalf("HTTP drained at %s, before the snippet request's handler it waited on returned at %s", drainedAt, servedAt)
 	}
 }
 

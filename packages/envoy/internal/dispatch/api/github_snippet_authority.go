@@ -112,6 +112,7 @@ func (s *server) recheckSnippetAuthority(ctx context.Context, pool *store.Pool, 
 				}
 				claim, won, err := backing.Claim(ctx, repository, store.GitHubCacheKey(key))
 				if err != nil {
+					releaseGitHubSnippetClaim(ctx, backing, claim)
 					return gitHubSnippetFile{}, err
 				}
 				if !won {

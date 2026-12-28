@@ -4,7 +4,6 @@ package main
 import (
 	"context"
 	"log/slog"
-	"sync/atomic"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
@@ -22,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (state *startupState) startDelivery() *intakeJoin {
+func (state *startupState) startDelivery() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	broker, attributor, boot := state.broker, state.attributor, state.boot
 	envoyConfig, env := state.envoyConfig, state.env
@@ -125,9 +124,8 @@ func (state *startupState) startDelivery() *intakeJoin {
 		slog.Info("dispatch: no NATS client — the delivery intakes, the Legion state intake and the CI intake are idle; the delivery reconcile alone still runs")
 	}
 	state.reconcile = reconcile
-	state.waitIntakes = intakes.wait
+	state.intakes = intakes
 	returned = true
-	return intakes
 }
 
 func (state *startupState) startsIntakes() bool {
@@ -143,8 +141,7 @@ func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Cl
 }
 
 type intakeJoin struct {
-	steps  []shutdownStep
-	handed atomic.Bool
+	steps []shutdownStep
 }
 
 func (j *intakeJoin) wait() {
@@ -155,8 +152,9 @@ func (j *intakeJoin) handToShutdown() []shutdownStep {
 	if j == nil {
 		return nil
 	}
-	j.handed.Store(true)
-	return j.steps
+	steps := j.steps
+	j.steps = nil
+	return steps
 }
 
 func waitSteps(steps []shutdownStep) {
@@ -167,9 +165,7 @@ func waitSteps(steps []shutdownStep) {
 
 func stopIntakesOnExit(cancel context.CancelFunc, intakes *intakeJoin) {
 	cancel()
-	if !intakes.handed.Load() {
-		intakes.wait()
-	}
+	intakes.wait()
 }
 
 const ciRepairUserAgent = "envoy-dispatch-ci-repair"
