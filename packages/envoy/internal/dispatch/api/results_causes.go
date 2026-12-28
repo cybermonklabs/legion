@@ -100,14 +100,17 @@ func notKnownReason(reason string) bool {
 	return slices.Contains(notKnownOrder, reason)
 }
 
+// passReason is the pass_stands reason of a check a fact left not known for reason. A refusal
+// answers read_failed, as main answers every refusal (repository_unreadable): pass_stands' reason
+// is the daemon's contract (the daemon's dispatch.ReadsAsReadFailed takes read_failed as a read to
+// wait on, and an empty reason as none), and a deployment with no App key must answer as before
+// (TestAKeylessDeploymentAnswersAsBefore). The comparison's own reason names the refusal itself.
 func passReason(reason string) string {
-	switch {
-	case reason == model.ReasonNotRecorded:
+	switch reason {
+	case model.ReasonNotRecorded:
 		return model.PassStandsReasonNotRecorded
-	case reason == model.ReasonComparisonBudgetSpent:
+	case model.ReasonComparisonBudgetSpent:
 		return model.PassStandsReasonComparisonBudgetSpent
-	case refusedReason(reason):
-		return ""
 	}
 	return model.PassStandsReasonReadFailed
 }

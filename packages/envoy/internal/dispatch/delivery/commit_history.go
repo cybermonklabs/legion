@@ -52,6 +52,14 @@ func historyRefusedForGood(err error) bool {
 	return errors.As(err, &incomplete) && incomplete.Final || errors.Is(err, errHistoryTooLong) || errors.Is(err, errHistoryAtCap)
 }
 
+// historyCutAtBound reports whether err says a history read stopped at a bound before it saw the
+// whole history: GitHub's count cap (errHistoryAtCap), the read's page limit (errHistoryTooLong),
+// or counts that do not add up (errCommitListIncomplete). A read that failed (a deadline, GitHub's
+// 5xx) is no such cut.
+func historyCutAtBound(err error) bool {
+	return errors.Is(err, errHistoryAtCap) || errors.Is(err, errHistoryTooLong) || errors.Is(err, errCommitListIncomplete)
+}
+
 type pullHistory struct {
 	commits    *int
 	base, head string

@@ -234,11 +234,13 @@ func TestASecondUnchangedGETDoesNotRepeatARefusedHoldCompare(t *testing.T) {
 }
 
 // A refusal GitHub gave, of the repository, a pull request or branch, or a commit, leaves a check's
-// pass_stands unknown with no reason on every path that reaches it: the live deploy's merge hold,
-// the merge state and comparison of an after_merge or default_branch check, and the comparison a
-// before_merge check's subjects rest on. It fails where a path names the refusal read_failed, a read
-// that did not answer, while the results read names the refusal itself.
-func TestARefusalLeavesPassStandsUnknownWithNoFailedRead(t *testing.T) {
+// pass_stands unknown for read_failed on every path that reaches it, as main answers every refusal:
+// the live deploy's merge hold, the merge state and comparison of an after_merge or default_branch
+// check, and the comparison a before_merge check's subjects rest on. pass_stands' reason is the
+// daemon's contract (its ReadsAsReadFailed waits on read_failed and on no empty reason); the
+// results read names the refusal itself in the comparison's reason. It fails where a path answers
+// a refusal with no reason or with the refusal's own name.
+func TestARefusalAnswersPassStandsReadFailedAsMainDoes(t *testing.T) {
 	t.Parallel()
 	pass := placedDerived(displaymodel.CheckResult{ID: "pass", CommitSHA: headCommit, Verdict: "pass"})
 	subject := []headSubject{{basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: "acme/widgets", Commit: headCommit}, repo: "acme/widgets"}}
@@ -257,8 +259,8 @@ func TestARefusalLeavesPassStandsUnknownWithNoFailedRead(t *testing.T) {
 		} {
 			check := displaymodel.CheckBlock{BlockID: "k1", When: at.when, Results: []displaymodel.CheckResult{pass}}
 			got := passStandsOf(check, at.compared)
-			if got.Answer != model.PassStandsUnknown || got.Reason != "" {
-				t.Errorf("%s (%s): pass_stands %s with reason %q, want unknown with no reason", name, refusal, got.Answer, got.Reason)
+			if got.Answer != model.PassStandsUnknown || got.Reason != model.PassStandsReasonReadFailed {
+				t.Errorf("%s (%s): pass_stands %s with reason %q, want unknown for read_failed", name, refusal, got.Answer, got.Reason)
 			}
 		}
 	}

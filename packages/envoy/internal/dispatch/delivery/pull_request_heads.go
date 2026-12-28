@@ -3424,11 +3424,12 @@ func RepositoryUnreadable(err error) bool {
 // nothing stored.
 //
 // It reads histories in turn, under the history and GitHub deadlines on ctx
-// (WithHistoryDeadline, WithGitHubDeadline). A pull request whose history the read could not read
-// whole (GitHub's count cap, the read's page limit, counts that do not add up, a deadline, a
-// history read that failed) makes the whole answer a cut: it writes no row, of that pull request
-// or of any other, and answers that history's failure, so that no reader takes a cut for a whole
-// answer, and its caller leaves the commit's pull requests unread for the repair.
+// (WithHistoryDeadline, WithGitHubDeadline). A pull request whose history the read stopped at a
+// bound before it saw it whole (GitHub's count cap, the read's page limit, counts that do not add
+// up: historyCutAtBound) makes the whole answer a cut: it writes no row, of that pull request or of
+// any other, and answers that history's failure, so that no reader takes a cut for a whole answer,
+// and its caller leaves the commit's pull requests unread for the repair. A history read that
+// failed (a deadline, GitHub's 5xx) is no cut: its row is written incomplete, as it always was.
 //
 // broker is the caller's own event broker, which a row this read re-attributes records its move
 // through (UpsertPullRequestHead); a caller that holds none hands over nil and the move is
@@ -3609,7 +3610,7 @@ func (a *Attributor) readCommitPulls(
 			head.readInputs = readInputsOf(attributed, &now, true)
 			head.attributionCheck = &headAttributionCheck{attributor: a, facts: facts, headRepo: read.headRepo}
 		}
-		if !attributed.complete && attributed.incompleteErr != nil && !errors.Is(attributed.incompleteErr, errNoHeadRepository) && pulls.cut == nil {
+		if !attributed.complete && historyCutAtBound(attributed.incompleteErr) && pulls.cut == nil {
 			pulls.cut = fmt.Errorf("the history of %s#%d was not read whole: %w", keys[index].repo, payload.Number, attributed.incompleteErr)
 		}
 		pulls.Heads = append(pulls.Heads, head)
