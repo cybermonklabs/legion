@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -411,6 +412,47 @@ func TestWhatComesWhileAPassAnswersIsNotCovered(t *testing.T) {
 			}
 		})
 	}
+}
+
+// One mailbox of the session gives no answer. That is a doubt, so nobody hears that nothing waits, and it hides no
+// reason to wake the agent.
+func TestASilentMailboxHidesNoReasonToWake(t *testing.T) {
+	service, silent := roleservice.Group{Side: roleservice.SideService}, rolemailbox.Name(acme("stopped").Mailbox())
+	for what, row := range map[string]struct {
+		happens func(s *passScene)
+		want    string
+	}{
+		"nothing happens":            {func(*passScene) {}, native.AnswerStateNone},
+		"mail comes to another role": {func(s *passScene) { s.stores("reviewer", "m1") }, native.AnswerStateWaits},
+		"a group leaves the service": {func(s *passScene) {
+			s.world.Serve(roleservice.Groups{Small: service, Rest: roleservice.Group{Side: roleservice.SideMoving}})
+		}, native.AnswerStateWaits},
+		"the mail was restored": {func(s *passScene) {
+			restored := roleservice.Group{Side: roleservice.SideService, RestoredAt: standing.SetAt.Add(time.Second)}
+			s.world.Serve(roleservice.Groups{Small: restored, Rest: restored})
+		}, native.AnswerStateWaits},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s := newPassScene(t)
+			s.claims("stopped", "ses_a", native.RoleClaimModeSoft)
+			s.quiet()
+			s.world.Mail.StopLeader(true, silent)
+			row.happens(s)
+			s.world.Pass(time.Minute)
+			if err := s.engine.Pass(t.Context()); err == nil {
+				t.Error("a pass that cannot look into a mailbox is whole")
+			}
+			s.hears(what, row.want)
+		})
+	}
+	s := newPassScene(t)
+	s.claims("stopped", "ses_a", native.RoleClaimModeSoft)
+	suspendedAgent(s)
+	s.world.Mail.StopLeader(true, silent)
+	if err := s.engine.Pass(t.Context()); err == nil {
+		t.Error("a pass that cannot look into a mailbox is whole")
+	}
+	s.hears("a mark without an answer", "")
 }
 
 // The session claims a role that has mail and is suspended, all just before a pass reads the marks. So the pass has to

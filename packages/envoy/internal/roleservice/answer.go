@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -26,6 +28,8 @@ var errMarkUnread = errors.New("the suspend mark cannot be read again")
 
 type lookForMail = func(ctx context.Context) (waits rolelease.Answer, since time.Time, err error)
 
+// answerMark brings the answer to a mark up to date. A mailbox that gives no answer is an error at the end: it
+// hides no other reason to wake the agent, and counts as a doubt until then.
 func (e *Engine) answerMark(ctx context.Context, name rolelease.MarkName, mark rolelease.Mark, over uint64, look lookForMail) error {
 	groups, asked, clockOK, err := e.groups.read(ctx)
 	if err != nil {
@@ -46,6 +50,7 @@ func (e *Engine) answerMark(ctx context.Context, name rolelease.MarkName, mark r
 	}
 	for range writeTries {
 		var revision uint64
+		var unread error
 		if in.Given, revision, err = e.answer(ctx, key); err != nil {
 			return err
 		}
@@ -57,9 +62,7 @@ func (e *Engine) answerMark(ctx context.Context, name rolelease.MarkName, mark r
 			return errMarkUnread
 		}
 		if in.Mark.Stands != rolelease.No {
-			if in.Waits, in.Since, err = look(ctx); err != nil {
-				return err
-			}
+			in.Waits, in.Since, unread = look(ctx)
 		}
 		in.Now = e.now()
 		landed := true
@@ -70,7 +73,7 @@ func (e *Engine) answerMark(ctx context.Context, name rolelease.MarkName, mark r
 			landed, err = e.stores.Links.Delete(ctx, key, revision)
 		}
 		if err != nil || landed {
-			return err
+			return errors.Join(err, unread)
 		}
 	}
 	return errContended
@@ -178,30 +181,49 @@ func (e *Engine) passAnswers(ctx context.Context, marks map[rolelease.MarkName]r
 	}))
 }
 
+// lookInto asks for mail at all the roles side by side, so that a mailbox that gives no answer takes no time from
+// the others. Mail at one of them is a yes, also beside an error.
 func (e *Engine) lookInto(roles ...markedRole) lookForMail {
 	return func(ctx context.Context) (rolelease.Answer, time.Time, error) {
-		waits, since := rolelease.No, time.Time{}
-		for _, r := range roles {
-			box, err := e.mailboxOf(ctx, r.role)
-			if err != nil {
-				return rolelease.Unknown, time.Time{}, err
-			}
-			mail, err := unread(box)
-			if err != nil {
-				return rolelease.Unknown, time.Time{}, err
-			}
-			some, first := rolelease.Waiting(r.holder, mail, e.public(ctx))
+		waits, since, failed := make([]rolelease.Answer, len(roles)), make([]time.Time, len(roles)), make([]error, len(roles))
+		var group errgroup.Group
+		group.SetLimit(passAtOnce)
+		for i, r := range roles {
+			group.Go(func() error {
+				waits[i], since[i], failed[i] = e.waitsAt(ctx, r)
+				return nil
+			})
+		}
+		_ = group.Wait()
+		all, first := rolelease.No, time.Time{}
+		for i, one := range waits {
 			switch {
-			case some == rolelease.Yes:
-				if waits != rolelease.Yes || first.Before(since) {
-					waits, since = rolelease.Yes, first
+			case one == rolelease.Yes:
+				if all != rolelease.Yes || since[i].Before(first) {
+					all, first = rolelease.Yes, since[i]
 				}
-			case waits == rolelease.No && (some == rolelease.Unknown || box.Unreadable > 0):
-				waits = rolelease.Unknown
+			case all == rolelease.No:
+				all = one
 			}
 		}
-		return waits, since, nil
+		return all, first, errors.Join(failed...)
 	}
+}
+
+func (e *Engine) waitsAt(ctx context.Context, r markedRole) (rolelease.Answer, time.Time, error) {
+	box, err := e.mailboxOf(ctx, r.role)
+	if err != nil {
+		return rolelease.Unknown, time.Time{}, err
+	}
+	mail, err := unread(box)
+	if err != nil {
+		return rolelease.Unknown, time.Time{}, err
+	}
+	waits, since := rolelease.Waiting(r.holder, mail, e.public(ctx))
+	if waits == rolelease.No && box.Unreadable > 0 {
+		waits = rolelease.Unknown
+	}
+	return waits, since, nil
 }
 
 func (e *Engine) answerClaim(ctx context.Context, group Group, role rolelease.Role, by rolelease.Caller) error {
