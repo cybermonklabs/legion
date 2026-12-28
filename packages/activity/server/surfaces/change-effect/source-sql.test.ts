@@ -555,8 +555,9 @@ const fixtureTables: Record<string, string> = {
     },
     ${
       // The slice reads of `example/slice`: a push to the revision its runs name, later than them,
-      // a push that names no revision, and merges, one in a case window, one closed unmerged and
-      // one written after a read's cutoff.
+      // a push that names no revision, merges, one in a case window, one closed unmerged and one
+      // written after a read's cutoff, and a push and a merge each stored twice under one delivery
+      // with a different revision in each copy.
       [
         pushed(90, "main", sliced(0), sliced(5), "2026-01-05 10:30:00", {
           repository: "example/slice",
@@ -572,6 +573,16 @@ const fixtureTables: Record<string, string> = {
         closed(61, sliced(8), "2026-01-04 06:00:00"),
         closed(62, sliced(9), "2026-01-05 10:50:00", { merged: false }),
         closed(63, sliced(10), "2026-01-05 11:55:00", { written: "2026-01-05 12:10:00" }),
+        pushed(93, "main", sliced(1), sliced(14), "2026-01-05 11:40:00", {
+          repository: "example/slice",
+          written: "2026-01-05 11:40:01",
+        }),
+        pushed(93, "main", sliced(1), sliced(15), "2026-01-05 11:40:00", {
+          repository: "example/slice",
+          written: "2026-01-05 11:40:02",
+        }),
+        closed(64, sliced(16), "2026-01-05 11:45:00"),
+        closed(64, sliced(17), "2026-01-05 11:45:00", { written: "2026-01-05 11:45:01" }),
       ].join(",\n    ")
     })`,
   ci_markers_public: `values('repository String, event String, delivery_id String, received_at DateTime64(3), written_at DateTime64(3)',
@@ -863,9 +874,13 @@ const sliceRow = (revision: string, at: string, windowed = false) => ({
   received: Date.parse(at),
   windowed,
 });
+const receipt = (fact: string, revision: string, at: string, windowed = false) => ({
+  ...sliceRow(revision, at, windowed),
+  fact,
+});
 
 sqlTest(
-  "the refresh reads one winning run receipt per touched attempt and groups push receipts by revision",
+  "the refresh reads one winning run receipt per touched attempt and the newest stored copy of each push delivery",
   async () => {
     const signal = new AbortController().signal;
     const repositories = ["example/slice"];
@@ -882,9 +897,11 @@ sqlTest(
       { ...sliceRow(sliced(4), "2026-01-05T11:50:00Z"), run: "904", attempt: 1 },
     ]);
     const pushes = await readHeads(store, repositories, sliceRead, signal);
-    expect(pushes.toSorted((a, b) => a.revision.localeCompare(b.revision))).toEqual([
-      sliceRow(sliced(1), "2026-01-05T11:30:00Z"),
-      sliceRow(sliced(5), "2026-01-05T10:30:00Z"),
+    expect(pushes.toSorted((a, b) => a.fact.localeCompare(b.fact))).toEqual([
+      receipt("push-90", sliced(5), "2026-01-05T10:30:00Z"),
+      receipt("push-91", "0".repeat(40), "2026-01-05T10:40:00Z"),
+      receipt("push-92", sliced(1), "2026-01-05T11:30:00Z"),
+      receipt("push-93", sliced(15), "2026-01-05T11:40:00Z"),
     ]);
     expect(await readHeads(store, repositories, laterRead, signal)).toEqual([]);
     expect(await readRunHeads(store, ["example/project"], sliceRead, signal)).toEqual([]);
@@ -1097,22 +1114,24 @@ sqlTest("a mirror tip closes a branch's last state only when it matches", async 
 });
 
 sqlTest(
-  "the refresh reads each merged pull request's revision written within its read",
+  "the refresh reads the newest stored copy of each closed pull request written within its read, with its merge revision",
   async () => {
     const signal = new AbortController().signal;
-    // #60 merged at 09:00 and #61 in the case window; #62 closed unmerged, and #63 was written after
-    // the cutoff.
+    // #60 merged at 09:00 and #61 in the case window; #62 closed unmerged and names no revision;
+    // #63 was written after the cutoff; the newer copy of #64 names its revision.
     expect(
       (await readTargets(store, ["example/slice"], sliceRead, signal)).toSorted((a, b) =>
-        a.revision.localeCompare(b.revision)
+        a.fact.localeCompare(b.fact)
       )
     ).toEqual([
-      sliceRow(sliced(7), "2026-01-05T09:00:00Z"),
-      sliceRow(sliced(8), "2026-01-04T06:00:00Z", true),
+      receipt("slice-60", sliced(7), "2026-01-05T09:00:00Z"),
+      receipt("slice-61", sliced(8), "2026-01-04T06:00:00Z", true),
+      receipt("slice-62", "", "2026-01-05T10:50:00Z"),
+      receipt("slice-64", sliced(17), "2026-01-05T11:45:00Z"),
     ]);
     // The later read takes #63, written at its start.
     expect(await readTargets(store, ["example/slice"], laterRead, signal)).toEqual([
-      sliceRow(sliced(10), "2026-01-05T11:55:00Z"),
+      receipt("slice-63", sliced(10), "2026-01-05T11:55:00Z"),
     ]);
     // #24 merged at 00:00:01; #26's merge was written after the cutoff.
     const merges = await readTargets(
@@ -1129,6 +1148,7 @@ sqlTest(
     expect(merges).toEqual([
       {
         repository: "example/project",
+        fact: "pr-24-closed",
         revision,
         received: Date.parse("2026-01-02T00:00:01Z"),
         windowed: false,

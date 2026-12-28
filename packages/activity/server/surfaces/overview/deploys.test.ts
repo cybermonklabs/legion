@@ -5,8 +5,9 @@ import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { migrate } from "../../model";
-import { type Params, type StoreReader, storeVisibilityMarginMs } from "../../sources/store";
+import type { Params, StoreReader } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
+import { visibleRepositoriesSql } from "../../sources/visibility";
 import { type Git, mirrorPath, systemGit } from "../change-effect/mirror";
 import {
   containedIn,
@@ -79,30 +80,53 @@ async function build(root: string, repository: string, folders: readonly string[
 }
 
 type Deploy = { repo: string; program: string; commit: string; deployedAt: number };
-/** A merge commit as the delivery that closed its pull request gave it, written at `written`. */
-type Merge = { repo: string; number: number; commit: string; receivedAt: number; written?: number };
-type Read = { sql: string; params: Params };
+/**
+ * A merge commit as the delivery that closed its pull request gave it, written at `written` (by
+ * default its receipt) and seen by a read observed from `visible` (by default its write).
+ */
+type Merge = {
+  repo: string;
+  number: number;
+  commit: string;
+  receivedAt: number;
+  written?: number;
+  visible?: number;
+};
+type Read = { sql: string; params: Params; merges?: number[] };
 
-/** The store: the deploy view's rows, and the merge deliveries written from each read's `lower`. */
+/**
+ * The store: the deploy view's rows, the merge deliveries written from each read's `lower` that a
+ * read observed at its `observedAt` sees, with their numbers kept in its `merges`, and every
+ * repository asked about as one the views show.
+ */
 function storeOf(
   deploys: readonly Deploy[],
   merges: readonly Merge[],
   reads: Read[] = []
 ): StoreReader {
   return async function* read<T>(sql: string, params: Params, decode: (raw: unknown) => T) {
-    reads.push({ sql, params });
+    const read: Read = { sql, params };
+    reads.push(read);
     const lower = Number(params.lower ?? 0);
     const repositories = (params.repositories ?? []) as readonly string[];
+    const written = merges.filter(
+      (row) =>
+        repositories.includes(row.repo) &&
+        (row.written ?? row.receivedAt) >= lower &&
+        (row.visible ?? row.written ?? row.receivedAt) <= Number(params.observedAt)
+    );
+    if (sql === mergeCommitsSql) read.merges = written.map(({ number }) => number);
     const rows =
       sql === currentDeploysSql
         ? deploys.map((row) => ({ ...row, deployedAt: String(row.deployedAt) }))
         : sql === mergeCommitsSql
-          ? merges
-              .filter(
-                (row) => repositories.includes(row.repo) && (row.written ?? row.receivedAt) >= lower
-              )
-              .map(({ written: _, ...row }) => ({ ...row, receivedAt: String(row.receivedAt) }))
-          : [];
+          ? written.map(({ written: _, visible: __, ...row }) => ({
+              ...row,
+              receivedAt: String(row.receivedAt),
+            }))
+          : sql === visibleRepositoriesSql
+            ? repositories.map((repository) => ({ repository }))
+            : [];
     for (const row of rows) yield decode(row);
   };
 }
@@ -730,8 +754,11 @@ const laterObserved = at("23:45:00");
 const later: ReadCut = { ...cut, to: at("23:40:00"), observedAt: laterObserved };
 /** The observation of the first refresh, which the later ones keep. */
 const kept = cut.observedAt ?? cut.to;
-const lowers = (reads: readonly Read[], sql: string) =>
-  reads.filter((read) => read.sql === sql).map(({ params }) => params.lower);
+const mergesRead = (reads: readonly Read[]) =>
+  reads
+    .filter((read) => read.sql === mergeCommitsSql)
+    .map(({ params, merges }) => [params.repositories, merges])
+    .sort();
 
 test("a refresh after a kept one reads the running builds whole and only the merges written since it, and keeps the rest", async () => {
   const root = await temp();
@@ -740,6 +767,7 @@ test("a refresh after a kept one reads the running builds whole and only the mer
     [commits.alphaOnly ?? ""]: ["alpha/main.go"],
     [commits.betaOnly ?? ""]: ["nested/beta/main.go"],
     [commits.both ?? ""]: ["alpha/second.go", "nested/beta/second.go"],
+    [commits.newest ?? ""]: ["alpha/third.go", "nested/beta/third.go"],
   });
   const deploys: Deploy[] = [
     {
@@ -755,9 +783,14 @@ test("a refresh after a kept one reads the running builds whole and only the mer
       deployedAt: at("10:00:00"),
     },
   ];
-  const merges = [
+  const merges: Merge[] = [
     merge(widgets, 1, commits.alphaOnly ?? ""),
     merge(widgets, 2, commits.betaOnly ?? ""),
+    {
+      ...merge(widgets, 4, commits.newest ?? ""),
+      receivedAt: at("23:25:00"),
+      visible: at("23:40:00"),
+    },
   ];
   const db = model();
   await refresh(db, { mirrors, deploys, merges, repository });
@@ -779,14 +812,13 @@ test("a refresh after a kept one reads the running builds whole and only the mer
     last: cut.observedAt,
     reads,
   });
-  const since = kept - storeVisibilityMarginMs;
   expect(reads.filter(({ sql }) => sql === currentDeploysSql).map(({ params }) => params)).toEqual([
     { observedAt: laterObserved },
   ]);
-  expect(lowers(reads, mergeCommitsSql)).toEqual([since]);
+  expect(mergesRead(reads)).toEqual([[[widgets], [4, 3]]]);
   const full = model();
   await refresh(full, { mirrors, deploys, merges, repository, at: later });
-  const keys = [1, 2, 3].map((number) => ({ repository: widgets, number }));
+  const keys = [1, 2, 3, 4].map((number) => ({ repository: widgets, number }));
   expect(readProduction(db, keys)).toEqual(readProduction(full, keys));
   // Alpha runs the new build, which holds merge 3; beta still runs its kept build, which holds it too.
   expect(readProduction(db, keys)?.rows.get(`${widgets}#3`)).toEqual({
@@ -798,6 +830,11 @@ test("a refresh after a kept one reads the running builds whole and only the mer
   expect(readProduction(db, keys)?.rows.get(`${widgets}#2`)).toEqual({
     deployed: 1,
     affected: 1,
+    reason: null,
+  });
+  expect(readProduction(db, keys)?.rows.get(`${widgets}#4`)).toEqual({
+    deployed: 1,
+    affected: 2,
     reason: null,
   });
   // A third refresh, with nothing written since the second, places every merge as before.
@@ -818,6 +855,7 @@ test("a merge first credited after the kept read is placed from the kept merges,
   const repository = reader(["alpha", "nested/beta"], {
     [commits.alphaOnly ?? ""]: ["alpha/main.go"],
     [commits.betaOnly ?? ""]: ["nested/beta/main.go"],
+    [commits.both ?? ""]: ["alpha/second.go", "nested/beta/second.go"],
   });
   const deploys = [
     { repo: widgets, program: "alpha", commit: commits.both ?? "", deployedAt: at("09:00:00") },
@@ -828,9 +866,14 @@ test("a merge first credited after the kept read is placed from the kept merges,
       deployedAt: at("09:00:00"),
     },
   ];
-  const merges = [
+  const merges: Merge[] = [
     merge(widgets, 1, commits.alphaOnly ?? ""),
     merge(widgets, 9, commits.betaOnly ?? ""),
+    {
+      ...merge(widgets, 5, commits.both ?? ""),
+      receivedAt: at("23:20:00"),
+      visible: at("23:40:00"),
+    },
   ];
   const db = model();
   await refresh(db, { mirrors, deploys, merges, repository, uncredited: [9] });
@@ -844,10 +887,13 @@ test("a merge first credited after the kept read is placed from the kept merges,
     last: cut.observedAt,
     reads,
   });
-  expect(lowers(reads, mergeCommitsSql)).toEqual([kept - storeVisibilityMarginMs]);
+  expect(mergesRead(reads)).toEqual([[[widgets], [5]]]);
   expect(
     readProduction(db, [{ repository: widgets, number: 9 }])?.rows.get(`${widgets}#9`)
   ).toEqual({ deployed: 1, affected: 1, reason: null });
+  expect(
+    readProduction(db, [{ repository: widgets, number: 5 }])?.rows.get(`${widgets}#5`)
+  ).toEqual({ deployed: 2, affected: 2, reason: null });
   db.close();
 });
 
@@ -857,6 +903,7 @@ test("a repository the kept merges do not cover has its merges read whole, and a
   const whole = await build(root, oneApp, ["alpha"]);
   const repository = reader(["alpha", "nested/beta"], {
     [byFolder.commits.alphaOnly ?? ""]: ["alpha/main.go"],
+    [byFolder.commits.betaOnly ?? ""]: ["nested/beta/main.go"],
   });
   const widgetsBuilds = [
     {
@@ -872,9 +919,14 @@ test("a repository the kept merges do not cover has its merges read whole, and a
       deployedAt: at("09:00:00"),
     },
   ];
-  const merges = [
+  const merges: Merge[] = [
     merge(widgets, 1, byFolder.commits.alphaOnly ?? ""),
     merge(oneApp, 11, whole.commits.start ?? ""),
+    {
+      ...merge(widgets, 6, byFolder.commits.betaOnly ?? ""),
+      receivedAt: at("23:20:00"),
+      visible: at("23:40:00"),
+    },
   ];
   const db = model();
   // A kept preparation of the surface with no read of the step's own: every repository is read whole.
@@ -907,15 +959,13 @@ test("a repository the kept merges do not cover has its merges read whole, and a
     last: cut.observedAt,
     reads,
   });
-  const lowerOf = (all: readonly Read[]) =>
-    all
-      .filter(({ sql }) => sql === mergeCommitsSql)
-      .map(({ params }) => [params.repositories, params.lower])
-      .sort();
-  expect(lowerOf(reads)).toEqual([
-    [[oneApp], 0],
-    [[widgets], kept - storeVisibilityMarginMs],
+  expect(mergesRead(reads)).toEqual([
+    [[oneApp], [11]],
+    [[widgets], [6]],
   ]);
+  expect(
+    readProduction(db, [{ repository: widgets, number: 6 }])?.rows.get(`${widgets}#6`)
+  ).toEqual({ deployed: 1, affected: 1, reason: null });
   expect(
     readProduction(db, [{ repository: oneApp, number: 11 }])?.rows.get(`${oneApp}#11`)
   ).toEqual({

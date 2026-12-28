@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   type ExperimentMembership,
   experimentMembershipQuery,
@@ -162,8 +164,8 @@ test("a read of given sessions sends parts whose form fields fit the store's lim
 // A writer keeps experiment rows only from a read of the same definition, so the definition
 // differs whenever the read's answer can for the same store rows: another legacy host, another
 // legacy root, or other SQL. Fails if the definition leaves out the root (the old directory's
-// members would stay) or the SQL (a release that changes the rules would keep rows of the old ones).
-test("the source definition names the legacy host, the legacy root and the read's SQL", () => {
+// members would stay).
+test("the source definition names the legacy host and the legacy root", () => {
   const trials = { host: "trials-host", root: "/trials/old" };
   const old = experimentSourceDefinition(trials);
   const definitions = [
@@ -174,16 +176,56 @@ test("the source definition names the legacy host, the legacy root and the read'
   ];
   expect(new Set(definitions).size).toBe(definitions.length);
   expect(experimentSourceDefinition({ ...trials })).toBe(old);
-  const sql = experimentMembershipQuery(cut, trials).sql;
-  expect(JSON.parse(old)).toEqual({
-    legacy: trials,
-    sql: createHash("sha256").update(sql).digest("hex"),
-  });
+});
+
+test("a release whose experiment read has other SQL has another source definition, and one with the same SQL the same", async () => {
+  const trials = { host: "trials-host", root: "/trials/old" };
+  const source = await Bun.file(new URL("./experiments.ts", import.meta.url)).text();
+  const queriesPath = Bun.resolveSync("./queries", import.meta.dir);
+  const scratch = mkdtempSync(join(tmpdir(), "activity-experiment-release-"));
+  const release = async (name: string, queriesModule: string) => {
+    await Bun.write(join(scratch, name, "queries.ts"), queriesModule);
+    await Bun.write(
+      join(scratch, name, "experiments.ts"),
+      source.replace(/from "([^"]+)"/g, (whole, specifier: string) =>
+        specifier === "./queries" || specifier.startsWith("node:")
+          ? whole
+          : `from ${JSON.stringify(Bun.resolveSync(specifier, import.meta.dir))}`
+      )
+    );
+    const loaded: {
+      experimentMembershipQuery: typeof experimentMembershipQuery;
+      experimentSourceDefinition: typeof experimentSourceDefinition;
+    } = await import(join(scratch, name, "experiments.ts"));
+    return loaded;
+  };
+  try {
+    const same = await release("same", `export * from ${JSON.stringify(queriesPath)};`);
+    const other = await release(
+      "other",
+      `import * as current from ${JSON.stringify(queriesPath)};
+export * from ${JSON.stringify(queriesPath)};
+export const latestVisibleSessions = (...args: Parameters<typeof current.latestVisibleSessions>) =>
+  \`\${current.latestVisibleSessions(...args)}\\n\`;`
+    );
+    expect(same.experimentMembershipQuery(cut, trials).sql).toBe(
+      experimentMembershipQuery(cut, trials).sql
+    );
+    expect(other.experimentMembershipQuery(cut, trials).sql).not.toBe(
+      experimentMembershipQuery(cut, trials).sql
+    );
+    expect(same.experimentSourceDefinition(trials)).toBe(experimentSourceDefinition(trials));
+    expect(other.experimentSourceDefinition(trials)).not.toBe(experimentSourceDefinition(trials));
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 // The store fixture: transcript rows of sessions on the modern host, on two Legion hosts, on the
 // legacy host and on a host no branch reads, each with the experiment its newest row loaded before
-// the observation names (`member`), as the fixture states it. `dup` is one session ID on two hosts.
+// the observation names (`member`), as the fixture states it. `dup` is one session ID on three
+// hosts: named on `legion-b`, and unnamed on the modern host and on `legion-a`, which one branch
+// reads with `legion-b`.
 // Its answers are ClickHouse's, recorded over these inline rows (`testdata/experiment-sql.json`);
 // `ACTIVITY_RECORD_SYNTHETIC_SQL=1 bun test server/sources/experiments.test.ts` with a signed-in
 // `tq` records them again.
@@ -252,6 +294,13 @@ const fixtureSessions: {
     sessionId: "w-unnamed",
     rows: [{ batch: 1, cwd: "/legion/workspaces/owner/linux-exp-two/ISSUE-2" }],
     member: "linux-exp-two",
+    named: false,
+  },
+  {
+    host: "legion-a",
+    sessionId: "dup",
+    rows: [{ batch: 1, cwd: "/legion/workspaces/owner/linux-exp-five/ISSUE-5" }],
+    member: "linux-exp-five",
     named: false,
   },
   {
@@ -356,7 +405,7 @@ async function fixtureStore() {
 
 // A read of given sessions takes, in every branch, the newest row of exactly the sessions it
 // names, on their own hosts, the row a read of every session takes. Fails if a branch drops its
-// session filter (an unnamed member comes back), filters by session ID alone (the modern `dup`
+// session filter (an unnamed member comes back), filters by session ID alone (an unnamed `dup`
 // comes back), or takes a row other than the newest one loaded before the observation.
 test("a read of given sessions answers for exactly those sessions, as a whole read does", async () => {
   const fixture = await fixtureStore();

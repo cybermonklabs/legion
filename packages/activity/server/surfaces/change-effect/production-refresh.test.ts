@@ -9,6 +9,7 @@ import { versionControlEnvironment } from "@legion/test-fixtures/version-control
 import { openModel } from "../../model";
 import type { Params, StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
+import { visibleRepositoriesSql } from "../../sources/visibility";
 import type { EffectInput } from "./contract";
 import { gitEnvironment, migrations, refresh } from "./index";
 import { compare } from "./method";
@@ -44,6 +45,10 @@ type Answers = Record<string, unknown[] | ((params: Params) => unknown[])>;
 
 function store(answers: Answers): StoreReader {
   return async function* (sql, params, decode) {
+    if (sql === visibleRepositoriesSql) {
+      for (const repository of params.repositories as string[]) yield decode({ repository });
+      return;
+    }
     const name = sql.match(/^\/\* change-effect: ([\w-]+) \*\//)?.[1] ?? "";
     const rows = answers[name];
     if (rows === undefined) throw new Error(`Unexpected store query: ${name}`);
@@ -57,6 +62,7 @@ const refreshAnswers = (heads: string[], targets: string[] = [], leaving = false
   const rows = (revisions: string[]) => (params: Params) =>
     revisions.map((revision) => ({
       repository: "example/project",
+      fact: `delivery-${revision}`,
       revision,
       received_ms: String(leaving ? params.recentFrom : params.to),
       windowed: 0,

@@ -6,6 +6,7 @@ import {
   skillPriorCallsQuery,
   workflowSkillSessionsQuery,
 } from "../surfaces/timeline/skills";
+import { cutGuardStatements, cutHostsSql, cutSessionsSql } from "./cut-guard";
 import { experimentMembershipQuery } from "./experiments";
 import { createSources } from "./index";
 import { queries } from "./queries";
@@ -28,6 +29,7 @@ import {
   s,
   sqlCut,
 } from "./sql-workload";
+import { HostCoverageError, SessionCoverageError } from "./store";
 import type { MembershipRecord, ReadCut, RejectedLink, SessionKey, Sources } from "./types";
 
 const time = (offset: number) => `fromUnixTimestamp64Milli(${at + offset}, 'UTC')`;
@@ -97,6 +99,8 @@ const tables: Record<string, string> = {
     ('${h}',1,${time(0)},10),('${h}',2,${time(125_000)},20),('${h}',3,${time(140_000)},30),
     ('${h}',4,${time(-1)},0),('fixture-late',1,${time(500_000)},95),('${other}',2,${time(-1)},35),('${other}',1,${time(130_000)},40),
     ('uncovered',2,${time(130_000)},45),('fixture-clean',1,${time(119_000)},50),('fixture-held',1,${time(119_000)},60),
+    ('uncovered',0,${time(1)},43),('uncovered',1,${time(500_000)},97),('fixture-held',2,${time(500_000)},96),
+    ('fixture-loading',0,${time(1)},44),
     ('${experimentHost}',1,${time(60_100)},80),('${experimentHost}',2,${time(125_000)},81),
     ('${experimentHost}',3,${time(130_000)},82),('${legacyHost}',1,${time(60_100)},83),('',1,${time(200)},90))`,
   "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String)',
@@ -115,7 +119,8 @@ const tables: Record<string, string> = {
     ('${h}','invalidated',${time(115_000)},70), ('${h}','${s}',${time(7)},10),
     ('${h}','other-project',${time(130_001)},80), ('${h}','future-invalidation',${time(130_001)},80))`,
   "transcripts.load_starts": `values('host String, batch Int32, started_at DateTime64(3)',
-    ('${h}',2,${time(124_000)}), ('uncovered',1,${time(2)}), ('fixture-held',2,${time(119_500)}))`,
+    ('${h}',2,${time(124_000)}), ('uncovered',1,${time(2)}), ('fixture-held',2,${time(119_500)}),
+    ('fixture-loading',1,${time(2)}))`,
   "transcripts.messages": `values('host String, session_id String, batch Int32, seq Int64, ts Nullable(DateTime64(3)), role String, kind String, text String, raw_file String, raw_line Int64, source_entry_id Nullable(String), source_entry_row Nullable(Int64)',
     ('${h}','${s}',1,1,${time(4)},'assistant','assistant','too early','sample.jsonl',1,NULL,NULL),
     ('${h}','${s}',1,2,${time(8)},'assistant','assistant','first','sample.jsonl',2,'fixture-entry',0),
@@ -135,7 +140,7 @@ const tables: Record<string, string> = {
     ('${experimentHost}','${legacySession}',1,1,${time(150)},'assistant','assistant','Wrong corpus','run.jsonl',1,NULL,NULL),
     ('','${hostlessSession}',1,1,${time(20)},'assistant','assistant','Hostless activity must not publish','sample.jsonl',1,NULL,NULL))`,
   "transcripts.calls": `values('host String, session_id String, batch Int32, call_id String, started_at Nullable(DateTime64(3)), tool Nullable(String), intent Nullable(String), command Nullable(String), rev Int64',
-    ('${h}','${s}',3,'call',${time(120_000)},'tool',NULL,'outside',1),
+    ('${h}','${s}',3,'call',${time(130_000)},'tool',NULL,'outside',1),
     ('${h}','late-tool',3,'late-call',${time(25)},'tool',NULL,'unobserved replacement',2),
     ('${experimentHost}','${experimentSession}',1,'run-call',${time(60_030)},'tool',NULL,'synthetic check',1))`,
   "events.session_intervals_epochs": `values('epoch UInt64, at DateTime64(3)', (6, ${time(-1000)}), (7, ${time(-500)}))`,
@@ -158,15 +163,19 @@ const tables: Record<string, string> = {
     ('DEMO','DEMO-1','visit-id','review',${time(123)},'done'))`,
   "events.issue_pull_requests_public": `values('issue_key String, repo String, number UInt64, opened_at Nullable(DateTime64(3)), merged_at Nullable(DateTime64(3)), closed_at Nullable(DateTime64(3))',
     ('DEMO-1','example/example',1,${time(100)},${time(200)},NULL))`,
+  "events.issue_lives_public": `values('project String, issue_key String',
+    ('DEMO','DEMO-1'), ('DEMO','DEMO-2'), ('DEMO','DEMO-3'), ('EXAMPLE','DEMO-4'))`,
   // The store has no `claim_periods` column until the store adds it.
   "system.columns": `values('database String, table String, name String',
     ('events','issue_sessions','found_by'), ('events','issue_sessions','version'))`,
 };
+// The cut guard reads the raw call rows; the fixture's are the rows of their FINAL view.
+tables["transcripts.tool_calls"] = tables["transcripts.calls"] ?? "";
 
 // Restrict the SQL passed to the read-only store to local expressions over inline rows.
 const localFunctions = new Set(
   `and any argmax argmaxif argmaxornull arraydistinct arrayexists arrayfilter arrayfirst arrayjoin arraymap arraymax arraymin arraypushback arrayzip
-   as assumenotnull cast char coalesce concat count countif distinct empty extract extractall from greatest
+   as assumenotnull cast char cityhash64 coalesce concat count countif distinct empty extract extractall from greatest
    fromunixtimestamp64milli grouparray groupuniqarray has hex if ifnull in intdiv isnull join jsonextract jsonextractstring
    least leftpad length match max maxif maxornull min minornull multiif not nullif on or over position qualify row_number select sha256 startswith substring substringutf8
    sum todatetime64 toint64 tojsonstring tonullable tostartofminute tostring touint8 touint64 touint64ornull tounixtimestamp64milli tounixtimestamp64nano tuple
@@ -181,13 +190,22 @@ export function fixtureQuery(
   const resetFixture =
     [queries.recoverableWork, queries.recoverableWorkProofs, queries.intervalSizes].includes(sql) &&
     params.some(([name, value]) => name === "hosts" && value === recoveryHostsParam);
-  // The change control's reads start at most two hours before its last cut, which no other read
-  // of the fixture's time comes near.
+  // The change and classifier change controls' reads start at most two hours before their last
+  // cut, which no other read of the fixture's time comes near.
   const changeFixture = params.some(
     ([name, value]) =>
       name === "previous" &&
       Number(value) <= changeCut.previous &&
       Number(value) >= changeCut.previous - 7_200_000
+  );
+  const guardFixture = params.some(
+    ([name, value]) => name === "observedAt" && value === String(guardCut.observedAt)
+  );
+  const revisionFixture = params.some(
+    ([name, value]) =>
+      name === "previous" &&
+      Number(value) <= revisionPrevious &&
+      Number(value) >= revisionPrevious - 7_200_000
   );
   const skillFixture =
     sql === skillCallsQuery || sql === skillPriorCallsQuery || sql === skillHistoryCallsQuery;
@@ -201,6 +219,8 @@ export function fixtureQuery(
     ...tables,
     ...(resetFixture ? recoveryResetRelations : {}),
     ...(changeFixture ? changeRelations : {}),
+    ...(revisionFixture ? revisionRelations : {}),
+    ...(guardFixture ? guardRelations : {}),
     ...replaced,
   };
   const masked = sql.replace(/'(?:\\.|''|[^'\\])*'|`(?:from|to)`|\{\w+:[^}]+\}/g, (value) =>
@@ -442,6 +462,51 @@ export async function verifyIssueChanges(
   );
 }
 
+/**
+ * The visibility read names each kept project by its kept issue and every other project the lives
+ * show by its least issue key; a kept project whose kept issue the lives do not show is left out,
+ * and so is a kept project the lives do not show at all (the store hid it).
+ */
+export async function verifyVisibleProjects(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const visible = async (kept: readonly [string, string][]) =>
+    (
+      await read(
+        queries.visibleProjects,
+        Object.entries({
+          keptProjects: `[${kept.map(([project]) => quote(project)).join(",")}]`,
+          keptIssues: `[${kept.map(([, issue]) => quote(issue)).join(",")}]`,
+        })
+      )
+    )
+      .trim()
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as { project: string; issueKey: string });
+  assert.deepEqual(await visible([]), [
+    { project: "DEMO", issueKey: "DEMO-1" },
+    { project: "EXAMPLE", issueKey: "DEMO-4" },
+  ]);
+  assert.deepEqual(
+    await visible([
+      ["DEMO", "DEMO-3"],
+      ["GONE", "GONE-1"],
+    ]),
+    [
+      { project: "DEMO", issueKey: "DEMO-3" },
+      { project: "EXAMPLE", issueKey: "DEMO-4" },
+    ]
+  );
+  assert.deepEqual(
+    await visible([
+      ["DEMO", "DEMO-7"],
+      ["EXAMPLE", "DEMO-4"],
+    ]),
+    [{ project: "EXAMPLE", issueKey: "DEMO-4" }]
+  );
+}
+
 export async function verifyRecoveryResets(
   read: (sql: string, params: BoundParameters) => string | Promise<string>
 ) {
@@ -633,6 +698,88 @@ export async function verifyChangeSelection(
   ]);
 }
 
+const revisionPrevious = at + 200_000_000;
+const revisionHost = "fixture-revision";
+const beforeRevision = (minutes: number) => revisionPrevious - minutes * 60_000 - at;
+const revisionRelations = {
+  "events.session_intervals_epochs": `values('epoch UInt64, at DateTime64(3)',
+    (1,${time(beforeRevision(17))}))`,
+  "events.session_intervals_cuts": `values('taken_at DateTime64(3), cut_loads Int64, cut_inval Int64',
+    (${time(beforeRevision(45))},10,1), (${time(beforeRevision(25))},30,1),
+    (${time(beforeRevision(16))},30,2), (${time(beforeRevision(10))},40,2),
+    (${time(beforeRevision(-1))},50,3))`,
+  "events.session_state_sets": `values('host String, session_id String, version UInt64, cut_loads Int64, cut_inval Int64',
+    ('${revisionHost}','run-3-ended-before',3,10,1), ('${revisionHost}','run-4-floor',4,30,1),
+    ('${revisionHost}','run-5-shown-late',5,40,2), ('${revisionHost}','run-6-kept-newest',6,40,2),
+    ('${revisionHost}','run-7',7,50,3), ('${revisionHost}','loaded-since',7,50,3))`,
+  "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3), _block_number UInt64',
+    ('${revisionHost}',1,${time(beforeRevision(35))},1),
+    ('${revisionHost}',2,${time(beforeRevision(13))},2),
+    ('${revisionHost}',3,${time(beforeRevision(-3))},3))`,
+  "events.session_batches": `values('host String, batch Int32, session_id String',
+    ('${revisionHost}',1,'loaded-long-before'), ('${revisionHost}',2,'loaded-in-overlap'),
+    ('${revisionHost}',3,'loaded-since'), ('${revisionHost}',4,'loading'))`,
+  "transcripts.load_starts": `values('host String, batch Int32, started_at DateTime64(3)',
+    ('${revisionHost}',4,${time(beforeRevision(-2))}))`,
+  "events.session_invalidations": `values('host String, session_id String, at DateTime64(3), _block_number UInt64',
+    ('${revisionHost}','invalidated-long-before',${time(beforeRevision(35))},1),
+    ('${revisionHost}','invalidated-since',${time(beforeRevision(-3))},2))`,
+};
+
+/**
+ * The classifier change read, which runs just before the classifier revision read, names every
+ * session whose answer a store write may have moved since the last refresh read the answers: a
+ * batch loaded or invalidated from 15 minutes before that refresh's observation on (one the
+ * replica showed late, or one written after it), a batch still loading, and a result of a run
+ * that may have reached the replica after that read. Run 4's cut is older than the cut in effect
+ * 15 minutes before the observation, so run 4 started before then and may have ended after it;
+ * run 3 ended before run 4 started. The read names runs 4 to 7 with their run, and a session a
+ * batch names as well with none, and leaves out older loads, invalidations and runs. It answers
+ * null, so the writer reads every member, when the store wrote a classifier epoch since then, or
+ * when no run at or before the newest kept one took an older cut.
+ */
+export async function verifyRevisionChanges(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const cut = {
+    from: revisionPrevious - 86_400_000,
+    to: revisionPrevious + 900_000,
+    observedAt: revisionPrevious + 900_000,
+    previous: revisionPrevious,
+    previousTo: revisionPrevious,
+  };
+  const answers = await withLoopbackSources(read, async (sources) => {
+    assert(sources.revisionChanges);
+    const changes = sources.revisionChanges.bind(sources);
+    const signal = AbortSignal.timeout(60_000);
+    const named = async (readCut: ReadCut, since: string) =>
+      (await changes(readCut, since, signal))?.map(({ host, sessionId, revision }) => [
+        host,
+        sessionId,
+        revision ?? null,
+      ]) ?? null;
+    return {
+      kept: await named(cut, "6"),
+      epochSince: await named({ ...cut, previous: revisionPrevious - 180_000 }, "6"),
+      noOlderRun: await named(cut, "2"),
+    };
+  });
+  assert.deepEqual(answers, {
+    kept: [
+      ["invalidated-since", null],
+      ["loaded-in-overlap", null],
+      ["loaded-since", null],
+      ["loading", null],
+      ["run-4-floor", "4"],
+      ["run-5-shown-late", "5"],
+      ["run-6-kept-newest", "6"],
+      ["run-7", "7"],
+    ].map(([session, revision]) => [revisionHost, session, revision]),
+    epochSince: null,
+    noOlderRun: null,
+  });
+}
+
 /**
  * A membership read of named sessions answers, for those sessions, what a read of every link
  * answers: the same rows and the same rejected links. It also gives each row its session's
@@ -702,6 +849,174 @@ export async function verifyNamedMembers(
   });
 }
 
+// The cut guard control's rows, selected by its observation alone. Host `fixture-guard` committed
+// batches 1 and 2 before the cut; its batch 3 loaded after it. No session batch index names batch
+// 3, as when the index has not caught up with a reset.
+export const guardCut = {
+  from: at + 600_000,
+  to: at + 770_000,
+  observedAt: at + 777_000,
+  previous: null,
+};
+const guardHost = "fixture-guard";
+const guardCalls = `values('host String, session_id String, batch Int32, call_id String, started_at Nullable(DateTime64(3)), rev Int64',
+    ('${guardHost}','call',1,'c1',${time(760_000)},1), ('${guardHost}','call',3,'c1',${time(760_000)},2),
+    ('${guardHost}','first-row',3,'c2',${time(765_000)},1), ('${guardHost}','late-call',3,'c3',${time(780_000)},1),
+    ('${guardHost}','no-start',3,'c4',NULL,1), ('${guardHost}','steady',1,'c5',${time(705_000)},1))`;
+const guardRelations = {
+  // `fixture-guard-restored` has `fixture-guard`'s batches and load times in other blocks, as a
+  // restore of the host's loads leaves them; `fixture-guard-open` has a load that never commits;
+  // `fixture-guard-never` and `fixture-guard-link` have no load.
+  "transcripts.loads": `values('host String, batch Int32, loaded_at DateTime64(3), _block_number UInt64',
+    ('${guardHost}',1,${time(700_000)},1), ('${guardHost}',2,${time(710_000)},2), ('${guardHost}',3,${time(800_000)},3),
+    ('fixture-guard-restored',1,${time(700_000)},11), ('fixture-guard-restored',2,${time(710_000)},12),
+    ('fixture-guard-open',1,${time(700_000)},4))`,
+  "transcripts.load_starts": `values('host String, batch Int32, started_at DateTime64(3)',
+    ('${guardHost}',3,${time(790_000)}), ('fixture-guard-open',2,${time(770_000)}))`,
+  // `reset-empty` has no row left in any batch, as a reset that left its file empty.
+  "transcripts.resets": `values('host String, batch Int32, session_id String, scope Nullable(String)',
+    ('${guardHost}',3,'reset',NULL), ('${guardHost}',3,'reset-empty',NULL), ('${guardHost}',3,'usage','usage'),
+    ('${guardHost}',1,'committed-reset',NULL))`,
+  // `call` keeps its committed row beside the row that replaced it; `first-row` lost its committed
+  // row to a merge (or never had one): the guard refuses both alike.
+  "transcripts.tool_calls": guardCalls,
+  "transcripts.calls": `(SELECT * FROM ${guardCalls} ORDER BY rev DESC LIMIT 1 BY host, session_id, call_id)`,
+  "transcripts.sessions": `values('host String, session_id String, batch Int32',
+    ('${guardHost}','steady',1), ('${guardHost}','session-row',3))`,
+  "transcripts.messages": `values('host String, session_id String, batch Int32, ts Nullable(DateTime64(3)), role String, kind String',
+    ('${guardHost}','steady',1,${time(705_000)},'assistant','assistant'),
+    ('${guardHost}','call',1,${time(760_000)},'assistant','assistant'),
+    ('fixture-guard-never','${s}',1,${time(705_000)},'assistant','assistant'))`,
+};
+
+/**
+ * The cut guard's statements on ClickHouse, then the points read that uses them: a host with no
+ * load before the cut refuses the whole read when a session of it is in the read, and only shows
+ * unknown when it is only a link host; a same-count restore changes the host's generation; each
+ * session a batch the cut did not commit can have changed is refused, and no other.
+ */
+export async function verifyCutGuard(
+  read: (sql: string, params: BoundParameters) => string | Promise<string>
+) {
+  const rows = (ndjson: string) =>
+    ndjson
+      .trim()
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line));
+  const observedAt = String(guardCut.observedAt);
+  const hostNames = [
+    "fixture-guard",
+    "fixture-guard-never",
+    "fixture-guard-open",
+    "fixture-guard-restored",
+  ];
+  const hosts = (
+    await rows(
+      await read(cutHostsSql, [
+        ["hosts", `[${hostNames.map(quote).join(",")}]`],
+        ["observedAt", observedAt],
+      ])
+    )
+  ).map(({ host, state, loads, batch, at: loaded, block, hash }) => ({
+    host,
+    state,
+    generation: [loads, batch, loaded, block].map(String),
+    hash: String(hash),
+  }));
+  const generation = ["2", "2", String(at + 710_000)];
+  assert.deepEqual(
+    hosts.map(({ host, state, generation }) => [host, state, generation]),
+    [
+      [guardHost, "committed", [...generation, "2"]],
+      ["fixture-guard-open", "committed", ["1", "1", String(at + 700_000), "4"]],
+      ["fixture-guard-open", "open", ["1", "2", String(at + 770_000), "0"]],
+      ["fixture-guard-restored", "committed", [...generation, "12"]],
+    ]
+  );
+  // A restore that kept the count, batches and load times still changes the hash.
+  assert.notEqual(hosts[0]?.hash, hosts[3]?.hash);
+  const keys = [
+    "call",
+    "committed-reset",
+    "first-row",
+    "late-call",
+    "no-start",
+    "reset",
+    "reset-empty",
+    "session-row",
+    "steady",
+    "usage",
+  ];
+  const sessions = await read(cutSessionsSql({ toolCalls: true, sessionsLatest: true }), [
+    ["hosts", `[${keys.map(() => quote(guardHost)).join(",")}]`],
+    ["observedAt", observedAt],
+    ["sessions", `[${keys.map(quote).join(",")}]`],
+  ]);
+  assert.deepEqual(
+    rows(sessions).map(({ sessionId, reason }) => [sessionId, reason]),
+    [
+      ["call", "unproven_call"],
+      ["first-row", "unproven_call"],
+      ["no-start", "unproven_call"],
+      ["reset", "reset"],
+      ["reset-empty", "reset"],
+      ["session-row", "newer_session_row"],
+    ]
+  );
+  await withLoopbackSources(read, async (sources) => {
+    const signal = AbortSignal.timeout(60_000);
+    const points = async (sessions: SessionKey[]) => {
+      const published: [string, number, number][] = [];
+      try {
+        for await (const { sessionId, at: point, count } of sources.activity(
+          { ...guardCut, sessions },
+          signal
+        ))
+          published.push([sessionId, point - at, count]);
+        return { published };
+      } catch (error) {
+        return { published, error };
+      }
+    };
+    const steady = { host: guardHost, sessionId: "steady" };
+    // A never-captured host with a session in the read refuses the whole read: no point of it or
+    // of the other hosts.
+    const never = await points([steady, { host: "fixture-guard-never", sessionId: s }]);
+    assert.deepEqual(never.published, []);
+    assert(never.error instanceof HostCoverageError);
+    assert.deepEqual(never.error.hosts, [{ host: "fixture-guard-never", status: "no_baseline" }]);
+    // A never-captured host that is only a link host is not in the read: the read publishes, and
+    // its coverage is unknown.
+    assert.deepEqual(await points([steady]), { published: [["steady", 705_000, 2]] });
+    const coverage = await sources.coverage(guardCut, signal, {
+      invalidKey: 0,
+      noHost: 0,
+      unreadable: 0,
+      hosts: [guardHost, "fixture-guard-link"],
+    });
+    const link = coverage.find(
+      (row) => row.source === "transcripts" && row.host === "fixture-guard-link"
+    );
+    assert.deepEqual([link?.state, link?.detail], ["unknown", "No committed transcript load."]);
+    // A load that has not committed refuses the whole read.
+    const open = await points([{ host: "fixture-guard-open", sessionId: s }]);
+    assert(open.error instanceof HostCoverageError);
+    assert.deepEqual(open.error.hosts, [{ host: "fixture-guard-open", status: "open_load" }]);
+    // A refused session comes after every point, and the proven ones keep theirs.
+    const changed = await points([steady, { host: guardHost, sessionId: "call" }]);
+    assert.deepEqual(changed.published, [
+      ["call", 760_000, 1],
+      ["steady", 705_000, 2],
+    ]);
+    assert(changed.error instanceof SessionCoverageError);
+    assert.deepEqual(changed.error.keys, [{ host: guardHost, sessionId: "call" }]);
+  });
+  console.log(
+    "cut guard control: no-baseline member and link hosts, an open load, a same-count restore, and each session change after the cut, from ClickHouse"
+  );
+}
+
 // The store's door sometimes refuses a request (503) or holds it past the timeout; the reads are of
 // inline rows, so a try that the door stopped is tried again, at most three times in all.
 function readClickHouse(tq: string, sql: string) {
@@ -731,6 +1046,7 @@ if (import.meta.main) {
   assert(tq, "Install tq to run the synthetic SQL controls");
   const names = new Set<string>([
     ...Object.values(queries),
+    ...cutGuardStatements,
     ...[undefined, []].flatMap((sessions) =>
       [undefined, { host: legacyHost, root: legacyRoot }].map(
         (legacy) => experimentMembershipQuery({ ...sqlCut, previous: null, sessions }, legacy).sql
@@ -1104,8 +1420,11 @@ if (import.meta.main) {
   );
   await verifyRecoveryResets(recording.read);
   await verifyIssueChanges(recording.read);
+  await verifyVisibleProjects(recording.read);
   await verifyChangeSelection(recording.read);
+  await verifyRevisionChanges(recording.read);
   await verifyNamedMembers(recording.read);
+  await verifyCutGuard(recording.read);
   const rows = recording.recordings();
   console.log(
     `${rows.length} exact source requests: ClickHouse → reader → writer → Timeline and its summary`

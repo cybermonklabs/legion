@@ -1,41 +1,5 @@
 [
   {
-    "fingerprint": "05c1e364ef06f12f5c8bb8aef7d636aca2d3816d25c51950dec4a09304d11549",
-    "params": [
-      ["recentFrom", "1767225600000"],
-      ["repositories", "['example/project','example/other']"],
-      ["since", "0"],
-      ["to", "1767398400000"],
-      ["windowEnds", "[]"],
-      ["windowStarts", "[]"]
-    ],
-    "ndjson": "{\"repository\":\"example\\/project\",\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"received_ms\":1767312001000,\"windowed\":0}\n"
-  },
-  {
-    "fingerprint": "05c1e364ef06f12f5c8bb8aef7d636aca2d3816d25c51950dec4a09304d11549",
-    "params": [
-      ["recentFrom", "1767571200000"],
-      ["repositories", "['example/slice']"],
-      ["since", "0"],
-      ["to", "1767614400000"],
-      ["windowEnds", "[1767528000000]"],
-      ["windowStarts", "[1767484800000]"]
-    ],
-    "ndjson": "{\"repository\":\"example\\/slice\",\"revision\":\"e7eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767603600000,\"windowed\":0}\n{\"repository\":\"example\\/slice\",\"revision\":\"e8eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767506400000,\"windowed\":1}\n"
-  },
-  {
-    "fingerprint": "05c1e364ef06f12f5c8bb8aef7d636aca2d3816d25c51950dec4a09304d11549",
-    "params": [
-      ["recentFrom", "1767571200000"],
-      ["repositories", "['example/slice']"],
-      ["since", "1767615000000"],
-      ["to", "1767616200000"],
-      ["windowEnds", "[1767528000000]"],
-      ["windowStarts", "[1767484800000]"]
-    ],
-    "ndjson": "{\"repository\":\"example\\/slice\",\"revision\":\"e10eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767614100000,\"windowed\":0}\n"
-  },
-  {
     "fingerprint": "0834eb31f47ccecfe241a33e17fc83357a40f87574b1134cd6d1bb401cf22bec",
     "params": [
       ["baselineFrom", "1767225600000"],
@@ -848,6 +812,30 @@
     "ndjson": ""
   },
   {
+    "fingerprint": "75bd4707aea41981caaab813c262515145166a4886959bc6814f84ece72fc36f",
+    "params": [
+      ["recentFrom", "1767571200000"],
+      ["repositories", "['example/slice']"],
+      ["since", "0"],
+      ["to", "1767614400000"],
+      ["windowEnds", "[1767528000000]"],
+      ["windowStarts", "[1767484800000]"]
+    ],
+    "ndjson": "{\"repository\":\"example\\/slice\",\"fact\":\"push-91\",\"revision\":\"0000000000000000000000000000000000000000\",\"received_ms\":1767609600000,\"windowed\":0}\n{\"repository\":\"example\\/slice\",\"fact\":\"push-90\",\"revision\":\"e5eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767609000000,\"windowed\":0}\n{\"repository\":\"example\\/slice\",\"fact\":\"push-92\",\"revision\":\"e1eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767612600000,\"windowed\":0}\n{\"repository\":\"example\\/slice\",\"fact\":\"push-93\",\"revision\":\"e15eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767613200000,\"windowed\":0}\n"
+  },
+  {
+    "fingerprint": "75bd4707aea41981caaab813c262515145166a4886959bc6814f84ece72fc36f",
+    "params": [
+      ["recentFrom", "1767571200000"],
+      ["repositories", "['example/slice']"],
+      ["since", "1767615000000"],
+      ["to", "1767616200000"],
+      ["windowEnds", "[1767528000000]"],
+      ["windowStarts", "[1767484800000]"]
+    ],
+    "ndjson": ""
+  },
+  {
     "fingerprint": "82898d04b116476374406a92916527864e6696737567732707300f0df8748dd7",
     "params": [
       ["branch", "'main'"],
@@ -859,7 +847,19 @@
     "ndjson": "{\"path\":\".github\\/workflows\\/check.yaml\",\"id\":\"2\",\"at_ms\":1767312005000}\n"
   },
   {
-    "fingerprint": "ac8efedc9659c8defff910e65125b1e158b74dc69a1f4ec2153abd8aec509f3c",
+    "fingerprint": "8852720ec70bf189dbda44799663163628e73b6eb9fb86957635ed7431fe8d1a",
+    "params": [
+      ["recentFrom", "1767225600000"],
+      ["repositories", "['example/project','example/other']"],
+      ["since", "0"],
+      ["to", "1767398400000"],
+      ["windowEnds", "[]"],
+      ["windowStarts", "[]"]
+    ],
+    "ndjson": "{\"repository\":\"example\\/project\",\"fact\":\"pr-24-closed\",\"revision\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"received_ms\":1767312001000,\"windowed\":0}\n"
+  },
+  {
+    "fingerprint": "8852720ec70bf189dbda44799663163628e73b6eb9fb86957635ed7431fe8d1a",
     "params": [
       ["recentFrom", "1767571200000"],
       ["repositories", "['example/slice']"],
@@ -868,10 +868,10 @@
       ["windowEnds", "[1767528000000]"],
       ["windowStarts", "[1767484800000]"]
     ],
-    "ndjson": "{\"repository\":\"example\\/slice\",\"revision\":\"e1eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767612600000,\"windowed\":0}\n{\"repository\":\"example\\/slice\",\"revision\":\"e5eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767609000000,\"windowed\":0}\n"
+    "ndjson": "{\"repository\":\"example\\/slice\",\"fact\":\"slice-61\",\"revision\":\"e8eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767506400000,\"windowed\":1}\n{\"repository\":\"example\\/slice\",\"fact\":\"slice-60\",\"revision\":\"e7eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767603600000,\"windowed\":0}\n{\"repository\":\"example\\/slice\",\"fact\":\"slice-64\",\"revision\":\"e17eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767613500000,\"windowed\":0}\n{\"repository\":\"example\\/slice\",\"fact\":\"slice-62\",\"revision\":\"\",\"received_ms\":1767610200000,\"windowed\":0}\n"
   },
   {
-    "fingerprint": "ac8efedc9659c8defff910e65125b1e158b74dc69a1f4ec2153abd8aec509f3c",
+    "fingerprint": "8852720ec70bf189dbda44799663163628e73b6eb9fb86957635ed7431fe8d1a",
     "params": [
       ["recentFrom", "1767571200000"],
       ["repositories", "['example/slice']"],
@@ -880,7 +880,7 @@
       ["windowEnds", "[1767528000000]"],
       ["windowStarts", "[1767484800000]"]
     ],
-    "ndjson": ""
+    "ndjson": "{\"repository\":\"example\\/slice\",\"fact\":\"slice-63\",\"revision\":\"e10eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"received_ms\":1767614100000,\"windowed\":0}\n"
   },
   {
     "fingerprint": "b06976140cf7f57420f8bc55cbcf1889b547a86caeca0dc2e89d70bd2a091e5c",

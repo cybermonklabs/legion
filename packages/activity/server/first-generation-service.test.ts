@@ -59,7 +59,7 @@ const state = (body: unknown) => (body as { state?: unknown } | null)?.state;
 const error = (body: unknown) => errorSchema.safeParse(body).data?.error;
 
 test("while the first refresh runs, health and data reads say warming with the writer's stage", async () => {
-  const step = `Step ${refreshOperations.indexOf("reading issues") + 1} of ${refreshOperations.length}: reading issues.`;
+  const step = `Step ${refreshOperations.indexOf("reading project visibility") + 1} of ${refreshOperations.length}: reading project visibility.`;
   const warming = await until("health to name the writer's stage", async () => {
     const answer = await health();
     return detail(answer.body).includes(step) && answer;
@@ -76,12 +76,12 @@ test("while the first refresh runs, health and data reads say warming with the w
 test("once the first refresh fails, health and data reads say so, with the reason and the next try", async () => {
   failFirst.resolve();
   const reason =
-    "Activity could not prepare its first data set. Activity refresh failed while reading issues.";
+    "Activity could not prepare its first data set. Activity refresh failed while reading project visibility.";
   // The read model records the reason before the writer's report of the next try arrives, so the
   // words gain the next try a moment later. The next try starts 1 s after the failure, so they
   // name its time or say that it runs.
   const words =
-    /^Activity could not prepare its first data set\. Activity refresh failed while reading issues\. (The next try starts at \d\d:\d\d UTC|A new try is running: step \d+ of \d+: [a-z ]+)\.$/;
+    /^Activity could not prepare its first data set\. Activity refresh failed while reading project visibility\. (The next try starts at \d\d:\d\d UTC|A new try is running: step \d+ of \d+: [a-z ]+)\.$/;
   const failed = await until(
     "health to say the refresh failed and when it runs again",
     async () => {

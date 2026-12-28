@@ -3,9 +3,12 @@ import { queries } from "./queries";
 import {
   fixtureQuery,
   verifyChangeSelection,
+  verifyCutGuard,
   verifyIssueChanges,
   verifyNamedMembers,
   verifyRecoveryResets,
+  verifyRevisionChanges,
+  verifyVisibleProjects,
 } from "./sql-controls";
 import { type Recording, replaySql, runSqlWorkload, sqlCut } from "./sql-workload";
 
@@ -22,9 +25,16 @@ test("replays exact ClickHouse responses without widening issue or experiment sc
   await runSqlWorkload(replay.read);
   await verifyRecoveryResets(replay.read);
   await verifyIssueChanges(replay.read);
+  await verifyVisibleProjects(replay.read);
   await verifyChangeSelection(replay.read);
+  await verifyRevisionChanges(replay.read);
   await verifyNamedMembers(replay.read);
+  await verifyCutGuard(replay.read);
   replay.assertUsed();
+});
+
+test("the classifier change read names each session a store write may have moved since the kept answers, and answers null when it cannot bound them", async () => {
+  await verifyRevisionChanges(replaySql(await recordings()).read);
 });
 
 test("refuses an unrecorded SQL text or parameter value", async () => {

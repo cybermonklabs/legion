@@ -58,6 +58,55 @@ export class UnreadIssuesError extends StoreResponseError {
   }
 }
 
+/**
+ * Why the store does not prove a host for a read at its cut: it has no load of the host committed
+ * before the cut (`no_baseline`), its loads committed before the cut differ between the check before
+ * the read and the check after it (`generation_changed`), or a load of the host has started and not
+ * committed at either check (`open_load`).
+ */
+export type HostCoverageStatus = "no_baseline" | "generation_changed" | "open_load";
+
+/**
+ * A read at a cut that a required host makes unproven as a whole (`server/sources/cut-guard.ts`).
+ * Its caller keeps nothing of the read: no partial total, no cursor advance.
+ */
+export class HostCoverageError extends Error {
+  constructor(readonly hosts: readonly { host: string; status: HostCoverageStatus }[]) {
+    super(
+      `The transcript store did not prove ${hosts.length} host${hosts.length === 1 ? "" : "s"} at the cut: ${hosts
+        .map(({ host, status }) => `${host} (${status})`)
+        .join(", ")}.`
+    );
+    this.name = "HostCoverageError";
+  }
+}
+
+/**
+ * Why a session's part of a read at a cut is unproven, each from a batch the cut did not commit: a
+ * non-usage reset of its files (`reset`), a row of one of its calls that started before the cut
+ * (`unproven_call`), or a newer row of the session itself (`newer_session_row`).
+ */
+export type SessionCoverageReason = "reset" | "unproven_call" | "newer_session_row";
+
+/**
+ * A read at a cut whose rows for these sessions a batch the cut did not commit can have changed.
+ * The read gave every row it read before it threw this; its caller discards the named sessions'
+ * rows or fails.
+ */
+export class SessionCoverageError extends Error {
+  readonly keys: readonly { host: string; sessionId: string }[];
+  constructor(
+    readonly sessions: readonly { host: string; sessionId: string; reason: SessionCoverageReason }[]
+  ) {
+    const keys = new Map<string, { host: string; sessionId: string }>();
+    for (const { host, sessionId } of sessions)
+      keys.set(`${host}\u0000${sessionId}`, { host, sessionId });
+    super(`The transcript store changed ${keys.size} sessions of the read after its cut.`);
+    this.name = "SessionCoverageError";
+    this.keys = [...keys.values()];
+  }
+}
+
 const storeTextChars = 2_000;
 const storeTextMs = 100;
 
@@ -165,6 +214,12 @@ export function operatorCause(error: unknown): string {
     const sessions = error.sessions.length;
     return `UnreadSessionsError (ClickHouse ${error.clickHouseCode}, ${sessions} session${sessions === 1 ? "" : "s"})`;
   }
+  if (error instanceof HostCoverageError)
+    return `HostCoverageError (${error.hosts.map(({ host, status }) => `${host} ${status}`).join(", ")})`;
+  if (error instanceof SessionCoverageError) {
+    const sessions = error.keys.length;
+    return `SessionCoverageError (${sessions} session${sessions === 1 ? "" : "s"})`;
+  }
   if (error instanceof StoreIncompleteError)
     return `StoreIncompleteError (${error.received} of ${error.expected} rows)`;
   if (error instanceof StoreResponseError)
@@ -242,12 +297,20 @@ export const formFieldLimitBytes = 128 * 1024;
  * How far back each incremental read starts before its previous cut. A row's stamp
  * (`transcripts.loads.loaded_at`, `events.issue_sessions.version`, a Dispatch event's
  * `written_at`) is set at or before its insert, on whichever replica took it, and the replica this
- * login reads may show it later: a replica stays in service while up to 300 s behind and for up
- * to 40 s more before it is dropped, and `events.issue_sessions` is written by a refresh every
- * 2 minutes. A read that starts this far back reads such a row once it is visible; the rows it
- * reads again replace the same keys.
+ * login reads may show it later; the store gives no upper bound on that delay. A read that starts
+ * this far back reads such a row once it is visible within the margin; the rows it reads again
+ * replace the same keys.
  */
 export const storeVisibilityMarginMs = 15 * 60_000;
+
+/**
+ * Where an incremental read whose lower bound is a store stamp starts: `storeVisibilityMarginMs`
+ * before the previous cut `previous`, so a row the replica showed only after that cut is read now,
+ * and never before 0, where a read takes everything.
+ */
+export function visibleSince(previous: number) {
+  return Math.max(0, previous - storeVisibilityMarginMs);
+}
 
 /**
  * Splits `items` into consecutive parts whose array parameter, each item sent as `param(item)`,

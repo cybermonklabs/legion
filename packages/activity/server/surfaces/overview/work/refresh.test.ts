@@ -2,12 +2,7 @@ import type { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { openModel } from "../../../model";
 import type { SurfacePreparation } from "../../../model/surface-steps";
-import {
-  formFieldLimitBytes,
-  type Params,
-  type StoreReader,
-  storeVisibilityMarginMs,
-} from "../../../sources/store";
+import { formFieldLimitBytes, type Params, type StoreReader } from "../../../sources/store";
 import type { ReadCut } from "../../../sources/types";
 import { checkinMigrations } from "../checkin";
 import { workMigrations, workRefresh } from "./index";
@@ -29,6 +24,7 @@ type Snapshot = {
   event: string;
   at: number;
   observedAt: number;
+  visibleAt?: number;
   type: string;
   title: string;
   status: string;
@@ -45,6 +41,7 @@ type Comment = {
   event: string;
   at: number;
   observedAt: number;
+  visibleAt?: number;
   id: string;
   author: string | null;
   body: string | null;
@@ -55,13 +52,15 @@ const snapshot = (
   event: number,
   happened: number,
   status: string,
-  written = happened
+  written = happened,
+  visibleAt = written
 ): Snapshot => ({
   key,
   project: key.slice(0, key.lastIndexOf("-")),
   event: String(event),
   at: happened,
   observedAt: written,
+  visibleAt,
   type: event % 100 === 1 ? "issue.created" : "issue.updated",
   title: `Title of ${key}`,
   status,
@@ -92,18 +91,18 @@ const life = (key: string, statuses: [number, string][]): Life => ({
 type World = {
   snapshots: Snapshot[];
   lives?: Life[];
-  /** The answer to the full comment read, and to the read of comment changes. */
+  /** The versions of the estimate comments. */
   comments?: Comment[];
-  commentChanges?: Comment[];
   /** The comment change read that the store refuses, counted from 0 in this refresh. */
   refusedCommentChange?: number;
 };
 type Read = { sql: string; params: Params; snapshotEvents?: number[] };
 
 /**
- * The store's answers: the full reads as of the cut, and the change read of snapshots as the
- * snapshots written from `lower` or issued after `previousTo`. The lives read leaves out the issues
- * with a snapshot visible at the cut, or, in its keyed form, the issues it names.
+ * The store's answers: the full reads as of the cut, and the change reads as the rows of the full
+ * reads written from `lower` or issued after `previousTo`. A read observed before a row's
+ * `visibleAt`, its write by default, does not see it. The lives read leaves out the issues with a
+ * snapshot visible at the cut, or, in its keyed form, the issues it names.
  */
 function storeOf(world: World, reads: Read[]): StoreReader {
   return async function* (sql, params, decode) {
@@ -115,20 +114,22 @@ function storeOf(world: World, reads: Read[]): StoreReader {
     )
       throw new Error("The store refused the request.");
     const number = (name: string) => Number(params[name]);
-    const visible = (row: Snapshot) =>
-      row.at <= number("to") && row.observedAt <= number("observedAt");
+    const visible = (row: Snapshot | Comment) =>
+      row.at <= number("to") &&
+      row.observedAt <= number("observedAt") &&
+      (row.visibleAt ?? row.observedAt) <= number("observedAt");
+    const changed = (row: Snapshot | Comment) =>
+      visible(row) && (row.observedAt >= number("lower") || row.at > number("previousTo"));
+    const columns = ({ visibleAt: _, ...row }: Snapshot | Comment) => row;
     const snapshots =
       sql === workSnapshotsSql
         ? world.snapshots.filter(visible)
         : sql === workSnapshotChangesSql
-          ? world.snapshots.filter(
-              (row) =>
-                visible(row) && (row.observedAt >= number("lower") || row.at > number("previousTo"))
-            )
+          ? world.snapshots.filter(changed)
           : null;
     if (snapshots !== null) read.snapshotEvents = eventIds(snapshots);
     const rows =
-      snapshots ??
+      snapshots?.map(columns) ??
       (sql === workLivesSql
         ? (world.lives ?? []).filter(
             ({ key }) => !world.snapshots.some((row) => row.key === key && visible(row))
@@ -138,9 +139,9 @@ function storeOf(world: World, reads: Read[]): StoreReader {
               ({ key }) => !(params.snapshotKeys as string[]).includes(key)
             )
           : sql === workCommentsSql
-            ? (world.comments ?? [])
+            ? (world.comments ?? []).filter(visible).map(columns)
             : sql === workCommentChangesSql
-              ? (world.commentChanges ?? [])
+              ? (world.comments ?? []).filter(changed).map(columns)
               : null);
     if (rows === null) throw new Error("Unrecognized work source query.");
     for (const row of rows) yield decode(row);
@@ -215,16 +216,19 @@ const publishedSnapshotEvents = (db: Database) =>
     .map(({ event_id }) => event_id);
 
 test("a refresh after a kept one reads the snapshots the store wrote since it, or issued after its window end, and keeps the rest", async () => {
+  const shownLate = snapshot("TEST-5", 501, at("11:50:00"), "todo", at("11:50:00"), at("12:05:00"));
   const world: World = {
     snapshots: [
       snapshot("TEST-1", 101, at("10:00:00"), "todo"),
       snapshot("TEST-2", 201, at("11:00:00"), "todo"),
       snapshot("TEST-2", 202, at("11:30:00"), "blocked"),
+      shownLate,
     ],
   };
   const { db, close } = model();
   try {
     await refresh(db, world, first, null);
+    expect(publishedSnapshotEvents(db)).toEqual([101, 201, 202]);
     world.snapshots.push(
       // Written after the kept read.
       snapshot("TEST-1", 102, at("12:05:00"), "in_progress"),
@@ -232,18 +236,14 @@ test("a refresh after a kept one reads the snapshots the store wrote since it, o
       // Issued before the kept read's window end, written after its read.
       snapshot("TEST-2", 203, at("11:58:00"), "todo", at("12:06:00")),
       // Issued after the kept read's window end, written before its read and its overlap.
-      snapshot("TEST-4", 401, at("12:01:00"), "todo", at("11:55:00"))
+      snapshot("TEST-4", 401, at("12:01:00"), "todo", at("11:40:00"))
     );
     const reads = await refresh(db, world, second, first.observedAt);
     expect(named(reads, workSnapshotsSql)).toEqual([]);
-    expect(named(reads, workSnapshotChangesSql).map(({ params }) => params)).toEqual([
-      {
-        to: second.to,
-        observedAt: second.observedAt,
-        lower: first.observedAt - storeVisibilityMarginMs,
-        previousTo: first.to,
-      },
-    ]);
+    expect(
+      named(reads, workSnapshotChangesSql).map(({ params: { lower: _, ...params } }) => params)
+    ).toEqual([{ to: second.to, observedAt: second.observedAt, previousTo: first.to }]);
+    expect(snapshotEventsRead(reads)).toEqual([[501, 102, 301, 203, 401]]);
     expect(rowsOf(db)).toEqual(await fullRead(world, second));
     expect(
       db
@@ -257,6 +257,7 @@ test("a refresh after a kept one reads the snapshots the store wrote since it, o
       ["TEST-2", 203],
       ["TEST-3", 301],
       ["TEST-4", 401],
+      ["TEST-5", 501],
     ]);
   } finally {
     close();
@@ -369,21 +370,27 @@ test("the comment change read names the kept estimate comments, and adds its ver
     author,
     body,
   });
+  const comments = [
+    version(102, at("11:00:00"), "ETA: 2026-12-28"),
+    { ...version(104, at("11:50:00"), "ETA: 2026-12-30"), visibleAt: at("12:05:00") },
+  ];
   const world: World = {
     snapshots: [snapshot("TEST-1", 101, at("10:00:00"), "todo")],
-    comments: [version(102, at("11:00:00"), "ETA: 2026-12-28")],
+    comments,
   };
   const { db, close } = model();
   try {
     await refresh(db, world, first, null);
-    world.commentChanges = [version(103, at("12:10:00"), "ETA: 2026-12-29")];
+    expect(db.query("SELECT event_id FROM overview_work_comment").values()).toEqual([[102]]);
+    comments.push(version(103, at("12:10:00"), "ETA: 2026-12-29"));
     const reads = await refresh(db, world, second, first.observedAt);
     expect(named(reads, workCommentsSql)).toEqual([]);
-    expect(named(reads, workCommentChangesSql).map(({ params }) => params)).toEqual([
+    expect(
+      named(reads, workCommentChangesSql).map(({ params: { lower: _, ...params } }) => params)
+    ).toEqual([
       {
         to: second.to,
         observedAt: second.observedAt,
-        lower: first.observedAt - storeVisibilityMarginMs,
         previousTo: first.to,
         keptKeys: ["TEST-1"],
         keptIds: [kept],
@@ -393,6 +400,7 @@ test("the comment change read names the kept estimate comments, and adds its ver
       db.query("SELECT event_id, estimate FROM overview_work_comment ORDER BY at").values()
     ).toEqual([
       [102, "ETA: 2026-12-28"],
+      [104, "ETA: 2026-12-30"],
       [103, "ETA: 2026-12-29"],
     ]);
   } finally {

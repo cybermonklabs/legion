@@ -28,6 +28,7 @@ A separate control reads a root claim row in that change's shape on ClickHouse: 
 The source read certifies a session with an observed block-zero load. Separate sessions fail certification when their only load is exactly at the observation, their result belongs to an old classifier epoch, their result predates an invalidation, or their newest result refuses classification.
 An invalidation exactly at the observation is not visible either; a result that covers it can certify one millisecond later, but a stale result cannot.
 An older visible load cannot substitute for a missing commit record on another batch of the same session.
+A separate control runs the classifier change read on ClickHouse against its own inline loads, invalidations, cuts and classifier runs: it names a batch loaded in the visibility margin or after the previous observation, a loading batch, a later invalidation, the newest kept-or-older run whose cut predates the cut in effect at the margin's bound, and every later run, each with its run unless a batch names the session too; it leaves out older loads, invalidations and runs, and answers null after a new classifier epoch or when no kept-or-older run is that old.
 
 The modern experiment has no issue membership. Its path identifies one `runner` session even though its title is blank.
 That session has activity in two buckets. Timeline reports partial work because a later batch can affect the retained classifier result.
@@ -48,3 +49,11 @@ The legacy source rejects the container name `trials`, a nested path, and a sibl
 The membership receipt names the modern host. It names the legacy host only when configured, and otherwise says the legacy source is unavailable.
 
 Neither replay nor the live workload tests production counts, parent agreement, or the physical `FINAL` behavior of MergeTree tables.
+
+## What a read reads
+
+`query-reads.json` holds ClickHouse's answers, with the rows and bytes it read, for the reads `server/sources/queries.test.ts` measures; `bun test server/sources/queries.test.ts` replays them.
+That test runs the production SQL over the store's tables made as MergeTree tables with the store's sort keys, one row to a granule, with stored versions left unmerged, so the rows and bytes read are those a read cannot skip by its key.
+It checks each claim about cost as a difference between two fixtures that differ only in rows the read must skip or must read once.
+`ACTIVITY_CLICKHOUSE=<path of a clickhouse binary> ACTIVITY_RECORD_SYNTHETIC_SQL=1 bun test --timeout 120000 server/sources/queries.test.ts` runs the same SQL on `clickhouse local` and replaces the recordings after all assertions pass; without `ACTIVITY_RECORD_SYNTHETIC_SQL=1` it runs on ClickHouse and writes nothing.
+It reads no store.

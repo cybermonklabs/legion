@@ -30,6 +30,15 @@ export interface IssueRecord {
   order?: { newest: string; snapshot: string | null };
 }
 
+/**
+ * A project whose Dispatch rows the store shows, with one of its issues that the store shows a
+ * life of, which the next visibility read names to find whether the store still shows it.
+ */
+export interface VisibleProject {
+  project: string;
+  issueKey: string;
+}
+
 /** `other` is a link kind the store gave that this version does not name. */
 export type Evidence = "title" | "folder" | "parent" | "claim" | "other";
 
@@ -52,6 +61,15 @@ export interface IntervalRevision extends SessionKey {
   certified?: boolean;
   // The newest classifier result refuses the session; it stays uncertified until reclassified.
   refused?: boolean;
+}
+
+/**
+ * A session the classifier change read names. `revision` is the newest classifier run that names
+ * it, when only classifier runs do; the writer then reads its revision only when it kept an older
+ * one. Without it, a batch or an invalidation names the session, and the writer reads it.
+ */
+export interface RevisionChange extends SessionKey {
+  revision?: string;
 }
 
 /** One claim of an issue by a session: from the claim to its release, or open (`to` null). */
@@ -204,11 +222,25 @@ export interface Sources {
   changedSessions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<SessionKey>;
   intervalRevisions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<IntervalRevision>;
   /**
-   * The sessions with a classifier result from run `since` on (a revision is the run that wrote
-   * the result, and the classifier runs one at a time), or null when the store wrote a classifier
-   * epoch since `cut.previous`, which can move every session's answer.
+   * The sessions whose classifier answer a store write may have moved since the refresh that
+   * observed at `cut.previous` read its answers, as the store shows them when this read runs: a
+   * batch loaded or invalidated from `storeVisibilityMarginMs` before `previous` on, a batch still
+   * loading, and a result of a classifier run that the replica may have shown after that refresh's
+   * read. A revision is the run that wrote the result, and a run's cut (the load and invalidation
+   * blocks it covers) never moves back as the run number grows. The read finds the newest run, at
+   * or below `since` (the newest run among the kept answers), whose cut is older than the cut the
+   * classifier had taken by `previous` less that margin: that run started before then, and the
+   * classifier runs one at a time, so every earlier run ended before it and the previous read saw
+   * it. It names that run and every later one. Null when the store wrote a classifier epoch since
+   * then, which can move every session's answer, or when no such run is found within
+   * `revisionFloorRuns` runs of `since`: the writer then reads every member. The writer runs it
+   * just before the classifier revision read.
    */
-  revisionChanges?(cut: ReadCut, since: string, signal: AbortSignal): Promise<SessionKey[] | null>;
+  revisionChanges?(
+    cut: ReadCut,
+    since: string,
+    signal: AbortSignal
+  ): Promise<RevisionChange[] | null>;
   workReplacements?(
     cut: ReadCut,
     candidates: readonly WorkReplacementCandidate[],
@@ -219,6 +251,13 @@ export interface Sources {
     revisions: readonly PriorIntervalRevision[],
     signal: AbortSignal
   ): AsyncIterable<SessionIntervals>;
+  /**
+   * The projects whose Dispatch rows the store shows now: of `kept`, each whose named issue the
+   * store still shows, and every other project it shows. A visibility change writes no Dispatch
+   * row, so the writer reads this each refresh and keeps the Dispatch rows it read before only
+   * while the answer allows it (`keepsVisibleRows`). A source without it shows every project.
+   */
+  visibleProjects?(kept: readonly VisibleProject[], signal: AbortSignal): Promise<VisibleProject[]>;
   issues(cut: ReadCut, signal: AbortSignal): AsyncIterable<IssueRecord>;
   /**
    * Claims of issues by sessions: every claim, or after a previous refresh (`previous` and
@@ -270,14 +309,16 @@ export interface Sources {
   /**
    * The coverage of each source. The issue-link line counts the window's rejected links and the
    * host lines include every link's host: from `links` when the writer gives them, else from the
-   * last membership read, which then must have read every link of the window.
+   * last membership read when it read every link of the window. With neither, the issue-link line
+   * says the rejected links and the hosts of links are unknown.
    */
   coverage(cut: ReadCut, signal: AbortSignal, links?: LinkCoverage): Promise<CoverageRecord[]>;
   transcriptSpans?(cut: ReadCut, signal: AbortSignal): AsyncIterable<TranscriptSpan>;
   /**
    * Of `cut.sessions`, those the store shows at the cut. A session whose newest batch is still
-   * loading is not shown, because the store keeps one row per session; the writer then keeps its
-   * last data rather than reading its absence as an end.
+   * loading, or loaded after the cut, is not shown, because the store keeps one row per session,
+   * its newest batch's; the writer then keeps its last data rather than reading its absence as an
+   * end.
    */
   visibleSessions?(cut: ReadCut, signal: AbortSignal): AsyncIterable<SessionKey>;
   transcript(

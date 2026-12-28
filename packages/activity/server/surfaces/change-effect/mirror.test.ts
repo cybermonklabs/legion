@@ -7,8 +7,9 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 import { createHandler } from "../../http";
 import { openModel } from "../../model";
-import { type StoreReader, storeVisibilityMarginMs } from "../../sources/store";
+import type { StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
+import { visibleRepositoriesSql } from "../../sources/visibility";
 import { effectResponseSchema } from "./contract";
 import { type Git, type MirrorSnapshot, mirrorPath, refreshMirror, systemGit } from "./mirror";
 import { changeEffectRoutes } from "./route";
@@ -179,6 +180,7 @@ test(
       // Each head was received just now, so it is in the slice that the refresh reads.
       heads: comparisonRuns.map(([head]) => ({
         repository: "example/project",
+        fact: `push-${head}`,
         revision: head,
         received_ms: String(Date.now()),
         windowed: 0,
@@ -234,7 +236,11 @@ test(
       ],
     };
     const queries: string[] = [];
-    const store: StoreReader = async function* (sql, _params, decode) {
+    const store: StoreReader = async function* (sql, params, decode) {
+      if (sql === visibleRepositoriesSql) {
+        for (const repository of params.repositories as string[]) yield decode({ repository });
+        return;
+      }
       const name = sql.match(/^\/\* change-effect: ([\w-]+) \*\//)?.[1] ?? "";
       queries.push(name);
       const answer = rows[name];
@@ -314,15 +320,20 @@ test(
   gitRowGuardMs
 );
 
-// A store that received each of these heads just now.
+// A store that shows example/project and received each of these heads just now.
 function headsStore(heads: () => string[]): StoreReader {
   return async function* (sql, params, decode) {
+    if (sql === visibleRepositoriesSql) {
+      for (const repository of params.repositories as string[]) yield decode({ repository });
+      return;
+    }
     const kind = sql.match(/^\/\* change-effect: (heads|run-heads|targets) \*\//)?.[1];
     if (kind === undefined) throw new Error(`Unexpected store query: ${sql}`);
     if (kind !== "heads") return;
     for (const revision of heads())
       yield decode({
         repository: "example/project",
+        fact: `push-${revision}`,
         revision,
         received_ms: String(params.to),
         windowed: 0,
@@ -510,9 +521,12 @@ type StoreRow = {
   written: number;
   /** When a read first sees the row: after its write when the row reaches a replica late. */
   visible?: number;
-  /** A run's attempt and the rank of its action: the store keeps the row of the highest rank. */
+  /**
+   * A run's attempt. The store keeps one row of each attempt, the one of its highest action rank,
+   * and answers with it; a `dropped` row, which that one outranks, only marks its attempt written.
+   */
   attempt?: string;
-  rank?: number;
+  dropped?: boolean;
 };
 
 type SliceParams = {
@@ -526,9 +540,15 @@ type SliceParams = {
 
 function sliceStore(rows: readonly StoreRow[], reads: Record<string, unknown>[]): StoreReader {
   return async function* (sql, params, decode) {
+    if (sql === visibleRepositoriesSql) {
+      for (const repository of params.repositories as string[])
+        if (repository === "example/project") yield decode({ repository });
+      return;
+    }
     const kind = sql.match(/^\/\* change-effect: (heads|run-heads|targets) \*\//)?.[1];
     if (kind === undefined) throw new Error(`Unexpected store query: ${sql}`);
-    reads.push({ kind, ...params });
+    const returned: string[] = [];
+    reads.push({ kind, ...params, returned });
     const read = params as unknown as SliceParams;
     const repository = "example/project";
     if (!read.repositories.includes(repository)) return;
@@ -542,15 +562,18 @@ function sliceStore(rows: readonly StoreRow[], reads: Record<string, unknown>[])
       const touched = new Set(
         attempts.filter((row) => row.written >= read.since).map((row) => row.attempt)
       );
-      const winners = new Map(
-        attempts
-          .toSorted((a, b) => (a.rank ?? 0) - (b.rank ?? 0) || a.written - b.written)
-          .map((row) => [row.attempt, row])
-      );
-      for (const [key, row] of winners) {
-        if (!key || !touched.has(key)) continue;
+      const kept = new Map<string, StoreRow>();
+      for (const row of attempts) {
+        if (row.attempt === undefined || row.dropped) continue;
+        if (kept.has(row.attempt))
+          throw new Error(`The store keeps one row of attempt ${row.attempt}.`);
+        kept.set(row.attempt, row);
+      }
+      for (const [key, row] of kept) {
+        if (!touched.has(key)) continue;
         if (read.since === 0 && row.received < read.recentFrom && !inWindow(row.received)) continue;
         const [run_id, attempt] = key.split("/");
+        returned.push(row.revision);
         yield decode({
           repository,
           run_id,
@@ -562,23 +585,18 @@ function sliceStore(rows: readonly StoreRow[], reads: Record<string, unknown>[])
       }
       return;
     }
-    const found = new Map<string, { received: number; windowed: boolean }>();
     for (const row of visible) {
       if (row.kind !== kind || row.attempt !== undefined || row.written < read.since) continue;
       if (row.received < read.recentFrom && !inWindow(row.received)) continue;
-      const before = found.get(row.revision);
-      found.set(row.revision, {
-        received: Math.max(before?.received ?? row.received, row.received),
-        windowed: (before?.windowed ?? false) || inWindow(row.received),
-      });
-    }
-    for (const [revision, row] of found)
+      returned.push(row.revision);
       yield decode({
         repository,
-        revision,
+        fact: `delivery-${rows.indexOf(row)}`,
+        revision: row.revision,
         received_ms: String(row.received),
-        windowed: row.windowed ? 1 : 0,
+        windowed: inWindow(row.received) ? 1 : 0,
       });
+    }
   };
 }
 
@@ -650,7 +668,19 @@ async function sliceModel(rows: readonly StoreRow[], windows: Window[] = []) {
 test("a refresh after a kept read asks the store for what it wrote since then, from 15 minutes before", async () => {
   const t0 = Date.parse("2026-02-01T00:00:00Z");
   const window = { from: t0 - 30 * day, to: t0 - 23 * day };
-  const slice = await sliceModel([], [window]);
+  const before = t0 - 16 * minute;
+  const late = { written: t0 - 14 * minute, visible: t0 + 5 * minute };
+  const slice = await sliceModel(
+    [
+      { kind: "heads", revision: sha(1), received: before, written: before },
+      { kind: "heads", revision: sha(2), received: late.written, ...late },
+      { kind: "heads", revision: sha(3), attempt: "3/1", received: before, written: before },
+      { kind: "heads", revision: sha(4), attempt: "4/1", received: late.written, ...late },
+      { kind: "targets", revision: sha(5), received: before, written: before },
+      { kind: "targets", revision: sha(6), received: late.written, ...late },
+    ],
+    [window]
+  );
   await slice.refreshAt(t0);
   await slice.refreshAt(t0 + 15 * minute);
   slice.close();
@@ -663,14 +693,19 @@ test("a refresh after a kept read asks the store for what it wrote since then, f
     { ...asked, since: 0, to: t0, recentFrom: t0 - 16 * day },
     {
       ...asked,
-      since: t0 - storeVisibilityMarginMs,
+      since: expect.any(Number),
       to: t0 + 15 * minute,
       recentFrom: t0 + 15 * minute - 16 * day,
     },
   ];
-  for (const kind of ["heads", "run-heads", "targets"])
+  const returned: Record<string, string[][]> = {
+    heads: [[sha(1)], [sha(2)]],
+    "run-heads": [[sha(3)], [sha(4)]],
+    targets: [[sha(5)], [sha(6)]],
+  };
+  for (const [kind, revisions] of Object.entries(returned))
     expect(slice.reads.filter((read) => read.kind === kind)).toEqual(
-      expected.map((read) => ({ kind, ...read }))
+      expected.map((read, index) => ({ kind, ...read, returned: revisions[index] }))
     );
 });
 
@@ -730,13 +765,14 @@ test("the heads and merged revisions each refresh asks about equal a full read's
 test("a failed workflow read leaves the next refresh reading from the last kept cutoff", async () => {
   const t0 = Date.parse("2026-02-01T00:00:00Z");
   const slice = await sliceModel([
+    { kind: "heads", revision: sha(3), attempt: "3/1", received: t0 - day, written: t0 - day },
     {
       kind: "heads",
-      revision: sha(3),
-      attempt: "3/1",
-      rank: 3,
-      received: t0 - day,
-      written: t0 - day,
+      revision: sha(4),
+      attempt: "4/1",
+      received: t0 - 10 * minute,
+      written: t0 - 10 * minute,
+      visible: t0 + 5 * minute,
     },
   ]);
   await slice.refreshAt(t0);
@@ -745,10 +781,10 @@ test("a failed workflow read leaves the next refresh reading from the last kept 
   slice.setting.failing = false;
   const third = await slice.refreshAt(t0 + 30 * minute);
   slice.close();
-  expect(slice.reads.filter((read) => read.kind === "run-heads").map((read) => read.since)).toEqual(
-    [0, t0 - storeVisibilityMarginMs]
-  );
-  expect(third?.heads).toEqual([sha(3)]);
+  expect(
+    slice.reads.filter((read) => read.kind === "run-heads").map((read) => read.returned)
+  ).toEqual([[sha(3)], [sha(4)]]);
+  expect(third?.heads).toEqual([sha(3), sha(4)]);
 });
 
 test("a change of the case windows or of the repositories reads the whole slice again", async () => {
@@ -781,7 +817,7 @@ test("git runs with no lazy fetch, no prompt and a low-speed limit", async () =>
   expect(result.stdout.trim().split("\n")).toEqual(["1", "0", "1000", "60"]);
 });
 
-test("a run attempt's head counts only by the receipt of its highest-ranked row", async () => {
+test("a run attempt's head counts by the receipt of the row the store keeps for it, also after another write to the attempt", async () => {
   const start = Date.parse("2026-02-01T00:00:00Z");
   const completed = start - 16 * day + minute;
   const rows: StoreRow[] = [
@@ -789,7 +825,6 @@ test("a run attempt's head counts only by the receipt of its highest-ranked row"
       kind: "heads",
       revision: sha(93),
       attempt: "93/1",
-      rank: 3,
       received: completed,
       written: completed,
     },
@@ -797,7 +832,6 @@ test("a run attempt's head counts only by the receipt of its highest-ranked row"
       kind: "heads",
       revision: sha(94),
       attempt: "94/1",
-      rank: 3,
       received: start - day,
       written: start - day,
     },
@@ -805,31 +839,24 @@ test("a run attempt's head counts only by the receipt of its highest-ranked row"
       kind: "heads",
       revision: sha(93),
       attempt: "93/1",
-      rank: 1,
+      dropped: true,
       received: start - day,
-      written: start - day,
+      written: start + 5 * minute,
     },
   ];
   const kept = await sliceModel(rows);
   try {
     // The completed row of 93 is in the slice at the first cutoff, and out of it at the second.
     expect(await kept.refreshAt(start)).toEqual({ heads: [sha(93), sha(94)], targets: [] });
-    const uncompacted = await sliceModel(rows);
-    try {
-      expect(await uncompacted.refreshAt(start + 15 * minute)).toEqual({
-        heads: [sha(94)],
-        targets: [],
-      });
-    } finally {
-      uncompacted.close();
-    }
-    rows.pop();
     const cutoff = start + 15 * minute;
     const fresh = await sliceModel(rows);
     const full = await fresh.refreshAt(cutoff);
     fresh.close();
     expect(full).toEqual({ heads: [sha(94)], targets: [] });
     expect(await kept.refreshAt(cutoff)).toEqual(full);
+    expect(
+      kept.reads.filter((read) => read.kind === "run-heads").map((read) => read.returned)
+    ).toEqual([[sha(93), sha(94)], [sha(93)]]);
   } finally {
     kept.close();
   }
@@ -844,7 +871,6 @@ test("a changed attempt replaces its head while other attempts and pushes still 
       kind: "heads",
       revision: sha(1),
       attempt: "10/1",
-      rank: 1,
       received: earlier,
       written: earlier,
     },
@@ -852,7 +878,6 @@ test("a changed attempt replaces its head while other attempts and pushes still 
       kind: "heads",
       revision: sha(2),
       attempt: "20/1",
-      rank: 1,
       received: earlier,
       written: earlier,
     },
@@ -860,7 +885,6 @@ test("a changed attempt replaces its head while other attempts and pushes still 
       kind: "heads",
       revision: sha(2),
       attempt: "20/2",
-      rank: 1,
       received: earlier,
       written: earlier,
     },
@@ -868,7 +892,6 @@ test("a changed attempt replaces its head while other attempts and pushes still 
       kind: "heads",
       revision: sha(3),
       attempt: "30/1",
-      rank: 1,
       received: earlier,
       written: earlier,
     },
@@ -877,7 +900,6 @@ test("a changed attempt replaces its head while other attempts and pushes still 
       kind: "heads",
       revision: sha(4),
       attempt: "40/1",
-      rank: 1,
       received: earlier,
       written: earlier,
     },
@@ -885,40 +907,14 @@ test("a changed attempt replaces its head while other attempts and pushes still 
   const kept = await sliceModel(rows);
   try {
     expect((await kept.refreshAt(start))?.heads).toEqual([sha(1), sha(2), sha(3), sha(4)]);
-    rows.push(
-      {
-        kind: "heads",
-        revision: sha(5),
-        attempt: "10/1",
-        rank: 3,
-        received: later,
-        written: later,
-      },
-      {
-        kind: "heads",
-        revision: sha(5),
-        attempt: "20/1",
-        rank: 3,
-        received: later,
-        written: later,
-      },
-      {
-        kind: "heads",
-        revision: sha(5),
-        attempt: "30/1",
-        rank: 3,
-        received: later,
-        written: later,
-      },
-      {
-        kind: "heads",
-        revision: "",
-        attempt: "40/1",
-        rank: 3,
-        received: start - 17 * day,
-        written: later,
-      }
-    );
+    const completed: StoreRow[] = [
+      { kind: "heads", revision: sha(5), attempt: "10/1", received: later, written: later },
+      { kind: "heads", revision: sha(5), attempt: "20/1", received: later, written: later },
+      { kind: "heads", revision: sha(5), attempt: "30/1", received: later, written: later },
+      { kind: "heads", revision: "", attempt: "40/1", received: start - 17 * day, written: later },
+    ];
+    for (const row of completed)
+      rows[rows.findIndex(({ attempt }) => attempt === row.attempt)] = row;
     expect((await kept.refreshAt(start + 15 * minute))?.heads).toEqual([sha(2), sha(3), sha(5)]);
   } finally {
     kept.close();

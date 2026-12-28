@@ -13,7 +13,6 @@ import {
   formFieldLimitBytes,
   type StoreReader,
   StoreResponseError,
-  storeVisibilityMarginMs,
   UnreadIssuesError,
   UnreadSessionsError,
 } from "./store";
@@ -500,6 +499,7 @@ test("each incremental read bounded by a store stamp overlaps the previous cut",
     if (Array.isArray(params.since))
       starts.set(`${name}.since`, Math.max(...params.since.map(Number)));
     if (sql === queries.epochChanges) yield decode({ n: 0 });
+    if (sql === queries.revisionRunFloor) yield decode({ run: "0" });
   };
   const source = createSources({}, read);
   const signal = new AbortController().signal;
@@ -529,6 +529,8 @@ test("each incremental read bounded by a store stamp overlaps the previous cut",
       "changes",
       "claims",
       "epochChanges",
+      "revisionChanges",
+      "revisionRunFloor",
       "issues",
       "workReplacements",
       "workReplacements.since",
@@ -541,6 +543,26 @@ test("each incremental read bounded by a store stamp overlaps the previous cut",
       true,
     ]);
   }
+});
+
+test("the classifier change read fails unless the store answers its epoch and run reads with exactly one row", async () => {
+  const one = new Map<string, unknown>([
+    [queries.epochChanges, { n: 0 }],
+    [queries.revisionRunFloor, { run: "0" }],
+  ]);
+  const answer = (answered: string, rows: readonly unknown[]) =>
+    createSources({}, async function* (sql, _params, decode) {
+      const answers = sql === answered ? rows : one.has(sql) ? [one.get(sql)] : [];
+      for (const row of answers) yield decode(row);
+    }).revisionChanges?.(incremental, "1", new AbortController().signal);
+  await expect(answer("", [])).resolves.toEqual([]);
+  for (const [answered, rows] of [
+    [queries.epochChanges, []],
+    [queries.epochChanges, [{ n: 0 }, { n: 0 }]],
+    [queries.revisionRunFloor, []],
+    [queries.revisionRunFloor, [{ run: "0" }, { run: "0" }]],
+  ] as const)
+    await expect(answer(answered, rows)).rejects.toThrow("without exactly one row");
 });
 
 test("rejects malformed projects reported by a public event", async () => {
@@ -881,18 +903,25 @@ test("T15 prior interval reads bind an exact revision for each host-qualified se
   expect(match?.intervals.map(({ revision }) => revision)).toEqual(["19000000000000001"]);
 });
 
-test("T15 replacement reads bind the prior observation less the margin and refuse reversed cuts", async () => {
+test("T15 replacement reads take a change the store stamped before the prior cut and showed after it, and refuse reversed cuts", async () => {
+  const changes = [
+    { host, sessionId, stamp: cut.from - 60_000 },
+    { host: "other-host", sessionId, stamp: cut.from + 1 - 60_000 },
+  ];
   const source = createSources({}, async function* (sql, params, decode) {
     expect(sql).toBe(queries.workReplacements);
-    expect(params.previous).toBe(cut.from - storeVisibilityMarginMs);
     expect(params.observedAt).toBe(cut.to);
     expect(params.hosts).toEqual([host, "other-host"]);
     expect(params.sessions).toEqual([sessionId, sessionId]);
     expect(params.completeThrough).toEqual([cut.to - 30, cut.to - 10]);
-    expect(params.since).toEqual(
-      [cut.from, cut.from + 1].map((at) => at - storeVisibilityMarginMs)
-    );
-    yield decode({ host: "other-host", sessionId });
+    const since = params.since as readonly number[];
+    for (const [index, change] of changes.entries())
+      if (
+        change.stamp >= Number(params.previous) &&
+        change.stamp >= Number(since[index]) &&
+        change.stamp < Number(params.observedAt)
+      )
+        yield decode({ host: change.host, sessionId: change.sessionId });
   });
   const workReplacements = source.workReplacements;
   if (!workReplacements) throw new Error("The source cannot read work replacements.");
@@ -903,7 +932,10 @@ test("T15 replacement reads bind the prior observation less the margin and refus
   const signal = new AbortController().signal;
   expect(
     await collect(workReplacements({ ...cut, previous: cut.from }, candidates, signal))
-  ).toEqual([{ host: "other-host", sessionId }]);
+  ).toEqual([
+    { host, sessionId },
+    { host: "other-host", sessionId },
+  ]);
   await expect(
     collect(workReplacements({ ...cut, previous: cut.to + 1 }, candidates, signal))
   ).rejects.toThrow("Use valid source checkpoints in observation order.");
@@ -1316,9 +1348,8 @@ test("a non-host source receipt reports the observation without claiming complet
 });
 
 // The membership read returns every live link, and the reader counts and drops those with an
-// invalid issue key or no host; the coverage read takes the counts and the links' hosts from it, so
-// it reads no link rows of its own.
-test("issue link coverage counts the links the membership read rejected, and reads no links itself", async () => {
+// invalid issue key or no host; the coverage read takes the counts and the links' hosts from it.
+test("issue link coverage counts the links the membership read rejected, and sends the coverage read their hosts", async () => {
   const link = (issueKey: string, linkHost: string, sessionId: string) => ({
     issueKey,
     host: linkHost,
@@ -1354,7 +1385,6 @@ test("issue link coverage counts the links the membership read rejected, and rea
   expect(coverageReads.map(({ params }) => params.linkHosts)).toEqual([
     [host, "fixture-only-rejected"],
   ]);
-  expect(queries.coverage).not.toContain("events.issue_sessions");
 });
 
 // A refresh after the last reads the links of the sessions a write may have moved, not every link:
@@ -1488,6 +1518,20 @@ test("the coverage read takes the writer's account of the window's links when it
     "Rejected membership rows with invalid issue keys: 3. Rejected membership rows without a transcript host: 1. Membership rows this version could not read: 2. Claim-linked session coverage depends on the store (Dispatch INFRA-979, row 32)."
   );
   expect(linkHosts).toEqual([["kept-host", "rejected-host"]]);
+});
+
+test("a coverage read before any membership read says the window's rejected links are unknown, not zero", async () => {
+  const linkHosts: unknown[] = [];
+  // biome-ignore lint/correctness/useYield: the test reads the parameters only, so the store answers no row.
+  const read: StoreReader = async function* (sql, params) {
+    if (sql === queries.coverage) linkHosts.push(params.linkHosts);
+  };
+  const rows = await createSources({}, read).coverage(cut, new AbortController().signal);
+  const links = rows.find((row) => row.source === "issue links");
+  expect(links?.state).toBe("unknown");
+  expect(links?.detail).toContain("unknown");
+  expect(links?.detail).not.toMatch(/\d+\./);
+  expect(linkHosts).toEqual([[]]);
 });
 
 test("an empty replacement set does not open heavy reads", async () => {

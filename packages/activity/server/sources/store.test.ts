@@ -16,6 +16,7 @@ import {
   StoreResponseError,
   StoreUnavailableError,
   UnreadSessionsError,
+  visibleSince,
 } from "./store";
 
 test("a key list splits into parts whose form field each stays within the store's limit", () => {
@@ -42,6 +43,13 @@ test("a key list splits into parts whose form field each stays within the store'
 test("a key list that fits stays one part, and an empty list makes no part", () => {
   expect([...partsWithinFieldLimit(["a", "b"], (key) => key)]).toEqual([["a", "b"]]);
   expect([...partsWithinFieldLimit([], (key: string) => key)]).toEqual([]);
+});
+
+test("an incremental read starts 15 minutes before its previous cut, and never before 0", () => {
+  expect(visibleSince(1_900_000_900_000)).toBe(1_900_000_000_000);
+  expect(visibleSince(900_000)).toBe(0);
+  expect(visibleSince(60_000)).toBe(0);
+  expect(visibleSince(0)).toBe(0);
 });
 
 const valueSchema = z.strictObject({ value: z.number() });

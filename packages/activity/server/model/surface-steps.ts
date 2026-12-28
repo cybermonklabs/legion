@@ -38,6 +38,12 @@ export interface SurfaceStepContext {
   generation: {
     experimentHosts(): readonly string[];
     hasExperimentMembers(): boolean;
+    /**
+     * The projects whose Dispatch rows the store shows at this refresh, as the core's read found
+     * them; null or absent when the core's source shows every project's rows. A step that keeps
+     * Dispatch rows across refreshes keeps them only while `keepsVisibleRows` holds for this set.
+     */
+    visibleProjects?(): readonly string[] | null;
   };
   /** The surface's last good preparation, or null if it has none. */
   last: SurfacePreparation | null;
@@ -45,10 +51,14 @@ export interface SurfaceStepContext {
   budgetEndsAt: number;
 }
 
-/** Keeps the core table names out of surface steps. */
+/**
+ * Keeps the core table names out of surface steps. `visibility` names the table of the projects
+ * the core's read found visible, or is null when the core's source shows every project's rows.
+ */
 export function surfaceGenerationRead(
   db: Database,
-  memberships: "stage_experiment_memberships" | "experiment_memberships"
+  memberships: "stage_experiment_memberships" | "experiment_memberships",
+  visibility: "stage_visible_projects" | "visible_projects" | null = null
 ): SurfaceStepContext["generation"] {
   return {
     experimentHosts: () =>
@@ -57,6 +67,13 @@ export function surfaceGenerationRead(
         .all()
         .map(({ host }) => host),
     hasExperimentMembers: () => db.query(`SELECT 1 FROM ${memberships} LIMIT 1`).get() !== null,
+    visibleProjects: () =>
+      visibility === null
+        ? null
+        : db
+            .query<{ project: string }, []>(`SELECT project FROM ${visibility} ORDER BY project`)
+            .all()
+            .map(({ project }) => project),
   };
 }
 

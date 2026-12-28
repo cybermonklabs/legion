@@ -1,9 +1,6 @@
 import type { Migration, RefreshStep } from "../../../model";
-import {
-  partsWithinFieldLimit,
-  type StoreReader,
-  storeVisibilityMarginMs,
-} from "../../../sources/store";
+import { partsWithinFieldLimit, type StoreReader, visibleSince } from "../../../sources/store";
+import { keepsRecordedVisibility, recordVisibleProjects } from "../../../sources/visibility";
 import {
   decodeEstimateComment,
   decodeLife,
@@ -69,6 +66,10 @@ export const workMigrations: readonly Migration[] = [
     ) STRICT;
   `,
   },
+  {
+    id: "overview.work.005",
+    sql: "ALTER TABLE overview_work_publication ADD COLUMN visible TEXT;",
+  },
 ];
 
 const estimate =
@@ -130,7 +131,10 @@ function lifeSnapshots(life: Life) {
  * preparation, `context.last`), a refresh reads only the snapshots and comment versions that read
  * does not hold (`workSnapshotChangesSql`, `workCommentChangesSql`, which names the kept estimate
  * comments in parts under the store's form-field limit) and adds them to the kept rows. It reads
- * everything again when it has no such read, or when its window end is before that read's.
+ * everything again when it has no such read, when its window end is before that read's, or when
+ * the projects whose Dispatch rows the store shows are not those it showed to that read
+ * (`keepsRecordedVisibility`): a visibility change writes no row, so a read of what changed would
+ * keep a hidden project's rows and miss the older rows of one shown since.
  * A life has no write time in the store, so each refresh reads every life and replaces the life
  * rows. The life read leaves out the issues with a Dispatch snapshot by their keys, the kept ones
  * and those read now (`workLivesKeyedSql`), so the store scans no snapshot for it; when that list
@@ -141,19 +145,23 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
   return [
     {
       surface: "overview",
-      async prepare(cut, signal, { db, last }) {
+      async prepare(cut, signal, { db, last, generation }) {
         const observedAt = cut.observedAt ?? cut.to;
         const params = { to: cut.to, observedAt };
+        const visible = generation.visibleProjects?.() ?? null;
         const kept = db
-          .query<{ observed: number; cut_to: number }, []>(
-            "SELECT observed, cut_to FROM overview_work_publication"
+          .query<{ observed: number; cut_to: number; visible: string | null }, []>(
+            "SELECT observed, cut_to, visible FROM overview_work_publication"
           )
           .get();
         const changes =
-          last?.observedAt != null && kept?.observed === last.observedAt && kept.cut_to <= cut.to
+          last?.observedAt != null &&
+          kept?.observed === last.observedAt &&
+          kept.cut_to <= cut.to &&
+          keepsRecordedVisibility(kept.visible, visible)
             ? {
                 ...params,
-                lower: last.observedAt - storeVisibilityMarginMs,
+                lower: visibleSince(last.observedAt),
                 previousTo: kept.cut_to,
               }
             : null;
@@ -312,7 +320,10 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
             comment.run(row.key, row.id, row.at, row.event, row.observedAt, row.author, text);
           }
           db.run("DELETE FROM overview_work_publication");
-          db.run("INSERT INTO overview_work_publication VALUES (?, ?)", [observedAt, cut.to]);
+          db.run(
+            "INSERT INTO overview_work_publication (observed, cut_to, visible) VALUES (?, ?, ?)",
+            [observedAt, cut.to, recordVisibleProjects(visible)]
+          );
           return undefined;
         };
       },

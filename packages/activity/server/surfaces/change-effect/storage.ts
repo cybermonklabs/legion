@@ -1,7 +1,8 @@
 import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import { type Migration, type RefreshStep, surfacePreparation } from "../../model";
-import { type StoreReader, storeVisibilityMarginMs } from "../../sources/store";
+import { type StoreReader, visibleSince } from "../../sources/store";
+import { keepsVisibleRows, visibleRepositories } from "../../sources/visibility";
 import { type Git, type MirrorSnapshot, refreshMirror } from "./mirror";
 
 export const migrations: readonly Migration[] = [
@@ -77,6 +78,18 @@ export const migrations: readonly Migration[] = [
       ) STRICT;
     `,
   },
+  {
+    id: "change_effect.006",
+    sql: `
+      DROP TABLE change_effect_received;
+      CREATE TABLE change_effect_received (
+        repository TEXT NOT NULL, kind TEXT NOT NULL, fact TEXT NOT NULL, revision TEXT NOT NULL,
+        received_at INTEGER NOT NULL, windowed INTEGER NOT NULL,
+        PRIMARY KEY (repository, kind, fact)
+      ) STRICT;
+      ALTER TABLE change_effect_received_read ADD COLUMN visible TEXT;
+    `,
+  },
 ];
 
 /** Heads of runs, and revisions branches were pushed to, received in this span before now get
@@ -99,18 +112,19 @@ const receivedInSlice = `received_at >= fromUnixTimestamp64Milli({recentFrom:Int
 const sliceFilter = `${writtenInRead}
     AND received_at >= fromUnixTimestamp64Milli(arrayMin(arrayPushBack({windowStarts:Array(Int64)}, {recentFrom:Int64})), 'UTC')
     AND (${receivedInSlice})`;
-// Each revision once, with its latest receipt in the read and whether one is in a case window.
-const latest = `toUnixTimestamp64Milli(max(received_at)) AS received_ms, max(${windowed}) AS windowed`;
+const newestCopy = (revision: string) =>
+  `argMax(tuple(${revision}, received_at, ${windowed}), tuple(written_at, subject)) AS copy`;
+const copyColumns =
+  "copy.1 AS revision, toUnixTimestamp64Milli(copy.2) AS received_ms, copy.3 AS windowed";
 
 const headsSql = `/* change-effect: heads */
-SELECT repository, head AS revision, ${latest}
+SELECT repository, fact, ${copyColumns}
 FROM (
-    SELECT repository, JSONExtractString(payload, 'after') AS head, received_at
+    SELECT repository, fact_key AS fact, ${newestCopy("JSONExtractString(payload, 'after')")}
     FROM events.github_deliveries_public
     WHERE repository IN {repositories:Array(String)} AND kind = 'push' AND ${sliceFilter}
-)
-WHERE head != '' AND head != '${zeroRevision}'
-GROUP BY repository, head`;
+    GROUP BY repository, fact
+)`;
 
 const runHeadsSql = `/* change-effect: run-heads */
 WITH changed_attempts AS (
@@ -138,13 +152,15 @@ WHERE {since:Int64} > 0 OR ((${receivedInSlice}) AND revision != '' AND revision
 // branch's first-parent history is answered by position; one off it, such as a merge into a
 // release branch, is checked against every head.
 const targetsSql = `/* change-effect: targets */
-SELECT repository, JSONExtractString(payload, 'merge_commit_sha') AS revision, ${latest}
-FROM events.github_deliveries_public
-WHERE repository IN {repositories:Array(String)} AND kind = 'pr' AND action = 'closed'
-    AND JSONExtractString(payload, 'merged') = 'true'
-    AND JSONExtractString(payload, 'merge_commit_sha') != ''
-    AND ${sliceFilter}
-GROUP BY repository, revision`;
+SELECT repository, fact, ${copyColumns}
+FROM (
+    SELECT repository, fact_key AS fact,
+        ${newestCopy("if(JSONExtractString(payload, 'merged') = 'true', JSONExtractString(payload, 'merge_commit_sha'), '')")}
+    FROM events.github_deliveries_public
+    WHERE repository IN {repositories:Array(String)} AND kind = 'pr' AND action = 'closed'
+        AND ${sliceFilter}
+    GROUP BY repository, fact
+)`;
 
 const receivedFields = z.object({
   repository: z.string(),
@@ -154,12 +170,12 @@ const receivedFields = z.object({
     .pipe(z.int().nonnegative()),
   windowed: z.union([z.literal(0), z.literal(1)]),
 });
-const decodeReceived = ({ received_ms, windowed, ...row }: z.output<typeof receivedFields>) => ({
-  ...row,
-  received: received_ms,
-  windowed: windowed === 1,
-});
-const receivedRow = receivedFields.transform(decodeReceived);
+const decodeReceived = <Row extends z.output<typeof receivedFields>>({
+  received_ms,
+  windowed,
+  ...row
+}: Row) => ({ ...row, received: received_ms, windowed: windowed === 1 });
+const receiptRow = receivedFields.extend({ fact: z.string().min(1) }).transform(decodeReceived);
 const runHeadRow = receivedFields
   .extend({ run_id: z.string().regex(/^[1-9]\d*$/), run_attempt: z.int().nonnegative() })
   .transform(({ run_id, run_attempt, ...row }) => ({
@@ -167,12 +183,14 @@ const runHeadRow = receivedFields
     run: run_id,
     attempt: run_attempt,
   }));
-/** A revision in the slice, with its latest receipt there and whether a receipt is in a case
- * window. */
-export type Received = z.output<typeof receivedRow>;
+/** One push or merge delivery in the slice by the store's key (`fact`): the revision its newest
+ * stored copy names, empty or zero when it names none, that copy's receipt and whether the receipt
+ * is in a case window. */
+export type Received = z.output<typeof receiptRow>;
 type RunHead = z.output<typeof runHeadRow>;
 type Kind = "head" | "target";
 type Kept = Received & { kind: Kind };
+const visibleSet = z.array(z.string());
 /** The heads and changes of each repository in the slice, and the merged rows of a read. */
 type Slice = {
   heads: Map<string, Set<string>>;
@@ -234,40 +252,48 @@ export function mirrorStep({
       if (repositories.length === 0) return () => undefined;
       const end = now();
       const last = db
-        .query<{ read_to: number }, [string]>(
-          "SELECT read_to FROM change_effect_received_read WHERE scope = ?"
+        .query<{ read_to: number; visible: string | null }, [string]>(
+          "SELECT read_to, visible FROM change_effect_received_read WHERE scope = ?"
         )
         .get(scope);
-      // Overlap the write window so a delivery that becomes visible late can still be found.
-      const read: SliceRead = {
-        since: last === null ? 0 : last.read_to - storeVisibilityMarginMs,
-        to: end,
-        recentFrom: end - headSpanMs,
-        windows,
-      };
-      const kept = (
-        last === null
-          ? []
-          : db
-              .query<Omit<Kept, "windowed"> & { windowed: number }, []>(
-                `SELECT repository, kind, revision, received_at AS received, windowed
-                 FROM change_effect_received`
-              )
-              .all()
-      ).map((row): Kept => ({ ...row, windowed: row.windowed === 1 }));
-      const keptRunHeads = (
-        last === null
-          ? []
-          : db
-              .query<Omit<RunHead, "windowed"> & { windowed: number }, []>(
-                `SELECT repository, run, attempt, revision, received_at AS received, windowed
-                 FROM change_effect_run_heads`
-              )
-              .all()
-      ).map((row): RunHead => ({ ...row, windowed: row.windowed === 1 }));
+      const named = db
+        .query<{ repository: string }, []>(
+          "SELECT repository FROM change_effect_received UNION SELECT repository FROM change_effect_run_heads"
+        )
+        .all()
+        .map(({ repository }) => repository);
       const results: Mirrored[] = [];
       let slice: Slice | null = null;
+      let visible: string[] = [];
+      let whole = true;
+      let read: SliceRead = { since: 0, to: end, recentFrom: end - headSpanMs, windows };
       try {
+        visible = [...(await visibleRepositories(store, repositories, signal))].sort();
+        const keptVisible =
+          last?.visible == null ? null : visibleSet.parse(JSON.parse(last.visible));
+        whole = last === null || !keepsVisibleRows(keptVisible, visible, named);
+        // Overlap the write window so a delivery that becomes visible late can still be found.
+        if (last !== null && !whole) read = { ...read, since: visibleSince(last.read_to) };
+        const kept = (
+          whole
+            ? []
+            : db
+                .query<Omit<Kept, "windowed"> & { windowed: number }, []>(
+                  `SELECT repository, kind, fact, revision, received_at AS received, windowed
+                   FROM change_effect_received`
+                )
+                .all()
+        ).map((row): Kept => ({ ...row, windowed: row.windowed === 1 }));
+        const keptRunHeads = (
+          whole
+            ? []
+            : db
+                .query<Omit<RunHead, "windowed"> & { windowed: number }, []>(
+                  `SELECT repository, run, attempt, revision, received_at AS received, windowed
+                   FROM change_effect_run_heads`
+                )
+                .all()
+        ).map((row): RunHead => ({ ...row, windowed: row.windowed === 1 }));
         const [heads, targets, runHeads] = await Promise.all([
           readHeads(store, repositories, read, signal),
           readTargets(store, repositories, read, signal),
@@ -311,7 +337,7 @@ export function mirrorStep({
         }
       }
       return (writer) => {
-        if (slice) writeSlice(writer, scope, read, last === null, slice);
+        if (slice) writeSlice(writer, scope, read, whole, visible, slice);
         for (const result of results) writeMirror(writer, result);
         return undefined;
       };
@@ -320,8 +346,9 @@ export function mirrorStep({
 }
 
 /**
- * Push and merge receipts extend the revisions they name, while a run receipt replaces its
- * attempt's contribution. Keep a head or target if any contribution qualifies at `recentFrom`.
+ * A push or merge receipt replaces the contribution of its delivery (`fact`, the store's key, of
+ * which the store keeps one copy), and a run receipt replaces its attempt's. Keep a head or target
+ * if any contribution names a revision and qualifies at `recentFrom`.
  */
 function mergeSlice(
   kept: readonly Kept[],
@@ -330,35 +357,29 @@ function mergeSlice(
   runHeads: RunHead[],
   recentFrom: number
 ): Slice {
-  const key = (row: Kept) => `${row.kind} ${row.repository} ${row.revision}`;
-  const rows = new Map(kept.map((row) => [key(row), row]));
+  const factKey = (row: Kept) => `${row.kind} ${row.repository} ${row.fact}`;
+  const receipts = new Map(kept.map((row) => [factKey(row), row]));
   const changed: Kept[] = [];
   for (const kind of ["head", "target"] as const) {
     for (const row of found[kind]) {
-      const before = rows.get(key({ ...row, kind }));
-      const merged: Kept = {
-        ...row,
-        kind,
-        received: Math.max(row.received, before?.received ?? row.received),
-        windowed: row.windowed || (before?.windowed ?? false),
-      };
-      rows.set(key(merged), merged);
-      changed.push(merged);
+      const receipt: Kept = { ...row, kind };
+      receipts.set(factKey(receipt), receipt);
+      changed.push(receipt);
     }
   }
   const attemptKey = (row: RunHead) => `${row.repository} ${row.run} ${row.attempt}`;
   const attempts = new Map(keptRunHeads.map((row) => [attemptKey(row), row]));
   for (const row of runHeads) attempts.set(attemptKey(row), row);
   const held: Record<Kind, Map<string, Set<string>>> = { head: new Map(), target: new Map() };
-  const keep = (kind: Kind, row: Received) => {
+  const keep = (kind: Kind, row: Received | RunHead) => {
+    if (row.revision === "" || row.revision === zeroRevision) return;
     if (!row.windowed && row.received < recentFrom) return;
     const revisions = held[kind].get(row.repository) ?? new Set<string>();
     revisions.add(row.revision);
     held[kind].set(row.repository, revisions);
   };
-  for (const row of rows.values()) keep(row.kind, row);
-  for (const row of attempts.values())
-    if (row.revision && row.revision !== zeroRevision) keep("head", row);
+  for (const row of receipts.values()) keep(row.kind, row);
+  for (const row of attempts.values()) keep("head", row);
   return { heads: held.head, targets: held.target, changed, runHeads };
 }
 
@@ -368,6 +389,7 @@ function writeSlice(
   scope: string,
   read: SliceRead,
   whole: boolean,
+  visible: readonly string[],
   { changed, runHeads }: Slice
 ) {
   if (whole) {
@@ -375,15 +397,17 @@ function writeSlice(
     db.run("DELETE FROM change_effect_run_heads");
   }
   const row = db.query(
-    `INSERT INTO change_effect_received VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT (repository, kind, revision) DO UPDATE SET
-       received_at = excluded.received_at, windowed = excluded.windowed`
+    `INSERT INTO change_effect_received VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (repository, kind, fact) DO UPDATE SET
+       revision = excluded.revision, received_at = excluded.received_at, windowed = excluded.windowed`
   );
-  for (const { repository, kind, revision, received, windowed } of changed)
-    row.run(repository, kind, revision, received, windowed ? 1 : 0);
-  db.run("DELETE FROM change_effect_received WHERE windowed = 0 AND received_at < ?", [
-    read.recentFrom,
-  ]);
+  for (const { repository, kind, fact, revision, received, windowed } of changed)
+    row.run(repository, kind, fact, revision, received, windowed ? 1 : 0);
+  db.run(
+    `DELETE FROM change_effect_received
+     WHERE (windowed = 0 AND received_at < ?) OR revision = '' OR revision = ?`,
+    [read.recentFrom, zeroRevision]
+  );
   const attempt = db.query(
     `INSERT INTO change_effect_run_heads VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT (repository, run, attempt) DO UPDATE SET
@@ -397,7 +421,11 @@ function writeSlice(
     [read.recentFrom, zeroRevision]
   );
   db.run("DELETE FROM change_effect_received_read");
-  db.run("INSERT INTO change_effect_received_read VALUES (?, ?)", [scope, read.to]);
+  db.run("INSERT INTO change_effect_received_read (scope, read_to, visible) VALUES (?, ?, ?)", [
+    scope,
+    read.to,
+    JSON.stringify(visible),
+  ]);
 }
 
 async function readReceived<Row>(
@@ -421,14 +449,14 @@ async function readReceived<Row>(
   return found;
 }
 
-/** Each revision that a push to a branch names in the slice read. */
+/** The newest stored copy of each push delivery in the slice read, with the revision it pushed. */
 export function readHeads(
   store: StoreReader,
   repositories: readonly string[],
   read: SliceRead,
   signal: AbortSignal
 ) {
-  return readReceived(store, headsSql, repositories, read, receivedRow, signal);
+  return readReceived(store, headsSql, repositories, read, receiptRow, signal);
 }
 
 /** The winning receipt of each workflow attempt whose rows the slice read reaches. */
@@ -441,14 +469,15 @@ export function readRunHeads(
   return readReceived(store, runHeadsSql, repositories, read, runHeadRow, signal);
 }
 
-/** Each merged pull request's revision in `read`. */
+/** The newest stored copy of each closed pull request delivery in `read`, with its merge revision,
+ * empty when it did not merge. */
 export function readTargets(
   store: StoreReader,
   repositories: readonly string[],
   read: SliceRead,
   signal: AbortSignal
 ) {
-  return readReceived(store, targetsSql, repositories, read, receivedRow, signal);
+  return readReceived(store, targetsSql, repositories, read, receiptRow, signal);
 }
 
 export function writeMirror(db: Database, result: Mirrored) {

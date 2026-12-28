@@ -3,7 +3,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Migration, RefreshStep } from "../../model";
-import { type StoreReader, storeVisibilityMarginMs } from "../../sources/store";
+import { type StoreReader, visibleSince } from "../../sources/store";
+import { visibleRepositories } from "../../sources/visibility";
 import { type Git, mirrorPath } from "../change-effect/mirror";
 
 /**
@@ -104,8 +105,8 @@ GROUP BY repo, program`;
 
 /**
  * The merge commit of each merged pull request of `repositories` that a delivery the store wrote
- * from `lower` closed. The Pull requests surface keeps the head commit, not the merge commit, so it
- * comes from the delivery that closed the pull request.
+ * from `lower` until the observation closed. The Pull requests surface keeps the head commit, not
+ * the merge commit, so it comes from the delivery that closed the pull request.
  */
 export const mergeCommitsSql = `/* overview: merge commits */
 SELECT lower(repository) AS repo, number,
@@ -116,7 +117,7 @@ WHERE kind = 'pr' AND action = 'closed' AND JSONExtractString(payload, 'merged')
   AND lower(repository) IN {repositories:Array(String)}
   AND JSONExtractString(payload, 'merge_commit_sha') != ''
   AND received_at < ${observedParam}
-  AND written_at >= fromUnixTimestamp64Milli({lower:Int64}, 'UTC')
+  AND written_at >= fromUnixTimestamp64Milli({lower:Int64}, 'UTC') AND written_at < ${observedParam}
 GROUP BY repo, number`;
 
 /** The credited merged pull requests the Pull requests surface prepared, which the Done lists show. */
@@ -292,7 +293,11 @@ export const pathReadMarginMs = 20_000;
  * The step keeps the merge commit of every merged pull request of the repositories with deploys,
  * so a merge credited later needs no read. After a read it kept (`overview_deploy_read`, written
  * with the step's kept preparation, `context.last`), a refresh reads only the merge deliveries the
- * store wrote since, and reads whole each repository that read did not cover.
+ * store wrote since for each repository that read covered and the store shows now
+ * (`visibleRepositories`), and reads whole every other repository: the store's views hide the
+ * deliveries of a repository that a project not marked public names, and write no row when that
+ * changes, so a repository made private loses its kept merges and one made public gains its older
+ * ones. A read covers only the repositories the store showed at it.
  */
 export function deploysStep({
   store,
@@ -310,6 +315,7 @@ export function deploysStep({
         store(currentDeploysSql, { observedAt }, (raw) => deployRow.parse(raw), signal, 30)
       );
       const repositories = [...new Set(deploys.map(({ repo }) => repo.toLowerCase()))].sort();
+      const visible = await visibleRepositories(store, repositories, signal);
       const read = db
         .query<{ observed: number; repositories: string }, []>(
           "SELECT observed, repositories FROM overview_deploy_read"
@@ -317,12 +323,11 @@ export function deploysStep({
         .get();
       const since =
         last?.observedAt != null && read?.observed === last.observedAt
-          ? last.observedAt - storeVisibilityMarginMs
+          ? visibleSince(last.observedAt)
           : null;
-      const covered =
-        since === null || read === null
-          ? []
-          : repositories.filter((repo) => JSON.parse(read.repositories).includes(repo));
+      const readBefore: string[] =
+        since === null || read === null ? [] : JSON.parse(read.repositories);
+      const covered = repositories.filter((repo) => visible.has(repo) && readBefore.includes(repo));
       const whole = repositories.filter((repo) => !covered.includes(repo));
       const readMerges = async (repositories: string[], lower: number) =>
         repositories.length === 0
@@ -497,7 +502,7 @@ export function deploysStep({
         db.run("DELETE FROM overview_deploy_read");
         db.run("INSERT INTO overview_deploy_read VALUES (?,?)", [
           observedAt,
-          JSON.stringify(repositories),
+          JSON.stringify(repositories.filter((repo) => visible.has(repo))),
         ]);
         return undefined;
       };

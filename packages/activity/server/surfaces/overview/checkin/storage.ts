@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { issueKeySchema } from "../../../../shared/contract";
 import type { Migration, RefreshStep } from "../../../model";
-import { type StoreReader, storeVisibilityMarginMs } from "../../../sources/store";
+import { type StoreReader, visibleSince } from "../../../sources/store";
+import { keepsRecordedVisibility, recordVisibleProjects } from "../../../sources/visibility";
 
 const low = "fromUnixTimestamp64Milli({lower:Int64}, 'UTC')";
 const high = "fromUnixTimestamp64Milli({observedAt:Int64}, 'UTC')";
@@ -104,6 +105,10 @@ export const checkinMigrations: readonly Migration[] = [
     id: "overview.checkin.002",
     sql: "ALTER TABLE checkin_dispatch ADD COLUMN ask_id TEXT;",
   },
+  {
+    id: "overview.checkin.003",
+    sql: "ALTER TABLE checkin_publication ADD COLUMN visible TEXT;",
+  },
 ];
 
 const summaryHeading = /^[\s#>*_]*status(?:\s+(?:at|as of)\b|\s+update\b|\s*[:—–-])/i;
@@ -190,24 +195,32 @@ function dispatchRow(raw: unknown) {
  * time. It reads comments and documents only for the retained window, a day of issue times per
  * store read so that a full read stays inside the store's time limit. After a kept preparation
  * (`context.last`) whose retained window starts at or before this cut's, it reads only receipts
- * since that preparation was read, so a failed refresh loses nothing. `checkin_publication` keeps
+ * since that preparation was read, so a failed refresh loses nothing, unless the projects whose
+ * Dispatch rows the store shows are not those it showed to that read (`keepsRecordedVisibility`): a
+ * visibility change writes no row, so it reads all again. `checkin_publication` keeps
  * the retained window's start, which the check-in's early-checkpoint claims read.
  */
 export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
   return [
     {
       surface: "overview",
-      async prepare(cut, signal, { db, last }) {
+      async prepare(cut, signal, { db, last, generation: core }) {
         const observedAt = cut.observedAt ?? cut.to;
+        const visible = core.visibleProjects?.() ?? null;
         const retained = db
-          .query<{ retained_from: number }, []>("SELECT retained_from FROM checkin_publication")
+          .query<{ retained_from: number; visible: string | null }, []>(
+            "SELECT retained_from, visible FROM checkin_publication"
+          )
           .get();
         const since =
-          last?.observedAt != null && retained !== null && retained.retained_from <= cut.from
+          last?.observedAt != null &&
+          retained !== null &&
+          retained.retained_from <= cut.from &&
+          keepsRecordedVisibility(retained.visible, visible)
             ? last.observedAt
             : null;
         const incremental = since !== null;
-        const lower = since === null ? 0 : since - storeVisibilityMarginMs;
+        const lower = since === null ? 0 : visibleSince(since);
         const dispatch: ReturnType<typeof dispatchRow>[] = [];
         for await (const row of store(
           checkinHistorySql,
@@ -244,11 +257,10 @@ export function checkinRefresh(store: StoreReader): readonly RefreshStep[] {
           ON CONFLICT(seq) DO UPDATE SET observed=excluded.observed WHERE excluded.observed < checkin_dispatch.observed`);
           for (const row of dispatch) writeDispatch.run(...row);
           db.run("DELETE FROM checkin_publication");
-          db.run("INSERT INTO checkin_publication VALUES (?,?,?)", [
-            generation,
-            observedAt,
-            cut.from,
-          ]);
+          db.run(
+            "INSERT INTO checkin_publication (generation, observed, retained_from, visible) VALUES (?,?,?,?)",
+            [generation, observedAt, cut.from, recordVisibleProjects(visible)]
+          );
           return undefined;
         };
       },

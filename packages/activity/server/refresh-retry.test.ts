@@ -63,7 +63,7 @@ test("a refresh retries a store read the door refused at its start, and the gene
           () => undefined,
           (error: Error) => error
         );
-        expect(failure?.message).toBe("Activity refresh failed while reading issues.");
+        expect(failure?.message).toBe("Activity refresh failed while reading project visibility.");
         expect(store.requests()).toBe(1);
         expect(writer.current()).toBeNull();
       }

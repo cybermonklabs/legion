@@ -84,8 +84,9 @@ export function replaySql(recordings: readonly Recording[]) {
 
 export async function runSqlWorkload(read: ReadSql) {
   const { from, to, observedAt } = sqlCut;
-  // A recording run makes over a hundred store reads one after the other, each through `tq`.
-  const signal = AbortSignal.timeout(300_000);
+  // A recording run makes over a hundred store reads one after the other, each through `tq`; each
+  // points read adds the cut guard's three.
+  const signal = AbortSignal.timeout(600_000);
   let storeFailure: unknown;
   let requests = 0;
   const store = Bun.serve({
@@ -484,7 +485,8 @@ export async function runSqlWorkload(read: ReadSql) {
       [h, "reset", to],
       [h, "late-tool", observedAt],
       [h, "invalidated", at + 110_000],
-      ["uncovered", s, observedAt],
+      // A load that started and has not committed.
+      ["fixture-loading", s, observedAt],
     ] as const) {
       await assert.rejects(
         sources.transcript(host, session, from, to, null, 1, signal, cut),
@@ -723,7 +725,7 @@ export async function runSqlWorkload(read: ReadSql) {
           s,
         ].map((session) => [h, session]),
         ...["future", "future-reset", s].map((session) => [other, session]),
-        // Its newest batch started loading and has not loaded.
+        // Its newest batch loaded after the observation, so the cut does not have that batch.
         ["fixture-held", "loading-session"],
         [legacyHost, legacySession],
         [experimentHost, "fixture-late-run"],
@@ -812,9 +814,32 @@ export async function runSqlWorkload(read: ReadSql) {
       const clean = coverage.find((row) => row.source === source && row.host === "fixture-clean");
       assert.equal(clean?.state, "partial");
       assert.equal(clean.completeThrough, at + 119_000);
-      const held = coverage.find((row) => row.source === source && row.host === "fixture-held");
-      assert.equal(held?.completeThrough, undefined);
+      // A load that started and has not committed leaves the host without a complete-through time.
+      const loading = coverage.find(
+        (row) => row.source === source && row.host === "fixture-loading"
+      );
+      assert.equal(loading?.state, "partial");
+      assert.equal(loading.completeThrough, undefined);
     }
+    // fixture-held's batch 2 loaded after the observation: the cut has its batch 1, and the import
+    // above the classifier cut keeps its intervals without a complete-through time.
+    const heldRows = coverage.filter((row) => row.host === "fixture-held");
+    assert.deepEqual(
+      heldRows.map(({ source, completeThrough }) => [source, completeThrough]),
+      [
+        ["transcripts", at + 119_000],
+        ["intervals", undefined],
+      ]
+    );
+    // A link host with no load before the cut has no session in the reads, so the reads publish;
+    // its coverage is unknown, never zero.
+    const linkOnly = coverage.find(
+      (row) => row.source === "transcripts" && row.host === "fixture-late"
+    );
+    assert.deepEqual(
+      [linkOnly?.state, linkOnly?.detail],
+      ["unknown", "No committed transcript load."]
+    );
 
     const afterCommit = await model.refresh(
       sources,

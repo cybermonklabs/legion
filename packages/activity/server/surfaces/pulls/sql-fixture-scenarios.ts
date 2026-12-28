@@ -89,6 +89,38 @@ function changed(change: (rows: StoreRows) => void) {
   return rows;
 }
 
+const gadgets = "example/gadgets";
+
+function secondRepository(): StoreRows {
+  const rows = history();
+  for (const number of [50, 51]) {
+    const run = `${200 + number}`;
+    rows.credits.push(credit(number, { repo: gadgets, ...(number === 51 && { merged: at(70) }) }));
+    rows.deliveries.push(
+      pullDelivery(number, at(number - 40), {}, { repo: gadgets }),
+      reviewDelivery(number, `${6000 + number}`, at(number), "approved", { repo: gadgets }),
+      checksDelivery(number, at(number + 5), [[`${8000 + number}`, `job ${8000 + number}`, ""]], {
+        repo: gadgets,
+      })
+    );
+    rows.runs.push(
+      runRow(run, at(number + 6), {
+        repo: gadgets,
+        rank: 3,
+        status: "completed",
+        conclusion: "success",
+        pulls: [number],
+        created: at(number + 2),
+        started: at(number + 3),
+      })
+    );
+    rows.jobs.push(
+      jobRow(`${8000 + number}`, run, at(number + 7), { repo: gadgets, started: at(number + 4) })
+    );
+  }
+  return rows;
+}
+
 function headHistory(): StoreRows {
   const rows = history();
   rows.credits.push(credit(40));
@@ -197,6 +229,7 @@ const oneRefresh: TimeRange = { from: at(0), to: at(60) };
  * from `history`, the state the first refresh of each incremental case reads.
  */
 export const storageStates: Record<string, () => StoreRows> = {
+  "second repository": secondRepository,
   snapshots: () => ({
     credits: [credit(1), credit(2)],
     deliveries: [
@@ -560,6 +593,15 @@ export const incrementalCases: Record<string, { state: string; cut: TimeRange; f
   },
   "a new run linking two pull requests": { state: "new run links two", cut: next },
   "a pull request losing its credit": { state: "lost credit", cut: next },
+  "a repository made private, with nothing else changing": {
+    first: "second repository",
+    state: "history",
+    cut: next,
+  },
+  "a repository made public, with nothing else changing": {
+    state: "second repository",
+    cut: next,
+  },
   "the census recording a merge": { state: "census merge", cut: next },
   "the window start moving past a pull request's receipts": {
     state: "history",

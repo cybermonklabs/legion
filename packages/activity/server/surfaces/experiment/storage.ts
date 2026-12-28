@@ -7,18 +7,21 @@ import type {
   SurfaceStepContext,
   WriteGeneration,
 } from "../../model";
+import { cutGuard, refuseCut } from "../../sources/cut-guard";
 import {
   type Params,
   partsWithinFieldLimit,
   type StoreReader,
-  storeVisibilityMarginMs,
+  visibleSince,
 } from "../../sources/store";
 import type { ReadCut } from "../../sources/types";
 
 /**
  * The Experiment surface keeps, for each session of a host with experiment members, its tool time
  * by the pipeline's class of tool call and its model cost, per UTC hour. A first read takes the
- * newest two days, and the writer's wait fills the rest of the window one older day at a time.
+ * newest two days, and the writer's wait fills the rest of the window one older day at a time; so
+ * does a refresh whose window starts before the first hour of the window that the last kept read
+ * covered (`experiment_read_window`), because no read took the hours before that start.
  * After that, a refresh reads only what the store loaded since the earlier of the surface's last
  * kept read and that read's window end, less the store's visibility margin
  * (`transcripts.loads`): the sessions those batches wrote (`events.session_batches`), and the UTC
@@ -50,10 +53,11 @@ export const migrations: readonly Migration[] = [
     `,
   },
   {
-    id: "experiment.window.001",
+    id: "experiment.window.002",
     sql: `
+      DROP TABLE IF EXISTS experiment_read_window;
       CREATE TABLE experiment_read_window (
-        id INTEGER PRIMARY KEY CHECK (id = 1), read_to INTEGER NOT NULL
+        id INTEGER PRIMARY KEY CHECK (id = 1), read_from INTEGER NOT NULL, read_to INTEGER NOT NULL
       ) STRICT;
     `,
   },
@@ -351,26 +355,50 @@ function checkExperimentHosts(
 }
 
 const floorHour = (ms: number) => Math.floor(ms / hourMs) * hourMs;
+
+/**
+ * Runs `read` between the cut guard's two checks of `hosts` at `observed`: a host whose loads before
+ * the cut it does not prove (none, one still loading, or a change between the checks) fails the
+ * step, so the kept rows and the last kept read stay.
+ */
+async function atCut<T>(
+  store: StoreReader,
+  hosts: readonly string[],
+  observed: number,
+  signal: AbortSignal,
+  read: () => Promise<T>
+): Promise<T> {
+  const guard = cutGuard(store, { observedAt: observed, depends: {} });
+  refuseCut(await guard.hosts(hosts, signal));
+  const result = await read();
+  refuseCut(await guard.after(signal));
+  return result;
+}
 const floorDay = (ms: number) => Math.floor(ms / dayMs) * dayMs;
 
 /**
  * Whether a refresh reads the newest days of every session again (`fresh`, from `from`), or only
- * what the store loaded since `since`: the earlier of the last kept read and that read's window end
- * (`keptTo`), less the visibility margin. A row after the window end but loaded before the read
- * was not kept, and a batch the read replica showed late was not seen.
+ * what the store loaded since `since`: the earlier of the last kept read and the end of the window
+ * it covered (`kept`), less the visibility margin. A row after the window end but loaded before the
+ * read was not kept, and a batch the read replica showed late was not seen. A window that starts
+ * before the first hour of the kept window, or a model that keeps no window, reads fresh: no read
+ * took the hours before that start.
  */
 export function planRead(
   cut: Pick<ReadCut, "from" | "to">,
   last: SurfaceStepContext["last"],
   sameHosts: boolean,
-  keptTo: number | null = null
+  kept: { from: number; to: number } | null
 ): { fresh: true; from: number } | { fresh: false; since: number } {
   const observed = last?.generation != null ? (last.observedAt ?? null) : null;
-  if (observed !== null && sameHosts && cut.to - observed <= freshAfterMs)
-    return {
-      fresh: false,
-      since: Math.min(observed, keptTo ?? observed) - storeVisibilityMarginMs,
-    };
+  if (
+    observed !== null &&
+    kept !== null &&
+    sameHosts &&
+    floorHour(cut.from) >= kept.from &&
+    cut.to - observed <= freshAfterMs
+  )
+    return { fresh: false, since: visibleSince(Math.min(observed, kept.to)) };
   return { fresh: true, from: Math.max(floorHour(cut.from), floorDay(cut.to) - dayMs) };
 }
 
@@ -400,10 +428,10 @@ function changedDays(
   });
 }
 
-const keepWindowEnd = (writer: Database, to: number) =>
+const keepWindow = (writer: Database, from: number, to: number) =>
   writer.run(
-    "INSERT INTO experiment_read_window (id, read_to) VALUES (1, ?1) ON CONFLICT (id) DO UPDATE SET read_to = ?1",
-    [to]
+    "INSERT INTO experiment_read_window (id, read_from, read_to) VALUES (1, ?1, ?2) ON CONFLICT (id) DO UPDATE SET read_from = ?1, read_to = ?2",
+    [from, to]
   );
 
 export function refresh(store: StoreReader): readonly RefreshStep[] {
@@ -419,22 +447,24 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
         const kept = readKeptHosts(db);
         const windowStart = floorHour(cut.from);
         const observed = cut.observedAt ?? cut.to;
-        const keptTo =
+        const keptWindow =
           db
-            .query<{ readTo: number }, []>(
-              "SELECT read_to AS readTo FROM experiment_read_window WHERE id = 1"
+            .query<{ from: number; to: number }, []>(
+              `SELECT read_from AS "from", read_to AS "to" FROM experiment_read_window WHERE id = 1`
             )
-            .get()?.readTo ?? null;
+            .get() ?? null;
         const plan =
           hosts.length === 0
             ? { fresh: true as const, from: cut.from }
-            : planRead(cut, last, hosts.join("\n") === kept.join("\n"), keptTo);
+            : planRead(cut, last, hosts.join("\n") === kept.join("\n"), keptWindow);
         const dropOld = (writer: Database) => {
           writer.run("DELETE FROM experiment_tool_hours WHERE hour < ?", [windowStart]);
           writer.run("DELETE FROM experiment_cost_hours WHERE hour < ?", [windowStart]);
         };
         if (plan.fresh) {
-          const part = await readPart(store, hosts, plan.from, cut.to, observed, signal);
+          const part = await atCut(store, hosts, observed, signal, () =>
+            readPart(store, hosts, plan.from, cut.to, observed, signal)
+          );
           const write: WriteGeneration = (writer) => {
             writer.run("DELETE FROM experiment_tool_hours");
             writer.run("DELETE FROM experiment_cost_hours");
@@ -442,7 +472,7 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
             const host = writer.query("INSERT INTO experiment_read_hosts (host) VALUES (?)");
             for (const name of hosts) host.run(name);
             writePart(writer, part);
-            keepWindowEnd(writer, cut.to);
+            keepWindow(writer, windowStart, cut.to);
             return undefined;
           };
           return { write, completeFrom: plan.from, invalidates: true };
@@ -451,33 +481,36 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
           `SELECT DISTINCT hour / ${dayMs} * ${dayMs} AS day FROM experiment_tool_hours
            WHERE host = ? AND session_id = ? AND hour >= ? ORDER BY day`
         );
-        const changes = changedDays(
-          await collect(
-            store(
-              changesSql,
-              { hosts, since: plan.since, observed },
-              decoder("change", changeRow),
-              signal,
-              executionSeconds
-            )
-          ),
-          windowStart,
-          cut.to,
-          (host, sessionId, since) =>
-            keptDays
-              .all(host, sessionId, since)
-              .map(({ day }) => day)
-              .filter((day) => day < cut.to)
-        );
-        const read = await readChanges(
-          store,
-          hosts,
-          changes,
-          windowStart,
-          cut.to,
-          observed,
-          signal
-        );
+        const { changes, read } = await atCut(store, hosts, observed, signal, async () => {
+          const changes = changedDays(
+            await collect(
+              store(
+                changesSql,
+                { hosts, since: plan.since, observed },
+                decoder("change", changeRow),
+                signal,
+                executionSeconds
+              )
+            ),
+            windowStart,
+            cut.to,
+            (host, sessionId, since) =>
+              keptDays
+                .all(host, sessionId, since)
+                .map(({ day }) => day)
+                .filter((day) => day < cut.to)
+          );
+          const read = await readChanges(
+            store,
+            hosts,
+            changes,
+            windowStart,
+            cut.to,
+            observed,
+            signal
+          );
+          return { changes, read };
+        });
         return (writer) => {
           dropOld(writer);
           const tools = writer.query(
@@ -491,7 +524,7 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
             for (const day of days) tools.run(host, sessionId, day, day + dayMs);
           }
           insertRows(writer, read.tools, read.costs);
-          keepWindowEnd(writer, cut.to);
+          keepWindow(writer, windowStart, cut.to);
           return undefined;
         };
       },
@@ -501,13 +534,10 @@ export function refresh(store: StoreReader): readonly RefreshStep[] {
         if (to === null) return null;
         const from = Math.max(floorHour(cut.from), floorDay(to - 1));
         if (from >= to) return null;
-        const part = await readPart(
-          store,
-          checkExperimentHosts(generation, readKeptHosts(db)),
-          from,
-          to,
-          cut.observedAt ?? cut.to,
-          signal
+        const hosts = checkExperimentHosts(generation, readKeptHosts(db));
+        const observed = cut.observedAt ?? cut.to;
+        const part = await atCut(store, hosts, observed, signal, () =>
+          readPart(store, hosts, from, to, observed, signal)
         );
         const write: WriteGeneration = (writer) => {
           writePart(writer, part);

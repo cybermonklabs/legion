@@ -3,9 +3,12 @@ import { sessionsBeingAddedSource } from "../../shared/contract";
 import { experimentKeyedSessions } from "../sources/experiments";
 import { dispatchMarkerId, memberKeyedSessions } from "../sources/queries";
 import {
+  HostCoverageError,
+  type HostCoverageStatus,
   isRecoveryReadFailure,
   operatorCause,
   recoveryFailureSummary,
+  SessionCoverageError,
   StoreUnavailableError,
   UnreadIssuesError,
   UnreadSessionsError,
@@ -24,8 +27,10 @@ import type {
   SessionKey,
   Sources,
   TranscriptSpan,
+  VisibleProject,
   WorkReplacementCandidate,
 } from "../sources/types";
+import { keepsVisibleRows } from "../sources/visibility";
 import {
   type ActivityPointCache,
   loadActivityPoints,
@@ -218,10 +223,12 @@ type ObservedCut = ReadCut & { observedAt: number };
 export const refreshOperations: readonly string[] = [
   "validating the refresh cut",
   "preparing the read model",
+  "reading project visibility",
   "reading issues",
   "reading session changes",
   "reading memberships",
   "reading experiment memberships",
+  "reading which sessions the store shows",
   "reading classifier revisions",
   // A refresh that reads recovery proofs reads coverage here; one that does not reads it after
   // the stage marks. The warming words show the furthest step, so the step never goes back.
@@ -245,7 +252,27 @@ const recentRefreshes = 9;
 const stageBatchRows = 10_000;
 
 const refreshFailure = "The activity data refresh failed.";
-const receiptError = `CASE WHEN refresh_error IS NOT NULL THEN '${refreshFailure}' END AS refreshError`;
+// A refusal of the cut guard names its hosts and why: the receipt shows those words, and fixed words
+// for any other recorded failure.
+const hostRefusal = "The transcript store did not prove ";
+const receiptError = `CASE WHEN refresh_error IS NULL THEN NULL
+  WHEN substr(refresh_error, 1, ${hostRefusal.length}) = '${hostRefusal}' THEN refresh_error
+  ELSE '${refreshFailure}' END AS refreshError`;
+
+const hostRefusalWords: Record<HostCoverageStatus, string> = {
+  no_baseline: "no committed load before the cut",
+  generation_changed: "its loads before the cut changed during the read",
+  open_load: "a load has not committed",
+};
+
+/** The recorded failure of a refresh whose read the cut guard refused for these hosts. */
+function hostRefusalReason(error: HostCoverageError) {
+  const hosts = new Map<string, string[]>();
+  for (const { host, status } of error.hosts)
+    hosts.set(host, [...(hosts.get(host) ?? []), hostRefusalWords[status]]);
+  const named = [...hosts].map(([host, words]) => `${host} at the cut (${words.join("; ")})`);
+  return `${hostRefusal}${named.join(", ")}, so the activity data refresh failed.`;
+}
 
 function readModel(db: Database, preload = false): ReadModel {
   const refreshTimes = db.query<{ took: number }, []>(
@@ -396,6 +423,25 @@ export function heldSessionsDetail(host: string, sessions: number, dataAt: numbe
 }
 
 /**
+ * The coverage line for the sessions of one host whose points a refresh kept from an earlier
+ * generation, because the store changed them after the refresh's cut.
+ */
+export function changedAfterCutDetail(host: string, sessions: number, dataAt: number) {
+  const count = sessions === 1 ? "1 session" : `${sessions.toLocaleString("en-US")} sessions`;
+  const their = sessions === 1 ? "its" : "their";
+  return `${count} on ${host} changed in the store after this refresh's cut; the page shows ${their} activity of ${heldTime.format(dataAt)} UTC.`;
+}
+
+/**
+ * The coverage line for the sessions of one host that a first refresh has no points for, because
+ * the store changed them after its cut.
+ */
+export function unknownAfterCutDetail(host: string, sessions: number) {
+  const count = sessions === 1 ? "1 session" : `${sessions.toLocaleString("en-US")} sessions`;
+  return `${count} on ${host} changed in the store after this refresh's cut; ${sessions === 1 ? "its" : "their"} activity is unknown.`;
+}
+
+/**
  * The most sessions that one refresh adds as members that were no members of the last generation.
  * A refresh reads each new member's whole window (its activity, compactions and intervals), so a
  * jump of many new issue links would make one refresh, and the Timeline step after it, too long.
@@ -453,6 +499,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     // The sessions whose issue links a refresh reads, when it keeps the other links.
     db.run(`CREATE TEMP TABLE stage_link_keys (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
+    ) WITHOUT ROWID, STRICT`);
+    // The sessions whose points this refresh keeps from the last generation, or has none of in a
+    // first refresh, because the store changed them after the cut (`data_at` is null then).
+    db.run(`CREATE TEMP TABLE stage_cut_held (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, data_at INTEGER, PRIMARY KEY (host, session_id)
     ) WITHOUT ROWID, STRICT`);
     db.run(`CREATE TEMP TABLE changed_sessions (
       host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
@@ -604,6 +655,37 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const heldByHost = db.query<{ host: string; sessions: number; dataAt: number }, []>(
     "SELECT host, count(*) AS sessions, min(data_at) AS dataAt FROM stage_held_sessions GROUP BY host ORDER BY host"
   );
+  // A session the cut guard refused: its points of this refresh are discarded, and those of the last
+  // generation in the window stay, with the time of their data: an earlier refusal's (none when that
+  // was a first refresh's), or the last generation's observation. A first refresh has none to keep.
+  const cutHeld = db.query(`INSERT OR IGNORE INTO stage_cut_held
+    SELECT ?1, ?2, CASE
+      WHEN ?3 IS NULL THEN NULL
+      WHEN EXISTS (SELECT 1 FROM cut_held_sessions WHERE host = ?1 AND session_id = ?2)
+        THEN (SELECT data_at FROM cut_held_sessions WHERE host = ?1 AND session_id = ?2)
+      ELSE ?3 END`);
+  const dropCutHeldPoints = db.query(`DELETE FROM stage_activity
+    WHERE (host, session_id) IN (SELECT host, session_id FROM stage_cut_held)`);
+  const keepCutHeldPoints = db.query(`INSERT INTO stage_activity (${tableColumns.activity})
+    SELECT ${tableColumns.activity} FROM activity
+    WHERE (host, session_id) IN (SELECT host, session_id FROM stage_cut_held) AND at >= ? AND at < ?`);
+  const holdCutRefused = (
+    keys: readonly SessionKey[],
+    previous: Generation | null,
+    from: number,
+    to: number
+  ) =>
+    stageEach([null], () => {
+      for (const { host, sessionId } of keys)
+        cutHeld.run(host, sessionId, previous?.observedAt ?? null);
+      dropCutHeldPoints.run();
+      if (previous) keepCutHeldPoints.run(from, to);
+    });
+  const cutHeldByHost = db.query<
+    { host: string; sessions: number; dataAt: number | null },
+    []
+  >(`SELECT host, count(*) AS sessions, min(data_at) AS dataAt FROM stage_cut_held
+    GROUP BY host ORDER BY host`);
   // The sessions that are members in this refresh's reads and were no members of the last
   // generation, after the first `?2` of them by their newest work: an open link counts as working
   // at the observation `?1`, then the latest end, then the latest start.
@@ -860,6 +942,13 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     db.run(`INSERT INTO stage_issues SELECT i.issue_key, i.project, i.title, i.status
       FROM issues i JOIN issue_events e USING (issue_key) WHERE i.${notRead}`);
   };
+  const visibleProject = db.query("INSERT INTO stage_visible_projects VALUES (?, ?)");
+  const keptVisibleProjects = db.query<VisibleProject, []>(
+    "SELECT project, issue_key AS issueKey FROM visible_projects ORDER BY project"
+  );
+  const keptIssueProjects = db.query<{ project: string }, []>(
+    "SELECT DISTINCT i.project FROM issues i JOIN issue_events e USING (issue_key)"
+  );
   const missingIssueKeys = db.query<{ issue_key: string }, []>(`
     SELECT issue_key FROM stage_memberships
     UNION SELECT issue_key FROM stage_markers
@@ -895,9 +984,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const lastRevisionRun = db.query<{ revision: string }, []>(
     "SELECT revision FROM revision_answers ORDER BY length(revision) DESC, revision DESC LIMIT 1"
   );
+  const keptRevision = db.query<{ revision: string }, [string, string]>(
+    "SELECT revision FROM revision_answers WHERE host = ? AND session_id = ?"
+  );
   const revisionKey = db.query("INSERT OR IGNORE INTO stage_revision_keys VALUES (?, ?)");
-  // To the sessions a classifier run moved, add the changed members and those with no kept answer,
-  // and keep only members.
+  // To the sessions the classifier change read moved, add the changed members and those with no
+  // kept answer, and keep only members.
   const pickRevisionKeys = () => {
     db.run(`INSERT OR IGNORE INTO stage_revision_keys SELECT m.host, m.session_id FROM (${memberSessions}) m
       WHERE EXISTS (SELECT 1 FROM changed_sessions c WHERE c.host = m.host AND c.session_id = m.session_id)
@@ -1188,6 +1280,8 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     }
     db.run("DELETE FROM held_sessions");
     db.run("INSERT INTO held_sessions SELECT * FROM stage_held_sessions");
+    db.run("DELETE FROM cut_held_sessions");
+    db.run("INSERT INTO cut_held_sessions SELECT host, session_id, data_at FROM stage_cut_held");
     db.run("DELETE FROM waiting_members");
     db.run("INSERT INTO waiting_members SELECT * FROM stage_waiting_members");
     for (const table of waitingTables) {
@@ -1285,6 +1379,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         db.query("DELETE FROM stage_interval_sessions").run();
         db.query("DELETE FROM stage_session_spans").run();
         db.run("DELETE FROM stage_held_sessions");
+        db.run("DELETE FROM stage_cut_held");
         db.run("DELETE FROM stage_link_keys");
         let sessionCut = cut;
         // The stage writes of this refresh's reads.
@@ -1300,15 +1395,29 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           to >= previous.to
             ? { ...cut, previousTo: previous.to }
             : null;
+        let sameProjectsVisible = true;
+        if (sources.visibleProjects) {
+          operation = stage("reading project visibility");
+          const kept = keptVisibleProjects.all();
+          const visible = await sources.visibleProjects(kept, signal);
+          signal.throwIfAborted();
+          stageEach(visible, ({ project, issueKey }) => visibleProject.run(project, issueKey));
+          sameProjectsVisible = keepsVisibleRows(
+            kept.map(({ project }) => project),
+            visible.map(({ project }) => project),
+            keptIssueProjects.all().map(({ project }) => project)
+          );
+        }
+        const dispatchDelta = sameProjectsVisible ? delta : null;
         operation = stage("reading issues");
         // Issues hold all of Dispatch's public history, so the window does not bound them. After a
         // generation whose writer kept the orders of its issues' events, the read takes only the
         // events it did not, and each issue keeps the newer of its kept and new answers, for its
         // project and for its snapshot apart; an issue with no new event keeps its rows.
-        const issueDelta = delta !== null && issueEventsReady.get()?.ready === 1;
+        const issueDelta = dispatchDelta !== null && issueEventsReady.get()?.ready === 1;
         let unknownSnapshots = 0;
         for await (const row of staged.read(
-          sources.issues(issueDelta ? delta : { ...cut, previous: null }, signal)
+          sources.issues(issueDelta ? dispatchDelta : { ...cut, previous: null }, signal)
         )) {
           signal.throwIfAborted();
           const kept = issueDelta && row.order ? keptIssue.get(row.key) : null;
@@ -1341,9 +1450,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // Claims mark the links whose span holds one. After a generation whose writer kept them,
         // the read takes the claims written or issued since, and the kept claims stand.
         if (sources.claims) {
-          const claimsDelta = delta !== null && issueClaimsReady.get()?.ready === 1;
+          const claimsDelta = dispatchDelta !== null && issueClaimsReady.get()?.ready === 1;
           for await (const row of staged.read(
-            sources.claims(claimsDelta ? delta : { ...cut, previous: null }, signal)
+            sources.claims(claimsDelta ? dispatchDelta : { ...cut, previous: null }, signal)
           )) {
             signal.throwIfAborted();
             staged.add(() => claimTime.run(row.issueKey, row.sessionId, row.at));
@@ -1354,7 +1463,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         // or before its observation: a session that started after that end loaded after it
         // started, so this read names it even when it loaded before that observation. It names
         // the writes through the time it reads, not through this refresh's observation, so a batch
-        // that commits after the observation and before the reads is named too.
+        // that commits after the observation and before the reads is named too. A later write that
+        // moves a classifier answer is named by the classifier change read, which runs just before
+        // the classifier revision read.
         if (delta && sources.changedSessions) {
           operation = stage("reading session changes");
           for await (const row of staged.read(
@@ -1517,8 +1628,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
             );
           }
         }
-        // The store keeps one row per session, so a session whose newest batch is still loading
-        // has no visible row at the cut, and the membership reads miss it. Its absence is no end:
+        // The store keeps one row per session, its newest batch's, so a session whose newest batch
+        // is still loading, or loaded after the cut, has no visible row at the cut, and the
+        // membership reads miss it. Its absence is no end:
         // the session keeps its last data (memberships, claims, activity, markers, spans, work),
         // and the coverage says so. A session the store shows that is no member any more leaves.
         // A full refresh reads every member again, held sessions with them, so their data is
@@ -1597,8 +1709,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           };
           // After a generation whose writer kept the answers, only the members a store write moved
           // since are read: those `changed_sessions` names (a batch, load, reset or invalidation),
-          // those with a classifier result from the newest run the last read saw on, and those with
-          // no kept answer. Every other member keeps its answer; a new classifier epoch moves all.
+          // those the classifier change read names just before this read (a batch, an invalidation,
+          // or a classifier run newer than the kept answer), and those with no kept answer. Every
+          // other member keeps its answer; a new classifier epoch, or runs the store cannot bound,
+          // move all.
           const since =
             delta && sources.revisionChanges && revisionAnswersReady.get()?.ready === 1
               ? lastRevisionRun.get()?.revision
@@ -1609,7 +1723,12 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
               : null;
           if (moved) {
             db.run("DELETE FROM stage_revision_keys");
-            stageEach(moved, ({ host, sessionId }) => revisionKey.run(host, sessionId));
+            stageEach(moved, ({ host, sessionId, revision }) => {
+              const kept =
+                revision === undefined ? undefined : keptRevision.get(host, sessionId)?.revision;
+              if (revision === undefined || kept === undefined || BigInt(revision) > BigInt(kept))
+                revisionKey.run(host, sessionId);
+            });
             pickRevisionKeys();
             const keys = revisionKeys.all();
             if (keys.length > 0) await readRevisions({ ...cut, sessions: keys });
@@ -1823,6 +1942,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           }
           if (!readProofs && (sources.intervalRevisions || sources.recoverableWork))
             recheckWork.run(sources.recoverableWork ? 1 : 0);
+          // A session whose points the last generation kept because the store changed it after
+          // that cut is read again, whatever the change read names.
+          db.run(
+            "INSERT OR IGNORE INTO changed_sessions SELECT host, session_id FROM cut_held_sessions"
+          );
           releaseHeldChanges();
           sessionCut = { ...delta, sessions: readChanges.all() };
         }
@@ -1885,7 +2009,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           });
         }
         operation = stage("reading markers");
-        for await (const row of staged.read(sources.markers(sessionCut, signal))) {
+        for await (const row of staged.read(
+          sources.markers(dispatchDelta ? sessionCut : { ...sessionCut, previous: null }, signal)
+        )) {
           signal.throwIfAborted();
           staged.add(() =>
             marker.run(
@@ -1902,7 +2028,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         }
         // A refresh after a full one reads the Dispatch marks of the events written since; the
         // other Dispatch marks of the window are kept.
-        if (delta) keepDispatchMarks.run(from, to);
+        if (dispatchDelta) keepDispatchMarks.run(from, to);
         // Stage marks are marks, not measures: a project whose read fails publishes without its
         // stage marks, and the coverage says so. (The reader retries an unavailable store; a
         // read the store refuses, such as one past its memory limit, fails at once.)
@@ -2107,10 +2233,30 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         };
         if (sessionCut.sessions?.length !== 0) {
           operation = stage("reading activity");
-          for await (const row of staged.read(sources.activity(sessionCut, signal))) {
-            signal.throwIfAborted();
-            staged.add(() => activity.run(row.host, row.sessionId, row.at, row.count));
+          try {
+            for await (const row of staged.read(sources.activity(sessionCut, signal))) {
+              signal.throwIfAborted();
+              staged.add(() => activity.run(row.host, row.sessionId, row.at, row.count));
+            }
+          } catch (error) {
+            // The cut guard refused these sessions' part of the read: a store change after the cut
+            // can have changed their points. A host it refused fails the refresh as any failed
+            // read does.
+            if (signal.aborted || !(error instanceof SessionCoverageError)) throw error;
+            holdCutRefused(error.keys, previous, from, to);
           }
+          // One line for each host; the receipt shows lines without a host in every scope.
+          for (const { host, sessions, dataAt } of cutHeldByHost.all())
+            coverage.run(
+              "sessions changed after the cut",
+              null,
+              null,
+              dataAt === null ? "unknown" : "partial",
+              dataAt === null
+                ? unknownAfterCutDetail(host, sessions)
+                : changedAfterCutDetail(host, sessions, dataAt),
+              null
+            );
         }
         const spanCut =
           readProofs && delta ? { ...sessionCut, sessions: spanRefreshKeys.all() } : sessionCut;
@@ -2382,7 +2528,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         operation = stage("preparing surface data");
         const surfaces = await prepareSurfaces(
           db,
-          surfaceGenerationRead(db, "stage_experiment_memberships"),
+          surfaceGenerationRead(
+            db,
+            "stage_experiment_memberships",
+            sources.visibleProjects ? "stage_visible_projects" : null
+          ),
           surfaceSteps,
           cut,
           signal,
@@ -2426,7 +2576,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
           /^SQLITE_[A-Z0-9_]+$/.test(error.code)
             ? ` (${error.code})`
             : "";
-        const reason = `Activity refresh failed while ${operation}${code}.`;
+        const reason =
+          error instanceof HostCoverageError
+            ? hostRefusalReason(error)
+            : `Activity refresh failed while ${operation}${code}.`;
         // Receipts show fixed words for any recorded failure; the service shows this reason until
         // the first generation, also before the writer's own report reaches it.
         writeFailure.run(reason, previous?.id ?? null);

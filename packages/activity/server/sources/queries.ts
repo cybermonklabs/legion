@@ -37,6 +37,13 @@ const countedInterval = `tupleElement(x, 'clock') = 'whole' AND tupleElement(x, 
   AND tupleElement(x, 'ended_at') > tupleElement(x, 'started_at')`;
 const latestTime = "toDateTime64('2299-12-31 23:59:59.999', 3, 'UTC')";
 const earliestTime = "toDateTime64('1900-01-01 00:00:00', 3, 'UTC')";
+const loadedBatches = `SELECT host, batch FROM transcripts.loads FINAL WHERE loaded_at >= ${previous}`;
+const loadingSessions = `SELECT host, session_id FROM events.session_batches
+    WHERE (host, batch) IN (
+      SELECT host, batch FROM transcripts.load_starts
+      WHERE (host, batch) NOT IN (SELECT host, batch FROM transcripts.loads)
+    )`;
+const invalidatedSessions = `SELECT host, session_id FROM events.session_invalidations WHERE at >= ${previous}`;
 
 export function latestVisibleSessions(
   fields: readonly string[],
@@ -134,6 +141,15 @@ function intervalRevisions(selected: string, scanned = "") {
  * writer reads every link instead.
  */
 export const memberKeyedSessions = 6_000;
+
+/**
+ * The most classifier runs before the newest run among a refresh's kept answers that the next
+ * refresh's classifier change read looks through for a run whose cut is older than the cut the
+ * classifier had taken by its bound. That run started before the bound and the classifier runs one
+ * at a time, so every earlier run ended before it, and the read names that run and every later
+ * one; when none of these runs is that old, the writer reads every member's classifier revision.
+ */
+export const revisionFloorRuns = 64n;
 
 // A root claim row keeps its session's transcript span in `started_at` and
 // `ended_at`, and each claim of the issue in `claim_periods`. The column arrives with that
@@ -374,6 +390,18 @@ function markers(changedOnly: boolean) {
 }
 
 export const queries = {
+  /**
+   * The projects whose Dispatch rows the store shows (`Sources.visibleProjects`), each with one of
+   * its issues: of `{keptProjects}`, each whose issue at the same place of `{keptIssues}` has a
+   * life the store shows, and every other project with a life the store shows. Every Dispatch view
+   * keeps a row by its project alone, so a shown life of a project shows that every view shows its
+   * rows. The lives' sort key starts with project and issue key, so the read takes one issue of
+   * each kept project and the lives of the projects not kept.
+   */
+  visibleProjects: `SELECT project, min(issue_key) AS issueKey FROM events.issue_lives_public
+  WHERE project NOT IN {keptProjects:Array(String)}
+    OR (project, issue_key) IN (SELECT arrayJoin(arrayZip({keptProjects:Array(String)}, {keptIssues:Array(String)})))
+  GROUP BY project ORDER BY project`,
   // Each issue with public events, with the project of its newest event and its newest snapshot,
   // each with its event's place in the order of the issue's events as text that sorts in that
   // order. A read after a previous refresh takes only the events that refresh did not: those the
@@ -432,13 +460,14 @@ export const queries = {
 
   // The sessions a store write since `previous` may have moved: a batch loaded, a non-usage reset
   // in such a batch, an invalidation, a link written in any state (deleted, out of the window, with
-  // an invalid key or no host), and a session whose newest batch is loading, because the store hides
-  // its row until that batch loads. A read of the cut still sees what the store wrote after the cut
-  // (a later batch or invalidation uncertifies a classifier answer; the link read takes each link's
-  // newest row), so no bound stops at the cut. Each changed link's newest row is one written since,
-  // so its versions are read without FINAL.
+  // an invalid key or no host), and a session whose newest batch is loading or loaded after the
+  // cut, because the store keeps only the newest batch's row of a session and a read of the cut
+  // takes no row of a batch loaded after it. A read of the cut still sees what the store wrote
+  // after the cut (a later batch or invalidation uncertifies a classifier answer; the link read
+  // takes each link's newest row), so no bound stops at the cut. Each changed link's newest row is
+  // one written since, so its versions are read without FINAL.
   changes: `WITH loaded AS (
-    SELECT host, batch FROM transcripts.loads FINAL WHERE loaded_at >= ${previous}
+    ${loadedBatches}
   ), changed AS (
     SELECT b.host AS host, b.session_id AS session_id
     FROM events.session_batches AS b WHERE (b.host, b.batch) IN (SELECT host, batch FROM loaded)
@@ -446,15 +475,11 @@ export const queries = {
     SELECT host, session_id FROM transcripts.resets FINAL
     WHERE (host, batch) IN (SELECT host, batch FROM loaded) AND ifNull(scope, '') != 'usage'
     UNION ALL
-    SELECT host, session_id FROM events.session_invalidations WHERE at >= ${previous}
+    ${invalidatedSessions}
     UNION ALL
     SELECT host, session_id FROM events.issue_sessions WHERE version >= toUInt64({previous:Int64}) * 1000
     UNION ALL
-    SELECT host, session_id FROM events.session_batches
-    WHERE (host, batch) IN (
-      SELECT host, batch FROM transcripts.load_starts
-      WHERE (host, batch) NOT IN (SELECT host, batch FROM transcripts.loads)
-    )
+    ${loadingSessions}
   )
   SELECT DISTINCT toString(host) AS host, session_id AS sessionId FROM changed
   ORDER BY host, sessionId`,
@@ -521,10 +546,38 @@ export const queries = {
     `(SELECT host, session_id ${memberRows} AND ${memberRange})`,
     `${memberRange} AND `
   ),
-  // A state set's version is the classifier run that wrote it, so the sessions with a result from
-  // a run on are those a run since then classified. The store keeps an order by version.
-  revisionChanges: `SELECT DISTINCT toString(host) AS host, session_id AS sessionId
-  FROM events.session_state_sets WHERE version >= {since:UInt64}
+  // A state set's version is the classifier run that wrote it, and a run's cut (the load and
+  // invalidation blocks it covers) never moves back as the version grows. `revisionRunFloor` is the
+  // newest run from `lowest` to `since` whose cut is older than the cut the classifier had taken by
+  // `previous`: that run started before then, and the classifier runs one at a time, so each
+  // earlier run ended before it. `revisionChanges` names each session whose classifier answer a
+  // store write since `previous` may have moved: a batch loaded or still loading, an invalidation,
+  // or a result of a run from `run` on; when only runs name it, with the newest of them as
+  // `revision`.
+  revisionRunFloor: `WITH
+    (SELECT argMaxOrNull(cut_loads, taken_at) FROM events.session_intervals_cuts
+      WHERE taken_at <= ${previous}) AS bound_loads,
+    (SELECT argMaxOrNull(cut_inval, taken_at) FROM events.session_intervals_cuts
+      WHERE taken_at <= ${previous}) AS bound_inval
+  SELECT toString(maxOrNull(version)) AS run FROM events.session_state_sets
+  WHERE (host, session_id, version) IN (
+    SELECT host, session_id, version FROM events.session_state_sets
+    WHERE version >= {lowest:UInt64} AND version <= {since:UInt64} LIMIT 1 BY version
+  ) AND (cut_loads < bound_loads OR cut_inval < bound_inval)`,
+  revisionChanges: `SELECT toString(host) AS host, session_id AS sessionId,
+    if(countIf(isNull(run)) > 0, NULL, toString(max(run))) AS revision
+  FROM (
+    SELECT host, session_id, toNullable(version) AS run FROM events.session_state_sets
+    WHERE version >= {run:UInt64}
+    UNION ALL
+    SELECT host, session_id, NULL FROM events.session_batches
+    WHERE (host, batch) IN (${loadedBatches})
+    UNION ALL
+    SELECT host, session_id, NULL FROM (${loadingSessions})
+    UNION ALL
+    SELECT host, session_id, NULL FROM (${invalidatedSessions})
+  )
+  GROUP BY host, session_id
   ORDER BY host, sessionId`,
   epochChanges: `SELECT count() AS n FROM events.session_intervals_epochs WHERE at >= ${previous}`,
   // A read takes one stored version of each session, so the read of the largest stored version
@@ -583,8 +636,8 @@ export const queries = {
 
   transcriptSpans: transcriptSpans(pairs),
   // Of the given sessions, those the store shows at the cut. The store keeps one row per session,
-  // so a session whose newest batch is still loading has no visible row until that batch is in
-  // `loads`.
+  // its newest batch's, so a session whose newest batch is still loading, or loaded after the cut,
+  // has no visible row at the cut.
   visibleSessions: `SELECT DISTINCT toString(host) AS host, session_id AS sessionId
   FROM (${latestVisibleSessions(["started_at"], `(host, session_id) IN ${pairs}`)})
   ORDER BY host, sessionId`,

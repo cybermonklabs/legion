@@ -11,7 +11,7 @@ type Store = {
   members: string[];
   answers: Record<string, Omit<IntervalRevision, "host" | "sessionId">>;
   changed: string[];
-  // The sessions with a classifier result from the asked run on; null: a new classifier epoch.
+  // The sessions the classifier change read names; null: a new classifier epoch.
   moved: string[] | null;
 };
 
@@ -94,8 +94,7 @@ const after: Store = {
 
 // After a generation whose writer kept its answers, a refresh reads the classifier revisions of the
 // sessions a store write moved since: those with a new batch, load, reset or invalidation, those
-// with a classifier result from the newest run the last read saw on, and new members. Every other
-// member keeps its answer.
+// the classifier change read names, and new members. Every other member keeps its answer.
 test("a refresh after a full one reads the revisions of the sessions the store moved", async () => {
   const model = openModel(":memory:");
   let store = before;
@@ -137,5 +136,40 @@ test("a new classifier epoch, or a generation without kept answers, reads every 
     } finally {
       model.close();
     }
+  }
+});
+
+test("a session the classifier change read names for a run no newer than its kept answer keeps that answer", async () => {
+  const model = openModel(":memory:");
+  let store = before;
+  const { data, reads } = sources(
+    new Proxy({} as Store, { get: (_, field: keyof Store) => store[field] })
+  );
+  try {
+    await model.refresh(data, first, signal());
+    store = { ...after, changed: ["new"] };
+    await model.refresh(
+      {
+        ...data,
+        async revisionChanges() {
+          return [
+            { ...key("stable"), revision: "7" },
+            { ...key("classified"), revision: "9" },
+            key("loaded"),
+          ];
+        },
+      },
+      second,
+      signal()
+    );
+    expect(reads).toEqual(["every member", ["classified", "loaded", "new"]]);
+    expect(answers(model)).toEqual([
+      { session_id: "classified", revision: "9", certified: 1, refused: 0 },
+      { session_id: "loaded", revision: "8", certified: 0, refused: 0 },
+      { session_id: "new", revision: "9", certified: 1, refused: 0 },
+      { session_id: "stable", revision: "7", certified: 1, refused: 0 },
+    ]);
+  } finally {
+    model.close();
   }
 });

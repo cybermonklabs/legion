@@ -52,12 +52,15 @@ test("a refresh names each stage it starts, in the order of the published list",
   } finally {
     model.close();
   }
-  // This source has no experiments, classifier revisions, session changes or transcript spans,
-  // and no session waits for a certificate, so the refresh skips those stages and the recovery
-  // ones. Without recovery proofs it reads coverage after the stage marks, so that one stage sits
+  // This source reads no project visibility and has no experiments, classifier revisions,
+  // session changes or transcript spans, the refresh has no previous generation whose members
+  // the store could hide, and no session waits for a certificate, so the refresh skips those
+  // stages and the recovery ones. Without recovery proofs it reads coverage after the stage marks, so that one stage sits
   // later than in the published list, which follows a refresh with recovery proofs.
   const skipped = [
+    "reading project visibility",
     "reading experiment memberships",
+    "reading which sessions the store shows",
     "reading classifier revisions",
     "reading session changes",
     "reading recoverable classifier proofs",
@@ -101,13 +104,15 @@ test("a refresh that a stop interrupts records no failure, so the receipt shows 
   }
 });
 
-// Fails if the step a reader sees goes back within one try, or if a recovery stage is not named:
+// Fails if the step a reader sees goes back within one try, or if a stage is not named:
 // a refresh with recovery proofs reads coverage early and reads proofs again after certifying.
-test("the warming step never goes back within one try and names the recovery stages", () => {
+test("the warming step never goes back within one try and names each stage, the recovery ones too", () => {
   const watch = firstGenerationWatch(() => 0);
   const order = [
     "validating the refresh cut",
+    "reading project visibility",
     "reading issues",
+    "reading which sessions the store shows",
     "reading coverage",
     "reading recoverable classifier proofs",
     "reading markers",

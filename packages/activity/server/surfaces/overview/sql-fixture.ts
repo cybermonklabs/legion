@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { type BoundParameters, recordSql } from "../../sources/sql-workload";
-import { createReader, storeVisibilityMarginMs } from "../../sources/store";
+import { createReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { checkinHistorySql, checkinWindowSql, windowSliceMs } from "./checkin/storage";
@@ -83,6 +83,7 @@ type DispatchEvent = {
   key: string;
   issued: number;
   written?: number;
+  visible?: number;
   actor: readonly [kind: string, id: string];
   payload: Record<string, unknown>;
 };
@@ -326,6 +327,33 @@ const dispatch = {
     actor: user,
     payload: snapshot(unreceived, { title: "Example issue received after the observation" }),
   },
+  waitingShownLate: {
+    id: 1025,
+    type: "issue.updated",
+    key: waiting,
+    issued: at("20:50:00.000"),
+    written: at("21:00:00.000"),
+    visible: at("21:10:00.000"),
+    actor: session,
+    payload: snapshot(waiting, {
+      title: "Example waiting issue, renamed",
+      status: "in_progress",
+      blocked_by: [blocker],
+      changed: ["status"],
+      priority: 2,
+      resolved_priority: 1,
+    }),
+  },
+  estimateShownLate: {
+    id: 1026,
+    type: "comment.edited",
+    key: waiting,
+    issued: at("20:55:00.000"),
+    written: at("21:01:00.000"),
+    visible: at("21:12:00.000"),
+    actor: session,
+    payload: comment(comments.estimate, "ETA: 2026-12-30"),
+  },
   // Issued after the first cut's window end and written before its read, so only the next
   // refresh's window end takes it.
   retitledAfterCut: {
@@ -476,21 +504,23 @@ function relation(structure: string, rows: readonly (readonly Value[])[]) {
 
 const utc = (precision = 3) => `DateTime64(${precision}, 'UTC')`;
 
-const relations: Record<string, string> = {
+const relationsAt = (observedAt: number): Record<string, string> => ({
   "events.dispatch_events_public": relation(
     `event_id UInt64, type LowCardinality(String), project LowCardinality(String), issue_key String, artifact_id String, actor_kind LowCardinality(String), actor_id String, issued_at ${utc()}, payload String, written_at ${utc()}`,
-    Object.values(dispatch).map((event: DispatchEvent) => [
-      event.id,
-      event.type,
-      "DEMO",
-      event.key,
-      "",
-      event.actor[0],
-      event.actor[1],
-      time(event.issued),
-      JSON.stringify(event.payload),
-      time(written(event)),
-    ])
+    Object.values(dispatch)
+      .filter((event: DispatchEvent) => event.visible === undefined || event.visible <= observedAt)
+      .map((event: DispatchEvent) => [
+        event.id,
+        event.type,
+        "DEMO",
+        event.key,
+        "",
+        event.actor[0],
+        event.actor[1],
+        time(event.issued),
+        JSON.stringify(event.payload),
+        time(written(event)),
+      ])
   ),
   "events.issue_lives_public": relation(
     `project LowCardinality(String), issue_key String, title String, issue_type String, type_reason String, labels Array(String), filed_at ${utc()}, status String, status_at Array(${utc()}), status_to Array(String), blocked_at Array(${utc()}), blocked_by Array(Array(String)), assignee_at Array(${utc()}), assignee_to Array(String), done_at Nullable(${utc()}), done_count UInt16, closed_at Nullable(${utc()}), last_event_at ${utc()}`,
@@ -519,7 +549,7 @@ const relations: Record<string, string> = {
       ];
     })
   ),
-};
+});
 
 const sourceNames = new Map<string, string>([
   [checkinHistorySql, "checkin-history"],
@@ -544,11 +574,16 @@ const parameterShapes: Record<string, RegExp> = {
  * The rows use the production column types, and each rule has a negative case: a Dispatch receipt
  * after the observation cutoff, a comment before the retained window, and an estimate in an open
  * ask's thread and one by an unproven author.
- * A relation read with `FINAL` holds only the rows that `FINAL` returns.
+ * A relation read with `FINAL` holds only the rows that `FINAL` returns. A Dispatch row with a
+ * `visible` time is absent from a read observed before it, as a row the store's replica showed
+ * late.
  */
 export function syntheticQuery(sql: string, params: BoundParameters) {
   assert(sourceNames.has(sql), "The Overview recorder accepts only emitted Overview source SQL.");
   const values = new Map(params);
+  const observedAt = values.get("observedAt");
+  assert(observedAt !== undefined, "Every Overview source read names its observation.");
+  const relations = relationsAt(Number(observedAt));
   const bound = sql.replace(/\{(\w+):([^}]+)\}/g, (_, name: string, type: string) => {
     const value = values.get(name);
     assert(value !== undefined, `Missing synthetic parameter ${name}`);
@@ -954,11 +989,18 @@ const workReads = ({ reads }: OverviewFixture) =>
     .filter((name) => name.startsWith("work-"))
     .sort();
 
+const eventIds = (reads: OverviewFixture["reads"], name: string, field: "event" | "id") =>
+  reads
+    .filter((read) => read.name === name)
+    .map(({ rows }) =>
+      rows.map((row) => Number((row as Record<string, string>)[field])).sort((a, b) => a - b)
+    );
+
 /**
  * The work records of the refresh after a kept one: it reads only the snapshots and comment
- * versions the store wrote since that read, or issued after its window end, and every version of a
- * comment whose first estimate is one of them; its rows equal those of a refresh at the same cut
- * that kept nothing.
+ * versions the store wrote since that read, a row the store showed only after that read among
+ * them, or issued after its window end, and every version of a comment whose first estimate is one
+ * of them; its rows equal those of a refresh at the same cut that kept nothing.
  */
 export function checkNextWork({ next, full }: NextFixture) {
   assert.deepEqual(workReads(next), [
@@ -970,16 +1012,35 @@ export function checkNextWork({ next, full }: NextFixture) {
   const changes = {
     to: String(nextCut.to),
     observedAt: String(nextCut.observedAt),
-    lower: String(cut.observedAt - storeVisibilityMarginMs),
     previousTo: String(cut.to),
   };
-  const params = (name: string) => next.reads.find((read) => read.name === name)?.params;
+  const params = (name: string) => {
+    const { lower: _, ...sent } = next.reads.find((read) => read.name === name)?.params ?? {};
+    return sent;
+  };
   assert.deepEqual(params("work-snapshot-changes"), changes);
   assert.deepEqual(params("work-comment-changes"), {
     ...changes,
     keptKeys: `['${waiting}']`,
     keptIds: `['${comments.estimate}']`,
   });
+  assert.deepEqual(eventIds(next.reads, "work-snapshot-changes", "event"), [
+    [
+      dispatch.blockerDoneLate,
+      dispatch.changedAfterCut,
+      dispatch.unreceivedOpened,
+      dispatch.retitledAfterCut,
+      dispatch.waitingShownLate,
+    ].map(({ id }) => id),
+  ]);
+  assert.deepEqual(eventIds(next.reads, "work-comment-changes", "event"), [
+    [
+      dispatch.noteCreated,
+      dispatch.estimateRevised,
+      dispatch.noteEstimated,
+      dispatch.estimateShownLate,
+    ].map(({ id }) => id),
+  ]);
   for (const [table, order] of Object.entries(workTables))
     assert.deepEqual(
       next.db.query(`SELECT * FROM ${table} ORDER BY ${order}`).all(),
@@ -997,6 +1058,15 @@ export function checkNextWork({ next, full }: NextFixture) {
       "dispatch",
     ])
   );
+  assert.deepEqual(
+    snapshots(waiting),
+    [
+      dispatch.waitingOpened,
+      dispatch.linkRecorded,
+      dispatch.titleEdited,
+      dispatch.waitingShownLate,
+    ].map(({ id }) => [id, "dispatch"])
+  );
   assert.deepEqual(snapshots(unreceived), [[dispatch.unreceivedOpened.id, "dispatch"]]);
   const versions = (id: string) =>
     next.db
@@ -1005,7 +1075,12 @@ export function checkNextWork({ next, full }: NextFixture) {
       .flat();
   assert.deepEqual(
     versions(comments.estimate),
-    [dispatch.estimate, dispatch.estimateEdited, dispatch.estimateRevised].map(({ id }) => id)
+    [
+      dispatch.estimate,
+      dispatch.estimateEdited,
+      dispatch.estimateShownLate,
+      dispatch.estimateRevised,
+    ].map(({ id }) => id)
   );
   assert.deepEqual(
     versions(comments.becomesEstimate),
@@ -1014,20 +1089,35 @@ export function checkNextWork({ next, full }: NextFixture) {
 }
 
 /**
- * The check-in of the refresh after a kept one reads the receipts since that read, less
- * `storeVisibilityMarginMs`, with one read of the window: never the reset path that reads all recorded time.
+ * The check-in of the refresh after a kept one reads the receipts since that read, and a receipt
+ * written before it that the store showed only after it, with one read of the window: never the
+ * reset path that reads all recorded time.
  */
 export function checkNextCheckin({ next }: NextFixture) {
-  const lower = String(cut.observedAt - storeVisibilityMarginMs);
-  const reads = (name: string) => next.reads.filter((read) => read.name === name);
+  assert.deepEqual(eventIds(next.reads, "checkin-history", "id"), [
+    [
+      dispatch.blockerDoneLate,
+      dispatch.changedAfterCut,
+      dispatch.unreceivedOpened,
+      dispatch.retitledAfterCut,
+      dispatch.waitingShownLate,
+    ].map(({ id }) => id),
+  ]);
   assert.deepEqual(
-    reads("checkin-history").map(({ params }) => params.lower),
-    [lower]
+    next.reads
+      .filter(({ name }) => name === "checkin-window")
+      .map(({ params }) => params.sliceFrom),
+    [String(nextCut.from)]
   );
-  assert.deepEqual(
-    reads("checkin-window").map(({ params }) => [params.lower, params.sliceFrom]),
-    [[lower, String(nextCut.from)]]
-  );
+  assert.deepEqual(eventIds(next.reads, "checkin-window", "id"), [
+    [
+      dispatch.afterCut,
+      dispatch.receivedLate,
+      dispatch.estimateRevised,
+      dispatch.noteEstimated,
+      dispatch.estimateShownLate,
+    ].map(({ id }) => id),
+  ]);
 }
 
 if (import.meta.main) {

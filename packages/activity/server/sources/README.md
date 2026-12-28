@@ -20,6 +20,7 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   Activity excludes malformed issue keys and hostless memberships and reports both counts in issue-link coverage.
   The membership read returns those links too; the reader tells the writer each link it does not publish, why, and its stored span, and counts them with the hosts of every link.
   The writer gives the coverage read those counts and hosts from the links it read and kept; the coverage read reads no link rows itself.
+  Without them (no membership read of the whole window), issue-link coverage says the rejected links and their hosts are unknown, never zero.
   A read of named sessions (`cut.sessions`) takes their links by the same rules, in parts that fit the store's form-field limit. Each part finds the named links' keys by session, reads each link's newest row by version, and reads the sessions' transcript rows once, for their title, folder and transcript end (`transcriptTo`).
   After a generation whose writer kept its links, rejected links, transcript ends, waiting sessions' rows and claims, the writer reads only the sessions the change read names, the held ones, and those with a kept link that gained a claim, that it could not read, or whose stored span is out of the window while it knows no transcript end that decides it. Every other kept link stays while its stored span or its kept transcript end is in the window, and leaves when both are out. Past `memberKeyedSessions` (6,000) sessions it reads every link.
   A claim adds evidence to a matching issue link. Which claim-linked sessions exist depends on the store's membership index.
@@ -60,15 +61,21 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
 The event window is `[from,to)`.
 Each incremental read whose lower bound is a store stamp (a load time, a Dispatch write time, a link version, an invalidation or epoch time) starts `storeVisibilityMarginMs` (15 minutes) before the previous cut.
 Rows read again replace the same keys.
+A change of a project's or repository's visibility writes no row, and the store's `_public` views apply it at read time, so an incremental read cannot see it.
+The project visibility read (`visibleProjects`) names the projects whose Dispatch rows the store shows, each kept project by its kept issue and every other one by its least issue key, from `events.issue_lives_public`; `visibleRepositories` names, of the given repositories, those with a workflow run in `events.ci_runs_public`.
+A reader keeps rows from an earlier read only while that set is the one it saw then (`keepsVisibleRows`); otherwise it reads all again.
 The store gives no upper bound on how long a write can take to become visible on the reading replica.
 The session-change read names each session with a write since then and has no upper bound: batches loaded or still loading, non-usage resets in those batches, invalidations, and links written in any state.
 A write after the observation that the refresh's reads see is named too, so a classifier answer it uncertifies is read again.
 Reset and invalidation records also identify sessions whose previously stored rows can disappear.
 The writer replaces affected session rows rather than adding counts to the prior generation.
 The classifier can finish after the transcript import checkpoint advances, so the writer keeps a separate checkpoint for revisions.
-When it can continue from its kept answers, it reads only the members named by the session-change read, members with a classifier result from the last observed run onward, and members with no kept answer.
+When it can continue from its kept answers, it reads only the members named by the session-change read, members the classifier change read names, and members with no kept answer.
+The classifier change read runs just before the revision read and names batches loaded, still loading or invalidated since the previous observation less the margin, and sessions with a result of a run the replica may have shown after the previous read, with that run, which is read only when it is newer than the kept answer.
+A run's cut (the load and invalidation blocks it covers) never moves back as the run number grows, so that read finds the newest run, at or below the newest kept one, whose cut is older than the cut the classifier had taken by the margin's bound; that run started before the bound, and the classifier runs one at a time, so every earlier run ended before it, and the read names that run and every later one.
+The epoch read and that run read each answer exactly one row; any other answer fails the read.
 These reads name up to 2,048 sessions per statement.
-The writer reads every member on the first refresh, after a classifier epoch changes, or when it cannot continue from the kept revision answers.
+The writer reads every member on the first refresh, after a classifier epoch changes, when the classifier change read finds no run that old within `revisionFloorRuns` runs, or when it cannot continue from the kept revision answers.
 That read uses parts of 32,768 consecutive member keys, with the first and last `(host, session_id)` of each part bounding every scanned table.
 When the store stops a part at its time or memory limit, the reader divides it until it reaches the 2,048-member range threshold and retries the smaller reads.
 It reports the sessions a smallest part still cannot read in `UnreadSessionsError`.

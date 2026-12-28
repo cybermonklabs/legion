@@ -30,7 +30,7 @@ When model-lane workers stop before any has loaded, the start answers `/healthz`
 At start the service listens at once and reads the read model file in order before it starts read workers, because a read of the all-projects day from a cold disk takes longer than the request deadline.
 While it does, `/healthz` answers 503 `warming` with its progress, and data requests answer 503 `warming` with `Retry-After`; assets and `/api/preview` are served.
 On an empty read model, such as after a reboot of a host that keeps it in memory, the writer then builds the first generation, which takes minutes.
-Until it publishes, a read worker answers a data request 503 `model_building`, and the main process turns a ready `/healthz` answer and that answer into 503 `warming` with the writer's last stage (`Step 3 of 18: reading issues`), the time since the writer started and `Retry-After: 10`; the page shows these words in a banner while its reads wait.
+Until it publishes, a read worker answers a data request 503 `model_building`, and the main process turns a ready `/healthz` answer and that answer into 503 `warming` with the writer's last stage (`Step 4 of 20: reading issues`), the time since the writer started and `Retry-After: 10`; the page shows these words in a banner while its reads wait.
 If a refresh fails before the first generation, the read worker answers 503 `model_unavailable`, and `/healthz` answers 503 `unavailable` and data requests 503 `model_unavailable`, each with the failure's reason and when the next try runs, or that it runs now, so nothing waits on a build that failed.
 The main process does this after the request's own answer, so caller identity is checked first; it reads only the read model's generation row, never its activity points, and if that read fails the request's own answer stands. Once it sees a generation it stops reading.
 A deployment keeps the read model on a memory-backed path (such as `/dev/shm`): the kernel does not drop its pages as it drops a disk file's page cache for the whole node while the pod is far below its own limit; such pages leave memory only to swap.
@@ -104,6 +104,8 @@ Issues are all of Dispatch's public history, which the window does not bound, so
 A refresh after a generation whose writer kept them reads only the events that generation did not: those the store wrote since its observation and those issued since its window's end.
 Each issue it reads keeps the newer of its kept and new answers, for its project and for its snapshot apart, and every other issue keeps its rows; a writer from before that table publishes without it, so the next refresh reads every issue's events.
 A link gets the word `claim` when a claim event of its issue by its session falls in its span, so the writer also keeps every such claim (`issue_claims`): reading a claim's session reads the event's payload, which the store's view reads for every event, so a refresh after a generation whose writer kept the claims reads only those written or issued since, the same way.
+Every Dispatch view of the store keeps a row by its project's visibility at the time of the read, and a visibility change writes no row, so a read of what was written since cannot see one.
+So the writer reads each refresh which projects the store shows (`visible_projects`: one read of `events.issue_lives_public` that names each kept project by one of its issues and finds every other one), and keeps its issues, claims and Dispatch marks and reads only what changed only while the store shows the same projects as at the last generation; otherwise it reads them all again, so a project made private loses its rows at the next refresh and one made public gains its older ones.
 The service reports the selected window, generation, and source coverage together.
 The age of a generation is not the import age of its sources.
 The Timeline indexes hold packed activity timestamps.
@@ -171,8 +173,11 @@ A read sums the whole hours in a window and decodes only the two edge hours, so 
 The writer derives time outside the classifier from each session's transcript span before it discards the intervals.
 A gap at a window edge counts as residual when the classifier's whole result covers time beyond that edge.
 The writer checks each session's classifier revision against the committed transcript inputs and active classifier epoch.
-A full refresh, and one after a new classifier epoch, reads every member's revision; a refresh after a generation whose writer kept the read's answers (`revision_answers`) reads only the members a store write moved since: those with a new batch, load, reset or invalidation (`changed_sessions`), those with a classifier result from the newest run that the last read saw on, and those with no kept answer.
-A revision is the classifier run that wrote the result, and the classifier runs one at a time, so a run the last read saw only in part is read again whole; every other member keeps its answer.
+A full refresh, and one after a new classifier epoch, reads every member's revision; a refresh after a generation whose writer kept the read's answers (`revision_answers`) reads only the members a store write moved since: those with a new batch, load, reset or invalidation (`changed_sessions`), those the classifier change read names, and those with no kept answer.
+The classifier change read runs just before the revision read, so a write between the session-change read and the revision read is named too.
+It names a batch loaded, still loading or invalidated since the last observation less the visibility margin, and a classifier result of a run the replica may have shown after the last read: a revision is the run that wrote the result, and a run's cut never moves back as the run number grows, so it finds the newest run at or below the kept ones whose cut predates the cut in effect at that bound, which started before the bound; the classifier runs one at a time, so every earlier run ended before it, and the read names that run and every later one.
+When it finds no such run within `revisionFloorRuns` runs, the writer reads every member's revision.
+A session that only a run names is read when that run is newer than its kept answer; every other member keeps its answer.
 A read of a session's intervals takes the one stored version it needs by its key, because the store keeps the whole interval array of every classifier run until it merges them.
 The writer counts new work when the intervals match the certified revision.
 An unchanged session can extend its certificate without an interval read when it already reached the previous host frontier and that frontier was inside the saved window.
@@ -258,6 +263,7 @@ A session's inspector starts reading the first transcript page when it opens, an
    Use the injected store reader in the asynchronous `prepare(cut, signal, context)` phase.
    Pass the supplied abort signal to each read, and let its abort throw: it also aborts when the step passes the budget.
    An incremental step reads changes since its own last kept read, not since the core's previous generation: the read recorded in `context.last` (the surface's last good preparation), or a cutoff the step keeps in its own tables with its kept write, so a failed refresh loses nothing.
+   A step that keeps Dispatch rows also keeps, with its kept write, the projects `context.generation.visibleProjects()` named, and reads all again when they differ (`keepsRecordedVisibility` in `server/sources/visibility.ts`); a step that keeps GitHub or CI rows does the same for the repositories `visibleRepositories` finds.
    Use `context.db` to read the surface's own tables during preparation.
    Read the core's data for the cut through `context.generation`, which uses the staged generation for `prepare` and the published generation for `prepareHistory`.
    Return a synchronous function to write the prepared records to SQLite, or `{ write, completeFrom }` for one part of a fill.

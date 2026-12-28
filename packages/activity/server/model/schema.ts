@@ -63,6 +63,11 @@ export const tables = {
     PRIMARY KEY (issue_key, session_id, at)`,
   rejected_links: rejectedLinkColumns,
   transcript_ends: transcriptEndColumns,
+  /**
+   * The projects whose Dispatch rows the store showed at the generation's reads (`VisibleProject`).
+   * A writer from before this table leaves it empty, so the next refresh reads them all again.
+   */
+  visible_projects: `project TEXT PRIMARY KEY, issue_key TEXT NOT NULL`,
 } as const;
 
 export const tableColumns: Record<keyof typeof tables, string> = {
@@ -83,6 +88,7 @@ export const tableColumns: Record<keyof typeof tables, string> = {
   rejected_links:
     "issue_key, host, session_id, started_at, ended_at, invalid_key, no_host, unreadable",
   transcript_ends: "host, session_id, transcript_to",
+  visible_projects: "project, issue_key",
 };
 
 // An earlier artifact keeps raw intervals in these tables. They stay so that a rolled-back
@@ -365,6 +371,22 @@ const linkRows: Migration = {
   ALTER TABLE generation ADD COLUMN link_rows_generation_id TEXT;`,
 };
 
+const visibleProjects: Migration = {
+  id: "core.028",
+  sql: `CREATE TABLE visible_projects (project TEXT PRIMARY KEY, issue_key TEXT NOT NULL) WITHOUT ROWID, STRICT;`,
+};
+
+// The sessions whose points a refresh kept from the previous generation because the store changed
+// them after its cut, with the time of the data kept (null when a first refresh had none), so the
+// next refresh reads them again and a refresh that refuses them again keeps that time.
+const cutHeldSessions: Migration = {
+  id: "core.029",
+  sql: `CREATE TABLE cut_held_sessions (
+    host TEXT NOT NULL, session_id TEXT NOT NULL, data_at INTEGER,
+    PRIMARY KEY (host, session_id)
+  ) WITHOUT ROWID, STRICT;`,
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -394,6 +416,8 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     waitingMembers,
     waitingRows,
     linkRows,
+    visibleProjects,
+    cutHeldSessions,
     ...migrations,
   ];
   const ids = new Set<string>();

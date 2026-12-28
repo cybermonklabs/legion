@@ -266,6 +266,7 @@ async function refresh(env: NodeJS.ProcessEnv, surfaces: readonly SurfaceModule[
     saved.to - saved.from === retainedMs &&
     (fixedEnd === undefined || saved.to === fixedEnd);
   let nextRefreshAt = sameWindow ? saved.publishedAt + refreshMs : Date.now();
+  console.info("Activity next refresh at", new Date(nextRefreshAt).toISOString());
   // The service shows the first build's stage, or its failure and the next try, until a
   // generation serves. A report that cannot be sent is dropped: a closed channel stops the writer.
   const report = (message: WriterMessage) => {

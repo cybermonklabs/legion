@@ -3,13 +3,19 @@ import { describe, expect, test } from "bun:test";
 import type { PartialWrite, SurfacePreparation, WriteGeneration } from "../../model";
 import { experimentMembershipMigrationSql } from "../../model/experiments";
 import { surfaceGenerationRead } from "../../model/surface-steps";
+import { cutHostsSql } from "../../sources/cut-guard";
 import {
   type BoundParameters,
   type Recording,
   recordSql,
   replaySql,
 } from "../../sources/sql-workload";
-import { createReader, type Params, type StoreReader } from "../../sources/store";
+import {
+  createReader,
+  HostCoverageError,
+  type Params,
+  type StoreReader,
+} from "../../sources/store";
 import { changesSql, migrations, planRead, refresh } from "./storage";
 
 const at = (iso: string) => Date.parse(iso);
@@ -22,18 +28,24 @@ const kept = (observedAt: number, generation: string | null = "g1"): SurfacePrep
   failedAt: null,
   reason: null,
 });
+const keptWindow = (readTo: number, from = at("2026-12-19T12:00:00Z")) => ({ from, to: readTo });
 
 describe("where an Experiment refresh starts reading", () => {
   test("with no kept read, it reads yesterday and today, replacing every kept hour", () => {
-    expect(planRead(week, null, true)).toEqual({ from: at("2026-12-26T00:00:00Z"), fresh: true });
+    expect(planRead(week, null, true, null)).toEqual({
+      from: at("2026-12-26T00:00:00Z"),
+      fresh: true,
+    });
   });
 
   test("after a kept read, it reads what the store loaded from the visibility margin before that read", () => {
-    expect(planRead(week, kept(at("2026-12-27T12:00:00Z")), true)).toEqual({
+    const observed = at("2026-12-27T12:00:00Z");
+    expect(planRead(week, kept(observed), true, keptWindow(observed))).toEqual({
       since: at("2026-12-27T11:45:00Z"),
       fresh: false,
     });
-    expect(planRead(week, kept(at("2026-12-26T23:50:00Z")), true)).toEqual({
+    const late = at("2026-12-26T23:50:00Z");
+    expect(planRead(week, kept(late), true, keptWindow(late))).toEqual({
       since: at("2026-12-26T23:35:00Z"),
       fresh: false,
     });
@@ -41,32 +53,56 @@ describe("where an Experiment refresh starts reading", () => {
 
   test("a kept read whose window ended before it observed the store reads from that window's end", () => {
     expect(
-      planRead(week, kept(at("2026-12-27T12:00:00Z")), true, at("2026-12-27T11:00:00Z"))
+      planRead(week, kept(at("2026-12-27T12:00:00Z")), true, keptWindow(at("2026-12-27T11:00:00Z")))
     ).toEqual({ since: at("2026-12-27T10:45:00Z"), fresh: false });
   });
 
   test("a change of hosts reads from the newest days again", () => {
-    expect(planRead(week, kept(at("2026-12-27T12:00:00Z")), false)).toEqual({
+    const observed = at("2026-12-27T12:00:00Z");
+    expect(planRead(week, kept(observed), false, keptWindow(observed))).toEqual({
       from: at("2026-12-26T00:00:00Z"),
       fresh: true,
     });
   });
 
   test("after a gap of more than three days, it reads from the newest days again", () => {
-    expect(planRead(week, kept(at("2026-12-24T12:00:00Z")), true)).toEqual({
+    const old = at("2026-12-24T12:00:00Z");
+    expect(planRead(week, kept(old), true, keptWindow(old))).toEqual({
       from: at("2026-12-26T00:00:00Z"),
       fresh: true,
     });
-    expect(planRead(week, kept(at("2026-12-24T12:15:00Z")), true).fresh).toBe(false);
+    const recent = at("2026-12-24T12:15:00Z");
+    expect(planRead(week, kept(recent), true, keptWindow(recent)).fresh).toBe(false);
   });
 
   test("a surface whose refreshes only ever failed has no kept read", () => {
-    expect(planRead(week, kept(at("2026-12-27T12:00:00Z"), null), true).fresh).toBe(true);
+    const observed = at("2026-12-27T12:00:00Z");
+    expect(planRead(week, kept(observed, null), true, keptWindow(observed)).fresh).toBe(true);
+  });
+
+  test("a window that starts before the kept window's first hour reads from the newest days again", () => {
+    const observed = at("2026-12-27T12:00:00Z");
+    expect(
+      planRead(week, kept(observed), true, keptWindow(observed, at("2026-12-19T13:00:00Z")))
+    ).toEqual({ from: at("2026-12-26T00:00:00Z"), fresh: true });
+    expect(
+      planRead(week, kept(observed), true, keptWindow(observed, at("2026-12-19T11:00:00Z"))).fresh
+    ).toBe(false);
+  });
+
+  test("a model that keeps no window reads from the newest days again", () => {
+    expect(planRead(week, kept(at("2026-12-27T12:00:00Z")), true, null)).toEqual({
+      from: at("2026-12-26T00:00:00Z"),
+      fresh: true,
+    });
   });
 
   test("a window shorter than a day starts at its first hour", () => {
     const short = { from: at("2026-12-27T06:40:00Z"), to };
-    expect(planRead(short, null, true)).toEqual({ from: at("2026-12-27T06:00:00Z"), fresh: true });
+    expect(planRead(short, null, true, null)).toEqual({
+      from: at("2026-12-27T06:00:00Z"),
+      fresh: true,
+    });
   });
 });
 
@@ -79,8 +115,26 @@ const windowStart = at("2026-12-25T12:00:00Z");
 type Read = { label: string; params: Params };
 type Answers = Partial<Record<string, (params: Params) => unknown[]>>;
 
+// The cut guard's host statement: each host committed one load before the cut, unless the test
+// answers `cut:hosts` itself. Its reads are not in `reads`.
 function fakeStore(answers: Answers, reads: Read[]): StoreReader {
   return async function* <T>(sql: string, params: Params, decode: (raw: unknown) => T) {
+    if (sql === cutHostsSql) {
+      const hosts = params.hosts as string[];
+      const rows =
+        answers["cut:hosts"]?.(params) ??
+        hosts.map((host) => ({
+          host,
+          state: "committed",
+          loads: 1,
+          batch: 1,
+          at: 1,
+          block: 1,
+          hash: "1",
+        }));
+      for (const row of rows) yield decode(row);
+      return;
+    }
     const label = sql.match(/^\s*\/\* (experiment:\w+) \*\//)?.[1] ?? sql;
     reads.push({ label, params });
     for (const row of answers[label]?.(params) ?? []) yield decode(row);
@@ -227,7 +281,10 @@ async function withChangesFixture(
   }
 }
 
-/** A read model with the Experiment tables, one member host, and hours read before. */
+/**
+ * A read model with the Experiment tables, one member host, and hours read before by a read whose
+ * window ran from the cut's first hour to 12:00 on 27 December.
+ */
 function model() {
   const db = new Database(":memory:");
   for (const { sql } of migrations) db.exec(sql);
@@ -236,6 +293,10 @@ function model() {
     "INSERT INTO experiment_memberships (experiment_id, host, session_id, started_at, evidence) VALUES ('x', 'h1', 'A', 0, 'path')"
   );
   db.run("INSERT INTO experiment_read_hosts (host) VALUES ('h1')");
+  db.run("INSERT INTO experiment_read_window (id, read_from, read_to) VALUES (1, ?, ?)", [
+    windowStart,
+    at("2026-12-27T12:00:00Z"),
+  ]);
   const tool = db.query(
     "INSERT INTO experiment_tool_hours (host, session_id, hour, class, ms, calls) VALUES ('h1', ?, ?, 'git', ?, 1)"
   );
@@ -552,6 +613,75 @@ describe("an Experiment refresh after a kept read", () => {
     await expect(prepare(failing, store, last)).rejects.toThrow("second part");
     expect(rows(failing)).toEqual(before);
   });
+
+  test("a host the cut guard does not prove fails the step, and the kept rows stay", async () => {
+    for (const [answer, status] of [
+      // A load that has not committed, at the first check.
+      [
+        () => [
+          { host: "h1", state: "committed", loads: 1, batch: 1, at: 1, block: 1, hash: "1" },
+          { host: "h1", state: "open", loads: 1, batch: 2, at: 2, block: 0, hash: "" },
+        ],
+        "open_load",
+      ],
+      // A load the replica showed between the two checks.
+      [
+        (() => {
+          let checks = 0;
+          return () => [
+            {
+              host: "h1",
+              state: "committed",
+              loads: ++checks,
+              batch: 1,
+              at: 1,
+              block: 1,
+              hash: "1",
+            },
+          ];
+        })(),
+        "generation_changed",
+      ],
+    ] as const) {
+      const db = model();
+      const before = rows(db);
+      const reads: Read[] = [];
+      const store = fakeStore(
+        {
+          "cut:hosts": answer,
+          "experiment:changes": () => [{ host: "h1", sessionId: "B", days: [], whole: 0 }],
+          "experiment:cost": () => [
+            { host: "h1", sessionId: "B", hour: hour("2026-12-27T11:00:00Z"), usd: 4, unpriced: 0 },
+          ],
+        },
+        reads
+      );
+      const refused = await prepare(db, store, last).then(
+        () => null,
+        (error: unknown) => error
+      );
+      expect(refused).toBeInstanceOf(HostCoverageError);
+      expect((refused as HostCoverageError).hosts).toEqual([{ host: "h1", status }]);
+      expect(rows(db)).toEqual(before);
+    }
+    // Control: the same reads with the host proven write the step.
+    const db = model();
+    const before = rows(db);
+    await prepare(
+      db,
+      fakeStore(
+        {
+          "experiment:changes": () => [{ host: "h1", sessionId: "B", days: [], whole: 0 }],
+          "experiment:cost": () => [
+            { host: "h1", sessionId: "B", hour: hour("2026-12-27T11:00:00Z"), usd: 4, unpriced: 0 },
+          ],
+        },
+        []
+      ),
+      last
+    );
+    expect(rows(db)).not.toEqual(before);
+  });
 });
 
 describe("an Experiment refresh whose last read ended its window before it observed the store", () => {
@@ -606,6 +736,91 @@ describe("an Experiment refresh whose last read ended its window before it obser
       { session: "A", hour: row.hour, usd: 3, unpriced: 0 },
     ]);
   });
+});
+
+test("an Experiment refresh whose window starts before the kept read's window reads the window again", async () => {
+  const db = model();
+  const first = {
+    from: at("2026-12-26T12:00:00Z"),
+    to: at("2026-12-27T12:00:00Z"),
+    observedAt: at("2026-12-27T12:00:00Z"),
+    previous: null,
+  };
+  const second = { from: at("2026-12-25T12:00:00Z"), to, observedAt: to, previous: null };
+  const later = (iso: string) => ({ ...second, to: at(iso), observedAt: at(iso) });
+  const call = {
+    host: "h1",
+    sessionId: "A",
+    class: "git",
+    hour: hour("2026-12-25T18:00:00Z"),
+    ms: 60_000,
+    calls: 1,
+  };
+  const loadedAt = at("2026-12-25T19:00:00Z");
+  const reads: Read[] = [];
+  const store = fakeStore(
+    {
+      "experiment:changes": (params) =>
+        Number(params.since) <= loadedAt && loadedAt < Number(params.observed)
+          ? [{ host: "h1", sessionId: "A", days: [String(hour("2026-12-25T00:00:00Z"))], whole: 0 }]
+          : [],
+      "experiment:tools": (params) =>
+        Number(params.from) <= call.hour && call.hour < Number(params.to) ? [call] : [],
+      "experiment:cost": () => [],
+    },
+    reads
+  );
+  const [step] = refresh(store);
+  if (step === undefined) throw new Error("The Experiment surface has no refresh step.");
+  const context = (last: SurfacePreparation | null) => ({
+    db,
+    generation: surfaceGenerationRead(db, "experiment_memberships"),
+    last,
+    budgetEndsAt: Date.now() + 60_000,
+  });
+  const apply = (result: WriteGeneration | PartialWrite) => {
+    db.transaction(() => (typeof result === "function" ? result : result.write)(db, "g"))();
+    return typeof result === "function" ? null : result.completeFrom;
+  };
+  const fillHistory = async (readCut: typeof second, completeFrom: number | null) => {
+    let from = completeFrom;
+    while (from !== null && from > readCut.from) {
+      const part = await step.prepareHistory?.(
+        readCut,
+        AbortSignal.timeout(5_000),
+        context({ ...kept(readCut.observedAt), completeFrom: from })
+      );
+      if (part == null) throw new Error("The history fill stopped before the window's start.");
+      from = apply(part);
+    }
+  };
+  await fillHistory(
+    first,
+    apply(await step.prepare(first, AbortSignal.timeout(5_000), context(null)))
+  );
+  expect(rows(db).tools).toEqual([]);
+
+  const widened = await step.prepare(
+    second,
+    AbortSignal.timeout(5_000),
+    context(kept(first.observedAt))
+  );
+  expect(typeof widened).toBe("object");
+  expect((widened as PartialWrite).completeFrom).toBeGreaterThan(call.hour);
+  await fillHistory(second, apply(widened));
+  const read = [
+    { session: call.sessionId, hour: call.hour, class: call.class, ms: call.ms, calls: call.calls },
+  ];
+  expect(rows(db).tools).toEqual(read);
+
+  let previous = second.observedAt;
+  for (const next of [later("2026-12-27T12:30:00Z"), later("2026-12-27T12:45:00Z")]) {
+    reads.length = 0;
+    apply(await step.prepare(next, AbortSignal.timeout(5_000), context(kept(previous))));
+    expect(reads.map(({ label }) => label)).toEqual(["experiment:changes"]);
+    expect(rows(db).tools).toEqual(read);
+    previous = next.observedAt;
+  }
 });
 
 test("a first Experiment read takes the newest two days of every session and replaces every kept hour", async () => {

@@ -1,0 +1,304 @@
+import { expect, test } from "bun:test";
+import { cutGuard, cutGuardPartKeys, cutHostsSql, cutSessionsSql, refuseCut } from "./cut-guard";
+import { createSources } from "./index";
+import { queries } from "./queries";
+import {
+  HostCoverageError,
+  operatorCause,
+  type Params,
+  SessionCoverageError,
+  type StoreReader,
+} from "./store";
+import type { SessionKey } from "./types";
+
+const observedAt = 1_900_000_000_000;
+const signal = AbortSignal.timeout(10_000);
+
+type HostRow = {
+  host: string;
+  state: "committed" | "open";
+  loads: number;
+  batch: number;
+  at: number;
+  block: number;
+  hash: string;
+};
+type SessionRow = { host: string; sessionId: string; reason: string };
+
+/**
+ * A store that answers the guard's two statements: each host statement takes the next state of
+ * `hosts` (the last one repeats), and each session statement the rows of `sessions` for its keys.
+ */
+function fakeStore(hosts: HostRow[][], sessions: SessionRow[] = []) {
+  const calls: { sql: string; params: Params }[] = [];
+  let hostReads = 0;
+  const read: StoreReader = <T>(sql: string, params: Params, decode: (raw: unknown) => T) => {
+    calls.push({ sql, params });
+    const requested = params.hosts as readonly string[];
+    let rows: unknown[];
+    if (sql === cutHostsSql) {
+      const state = hosts[Math.min(hostReads, hosts.length - 1)] ?? [];
+      hostReads++;
+      rows = state.filter((row) => requested.includes(row.host));
+    } else {
+      const keys = new Set(
+        requested.map((host, i) => `${host}\u0000${(params.sessions as string[])[i]}`)
+      );
+      rows = sessions.filter((row) => keys.has(`${row.host}\u0000${row.sessionId}`));
+    }
+    return (async function* () {
+      for (const row of rows) yield decode(row);
+    })();
+  };
+  return { read, calls };
+}
+
+const committed = (host: string, loads: number, block = loads * 10, hash = `h${loads}`) =>
+  ({ host, state: "committed", loads, batch: loads, at: observedAt - 1_000, block, hash }) as const;
+const open = (host: string, batch: number) =>
+  ({ host, state: "open", loads: 1, batch, at: observedAt - 500, block: 0, hash: "" }) as const;
+const key = (host: string, sessionId: string): SessionKey => ({ host, sessionId });
+
+test("a host with no load committed before the cut refuses the read: no baseline is no zero", async () => {
+  const { read } = fakeStore([[committed("a", 3)]]);
+  const guard = cutGuard(read, { observedAt, depends: { messages: true } });
+  const verdict = await guard.before([key("a", "s1"), key("b", "s2")], signal);
+  expect(verdict).toEqual({
+    proven: false,
+    hosts: [{ host: "b", status: "no_baseline" }],
+    sessions: [],
+  });
+  expect(() => refuseCut(verdict)).toThrow(HostCoverageError);
+});
+
+test("a load that commits before the cut but shows during the read refuses it at the after-check", async () => {
+  const { read } = fakeStore([[committed("a", 3)], [committed("a", 4)]]);
+  const guard = cutGuard(read, { observedAt, depends: { messages: true } });
+  expect(await guard.before([key("a", "s1")], signal)).toEqual({ proven: true });
+  const verdict = await guard.after(signal);
+  expect(verdict).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "generation_changed" }],
+    sessions: [],
+  });
+});
+
+test("a restore with the same count, highest batch and load time still refuses the read", async () => {
+  // The host's loads were deleted and inserted again between the checks: the same rows by
+  // count, batch and load time, in new blocks.
+  const { read } = fakeStore([[committed("a", 3, 30, "before")], [committed("a", 3, 41, "after")]]);
+  const guard = cutGuard(read, { observedAt, depends: { messages: true } });
+  expect(await guard.before([key("a", "s1")], signal)).toEqual({ proven: true });
+  expect(await guard.after(signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "generation_changed" }],
+    sessions: [],
+  });
+  // Control: the same generation at both checks proves the hosts.
+  const same = fakeStore([[committed("a", 3, 30, "before")]]);
+  const control = cutGuard(same.read, { observedAt, depends: { messages: true } });
+  await control.before([key("a", "s1")], signal);
+  expect(await control.after(signal)).toEqual({ proven: true });
+});
+
+test("an open load on a host at either check refuses the read", async () => {
+  const atBefore = fakeStore([[committed("a", 3), open("a", 4)], [committed("a", 3)]]);
+  const first = cutGuard(atBefore.read, { observedAt, depends: { messages: true } });
+  expect(await first.before([key("a", "s1")], signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "open_load" }],
+    sessions: [],
+  });
+  const atAfter = fakeStore([[committed("a", 3)], [committed("a", 3), open("a", 4)]]);
+  const second = cutGuard(atAfter.read, { observedAt, depends: { messages: true } });
+  expect(await second.before([key("a", "s1")], signal)).toEqual({ proven: true });
+  expect(await second.after(signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "open_load" }],
+    sessions: [],
+  });
+});
+
+test("the after-check names the sessions a later batch can have changed, with their reasons", async () => {
+  const { read, calls } = fakeStore(
+    [[committed("a", 3)]],
+    [
+      { host: "a", sessionId: "s1", reason: "reset" },
+      { host: "a", sessionId: "s1", reason: "unproven_call" },
+      { host: "a", sessionId: "s3", reason: "newer_session_row" },
+    ]
+  );
+  const guard = cutGuard(read, { observedAt, depends: { messages: true, toolCalls: true } });
+  await guard.before([key("a", "s1"), key("a", "s2"), key("a", "s3")], signal);
+  const verdict = await guard.after(signal);
+  expect(verdict).toEqual({
+    proven: false,
+    hosts: [],
+    sessions: [
+      { host: "a", sessionId: "s1", reason: "reset" },
+      { host: "a", sessionId: "s1", reason: "unproven_call" },
+      { host: "a", sessionId: "s3", reason: "newer_session_row" },
+    ],
+  });
+  expect(() => refuseCut(verdict)).toThrow(SessionCoverageError);
+  // One observation for every statement of the guard.
+  expect(new Set(calls.map(({ params }) => params.observedAt))).toEqual(new Set([observedAt]));
+  expect(calls.map(({ sql }) => sql)).toEqual([
+    cutHostsSql,
+    cutHostsSql,
+    cutSessionsSql({ messages: true, toolCalls: true }),
+  ]);
+});
+
+test("each host is checked before the first part that reads it, and every host again after", async () => {
+  const { read, calls } = fakeStore([[committed("a", 3), committed("b", 2)]]);
+  const guard = cutGuard(read, { observedAt, depends: { messages: true } });
+  await guard.before([key("a", "s1")], signal);
+  await guard.before([key("a", "s2"), key("b", "s3")], signal);
+  await guard.before([key("a", "s4")], signal);
+  expect(await guard.after(signal)).toEqual({ proven: true });
+  expect(calls.filter(({ sql }) => sql === cutHostsSql).map(({ params }) => params.hosts)).toEqual([
+    ["a"],
+    ["b"],
+    ["a", "b"],
+  ]);
+});
+
+test("the session statement takes at most 2,048 keys, and each key once", async () => {
+  const keys = Array.from({ length: cutGuardPartKeys + 3 }, (_, i) => key("a", `s${i}`));
+  const { read, calls } = fakeStore([[committed("a", 3)]]);
+  const guard = cutGuard(read, { observedAt, depends: { toolCalls: true } });
+  await guard.before(keys, signal);
+  await guard.before(keys.slice(0, 5), signal);
+  await guard.after(signal);
+  const parts = calls
+    .filter(({ sql }) => sql !== cutHostsSql)
+    .map(({ params }) => params.sessions as string[]);
+  expect(parts.map((part) => part.length)).toEqual([cutGuardPartKeys, 3]);
+  expect(parts.flat()).toEqual(keys.map(({ sessionId }) => sessionId));
+});
+
+test("a read with no key reads nothing and is proven", async () => {
+  const { read, calls } = fakeStore([[]]);
+  const guard = cutGuard(read, { observedAt, depends: { messages: true } });
+  expect(await guard.before([], signal)).toEqual({ proven: true });
+  expect(await guard.after(signal)).toEqual({ proven: true });
+  expect(calls).toEqual([]);
+});
+
+test("only the dependencies a read names add their part to the session statement", () => {
+  const resets = cutSessionsSql({ messages: true });
+  expect(resets).toContain("transcripts.resets");
+  expect(resets).not.toContain("transcripts.tool_calls");
+  expect(resets).not.toContain("transcripts.sessions");
+  expect(cutSessionsSql({ toolCalls: true })).toContain("transcripts.tool_calls");
+  expect(cutSessionsSql({ sessionsLatest: true })).toContain("transcripts.sessions");
+});
+
+test("the refusal errors name their hosts and sessions without query text", () => {
+  const hosts = new HostCoverageError([
+    { host: "a", status: "open_load" },
+    { host: "b", status: "no_baseline" },
+  ]);
+  expect(operatorCause(hosts)).toBe("HostCoverageError (a open_load, b no_baseline)");
+  const sessions = new SessionCoverageError([
+    { host: "a", sessionId: "s1", reason: "reset" },
+    { host: "a", sessionId: "s1", reason: "unproven_call" },
+    { host: "b", sessionId: "s2", reason: "unproven_call" },
+  ]);
+  expect(sessions.keys).toEqual([key("a", "s1"), key("b", "s2")]);
+  expect(operatorCause(sessions)).toBe("SessionCoverageError (2 sessions)");
+});
+
+/**
+ * The points read through `createSources` on a store that answers its statements: the guard's as
+ * `fakeStore` does, and each activity statement with one point per key.
+ */
+function pointsStore(hosts: HostRow[][], sessions: SessionRow[] = []) {
+  const guard = fakeStore(hosts, sessions);
+  const order: string[] = [];
+  const read: StoreReader = <T>(
+    sql: string,
+    params: Params,
+    decode: (raw: unknown) => T,
+    readSignal: AbortSignal
+  ) => {
+    if (sql !== queries.activity) {
+      order.push(sql === cutHostsSql ? "hosts" : "sessions");
+      return guard.read(sql, params, decode, readSignal);
+    }
+    order.push("activity");
+    const keys = (params.hosts as string[]).map((host, i) => ({
+      host,
+      sessionId: (params.sessions as string[])[i],
+      at: observedAt - 60_000,
+      count: 1,
+    }));
+    return (async function* () {
+      for (const row of keys) yield decode(row);
+    })();
+  };
+  return { read, order, calls: guard.calls };
+}
+
+const pointsCut = (sessions: SessionKey[]) => ({
+  from: observedAt - 3_600_000,
+  to: observedAt,
+  previous: null,
+  observedAt,
+  sessions,
+});
+
+test("the points read checks its hosts before its first part and after its last", async () => {
+  const store = pointsStore([[committed("a", 3)]]);
+  const points = await Array.fromAsync(
+    createSources({}, store.read).activity(pointsCut([key("a", "s1"), key("a", "s2")]), signal)
+  );
+  expect(points.map(({ sessionId }) => sessionId)).toEqual(["s1", "s2"]);
+  expect(store.order).toEqual(["hosts", "activity", "hosts", "sessions"]);
+  expect(store.calls.at(-1)?.sql).toBe(cutSessionsSql({ messages: true, toolCalls: true }));
+});
+
+test("the points read fails whole when the after-check sees a changed generation", async () => {
+  const store = pointsStore([[committed("a", 3)], [committed("a", 4)]]);
+  await expect(
+    Array.fromAsync(createSources({}, store.read).activity(pointsCut([key("a", "s1")]), signal))
+  ).rejects.toBeInstanceOf(HostCoverageError);
+});
+
+test("the points read fails whole for a host of its keys with no load before the cut, not empty", async () => {
+  const store = pointsStore([[committed("a", 3)]]);
+  const rows: unknown[] = [];
+  const error = await (async () => {
+    for await (const row of createSources({}, store.read).activity(
+      pointsCut([key("a", "s1"), key("never-captured", "s2")]),
+      signal
+    ))
+      rows.push(row);
+  })().catch((cause: unknown) => cause);
+  expect(error).toBeInstanceOf(HostCoverageError);
+  expect((error as HostCoverageError).hosts).toEqual([
+    { host: "never-captured", status: "no_baseline" },
+  ]);
+  // Refused before its first statement: no point read at all.
+  expect(rows).toEqual([]);
+  expect(store.order).toEqual(["hosts"]);
+});
+
+test("the points read gives every point and then names the sessions a later batch changed", async () => {
+  const store = pointsStore(
+    [[committed("a", 3)]],
+    [{ host: "a", sessionId: "s2", reason: "reset" }]
+  );
+  const rows: { sessionId: string }[] = [];
+  const error = await (async () => {
+    for await (const row of createSources({}, store.read).activity(
+      pointsCut([key("a", "s1"), key("a", "s2")]),
+      signal
+    ))
+      rows.push(row);
+  })().catch((cause: unknown) => cause);
+  expect(rows.map(({ sessionId }) => sessionId)).toEqual(["s1", "s2"]);
+  expect(error).toBeInstanceOf(SessionCoverageError);
+  expect((error as SessionCoverageError).keys).toEqual([key("a", "s2")]);
+});

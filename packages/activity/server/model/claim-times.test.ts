@@ -4,20 +4,22 @@ import { openModel } from "./index";
 
 const first = { from: 0, to: 100, observedAt: 200 };
 const second = { from: 20, to: 120, observedAt: 300 };
+const third = { from: 20, to: 140, observedAt: 400 };
 const signal = () => new AbortController().signal;
 
 // A link gets the word `claim` when a claim of its issue by its session falls in its span. The
 // writer keeps the claims it read; a refresh after a full one reads only the claims written or
 // issued since, so a claim the last refresh read still counts.
-test("a claim the last refresh read, and one written since, both mark the links they fall in", async () => {
+test("a claim an earlier refresh read, and one written since, both mark the links they fall in, also when a later refresh reads the link again", async () => {
   const model = openModel(":memory:");
   const cuts: ReadCut[] = [];
+  let changed: string[] = [];
   const data: Sources = {
     async *issues() {},
     async *claims(cut) {
       cuts.push(cut);
       if (cut.previousTo === undefined) yield { issueKey: "DEMO-1", sessionId: "early", at: 50 };
-      else yield { issueKey: "DEMO-1", sessionId: "late", at: 30 };
+      else if (cut.to === second.to) yield { issueKey: "DEMO-1", sessionId: "late", at: 30 };
     },
     async *memberships() {
       for (const [sessionId, endedAt] of [
@@ -40,7 +42,9 @@ test("a claim the last refresh read, and one written since, both mark the links 
     async *activity() {},
     async *intervals() {},
     async *markers() {},
-    async *changedSessions() {},
+    async *changedSessions() {
+      for (const sessionId of changed) yield { host: "h", sessionId };
+    },
     async coverage() {
       return [];
     },
@@ -61,6 +65,18 @@ test("a claim the last refresh read, and one written since, both mark the links 
     expect(cuts.map(({ previous, previousTo }) => [previous, previousTo])).toEqual([
       [null, undefined],
       [first.observedAt, first.to],
+    ]);
+    expect(evidence()).toEqual([
+      { session_id: "early", evidence: '["title","claim"]' },
+      { session_id: "late", evidence: '["title","claim"]' },
+      { session_id: "outside", evidence: '["title"]' },
+    ]);
+    changed = ["early"];
+    await model.refresh(data, third, signal());
+    expect(cuts.map(({ previous }) => previous)).toEqual([
+      null,
+      first.observedAt,
+      second.observedAt,
     ]);
     expect(evidence()).toEqual([
       { session_id: "early", evidence: '["title","claim"]' },

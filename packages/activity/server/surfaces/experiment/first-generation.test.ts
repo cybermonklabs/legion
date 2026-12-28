@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { openModel, surfacePreparation } from "../../model";
+import { cutHostsSql } from "../../sources/cut-guard";
 import type { ExperimentMembership } from "../../sources/experiments";
 import type { Params, StoreReader } from "../../sources/store";
 import type { Sources } from "../../sources/types";
@@ -48,8 +49,15 @@ function sourcesFor(members: readonly ExperimentMembership[]): Sources {
   };
 }
 
+// The cut guard's host statement finds each host with one load before the cut; it is not a read
+// of the surface's own.
 function storeFor(reads: string[]): StoreReader {
   return async function* <T>(sql: string, params: Params, decode: (row: unknown) => T) {
+    if (sql === cutHostsSql) {
+      for (const host of params.hosts as string[])
+        yield decode({ host, state: "committed", loads: 1, batch: 1, at: 1, block: 1, hash: "1" });
+      return;
+    }
     reads.push(sql);
     const row = sql.startsWith("/* experiment:cost */")
       ? cost
