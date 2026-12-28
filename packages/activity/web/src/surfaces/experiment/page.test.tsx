@@ -1012,10 +1012,13 @@ test("a window change keeps the experiment's figures, marked as the old window's
     view.rerender(element({ scope: experiment("wren-one"), window: { hours: 168 } }));
     await waitFor(() => expect(held).toHaveLength(1));
     const lastWeek = shown();
-    view.rerender(element({ scope: experiment("wren-two"), window: second }));
+    view.rerender(element({ scope: experiment("wren-one"), window: { hours: 24 } }));
     await waitFor(() => expect(held).toHaveLength(2));
+    const lastDay = shown();
+    view.rerender(element({ scope: experiment("wren-two"), window: second }));
+    await waitFor(() => expect(held).toHaveLength(3));
     const otherExperiment = shown();
-    expect({ during, after, lastWeek, otherExperiment }).toEqual({
+    expect({ during, after, lastWeek, lastDay, otherExperiment }).toEqual({
       during: {
         summary: "Window, set down to whole UTC hours: 21 Dec, 00:00 to 22 Dec, 00:00 UTC",
         loading:
@@ -1031,6 +1034,12 @@ test("a window change keeps the experiment's figures, marked as the old window's
         summary: "Window, set down to whole UTC hours: 22 Dec, 00:00 to 23 Dec, 00:00 UTC",
         loading:
           "Loading the last 7 days. The figures below are for 22 Dec, 00:00 to 23 Dec, 00:00 UTC until it loads.",
+        reads: [second],
+      },
+      lastDay: {
+        summary: "Window, set down to whole UTC hours: 22 Dec, 00:00 to 23 Dec, 00:00 UTC",
+        loading:
+          "Loading the last 24 hours. The figures below are for 22 Dec, 00:00 to 23 Dec, 00:00 UTC until it loads.",
         reads: [second],
       },
       otherExperiment: { summary: "", loading: "Loading the experiment…", reads: [second] },
