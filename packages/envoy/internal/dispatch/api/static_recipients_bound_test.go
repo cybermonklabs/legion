@@ -183,8 +183,8 @@ func newLongRoles(t *testing.T) *longRoles {
 	rig.held = outbox.Deps{
 		Store: database, Publisher: client, Broker: deps.Events, Listen: database.Pool.Listener,
 		RoleClaims: claimedRole{}, Sessions: claimedRole{}, KeptLanes: client, Intents: served.background().RelayIntent,
-		QueueSystemComment: served.background().QueueSystemComment,
-		Logger:             slog.New(slog.NewTextHandler(rig.logs, nil)),
+		QueueUndelivered: served.background().QueueUndelivered,
+		Logger:           slog.New(slog.NewTextHandler(rig.logs, nil)),
 	}
 	rig.unheld = rig.held
 	holders := roles.NewBuckets(client, roles.Windows{})

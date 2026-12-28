@@ -1248,7 +1248,7 @@ func (rig *writersRig) outboxFor(client *bus.Client) outbox.Deps {
 	return outbox.Deps{
 		Store: rig.database, Publisher: client, Broker: rig.deps.Events, Listen: rig.database.Pool.Listener,
 		RoleClaims: holders, Sessions: holders, KeptLanes: client, Intents: rig.served.background().RelayIntent,
-		QueueSystemComment: rig.served.background().QueueSystemComment,
+		QueueUndelivered: rig.served.background().QueueUndelivered,
 	}
 }
 
