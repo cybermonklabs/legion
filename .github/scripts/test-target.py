@@ -128,7 +128,7 @@ def cache(args):
 
 def run(args):
     """MEASUREMENT of line 535: build as ci.yaml does, then test with the number of jobs that the request names."""
-    import re as regex, shutil, time
+    import re as regex, shutil, threading, time
     request = request_at(args.output)
     check_checkout(args.tested_checkout, args.output, request)
     selection, jobs, base = regex.fullmatch(r"line535-([a-z]+)-j([0-9]+)-r[0-9]+-([0-9a-f]{40})", request["request_id"]).groups()
@@ -142,7 +142,7 @@ def run(args):
         REGISTRY_MODE="head", REGISTRY_BASE_SHA=base, REGISTRY_HEAD_SHA=request["tested_sha"])
     logs = subprocess.check_output(["bazel", "info", "--config=ci", "bazel-testlogs"], cwd=checkout, text=True, env=env).strip()
     (output / "testlogs-path").write_text(logs + "\n")
-    patterns = Path(__file__).resolve().parent.parent / "line535" / f"{selection}.txt"
+    patterns = Path(__file__).resolve().parent.parent / "line535" / f"{'browser' if selection == 'single' else selection}.txt"
     common = ["--config=ci", "--remote_download_minimal", "--nobuild_runfile_links", "--skip_incompatible_explicit_targets",
         f"--repo_env=LEGION_BASE_SHA={base}", "--repo_env=LEGION_BASE_KIND=pull-request", "--repo_env=REGISTRY_MODE=head",
         f"--repo_env=REGISTRY_BASE_SHA={base}", f"--repo_env=REGISTRY_HEAD_SHA={request['tested_sha']}",
@@ -153,10 +153,29 @@ def run(args):
         "--test_tag_filters=-manual", "--test_size_filters=small", "--test_timeout=60,300,900,4200",
         f"--build_event_json_file={output / 'bep.json'}", f"--execution_log_compact_file={output / 'test-exec.binpb.zst'}",
         f"--profile={output / 'test-profile.gz'}"]
-    write_json(output / "command.json", [build, test])
+    steps = (("build", build), ("test", test))
+    if selection == "single":
+        steps = (("test", ["bazel", "test", *common, f"--jobs={jobs}", f"--target_pattern_file={patterns}", "--keep_going",
+            "--nobuild_tests_only", "--build_tag_filters=-manual", *test[test.index("--test_tag_filters=-manual"):]]),)
+    write_json(output / "command.json", [command for _, command in steps])
     phases = {"selection": selection, "jobs": int(jobs), "base": base, "cpus": os.cpu_count(), "steps": []}
+    ended = threading.Event()
+
+    def sample():
+        with (output / "samples.jsonl").open("a") as samples:
+            while True:
+                root = os.statvfs("/")
+                samples.write(json.dumps({"at": time.time(), "disk_free": root.f_bavail * root.f_frsize, "inodes_free": root.f_favail,
+                    "load": os.getloadavg()[0], "cpu": Path("/proc/stat").read_text().split("\n", 1)[0],
+                    "memory": Path("/proc/meminfo").read_text().split("\n", 3)[2]}) + "\n")
+                samples.flush()
+                if ended.wait(2):
+                    return
+
+    sampler = threading.Thread(target=sample)
+    sampler.start()
     status = 0
-    for name, command in (("build", build), ("test", test)):
+    for name, command in steps:
         began = time.time()
         with (output / "bazel.log").open("ab") as log:
             process = subprocess.Popen(command, cwd=checkout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
@@ -171,6 +190,8 @@ def run(args):
         write_json(output / "phases.json", phases)
         if status and name == "build":
             break
+    ended.set()
+    sampler.join()
     for log in Path(logs).rglob("test.*"):
         if "layout_shard" in str(log) and log.is_file():
             kept = output / "layout" / log.relative_to(logs)
