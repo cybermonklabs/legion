@@ -48,15 +48,8 @@ a Kubernetes Deployment's `strategy: Recreate`, which `envoy-infra:gcp:Dispatch`
 a deployment running more than one replica, which rolls, is scaled to zero first, as for [migration `0117`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/0117_architecture_sources_per_repo.up.sql).
 The compose auto-deployer stops the old container before it starts the new one.
 Releases after this one roll again.
-A rollback to an earlier release brings the same hazard back, the other way:
-a tab still open, and every `dispatch` client, which sends a failed write again under its key and asks nothing first, retry a write whose answer was lost against the earlier server, which runs it again.
-Fix forward instead; if you must roll back, stop this release first, knowing a write in flight at that moment may land twice.
-A rollback to a build whose keyed layer passes a caller it cannot resolve on to the handler, rather than answering that caller itself, brings the double write back too, for every `dispatch` client that sends a failed write again with no `/healthz` read (`packages/envoy-client/README.md`), for as long as that build serves:
-that build can run a keyed write with no key, so a write whose answer was lost, sent again under its key, can land twice.
 Do not roll Dispatch back past `legion-envoy-v51.5.9`, the deployment's rollback floor: an earlier release reads tables that migration `20261228100954_drop_finished_fill_tables` drops, so on this schema it does not start or never becomes ready.
 The floor also carries the keyed layer that answers an unresolved caller itself (cybermonklabs/legion#4350), the owner lock protocol and the dependency lock on priority writes; fix forward instead.
-Once `0141_drop_broadcast_idempotency_keys` has applied, a rollback past this release also loses broadcasts:
-the earlier build's broadcast send reads and writes the table `0141` drops, so every broadcast send fails while the rest of that build keeps working.
 A tab opened before the deploy needs a reload:
 `GET /api/v1/events` is gone, so it shows `Live updates unavailable`, and its broadcast body still carries `idempotency_key`, which this release refuses by name (`400 INVALID_JSON`, "idempotency_key is the Idempotency-Key header, not a body member"), so that tab sends no broadcast until it reloads.
 
@@ -534,7 +527,6 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The attested task's pull request and its `read_head` identify where a pass counts; a client that does not know the pull request uses the unnamed route.
   The attestation read keeps each source's pull request but can show a failure or a reviewer's read from another source whose attempt, then entry, is equal to or greater than the record's.
   Only a correction of that run withdraws its failure from other sources; a pass on a newer run does not.
-  Once a writer uses the named route, do not roll Dispatch back to a build without it: that build cannot read named evidence or keep the runs that revoke earlier passes.
 
 - An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
@@ -632,7 +624,6 @@ So for each surface the two builds share, this is what build N+1 may change whil
   - The roll from 15 to 16.
     During the roll from 15 to 16, every document editor is read-only: while one process registers 16/16 and another 15/12, no page meets the fleet's bounds (Stored documents: the document socket, below), so every page of every document is read-only on every process until the last process of 15 stops, and writable again once every process runs 16.
     A later roll between builds of 16 adds no such freeze.
-    After a rollback to 15, a page loaded at 16 stays read-only until it is reloaded, and a reload does not lift the refusal of a document that holds content 15 does not read (`409 DOC_NEWER_CONTENT`).
 
   - Elements creatable from version 19.
     A write on version 19 or later may add each of these five elements to a document that holds none.
@@ -649,18 +640,15 @@ So for each surface the two builds share, this is what build N+1 may change whil
     Version 16 creates `skills` and `docs` and moved `plan_role` and `ci_repo` from being creatable at 16 to 17, because that release writes neither.
     Version 17 adds `issue`, read from 17, and moved `plan_role` and `ci_repo` from 17 to 18, and version 18 adds `branches`, read from 18, and moved `issue`, `plan_role` and `ci_repo` from 18 to 19, because neither release writes any of them, so neither makes anything creatable.
 
-  - The migrations, the rollback and the roll.
+  - The migrations and the roll.
     Migration `20261212000635` moved `size` from being creatable at 16 to 19, because no build before this raise writes it in the integer form: such a build writes a size as the release before does, its count followed by `m` (Task attributes, above).
     [Migration `20261220103500`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261220103500_graph_supertags_version_19.up.sql) moves every block type from 18 to 19, when all five become creatable.
-    A rollback is the image alone: the nodes, their tuples and the migration record stay, a build of 18 reads every document this build writes, since it reads all five, refuses again a write that first introduces `plan_role`, `ci_repo`, `branches` or `issue`, and writes a size as the release before does.
-    This build serves only once production serves `legion-envoy-v40.3.0` or a later release, so a rollback reaches a build of 18 that writes and reads sizes as F0 does: `legion-envoy-v37.0.0` reads a size only in its hours-and-minutes grammar, which the plain count this build writes (`size="90"`) does not match, so a task this build sized would fail its read there.
     The roll from 18 to 19 makes no page read-only: a process of 19 registers 19/18, a process of 18 registers 18/16, and each page's R is at most every live process's V and at most the highest R among them, and each page's V at least every live process's R (Stored documents: the document socket, below).
     The roll from 19 to 20 leaves the creation version at 18.
     Both builds can edit existing documents that do not carry `pull_request` or `attests`.
     [Migration `20261222142100`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261222142100_graph_supertags_plan_task_workspace.up.sql) follows the raises to 20 (`20261222135642`) and 21 (`20261222135742`): it adds `plan_task`'s `workspace`, read from 22, moves every block type from 21 to 22, and moves the creation those raises staged at 22: `pull_request` to 23, and `attests`, `workspace` and the issue-tree form of `needs` to 24.
     The three at 24 are provisional: each moves to the writer raise that lands with the daemon release that reads it, and a later unrelated raise moves each still-staged element's creation to its own version plus one.
-    The way back is the migration's down file, which leaves the schema a reader reads as `20261222135742` left it, appending tuples and deleting no node or tuple, run with a delete of version `20261222142100` from `schema_migrations` in one transaction.
-    A rollback of the image alone also serves: a build of 19, 20 or 21 installs the store's schema at its own version, without what it does not read, reads and writes every document that holds none of that, and answers `409 DOC_NEWER_CONTENT` for a document that holds it; no build before 23 creates `pull_request`, and none before 24 creates `attests`, `workspace` or an issue-tree need, outside a test process, so no document a deployment serves holds one before then.
+    No build before 23 creates `pull_request`, and none before 24 creates `attests`, `workspace` or an issue-tree need, outside a test process, so no document a deployment serves holds one before then.
     The roll from 21 to 22 makes no page read-only: a process of 22 registers 22/18, since it creates no element that 21 does not, and a process of 21 registers 21/18.
 
   - An element stays readable while stored documents may hold it: no release removes a readable element from the manifest.
@@ -710,7 +698,6 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This release reads both forms and writes whole rows only, as every build before it does.
   Every process of this release records that it reads delta rows in a registration table of its own, `server_process_version_forms`, keyed by its instance, with no foreign key: `version_forms = 2` (`processes.VersionForms`, migration `20261222010750_server_processes_version_forms`), written in the statement that writes its `server_processes` row and deleted with that row; a process of an earlier build writes no row there.
   Neither migration takes a lock on `artifact_versions` or `server_processes`: each creates a table of its own and alters no existing one, and a foreign key to either table would take `SHARE ROW EXCLUSIVE` on it, which waits behind the previous release's readers.
-  Once any build has written a delta row, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it (`internal/dispatch/files/backfill.go`, `nextVersion`).
   The two-build test reads every version the previous release wrote back through this release as the previous release answered it, and each build reads every version the other writes (`twobuild_versions_test.go`).
 
 - **NATS.**
@@ -772,10 +759,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Each process registers how it reads the keyword table's issue versions in `server_process_keyword_spec_vectors`, keyed by its instance (migration `20261202072449_search_text_versions_spec`): this build registers 1 (`processes.KeywordSpecVectors`) and reads a version that stores its spec's vector once whole, through `store.TextVersions`.
   A process with no registration row, or a row at 0, counts as an earlier build that reads the stored vector as the version's whole one, which ranks its spec words at 0 and misses its phrases.
   So while a process registered at 0 has heartbeated within `store.OwnerLockLegacyWindow` (`processes.EarlierKeywordSpecVectors`), the keyword fill's pass narrows no version, and no process of this build narrows again until none has.
-  Before a rollback to a build before this release, first start a process of the target build, whose registration at 0 holds the narrowing pass, or stop every process.
-  Then run `envoy-dispatch keyword-versions-restore`, which writes every narrowed version whole again and deletes every mark, and roll back only once it reports none left: exit 0 and `failed=0`.
-  A batch writes nothing while a live process of this build serves with no earlier-build process in the fleet, since its pass would narrow the restored rows again.
-  The [spec-vector migration header](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261202072449_search_text_versions_spec.up.sql) owns the full rollback procedure.
+  `envoy-dispatch keyword-versions-restore` writes every narrowed version whole again and deletes every mark.
+  Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
   A fill of a build before this release that finds the event log reset empties the keyword table and its cursor row and fills them again, and leaves the marks, which it knows nothing of; the cursor row it writes takes a new token (`search_text_versions_fill.token`), and a mark counts only while it carries the cursor row's token, so this build reads each row under such a mark whole as it stands, and deletes those marks at its pass's next hold and in the restore.
 
 - **Board moves between equal neighbours.**

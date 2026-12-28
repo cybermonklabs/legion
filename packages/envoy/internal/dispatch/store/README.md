@@ -528,7 +528,7 @@ A pass stopped before its fill finished drops no version; every tick after the f
 `DISPATCH_TEXT_TREE_FILL=off`, read once at boot, defers both: the process takes no lease of the fill's, stores no tree of the fill's, drops none and moves no cursor, and logs `dispatch: the display tree fill is deferred; this process fills and drops no display tree` once (`setting=DISPATCH_TEXT_TREE_FILL value=off`).
 A process started later with the setting `on`, or unset, takes the pass up past its last key.
 A read never waits on the fill, on or off: a text with no tree at the version the reading build runs at is read from its markdown on the request, answered, and its tree stored after the answer.
-Each of the three partitioning migrations has a `.down.sql` that restores the schema from before its own up file, so a rollback runs them in the order `20261221081302`, `20261221081301`, `20261221081300`: the first takes `text_trees` back to the plain table with `text_trees_legacy_versions` validated, the second makes that check `NOT VALID` again, reading no row, and the third drops it.
+Each of the three partitioning migrations has a `.down.sql` that restores the schema from before its own up file, so undoing the partitioning runs them in the order `20261221081302`, `20261221081301`, `20261221081300`: the first takes `text_trees` back to the plain table with `text_trees_legacy_versions` validated, the second makes that check `NOT VALID` again, reading no row, and the third drops it.
 None deletes a row of `schema_migrations`.
 A revert of INFRA-9244 keeps the three up files, since the edit check refuses a head that drops a landed version, and ships one forward migration, above every other, whose text is the three down files in that order (not one migration per file, which could stop part-way or run out of order); `20261221081302`'s header gives what it does in each state of `text_trees`.
 A rollback that ran M3's file and not M1's leaves `text_trees` plain with the check: validated after M3's file alone, `NOT VALID` after M3's and M2's; M2's and M1's files alone change nothing on the partitioned table.
@@ -797,21 +797,6 @@ The release that drops it deploys in this order:
    Unknown or contradictory state stops the release.
 
 3. While the release rolls out, no controller template or rollback target names a build before the reader release.
-
-A rollback onto the release before this one needs nothing: that release neither reads nor builds the graph.
-A rollback onto a build before that release needs the graph back first, since that build's search at a past time walks it and, without it, reads and sorts every comment and document vector:
-first replace every process of this release with the release before it, since a process of this release whose roles include `worker` drops the graph again;
-then drop whatever graph of that name stands and build it again concurrently, neither of which holds off a read or a write;
-then start the earlier build only once the catalog reads the graph valid, ready and live (`pg_index`).
-The drop comes first whatever stands: a graph this release has not dropped yet has had no index cleanup since 2026-12-13, so an HNSW walk over it fails, and a drop or build cut short leaves it not valid, which `create index … if not exists` would leave as it is.
-
-```sql
-drop index concurrently if exists public.embeddings_cosine;
-create index concurrently embeddings_cosine on public.embeddings
-  using hnsw (embedding vector_cosine_ops) where embedding is not null;
-```
-
-Run each statement on its own, such as one `psql -c` each: psql runs a `-c` string of several statements in one transaction, which a concurrent drop or build refuses.
 
 ### Retire the narrow Inbox indexes
 

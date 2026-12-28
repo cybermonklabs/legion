@@ -803,18 +803,6 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
-filegroup(
-    name = "dispatch_build_prepare",
-    srcs = [
-        "build-dispatch-build.sh",
-        "dispatch-build-prepare.sh",
-        "newest-public-release.sh",
-    ],
-    visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
-    ],
-)
-
 exports_files(
     ["dispatch-build-test.sh"],
     visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],

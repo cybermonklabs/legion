@@ -1344,10 +1344,6 @@ release posts verdicts. Like every decision over the fleet, the agreement counts
 past the [registry's live window](/legion/dispatch/reference/limits/) as gone, so a server of the
 earlier release that falls silent and serves again after the cutover answers no rank either.
 
-A rollback to the earlier release runs migration
-`20261207062052_project_rank_orders_one_board_order`'s rollback script first, which puts every
-project on `board_rank_alone` and narrows the check ([Migrations](#migrations)).
-
 ## HNSW heap freezing
 
 Dispatch freezes HNSW-indexed heaps before wraparound autovacuum is due, with index cleanup disabled.
@@ -1435,9 +1431,8 @@ The fold reads only the 14,210 oldest of those rows, through `embeddings_write_c
 So the last two hours keep a row for each write statement and class, and once the sweep has caught up, each older hour holds one row for each class.
 Only the sweep reads the table among the server's code; the hourly read above is an operator's.
 It is a new-table migration: the release before it neither reads nor writes the table, and the triggers are the table's, so from the coverage start the release before's writes are counted too while it serves beside this one.
-A rollback to a release before this one leaves the triggers, the function and the table in place and takes no lock on `embeddings`: that release's writes still succeed and are counted, and nothing folds or deletes the rows until this release serves again, when its sweep folds that backlog at most 10,000 rows a pass.
 `20261224022140_embeddings_write_counts.down.sql` removes the counts altogether, by hand: it drops the triggers, the function and the table, and deletes the migration's row of `schema_migrations`, so the next boot of a build that holds the migration applies it again and its sweep installs the triggers.
-Dropping a trigger takes `ACCESS EXCLUSIVE` on `embeddings`, so the script sets a `lock_timeout` of 500 ms and gives up with "canceling statement due to lock timeout" behind any lock, a vacuum to prevent wraparound among them, and the operator runs it again once that ends; it is no part of a rollback.
+Dropping a trigger takes `ACCESS EXCLUSIVE` on `embeddings`, so the script sets a `lock_timeout` of 500 ms and gives up with "canceling statement due to lock timeout" behind any lock, a vacuum to prevent wraparound among them, and the operator runs it again once that ends.
 
 ## Migrations
 
@@ -1496,13 +1491,14 @@ A step-off server's `/readyz` names each one's migration until it is built.
 While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
 A failed build in a step-off server leaves its migration pending and does not prevent the other builds.
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
-Before rolling back to a release that builds them at startup, wait until all their migration versions are recorded.
 
 This version reads what ten one-time fills of earlier releases wrote as complete, runs none of them, and drops the tables that recorded them.
 Before you upgrade a database that still has those tables, run this query on it.
 If it does not answer `0`, run `legion-envoy-v51.1.1` on the database until it does: that release still runs the fills, and it starts with or without `pg_textsearch`.
 A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
 A failed query does not confirm completion: before `legion-envoy-v51.1.1`, some of the tables may not exist yet.
+A release before `legion-envoy-v51.5.9` still reads the tables after its fills have finished, so its searches fail once this version's `migrate` has dropped them.
+Stop that release before you run `migrate`, or roll out `legion-envoy-v51.5.9` in between: it reads none of the tables and keeps them.
 The migration that drops the tables does not check the fills.
 If a release that drops them has already run on unfinished fills, no release can finish the fills there: go back to the backup from before the upgrade.
 A backup taken before the fills finished needs `legion-envoy-v51.1.1` first too, and the auto-deployer starts the newest image without asking.
@@ -1674,20 +1670,10 @@ server ignores a write's `Idempotency-Key`, so while both run a write whose answ
 run once by each: the page and the `dispatch` command both retry such a write, and its retry can
 reach the other version. At one replica the Deployment's `Recreate` already stops the old pod
 first; above one replica, scale to zero before the new version starts. Releases after it roll
-again. Rolling it back brings the hazard back the other way: a tab still open, and every
-`dispatch` client, which sends a failed write again under its key and asks nothing first, retry a
-write whose answer was lost against the earlier server, which runs it again. So fix it forward,
-as above; if you must roll back, stop this version first, knowing a write in flight at that
-moment may land twice. Rolling back to a build whose keyed layer passes a caller it cannot
-resolve on to the handler, rather than answering that caller itself, brings the double write back
-too, for as long as that build serves: a `dispatch` command that sends a failed write again
-without reading `/healthz` can have that build run it once with no key and again under its key.
+again.
 Do not roll Dispatch back past `legion-envoy-v51.5.9`, the rollback floor: an earlier release reads
 tables that this version drops, so it does not start or never becomes ready. Fix forward instead.
-Once a later release has dropped the broadcast send's old key table (migration `0141`),
-rolling back past this version also stops broadcasts: the earlier version's broadcast send reads and
-writes that table, so every broadcast send fails while the rest of that version keeps working. A tab opened
-before the deploy needs a reload: its event route is gone and it shows
+A tab opened before the deploy needs a reload: its event route is gone and it shows
 **Live updates unavailable**, and its broadcast body still carries a field the new server refuses.
 
 From that release on, every page write that could otherwise happen twice carries an `Idempotency-Key`.
@@ -1725,8 +1711,7 @@ each eligible ready upper layer that lends its delivery rank to an open lower pu
 index on `lower_issue` serves `POST /api/v2/delivery-rank`, which reads the lending of the issues
 it ranks. The table declares no foreign key, so a pass's write takes no lock on `issues` or
 `projects`, and the read answers a row only where the caller may read both of its issues. The
-earlier release neither reads nor writes the table, so the two roll side by side, and rolling
-back past it is an image rollback alone.
+earlier release neither reads nor writes the table, so the two roll side by side.
 
 Migration `20261207062052_project_rank_orders_one_board_order` widens the check on
 `project_rank_orders.rank_order` to take `one_board_order` beside `priority_first` and
@@ -1745,44 +1730,11 @@ the table takes and narrows nothing, so the earlier release serves beside this o
 rolls: that release writes no value, since its create's row holds the column's default, null, and
 reads the two values it knows, which the check still takes.
 
-Before rolling Dispatch back to the release before this one, run
-`20261207062052_project_rank_orders_one_board_order.down.sql` by hand. It is one statement, so one
-transaction, and it first takes ACCESS EXCLUSIVE on `project_rank_orders` under a five-second
-`lock_timeout`, so no project create inserts its row between its steps; a wait past that fails it,
-changing nothing, and it is run again. It drops the default the cutover set, so a project created
-after it holds null, as the earlier release creates it; stores `board_rank_alone` wherever a row
-holds `one_board_order`; inserts a row holding `board_rank_alone` for each project that has none,
-reading `projects` with a reader's ACCESS SHARE alone; and narrows the check back to
-`priority_first` and `board_rank_alone`. It keeps the version's row, so the narrowed check and that
-row are the rollback's record. So the earlier release ranks every project that exists by board rank
-alone, within each project. The script does not undo the cutover: a project that ranked
-`priority_first` before the cutover ranks `board_rank_alone` after the rollback.
-
-A server of this release that still serves tries the cutover again at the announcer's next pass,
-every five seconds, and the narrowed check refuses it: the cutover reads the check from the
-catalog once it holds its lock, and its whole transaction rolls back. A server of this release that
-restarts after the script applies nothing at its boot, since the version is recorded, so its
-cutover is refused too: the rollback holds across restarts of that build while the fleet's latest
-announced agreement is on it. The earlier release boots on the version's row, a version it does
-not hold, as on every database a later release migrated. Once the earlier release has served alone
-and announced its build, the fleet's next agreement on a build of this release widens the check
-again and makes the cutover again. Any other build's agreement ends the hold the same way, so
-deploying another build of this release after the script, rather than the earlier release, rolls
-forward.
-
-Run the script only while one build serves, the build `/healthz` reports as `fleet_commit`. During
-a roll between two builds of this release, the latest announced agreement is on the older build,
-so once the newer build serves alone, its first agreement ends the hold: it widens the check and
-makes the cutover again in the middle of the rollback.
-
-If the build that served when the script ran keeps serving, or restarts, and no other build
-follows it, the hold does not end on its own: every announcer pass that holds the announcer's lock
-finds the fleet agreeing on that build, is refused and rolls back. So a server restarted on that
-build records no fleet build, and its `/healthz` reports `fleet_commit` as `null` until one of its
-passes finds another server holding the announcer's lock, which at one copy never happens. To end
-the hold, deploy another build: the earlier release, which completes the rollback, or another build
-of this release, which rolls forward. Or roll forward on the same build: from a checkout of this
-release, run the migration's `.up.sql` by hand,
+A database on which someone ran the migration's `.down.sql` holds the narrower check, so every
+announcer pass that finds the fleet agreeing on the build that served then fails to make the
+cutover and rolls back, and a server restarted on that build reports `fleet_commit` as `null` on
+`/healthz`. Deploy another build, or run the migration's `.up.sql` by hand from a checkout of the
+build that serves:
 
 ```sh
 PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
@@ -1790,8 +1742,7 @@ PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
   -f packages/envoy/internal/dispatch/store/migrations/20261207062052_project_rank_orders_one_board_order.up.sql
 ```
 
-which widens the check as the cutover's own widening does, so the announcer's next pass makes the
-cutover again.
+The next announcer pass then makes the cutover.
 
 ## The HTTP API
 
