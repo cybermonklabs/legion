@@ -930,6 +930,72 @@ test("a spec node shows the decisions that shaped it at every version", async ({
     const agentQuote = firstLineOf(/^#{1,6} +(.*)/u.exec(opening)?.[1] ?? opening).line;
     expect(agentQuote, "the seed holds no agent's decision to quote").not.toBe("");
 
+    test.setTimeout(290_000);
+    const look = async (held: string | undefined, name: string): Promise<Set<string>> => {
+      const probe = await page.context().newPage();
+      const asked = new Set<string>();
+      const wanted = (url: URL) =>
+        url.pathname.startsWith("/api/v1/") || /markdown|serializer|engine/u.test(url.pathname);
+      probe.on("request", (request) => {
+        const url = new URL(request.url());
+        if (request.method() === "GET" && wanted(url)) asked.add(url.pathname + url.search);
+      });
+      await probe.addInitScript(() => {
+        const seen: Record<string, { frames: number; pending: number; visible: number }> = {};
+        (window as any).__bare = seen;
+        const step = () => {
+          const body = document.querySelector("[data-spec-body]");
+          if (body !== null) {
+            const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+              const text = (node as Text).data;
+              const at = text.search(/dispatch:\/\/|:::/u);
+              if (at === -1) continue;
+              const key = text.slice(Math.max(0, at - 30), at + 90);
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              const box = range.getBoundingClientRect();
+              const parent = node.parentElement;
+              const style = parent === null ? undefined : getComputedStyle(parent);
+              seen[key] ??= { frames: 0, pending: 0, visible: 0 };
+              seen[key].frames += 1;
+              if (parent?.closest("[data-markdown-pending]") != null) seen[key].pending += 1;
+              if (box.width > 1 && box.height > 1 && style?.visibility !== "hidden" && parent?.closest(".sr-only, [hidden]") == null) {
+                seen[key].visible += 1;
+                (window as any).__bareSeen = true;
+              }
+            }
+          }
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      });
+      if (held !== undefined) {
+        await probe.route(
+          (url) => url.pathname + url.search === held,
+          async (route) => {
+            await new Promise((resolve) => setTimeout(resolve, 3_000));
+            await route.continue().catch(() => undefined);
+          }
+        );
+      }
+      const shot = probe
+        .waitForFunction(() => (window as any).__bareSeen === true, undefined, { timeout: 5_500 })
+        .then(() => probe.screenshot())
+        .then((body) => test.info().attach(`bare-${name}`, { body, contentType: "image/png" }))
+        .catch(() => undefined);
+      await openPreset(probe, seeded.key, "spec").catch((error) => console.log(`LOOK665 ${name} open: ${String(error).slice(0, 160)}`));
+      await probe.waitForTimeout(held === undefined ? 2_000 : 1_500);
+      const found = await probe.evaluate(() => JSON.stringify((window as any).__bare));
+      console.log(`LOOK665 ${name} held=${held ?? "nothing"} ${found}`);
+      await probe.close();
+      await shot;
+      return asked;
+    };
+    const asked = await look(undefined, "none");
+    console.log(`LOOK665 asked ${asked.size} ${[...asked].join(" ")}`);
+    let turn = 0;
+    for (const held of asked) await look(held, String((turn += 1)));
     const traffic = watchApiRequests(page);
     await openPreset(page, seeded.key, "spec");
     const body = issuePage(page).locator("[data-spec-body]");
