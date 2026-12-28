@@ -1,0 +1,77 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "catchup",
+    srcs = [
+        "attendance.go",
+        "heartbeat.go",
+        "logins.go",
+        "metrics.go",
+        "record.go",
+        "service.go",
+        "settings.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/catchup",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/serviceboot",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natsurl",
+        "//packages/envoy/presence",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "catchup_test",
+    size = "small",
+    srcs = [
+        "attendance_live_test.go",
+        "attendance_test.go",
+        "export_test.go",
+        "heartbeat_live_test.go",
+        "heartbeat_test.go",
+        "lifecycle_live_test.go",
+        "login_life_live_test.go",
+        "record_live_test.go",
+        "renewal_live_test.go",
+        "rig_test.go",
+        "rights_live_test.go",
+        "settings_test.go",
+    ],
+    embed = [":catchup"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/presence",
+        "@com_github_nats_io_jwt_v2//:jwt",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "catchup_natslive_test",
+    size = "small",
+    of = "catchup_test",
+    deadline = 60,
+    tag = "natslive",
+)

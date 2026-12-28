@@ -46,17 +46,13 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([
 			instances = append(instances, PresenceEntry{ClientInstanceID: id, InstanceMissing: missing})
 		}
 	}
-	legacy, err := conn.JetStream(nats.APIPrefix(prefix))
+	messages, err := lastMessages(ctx, js, op, keys)
 	if err != nil {
-		return nil, failure(op, err, nil, nil)
-	}
-	messages, err := leaderMessages(ctx, legacy, keys)
-	if err != nil {
-		return nil, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
+		return nil, err
 	}
 	entries := make([]PresenceEntry, 0, len(keys))
 	for i, message := range messages {
-		if message == nil || message.Header.Get(kvOperationHeader) != "" || message.Header.Get(jetstream.MarkerReasonHeader) != "" {
+		if message == nil || removed(message) {
 			continue
 		}
 		entry := instances[i]
@@ -65,6 +61,10 @@ func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([
 	}
 	slices.SortFunc(entries, func(a, b PresenceEntry) int { return cmp.Compare(a.Revision, b.Revision) })
 	return entries, nil
+}
+
+func removed(message *nats.RawStreamMsg) bool {
+	return message.Header.Get(kvOperationHeader) != "" || message.Header.Get(jetstream.MarkerReasonHeader) != ""
 }
 
 func withinDefault(ctx context.Context, js jetstream.JetStream) (context.Context, context.CancelFunc) {
@@ -76,6 +76,20 @@ func withinDefault(ctx context.Context, js jetstream.JetStream) (context.Context
 }
 
 const leaderGetsInFlight = 32
+
+func lastMessages(ctx context.Context, js jetstream.JetStream, op string, subjects []string) ([]*nats.RawStreamMsg, error) {
+	conn, prefix := js.Conn(), apiPrefix(js.Options())
+	before := conn.LastError()
+	legacy, err := conn.JetStream(nats.APIPrefix(prefix))
+	if err != nil {
+		return nil, failure(op, err, nil, nil)
+	}
+	messages, err := leaderMessages(ctx, legacy, subjects)
+	if err != nil {
+		return nil, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
+	}
+	return messages, nil
+}
 
 func leaderMessages(ctx context.Context, legacy nats.JetStreamContext, subjects []string) ([]*nats.RawStreamMsg, error) {
 	messages := make([]*nats.RawStreamMsg, len(subjects))

@@ -1,0 +1,16 @@
+# nats-catchup-answer-for-a-google-account: an entry of catchup-answer may name a Google service account, where both logins of the read service take a Kubernetes ServiceAccount alone.
+# package: ./internal/cipher/config/
+# must fail: TestParseNATSServicesReadsBothKindsOfTheReadServiceForOneAccount
+# package: ./internal/cipher/natscallout/
+# must fail: TestOnlyTheReadServicesTokenGetsItsLoginsAndNoOther
+--- a/packages/envoy/internal/cipher/config/nats_services.go
++++ b/packages/envoy/internal/cipher/config/nats_services.go
+@@ -56,7 +56,7 @@
+ func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
+ 
+ func (kind NATSServiceKind) RequiresKubernetes() bool {
+-	return kind == NATSProofFrontier || kind == NATSCaptureRead || kind == NATSCatchupStore || kind == NATSCatchupAnswer
++	return kind == NATSProofFrontier || kind == NATSCaptureRead || kind == NATSCatchupStore
+ }
+ 
+ func onlyOne(kind NATSServiceKind) bool {

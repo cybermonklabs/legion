@@ -9,11 +9,13 @@ go_library(
         "errors.go",
         "presence.go",
         "read.go",
+        "service_record.go",
         "stop.go",
     ],
     importpath = "github.com/sjawhar/envoy/presence",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -24,9 +26,12 @@ go_library(
 go_test(
     name = "presence_test",
     srcs = [
+        "absence_known_test.go",
         "read_test.go",
         "refused_test.go",
         "rig_test.go",
+        "service_record_test.go",
+        "service_write_test.go",
         "session_account_test.go",
         "stop_test.go",
         "write_test.go",

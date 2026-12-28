@@ -17,6 +17,7 @@ The module `github.com/sjawhar/envoy/infra` in `packages/envoy/infra` holds the 
 | `agent-secrets` | `cmd/cipher` | the Envoy image, and the `agent-secrets` archives of each `legion-envoy-v` release |
 | `agent-secrets-helper` | `cmd/cipher-helper` | the Linux `agent-secrets` archives of each `legion-envoy-v` release |
 | `event-jobs` | `cmd/event-jobs` | the Envoy image |
+| `envoy-catchup` | `cmd/catchup` | the Envoy image |
 | `envoy-merge-window` | `cmd/merge-window` | the merge window's image |
 | `envoy-infra` and `pulumi-resource-envoy-infra` | `infra/cmd/envoy-infra` and `infra/cmd/pulumi-resource-envoy-infra` | the archives of each `envoy-infra-v` release, from `.github/workflows/release-envoy-infra.yaml` |
 
@@ -594,6 +595,7 @@ A hold or a general value rests on at least one listed patched build, and a hold
 The rule is unset until the first hold, general value or minimum, and while it does not check a service, that service's check passes every hub and reads nothing.
 
 A service on the hub serves only while `bus.HubGate`'s `Serving` answers nil; each gate is made for one service and every connection it holds to the hub (`bus.NewHubGate(natsversion.ServiceFanOut, connections...)`), and a refusal wraps `natsversion.ErrHubNotFixed` for a build the rule does not pass, or `natsversion.ErrHubUnread` for a build it could not read or a gate with no connection.
+The read service's heartbeats have no gate, and `ARCHITECTURE.md` says why.
 `bus.NewHubGateForTest` is the same gate checking a rule a test gives, in place of the hub's own (`natsversion.CurrentHubRule`).
 A binary built with the tag `hubruletest` takes its hub rule from `ENVOY_TEST_HUB_RULE`, a `HubRule` as JSON such as `{"General":true,"Patched":[{"Version":"2.15.4","GitCommit":"abc1234"}]}`, logs that it did, and stops at its start on a value it cannot read or a rule no release may carry; a build without the tag has no such code, for a test that runs a service's built binary.
 The gate checks the server its connection is on, at start and again once a reconnect, or a client's replacement connection, puts it on another server; it reads no other server.

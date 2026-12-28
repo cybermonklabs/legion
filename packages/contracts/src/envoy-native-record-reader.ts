@@ -164,6 +164,14 @@ export class RecordReader {
   }
 }
 
+export function oneForm<T extends string>(r: RecordReader, forms: readonly T[], what: string): T {
+  const present = forms.filter((form) => r.has(form));
+  if (present.length !== 1) {
+    r.fail(`${what} of ${present.length === 0 ? "no form" : "more than one form"}`);
+  }
+  return present[0] as T;
+}
+
 export function encodeRecord(wire: Fields): string {
   return JSON.stringify(wire).replace(LINE_SEPARATORS, (separator) =>
     separator === "\u2028" ? "\\u2028" : "\\u2029"
