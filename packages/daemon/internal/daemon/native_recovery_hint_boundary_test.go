@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// servedEventsBoard counts how often each event of one issue's log is served to a history read.
 type servedEventsBoard struct {
 	*nativeStopBoard
 	issue  string

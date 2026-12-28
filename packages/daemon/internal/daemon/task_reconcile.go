@@ -883,9 +883,6 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 	return q.applyTaskLifecycle(ctx, snapshot, reopen.Hint, reopen.Change, reopen.Issue, false)
 }
 
-// missedStopScan is what the reads of one reconcile took from the issue's log: the sequence they
-// read through, and whether they took a hold that no later move of theirs resumed. A read split
-// around the hint takes the same stop and the same later move as one read of the same events.
 type missedStopScan struct {
 	through int64
 	took    bool
