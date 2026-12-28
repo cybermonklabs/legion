@@ -45,6 +45,8 @@ func keyedReplayInventoryExceptions() map[string]keyedReplayInventoryException {
 		"PUT /api/v2/credential-requests/{id}/state":            {sight: sightOpenOnly, reason: "Credential decisions belong to the broker; the route still refuses restricted members before replay."},
 		"POST /api/v2/machine-login-lookups":                    {sight: sightOpenOnly, reason: "The caller supplies a broker confirmation code; the route still refuses restricted members before replay."},
 		"PUT /api/v2/members/{email}":                           {sight: sightOpenOnly, reason: "Deployment membership metadata is served only while the caller passes the open-member gate."},
+		"POST /api/v2/members/{email}/passkey-links":            {sight: sightOpenOnly, reason: "The administrator is checked before replay and the invitation link is never kept in the request key."},
+		"DELETE /api/v2/members/{email}/passkey-set":            {sight: sightOpenOnly, reason: "The administrator is checked before replay and the empty revocation receipt contains no project content."},
 		"PUT /api/v2/settings/new-issue":                        {sight: sightOpenOnly, reason: "Deployment defaults are served only while the caller passes the open-member gate."},
 		"DELETE /api/v2/settings/new-issue":                     {sight: sightOpenOnly, reason: "The deployment-default removal receipt contains no project content."},
 		"POST /api/v1/me/inbox/read":                            {sight: sightFiltered, reason: "The caller's own read-mark counts remain kept; saved own-mark answers are not changed here."},
