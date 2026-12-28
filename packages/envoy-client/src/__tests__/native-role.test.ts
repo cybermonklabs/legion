@@ -717,6 +717,18 @@ describe("the host asks who has a role", () => {
     expect(rig.answer("read", { result: "no_lease" }).since()).toEqual(["holder no_lease"]);
   });
 
+  for (const [name, answer, told] of [
+    ["held", HELD, "told held"],
+    ["refused", refused("s2"), "told lost"],
+  ] as const) {
+    test(`a question during a claim goes out once the claim is ${name}`, () => {
+      const rig = new Rig().start().on({ kind: "who", ask: 1 });
+      expect(rig.since()).toEqual(["claim soft"]);
+      expect(rig.answer("claim", answer).since()).toEqual(expect.arrayContaining([told, "read"]));
+      expect(rig.answer("read", { result: "no_lease" }).since()).toContain("holder no_lease");
+    });
+  }
+
   test("after 5 seconds it is not known, also without a connection", () => {
     const rig = new Rig().on({ kind: "who", ask: 1 });
     expect(rig.wait(5 * SECOND).since()).toEqual(["holder not-known"]);

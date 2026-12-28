@@ -212,7 +212,6 @@ class Step {
         break;
       case "who":
         this.#set({
-          lease: { ...lease, check: true },
           questions: [
             ...this.#role.questions,
             { ask: event.ask, by: now + HOLDER_MS, asked: false },
@@ -429,8 +428,10 @@ class Step {
   }
 
   #callLease(): void {
-    const { up, ending, lease, mail, leaseWait, letGoBy } = this.#role;
+    const { up, ending, mail, leaseWait, letGoBy, questions } = this.#role;
     if (!up || !this.#canGo(leaseWait)) return;
+    const check = this.#role.lease.check || questions.some(({ asked }) => !asked);
+    const lease: Lease = { ...this.#role.lease, check };
     const settled = isSettled(this.#role) || this.#now >= letGoBy;
     const next: { lease: Lease; call?: LeaseCall; at?: number } =
       lease.open === undefined ? { lease, ...nextCall(lease, this.#now, settled) } : again(lease);
@@ -445,8 +446,7 @@ class Step {
     if (ending && call.verb !== "release" && !forReceipts) return;
     this.#set({ lease: sent(next.lease, call, this.#now) });
     if (call.verb === "read") {
-      const questions = this.#role.questions.map((question) => ({ ...question, asked: true }));
-      this.#set({ questions });
+      this.#set({ questions: questions.map((question) => ({ ...question, asked: true })) });
     }
     this.#set({ leaseWait: this.#send(this.#leaseRequest(call), leaseWait) });
   }
