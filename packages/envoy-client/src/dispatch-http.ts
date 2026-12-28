@@ -166,8 +166,9 @@ import type {
   MeInbox,
   MergeBotShadowV2,
   MergeBotStagingsV2,
+  NodeOperationsInput,
+  NodeOperationsWritten,
   PageOfArtifactV2,
-  paths as DispatchV2Paths,
 } from "@legion/contracts/dispatch-api-v2";
 import { holdSecret, holdUrlUserinfo, scrubError } from "@legion/contracts/held-secrets";
 import {
@@ -187,15 +188,6 @@ import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
-
-type ConversationOperationsPost = DispatchV2Paths["/api/v2/issues/{key}/node-operations"]["post"];
-
-export type ConversationNodeInput = NonNullable<
-  ConversationOperationsPost["requestBody"]
->["content"]["application/json"];
-
-export type ConversationNodesWritten =
-  ConversationOperationsPost["responses"][200]["content"]["application/json"];
 
 const DISPATCH_URL_SETTING = "the configured Dispatch URL";
 
@@ -2878,8 +2870,8 @@ export class DispatchClient {
 
   async applyConversationNodes(
     issue: string,
-    input: ConversationNodeInput
-  ): Promise<WithWriteRecipients<ConversationNodesWritten>> {
+    input: NodeOperationsInput
+  ): Promise<WithWriteRecipients<NodeOperationsWritten>> {
     return this.#write(
       "POST",
       ["api", "v2", "issues", await this.#resolveIssue(issue), "node-operations"],
