@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The committed `/api/v2` OpenAPI document (`schemas/dispatch-openapi-v2/`) lists 403
-  `THREAD_FORBIDDEN` only on the comment operations that still answer it, and no longer lists 503
-  `RECOVERY_UNREADABLE`, since Dispatch serves a comment with no issue and no document.
-time: 2026-12-27T22:45:00Z
-custom:
-  Issue: INFRA-9373

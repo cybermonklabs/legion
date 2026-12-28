@@ -429,7 +429,8 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 // TestTheEdgePassesADirectPostToItsOwnSession holds the edge's frame rule to a post to one
 // session, which Dispatch writes as a comment with no issue and no document
 // (directPostSession): its targeted comment.created frame on the session's own agent subject, in
-// either form, passes for each of the six frames of such a conversation - the post that starts it,
+// either form, and on its Dispatch form of no project, passes for each of the six frames of such a
+// conversation - the post that starts it,
 // a reply in it, a broadcast's copy and an Ask Rewrite side question, each under the header of its
 // stored event, a Define side question, which records no attempt and no event, under a header whose
 // id, seq and created_at are zero, and the attempt of a post carried over from a direct message,
@@ -447,7 +448,8 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 // them, or a topic of the edge's project, whether its envelope names the session's subject in either
 // form or that topic - each of the six is withheld as a frame the edge cannot place in a project;
 // a carried post's attempt to a role, on the role's subject, is withheld too. A direct message of
-// the release before direct posts and a comment of a listed project's issue still pass.
+// the release before direct posts and a comment of a listed project's issue still pass. A post handed over from the
+// session that it names passes on its successor's subject. The rule for private projects answers alike.
 func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
@@ -610,7 +612,8 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 		cases = append(cases,
 			verdictCase{frame.name + ", on the session's Dispatch form of no project", "notifications.dispatch.agent._." + payloadSession, post(frame.frame), framePasses()},
 			verdictCase{frame.name, own, post(frame.frame), framePasses()},
-			verdictCase{frame.name + ", on the session's new-form subject", contracts.AgentSubject("PRIV", payloadSession), post(frame.frame), framePasses()})
+			verdictCase{frame.name + ", on the session's new-form subject", contracts.AgentSubject("PRIV", payloadSession), post(frame.frame), framePasses()},
+			verdictCase{frame.name + ", on the session's Dispatch form of no project", "notifications.dispatch.agent._." + payloadSession, post(frame.frame), framePasses()})
 		for _, row := range withheld {
 			data := post(frame.frame, row.change)
 			if row.envelope != "" {
@@ -649,6 +652,40 @@ func TestTheEdgePassesADirectPostToItsOwnSession(t *testing.T) {
 					tc.subject, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
 			}
 		})
+	}
+	toOther := func(_ *model.Event, payload, delivery map[string]any) {
+		otherID, otherTarget := other, "session:"+other
+		payload["direct_session_id"], delivery["target"] = other, otherTarget
+		payload["mentions"] = []model.Mention{{Target: otherTarget, Delivery: "steer", SessionID: &otherID}}
+		payload["deliveries"] = []model.CommentDelivery{{CommentID: commentID, Target: otherTarget, Attempt: 1, Delivery: "steer", SessionID: &otherID, State: "sent"}}
+	}
+	for _, rule := range []struct {
+		name    string
+		verdict func(copyScope) frameVerdict
+	}{
+		{"the edge's rule", func(scope copyScope) frameVerdict { return edgeFrameVerdict(nil, projects, scope) }},
+		{"the rule for private projects", func(scope copyScope) frameVerdict {
+			return privateFrameVerdict(sessionScope{known: true, projects: []string{"INFRA"}},
+				func() ([]string, bool) { return projects, true }, scope)
+		}},
+	} {
+		for _, row := range []struct {
+			name, origin string
+			change       change
+			want         frameVerdict
+		}{
+			{"a post to the session", own, nil, framePasses()},
+			{"a post to another session", own, toOther, unread},
+			{"a post handed over from the session it names", contracts.LegacyAgentSubject(other), toOther, framePasses()},
+			{"a post handed over from a third session", contracts.LegacyAgentSubject("ses_third"), toOther, unread},
+		} {
+			t.Run(rule.name+": "+row.name, func(t *testing.T) {
+				if verdict := rule.verdict(copyScopeOf(payloadSession, own, row.origin, post(row.change))); verdict != row.want {
+					t.Errorf("verdict = {action %d, reason %q}, want {action %d, reason %q}",
+						verdict.action, verdict.reason, row.want.action, row.want.reason)
+				}
+			})
+		}
 	}
 }
 

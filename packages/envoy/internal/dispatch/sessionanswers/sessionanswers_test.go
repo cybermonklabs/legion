@@ -31,6 +31,7 @@ var legacyReader, commandReader = readerFlags{}, readerFlags{commandOutcomes: tr
 // tests, so the tests that clone it pay for none of its writes.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
+	storetest.SetDefaultDecorators(asof.Decorate)
 	os.Exit(storetest.MainEager(m, answersTemplate))
 }
 

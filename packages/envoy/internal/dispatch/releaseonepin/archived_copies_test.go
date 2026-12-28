@@ -14,7 +14,7 @@ import (
 
 func requireArchivedBaseCopies(t *testing.T, checkout, pin string) {
 	t.Helper()
-	const archiveName = "legion_release_one_base_31d2a5f8"
+	const archiveName = "legion_release_one_base_a08f6d92"
 	const helper = "packages/envoy-client/test/base-release-reader.ts"
 	helperCommit := regexp.MustCompile(`(?m)^export const BASE_RELEASE_COMMIT = "([0-9a-f]{40})";`).FindSubmatch(readRepositoryFile(t, helper))
 	if len(helperCommit) != 2 || string(helperCommit[1]) != pin {

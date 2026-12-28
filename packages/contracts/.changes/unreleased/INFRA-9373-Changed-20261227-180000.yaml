@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The descriptions of the search routes, in both Dispatch OpenAPI documents, and of the
-  `dispatch search` command say that a search at a past time finds issues and asks alone by meaning.
-  A post that was a message is a comment, and matches by its words.
-time: 2026-12-27T18:00:00Z
-custom:
-  Issue: INFRA-9373

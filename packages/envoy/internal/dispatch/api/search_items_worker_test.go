@@ -104,16 +104,25 @@ func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItem
 func startSearchItemsWorker(t *testing.T, database *store.Store) {
 	t.Helper()
 	wake := hubtest.Wakes(t, database, EventsChannel)[0]
-	ctx, stop := context.WithCancel(context.Background())
+	runUntilStopped(t, database, func(ctx context.Context, database *store.Store) {
+		RunSearchItemsWorker(ctx, database, wake)
+	})
+}
+
+func runUntilStopped(t *testing.T, database *store.Store, run func(context.Context, *store.Store)) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		RunSearchItemsWorker(ctx, database, wake)
+		run(ctx, database)
 	}()
-	testcleanup.Add(t, func() {
-		stop()
+	stop = func() {
+		cancel()
 		<-stopped
-	})
+	}
+	testcleanup.Add(t, stop)
+	return stop
 }
 
 func runWokenLoop(t *testing.T, build func(ctx context.Context) duty.WokenLoop) *dutytest.Run {
@@ -238,7 +247,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 // statement it sends and gives up a wait on a lock after 2 s, on a wake the test signals as the
 // listener hub does, and on a fake clock. Its boot pass finds the queue empty, sends one statement
 // and ends in a rest, holding no timer. An hour on its clock then sends nothing. Another
-// transaction then takes the lock every batch takes first (store's lockSearchItemsQuery), and a
+// transaction then takes the lock a batch takes before it reads (store's lockSearchItemsQuery), and a
 // wake runs one pass, which sends one statement and ends in a rest: a pass that waited on the lock
 // would fail at the lock_timeout and arm the worker's retry.
 //

@@ -93,7 +93,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			session = actor.Credential.Session
 		}
 		viewer := refs.Viewer{Human: human, Session: session, Origins: s.deps.Origins, Projects: seen, Documents: true}
-		if !resolved || viewerSeesEveryRow(seen) {
+		if !resolved || access.SeesEveryRow(seen) {
 			viewer.Projects = *model.ServerViewer
 		}
 		if id != "" {

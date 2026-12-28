@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  A mention in `CommentSchema` can carry `added_at`, the time of the edit that added it, absent on
-  one the comment was written with. A comment read can carry `moved`, true on a comment that was a
-  message. An older Dispatch sends neither, and no comment event carries either.
-time: 2026-12-27T10:15:00Z
-custom:
-    Issue: INFRA-9373

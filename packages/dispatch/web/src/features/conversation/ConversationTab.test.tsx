@@ -3413,7 +3413,7 @@ for (const location of ["root", "reply"] as const) {
     ["Use BTW instead", "btw"],
     ["Use Send instead", "steer"],
   ] as const) {
-    test(`${control} hands the focus on once its write lands`, async () => {
+    test(`${control} on the ${location} hands the focus on once its write lands`, async () => {
       const user = userEvent.setup();
       const stopFocusFixup = emulateChromiumFocusFixup();
       const id = location === "root" ? "delivery-root" : "delivery-reply";

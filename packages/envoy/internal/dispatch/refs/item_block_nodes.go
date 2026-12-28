@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareNodeKind("comment_block", resolvedKind(loadCommentBlockNodes))
+var _ = declareNodeKind("comment_block", resolvedKind(loadCommentBlockNodes).withAccess(itemBlockSourceReadable(ItemComment)))
 
 func loadCommentBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	return loadItemBlockNodes(ctx, q, who, ItemComment, kind, scopes, ids, nodes)
@@ -49,6 +49,11 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		maker = "coalesce(b.made_by, t.author)"
 	}
 	storedJoin, storedColumns, seen := visibleStoredKind(kind.BlockKind(), "b.node_id", "$3")
+	args := []any{ids, includeRemoved, VisibilityArg(who)}
+	readable, err := heldAccess(&args, who, kind.BlockKind(), "b.node_id", false)
+	if err != nil {
+		return nil, err
+	}
 	part := "''"
 	if kind == ItemAsk {
 		part = "b.type"
@@ -68,7 +73,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		left join artifacts a on a.id = t.artifact_id
 		`+storedJoin+`
 		where b.node_id = any($1) and ($2 or b.position is not null)`+owned+`
-		and `+seen, ids, includeRemoved, VisibilityArg(who))
+		and `+seen+readable, args...)
 	if err != nil {
 		return nil, fmt.Errorf("load %s block nodes: %w", string(kind), err)
 	}
@@ -119,7 +124,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	return blocks, rows.Err()
 }
 
-var _ = declareNodeKind("message_block", resolvedKind(loadMovedPostBlockNodes))
+var _ = declareNodeKind("message_block", resolvedKind(loadMovedPostBlockNodes).withAccess(movedPostBlockSourceReadable))
 
 func loadMovedPostBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	asked := make(map[string]string, len(ids))
@@ -266,6 +271,9 @@ func itemRemovedAtSQL(tables itemTables, item, block string) string {
 }
 
 func RemovedItemBlockNode(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, nodeID string, removedRevision int) (model.GraphNode, bool, error) {
+	if _, err := readerAccess(who); err != nil {
+		return model.GraphNode{}, false, err
+	}
 	blocks, err := itemBlockNodes(ctx, q, who, kind, []string{nodeID}, true, allScopes)
 	if err != nil || len(blocks) == 0 {
 		return model.GraphNode{}, false, err

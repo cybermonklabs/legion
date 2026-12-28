@@ -383,9 +383,9 @@ func ownerlessCommentOr(kind, owned, viewerParam string) string {
 	if kind != "comment" {
 		return owned
 	}
-	return `(case when item.issue_key is null and item.artifact_id is null then ` +
-		access.PartyClause(access.DirectPostPartiesSQL("item.id"), viewerParam) + ` else ` + owned + ` end)`
+	return access.CommentClause("item", owned, viewerParam)
 }
+
 func uuidRange(prefix string) (lower, upper string, ok bool) {
 	const canonical = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
 	if len(prefix) > len(canonical) {

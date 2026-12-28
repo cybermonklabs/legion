@@ -2569,15 +2569,15 @@ describe("executeDispatchTool", () => {
   test.each([
     ...notRun.map(
       ([code, refusal]) =>
-        ["dispatch_search", code, { query: "astrolabe" }, "/api/v1/search?", refusal] as const
+        ["dispatch_search", code, "/api/v1/search?", { query: "astrolabe" }, refusal] as const
     ),
     ...notRun.map(
       ([code, refusal]) =>
         [
           "dispatch_search",
           code,
-          { query: "astrolabe", kind: ["issue"] },
           "/api/v1/search/results?",
+          { query: "astrolabe", kind: ["issue"] },
           refusal,
         ] as const
     ),
@@ -2586,14 +2586,14 @@ describe("executeDispatchTool", () => {
         [
           "dispatch_api",
           code,
-          { path: "/api/v1/search?q=astrolabe" },
           "/api/v1/search?",
+          { path: "/api/v1/search?q=astrolabe" },
           refusal,
         ] as const
     ),
   ])(
-    "%s answered 503 %s asks once and does not advise trying again",
-    async (tool, code, args, route, refusal) => {
+    "%s answered 503 %s from %s asks once and does not advise trying again",
+    async (tool, code, route, args, refusal) => {
       const requests: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
@@ -5549,9 +5549,12 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test.each([true, false])(
-    "limits prints the server's bounds (ask-specific limits: %s)",
-    async (hasAskLimits) => {
+  test.each([
+    ["with", true],
+    ["without", false],
+  ] as const)(
+    "limits prints the server's bounds %s ask-specific limits",
+    async (_with, hasAskLimits) => {
       const requests: string[] = [];
       const bounds = {
         block_units: DISPATCH_BLOCK_UNITS,
@@ -14225,24 +14228,28 @@ describe("executeDispatchTool", () => {
   test.each([
     [
       "dispatch_artifact",
+      "project",
       { project: "CORE", name: "runbook.md", content: "# Runbook\n" },
       "/api/v1/projects/CORE/artifacts",
       true,
     ],
     [
       "dispatch_ask",
+      "project",
       { project: "CORE", artifact: "runbook-md", question: runbookQuestion },
       "/api/v1/artifacts/artifact-42/asks",
       true,
     ],
     [
       "dispatch_comment",
+      "project",
       { project: "CORE", artifact: "runbook-md", body: "Looks good." },
       "/api/v1/artifacts/artifact-42/comments",
       true,
     ],
     [
       "dispatch_suggest",
+      "project",
       {
         project: "CORE",
         artifact: "runbook-md",
@@ -14254,6 +14261,7 @@ describe("executeDispatchTool", () => {
     ],
     [
       "dispatch_doc_edit",
+      "project",
       {
         project: "CORE",
         artifact: "runbook-md",
@@ -14264,30 +14272,35 @@ describe("executeDispatchTool", () => {
     ],
     [
       "dispatch_doc_read",
+      "project",
       { project: "CORE", artifact: "runbook-md" },
       "/api/v1/artifacts/artifact-42/text",
       false,
     ],
     [
       "dispatch_read",
+      "project",
       { project: "CORE", artifact: "runbook-md" },
       "/api/v1/projects/CORE/artifacts/runbook-md",
       false,
     ],
     [
       "dispatch_ask",
+      "reference",
       { ref: "dispatch://CORE/artifact/runbook-md", question: runbookQuestion },
       "/api/v1/artifacts/artifact-42/asks",
       true,
     ],
     [
       "dispatch_comment",
+      "reference",
       { ref: "dispatch://CORE/artifact/runbook-md", body: "Looks good." },
       "/api/v1/artifacts/artifact-42/comments",
       true,
     ],
     [
       "dispatch_suggest",
+      "reference",
       {
         ref: "dispatch://CORE/artifact/runbook-md",
         quote: "draft",
@@ -14298,6 +14311,7 @@ describe("executeDispatchTool", () => {
     ],
     [
       "dispatch_doc_edit",
+      "reference",
       {
         ref: "dispatch://CORE/artifact/runbook-md",
         ops: [{ op: "replace", find: "draft", with: "final" }],
@@ -14305,7 +14319,7 @@ describe("executeDispatchTool", () => {
       "/api/v1/artifacts/artifact-42/edits",
       true,
     ],
-  ])("executes %s with a project document owner", async (tool, args, expectedPath, writes) => {
+  ])("executes %s with a document owner by %s", async (tool, _by, args, expectedPath, writes) => {
     const paths: string[] = [];
     const artifact = {
       id: "artifact-42",

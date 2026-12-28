@@ -88,7 +88,7 @@ func TestADirectPostNamesNoOwnedItem(t *testing.T) {
 
 // privateProject makes the project key, owned by alice and private, holding an issue with one
 // comment, whose id it answers: with it in the deployment every caller that does not see every row
-// is held to main's sight gate (viewerSeesEveryRow).
+// is held to main's sight gate (access.SeesEveryRow).
 func (rig *directPostRig) privateProject(t *testing.T, key string) string {
 	t.Helper()
 	if created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": key}, "alice"); created.Code != http.StatusCreated {

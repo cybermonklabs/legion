@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  The `dispatch_comment` spec takes `reply_to` alone as its owner, for
-  `dispatch comment --reply-to <id>` with no issue. The `dispatch_read` spec takes `comment`, a whole
-  comment id, alone, for `dispatch read --comment <id>`.
-time: 2026-12-27T18:30:00Z
-custom:
-  Issue: INFRA-9373

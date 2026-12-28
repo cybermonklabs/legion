@@ -532,12 +532,12 @@ envoy_bun_test(
         "//packages/contracts:srcs",
         "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
         "//packages/test-fixtures:srcs",
-        "@legion_release_one_base_31d2a5f8//:root_package_json",
-        "@legion_release_one_base_31d2a5f8//:srcs",
+        "@legion_release_one_base_a08f6d92//:root_package_json",
+        "@legion_release_one_base_a08f6d92//:srcs",
     ],
     deadline = 60,
     env = {
-        "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE_PACKAGE_JSON": "$(rlocationpath @legion_release_one_base_31d2a5f8//:root_package_json)",
+        "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE_PACKAGE_JSON": "$(rlocationpath @legion_release_one_base_a08f6d92//:root_package_json)",
     },
     reads = _RUNTIME_READS,
     script = None,
@@ -829,15 +829,6 @@ exports_files(
 exports_files(
     ["test/nats-server.ts"],
     visibility = ["//visibility:private"],
-)
-
-filegroup(
-    name = "changelog",
-    srcs = [".changie.yaml"] + glob(
-        [".changes/unreleased/**"],
-        allow_empty = True,
-    ),
-    visibility = ["//:__pkg__"],
 )
 
 all_files()
