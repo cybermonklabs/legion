@@ -36,9 +36,7 @@ type HubRule struct {
 	// every service the rule checks, and the list alone has the rule check no service: General or
 	// Hold says which it checks before Minimum is set.
 	Patched []HubBuild
-	// Marks name the other fixes each listed patched build carries, read by Carries. A mark names
-	// only a listed build, once, with distinct nonempty members (Invalid).
-	Marks []HubBuildMark
+	Marks   []HubBuildMark
 	// Refused are the versions of NATS releases whose fault cases show harm, refused whatever
 	// Minimum says. They set no rule of their own.
 	Refused []string

@@ -7,13 +7,11 @@ import (
 )
 
 // ConfAllowance names what PrepareConf resolves in memory where nats-server would read a file, for
-// an include, or the process environment, for a variable.
+// an include, or the process environment, for a variable. Includes holds the text of each file a
+// top-level include may name, and Variables the one variable the value at a dotted path may be,
+// each key of the path in lower case.
 type ConfAllowance struct {
-	// Includes maps each file name a top-level include may name to that file's text, which
-	// PrepareConf puts in the include's place.
-	Includes map[string]string
-	// Variables maps the dotted path of a value, each key in lower case, to the one variable that
-	// value may be.
+	Includes  map[string]string
 	Variables map[string]ConfVariable
 }
 
