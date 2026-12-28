@@ -274,11 +274,21 @@ func (r *walkRelayState) closes(mode walkMode, c *walkConsumer) {
 	r.open, r.raises = nil, raised(r.raises, raises)
 }
 
-func (o *walkOracle) starts(r *walkRelayState, a walkAnswer, pass walkPass, boundary uint64, gap bool) (wrong []string) {
+func (o *walkOracle) starts(r *walkRelayState, a walkAnswer, pass walkPass, boundary uint64, gap bool, raised []walkWriter) (wrong []string) {
 	r.closes(o.mode, a.ends)
 	base := a.reading
 	if r.started {
 		base = r.boundary
+	}
+	var raise []walkWriter
+	if !a.created && boundary > base {
+		raise = []walkWriter{{relay: pass.relay, run: pass.run, reading: a.reading, boundary: boundary}}
+	}
+	if !slices.Equal(raised, raise) {
+		wrong = append(wrong, fmt.Sprintf("the start wrote the raises %+v, want %+v", raised, raise))
+	}
+	if a.putsBack {
+		base = max(base, a.reading)
 	}
 	right := make([]uint64, len(r.raises))
 	for i, raise := range r.raises {

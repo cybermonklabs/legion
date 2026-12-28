@@ -72,6 +72,7 @@ type walkAnswer struct {
 	created  bool
 	given    bool
 	notFound bool
+	putsBack bool
 	reading  uint64
 }
 
@@ -378,7 +379,47 @@ func (w *walkWorld) missesCurrent(a *walkAnswer) {
 	}
 }
 
-func (w *walkWorld) restarts(pass *walkPass, replaces, awaiting bool, deletes walkDelete, end walkEnd) (a walkAnswer) {
+type walkRestart struct {
+	replaces bool
+	awaiting bool
+	updates  walkUpdate
+	deletes  walkDelete
+	end      walkEnd
+}
+
+type walkUpdate string
+
+const (
+	updateGone      walkUpdate = "is gone at an update"
+	updateMadeAgain walkUpdate = "is another process's new one at the second update"
+)
+
+func (w *walkWorld) recreatesGone(a *walkAnswer, call walkCall, deletes walkDelete, end walkEnd) {
+	gone := w.current
+	w.undead = nil
+	if deletes == deleteOutraced {
+		w.publish(w.consumer(w.name(), nil))
+		a.found(w.current)
+		a.ends, a.given = w.current, true
+		return
+	}
+	a.none(w.pending)
+	if w.mode == walkFixed {
+		w.pending, w.current = true, nil
+	}
+	switch deletes {
+	case deleteUnreserved:
+		w.open = &walkOperation{}
+	case deleteLands:
+		w.creates(a, call, end)
+	}
+	if w.current == gone {
+		w.current = nil
+	}
+}
+
+func (w *walkWorld) restarts(pass *walkPass, how walkRestart) (a walkAnswer) {
+	replaces, awaiting, deletes, end := how.replaces, how.awaiting, how.deletes, how.end
 	a.reading = w.seq
 	call := walkCall{by: walkRelay, pass: pass}
 	if end != endUnread {
@@ -408,9 +449,17 @@ func (w *walkWorld) restarts(pass *walkPass, replaces, awaiting bool, deletes wa
 		return a
 	}
 	a.found(w.current)
+	switch how.updates {
+	case updateGone:
+		w.recreatesGone(&a, call, deletes, end)
+		return a
+	case updateMadeAgain:
+		w.publish(w.consumer(w.current.name, nil))
+		a.found(w.current)
+	}
 	if !replaces {
 		w.pending = false
-		a.ends, a.given = w.current, true
+		a.ends, a.given, a.putsBack = w.current, true, awaiting
 		return a
 	}
 	step := walkStep{kind: walkBegan, consumer: w.current, pass: pass, awaiting: awaiting, unsure: deletes == deleteUnreserved}
@@ -449,7 +498,7 @@ func (w *walkWorld) restarts(pass *walkPass, replaces, awaiting bool, deletes wa
 type walkDelete string
 
 const (
-	deleteLands      walkDelete = "lands"
+	deleteLands      walkDelete = ""
 	deleteUnanswered walkDelete = "lands and gets no answer"
 	deleteAdrift     walkDelete = "gets no answer and has not landed"
 	deleteFails      walkDelete = "is not made"

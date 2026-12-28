@@ -16,6 +16,7 @@ const (
 	relayEventStart             = "relay_start"
 	relayEventRunReplaced       = "run_replaced"
 	relayEventConsumerRecreated = "consumer_recreated"
+	relayEventBoundaryRaised    = "boundary_raised"
 	relayEventForget            = "forget"
 	relayEventEnd               = "relay_end"
 )
@@ -237,9 +238,20 @@ func (l *relayLog) consumersRecreated(recreations []relayRecreation) {
 		return
 	}
 	for _, r := range recreations {
-		l.write(relayEventConsumerRecreated, append(relayIDs(r.sessionID, r.relayID, r.runID),
-			slog.Uint64("last_seq", r.lastSeq), slog.Uint64("boundary", r.boundary))...)
+		l.boundaryRead(relayEventConsumerRecreated, r.sessionID, r.relayID, r.runID, r.lastSeq, r.boundary)
 	}
+}
+
+func (l *relayLog) boundaryRaised(r relayStartRecord, boundary uint64) {
+	if l == nil {
+		return
+	}
+	l.boundaryRead(relayEventBoundaryRaised, r.sessionID, r.relayID, r.runID, r.lastSeq, boundary)
+}
+
+func (l *relayLog) boundaryRead(event, sessionID, relayID, runID string, lastSeq, boundary uint64) {
+	l.write(event, append(relayIDs(sessionID, relayID, runID),
+		slog.Uint64("last_seq", lastSeq), slog.Uint64("boundary", boundary))...)
 }
 
 func (l *relayLog) forget(sessionID, relayID, runID string, cause relayForgetCause, frames map[string]*relayFrame) {

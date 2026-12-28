@@ -166,8 +166,8 @@ func TestAWholeCopyThatReachedTheSessionBeforeItsProbesNoticeDecidesAtItsDone(t 
 // its first answer reaches the relay: the client hands its host a copy that arrives after it
 // settled the notice's entry as a new delivery, since the notice carries nothing it matches to
 // the message, and adds one that arrives before to the notice's entry. Every receipt here counts
-// after a hand-over, since the restart's recreation of the consumer raised the relay's boundary
-// past the message, and the notice's refusal counts once.
+// after a hand-over, since the restart had the server put the unconfirmed message back and so
+// raised the relay's boundary past it, and the notice's refusal counts once.
 //   - Received before the notice's done, so the notice's done decides: one receipt, left open, no
 //     completion, no role receipt, though the whole copy's frame is live when its done comes.
 //     Controls: a role receipt owed whatever settled the message sends one; a whole copy's receipt
@@ -240,7 +240,9 @@ func (r noticeOrderRig) noticeThenWholeAfterARestart(t *testing.T, holder string
 }
 
 // A message its notice's done settled, and then sent again whole by a restart at the ack floor,
-// which an earlier message the session leaves unanswered holds below it. The copy is framed after
+// which an earlier message the session leaves unanswered holds below it: with that message
+// unconfirmed and a pull request waiting (leavePullWaiting), the restart makes the consumer again,
+// and the server delivers the acknowledged message again too. The copy is framed after
 // the settlement, and the client, which deleted the notice's entry at that done and finds nothing
 // in the notice to match the message by, hands it to its host as a new delivery: its first answer
 // counts the receipt the relay has not counted for the message, after a hand-over since the
@@ -276,6 +278,7 @@ func TestACopySentAfterItsNoticeSettledTheMessageIsANewDelivery(t *testing.T) {
 			r.session.reply(first, bus.RelayReplyReceived)
 			r.session.reply(first, bus.RelayReplyDone)
 			awaitAckState(t, r.consumers, row.holder, 1, 0)
+			leavePullWaiting(t, r.harness.client.Conn, row.holder)
 			r.subscribe(t, consumerRegistration(row.holder, "epoch-2"))
 			again := requireEventuallyDelivered(t, r.session, earlier, listenerWaitBound(t))
 			whole := requireEventuallyDelivered(t, r.session, r.message.item, listenerWaitBound(t))

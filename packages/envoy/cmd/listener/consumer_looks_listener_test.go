@@ -295,6 +295,7 @@ func (r *landedCreateRig) holdLoop(t *testing.T) (release func()) {
 
 func (r *landedCreateRig) replaceElsewhere(t *testing.T, mode consumernames.Mode) {
 	t.Helper()
+	r.leavesRequest(t)
 	before := r.info(t)
 	elsewhere := &leftReplacement{landedCreateRig: r, mode: mode, replaced: before}
 	if made := elsewhere.restartElsewhere(t); made != 1 || r.info(t).Created.Equal(before.Created) {

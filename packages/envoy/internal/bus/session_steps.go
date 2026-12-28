@@ -25,8 +25,8 @@ const (
 
 // SessionConsumerStep is one thing that a call did to a session's consumer or read of it. Name and
 // CreatedAt are those of a found consumer. Open says of a missing one that a restart's replacement
-// was still open, its start kept. Prior holds what a replaced step knows of the consumer that it
-// replaces, and Create is the create of a sent step.
+// was still open, its start kept. Prior holds what a restart read of the consumer that it replaces
+// or that went before the restart could keep it, and Create is the create of a sent step.
 type SessionConsumerStep struct {
 	Kind      SessionConsumerStepKind
 	Name      string
@@ -142,6 +142,11 @@ func (s *SessionConsumers) stepMissing(ctx context.Context, name string) {
 	takeStep(ctx, SessionConsumerStep{Kind: ConsumerMissing, Open: pending})
 }
 
-func stepReplaced(ctx context.Context, prior *jetstream.ConsumerInfo) {
-	takeStep(ctx, SessionConsumerStep{Kind: ConsumerReplaced, Prior: SessionConsumerStart{Created: true}.replacing(prior)})
+func (s *SessionConsumers) stepRecreates(ctx context.Context, prior *jetstream.ConsumerInfo, cause recreateCause) {
+	step := SessionConsumerStep{Kind: ConsumerReplaced, Prior: SessionConsumerStart{Created: true}.replacing(prior)}
+	if cause == recreateConsumerGone {
+		step.Kind = ConsumerMissing
+		_, step.Open = s.pendingStart(prior.Name)
+	}
+	takeStep(ctx, step)
 }

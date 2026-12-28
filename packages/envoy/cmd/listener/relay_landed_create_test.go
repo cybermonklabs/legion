@@ -109,6 +109,12 @@ func (r *landedCreateRig) takeHeld(t *testing.T, pull *bus.SessionPull) {
 		info := r.info(t)
 		return fmt.Sprintf("%d messages, %d requests", info.NumAckPending, info.NumWaiting), info.NumAckPending == 1 && info.NumWaiting == 0
 	})
+	r.leavesRequest(t)
+}
+
+func (r *landedCreateRig) leavesRequest(t *testing.T) {
+	t.Helper()
+	leavePullWaitingOn(t, r.admin, r.info(t).Name)
 }
 
 func (l *consumerLooks) relaysBy(relays func(sessionID string) (bool, relayCancelReason, uint64)) {

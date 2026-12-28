@@ -56,7 +56,7 @@ func newWalk(mode walkMode) (w *walk, wrong []string) {
 	w.starts(nil)
 	for _, do := range []func(*walk) []string{
 		func(w *walk) []string {
-			return w.calls(func() walkAnswer { return w.restarts(w.live.pass, false, false, deleteLands, "") })
+			return w.calls(func() walkAnswer { return w.restarts(w.live.pass, walkRestart{}) })
 		},
 		func(w *walk) []string { return w.passLooks(w.live) },
 		func(w *walk) []string { return w.passStarts(w.live) },
@@ -233,7 +233,7 @@ func (w *walk) startsFirst() []string {
 	if w.slow != nil || w.open != nil || w.current == nil && w.pending {
 		return w.judges(nil)
 	}
-	return w.calls(func() walkAnswer { return w.restarts(w.live.pass, false, false, deleteLands, "") })
+	return w.calls(func() walkAnswer { return w.restarts(w.live.pass, walkRestart{}) })
 }
 
 func (w *walk) passLooks(run *walkRun) []string {
@@ -249,8 +249,8 @@ func (w *walk) passLooks(run *walkRun) []string {
 }
 
 func (w *walk) passStarts(run *walkRun) []string {
-	boundary, gap := w.p.starts(run)
-	wrong := w.o.starts(run.relay, run.passing.a, *run.pass, boundary, gap)
+	boundary, gap, raised := w.p.starts(run)
+	wrong := w.o.starts(run.relay, run.passing.a, *run.pass, boundary, gap, raised)
 	wrong = append(wrong, w.writes(run.relay, w.o.writers(run.relay))...)
 	return append(wrong, w.passEnds(run)...)
 }
@@ -559,33 +559,41 @@ func (w *walk) lockedEvents(add, follows func(string, func(*walk) []string), cre
 }
 
 func (w *walk) passEvents(add func(string, func(*walk) []string), creates bool) {
-	calls := func(name string, replaces, awaiting bool, deletes walkDelete, end walkEnd) {
+	calls := func(name string, how walkRestart) {
 		add("a pass "+name, func(w *walk) []string {
-			return w.calls(func() walkAnswer { return w.restarts(w.live.pass, replaces, awaiting, deletes, end) })
+			return w.calls(func() walkAnswer { return w.restarts(w.live.pass, how) })
 		})
 	}
-	calls("cannot read the consumer", false, false, deleteLands, endUnread)
+	calls("cannot read the consumer", walkRestart{end: endUnread})
 	switch {
 	case w.open != nil && w.open.landed != nil:
-		calls("takes the consumer of the open operation", false, true, deleteLands, "")
+		calls("takes the consumer of the open operation", walkRestart{})
 	case (w.open == nil || w.open.deletes) && creates && !w.pending:
-		calls("finds none", false, true, deleteLands, "")
+		calls("finds none", walkRestart{})
 	case creates:
 		for _, end := range w.ends(walkRelay) {
-			calls("creates, and that is "+string(end), true, true, deleteLands, end)
+			calls("creates, and that is "+string(end), walkRestart{end: end})
 		}
 	default:
-		calls("keeps the consumer", false, true, deleteLands, "")
-		calls("replaces a consumer with nothing awaiting", true, false, deleteLands, endAnswered)
+		calls("keeps the consumer", walkRestart{})
+		calls("keeps the consumer, and has its unconfirmed messages put back", walkRestart{awaiting: true})
+		calls("replaces a consumer with nothing awaiting", walkRestart{replaces: true, end: endAnswered})
 		for _, end := range w.ends(walkRelay) {
-			calls("replaces the consumer, and its create is "+string(end), true, true, deleteLands, end)
+			calls("replaces the consumer, and its create is "+string(end), walkRestart{replaces: true, awaiting: true, end: end})
+			calls("finds a consumer that "+string(updateGone)+", and its create is "+string(end), walkRestart{updates: updateGone, end: end})
 		}
-		failures := []walkDelete{deleteFails, deleteUnanswered, deleteAdrift}
+		failures, goneFailures := []walkDelete{deleteFails, deleteUnanswered, deleteAdrift}, []walkDelete{deleteFails}
 		if w.mode == walkFresh {
 			failures = []walkDelete{deleteOutraced, deleteUnreserved}
+			goneFailures = failures
+		} else {
+			calls("finds a consumer that "+string(updateMadeAgain)+", and has its unconfirmed messages put back", walkRestart{awaiting: true, updates: updateMadeAgain})
 		}
 		for _, deletes := range failures {
-			calls("replaces the consumer, and its delete "+string(deletes), true, true, deletes, "")
+			calls("replaces the consumer, and its delete "+string(deletes), walkRestart{replaces: true, awaiting: true, deletes: deletes})
+		}
+		for _, deletes := range goneFailures {
+			calls("finds a consumer that "+string(updateGone)+", and its delete "+string(deletes), walkRestart{updates: updateGone, deletes: deletes})
 		}
 	}
 }

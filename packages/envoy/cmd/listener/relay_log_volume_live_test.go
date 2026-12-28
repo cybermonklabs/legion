@@ -190,6 +190,7 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 	whole, _ := relayHandOverLines(relayCancelNewEpoch)
 	for _, s := range sessions {
 		awaitSessionConsumerStored(t, publisher.Conn, s.id)
+		leavePullWaiting(t, publisher.Conn, s.id)
 		registerAsTheClientDoes(t, a.Port, consumerRegistration(s.id, "epoch-2"))
 		awaitVolumeLines(t, a, whole, map[string]any{"session_id": s.id, "reason": relayCancelNewEpoch.String()}, 1)
 		s.nextOf(t, s.first)
@@ -202,6 +203,7 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 	const rewound = "session relay ends its pause probe and restarts at the ack floor"
 	for _, s := range sessions {
 		awaitVolumeLines(t, a, paused, map[string]any{"session_id": s.id}, 1)
+		leavePullWaiting(t, publisher.Conn, s.id)
 		registerAsTheClientDoes(t, a.Port, consumerRegistration(s.id, "epoch-2", pauseFollowedTopic))
 		s.nextOf(t, s.first)
 		s.nextOf(t, s.second)
@@ -209,6 +211,7 @@ func runVolumeLifecycle(t *testing.T, binary string) volumeLifecycle {
 	}
 	for _, s := range sessions {
 		awaitSessionConsumerStored(t, publisher.Conn, s.id)
+		leavePullWaiting(t, publisher.Conn, s.id)
 		registerAsTheClientDoes(t, b.Port, consumerRegistration(s.id, "epoch-2"))
 		awaitVolumeLines(t, a, whole, map[string]any{"session_id": s.id, "reason": relayCancelNotOurs.String()}, 1)
 		s.nextOf(t, s.first)

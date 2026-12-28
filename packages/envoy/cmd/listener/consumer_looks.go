@@ -191,8 +191,10 @@ type relayLooks struct {
 
 func (r *relayLooks) step(step bus.SessionConsumerStep) {
 	switch step.Kind {
-	case bus.ConsumerReplaced:
-		r.prior = step.Prior
+	case bus.ConsumerReplaced, bus.ConsumerMissing:
+		if step.Prior.Created {
+			r.prior = step.Prior
+		}
 	case bus.ConsumerCreateSent:
 		r.creates = keepCreate(r.creates, sentCreate{SentCreate: step.Create, prior: r.prior})
 	}

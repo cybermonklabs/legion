@@ -228,6 +228,7 @@ func interleavedRelayRecords(t *testing.T) {
 	before = streamLastSeq(t, client)
 	for _, sessionID := range sessions {
 		held[sessionID].standIn.silent.Store(false)
+		leavePullWaiting(t, client.Conn, sessionID)
 		rig.followDuringPause(t, sessionID, pauseFollowedTopic)
 	}
 	for _, sessionID := range sessions {
@@ -310,11 +311,11 @@ func interleavedRelayRecords(t *testing.T) {
 		if len(events) < len(want)+4 || !slices.Equal(events[:len(want)], want) ||
 			!slices.Equal(slices.Sorted(slices.Values(events[len(want):len(want)+2])), []string{"first forget:hand_over", "second run_replaced"}) ||
 			!slices.Equal(events[len(events)-2:], []string{"second forget:hand_over", "second relay_end"}) {
-			t.Fatalf("%s's records in order: %v, want %v, the old run's hand-over and the replacement, the new run's recreations if any, then its hand-over and the relay's end", sessionID, events, want)
+			t.Fatalf("%s's records in order: %v, want %v, the old run's hand-over and the replacement, the new run's boundary readings if any, then its hand-over and the relay's end", sessionID, events, want)
 		}
 		for _, event := range events[len(want)+2 : len(events)-2] {
-			if event != "second consumer_recreated" {
-				t.Fatalf("%s's records in order: %v; between the replacement and the end only the new run's recreations belong", sessionID, events)
+			if event != "second consumer_recreated" && event != "second boundary_raised" {
+				t.Fatalf("%s's records in order: %v; between the replacement and the end only the new run's boundary readings belong", sessionID, events)
 			}
 		}
 	}
@@ -857,8 +858,8 @@ func TestAGainStartKeepsItsBindAfterTheProcessRebinds(t *testing.T) {
 // With the setting off the writer is nil, and a relay's whole life, a bind among it, writes no
 // relay log record to any log: neither the writer's nor the listener's. The life holds a pause
 // that forgets a frame, its probe's resend, the session's received to the probe, whose rewind
-// forgets the probe and recreates the consumer in a new pass, a run replaced by a new epoch, and
-// the relay's end.
+// forgets the probe and has both messages put back in a new pass, a run replaced by a new epoch,
+// and the relay's end.
 func TestNoRelayRecordIsWrittenWhenTheSettingIsOff(t *testing.T) {
 	t.Parallel()
 	off := &cmdtest.LockedBuffer{}

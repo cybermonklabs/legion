@@ -41,6 +41,15 @@ func (r *unfinishedRig) registerAgain(t *testing.T) {
 	r.subscribe(t, consumerRegistration(r.sessionID, bus.FirstHandlingEpochPrefix+r.receiver+"."+uuid.NewString()))
 }
 
+// sendsAllAgain has the relay restart while another pull request waits and a message is unconfirmed,
+// which makes the consumer again: the server then delivers the acknowledged messages above the ack
+// floor again too.
+func (r *unfinishedRig) sendsAllAgain(t *testing.T) {
+	t.Helper()
+	leavePullWaiting(t, r.harness.client.Conn, r.sessionID)
+	r.registerAgain(t)
+}
+
 func (r *unfinishedRig) store(t *testing.T) (contracts.Envelope, uint64) {
 	t.Helper()
 	return storeAs(t, r.relayRig, r.sessionID, "record-")
@@ -82,7 +91,7 @@ func (r *unfinishedRig) leaveOpenPlainly(t *testing.T, before, items []contracts
 		r.session.reply(frames[i], bus.RelayReplyReceived)
 	}
 	awaitCounts(t, r.met, outcomeCounts{receivedOutcome: received + float64(len(items))})
-	r.registerAgain(t)
+	r.sendsAllAgain(t)
 	requireFrames(t, r.session.receive(t, len(before)), before...)
 	for i, item := range items {
 		again[i] = r.session.next(t, item)
@@ -95,7 +104,7 @@ func (r *unfinishedRig) leaveOpenPlainly(t *testing.T, before, items []contracts
 	}
 	return leftOpen{client: frames[0], unnaked: again[0], settle: func() {
 		t.Helper()
-		r.registerAgain(t)
+		r.sendsAllAgain(t)
 		third := r.session.receive(t, len(before)+len(items))
 		requireFrames(t, third, append(slices.Clone(before), items...)...)
 		r.session.reply(third[len(before)], bus.RelayReplyReceived)
@@ -204,7 +213,7 @@ func TestTheRecordKeepsAFixedNumberOfUnfinishedMessagesAndHoldsNoMailBack(t *tes
 			awaitCounts(t, r.met, outcomeCounts{receivedOutcome: kept + 4, doneOutcome: 3, openReceiptsMetric: kept + 1})
 			r.requireReceiptIDs(t, receipt, otherReceipt)
 
-			r.registerAgain(t)
+			r.sendsAllAgain(t)
 			last := r.session.next(t, unanswered)
 			for _, item := range items[:2] {
 				again := r.session.next(t, item)

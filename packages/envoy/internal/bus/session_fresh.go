@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
@@ -370,12 +371,12 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 }
 
 // freshRestartAtFloor is RestartAtFloor in the fresh mode, and with dropRequests
-// RestartAtFloorDroppingRequests. A current the restart may keep (mayKeepAtFloor: nothing awaits
-// an ack and, with dropRequests, the server reports no waiting pull request for it in the info
-// Names read) is kept as keepAtFloor keeps it; any other is replaced by a fresh consumer at the
-// sequence after its floor, which Names saves before anything is deleted, and the predecessor is
-// deleted only after the replacement is published, its waiting pull requests with it
-// (RestartAtFloorDroppingRequests). A session whose record selects no current, or whose current
+// RestartAtFloorDroppingRequests. A current the restart may keep (recreateBeforeKeep and
+// keepAtFloor, on the info Names read) is kept as keepAtFloor keeps it; any other is replaced by a
+// fresh consumer at the sequence after its floor, which Names saves before anything is deleted, and
+// the predecessor is deleted only after the replacement is published, its waiting pull requests with
+// it (RestartAtFloorDroppingRequests). A current that is gone at one of keepAtFloor's updates is
+// reported missing only once the record shows that no other process replaced it. A session whose record selects no current, or whose current
 // the server no longer holds, is ErrSessionConsumerNotFound, and the restart creates nothing: the
 // session's next registration creates it (freshEnsure), as the fixed mode's restart leaves a
 // consumer it finds missing with no pending start. The fresh mode's pending start is an open
@@ -423,33 +424,34 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.publishedOnItsStream(ctx, sel, result, filters, nil)
 		}
 		name, info := sel.Record.Current, sel.Info
-		if mayKeepAtFloor(info, dropRequests) {
-			start, kept, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
-			if err != nil || kept {
+		cause := s.recreateBeforeKeep(info, filters, dropRequests)
+		if cause == "" {
+			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
+			if err != nil || why == "" {
 				start.Name = name
 				return start, err
 			}
-			if past != nil {
+			if cause = why; past != nil {
 				judged = *past
 			}
 		}
+		s.logRecreate(sessionID, info, cause)
 		startSeq := ackFloor(info) + 1
 		passedOver, err := s.passedOverBy(ctx, name, info, filters, startSeq)
 		if err != nil {
 			return SessionConsumerStart{}, err
 		}
-		begun := false
+		begins := sync.OnceFunc(func() { s.stepRecreates(ctx, info, cause) })
 		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
-			if !begun {
-				begun = true
-				stepReplaced(ctx, info)
-			}
+			begins()
 			return create(ctx, name, start)
 		})
 		if errors.Is(err, consumernames.ErrConflict) {
 			if conflicts++; conflicts <= consumernames.MaxConflicts {
 				continue
 			}
+		} else if cause == recreateConsumerGone {
+			begins()
 		}
 		if err := s.freshAnswer(sessionID, err); err != nil {
 			return SessionConsumerStart{}, err

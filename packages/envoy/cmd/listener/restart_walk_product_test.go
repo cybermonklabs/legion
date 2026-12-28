@@ -28,6 +28,7 @@ type walkProduct struct {
 	now      time.Time
 	causes   []string
 	records  []walkWriter
+	raised   []walkWriter
 	sent     map[*walkCreate]*bus.SentCreate
 	release  func()
 	still    *relayLooks
@@ -76,7 +77,11 @@ func (p *walkProduct) disturbs() []string {
 }
 
 func (p *walkProduct) Write(line []byte) (int, error) {
-	if !bytes.Contains(line, []byte(relayEventConsumerRecreated)) {
+	records := &p.records
+	switch {
+	case bytes.Contains(line, []byte(relayEventBoundaryRaised)):
+		records = &p.raised
+	case !bytes.Contains(line, []byte(relayEventConsumerRecreated)):
 		return len(line), nil
 	}
 	var record struct {
@@ -88,7 +93,7 @@ func (p *walkProduct) Write(line []byte) (int, error) {
 	if err := json.Unmarshal(line, &record); err != nil {
 		return 0, err
 	}
-	p.records = append(p.records, walkWriter{relay: record.Relay, run: record.Run, reading: record.Reading, boundary: record.Boundary})
+	*records = append(*records, walkWriter{relay: record.Relay, run: record.Run, reading: record.Reading, boundary: record.Boundary})
 	return len(line), nil
 }
 
@@ -142,7 +147,7 @@ func (p *walkProduct) start(a walkAnswer) (start bus.SessionConsumerStart) {
 	case a.created:
 		start = bus.SessionConsumerStart{Created: true, Name: a.ends.name}
 	default:
-		start = bus.SessionConsumerStart{Name: a.ends.name, StreamID: walkStream, LastSeq: a.reading}
+		start = bus.SessionConsumerStart{Name: a.ends.name, StreamID: walkStream, LastSeq: a.reading, Redeliver: a.putsBack}
 	}
 	start.CreatedAt = a.ends.created
 	return start
@@ -189,9 +194,10 @@ func (p *walkProduct) looks(run *walkRun) {
 	p.relays.looked(ctx, run.run, start, err)
 }
 
-func (p *walkProduct) starts(run *walkRun) (boundary uint64, gap bool) {
+func (p *walkProduct) starts(run *walkRun) (boundary uint64, gap bool, raised []walkWriter) {
+	p.raised = nil
 	started := p.relays.relayStarted(run.run, p.start(run.passing.a))
-	return run.run.relay.positions[walkStream].boundary, started.Gap
+	return run.run.relay.positions[walkStream].boundary, started.Gap, p.raised
 }
 
 func (p *walkProduct) replaced(entry walkEntry) *session.SessionEntry {

@@ -216,8 +216,8 @@ func TestACopyOfAMessageRemovedWhileItsReceiptIsSentIsAcknowledgedOnce(t *testin
 // message, whether the message was finished or only received, and whether the relay had judged the
 // copy or had it waiting behind another in its pull: the receipt, the completion and the role
 // receipt count once each. The read takes the message out of the owed gauges and leaves its open
-// receipt open. The second run's start makes the consumer again, so each receipt after it is one of
-// a message handed over.
+// receipt open. The second run's start has the unconfirmed messages put back, so each receipt after
+// it is one of a message handed over.
 func TestACopyFramedAfterItsMessagesStreamWasReplacedCountsAsOneOfItsCopies(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -439,6 +439,7 @@ func TestAConsumerCreatedAcrossAStreamReplacementTakesTheNewStreamsMessagesAsIts
 	consumers := rig.deps.consumers.consumers
 	consumers.SetCreateFault(func(string) error { hold(); return nil })
 	t.Cleanup(func() { consumers.SetCreateFault(nil) })
+	leavePullWaiting(t, rig.harness.client.Conn, sessionID)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
 	testwait.Receive(t, "the second run's restart to plan its consumer", creating)
 	standIn.reply(first, bus.RelayReplyDone)

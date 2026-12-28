@@ -113,6 +113,37 @@ func (r *restartRig) recreatedRecords() []map[string]any {
 	return relayRecordsIn(r.lines.String(), relayEventConsumerRecreated, map[string]any{"session_id": landedCreateSession})
 }
 
+func (r *restartRig) requireRaised(t *testing.T, before int) {
+	t.Helper()
+	wrote := relayRecordsIn(r.lines.String(), relayEventBoundaryRaised, map[string]any{"session_id": landedCreateSession})[before:]
+	want := float64(r.read[byStart])
+	if len(wrote) != 1 || wrote[0]["relay_id"] != r.relayID || wrote[0]["run_id"] != r.run.id || wrote[0]["last_seq"] != want || wrote[0]["boundary"] != want {
+		t.Errorf("the start that had a message put back wrote the raises %v, want one of relay %s and run %s with last_seq and boundary %v", wrote, r.relayID, r.run.id, want)
+	}
+}
+
+func (r *restartRig) raises() int {
+	return len(relayRecordsIn(r.lines.String(), relayEventBoundaryRaised, map[string]any{"session_id": landedCreateSession}))
+}
+
+func (r *restartRig) startsWhile(t *testing.T, second bool, does func()) {
+	t.Helper()
+	consumers, did := r.deps.consumers.consumers, false
+	does = sync.OnceFunc(func() { does(); did = true })
+	if second {
+		consumers.SetRequeueHold(func(context.Context) error { does(); return nil })
+		defer consumers.SetRequeueHold(nil)
+	} else {
+		consumers.SetRequeueFault(func() bool { does(); return false })
+		defer consumers.SetRequeueFault(nil)
+	}
+	r.leavesMessage(t)
+	r.starts(t)
+	if !did {
+		t.Fatal("the plant did not take: the restart came to no update of its consumer")
+	}
+}
+
 func (r *restartRig) requireCounted(t *testing.T, what string, want []countedRestart, readings []uint64) {
 	t.Helper()
 	counts := map[string]float64{}
@@ -200,6 +231,12 @@ func (r *restartRig) takes(t *testing.T, pull *bus.SessionPull) {
 }
 
 func (r *restartRig) holdsMessage(t *testing.T) {
+	t.Helper()
+	r.leavesMessage(t)
+	r.leavesRequest(t)
+}
+
+func (r *restartRig) leavesMessage(t *testing.T) {
 	t.Helper()
 	storeAs(t, r.relayRig, landedCreateSession, "held-")
 	pull := r.pullNow(t)
@@ -925,10 +962,53 @@ func neverServedRows() (rows []restartRow) {
 	return rows
 }
 
+func restartUpdateRows() []restartRow {
+	const lost, other = consumerRestartLost, metrics.Other
+	requireNow := func(t *testing.T, r *restartRig, reason string) {
+		t.Helper()
+		if got, want := r.since(t), map[string]float64{reason: 1}; !maps.Equal(got, want) {
+			t.Errorf("the start that found another consumer at its update counted %v, want %v", got, want)
+		}
+	}
+	return []restartRow{
+		{name: "the relay's restart keeps the consumer and has its unconfirmed message put back", play: func(t *testing.T, r *restartRig) {
+			r.leavesMessage(t)
+			before, raises := r.info(t).Created, r.raises()
+			r.starts(t)
+			if after := r.info(t).Created; !after.Equal(before) {
+				t.Fatalf("the plant did not take: the restart made the consumer created at %s again at %s", before, after)
+			}
+			r.requireRaised(t, raises)
+		}},
+		{name: "the consumer is gone at the first update of the relay's restart", want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.startsWhile(t, false, func() { r.vanishes(t) })
+		}},
+		{name: "the consumer goes between the two updates of the relay's restart", want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.startsWhile(t, true, func() { r.vanishes(t) })
+		}},
+		{name: "another process makes the consumer again between the two updates of the relay's restart", only: consumernames.ModeFixed, want: []countedRestart{{reason: other, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			raises := r.raises()
+			r.startsWhile(t, true, func() {
+				before := r.info(t)
+				r.vanishes(t)
+				if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, before.Config.FilterSubjects, before.AckFloor.Stream+1); err != nil || !start.Created {
+					t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
+				}
+			})
+			requireNow(t, r, other)
+			r.requireRaised(t, raises)
+		}},
+		{name: "another process replaces the consumer between the two updates of the relay's restart", only: consumernames.ModeFresh, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
+			r.startsWhile(t, true, func() { r.replaceElsewhere(t, r.mode) })
+			requireNow(t, r, other)
+		}},
+	}
+}
+
 func TestTheRestartCountInEachOrderOfTheLooks(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []consumernames.Mode{consumernames.ModeFixed, consumernames.ModeFresh} {
-		for _, row := range append(restartRows(), neverServedRows()...) {
+		for _, row := range slices.Concat(restartRows(), restartUpdateRows(), neverServedRows()) {
 			if row.only != "" && row.only != mode {
 				continue
 			}
