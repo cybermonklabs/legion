@@ -109,7 +109,7 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 			a, b := subjects[i], subjects[j]
 			weighed++
 			switch {
-			case !subjectsOverlap(a.subject, b.subject):
+			case !tokensOverlap(a.tokens, b.tokens):
 				j++
 			case TokensContain(a.tokens, b.tokens):
 				subjects = slices.Delete(subjects, j, j+1)
@@ -137,18 +137,33 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 	return subjects, false, weighed
 }
 
-var namedOnlyFilters = func() []string {
-	var named []string
+// tokensOverlap is subjectsOverlap on patterns that are split already, for a filter that is compared with
+// many others.
+func tokensOverlap(aTokens, bTokens []string) bool {
+	for index := 0; index < len(aTokens) && index < len(bTokens); index++ {
+		aToken, bToken := aTokens[index], bTokens[index]
+		if aToken == ">" || bToken == ">" {
+			return true
+		}
+		if aToken != "*" && bToken != "*" && aToken != bToken {
+			return false
+		}
+	}
+	return len(aTokens) == len(bTokens)
+}
+
+var namedOnlyTokens = func() [][]string {
+	var named [][]string
 	for _, kind := range contracts.GithubTopicKinds {
 		if contracts.GithubKindNamedOnly(kind) {
-			named = append(named, contracts.GithubTopicPrefix+"*.*."+kind+".>")
+			named = append(named, strings.Split(contracts.GithubTopicPrefix+"*.*."+kind+".>", "."))
 		}
 	}
 	return named
 }()
 
-func takesNamedOnly(filter string) bool {
-	return slices.ContainsFunc(namedOnlyFilters, func(named string) bool { return subjectsOverlap(filter, named) })
+func takesNamedOnly(tokens []string) bool {
+	return slices.ContainsFunc(namedOnlyTokens, func(named []string) bool { return tokensOverlap(tokens, named) })
 }
 
 func mergeTokens(a, b filterSubject) [][]string {
@@ -156,7 +171,7 @@ func mergeTokens(a, b filterSubject) [][]string {
 		return [][]string{generalTokens(a.tokens, b.tokens)}
 	}
 	merged := append(commonTokenPrefix(a.tokens, b.tokens), ">")
-	if !takesNamedOnly(strings.Join(merged, ".")) || takesNamedOnly(a.subject) || takesNamedOnly(b.subject) {
+	if !takesNamedOnly(merged) || takesNamedOnly(a.tokens) || takesNamedOnly(b.tokens) {
 		return [][]string{merged}
 	}
 	general := strings.Join(generalTokens(a.tokens, b.tokens), ".")
@@ -166,10 +181,11 @@ func mergeTokens(a, b filterSubject) [][]string {
 	parts := contracts.GithubSessionTopics(general)
 	split := make([][]string, 0, len(parts))
 	for _, part := range parts {
-		if takesNamedOnly(part) {
+		tokens := strings.Split(part, ".")
+		if takesNamedOnly(tokens) {
 			return [][]string{merged}
 		}
-		split = append(split, strings.Split(part, "."))
+		split = append(split, tokens)
 	}
 	return split
 }
