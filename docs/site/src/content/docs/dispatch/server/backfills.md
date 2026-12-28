@@ -39,7 +39,6 @@ The document backfill locks the owner and rechecks the row's UUID before writing
 A lens records its document's row id, so that no read answers a removed document's lenses, whatever reused its address.
 The block scope fill takes the document revision fence before node locks to keep the same order as other block writers.
 The comment backfill locks the owner and rereads the row, so that a cached batch skips a comment that another write has marked since it was listed.
-Ask and follower batches take owners before ask rows, so they cannot hold an ask row while waiting for a settlement that needs it.
 The catch-up rereads later events under the owner's and ask's locks so an older answer cannot overwrite a newer one.
 
 The answered-ask restore excludes the answerer's credit from the version that straddles the answer time, because that credit can come from copying the answer into the document rather than removing the ask.

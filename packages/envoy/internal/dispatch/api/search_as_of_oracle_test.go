@@ -31,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -1324,7 +1325,7 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page displaymodel.SearchResponse) string {
 	t.Helper()
 	answer := &pastAnswer{ResponseWriter: httptest.NewRecorder(), route: cutSearchRoute, absent: declaredAbsent(cutSearchRoute), cut: cut, misnamed: misnamedAbsent}
-	ctx := context.WithValue(asof.WithCut(t.Context(), cut), pastAnswerKey{}, answer)
+	ctx := asof.WithLeaver(asof.WithCut(t.Context(), cut), answer.leave)
 	if len(page.Results) > 0 {
 		if err := served.searchAsksAtTheCut(ctx, page.Results, false); err != nil {
 			t.Fatalf("searchAsksAtTheCut over main's page: %v", err)
@@ -1700,8 +1701,8 @@ func cutControlPostFilters(t *testing.T, database *store.Store, search cutSearch
 	t.Helper()
 	at := cut.Literal()
 	planted := search.live
-	for _, of := range []struct{ kind, table string }{{"ask", "asks"}, {"message", "messages"}} {
-		filters := searchAsOfPostFilters(of.table, at)
+	for _, of := range []struct{ kind, posts string }{{"ask", askrows.Judged(askrows.ID, askrows.EditedAt)}, {"message", "messages"}} {
+		filters := searchAsOfPostFilters(of.posts, at)
 		if count := strings.Count(planted.SQL, filters); count != 1 {
 			t.Fatalf("%s: the head's statement holds %d of the status and updated_since filters of the %s arm's held, want 1: the control has nothing to plant on",
 				label, count, of.kind)

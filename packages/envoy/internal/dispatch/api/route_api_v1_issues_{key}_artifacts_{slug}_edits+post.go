@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
 
@@ -21,7 +22,7 @@ var routePostV1IssuesKeyArtifactsSlugEdits = declareRoute(routeDecl{
 	WriteClass:    scopeProject,
 	WritesContent: true,
 	Shape: routeShape{
-		Status: http.StatusOK, Response: editArtifactResponse{}, Request: editArtifactInput{}, Advice: writeAdvice{},
+		Status: http.StatusOK, Response: editArtifactResponse{}, Request: editArtifactInput{}, Advice: displaymodel.WriteAdvice{},
 		Refusals: []routeAnswer{
 			{Status: http.StatusConflict, Body: editPreconditionError{}},
 			{Status: http.StatusConflict, Body: editLostError{}},

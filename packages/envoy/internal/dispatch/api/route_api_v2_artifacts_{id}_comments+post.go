@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 )
 
@@ -19,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.createArtifactCommentV2,
 		Resource: "comments", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: commentInput{}},
-		Shape: routeShape{Status: http.StatusCreated, Response: commentWriteResponse{}, Advice: writeAdvice{}, Refusals: anchorRefusalAnswers()},
+		Shape: routeShape{Status: http.StatusCreated, Response: commentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: anchorRefusalAnswers()},
 		Scope: scopeProject, ProjectOf: projectPathArtifact,
 		IDs:      v2DocumentIDs(),
 		Replay:   replayRecovered(s, s.replayComment),

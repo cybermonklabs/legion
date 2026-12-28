@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -75,7 +76,7 @@ var routePatchV1IssuesKey = declareRoute(routeDecl{
 	WriteClass: scopeProject,
 	Replay:     issueAdmissionReplay,
 	Shape: routeShape{
-		Status: http.StatusOK, Response: issuePatchAnswer{}, Request: updateIssueInput{}, Advice: writeAdvice{},
+		Status: http.StatusOK, Response: issuePatchAnswer{}, Request: updateIssueInput{}, Advice: displaymodel.WriteAdvice{},
 		Refusals: []routeAnswer{
 			// over an open child of another project (refuseOpenForeignChildren).
 			{Status: http.StatusConflict, Body: foreignChildOpenError{}},

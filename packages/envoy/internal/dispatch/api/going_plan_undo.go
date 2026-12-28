@@ -349,8 +349,8 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			if err == nil {
 				return line, true, nil
 			}
-			var apiRefusal *apiError
-			if !errors.As(err, &apiRefusal) || apiRefusal.code != apicode.IssueChanged {
+			var apiRefusal *apicode.Refused
+			if !errors.As(err, &apiRefusal) || apiRefusal.Code != apicode.IssueChanged {
 				refused = err
 			}
 		} else {

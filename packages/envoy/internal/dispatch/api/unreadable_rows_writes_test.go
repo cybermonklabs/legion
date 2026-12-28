@@ -423,6 +423,52 @@ func (rig *privateProjectRig) unreadableRowSession(session string) unreadableRow
 	return unreadableRowCaller{name: token, request: unreadableStatePresenting(rig.caller, token)}
 }
 
+func (rig *privateProjectRig) handlerWithNoGate(t *testing.T, route apiRoute) http.Handler {
+	t.Helper()
+	route.Sight = sightFiltered
+	if rig.served.heldByTheHiddenTargetCheck(route) {
+		ids := *route.IDs
+		ids.Kind = ""
+		route.IDs = &ids
+	}
+	if rig.served.heldByTheHiddenTargetCheck(route) {
+		t.Fatalf("the hidden-target check still holds %s %s", route.Method, route.Pattern)
+	}
+	return rig.served.routeHandler(route)
+}
+
+func TestAPersonWhoClosesAHiddenAskForASessionLearnsNothingOfItsAuthor(t *testing.T) {
+	t.Parallel()
+	issuer := newServiceTokenIssuer(t)
+	rig, seeds := newUnreadableRowSeeds(t, issuer)
+	seed := seeds.question("Which words may this caller not read?")
+	hidden, _ := seed(t, seeds.place(privateTestProject))
+	readable, _ := seed(t, seeds.place(brokerTestProject))
+	rig.makePrivate(t)
+	caller := newUnreadableRowCallers(t, rig, issuer).personalToken
+	closing := http.NewServeMux()
+	for _, route := range rig.served.routes() {
+		if name := route.Method + " " + route.Pattern; name == "POST /api/v1/asks/{id}/resolve" {
+			closing.Handle(name, rig.handlerWithNoGate(t, route))
+		}
+	}
+	resolve := func(ask string) (code, answer string) {
+		response := httptest.NewRecorder()
+		closing.ServeHTTP(response, caller.request(t, http.MethodPost, "/api/v1/asks/"+ask+"/resolve?session=session-of-the-request",
+			map[string]any{"kind": "resolved", "reason": unreadableRowReason, "actor": map[string]any{"kind": "session", "id": "session-of-the-body"}}))
+		code, _ = unreadableRowRefusal(response)
+		return code, response.Body.String()
+	}
+	if code, answer := resolve(readable); code != apicode.ActorSessionMismatch.V1Name() {
+		t.Fatalf("an ask that %s reads, closed for two sessions at once, answers %s, want %s", caller.name, answer, apicode.ActorSessionMismatch.V1Name())
+	}
+	missing := uuid.NewString()
+	_, absent := resolve(missing)
+	if _, answer := resolve(hidden); answer != strings.ReplaceAll(absent, missing, hidden) {
+		t.Errorf("the ask that %s may not read answers %s, and an id that no ask has %s, want one answer", caller.name, answer, absent)
+	}
+}
+
 func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -444,17 +490,8 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 		if route.HidesRow == nil {
 			continue
 		}
-		route.Sight = sightFiltered
-		if rig.served.heldByTheHiddenTargetCheck(route) {
-			ids := *route.IDs
-			ids.Kind = ""
-			route.IDs = &ids
-		}
 		name := route.Method + " " + route.Pattern
-		if rig.served.heldByTheHiddenTargetCheck(route) {
-			t.Fatalf("the hidden-target check still holds %s", name)
-		}
-		chains.Handle(name, rig.served.routeHandler(route))
+		chains.Handle(name, rig.handlerWithNoGate(t, route))
 		unsent[name] = true
 	}
 	sender := &unreadableRowSender{rig: rig, chains: chains, missing: uuid.NewString()}

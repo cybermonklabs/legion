@@ -1209,7 +1209,7 @@ func (s *server) writeKeyFreed(w http.ResponseWriter, r *http.Request, route key
 	refusal := errorf(apicode.KeyInFlight,
 		"the first request under %s %q ended while this one's body arrived, and this one, whose body was not kept, was not run: ask again under the same key",
 		contracts.IdempotencyKeyHeader, key)
-	refusal.retryAfter = 1
+	refusal.RetryAfter = 1
 	s.refuseKeyed(w, r, route, refusal, recovery)
 }
 
@@ -1217,7 +1217,7 @@ func (s *server) writeKeyInFlight(w http.ResponseWriter, r *http.Request, route 
 	refusal := errorf(apicode.KeyInFlight,
 		"the first request under %s %q is still running; this one was not run: ask again under the same key",
 		contracts.IdempotencyKeyHeader, key)
-	refusal.retryAfter = 1
+	refusal.RetryAfter = 1
 	s.refuseKeyed(w, r, route, refusal, recovery)
 }
 
@@ -1309,7 +1309,7 @@ func (s *server) refuseAnswerNotKept(w http.ResponseWriter, r *http.Request, rou
 		return
 	}
 	err := errorf(apicode.AnswerNotKept, "%s", message)
-	err.statusOverride = *held.status
+	err.StatusOverride = *held.status
 	s.refuseKeyed(w, r, route, err, held.recovery)
 }
 

@@ -140,7 +140,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 		refusal := func() (refused any) {
 			defer func() { refused = recover() }()
 			serveAtCut(recorder, request, route, declaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
-				leaveOut(r.Context(), "/route_status", "/title")
+				asof.LeaveOut(r.Context(), "/route_status", "/title")
 				WriteJSON(w, http.StatusOK, map[string]string{"title": "Name the cut"})
 			})
 			return nil

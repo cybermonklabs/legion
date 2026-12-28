@@ -356,7 +356,7 @@ func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 	r.batched = append(r.batched, data.SQL)
 	switch {
 	case data.Err != nil:
-	case data.SQL == localSettingSQL:
+	case data.SQL == store.LocalSettingSQL:
 		r.localSettings++
 	case data.CommandTag.String() == "SET":
 		r.setTags++

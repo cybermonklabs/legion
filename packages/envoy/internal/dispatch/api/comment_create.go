@@ -16,18 +16,20 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type commentInput struct {
@@ -73,24 +75,6 @@ func askReplyTurn(actor model.Actor, requested *string) string {
 	return "human"
 }
 
-type commentParties struct {
-	targets    []string
-	people     []string
-	explicit   []string
-	bodyPeople []string
-	named      bool
-}
-
-func partyTarget(ref text.Ref) string {
-	switch ref.Kind {
-	case "session":
-		return "session:" + ref.ID
-	case "role":
-		return "role:" + ref.ID
-	}
-	return ""
-}
-
 func checkMentionRoute(target string) error {
 	if login, person := strings.CutPrefix(target, "person:"); person && text.IsPersonLogin(login) {
 		return nil
@@ -101,86 +85,52 @@ func checkMentionRoute(target string) error {
 	return nil
 }
 
-func commentPartiesOf(input commentInput, body []text.Located) (commentParties, error) {
-	parties := commentParties{targets: make([]string, 0, len(input.Mentions)+len(body))}
+func commentPartiesOf(input commentInput, body []text.Located) (threads.Parties, error) {
+	parties := threads.Parties{Targets: make([]string, 0, len(input.Mentions)+len(body))}
 	seen := make(map[string]struct{}, len(input.Mentions)+len(body))
 	for _, mention := range input.Mentions {
 		if err := checkMentionRoute(mention.Target); err != nil {
-			return commentParties{}, err
+			return threads.Parties{}, err
 		}
 		if _, duplicate := seen[mention.Target]; duplicate {
-			return commentParties{}, errorf(apicode.MentionInput, "mentions must not repeat a target")
+			return threads.Parties{}, errorf(apicode.MentionInput, "mentions must not repeat a target")
 		}
 		seen[mention.Target] = struct{}{}
 		if login, person := strings.CutPrefix(mention.Target, "person:"); person {
-			parties.people = append(parties.people, login)
-			parties.explicit = append(parties.explicit, login)
+			parties.People = append(parties.People, login)
+			parties.Explicit = append(parties.Explicit, login)
 		} else {
-			parties.targets = append(parties.targets, mention.Target)
+			parties.Targets = append(parties.Targets, mention.Target)
 		}
 	}
-	parties.named = len(input.Mentions) > 0
-	if firstUnroutable, unroutable := readBodyParties(&parties, seen, body); unroutable {
-		return commentParties{}, checkMentionRoute(firstUnroutable)
+	parties.Named = len(input.Mentions) > 0
+	if firstUnroutable, unroutable := threads.ReadParties(&parties, seen, body); unroutable {
+		return threads.Parties{}, checkMentionRoute(firstUnroutable)
 	}
 	return parties, nil
 }
 
-func readBodyParties(parties *commentParties, seen map[string]struct{}, body []text.Located) (firstUnroutable string, unroutable bool) {
-	for _, located := range body {
-		if located.InCode || !located.IsParty() {
-			continue
-		}
-		parties.named = true
-		if located.Kind == "person" {
-			if !located.PersonMention {
-				continue
-			}
-			parties.bodyPeople = append(parties.bodyPeople, located.ID)
-			key := "person:" + located.ID
-			if _, repeated := seen[key]; !repeated {
-				seen[key] = struct{}{}
-				parties.people = append(parties.people, located.ID)
-			}
-			continue
-		}
-		target := partyTarget(located.Ref)
-		if _, err := model.ParseRoute(target); err != nil {
-			if !unroutable {
-				firstUnroutable, unroutable = target, true
-			}
-			continue
-		}
-		if _, repeated := seen[target]; repeated {
-			continue
-		}
-		seen[target] = struct{}{}
-		parties.targets = append(parties.targets, target)
-	}
-	return firstUnroutable, unroutable
-}
-
 const maxCommentMentions = contracts.MaxCommentMentions
 
-func validateCommentMentions(input commentInput, body []text.Located) (string, commentParties, error) {
+func validateCommentMentions(input commentInput, body []text.Located) (string, threads.Parties, error) {
 	parties, err := commentPartiesOf(input, body)
 	if err != nil {
-		return "", commentParties{}, err
+		return "", threads.Parties{}, err
 	}
-	if !parties.named {
+	if !parties.Named {
 		if input.Delivery != nil {
-			return "", commentParties{}, errorf(apicode.MentionInput, "delivery requires mentions")
+			return "", threads.Parties{}, errorf(apicode.MentionInput, "delivery requires mentions")
 		}
-		return "", commentParties{}, nil
+		return "", threads.Parties{}, nil
 	}
-	if len(parties.targets) > contracts.MaxCommentMentions {
-		return "", commentParties{}, errorf(apicode.MentionInput, "mentions allow at most %d targets", contracts.MaxCommentMentions)
+	if len(parties.Targets) > contracts.MaxCommentMentions {
+		return "", threads.Parties{}, errorf(apicode.MentionInput, "mentions allow at most %d targets", contracts.MaxCommentMentions)
 	}
 	delivery := "steer"
 	if input.Delivery != nil {
 		delivery = *input.Delivery
 		if !validDelivery(delivery) {
-			return "", commentParties{}, errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
+			return "", threads.Parties{}, errorf(apicode.MentionInput, "delivery must be one of btw, aside, steer")
 		}
 	}
 	return delivery, parties, nil
@@ -310,17 +260,15 @@ func (s *server) normalizeCommentThreadTarget(
 	if input.AskID == nil {
 		return commentThreadTarget{}, nil
 	}
-	if strings.TrimSpace(*input.AskID) == "" {
+	askID, valid := asks.IDOf(*input.AskID)
+	if !valid {
 		return commentThreadTarget{}, s.askIDInputForOwner(ctx, tx, who, owner)
 	}
-	if _, err := uuid.Parse(*input.AskID); err != nil {
-		return commentThreadTarget{}, s.askIDInputForOwner(ctx, tx, who, owner)
-	}
-	target, err := s.describeAsk(ctx, tx, owner, input.AskID)
+	target, err := s.describeAsk(ctx, tx, owner, &askID)
 	if err != nil || input.ReplyToBlock == nil {
 		return target, err
 	}
-	target.ReplyBlock, err = s.namedReplyBlock(ctx, tx, ledger, who, refs.ItemAsk, *input.AskID, *input.ReplyToBlock, input.Quote, input.Occurrence)
+	target.ReplyBlock, err = s.namedReplyBlock(ctx, tx, ledger, who, refs.ItemAsk, askID, *input.ReplyToBlock, input.Quote, input.Occurrence)
 	if err != nil {
 		return commentThreadTarget{}, err
 	}
@@ -380,19 +328,18 @@ func (s *server) threadHeadFrom(
 func (s *server) describeAsk(
 	ctx context.Context, q queryer, owner owner, askID *string,
 ) (commentThreadTarget, error) {
-	target := commentThreadTarget{AskID: askID}
-	err := q.QueryRow(ctx, `
-		select a.question, `+asks.NodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+inboxsql.ApprovalMoved+`,
-		       case when a.author->>'kind' = 'session' then a.author->>'id' end
-		from asks a
-		where a.id = $1
-		  and a.issue_key is not distinct from $2
-		  and a.artifact_id is not distinct from $3
-	`, *askID, owner.IssueKey, owner.ArtifactID).Scan(&target.AskQuestion, &target.AskState, &target.AskOpen, &target.AskMoved, &target.AskAuthorSession)
-	if errors.Is(err, pgx.ErrNoRows) {
+	facts, err := asks.FactsUnchecked(ctx, q, *askID)
+	on := store.OwnerOf(owner.IssueKey, owner.ArtifactID)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (on == nil || facts.Owner() != *on) {
 		return commentThreadTarget{}, errorf(apicode.InvalidComment, "ask_id must identify an ask on this owner")
 	}
-	return target, err
+	if err != nil {
+		return commentThreadTarget{}, err
+	}
+	return commentThreadTarget{
+		AskID: askID, AskQuestion: facts.Question, AskState: facts.State, AskOpen: facts.RowOpen, AskMoved: facts.Moved,
+		AskAuthorSession: facts.Session,
+	}, nil
 }
 
 func askSessions(followers []model.AskFollower, author *string, replier model.Actor) []string {
@@ -437,6 +384,7 @@ func (resolved commentResolution) routeSuppression() (suppressed bool, suppresse
 
 type commentWrite struct {
 	tx     pgx.Tx
+	lock   store.OwnerLock
 	status *string
 	commentResolution
 }
@@ -472,8 +420,8 @@ func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *stri
 	}
 	var ask *string
 	if askID != nil {
-		if _, err := uuid.Parse(*askID); err == nil {
-			ask = askID
+		if id, valid := asks.IDOf(*askID); valid {
+			ask = &id
 		}
 	}
 	var stored *string
@@ -481,7 +429,7 @@ func (s *server) readCommentRoutes(ctx context.Context, owner owner, askID *stri
 	err := s.deps.Store.Pool.QueryRow(ctx, `
 		select i.route,
 		       coalesce(i.claimed_by ->> 'kind' = 'session' and coalesce(i.claimed_by ->> 'id', '') <> '', false)
-		       or exists (select 1 from ask_followers f where f.ask_id = $2::uuid)
+		       or exists (select 1 from `+askrows.FollowersUnchecked+` f where f.ask_id = $2::uuid)
 		       or exists (
 		           select 1
 		           from artifacts a
@@ -516,35 +464,35 @@ func (s *server) beginCommentWrite(ctx context.Context, owner owner, resolved co
 	if err != nil {
 		return commentWrite{}, err
 	}
-	status, err := s.lockCommentOwner(ctx, tx, owner, resolved.route, write)
+	lock, status, err := s.lockCommentOwner(ctx, tx, owner, resolved.route, write)
 	if err != nil {
 		_ = tx.Rollback(ctx)
 		return commentWrite{}, err
 	}
-	return commentWrite{tx: tx, status: status, commentResolution: resolved}, nil
+	return commentWrite{tx: tx, lock: lock, status: status, commentResolution: resolved}, nil
 }
 
 // on a closed issue, which is what write says (refuseClosed).
-func (s *server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner owner, route commentRoute, write closedWrite) (*string, error) {
-	status, err := s.lockOwnerForWrite(ctx, tx, owner, write)
+func (s *server) lockCommentOwner(ctx context.Context, tx pgx.Tx, owner owner, route commentRoute, write closedWrite) (store.OwnerLock, *string, error) {
+	lock, status, err := holdOwnerForWrite(ctx, tx, owner, write)
 	if err != nil {
-		return nil, err
+		return store.OwnerLock{}, nil, err
 	}
 	if !route.checked {
-		return status, nil
+		return lock, status, nil
 	}
 	var stored *string
 	if err := tx.QueryRow(ctx, `select route from issues where key = $1`, *owner.IssueKey).Scan(&stored); err != nil {
-		return nil, err
+		return store.OwnerLock{}, nil, err
 	}
 	locked := ""
 	if stored != nil {
 		locked = *stored
 	}
 	if locked != route.route {
-		return nil, errStaleResolution
+		return store.OwnerLock{}, nil, errStaleResolution
 	}
-	return status, nil
+	return lock, status, nil
 }
 
 func (s *server) createCommentFor(w http.ResponseWriter, r *http.Request, owner owner) {
@@ -603,12 +551,12 @@ type validatedComment struct {
 	actor      model.Actor
 	visibility string
 	delivery   string
-	parties    commentParties
+	parties    threads.Parties
 }
 
 func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owner, validated validatedComment) {
 	input, actor, visibility, delivery, parties := validated.input, validated.actor, validated.visibility, validated.delivery, validated.parties
-	mentionTargets := parties.targets
+	mentionTargets := parties.Targets
 	isSuggestion := input.Suggestion != nil
 	// A suggestion is the one comment write a closed issue refuses (refuseClosed).
 	write := takenWhenClosed
@@ -677,7 +625,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if input.Suggestion != nil {
 		markKind = docs.MarkSuggestion
 	}
-	var advice *writeAdvice
+	var advice *displaymodel.WriteAdvice
 	if owner.IssueKey != nil && status != nil {
 		appending := "comment.created"
 		record := isCadenceRecord(input.Body)
@@ -754,10 +702,10 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if comment.AskID != nil {
 		kind = "ask"
 	}
-	if err := queuePersonMentions(r.Context(), tx, ledger, inbox.MentionWrite{
+	if err := queuePersonMentions(r.Context(), tx, ledger, threads.Write{
 		ThreadID: commentThread(comment), Kind: kind, ItemKind: "comment", IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID,
-		ID: comment.ID, At: comment.CreatedAt, Author: actor, BodyPeople: parties.bodyPeople,
-	}, parties.people, parties.explicit, &people); err != nil {
+		ID: comment.ID, At: comment.CreatedAt, Author: actor, BodyPeople: parties.BodyPeople,
+	}, parties.People, parties.Explicit, &people); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -859,6 +807,19 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	events = append(events, event)
+	if comment.AskID != nil {
+		following, err := asks.FollowAuthor(r.Context(), ledger.Asks, start.lock, *comment.AskID, actor, comment.CreatedAt)
+		if err == nil {
+			err = ledger.Queue(func(b *store.WriteBatch) error {
+				following.QueueCaused(b, graphstore.LatestEvent)
+				return nil
+			})
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	var intentIDs []string
 	if len(resolvedMentions) > 0 {
 		if err := queueMentionIntents(ledger, comment, resolvedMentions, &intentIDs); err != nil {
@@ -904,8 +865,8 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	}
 	comment.Deliveries = attempts
-	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{
-		shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn, People: people,
+	WriteJSON(w, http.StatusCreated, displaymodel.WithAdvice(commentWriteResponse{
+		ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r)), AskWaitingOn: waitingOn, People: people,
 		JoinedThread: joinedThread,
 	}, advice))
 }
@@ -985,7 +946,7 @@ func readNewComment(ctx context.Context, tx pgx.Tx, comment model.Comment) (comm
 	}
 	refs.QueueHeldTargets(b, string(refs.ItemComment), comment.ID, &reads.item.held)
 	if comment.AskID != nil {
-		asks.QueueFollowers(b, *comment.AskID, &reads.followers)
+		asks.QueueFollowersUnchecked(b, *comment.AskID, &reads.followers)
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
 		return commentReads{}, err
@@ -1068,29 +1029,13 @@ func (s *server) queueCommentCreated(
 	if err != nil {
 		return nil, err
 	}
-	var follow asks.PlannedFollow
-	if comment.AskID != nil {
-		if follow, err = asks.PlanFollowAuthor(ctx, tx, *comment.AskID, comment.Author, comment.CreatedAt); err != nil {
-			return nil, err
-		}
+	if stored.unprojected {
+		return event, nil
 	}
-	if err := queue.Queue(func(b *store.WriteBatch) error {
-		if !stored.unprojected {
-			graphstore.QueueCaused(b, stored.written, graphstore.LatestEvent)
-			if err := graphstore.QueueAuthored(b, graphstore.KindComment, comment.ID, comment.Author, comment.CreatedAt, graphstore.LatestEvent); err != nil {
-				return err
-			}
-		}
-		if comment.AskID != nil {
-			if _, err := follow.Queue(b, graphstore.LatestEvent); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	return event, nil
+	return event, queue.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, stored.written, graphstore.LatestEvent)
+		return graphstore.QueueAuthored(b, graphstore.KindComment, comment.ID, comment.Author, comment.CreatedAt, graphstore.LatestEvent)
+	})
 }
 
 type commentStoreWrite struct {

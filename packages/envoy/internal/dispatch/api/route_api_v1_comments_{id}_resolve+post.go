@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var routePostV1CommentsIdResolve = declareRoute(routeDecl{
@@ -20,5 +21,5 @@ var routePostV1CommentsIdResolve = declareRoute(routeDecl{
 	DelegationState: "resolved",
 	ID:              &idRoute{Kind: "comment", NotFound: apicode.NotFound},
 	HidesRow:        missingRowV1,
-	Shape:           routeShape{Status: http.StatusOK, Response: shapedComment{}, Request: actorInput{}, OptionalRequest: true},
+	Shape:           routeShape{Status: http.StatusOK, Response: displaymodel.ShapedComment{}, Request: actorInput{}, OptionalRequest: true},
 })
