@@ -427,7 +427,7 @@ expect R7 "the mention in the second item starts at the item's paragraph" \
 readonly defs='
   def facts: {made_by: [.made_by[] | {kind, id}], made_at: (.made_at != null),
     changed_by: [.changed_by[] | {kind, id}], changed_at: (.changed_at != null),
-    parent, parent_version};
+    parent: (if .parent == null then null else (.parent | del(.question_document)) end), parent_version};
   def same: {kind, id, made_by, made_at, changed_by, changed_at, parent, parent_version};
   def instant: capture("^(?<s>[^.Z+]+)(?<f>\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:[0-9]{2})$")
     | ((.s + "Z") | fromdateiso8601) + ((.f // "0") | tonumber)

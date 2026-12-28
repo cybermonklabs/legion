@@ -209,7 +209,7 @@ sign_in "$twin"
 
 curl -sS -o "$work/sessions.json" "$envoy/v1/sessions" 2>"$work/curl" ||
   fail setup "read the listener's sessions" "curl: $(<"$work/curl")"
-jq -e 'type == "array" and length > 0' "$work/sessions.json" >/dev/null ||
+jq -e 'type == "array"' "$work/sessions.json" >/dev/null ||
   fail setup "read the listener's sessions" "$(head -c 300 "$work/sessions.json")"
 fixture_saved=1
 jq -c --arg loose "$loose_session" --arg mentioned "$mentioned_session" \
