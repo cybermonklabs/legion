@@ -58,6 +58,21 @@ harness_test(
 )
 
 harness_test(
+    name = "slow_tests_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "slow_tests_test",
+    ],
+    data = [
+        "bazel_patterns.py",
+        "slow_tests.py",
+        "slow_tests_test.py",
+    ],
+)
+
+harness_test(
     name = "size_ratchet_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",

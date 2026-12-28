@@ -451,20 +451,23 @@ def touched_packages(changes):
     return sorted(package for package in packages if package is not None)
 
 
-def fail_to_load(packages, startup_flags):
-    """Whether Bazel, asked for these packages (//package) alone, answers that they do not load by
+def fail_to_load(package, startup_flags):
+    """Whether Bazel, asked for this package (//package) alone, answers that it does not load by
     what the checkout holds. A repository that Bazel could not fetch ends a query with the same exit
     status, so the build events decide: they name each such repository as //external:<name>."""
     with tempfile.TemporaryDirectory() as scratch:
         events = Path(scratch, "events.json")
         try:
-            for _ in query_lines(f"set({' '.join(f'{package}:all' for package in packages)})",
+            for _ in query_lines(f"{package}:all",
                                  flags=(f"--build_event_json_file={events}",), startup_flags=startup_flags):
                 pass
         except QueryFailed as error:
-            return error.status == LOADING_FAILED and not any(
+            if error.status != LOADING_FAILED or not events.is_file():
+                return False
+            records = list(map(json.loads, events.read_text().splitlines()))
+            return any("buildFinished" in event["id"] for event in records) and not any(
                 "aborted" in event and event["id"].get("unconfiguredLabel", {}).get("label", "").startswith("//external:")
-                for event in map(json.loads, events.read_text().splitlines()))
+                for event in records)
     return False
 
 
@@ -482,14 +485,16 @@ def empty_unloaded(tested, startup_flags=()):
     words = subprocess.check_output(
         ["git", "-C", str(tested), "diff", "--name-status", "--no-renames", "-z", base, "--"], text=True).split("\0")
     touched = touched_packages(dict(zip(words[1::2], words[::2])))
-    packages = [f"//{'' if package == Path() else package}" for package in touched]
-    if not packages or not fail_to_load(packages, startup_flags):
-        return []
+    unloaded = {}
     for package in touched:
+        label = f"//{'' if package == Path() else package}"
+        if fail_to_load(label, startup_flags):
+            unloaded[label] = package
+    for package in unloaded.values():
         for name in BUILD_FILES:
             if (package / name).is_file():
                 (package / name).write_text("")
-    return packages
+    return list(unloaded)
 
 
 if __name__ == "__main__":

@@ -88,7 +88,10 @@ class BaseGraphTest(RepositoryTest):
     def test_a_repeated_argument_leaves_the_rest_of_the_base_readable(self):
         base = self.base_with(
             LOADS_DEFS + 'fixture_test(\n    name = "twice_test",\n    tags = ["a"],\n    tags = ["b"],\n)\n')
-        commit({"broken/BUILD.bazel": LOADS_DEFS + 'fixture_test(\n    name = "twice_test",\n    tags = ["a"],\n)\n'})
+        commit({
+            "broken/BUILD.bazel": LOADS_DEFS + 'fixture_test(name = "twice_test", tags = ["a"])\n',
+            "healthy/BUILD.bazel": HEALTHY + 'fixture_test(name = "new_test")\n',
+        })
         graph = size_ratchet.base_graph(base, self.work)
         self.assertEqual(graph.tests(), ["//healthy:steady_test"])
         self.assertEqual(graph.unloaded, {"//broken"})
@@ -97,6 +100,14 @@ class BaseGraphTest(RepositoryTest):
         base = self.base_with('load("@gone//:defs.bzl", "gone")\n')
         commit({"broken/BUILD.bazel": ""})
         with self.assertRaisesRegex(ValueError, f"cannot read the rule graph at change base {base}: .*gone"):
+            size_ratchet.base_graph(base, self.work)
+
+    def test_an_unrelated_broken_package_leaves_the_base_unread(self):
+        duplicate = LOADS_DEFS + 'fixture_test(name = "twice_test", tags = ["a"], tags = ["b"])\n'
+        self.base_with(duplicate)
+        base = commit({"unrelated/BUILD.bazel": duplicate})
+        commit({"broken/BUILD.bazel": LOADS_DEFS + 'fixture_test(name = "twice_test", tags = ["a"])\n'})
+        with self.assertRaisesRegex(ValueError, f"cannot read the rule graph at change base {base}: .*unrelated"):
             size_ratchet.base_graph(base, self.work)
 
 

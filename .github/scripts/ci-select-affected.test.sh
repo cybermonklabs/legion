@@ -41,20 +41,35 @@ cat > "$bin/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 events=/dev/null
+files=()
 for arg in "$@"; do
-  [[ $arg != --build_event_json_file=* ]] || events=${arg#*=}
+  case $arg in
+    --build_event_json_file=*) events=${arg#*=} ;;
+    --query_file=*)
+      query=$(<"${arg#*=}")
+      if [[ $query == //*:all ]]; then
+        package=${query#//}
+        package=${package%:all}
+        files+=("${package:+$package/}BUILD.bazel")
+      fi
+      ;;
+  esac
 done
 if [[ ${STUB_FAULT:-} == disk && $PWD == */base ]]; then
   echo 'ERROR: No space left on device' >&2
   exit 36
 fi
-for file in $(git ls-files -- '*BUILD.bazel'); do
+if (( ${#files[@]} == 0 )); then
+  mapfile -t files < <(git ls-files -- '*BUILD.bazel')
+fi
+for file in "${files[@]}"; do
   if ! python3 -c 'import sys; compile(open(sys.argv[1]).read(), *sys.argv[1:], "exec")' "$file" 2>/dev/null; then
     printf 'ERROR: package contains errors: %s\n' "${file%/*}" >&2
     {
       [[ ${STUB_FAULT:-} != fetch ]] ||
         echo '{"id":{"unconfiguredLabel":{"label":"//external:gone"}},"aborted":{"reason":"LOADING_FAILURE"}}'
-      echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"ANALYSIS_FAILURE","code":7}}}'
+      [[ ${STUB_FAULT:-} == incomplete ]] ||
+        echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"ANALYSIS_FAILURE","code":7}}}'
     } > "$events"
     exit 7
   fi
@@ -123,12 +138,21 @@ check "a warning names the base and what it does not load" \
 check "the tested tree keeps its files" "$(is "$(git -C "$root" status --porcelain)" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
-for fault in disk fetch; do
+for fault in disk fetch incomplete; do
   echo "case: the base is unread for another reason ($fault)"
   select_affected "$fault" "$fault"
   check "the step fails" "$(is "$([[ $status != 0 ]] && echo failed)" failed)"
   check "it records no complete selection" "$(is "$(<"$work/$fault/env")" "")"
   [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 done
+
+echo "case: the candidate also has an unloadable package"
+printf 'go_test(name = "steady", tools = ["go"], tools = ["go"])\n' > "$root/healthy/BUILD.bazel"
+repair=$(commit 'break the candidate in a different package')
+select_affected broken-head
+check "the step fails" "$(is "$([[ $status != 0 ]] && echo failed)" failed)"
+check "the step names the head's broken package" "$(contains "$output" 'ERROR: package contains errors: healthy')"
+check "it records no complete selection" "$(is "$(<"$work/broken-head/env")" "")"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 summary "the selection step on a base that does not load"

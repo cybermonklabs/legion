@@ -503,6 +503,15 @@ class SizeRatchetTest(unittest.TestCase):
                 (f"{broken}: deadline rose from 300 to 301",),
             ),
             (
+                "a graph deadline above an unchanged exception",
+                [repaired[0], rule(broken, deadline=301)],
+                rows,
+                (
+                    f"{broken}: deadline rose from 300 to 301",
+                    f"{broken}: exception disagrees with target",
+                ),
+            ),
+            (
                 "a row the base's list lacks",
                 repaired[:3],
                 rows + row(broken_unlisted, deadline=None),
