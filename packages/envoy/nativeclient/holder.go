@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const malformedEnvelope = "malformed_envelope"
+const unreadableBody = "unreadable"
 
 type wish struct {
 	number   int
@@ -95,6 +95,7 @@ type holder struct {
 
 	told     WordKind
 	loser    native.RoleLeaseHolder
+	owed     bool
 	ending   bool
 	lastCall lastCall
 	still    stillness
@@ -667,7 +668,7 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 			continue
 		case err != nil:
 			h.log().Error("a message cannot be read and is refused", "copy", c.Copy)
-			h.end(c.Copy, c.Seq, &native.DeadLetterReason{Kind: malformedEnvelope}, now)
+			h.end(c.Copy, c.Seq, &native.DeadLetterReason{Kind: unreadableBody}, now)
 			continue
 		}
 		copies = append(copies, &entry{id: c.Copy, order: 2 * c.Seq, item: Item{Role: h.role, Copy: &Copy{
@@ -683,10 +684,10 @@ func (h *holder) tell(w Word) {
 	if w.Holder != nil {
 		loser = native.RoleLeaseHolder{Session: w.Holder.Session, ClientInstanceID: w.Holder.ClientInstanceID}
 	}
-	if h.told == w.Kind && (w.Holder == nil || loser == h.loser) {
+	if h.told == w.Kind && (w.Holder == nil || loser == h.loser) && (!h.owed || h.wish.open) {
 		return
 	}
-	h.told, h.loser = w.Kind, loser
+	h.told, h.loser, h.owed = w.Kind, loser, false
 	w.Role = h.role
 	h.row.say(w)
 }
@@ -697,9 +698,7 @@ func (h *holder) claimed(byForce bool) {
 		h.wantedAt = now
 	}
 	h.wanted, h.pends = true, 0
-	if h.told != WordHeld {
-		h.told = ""
-	}
+	h.owed = h.told != WordHeld
 	if h.forbidden {
 		h.tellForbidden()
 		return

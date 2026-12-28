@@ -3396,32 +3396,111 @@ func TestAnOlderLookGivesNoEpochForAClaimByForce(t *testing.T) {
 
 func TestCase_K3_TheAnswerToItsOwnClaimIsLost(t *testing.T) {
 	t.Parallel()
-	for _, mail := range []bool{false, true} {
-		t.Run(fmt.Sprintf("mail waits %t", mail), func(t *testing.T) {
+	lostClaim, lostAnswer := treatment{loseRequest: true}, treatment{loseAnswer: true}
+	for name, claims := range map[string][]treatment{
+		"once":                             {lostAnswer},
+		"then the next claim":              {lostAnswer, lostClaim},
+		"then the next answer":             {lostAnswer, lostAnswer},
+		"then the next two claims":         {lostAnswer, lostClaim, lostClaim},
+		"then the answers to the next two": {lostAnswer, lostAnswer, lostAnswer},
+	} {
+		for _, page := range []time.Duration{time.Millisecond, time.Second, 3 * time.Second} {
+			for _, look := range []time.Duration{time.Millisecond, 4 * time.Second} {
+				for _, mail := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s, superseded after %s, the read takes %s, mail waits %t", name, page, look, mail), func(t *testing.T) {
+						synctest.Test(t, func(t *testing.T) {
+							r := newRig(t, reviewer)
+							r.host.answers = func(*given) *nativeclient.Answer { return nil }
+							if mail {
+								r.svc.store(reviewer, "one")
+							}
+							r.start(t)
+							after(3 * time.Second)
+							first := r.svc.leaseOf(reviewer).epoch
+							r.svc.with(func() {
+								delete(r.svc.leases, reviewer)
+								r.svc.treat = func(q request, n int) *treatment {
+									switch {
+									case q.Verb == native.RoleCallVerbClaim && n >= 2 && n-2 < len(claims):
+										return &claims[n-2]
+									case q.Verb == native.RoleCallVerbCatchup && q.Epoch == first:
+										return &treatment{delay: page}
+									case q.Verb == native.RoleCallVerbRead:
+										return &treatment{delay: look}
+									}
+									return nil
+								}
+							})
+							r.svc.lose(nil)
+							after(10 * time.Minute)
+							if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.epoch <= first {
+								t.Errorf("the session has lost the role by its own claim: %+v", l)
+							}
+							wantHeard(t, r, reviewer, nativeclient.WordHeld)
+						})
+					})
+				}
+			}
+		}
+	}
+}
+
+func TestTheSameLossIsToldAgainOnlyForAWish(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name  string
+		again bool
+		freed bool
+		heard []nativeclient.WordKind
+	}{
+		{"the host asks again, and gets the role", true, true, []nativeclient.WordKind{nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordHeld}},
+		{"the host asks again, and the other session keeps it", true, false, []nativeclient.WordKind{nativeclient.WordHeld, nativeclient.WordLost, nativeclient.WordLost}},
+		{"the host does not ask again", false, false, []nativeclient.WordKind{nativeclient.WordHeld, nativeclient.WordLost}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
 				r.host.answers = func(*given) *nativeclient.Answer { return nil }
-				if mail {
-					r.svc.store(reviewer, "one")
-				}
+				r.svc.store(reviewer, "one")
 				r.start(t)
-				after(3 * time.Second)
-				first := r.svc.leaseOf(reviewer).epoch
-				r.svc.with(func() { delete(r.svc.leases, reviewer) })
+				after(10 * time.Second)
+				r.svc.take(reviewer)
 				r.svc.treat = func(q request, n int) *treatment {
-					switch {
-					case q.Verb == native.RoleCallVerbClaim && n == 2:
-						return &treatment{loseAnswer: true}
-					case q.Verb == native.RoleCallVerbRead:
-						return &treatment{delay: time.Second}
+					if q.Verb == native.RoleCallVerbClaim && n == 2 {
+						return &treatment{delay: 3 * time.Second, answer: claimAnswer(native.RoleClaimAnswer{
+							Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: r.svc.leases[reviewer].holder(),
+						})}
 					}
 					return nil
 				}
-				r.svc.lose(nil)
-				after(10 * time.Minute)
-				if l := r.svc.leaseOf(reviewer); !tenureMine(l) || l.epoch <= first {
-					t.Errorf("the session has lost the role by its own claim: %+v", l)
+				_ = r.Claim(reviewer, false)
+				after(100 * time.Millisecond)
+				r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+				after(300 * time.Millisecond)
+				if run.again {
+					_ = r.Claim(reviewer, false)
 				}
+				after(500 * time.Millisecond)
+				r.svc.with(func() { r.svc.leases[reviewer].free = run.freed })
+				after(5 * time.Minute)
+				wantHeard(t, r, reviewer, run.heard...)
+			})
+		})
+	}
+}
+
+func TestAHostThatAsksForAHeldRoleHearsHeldOnce(t *testing.T) {
+	t.Parallel()
+	for _, byForce := range []bool{false, true} {
+		t.Run(fmt.Sprintf("by force %t", byForce), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.start(t)
+				after(time.Second)
+				_ = r.Claim(reviewer, byForce)
+				after(time.Second)
+				pushReconnect(r)
+				after(time.Minute)
 				wantHeard(t, r, reviewer, nativeclient.WordHeld)
 			})
 		})

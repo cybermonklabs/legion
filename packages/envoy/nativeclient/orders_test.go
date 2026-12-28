@@ -127,7 +127,7 @@ func (o *ordered) ends(event string) (one bool) {
 	return one
 }
 
-func playOrder(t *testing.T, start string, order []string, mail bool) (wrong string) {
+func playOrder(t *testing.T, start string, order []string, mail bool) (wrong string, played bool) {
 	var roles []nativeclient.Role
 	if start != startFree && start != startOther {
 		roles = append(roles, reviewer)
@@ -156,13 +156,13 @@ func playOrder(t *testing.T, start string, order []string, mail bool) (wrong str
 	}
 	synctest.Wait()
 	o.with(func() { o.holds = true })
-	losses, silent := 0, 0
-	loses := func() {
-		losses++
+	losses, silent, lostAt, silentAt := 0, 0, -1, -1
+	loses := func(at int) {
+		losses, lostAt = losses+1, at
 		r.svc.with(func() { delete(r.svc.leases, reviewer) })
 	}
 	if start == startLost || start == startLostAnew {
-		loses()
+		loses(-1)
 	}
 	if start == startReconnect || start == startLostAnew {
 		r.svc.lose(nil)
@@ -186,14 +186,14 @@ func playOrder(t *testing.T, start string, order []string, mail bool) (wrong str
 				}
 			})
 		case orderLost:
-			loses()
+			loses(i)
 		case orderAnswer, orderNewest, orderNever:
 			if event == orderNever {
-				silent++
+				silent, silentAt = silent+1, i
 			}
 			if !o.ends(event) {
 				o.with(func() { o.holds = false })
-				return ""
+				return "", false
 			}
 		case orderBreak:
 			r.svc.lose(nil)
@@ -216,7 +216,22 @@ func playOrder(t *testing.T, start string, order []string, mail bool) (wrong str
 		synctest.Wait()
 	}
 	after(10 * time.Minute)
+	return judgeOrder(r, o, orderEnd{
+		start: start, order: order, mail: mail, word: word, wordAt: wordAt, takenAt: takenAt, heard: heard,
+		unsure:  losses > 1 || silent > 1,
+		excused: losses > 1 && lostAt >= wordAt || silent > 1 && silentAt >= wordAt,
+	}), true
+}
 
+type orderEnd struct {
+	start                  string
+	order                  []string
+	mail, unsure, excused  bool
+	word                   string
+	wordAt, takenAt, heard int
+}
+
+func judgeOrder(r *rig, o *ordered, e orderEnd) string {
 	l, words := r.svc.leaseOf(reviewer), slices.DeleteFunc(r.host.heard(reviewer), func(w nativeclient.WordKind) bool {
 		return w == nativeclient.WordStill || w == nativeclient.WordMoves
 	})
@@ -224,9 +239,11 @@ func playOrder(t *testing.T, start string, order []string, mail bool) (wrong str
 	if len(words) > 0 {
 		last = words[len(words)-1]
 	}
-	mine, unknown := tenureMine(l), losses > 1 || silent > 1
+	mine, word := tenureMine(l), e.word
 	switch {
-	case mine && mail && r.svc.unread(reviewer) > 0:
+	case e.word != wordForce && slices.ContainsFunc(o.claims, func(c servedClaim) bool { return c.byForce && c.event >= e.wordAt }):
+		return "a claim goes by force after a word that does not ask for it"
+	case mine && e.mail && r.svc.unread(reviewer) > 0:
 		return "the session holds the role, and mail is left"
 	case word == "" && mine:
 		return "nobody asked for the role, and the session holds it"
@@ -235,13 +252,13 @@ func playOrder(t *testing.T, start string, order []string, mail bool) (wrong str
 	case (word == wordRelease || word == wordBack) && mine:
 		return "the host gave the role up, and the session holds it"
 	case word == wordRelease || word == wordBack:
-		if late := r.host.heard(reviewer)[heard:]; slices.ContainsFunc(late, func(w nativeclient.WordKind) bool {
+		if late := r.host.heard(reviewer)[e.heard:]; slices.ContainsFunc(late, func(w nativeclient.WordKind) bool {
 			return w == nativeclient.WordHeld || w == nativeclient.WordPending || w == nativeclient.WordLost
 		}) {
 			return "the host hears a word about a hold that it gave up"
 		}
 		return ""
-	case takenAt < 0 && start != startOther && !unknown && !slices.Contains(order, wordForce) && slices.Contains(words, nativeclient.WordLost):
+	case e.takenAt < 0 && e.start != startOther && !e.unsure && !slices.Contains(e.order, wordForce) && slices.Contains(words, nativeclient.WordLost):
 		return "the host hears a loss, and no other session has had the role"
 	case mine && last != nativeclient.WordHeld:
 		return "the session holds the role, and the host last heard " + string(last)
@@ -252,13 +269,13 @@ func playOrder(t *testing.T, start string, order []string, mail bool) (wrong str
 	}
 	got, refused := -1, false
 	for _, c := range o.claims {
-		if c.event >= wordAt && c.got {
+		if c.event >= e.wordAt && c.got {
 			got = c.event
 		}
-		refused = refused || c.event >= wordAt && !c.got && word == wordClaim
+		refused = refused || c.event >= e.wordAt && !c.got && word == wordClaim
 	}
 	switch {
-	case got >= 0 && takenAt >= got, word == wordForce && takenAt >= wordAt, refused, unknown:
+	case got >= 0 && e.takenAt >= got, word == wordForce && e.takenAt >= e.wordAt, refused, e.excused:
 		return ""
 	case l.free, l.epoch == 0:
 		return "the host asked for a role that is free, and nobody has it"
@@ -296,10 +313,14 @@ func TestEveryOrderOfEventsOnARole(t *testing.T) {
 		for _, start := range []string{startHeld, startReconnect, startFirst, startFree, startOther, startLost, startLostAnew} {
 			t.Run(set.name+", "+start, func(t *testing.T) {
 				t.Parallel()
-				plays, first := map[string]int{}, map[string]string{}
+				count, plays, first := 0, map[string]int{}, map[string]string{}
 				for _, order := range orders {
 					synctest.Test(t, func(t *testing.T) {
-						if wrong := playOrder(t, start, order, set.mail); wrong != "" {
+						wrong, played := playOrder(t, start, order, set.mail)
+						if played {
+							count++
+						}
+						if wrong != "" {
 							if plays[wrong]++; plays[wrong] == 1 {
 								first[wrong] = strings.Join(order, "; ")
 							}
@@ -307,7 +328,10 @@ func TestEveryOrderOfEventsOnARole(t *testing.T) {
 					})
 				}
 				for wrong, n := range plays {
-					t.Error(fmt.Sprintf("%s, in %d of %d orders, such as: %s", wrong, n, len(orders), first[wrong]))
+					t.Error(fmt.Sprintf("%s, in %d of %d orders, such as: %s", wrong, n, count, first[wrong]))
+				}
+				if t.Logf("%d of %d orders played; in the others an answer comes and no call is open", count, len(orders)); count == 0 {
+					t.Error("no order is played")
 				}
 			})
 		}

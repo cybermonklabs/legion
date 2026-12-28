@@ -479,7 +479,7 @@ func TestCase_R10(t *testing.T) {
 					t.Errorf("the refusals were for %q, want %q", got, want)
 				}
 				for _, q := range r.svc.sent(native.RoleCallVerbRefuse, reviewer) {
-					if want := (native.DeadLetterReason{Kind: "malformed_envelope"}); q.refuse.Reason != want {
+					if want := (native.DeadLetterReason{Kind: "unreadable"}); q.refuse.Reason != want {
 						t.Errorf("the refusal's reason was %+v, want %+v", q.refuse.Reason, want)
 					}
 				}
