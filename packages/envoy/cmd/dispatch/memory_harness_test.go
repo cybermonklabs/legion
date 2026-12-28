@@ -44,6 +44,8 @@ import (
 const memoryTestToken = "memory-test-token"
 const memoryTestSigningKey = "memory-test-signing-key"
 
+func init() { testHooksOff = os.Getenv(memoryTestServeEnv) == "1" }
+
 type memoryHarness struct {
 	database      *store.Store
 	issue         string
