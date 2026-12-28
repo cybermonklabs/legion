@@ -601,7 +601,8 @@ func main() {
 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
 		deps := natscallout.Deps{
 			Introspect: natsIntrospect(provider), ServiceToken: natsTokens.Verify,
-			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
+			DaemonProjects: identities.Registry.ProjectsForAccount,
+			Log:            slog.Default(), Metrics: natscallout.NewMetrics(registry),
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {

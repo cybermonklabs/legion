@@ -103,6 +103,7 @@ go_library(
         "//packages/envoy/githubrateevents",
         "//packages/envoy/httpoutage",
         "//packages/envoy/natsconn",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/pgdsn",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
@@ -130,6 +131,7 @@ _DAEMON_TEST_BINARIES = [
     "//packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain",
     "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "//packages/envoy/cmd/listener:listener_test_plain",
+    "//packages/envoy/cmd/role-service",
     "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
     "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
 ]
@@ -142,6 +144,7 @@ _DAEMON_TEST_ENV = {
     "LEGION_TEST_BUILD_LISTENER": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_plain)",
     "LEGION_TEST_BUILD_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
     "LEGION_TEST_BUILD_OIDC_ISSUER": "$(rlocationpath //packages/envoy/cmd/dev-oidc-issuer:dev-oidc-issuer_test_plain)",
+    "LEGION_TEST_BUILD_ROLE_SERVICE": "$(rlocationpath //packages/envoy/cmd/role-service)",
 }
 
 # keep
@@ -323,6 +326,7 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",

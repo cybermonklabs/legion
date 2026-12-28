@@ -140,9 +140,10 @@ type Config struct {
 	LeakCheck                   leakguard.Setting
 	ConsumerNames               consumernames.Mode
 	// RoleService says that the Envoy role service, and not the listener, serves the daemon's role messages.
-	RoleService bool
-	Hooks       []Hook
-	Warnings    []string
+	RoleService      bool
+	ScopedNATSIntake bool
+	Hooks            []Hook
+	Warnings         []string
 }
 
 const (
@@ -256,6 +257,7 @@ type fileConfig struct {
 	Controller                  *string
 	ConsumerNames               *string
 	RoleService                 *bool
+	ScopedNATSIntake            *bool
 	ControllerP0                *bool
 	Capabilities                *Capabilities
 	Durations                   map[string]int
@@ -1127,6 +1129,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	}
 	if cfg.RoleService = file.RoleService != nil && *file.RoleService; cfg.RoleService && cfg.DispatchURL == "" {
 		return Config{}, errors.New("role_service: true needs dispatch_url: the daemon reaches the role service over the NATS connection of its workflow")
+	}
+	if file.ScopedNATSIntake != nil {
+		cfg.ScopedNATSIntake = *file.ScopedNATSIntake
 	}
 	if err := checkCommitIssueTrailerRenames(&cfg); err != nil {
 		return Config{}, err

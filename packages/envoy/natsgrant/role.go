@@ -3,6 +3,7 @@ package natsgrant
 import (
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -56,6 +57,23 @@ func RoleSession(sessionID, contextID string) (Permissions, error) {
 // its entry. A machine id that is not one subject token names no role service caller.
 func RoleDispatch(machineID string) (Permissions, error) {
 	return roleCaller(native.RoleCallerDispatch, machineID, "")
+}
+
+func roleDaemon(project string) (Permissions, error) {
+	token, err := listenerwire.LegionProjectToken(project)
+	if err != nil {
+		return Permissions{}, err
+	}
+	grant, err := roleCaller(native.RoleCallerDaemon, token, "")
+	if err != nil {
+		return Permissions{}, err
+	}
+	read, err := native.RoleReadSubject(native.RoleCallerDaemon, token)
+	if err != nil {
+		return Permissions{}, err
+	}
+	grant.Publish = append(grant.Publish, read)
+	return grant, nil
 }
 
 func roleCaller(kind, identity, contextID string) (Permissions, error) {
