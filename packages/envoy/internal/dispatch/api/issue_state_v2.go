@@ -13,12 +13,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/issues"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -91,6 +93,9 @@ func parseIssueState(input issues.StateInput) (statusChange, *string, error) {
 	note := createMessageInput{Body: *input.Reason}
 	if _, err := validateCreateMessage(&note); err != nil {
 		return statusChange{}, nil, err
+	}
+	if length := text.Units16(note.Body); length > contracts.DispatchEventBodyMax {
+		return statusChange{}, nil, capExceededError("reason", length, contracts.DispatchEventBodyMax)
 	}
 	return change, &note.Body, nil
 }

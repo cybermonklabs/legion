@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -73,6 +74,16 @@ func requireIssueStateReason(t *testing.T, database *store.Store, issue, reason,
 		t.Fatalf("reason messages of %s = count %d, %q by %s:%s, targeted %t; want one untargeted %q by user:%s",
 			issue, count, body, kind, id, targeted, reason, author)
 	}
+}
+
+func issueReasonAtTheEventLimit(t *testing.T) string {
+	t.Helper()
+	quarter := contracts.DispatchEventBodyMax / 4
+	reason := strings.Repeat("𝄞", quarter-1) + "\n\n" + strings.Repeat("𝄞", quarter)
+	if units := text.Units16(reason); units != contracts.DispatchEventBodyMax {
+		t.Fatalf("the reason holds %d units, want %d", units, contracts.DispatchEventBodyMax)
+	}
+	return reason
 }
 
 func TestIssueStateReasonCommitsOnceAndReplays(t *testing.T) {
@@ -156,6 +167,7 @@ func TestIssueStateRefusalRollsBackItsWholePlan(t *testing.T) {
 		{"stale sequence", "ISSUE_CHANGED", http.StatusConflict, map[string]any{"include_children": true, "expected_sequence": -1}},
 		{"conflicting options", "STATUS_CHANGE_INPUT", http.StatusBadRequest, map[string]any{"include_children": true, "unlink_children": true}},
 		{"invalid reason", "INVALID_MESSAGE", http.StatusBadRequest, map[string]any{"include_children": true, "reason": " \r\n "}},
+		{"reason over the event limit", "CAP_EXCEEDED", http.StatusBadRequest, map[string]any{"include_children": true, "reason": issueReasonAtTheEventLimit(t) + "a"}},
 		{"unknown state", "STATE_INVALID", http.StatusBadRequest, map[string]any{"state": "finished", "include_children": true}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -590,6 +602,7 @@ func changedKeys(changed []statusChangeEntry) []string {
 func TestIssueStateReasonEventsDescribeOneMove(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
+	reason := issueReasonAtTheEventLimit(t)
 	for _, status := range []string{"triage", "icebox", "backlog", "todo", "in_progress", "testing", "needs_review", "retro", "done"} {
 		for _, reasoned := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s reason=%t", status, reasoned), func(t *testing.T) {
@@ -602,7 +615,6 @@ func TestIssueStateReasonEventsDescribeOneMove(t *testing.T) {
 				published, unsubscribe := rig.deps.Events.Subscribe()
 				defer unsubscribe()
 				body := map[string]any{"state": status}
-				const reason = "One status move, with its reason."
 				if reasoned {
 					body["reason"] = reason
 				}
@@ -657,7 +669,7 @@ func TestIssueStateReasonEventsDescribeOneMove(t *testing.T) {
 						}
 					}
 					if carriesReason != reasoned || reasoned && gotReason != reason {
-						t.Errorf("%s reason = %q, present %t; want present %t", event.kind, gotReason, carriesReason, reasoned)
+						t.Errorf("%s reason = %d units, present %t; want the whole reason, present %t", event.kind, text.Units16(gotReason), carriesReason, reasoned)
 					}
 					var changed []string
 					if raw, present := event.payload["changed"]; present {

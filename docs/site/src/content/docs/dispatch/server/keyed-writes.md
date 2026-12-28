@@ -181,6 +181,7 @@ A status change (`POST /api/v1/issues/{key}/status-change`) keeps a recovery poi
 The recovery point and [`status_change.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/status_change.go) determine what a repeat writes and returns.
 
 `PUT /api/v2/issues/{key}/state` takes a `state` arm for each issue status, an optional `reason`, and the existing `expected_sequence`, `include_children`, `unlink_children`, `include_parent`, `dry_run` and `actor` options.
+A `reason` over 32,000 UTF-16 units, the most that an event carries whole, is refused with `400 CAP_EXCEEDED`.
 It commits the complete status plan, the caller's untargeted reason message, pending decision-block work and its completed recovery point together.
 A refusal leaves all of them unchanged.
 Its answer is `{issue, changed}`, with no reason-message body.

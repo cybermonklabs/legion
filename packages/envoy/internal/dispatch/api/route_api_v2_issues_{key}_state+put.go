@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/dispatchwire/issues"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -15,7 +16,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"and any option moves, a bearer naming its session in actor. state: backlog puts it on the " +
 			"backlog; state: done closes it, withdrawing open asks and releasing its claim; every state " +
 			"the Legion lifecycle holds is taken. reason is posted as an ordinary issue message in the " +
-			"same transaction; omitted or null posts none. include_children moves open issues below with " +
+			"same transaction; omitted or null posts none. " +
+			routeDescriptionNumbers.Sprintf("A reason longer than the %d-unit event body limit, measured in UTF-16 units, is 400 CAP_EXCEEDED. ",
+				contracts.DispatchEventBodyMax) +
+			"include_children moves open issues below with " +
 			"it; unlink_children makes open direct children roots; expected_sequence fences the write on " +
 			"the issue's sequence; dry_run plans without writing. A body equal to the present state from " +
 			"the caller who set it with no relatives moving answers 200 and writes nothing. Answers the " +
