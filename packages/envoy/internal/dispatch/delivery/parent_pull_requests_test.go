@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -619,20 +620,23 @@ func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T)
 
 func TestTheNewestHeadOfAParentsPullRequestIsTheForksCommit(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	issue := seedHeadIssue(t, ctx, pool, 6)
-	const head, merge = "8080808080808080808080808080808080808080", "8181818181818181818181818181818181818181"
-	at := time.Now().Add(-time.Hour)
-	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-		Repo: parentRepo, Number: 80, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "merged",
-		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
-		URL: parentURL(80), ReadVia: forkRepo, MergeCommitSHA: merge, MergedAt: &at, EventAt: &at, CheckedAt: &at,
-	}); err != nil {
-		t.Fatalf("store (%s, 80): %v", parentRepo, err)
-	}
-	newest, found, err := NewestPullRequestHead(ctx, pool, issue, HeadAnswers{})
-	if err != nil || !found || newest.Repo != forkRepo || newest.Number != 80 || newest.HeadSHA != head {
-		t.Fatalf("the newest head of %s = %+v (found %v, %v), want #80 at %s of %s", issue, newest, found, err, head, forkRepo)
+	for _, shape := range parentRowShapes {
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 6)
+			const head, merge = "8080808080808080808080808080808080808080", "8181818181818181818181818181818181818181"
+			at := time.Now().Add(-time.Hour)
+			shape.store(t, ctx, pool, PullRequestHead{
+				Repo: parentRepo, Number: 80, HeadSHA: head, HeadRef: "legion/" + issue, BaseRef: "main", State: "merged",
+				IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+				URL: parentURL(80), MergeCommitSHA: merge, MergedAt: &at, EventAt: &at, CheckedAt: &at,
+			})
+			newest, found, err := NewestPullRequestHead(ctx, pool, issue, HeadAnswers{})
+			if err != nil || !found || newest.Repo != parentRepo || newest.HeadRepo != forkRepo || newest.Number != 80 || newest.HeadSHA != head {
+				t.Fatalf("the newest head of %s = %+v (found %v, %v), want #80 of %s at %s of %s", issue, newest, found, err, parentRepo, head, forkRepo)
+			}
+		})
 	}
 }
 
@@ -654,34 +658,97 @@ func TestTheMoveLeavesARowReplacedDuringItsGuardRead(t *testing.T) {
 	}
 }
 
-func TestAParentsMergeIsNoMergeOfTheForkAndNoLinkedHead(t *testing.T) {
+// TestAnIssueThatLinksAParentsPullRequestHoldsItsHead shows that an issue whose external link names
+// a parent's pull request holds that pull request's head, in every shape its row is stored in,
+// credited to nobody: the link is matched by the row's own key. Control: an issue whose link names
+// another repository's pull request of the same number holds no head of the parent's row.
+func TestAnIssueThatLinksAParentsPullRequestHoldsItsHead(t *testing.T) {
 	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	holder, linker := seedHeadIssue(t, ctx, pool, 8), seedHeadIssue(t, ctx, pool, 9)
-	const head, merge = "9595959595959595959595959595959595959595", "9696969696969696969696969696969696969696"
-	at := time.Now().Add(-time.Hour)
-	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-		Repo: parentRepo, Number: 95, HeadSHA: head, HeadRef: "legion/" + holder, BaseRef: "main", State: "merged",
-		IssueKey: &holder, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
-		URL: parentURL(95), ReadVia: forkRepo, MergeCommitSHA: merge, MergedAt: &at, EventAt: &at, CheckedAt: &at,
-	}); err != nil {
-		t.Fatalf("store (%s, 95): %v", parentRepo, err)
+	const siblingRepo = "sibling/widgets"
+	for _, shape := range parentRowShapes {
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			linker, forkLinker := seedHeadIssue(t, ctx, pool, 12), seedHeadIssue(t, ctx, pool, 13)
+			const head = "9797979797979797979797979797979797979797"
+			at := time.Now().Add(-time.Hour)
+			shape.store(t, ctx, pool, PullRequestHead{
+				Repo: parentRepo, Number: 97, HeadSHA: head, HeadRef: "popup-fix", BaseRef: "main", State: "open",
+				AttributionSource: string(sourceNone), AttributionComplete: true, Title: "Fix the popup",
+				URL: parentURL(97), EventAt: &at, CheckedAt: &at,
+			})
+			for issue, url := range map[string]string{linker: parentURL(97), forkLinker: "https://github.com/" + siblingRepo + "/pull/97"} {
+				if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url); err != nil {
+					t.Fatalf("link %s to %s: %v", issue, url, err)
+				}
+			}
+			heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, linker, HeadAnswers{}, nil, nil)
+			if err != nil {
+				t.Fatalf("read the heads of %s: %v", linker, err)
+			}
+			if len(heads) != 1 || heads[0].Number != 97 || heads[0].HeadSHA != head || !strings.EqualFold(heads[0].LinkedRepo, parentRepo) ||
+				heads[0].Repo != parentRepo || heads[0].HeadRepo != forkRepo {
+				t.Fatalf("%s holds %+v, want the one head of %s#97 it links, at %s of %s", linker, heads, parentRepo, head, forkRepo)
+			}
+			forkHeads, err := NewAttributor().HeadsAttributedTo(ctx, pool, forkLinker, HeadAnswers{}, nil, nil)
+			if err != nil {
+				t.Fatalf("read the heads of %s: %v", forkLinker, err)
+			}
+			if len(forkHeads) != 0 {
+				t.Fatalf("control: %s holds %+v, want none: its link names %s#97, the same number of another repository, which no row is", forkLinker, forkHeads, siblingRepo)
+			}
+		})
 	}
-	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, linker, parentURL(95)); err != nil {
-		t.Fatalf("link %s to %s#95: %v", linker, parentRepo, err)
-	}
-	merges, err := NewAttributor().MergeOfIssue(ctx, pool, holder, HeadAnswers{})
-	if err != nil || len(merges) != 0 {
-		t.Fatalf("the merges of %s = %+v, %v; want none: the merge is the parent's", holder, merges, err)
-	}
-	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, linker, HeadAnswers{}, nil, nil)
-	if err != nil {
-		t.Fatalf("read the heads of %s: %v", linker, err)
-	}
-	for _, held := range heads {
-		if held.Number == 95 {
-			t.Fatalf("%s holds %+v, a head of the parent's pull request it links, want none", linker, held)
-		}
+}
+
+// TestAParentsMergeIsNoMergeOfTheForkAndALinkedHead shows that a parent's merged pull request whose
+// head is the fork's is no merge of the issue that holds it, and that an issue linking the parent's
+// pull request holds its head in the shape the holder's attributed head has: the parent as the pull
+// request's repository and the fork as the commit's. Control: an issue whose link names the fork's
+// pull request of the same number holds no head of it.
+func TestAParentsMergeIsNoMergeOfTheForkAndALinkedHead(t *testing.T) {
+	t.Parallel()
+	for _, shape := range parentRowShapes {
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			holder, linker, forkLinker := seedHeadIssue(t, ctx, pool, 8), seedHeadIssue(t, ctx, pool, 9), seedHeadIssue(t, ctx, pool, 10)
+			const head, merge = "9595959595959595959595959595959595959595", "9696969696969696969696969696969696969696"
+			at := time.Now().Add(-time.Hour)
+			shape.store(t, ctx, pool, PullRequestHead{
+				Repo: parentRepo, Number: 95, HeadSHA: head, HeadRef: "legion/" + holder, BaseRef: "main", State: "merged",
+				IssueKey: &holder, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+				URL: parentURL(95), MergeCommitSHA: merge, MergedAt: &at, EventAt: &at, CheckedAt: &at,
+			})
+			for issue, url := range map[string]string{linker: parentURL(95), forkLinker: "https://github.com/" + forkRepo + "/pull/95"} {
+				if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url); err != nil {
+					t.Fatalf("link %s to %s: %v", issue, url, err)
+				}
+			}
+			merges, err := NewAttributor().MergeOfIssue(ctx, pool, holder, HeadAnswers{})
+			if err != nil || len(merges) != 0 {
+				t.Fatalf("the merges of %s = %+v, %v; want none: the merge is the parent's", holder, merges, err)
+			}
+			headsOf := func(issue string) []AttributedHead {
+				t.Helper()
+				heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue, HeadAnswers{}, nil, nil)
+				if err != nil {
+					t.Fatalf("read the heads of %s: %v", issue, err)
+				}
+				return heads
+			}
+			held, linked := headsOf(holder), headsOf(linker)
+			if len(held) != 1 || len(linked) != 1 || linked[0].Number != 95 || linked[0].HeadSHA != head {
+				t.Fatalf("%s holds %+v and %s holds %+v, want each the one head of %s#95", holder, held, linker, linked, parentRepo)
+			}
+			if linked[0].Repo != held[0].Repo || linked[0].HeadRepo != held[0].HeadRepo || held[0].Repo != parentRepo || held[0].HeadRepo != forkRepo {
+				t.Errorf("the linked head names %q and %q, the attributed one %q and %q; want both %s, the pull request's, and %s, the commit's",
+					linked[0].Repo, linked[0].HeadRepo, held[0].Repo, held[0].HeadRepo, parentRepo, forkRepo)
+			}
+			if heads := headsOf(forkLinker); len(heads) != 0 {
+				t.Fatalf("control: %s holds %+v, want none: its link names %s#95, the fork's same number", forkLinker, heads, forkRepo)
+			}
+		})
 	}
 }
 

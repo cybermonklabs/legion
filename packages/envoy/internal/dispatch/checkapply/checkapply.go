@@ -58,7 +58,9 @@ func DocOf(checks []Check) Doc {
 	return doc
 }
 
-func ChecksForPR(doc Doc, repo, branch string) []string {
+// ChecksForPR's headRepo and headBranch are red stubs for the readers' tests (INFRA-3663): today a
+// check reads only repo and branch.
+func ChecksForPR(doc Doc, repo, _, branch, _ string) []string {
 	var applicable []string
 	for _, c := range doc.checks {
 		if c.when != docs.CheckWhenBeforeMerge {
