@@ -39,4 +39,8 @@ func (r APIRequester) RequestWithContext(ctx context.Context, subject string, da
 	return r.client.requestConfirmed(ctx, subject, data)
 }
 
+// StreamsOperatorMade reports whether c started beside the auth service with its streams made by
+// the operator (StreamsOperatorMadeEnvVar), a start that makes no stream.
+func (c *Client) StreamsOperatorMade() bool { return c.operatorMade }
+
 func (c *Client) StartHangGuard() time.Duration { return c.ownStartGuard() }

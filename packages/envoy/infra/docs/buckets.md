@@ -2,53 +2,19 @@
 
 [Envoy infrastructure](../README.md)
 
-`envoy-infra buckets` creates the key-value buckets a listener copies, and checks that no writer of
-them runs: every envoy-listener of the deployment, and every envoy-dispatch when `envoy_ci_state`
-is among the buckets. `create` takes no such check: it makes only a bucket that is absent, which
-holds no write to lose.
+`envoy-infra buckets` creates the key-value buckets a listener copies, recreates one, restores one from a backup, and backs them up.
+A write such a bucket acknowledged is lost when the bucket is deleted and created again, so `recreate`, `restore` and `backup` run only inside the writer hold on the clustered hub (`envoy-infra hold`), each command its workflow's one command.
+`create` makes only a bucket that is absent, which holds no write to lose, so it takes no hold and no writer proof, and runs while the listeners run:
+
+```sh
+envoy-infra buckets create   --nats URL [--inbox-prefix P] [--bucket B]... [--replicas N]
+envoy-infra buckets recreate --hold ID --reason R --bucket B... <the hold's flags>
+envoy-infra buckets restore  --reason R --bucket B... --from DIR <the hold's flags>
+envoy-infra buckets backup   (--workflow recreate|restore | --hold ID) --reason R --to DIR [--bucket B]... <the hold's flags>
+```
 
 See [first deployment, replacement and restore](#first-deployment-replacement-and-restore) for
 the operator steps and [missing buckets](#missing-buckets-and-replica-counts) for listener symptoms.
-
-`recreate` refuses before it reads any argument. It exits 1 with a refusal naming the writer hold,
-`envoy-infra hold`. It connects to nothing, runs no kubectl, ssh or sh, and deletes nothing.
-No reading of pods, processes or connections proves that no writer runs: a writer can connect,
-write and leave between two reads; the hub's `auth.conf` shows neither the grants each server
-has loaded nor the auth service's per-connection decisions; and a server-side writer (a stream
-source, a republish, a push consumer) needs no connection. Do not substitute `nats kv rm` or
-`nats stream rm` for a verified writer hold.
-
-**The check is best effort.** Every `check` prints so first, on standard error. A writer gets past
-it three ways: a host or dev box you do not name, a binary renamed to a name the check does not
-know, and a restore after `check` that nothing holds. So before every `check`, stop every listener
-of the deployment (and every envoy-dispatch, for `envoy_ci_state`) and confirm on each host that it
-has ended; the check confirms what you did, and does not replace it. `create` needs no listener
-stopped and prints no warning.
-
-```sh
-NATS_NKEY_SEED_FILE=buckets.seed envoy-infra buckets create --nats nats://<hub>:4222 --replicas 3
-NATS_NKEY_SEED_FILE=buckets.seed envoy-infra buckets check --nats nats://<hub>:4222 --host <machine>
-```
-
-The command reaches a hub on another machine: it sets `ENVOY_ALLOW_REMOTE_NATS=1` for its own
-connection, as `--nats` names the hub. It takes its replies under `--inbox-prefix`, by default
-`_INBOX_envoy_buckets`, the buckets user's. A listener's user subscribes `_INBOX.>` and no other
-reply prefix, so it runs the command with `--inbox-prefix _INBOX.`, as a Job running as the
-clustered hub's `gke` user does, or with `create --break-glass`
-([Until the cutover](#until-the-cutover-create---break-glass)). The buckets user is granted exactly
-what the command and the restore after `check` send, and nothing more (`buckets.Grant`):
-
-- publish `$JS.API.INFO` (`create` reads the account's JetStream info before each create),
-  `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` (every connection reads it, and `--first-deployment`
-  again), and for each copied bucket `<B>`: `$JS.API.STREAM.INFO.KV_<B>` and
-  `$JS.API.STREAM.CREATE.KV_<B>`, and for the restore after `check`, run as the same user
-  (`nats stream restore --inbox-prefix=_INBOX_envoy_buckets`), `$JS.API.STREAM.RESTORE.KV_<B>`
-  and `$JS.SNAPSHOT.RESTORE.KV_<B>.*`. No stream update and no stream delete: `create` raises and
-  changes no bucket, and `recreate` refuses before it connects;
-- subscribe `_INBOX_envoy_buckets.>` alone, the prefix its replies take: a user that subscribes
-  `_INBOX.>` receives every other client's replies, sessions' push deliveries among them.
-
-This static user lasts until the cutover to the auth service's callout, which replaces it.
 
 `create` makes every copied bucket that is absent (or each `--bucket`), at `--replicas` copies or
 else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with the bucket's
@@ -103,8 +69,8 @@ The create never raises or changes a bucket. It sends no stream update even when
 answers "stream name already in use", where nats.go's own create updates a stream that differs
 only in its discard policy and direct get. That is what lets a provisioning step that runs on
 every start, such as the single-node compose file's `buckets` service, and a Job that runs on
-every apply run beside the listeners they provision. `create` takes none of the proof's flags
-below, and refuses each with exit 2: it would check nothing with them.
+every apply run beside the listeners they provision. `create` takes no `--hold`, `--reason` or
+other hold flag.
 
 A read or a create the server refuses under the run's grant (`Permissions Violation for Publish`)
 is sent again every 5 seconds, for up to 180 seconds from the run's start, and only then fails the
@@ -122,72 +88,48 @@ applies it, so the bucket the run was on may be there although no `created` line
 `create` again to see what the hub holds: that bucket is then present, or absent and made. A bucket
 a `created` line above names stays.
 
-## Check that writers have stopped
-
-`check` takes the check and changes nothing, for a step another tool makes, such as a `nats stream
-restore`. It needs an inventory of every place a writer runs, and refuses with exit 2 without one:
-
-- `--kube-context <ctx>`, once for each cluster (an empty value is kubectl's current context): no
-  pod the API lists, in any namespace, runs a container named `listener` or `envoy-listener` (or
-  `envoy-dispatch`) that has not terminated, and no node's kubelet runtime list
-  (`/api/v1/nodes/<node>/proxy/runningpods/`) holds one, since a pod deleted with `--force` keeps
-  its containers running after the API forgets it. A node whose runtime list does not answer
-  blocks, and so does an empty node list.
-- `--host <target>`, once for each machine, through `ssh -o BatchMode=yes` (`--ssh <program>`
-  names another program taking ssh's arguments, such as a wrapper over SSM): no process on the
-  machine runs under a name this repository runs a writer as - `envoy-listener`, `listener`, the
-  held-port wrapper's `envoy-listener-heldport` (or, for `envoy_ci_state`, `envoy-dispatch`,
-  `dispatch` and `dispatch-<build>`) - read from each `/proc/<pid>/comm`. An unreachable machine
-  blocks, and so does a query that did not run to its end or read no process. A dev box whose
-  listener connects to the hub is such a machine.
-- `--this-machine`, the machine the command runs on: the same query as `--host`, run here through
-  `sh -c` with no ssh, judged as a host's, and its blockers name `this machine`. In a container it
-  reads only the processes of the container's PID namespace, so give the container the machine's
-  (`docker run --pid host`, compose's `pid: host`); without it the query reads the container's own
-  processes, finds no listener among them and passes, proving nothing.
-- `--connz <url>`, a hub server's monitoring URL, adds to the check: each page of its
-  `/connz?auth=true` is read, and an open connection named `envoy-role-lane` (every listener opens
-  one) or `envoy-session-consumers` (or `dispatch`) blocks. An empty census proves nothing absent: a
-  frozen process holds no connection.
-- `--first-deployment` adds that the server holds no `ENVOY_NOTIFICATIONS` stream and none of the
-  buckets. It replaces none of the inventory: an empty server is no proof that no writer runs.
-
-Each kubectl and ssh call has a one-minute bound (kubectl's own `--request-timeout=45s` within
-it), and a call that does not finish blocks. Each blocker is printed with what it found and the
-command exits 1. A refusal changes nothing. A check that holds prints what it read: the nodes and
-machines it checked and how many processes it read.
-
-A usage error exits 2 and echoes no word the command could not read, since an nkey seed may have
-been pasted there: a stray argument is named by its position (`word 6 after "buckets"`), a value
-its flag cannot parse by the flag, and an unknown flag not at all. A flag value that holds an nkey
-seed is refused the same way, naming the flag, before anything reads it.
-
-### Until the cutover: `create --break-glass`
-
-Until the auth service's cutover admits an operator identity, an operator without a buckets-user
-credential can create a missing copied bucket with `--break-glass`.
-It needs the NATS credential of a listener of that same hub, with the bucket's create grant.
-Read the seed of that hub's listener `<listener>` from its secret, `<listener-seed-secret>`, for
-that run alone, through a pipe, and never write it to disk.
+`create` reaches a hub on another machine: it sets `ENVOY_ALLOW_REMOTE_NATS=1` for its own connection, as `--nats` names the hub.
+It connects as the NATS user its environment names (`NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`), a listener's on a hub, or as the user the `--nats` URL's user info names, or with no credential, as the single-node compose file's `buckets` service does on its loopback server.
+It takes its replies under `--inbox-prefix`, by default nats.go's `_INBOX.`, which a listener's user subscribes, as a Job running as the clustered hub's `gke` user does.
+Its user's grant holds the publish of `$JS.API.INFO` (`create` reads the account's JetStream info before each create), `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` (every connection reads it), and, for each named bucket `<B>`, `$JS.API.STREAM.INFO.KV_<B>` and `$JS.API.STREAM.CREATE.KV_<B>`, and the subscribe of its reply prefix; `create` sends no stream update and no stream delete.
+Since `create` refuses a platform token, it makes a missing copied bucket outside a hold only as a static user or a `--nats` URL user the hub admits, so it cannot run on a hub whose only static user is the auth service's own, as `hold set` requires, nor once the hub's `streamsOperatorMade` input and the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` are both on; there only `buckets restore`, inside its hold, makes such a bucket again, from a backup, and the change that turns `BROKER_NATS_STREAMS_OPERATOR_MADE` on must make the missing copied buckets itself, as part of that same change.
+Read a listener's seed from its secret, `<listener-seed-secret>`, for that run alone, through a pipe, and never write it to disk.
 Use that hub's address for `<hub>` below:
 
 ```sh
 NATS_NKEY_SEED_FILE=<(gcloud secrets versions access latest --secret=<listener-seed-secret> \
     --project=<the deployment's project>) \
-  envoy-infra buckets create --break-glass --operator <you> --bucket envoy_sessions \
-  --nats nats://<hub>:4222
+  envoy-infra buckets create --nats nats://<hub>:4222 --replicas 3
 ```
 
-It is `create` with another credential: each `--bucket` is judged and made as `create` does, at
-`--replicas` or `ENVOY_NATS_REPLICAS` copies (set it to the deployment's count, 3 on a clustered
-hub), present when it is there with its own configuration and refused naming each difference when
-it is there with another, and nothing is updated or deleted. Besides:
+`create` is refused with exit 1, before it connects, when it would present a service's credential: when its environment names a platform token (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`), or when the `--nats` URL's user info names a service's user, `service` or `stepdown` (`natscred.IsServiceUser`), beside a password, which nats.go sends in its CONNECT in place of the environment's credential (`bus.ServiceCredentialSources` reads both).
+The refusal names the variable, or says the URL's user info names a service user and prints the URL without its user info.
+Under a hold the auth service answers the operator's token with the held grant, which holds the copied buckets' create, so a run with it would make a bucket outside the hold's journal and postcheck.
+A run with a seed finds no user on a held hub: `hold set` refuses a hub with any static user but the auth service's, and the hold's next proof or report stops it on a reload that adds one; and a URL user that is no service's goes to the auth service, which refuses it as no credential.
 
-- it takes its replies on the default `_INBOX.` prefix, which a listener's user may receive on;
-- it logs one line to standard error before each create, naming the operator (`--operator`,
-  required), the hub, the bucket and `break-glass`;
-- it is refused with `check`, beside `--inbox-prefix` (it takes `_INBOX.` already), and without a
-  `--bucket`.
+With no `--hold`, `restore` prepares and sets a hold of its workflow (`buckets-restore`) itself, which takes `--probe-token-file` as `hold set` does; with `--hold ID` it runs in that hold.
+`recreate` runs only with `--hold`: it deletes each `--bucket` and creates it again, so the hold's table admits it only after a done `buckets backup` of its hold, and `buckets backup --workflow recreate --to DIR` sets that hold.
+Without `--hold`, `recreate` refuses before it reads any other argument: it exits 1 with a refusal naming the writer hold, `envoy-infra hold`, connects to nothing and deletes nothing.
+No reading of pods, processes or connections proves that no writer runs: a writer can connect, write and leave between two reads; the hub's `auth.conf` shows neither the grants each server has loaded nor the auth service's per-connection decisions; and a server-side writer (a stream source, a republish, a push consumer) needs no connection.
+Before its first delete it takes what that backup covered from the backup's signed done entry, never from the manifest file alone: the manifest must hash to the sha256 the entry records, the entry must record each bucket's archive sha256, and each archive must be there, readable, and hash to it; anything less refuses, naming the bucket, and deletes nothing.
+Each held command changes the buckets on the operator's one connection under the held grant, checks each protected stream against what it did (the postcheck) and writes its done entry.
+A command that fails after its intent writes a stop entry recording what its runs left: `unchanged`, or every change they made and did not undo (a recreate that deleted a bucket, a restore that left its stream deleted, a census's removals and its barrier key in the selection bucket), and after an UNKNOWN `unknown: read …; unread …; <what changed>`, never `unchanged`; `hold release` then ends the hold when every stop left nothing changed, and `hold abort` when one changed something; each removes the barrier key from every bucket before the row leaves `held` (see [The barrier key at a hold's end](writer-hold.md#the-barrier-key-at-a-holds-end)).
+Once `hold release` or `hold abort` is done, no command is admitted in that hold.
+The hold stays set until then: `envoy-infra hold release --hold ID --reason R --nats URL...` ends it.
+
+`backup` runs inside a hold, as the first command of a buckets-recreate or buckets-restore hold (`--workflow recreate|restore` sets one, or `--hold ID` runs in one): a snapshot names its own deliver subject, which the server publishes to without checking the requester's publish rights, so no snapshot runs under the released grant.
+It snapshots each bucket's stream through jsm.go into `DIR/<bucket>`, writes `DIR/manifest.json`, each archive's sha256 and stream state, and names each archive's sha256, the manifest's path and the manifest's sha256 in its done entry.
+A directory that already holds a manifest is refused.
+A backup that fails leaves the hub unchanged.
+`restore --from DIR` validates that manifest first, before any hold is set, then, for each bucket, deletes its stream and restores it; a restore cut part way runs once more from its first chunk after the cut's leftover stream is deleted, and a second cut stops the command, naming the bucket and both errors, with no partial stream left.
+Each delete of a stream (before its restore, and of a cut run's leftover) is sent once and waited on for the restore's request bound, 30 s.
+If no answer comes in that time, the command reads the stream: when it is absent, the delete landed and the restore continues.
+When it is still there, or the read gets no answer either, the command stops UNKNOWN naming the stream, sends no further delete, and records the stream as perhaps left.
+
+A usage error exits 2 and echoes no word the command could not read, since an nkey seed may have
+been pasted there: a stray argument is named by its position (`word 6 after "buckets"`), a value
+its flag cannot parse by the flag, and an unknown flag not at all. A flag value that holds an nkey
+seed is refused the same way, naming the flag, before anything reads it.
 
 ## Missing buckets and replica counts
 
@@ -239,33 +181,16 @@ closed, except for `envoy_known_sessions`, which it serves without:
   buckets and serves once they exist.
 - **A bucket goes missing while listeners run:** see [the symptoms above](#missing-buckets-and-replica-counts).
   The listeners do not recreate the bucket on their own.
+  To empty a bucket, or to replace one, back it up first with `envoy-infra buckets backup --workflow recreate --reason <why> --to <new-dir> --bucket <name>`, which sets a buckets-recreate hold, then run `envoy-infra buckets recreate --hold <id> --reason <why> --bucket <name>` in it.
+  Never delete one with `nats kv rm` or `nats stream rm`.
 - **A hub whose storage is replaced** (`gcp:NatsHub` on a new disk, a new `hostname` or `zone`,
-  see [Updating a hub](nats-hub.md#updating-a-hub)) comes up with no bucket. Run
-  `envoy-infra buckets create` against it as a user with `buckets.Grant` or, without such a user's
-  seed, use [break-glass create](#until-the-cutover-create---break-glass). Neither needs a listener
-  stopped: listeners wait for the required buckets and serve once they exist.
-- **A clustered hub restored from a backup** (`nats stream restore` of its copied buckets'
-  `KV_<bucket>` streams) recreates each of them from its snapshot. This procedure
-  requires a valid credential the destination hub accepts with `buckets.Grant` permissions, and a
-  complete inventory of every place a writer runs (see [Check that writers have stopped](#check-that-writers-have-stopped)).
-  Do not start without both.
-  That grant restores only the copied buckets' streams: a restore of another stream, such as
-  `ENVOY_NOTIFICATIONS`, needs a credential granted that stream's restore subjects
-  (see [The same users](nats-hub.md#the-same-users)).
-  Scale every listener and envoy-dispatch to zero.
-  Run `envoy-infra buckets check` against that hub with that credential and the complete inventory.
-  Continue only if the check passes.
-  Restore each copied bucket's stream as the same user, with `--inbox-prefix=_INBOX_envoy_buckets`.
-  While every writer is still at zero, run `envoy-infra buckets create` with the same credential for
-  any bucket the restore did not bring.
-  A restored bucket at other copies than `create` asks for, or with another configuration than its
-  own, stops that `create` with exit 1, a `differs:` line naming each difference, and nothing is
-  created, the missing buckets included: run it again with a `--bucket` for each bucket the restore
-  did not bring, which leaves the restored ones as they are.
-  Start the writers after the command succeeds.
-  Break-glass creates only missing buckets and cannot replace `check` or authorize a restore.
-  Nothing holds the checked state through the restore.
-  That is the "unheld restore" the command warns of.
+  see [Updating a hub](nats-hub.md#updating-a-hub)) comes up with no bucket.
+  Run `envoy-infra buckets create` against it as a NATS user of that same hub whose grant holds the copied buckets' create, such as a listener's.
+  It needs no listener stopped: listeners wait for the required buckets and serve once they exist.
+  A deployment that has moved its clients to a clustered hub does not run it against its former VM.
+- **A bucket from a backup:** first `envoy-infra buckets backup --workflow restore --reason <why> --to <new-dir>`, which sets a buckets-restore hold and, as its first command, backs the buckets up as they are now; then `envoy-infra buckets restore --hold <id> --reason <why> --from <backup-dir> --bucket <name>` in the same hold.
+  `<backup-dir>` is the earlier backup to restore, and `<new-dir>` a new directory, since a backup refuses one that already holds a manifest.
+  Never restore one with `nats stream restore`, which nothing holds.
 - **A hub moving from a listener that created its buckets:** such a listener created
   `envoy_known_sessions` the first time it opened it once its NATS user held that bucket's grant,
   which `envoy-infra` 10.33.0 is the first release to render, and a hub without that grant holds
@@ -273,9 +198,8 @@ closed, except for `envoy_known_sessions`, which it serves without:
   listener of the hub runs this release, read from the running images, so no listener can create
   the bucket; then the users' render that carries the bucket's grant (`envoy-infra` 10.33.0 or
   later) is applied; then the bucket is created once, at the hub's copies (three on a clustered
-  hub), as the deployment settles it (the break-glass create below creates only a missing bucket,
-  with no listener stopped, and runs as a listener's user, so it needs that grant), and `nats
-  stream info KV_envoy_known_sessions` reads every copy.
+  hub), and `nats stream info KV_envoy_known_sessions` reads every copy.
+  `envoy-infra buckets create --bucket envoy_known_sessions` makes it with no listener stopped, as a listener's user of that same hub, so it needs that grant.
   Once the grant covers an existing bucket, the listener opens it without a restart, when the
   shared ten-minute no-grant backoff that the server's refusal started has passed.
   A NATS reconnect inside that backoff asks nothing, so a grant applied by a reload is read

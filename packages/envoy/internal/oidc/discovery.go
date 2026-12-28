@@ -19,7 +19,7 @@ var ErrIssuerUnavailable = errors.New("oidc: the issuer cannot be reached")
 var ErrGrantRefused = errors.New("oidc: the issuer refused the refresh token")
 
 const (
-	discoveryAttemptTimeout = 10 * time.Second
+	DiscoveryAttemptTimeout = 10 * time.Second
 	discoveryRetrySpacing   = 5 * time.Second
 	discoveryRetryFirst     = time.Second
 	discoveryRetryMax       = 30 * time.Second
@@ -61,7 +61,7 @@ func newDiscovery[T any](issuer string, read func(ctx context.Context) (T, error
 }
 
 func (d *discovery[T]) attemptContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return d.arm.or(context.WithTimeout)(ctx, discoveryAttemptTimeout)
+	return d.arm.or(context.WithTimeout)(ctx, DiscoveryAttemptTimeout)
 }
 
 func (d *discovery[T]) done() bool {

@@ -91,7 +91,6 @@ func tableFor(r rules) table {
 		WorkflowCutover:           cut,
 		WorkflowRollback:          rb,
 		WorkflowSelectionRecovery: sr,
-		WorkflowBucketsCreate:     buckets("buckets create"),
 		WorkflowBucketsRecreate:   recreate,
 		WorkflowBucketsRestore:    restore,
 		WorkflowStreamsUpdate:     {{name: "streams update", final: true}},

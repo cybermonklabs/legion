@@ -28,7 +28,10 @@ func NewHoldView(read func(ctx context.Context) (natshold.Reading, bool, error),
 	return &HoldView{read: read, keys: keys, floor: floor, metrics: metrics}
 }
 
-var errNoHoldRow = errors.New("natscallout: the writer hold has no row")
+var (
+	errNoHoldRow  = errors.New("natscallout: the writer hold has no row")
+	errHoldUnread = errors.New("natscallout: the read of the writer hold's row failed")
+)
 
 func (v *HoldView) State(ctx context.Context) (natsgrant.OperatorPhase, bool) {
 	phase, err := v.phase(ctx)
@@ -51,7 +54,7 @@ func (v *HoldView) verified(ctx context.Context) (natsgrant.OperatorPhase, error
 	row, found, err := v.read(ctx)
 	switch {
 	case err != nil:
-		return "", err
+		return "", fmt.Errorf("%w: %w", errHoldUnread, err)
 	case !found:
 		return "", errNoHoldRow
 	}

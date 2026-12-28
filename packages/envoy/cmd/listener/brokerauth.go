@@ -206,7 +206,7 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 func ensureSpentProofBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, replicas int) (bus.KeyValue, error) {
 	return bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{
 		Bucket:   bus.DPoPProofBucket,
-		TTL:      spentProofRetention,
+		TTL:      ciphertoken.SpentProofRetention,
 		Storage:  nats.FileStorage,
 		Replicas: replicas,
 	})
@@ -258,8 +258,6 @@ func listenerSourceAddress(r *http.Request) string {
 	}
 	return r.RemoteAddr
 }
-
-const spentProofRetention = 2*ciphertoken.ProofClockSkew + ciphertoken.ProofLifespan + time.Minute
 
 type spentProofs struct {
 	kv    bus.KeyValue

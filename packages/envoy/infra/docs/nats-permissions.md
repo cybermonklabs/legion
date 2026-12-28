@@ -832,7 +832,8 @@ phase holds the one before it, and every phase subscribes `_INBOX_envoy._operato
 operator connects with that inbox prefix, which sits under the one reply root `_INBOX_envoy`
 (`natsgrant.ReplyRoot`), the token a render that gives JetStream its own account exports:
 
-- `released`, no hold, and the grant whenever the auth service cannot read the row, which names no
+- `released`, no hold, and the grant whenever the auth service reads no row that verifies (when the
+  read itself fails it refuses the operator `hold_unknown`), which names no
   subject that writes: `$JS.API.INFO`; the infos of `ENVOY_NOTIFICATIONS`,
   `KV_envoy_session_consumers` and each copied bucket (`envoy_interests`, `envoy_roles`,
   `envoy_sessions`, `envoy_known_sessions`, `envoy_ci_state`); the stored-message get of
@@ -850,8 +851,9 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   (measured on 2.15.1 and 2.10.29 with a user holding exactly the measurement job's old grant), so
   it writes chosen self-keyed records and a bucket's sentinel. The streams change (#4687) removes
   stream creates and updates from every callout answer but the held operator's and narrows every
-  static user on a callout hub, so after the cutover the held operator is their only holder. Naming
-  no write subject does not keep a grant from writing:
+  static user on a callout hub whose `streamsOperatorMade` input is true, so once the cutover sets
+  that input the held operator is their only holder. Naming no write subject does not keep a grant
+  from writing:
   the boundary is one bus, a grant per connection, and every client in `$G`, and any grant that
   holds a JetStream API request can have the server store a JetStream answer on any subject a
   stream in `$G` captures, by naming it as the request's reply. The writers of a bucket by design
@@ -877,18 +879,27 @@ operator connects with that inbox prefix, which sits under the one reply root `_
 - `prepare`, a hold being prepared while every client is still admitted: also
   `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*`, which raises the consumers' inactive thresholds
   (one subject serves a consumer's create and its update, so it admits a named create too), and the
-  infos of `KV_legion_agents`, `KV_envoy_dpop_proofs` and `KV_envoy_webhook_redelivery`;
+  infos of `KV_legion_agents`, `KV_envoy_merge_state`, `KV_envoy_dpop_proofs` and
+  `KV_envoy_webhook_redelivery`;
 - `held`, a hold set, while only the operator should be connected: also the barrier
   stream `ENVOY_HOLD_BARRIER`'s create and delete; `STREAM.LIST`, `STREAM.NAMES` and
-  `CONSUMER.LIST.*`; the consumer delete on `ENVOY_NOTIFICATIONS`; the create of `ENVOY_MEASURE`;
-  the session consumers' records, their bucket's create, snapshot and restore; each copied bucket's
-  create, update, delete, snapshot and restore with its chunks, and its barrier key
-  `$KV.<bucket>.hold.barrier.*`; the create and update of `ENVOY_NOTIFICATIONS` and every other
-  bucket; every stream's and consumer's delete; the stored-message get and the purge of
+  `CONSUMER.LIST.*`; the consumer delete on `ENVOY_NOTIFICATIONS`; the info, create and update of
+  each stream of the topology table (`topology.Declared()`), a bucket's `KV_<bucket>` included;
+  the session consumers' records, their bucket's create, snapshot,
+  restore and purge, `$JS.API.STREAM.PURGE.KV_envoy_session_consumers`; each copied bucket's
+  create, update, delete, snapshot and restore with its chunks, its barrier key
+  `$KV.<bucket>.hold.barrier`, that key's read back, `$JS.API.STREAM.MSG.GET.KV_<bucket>`, and its
+  purge, `$JS.API.STREAM.PURGE.KV_<bucket>`, which `hold release` and `hold abort` send filtered to
+  the barrier key to remove it (a purge removes records alone, and `held` already deletes and
+  restores these streams); the create and update of
+  `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_merge_state`, `KV_envoy_dpop_proofs` and
+  `KV_envoy_webhook_redelivery`; every stream's and consumer's delete; the stored-message get and
+  the purge of
   `ENVOY_CI_COPIES`, which `envoy-dispatch ci-purge` uses to inspect and then record each range
   `dispatch-ci` may still need before purging
   ([Purging the CI copy stream](nats-hub.md#purging-the-ci-copy-stream)); the snapshot and restore
-  of every other protected stream; and last the publishes of the two stream barriers,
+  of `ENVOY_NOTIFICATIONS`, `KV_legion_agents`, `KV_envoy_merge_state`, `KV_envoy_dpop_proofs` and
+  `KV_envoy_webhook_redelivery`; and last the publishes of the two stream barriers,
   `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier`, and of the
   agent-input cut, `notifications.envoy.agentinput.cut`, the stored-message get of
   `ENVOY_NOTIFICATIONS`, `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS`, with which the hold reads
@@ -910,7 +921,8 @@ step. With no step tag on the request's server, the operator's user `service` si
 `held` gives it `prepare`'s grant; the held rows go to `operator-<account word>`
 (`natscred.OperatorUserPrefix`, `notifications` for `JETSTREAM`), one user for each account the
 server's step gives JetStream, which the auth service admits only while the row reads `held`, into
-that account, refusing it `operator_user_not_held` otherwise. Each holds `natsgrant.OperatorHeldIn`
+that account, refusing it `operator_user_not_held` otherwise, or `hold_unknown` when the read of the
+row itself fails. Each holds `natsgrant.OperatorHeldIn`
 of the streams its account stores: every `held` entry that names one of those streams, a publish
 going with the stream that captures it (the notification stream's barrier and the agent-input cut
 with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`), and the entries that name
@@ -967,6 +979,8 @@ on `ENVOY_NOTIFICATIONS`, and creates that durable only with the filter
 `notifications.dispatch.issue.<PROJECT>.>` in the request subject.
 It includes neither the unfiltered create nor `CONSUMER.DURABLE.CREATE`.
 The broker authorizes the create subject; it creates no consumer itself.
+The writer hold's census keeps each such durable in that shape ([`envoy-infra streams census`](writer-hold.md#envoy-infra-streams)).
+On one of any other shape it stops and names the durable, which stays: the held operator may delete no such [protected consumer](#permission-sets).
 
 Connect as `service` with a projected token for `BROKER_NATS_K8S_AUDIENCE` from the configured
 non-default Kubernetes ServiceAccount. Set the reply prefix to `_INBOX_proof_frontier`
@@ -1098,6 +1112,8 @@ its choosing (`released`, above). The table includes CI events from all projects
 be held to projects: a `topology` entry takes no machine id and `*` alone, and the broker refuses
 one with a machine id or with `-` at its start, naming the entry. A broker older than this release
 refuses to start on a `topology` entry, as an entry of an unknown kind.
+Once the broker's `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true`, the auth service answers the topology service as every other client but the operator (`natsgrant.ForCallout`): it keeps its reads and its consumer info and create, and loses every stream create and update, so `envoy-infra topology check` still works and `apply` refuses a stream change, naming the permission violation.
+The held operator's `envoy-infra streams update` then makes the table's streams and applies each change to them, by the topology service's own rules.
 
 ## Release and stream compatibility
 

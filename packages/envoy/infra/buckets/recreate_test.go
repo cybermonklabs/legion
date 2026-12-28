@@ -2,7 +2,6 @@ package buckets
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -53,46 +52,51 @@ func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
 
 	named := []string{"recreate", "--bucket", bus.SessionBucket, "--nats", uri}
 	with := func(args ...string) []string { return append(slices.Clone(named), args...) }
+	refused := []string{"outside the writer hold, envoy-infra hold", "envoy-infra buckets create"}
+	// Every flag a held recreate takes but --hold, each with a value: --nats is the named server's.
+	heldFlags := []string{"--reason", "r", "--broker-url", "https://broker.invalid", "--token-file", "/nonexistent/token",
+		"--verify-keys", "k", "--signing-key-secret", "s", "--probe-token-file", "/nonexistent/probe"}
 	for _, c := range []struct {
 		name string
 		args []string
+		code int
+		says []string
 	}{
-		{"no arguments", []string{"recreate"}},
-		{"--bucket and --nats", named},
-		{"--kube-context", with("--kube-context", "prod")},
-		{"--host", with("--host", "box-1")},
-		{"--ssh", with("--ssh", "ssm-ssh", "--host", "box-1")},
-		{"--this-machine", with("--this-machine")},
-		{"--connz", with("--connz", "http://hub.invalid:8222")},
-		{"--first-deployment", with("--first-deployment", "--kube-context", "prod")},
-		{"--break-glass", with("--break-glass")},
-		{"a malformed flag", with("--replicas", "three")},
+		{"no arguments", []string{"recreate"}, 1, refused},
+		{"--bucket and --nats", named, 1, refused},
+		{"--kube-context", with("--kube-context", "prod"), 1, refused},
+		{"--host", with("--host", "box-1"), 1, refused},
+		{"--ssh", with("--ssh", "ssm-ssh", "--host", "box-1"), 1, refused},
+		{"--this-machine", with("--this-machine"), 1, refused},
+		{"--connz", with("--connz", "http://hub.invalid:8222"), 1, refused},
+		{"--first-deployment", with("--first-deployment", "--kube-context", "prod"), 1, refused},
+		{"--break-glass", with("--break-glass"), 1, refused},
+		{"a malformed flag", with("--replicas", "three"), 1, refused},
+		{"--hold after --", with("--", "--hold", "h"), 1, refused},
+		{"control: --hold", with("--hold", "h"), 2, []string{"envoy-infra buckets recreate: --broker-url is required"}},
+		// An empty --hold names the flag, so no refusal stands in front of it, but it names no hold:
+		// with every other flag the held path takes, the parse refuses it for the hold alone, before
+		// a run that would set a new hold and leave the hub held.
+		{"--hold=", with(append([]string{"--hold="}, heldFlags...)...), 2, []string{"recreate needs --hold, the buckets-recreate hold"}},
+		{"--hold \"\"", with(append([]string{"--hold", ""}, heldFlags...)...), 2, []string{"recreate needs --hold, the buckets-recreate hold"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			stream := streamOf(t, js, bus.SessionBucket)
 			connections := accepted(t)
-			w := &world{pods: noPods, nodes: "node-a", running: map[string]string{"node-a": noPods},
-				hostAnswers: map[string][]string{"box-1": {clean(150), clean(150)}, here: {clean(150), clean(150)}}}
-			var sent []string
-			client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
-				sent = append(sent, request.Method+" "+request.URL.String())
-				return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: request,
-					Body: io.NopCloser(strings.NewReader(`{"total":0,"offset":0,"connections":[]}`))}, nil
-			})}
-			code, stdout, stderr := runCommand(t, w, client, c.args...)
-			if code != 1 {
-				t.Errorf("recreate exited %d, want 1", code)
+			code, stdout, stderr := runCommand(t, noHold(t), c.args...)
+			if code != c.code {
+				t.Errorf("recreate exited %d, want %d", code, c.code)
 			}
-			for _, says := range []string{"outside the writer hold, envoy-infra hold", "envoy-infra buckets create"} {
+			for _, says := range c.says {
 				if !strings.Contains(stderr, says) {
 					t.Errorf("recreate's standard error does not name %q", says)
 				}
 			}
-			if len(w.calls) != 0 {
-				t.Errorf("recreate called the runner: %q", w.calls)
+			if strings.Contains(stderr, "this build carries no recreate") {
+				t.Errorf("recreate's refusal says this build carries no held recreate")
 			}
-			if len(sent) != 0 {
-				t.Errorf("recreate sent HTTP requests: %q", sent)
+			if c.code == 2 && strings.Contains(stderr, recreateRefusal) {
+				t.Errorf("recreate with --hold was refused as one with none")
 			}
 			if after := accepted(t); after != connections {
 				t.Errorf("the server accepted %d connections during the run, want none", after-connections)

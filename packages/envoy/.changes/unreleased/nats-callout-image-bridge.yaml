@@ -1,0 +1,5 @@
+kind: Fixed
+body: |-
+  The real-image NATS expiry and notification-source refusal tests share the declared local image selection and log the tested candidate revision before starting the image. They connect directly to the container's Docker bridge address without publishing host ports.
+custom:
+  Issue: INFRA-7006

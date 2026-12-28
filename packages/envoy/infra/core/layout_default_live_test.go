@@ -118,11 +118,11 @@ func adminIn(account string) *rigStatic {
 	return &rigStatic{name: "layout-admin", account: account, grant: adminGrant}
 }
 
-// In a hold, the held operator alone stores a barrier: a fixture stream captures both barriers;
-// the operator's service user stores a publish on each under the held row, which the stream
-// acknowledges; every static user, every other callout kind and ClickHouse's reader, and the
-// operator's service user under a released row, is refused each by the server's permissions
-// violation, and the stream keeps the operator's two messages alone.
+// The held operator alone stores a barrier: a fixture stream captures both barriers; the operator's
+// service user stores a publish on each under the held row, which the stream acknowledges; every
+// static user, and under a released row, since a held one admits none of them, every other callout
+// kind, ClickHouse's reader and the operator's service user, is refused each by the server's
+// permissions violation, and the stream keeps the operator's two messages alone.
 func TestOnlyTheHeldOperatorStoresABarrier(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
@@ -152,6 +152,9 @@ func TestOnlyTheHeldOperatorStoresABarrier(t *testing.T) {
 		t.Run(name, func(t *testing.T) { refused(t, static(t, s.url, name, h.seeds[name])) })
 	}
 	t.Run(rigSessions, func(t *testing.T) { refused(t, mustConnect(t, s.url, rigSessions)) })
+	held.stop(t)
+	released := h.startCallout(t, []string{s.url}, "released")
+	defer released.stop(t)
 	for _, entry := range rigServices {
 		if entry.kind == natsgrant.KindOperator {
 			continue
@@ -163,14 +166,11 @@ func TestOnlyTheHeldOperatorStoresABarrier(t *testing.T) {
 		})
 	}
 	t.Run(natsgrant.KindClickHouse, func(t *testing.T) {
-		c, err := held.clickHouseClient(t, s.url)
+		c, err := released.clickHouseClient(t, s.url)
 		require.NoError(t, err)
 		refused(t, c)
 	})
-	held.stop(t)
 	t.Run("released-operator", func(t *testing.T) {
-		released := h.startCallout(t, []string{s.url}, "released")
-		defer released.stop(t)
 		c, err := service(t, s.url, natsgrant.KindOperator, "", "")
 		require.NoError(t, err)
 		refused(t, c)

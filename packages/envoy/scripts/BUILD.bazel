@@ -1,7 +1,7 @@
 load("@dispatch_build_pins//:pins.bzl", "PINS")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
-load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/go:module_seed.bzl", "go_module_seed")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
@@ -387,6 +387,41 @@ forced_order_binaries(
     server = "2.10.29",
 )
 
+go_test(
+    name = "scripts_test",
+    size = "small",
+    srcs = ["forced_order_run_fixture_test.go"],
+    data = [],  # keep
+    fixture_binary = True,
+    package_test_files = False,
+    tags = [
+        "ci-inner",
+        "manual",
+    ],
+    deps = ["//packages/envoy/testwait"],
+)
+
+# keep
+with_tools_test(
+    name = "forced_order_run_test",
+    size = "small",
+    args = [
+        "$(rlocationpath :scripts_test)",
+        "$(rlocationpath //bazel/go:test2json)",
+        "-test.paniconexit0",
+    ],
+    data = [
+        "forced-order-run.sh",
+        ":scripts_test",
+        "//bazel/go:test2json",
+        "//bazel/sh:deadline.sh",
+    ],
+    tags = ["block-network"],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":forced-order-run.test.sh",
+    tools = ["jq"],
+)
+
 # keep
 [
     with_tools_test(
@@ -435,6 +470,7 @@ with_tools_test(
         ":forced_order_linked_binaries",
         "//bazel/go:test2json",
     ],
+    deadline = 60,
     env = {"GO_TEST_TIMEOUT": "10m"},
     shard_count = 6,
     tags = [
@@ -461,6 +497,7 @@ with_tools_test(
             ":forced_order_dispatch_binaries",
             "//bazel/go:test2json",
         ],
+        deadline = 60,
         env = {
             "DISPATCH_TEST_LAZY_TEMPLATES": "1",
             "GO_TEST_TIMEOUT": "10m",
@@ -491,12 +528,73 @@ with_tools_test(
         ":forced_order_v2_10_29_binaries",
         "//bazel/go:test2json",
     ],
+    deadline = 60,
     env = {"GO_TEST_TIMEOUT": "10m"},
     shard_count = 5,
     tags = ["cpu:2"],
     test = ":forced-order-run.sh",
     tools = ["jq"],
 )
+
+_FORCED_ORDER_WRITER_HOLD = [
+    "./writerhold",
+    "./streams",
+]
+
+_FORCED_ORDER_WRITER_HOLD_SOURCES = [
+    "//:go_work",
+    "//packages/envoy:writer_hold_proof_go_srcs",
+    "//packages/envoy/infra/streams:all_files",
+    "//packages/envoy/infra/writerhold:all_files",
+    "//packages/envoy/internal/testnats:all_files",
+]
+
+# keep
+[
+    forced_order_binaries(
+        name = "forced_order_writer_hold_%s_binaries" % name,
+        testonly = True,
+        srcs = ["forced-order.sh"] + _FORCED_ORDER_WRITER_HOLD_SOURCES,
+        memory = 4000,
+        module = "packages/envoy/infra",
+        packages = _FORCED_ORDER_WRITER_HOLD,
+        seed = "//packages/envoy:forced_order_writer_hold_seed",
+        server = server,
+    )
+    for name, server in [
+        ("linked", ""),
+        ("v2_10_29", "2.10.29"),
+    ]
+]
+
+# keep
+[
+    with_tools_test(
+        name = "forced_order_writer_hold_%s_test" % name,
+        size = "small",
+        args = [
+            "packages/envoy/infra",
+            "github.com/sjawhar/envoy/infra",
+            "$(rootpath :forced_order_writer_hold_%s_binaries)" % name,
+            "$(rootpath //bazel/go:test2json)",
+            "-",
+        ] + _FORCED_ORDER_WRITER_HOLD,
+        data = _FORCED_ORDER_WRITER_HOLD_SOURCES + [
+            ":forced_order_writer_hold_%s_binaries" % name,
+            "//bazel/go:test2json",
+        ],
+        tags = [
+            "cpu:2",
+            "resources:memory:3300",
+        ],
+        test = ":forced-order-run.sh",
+        tools = ["jq"],
+    )
+    for name in [
+        "linked",
+        "v2_10_29",
+    ]
+]
 
 # keep
 go_srcs(

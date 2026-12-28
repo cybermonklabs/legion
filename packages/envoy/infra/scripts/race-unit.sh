@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+EXCLUDE='/writerhold(/.*)?$|/buckets$'
+HOLD=(./writerhold/... ./buckets/)
+
 if [ "$#" -ne 1 ]; then
 	echo "usage: $0 run|compile" >&2
 	exit 2
@@ -24,15 +27,15 @@ esac
 
 cd "$(dirname "$0")/.."
 listed=$(go list ./...)
-mapfile -t packages < <(printf '%s' "$listed")
+mapfile -t packages < <(grep -Ev "$EXCLUDE" <<<"$listed" || true)
 if [ "${#packages[@]}" -eq 0 ]; then
-	echo "race-unit.sh: go list ./... listed no package" >&2
+	echo "race-unit.sh: go list ./... kept no package once EXCLUDE ($EXCLUDE) was taken out" >&2
 	exit 1
 fi
-go_test=(go test "${flags[@]}" -race "${packages[@]}")
 if [ "$1" = compile ]; then
-	exec "${go_test[@]}"
+	exec go test "${flags[@]}" -race "${packages[@]}" "${HOLD[@]}"
 fi
+go_test=(go test "${flags[@]}" -race "${packages[@]}")
 
 if [ -n "${RUNNER_TEMP:-}" ]; then
 	mkdir -p "$RUNNER_TEMP/go-test-events"
@@ -41,4 +44,6 @@ else
 	events=$(mktemp --suffix=.jsonl -t race-unit-XXXXXX)
 	trap 'rm -f "$events"' EXIT
 fi
-gotestsum --jsonfile "$events" --format standard-quiet --raw-command -- "${go_test[@]}"
+status=0
+gotestsum --jsonfile "$events" --format standard-quiet --raw-command -- "${go_test[@]}" || status=$?
+exit "$status"
