@@ -257,8 +257,10 @@ func (e *Executor) Do(ctx context.Context, caller string, call Call) (Answer, er
 	}
 	defer response.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(response.Body, wire.AppOperationAnswerLimit+1))
-	githubrate.LogRefusal(e.Log, githubrate.AppKey(binding.AppID), binding.AppID, call.Request.Path, response.StatusCode, response.Header,
-		body, err == nil && len(body) <= wire.AppOperationAnswerLimit, time.Now())
+	if err == nil && len(body) <= wire.AppOperationAnswerLimit {
+		githubrate.LogRefusal(e.Log, githubrate.AppKey(binding.AppID), binding.AppID, call.Request.Path, response.StatusCode, response.Header,
+			body, true, time.Now())
+	}
 	switch {
 	case err != nil:
 		return Answer{}, secrets.AppFailure(ctx, ErrIncomplete, call.Request, err)
