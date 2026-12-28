@@ -704,11 +704,11 @@ func TestHostWakeAcknowledgesTheOriginalUnderAProjectPublishDeny(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = answers.Unsubscribe() })
-			if err := client.Conn.FlushWithContext(ctx); err != nil {
+			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatal(err)
 			}
 			reportNoRecordWake(cfg, deliveryMessage{mode: durableDelivery, msg: msg, metadata: first}, item, target, read)
-			if err := client.Conn.FlushWithContext(ctx); err != nil {
+			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatal(err)
 			}
 			want := "-NAK "
