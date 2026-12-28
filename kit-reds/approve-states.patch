@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/operation_document.go b/packages/envoy/internal/dispatch/api/operation_document.go
+index 6bfc7bb..dd414da 100644
+--- a/packages/envoy/internal/dispatch/api/operation_document.go
++++ b/packages/envoy/internal/dispatch/api/operation_document.go
+@@ -41,7 +41,6 @@ func (operation StampedOperation) route(version int) apiRoute {
+ 	route := routeFromPolicy(facts)
+ 	route.ApproveOnly, route.ApproveApprovalAsks = facts.Policy.ApproveOnly, facts.Policy.ApproveApprovalAsks
+ 	route.Delegation, route.DelegationState = facts.Policy.Delegation, facts.Policy.DelegationState
+-	route.ApproveStates = operation.ApproveStates
+ 	return route
+ }
+ 

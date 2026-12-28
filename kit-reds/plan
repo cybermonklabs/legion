@@ -1,0 +1,6 @@
+approve-states api TestAMovedOperationKeepsItsIDNamesAndExtensions
+test-hook app TestTheJoinedDocumentHoldsEachOperationOnce
+refusal-codes api TestAMovedOperationKeepsItsIDNamesAndExtensions
+served-whole app TestTheServedDocumentHoldsTheOperationsTheServerRegistered
+attempts-null app TestTheJoinedDocumentHoldsEachOperationOnce
+array-nullable app TestTheJoinedDocumentHoldsEachOperationOnce

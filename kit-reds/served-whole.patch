@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/openapi_serve.go b/packages/envoy/internal/dispatch/api/openapi_serve.go
+index e046745..a99b8aa 100644
+--- a/packages/envoy/internal/dispatch/api/openapi_serve.go
++++ b/packages/envoy/internal/dispatch/api/openapi_serve.go
+@@ -29,7 +29,7 @@ func (document *servedOpenAPI) load() error {
+ 	document.once.Do(func() {
+ 		started := time.Now()
+ 		plain, err := renderV2OpenAPIDocument(document.routes)
+-		if err == nil && document.join != nil {
++		if err != nil && document.join != nil {
+ 			plain, err = document.join(plain)
+ 		}
+ 		document.routes, document.join = nil, nil

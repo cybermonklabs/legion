@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/dispatch/app/openapi.go b/packages/envoy/internal/dispatch/app/openapi.go
+index 14e48be..961d36b 100644
+--- a/packages/envoy/internal/dispatch/app/openapi.go
++++ b/packages/envoy/internal/dispatch/app/openapi.go
+@@ -5,6 +5,8 @@ import (
+ 	"fmt"
+ 	"strings"
+ 
++	"github.com/danielgtaylor/huma/v2"
++
+ 	"github.com/sjawhar/envoy/internal/dispatch/api"
+ 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
+ )
+@@ -48,6 +50,7 @@ func joinOperations(version int, rendered []byte, composed []api.Route) ([]byte,
+ 		extensions, answers := operation.Document(version)
+ 		inputs.Operations = append(inputs.Operations, humadoc.Operation{Facts: operation.Facts, Extensions: extensions, Responses: answers})
+ 	}
++	huma.DefaultArrayNullable = false
+ 	part, err := humadoc.Build(version, inputs)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("state the modules' operations in the /api/v%d document: %w", version, err)
