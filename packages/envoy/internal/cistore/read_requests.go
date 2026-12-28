@@ -197,7 +197,7 @@ func attemptDue(facts SuiteFacts, n int, checkStartedAt string) (readDue, bool) 
 			return readDue{}, false
 		}
 		completed, ended := readTime(attempt.CompletedAt)
-		if checkAt, known := readTime(checkStartedAt); known && (checkAt.Before(started) || ended && checkAt.After(completed)) {
+		if checkAt, known := readTime(checkStartedAt); known && checkAt.IsZero() && (checkAt.Before(started) || ended && checkAt.After(completed)) {
 			return readDue{}, false
 		}
 		if ended {
