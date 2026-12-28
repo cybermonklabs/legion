@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -150,12 +151,16 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 			}
 			return row
 		}
-		limited := []string{"APPROVE_ONLY_TOKEN", "RESULTS_ONLY_TOKEN", "READ_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED", "DEPLOYS_ONLY_TOKEN"}
+		limited := []string{"APPROVE_ONLY_TOKEN", "RESULTS_ONLY_TOKEN", "AS_OF_TOKEN_NOT_SERVED", "DEPLOYS_ONLY_TOKEN"}
 		holds := func(name string, codes map[string]any, public bool) {
 			for _, code := range limited {
 				if _, exists := codes[code]; exists {
 					t.Errorf("%s lists %s, which the route does not answer", name, code)
 				}
+			}
+			// A publisher's token with no read mark gets it (TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection).
+			if got := fmt.Sprint(codes["READ_ONLY_TOKEN"]); got != "403" {
+				t.Errorf("%s lists READ_ONLY_TOKEN at %s, want 403", name, got)
 			}
 			for _, callerCode := range callerCodes {
 				if _, exists := codes[callerCode.Name()]; exists == public {

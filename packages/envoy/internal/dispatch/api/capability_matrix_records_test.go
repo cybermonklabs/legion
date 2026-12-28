@@ -816,11 +816,12 @@ func writeMatrixLenses(t *testing.T, fill capabilityMatrixFill) error {
 	}
 	defer func() { _ = tx.Rollback(fill.ctx) }()
 	person, key := model.Actor{Kind: "user", ID: brokerTestPerson}, matrixRecord(matrixLenses)
-	_, on, err := findEndUnderIssue(fill.ctx, tx, person, key, matrixLensSpec)
+	reader := recordedReader(t, tx, person)
+	_, on, err := findEndUnderIssue(fill.ctx, tx, reader, key, matrixLensSpec)
 	if err != nil {
 		return err
 	}
-	kind, err := lensKindNamed(fill.ctx, tx, person, "trade-off")
+	kind, err := lensKindNamed(fill.ctx, tx, reader, "trade-off")
 	if err != nil {
 		return err
 	}
@@ -1225,6 +1226,11 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 	{tool: "dispatch_lens", state: "on-the-spec",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, policy: map[string]any{"on": matrixLensSpec, "kind": "trade-off"},
 		want: matrixRecordsWant(wantAllowed())},
+	{tool: "dispatch_lens", state: "on-a-private-issue",
+		targets: map[string]string{"issue": matrixRecordsPrivate + "-1"},
+		policy:  map[string]any{"on": "dispatch://" + matrixRecordsPrivate + "-1/artifact/verification-md", "kind": "trade-off"},
+		want:    matrixRecordsWant(wantTargetNotReadable(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")}),
+		unseen:  new(wantAllowed())},
 	{tool: "dispatch_lens", state: "unknown-kind",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, policy: map[string]any{"on": matrixLensSpec, "kind": "matrix-no-such-kind"},
 		want: matrixRecordsWant(wantDenied("INVALID_POINTER"))},

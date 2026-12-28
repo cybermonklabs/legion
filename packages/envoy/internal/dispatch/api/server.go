@@ -2776,10 +2776,11 @@ func limitedGateActor(caller ruleCaller) model.Actor {
 // The broker verifies the service name before this gate. A session name or an
 // HTTP header cannot give a caller the Legion publisher's permission.
 func legionPublisher(actor model.Actor) bool {
-	return actor.Service != nil && *actor.Service == "legion-full-suite-publisher"
+	return actor.Service != nil && *actor.Service == legionPublisherService
 }
 
 const (
+	legionPublisherService      = "legion-full-suite-publisher"
 	legionPublisherStagingRoute = http.MethodGet + " /api/v2/merge-bot/staging"
 	legionPublisherStagingRepo  = "cybermonklabs/legion"
 	legionPublisherStagingBy    = "started"

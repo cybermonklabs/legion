@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -42,11 +43,15 @@ func (s *server) callerReadsRow(r *http.Request, caller model.Actor, of projectP
 	if err != nil {
 		return false, err
 	}
+	found, sees, err := readCallerRow(r.Context(), s.deps.Store.Pool, of, r, viewer)
+	return found && sees, err
+}
+
+func readCallerRow(ctx context.Context, q queryer, of projectPath, path pathValues, viewer model.Viewer) (found, sees bool, err error) {
 	if access.SeesEveryRow(viewer) {
 		viewer = *model.ServerViewer
 	}
-	found, sees, err := readSightRow(r.Context(), s.deps.Store.Pool, of, r, viewer)
-	return found && sees, err
+	return readSightRow(ctx, q, of, path, viewer)
 }
 
 func (s *server) hiddenRowRefusal(r *http.Request, missing error) error {

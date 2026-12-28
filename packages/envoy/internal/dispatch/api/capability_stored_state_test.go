@@ -99,6 +99,120 @@ func TestAReopenThatReadsWhatANewerBuildWroteIsDecidedAtTheCall(t *testing.T) {
 	}
 }
 
+// leaveNoPeopleRow leaves the person no project that the access rule names: no people row, and
+// neither the ownership nor a listing that reads a project without one.
+func leaveNoPeopleRow(t *testing.T, rig capabilityRig) {
+	t.Helper()
+	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+		seedExec(t, twin.database, "leave no people row", `delete from people where email = $1`, brokerTestPerson)
+		seedExec(t, twin.database, "leave no listing", `delete from project_access where principal = $1`, brokerTestPerson)
+		seedExec(t, twin.database, "leave no owned project", `update projects set owner = $1`, unlistedPerson)
+	}
+}
+
+func leaveNoPrivateProject(t *testing.T, rig capabilityRig) {
+	t.Helper()
+	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+		seedExec(t, twin.database, "leave no private project", `update projects set visibility = 'public'`)
+	}
+}
+
+// judgeWithNoPeopleRow runs the cases of family whose tool runs takes, for a person with no people
+// row on a server with no private project.
+func judgeWithNoPeopleRow(t *testing.T, name string, runs func(tool string) bool) {
+	t.Helper()
+	family := registeredCapabilityMatrixFamily(t, name)
+	rig := newCapabilityMatrixRig(t, capabilityMatrixFixture(t), family, "writing-personal")
+	leaveNoPeopleRow(t, rig.capabilityRig)
+	leaveNoPrivateProject(t, rig.capabilityRig)
+	for _, each := range family.cases {
+		// These cases rest on a private project or on the people row.
+		if !runs(each.tool) || strings.Contains(each.state, "private") || each.state == "no-default-assignee" ||
+			matrixWantOf(each, rig.class).reason == "TARGET_NOT_READABLE" {
+			continue
+		}
+		if _, onIssue := each.targets["issue"]; onIssue && name == "uploads" {
+			// The gate that refuses an upload to a closed issue reads the project by its name alone.
+			each.want = matrixIssuesWant(matrixWant{verdict: "at-call", reason: "TARGET_NOT_READABLE", status: http.StatusNotFound, callCode: "ISSUE_NOT_FOUND"}, nil)
+		}
+		rig.run(t, each)
+	}
+}
+
+func everyTool(string) bool { return true }
+
+func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnAsks(t *testing.T) {
+	t.Parallel()
+	judgeWithNoPeopleRow(t, "asks", everyTool)
+}
+
+func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnComments(t *testing.T) {
+	t.Parallel()
+	judgeWithNoPeopleRow(t, "comments", everyTool)
+}
+
+func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnDocuments(t *testing.T) {
+	t.Parallel()
+	judgeWithNoPeopleRow(t, "documents", everyTool)
+}
+
+func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnIssueCreates(t *testing.T) {
+	t.Parallel()
+	judgeWithNoPeopleRow(t, "issue-creates", everyTool)
+}
+
+func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnIssues(t *testing.T) {
+	t.Parallel()
+	judgeWithNoPeopleRow(t, "issues", func(tool string) bool { return tool != "dispatch_issue_update" })
+}
+
+func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnIssueUpdates(t *testing.T) {
+	t.Parallel()
+	judgeWithNoPeopleRow(t, "issues", func(tool string) bool { return tool == "dispatch_issue_update" })
+}
+
+func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnMessages(t *testing.T) {
+	t.Parallel()
+	judgeWithNoPeopleRow(t, "messages", everyTool)
+}
+
+func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnRecords(t *testing.T) {
+	t.Parallel()
+	judgeWithNoPeopleRow(t, "records", everyTool)
+}
+
+func TestAPersonWithNoPeopleRowIsJudgedAsOneWithARowOnUploads(t *testing.T) {
+	t.Parallel()
+	judgeWithNoPeopleRow(t, "uploads", everyTool)
+}
+
+func TestAnIssueIsReadForAPersonWithNoPeopleRowWhileNoProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	rig := newCapabilityRig(t, testServerOptions{})
+	personal := rig.class(t, "writing-personal")
+	leaveNoPeopleRow(t, rig)
+	for _, twin := range []*brokerTokenRig{rig.check, rig.call} {
+		seedExec(t, twin.database, "link the issue to a GitHub issue", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`,
+			capabilityTitled, externalURL("acme/matrix", "9"))
+	}
+	rename := map[string]any{"title": "Renamed by a person with no row"}
+	requireRename := func(state string, want matrixWant) {
+		t.Helper()
+		call := commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + capabilityTitled, body: rename}.serve(t, rig.call, personal)
+		for _, issue := range []string{capabilityTitled, "acme/matrix#9"} {
+			name := issue + " " + state
+			step := oneStep(t, name, rig.ask(t, personal, "dispatch_issue_update", map[string]string{"issue": issue}, rename).answer)
+			if step.Verdict != want.verdict || step.Reason != want.reason || want.verdict == "allowed" && step.Path != call.path {
+				t.Errorf("%s: the check answered %+v, want %s", name, step, want)
+			}
+			requireStepAsCall(t, name, step, call, want)
+		}
+	}
+	requireRename("beside a private project", wantTargetNotReadable())
+	leaveNoPrivateProject(t, rig)
+	requireRename("beside no private project", wantAllowed())
+}
+
 // No command that the check plans answers an ask, so the step is built here.
 func TestAnAnswerOfAnApproveOnlyTokenIsJudgedAsItsGateRefusesIt(t *testing.T) {
 	t.Parallel()
@@ -184,6 +298,9 @@ func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
 	session := func(id string) map[string]string { return map[string]string{"session": id} }
 	message := map[string]any{"body": "To a session with a long name.", "delivery": "btw"}
 	comment := map[string]any{"body": "From a session with a long name."}
+	mentioning := func(target string) map[string]any {
+		return map[string]any{"body": "To each of these.", "mentions": []any{target}}
+	}
 	// PostgreSQL names the index of a row of 6,000 bytes, and none for one of 20,000.
 	for _, row := range []struct {
 		name, command string
@@ -208,6 +325,11 @@ func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
 		{name: "a longer actor of a comment", command: "dispatch_comment", class: shared, targets: issue, policy: comment, actor: noise(20_000), want: atCall("ACTOR_KIND", http.StatusBadRequest)},
 		{name: "an actor that fits", command: "dispatch_comment", class: personal, targets: issue, policy: comment, actor: noise(2400), want: wantAllowed()},
 		{name: "a long actor that compresses", command: "dispatch_comment", class: personal, targets: issue, policy: comment, actor: strings.Repeat("ses_", 1500), want: atCall("ACTOR_KIND", http.StatusCreated)},
+		{name: "a mention that fits", command: "dispatch_comment", class: person, targets: issue, policy: mentioning("session:" + noise(2400)), want: wantAllowed()},
+		{name: "a long mention that compresses", command: "dispatch_comment", class: person, targets: issue, policy: mentioning("session:" + strings.Repeat("a", 6000)), want: atCall("MENTION_INPUT", http.StatusCreated)},
+		{name: "a long session mentioned", command: "dispatch_comment", class: person, targets: issue, policy: mentioning("session:" + noise(6000)), want: atCall("MENTION_INPUT", http.StatusBadRequest)},
+		{name: "a longer session mentioned", command: "dispatch_comment", class: person, targets: issue, policy: mentioning("session:" + noise(20_000)), want: atCall("MENTION_INPUT", http.StatusBadRequest)},
+		{name: "a long role mentioned", command: "dispatch_comment", class: browser, targets: issue, policy: mentioning("role:" + strings.ToLower(noise(6000))), want: atCall("MENTION_INPUT", http.StatusBadRequest)},
 		{name: "a long actor of a question", command: "dispatch_ask", class: personal, targets: issue, policy: map[string]any{"question": "Does it fit?"}, actor: noise(6000), want: atCall("ACTOR_KIND", http.StatusBadRequest)},
 		{name: "a long actor of an update", command: "dispatch_issue_update", class: shared, targets: issue, policy: map[string]any{"title": "Named by a long session"}, actor: noise(6000), want: atCall("ACTOR_KIND", http.StatusBadRequest)},
 	} {
@@ -224,9 +346,23 @@ func TestAValueTooLongForAnIndexIsDecidedAtTheCall(t *testing.T) {
 		if links, named := row.policy["external_links"].([]any); named {
 			call = commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + capabilityTitled,
 				body: map[string]any{"external_links": []any{map[string]any{"url": links[0]}}}}.serve(t, rig.call, row.class)
+		} else if targets, named := row.policy["mentions"].([]any); named {
+			call = commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + capabilityTitled + "/comments",
+				body: map[string]any{"body": row.policy["body"], "mentions": []any{map[string]any{"target": targets[0]}}}}.serve(t, rig.call, row.class)
 		} else {
 			call = rig.makeCall(t, row.class, row.command, callArguments(row.targets, row.policy), added)
 		}
 		requireStepAsCall(t, row.name, step, call, row.want)
+	}
+	// No command sends the target of an issue's message, so no check judges it.
+	for _, target := range []struct {
+		length, status int
+		code           string
+	}{{2400, http.StatusCreated, ""}, {6000, http.StatusBadRequest, "MESSAGE_INPUT"}, {20_000, http.StatusBadRequest, "MESSAGE_INPUT"}} {
+		call := commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + capabilityTitled + "/messages",
+			body: map[string]any{"body": "To a session with a long name.", "target": "session:" + noise(target.length), "delivery": "btw"}}.serve(t, rig.call, person)
+		if call.status != target.status || call.code != target.code {
+			t.Errorf("an issue's message to a target of %d bytes answered %d %s, want %d %s", target.length, call.status, call.body, target.status, target.code)
+		}
 	}
 }

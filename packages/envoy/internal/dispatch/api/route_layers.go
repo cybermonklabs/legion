@@ -348,7 +348,7 @@ func (s *server) judgeApproveOnlyAskAnswer(ctx context.Context, q queryer, calle
 	if !step.route.ApproveApprovalAsks || caller.credential == nil || !caller.credential.ApproveOnly {
 		return layerJudgement{}, nil
 	}
-	found, sees, err := readSightRow(ctx, q, projectPathAsk, step.path, caller.viewer)
+	found, sees, err := readCallerRow(ctx, q, projectPathAsk, step.path, caller.viewer)
 	if err != nil || !found || !sees {
 		return layerJudgement{unreadable: true}, err
 	}

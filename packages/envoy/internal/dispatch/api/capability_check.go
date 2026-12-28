@@ -62,7 +62,7 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	planned, gaps, err := s.planCapabilitySteps(ctx, tx, caller, request)
+	planned, gaps, err := s.planCapabilitySteps(caller, request)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

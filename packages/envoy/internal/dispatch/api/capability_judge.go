@@ -344,7 +344,7 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 			continue
 		}
 		id := step.path.PathValue(strings.Trim(segments[index], "{}"))
-		found, sees, err := readSightRow(ctx, q, of, step.path, caller.viewer)
+		found, sees, err := readCallerRow(ctx, q, of, step.path, caller.viewer)
 		if err != nil {
 			return targetUnread, err
 		}
@@ -373,14 +373,11 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 	if project == "" {
 		return targetsRead, nil
 	}
-	_, found, err := projectVisibility(ctx, q, project)
-	if err != nil {
+	found, sees, err := readCallerRow(ctx, q, projectPathProject, stepPath{"key": project}, caller.viewer)
+	if err != nil || !found || !sees {
 		return targetUnread, err
 	}
-	if found && viewerReads(caller.viewer, project) {
-		return targetsRead, nil
-	}
-	return targetUnread, nil
+	return targetsRead, nil
 }
 
 func (s *server) stepTargetHeld(ctx context.Context, q queryer, of projectPath, value string) (bool, error) {

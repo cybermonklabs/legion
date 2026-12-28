@@ -2,8 +2,9 @@ kind: Fixed
 body: |-
   A write on `/api/v2` that names a value too long for Dispatch to store now answers `400`, where it
   answered `500 INTERNAL`: `INVALID_URL` for an issue PATCH's `external_links`, `INVALID_ISSUE_REF`
-  for the `external` of a new issue, `ACTOR_KIND` for the id of its `actor`, and `MESSAGE_INPUT` for
-  the session that a message goes to. A long value that Dispatch could store is still stored.
+  for the `external` of a new issue, `ACTOR_KIND` for the id of its `actor`, `MESSAGE_INPUT` for the
+  session that a message goes to and for the `target` of an issue's message, and `MENTION_INPUT`
+  for a session or a role in the `mentions` of a new comment. A long value that Dispatch could store is still stored.
 time: 2026-12-28T00:30:00Z
 custom:
     Issue: INFRA-7640

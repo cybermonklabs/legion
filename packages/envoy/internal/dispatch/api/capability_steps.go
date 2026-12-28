@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -38,7 +37,7 @@ func routeNotChosenGap(wanted string) capabilityGapAnswer {
 	return capabilityGapAnswer{Reason: gapRouteNotChosen, Message: wanted}
 }
 
-func (s *server) planCapabilitySteps(ctx context.Context, q queryer, caller ruleCaller, request capabilityCheckRequest) ([]plannedStep, []capabilityGapAnswer, error) {
+func (s *server) planCapabilitySteps(caller ruleCaller, request capabilityCheckRequest) ([]plannedStep, []capabilityGapAnswer, error) {
 	if _, named := request.Targets["actor"]; named {
 		return nil, nil, errorf(apicode.InvalidBody, "actor is named in targets: the acting session is policy.actor, so name it there alone")
 	}

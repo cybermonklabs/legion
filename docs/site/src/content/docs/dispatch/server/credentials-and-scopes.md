@@ -414,7 +414,7 @@ Such a route answers a token that carries a cut with no cut, and refuses an `as_
 The mark changes neither the route's authentication requirement nor its resource kind, so such a route that is not public still answers a request with no credential `401`.
 [`callerIntrospectionRoutes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/read_classes.go) defines which routes may state it, and `readClassRefusals` refuses any such route that also declares `CreatesCredential` or `CreatesCredentialStates`.
 The mounted routes and their refusal codes are generated in the [HTTP API reference](/legion/dispatch/reference/api/).
-The `/api/v2` document lists no inferred limited-token code for such a route (`openAPIOperationCodes`).
+Of the limited-token codes, the `/api/v2` document lists only `403 READ_ONLY_TOKEN` for such a route (`openAPIOperationCodes`), which the publisher's token gets when it is not read-only.
 
 ## Job tokens
 

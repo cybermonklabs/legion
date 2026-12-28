@@ -165,12 +165,22 @@ func longValueOf(pattern string, path pathValues, body any, human bool) *longVal
 	if pattern == http.MethodPost+" /api/v2/agents/{session_id}/messages" && len(path.PathValue("session_id")) > indexedBytes {
 		return &longValue{"the session id", apicode.MessageInput}
 	}
+	if message, ok := body.(createMessageInput); ok && message.Target != nil && len(*message.Target) > indexedBytes {
+		return &longValue{"target", apicode.MessageInput}
+	}
 	if len(bodyField[string](body, "External")) > indexedBytes {
 		return &longValue{"external", apicode.InvalidIssueRef}
 	}
 	links := bodyField[*[]model.ExternalLink](body, "ExternalLinks")
 	if links != nil && slices.ContainsFunc(*links, func(link model.ExternalLink) bool { return len(link.URL) > indexedBytes }) {
 		return &longValue{"a link of external_links", apicode.InvalidURL}
+	}
+	if comment, ok := body.(commentInput); ok {
+		for _, mention := range comment.Mentions {
+			if len(mention.Target) > indexedBytes {
+				return &longValue{"a target of mentions", apicode.MentionInput}
+			}
+		}
 	}
 	return nil
 }

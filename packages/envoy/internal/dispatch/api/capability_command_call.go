@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -367,7 +366,7 @@ func (s *server) namedRow(ctx context.Context, q queryer, viewer model.Viewer, t
 	if target.owner.IssueKey != nil {
 		of = projectPathIssue
 	}
-	if _, sees, err := readSightRow(ctx, q, of, stepPath{"key": owner}, viewer); err != nil || !sees {
+	if _, sees, err := readCallerRow(ctx, q, of, stepPath{"key": owner}, viewer); err != nil || !sees {
 		return "", err
 	}
 	return s.documentNamed(ctx, q, target)
@@ -380,7 +379,7 @@ func issueNamed(ctx context.Context, q queryer, viewer model.Viewer, ref string)
 	}
 	var read []string
 	for _, key := range keys {
-		_, sees, err := readSightRow(ctx, q, projectPathIssue, stepPath{"key": key}, viewer)
+		_, sees, err := readCallerRow(ctx, q, projectPathIssue, stepPath{"key": key}, viewer)
 		if err != nil {
 			return "", err
 		}
@@ -396,8 +395,8 @@ func issueNamed(ctx context.Context, q queryer, viewer model.Viewer, ref string)
 
 // documentOfNoIssue is id, or "" where the caller reads the document and an issue holds it.
 func documentOfNoIssue(ctx context.Context, q queryer, viewer model.Viewer, id string) (string, error) {
-	_, sees, err := readSightRow(ctx, q, projectPathArtifact, stepPath{"id": id}, viewer)
-	if err != nil || !sees && !access.SeesEveryRow(viewer) {
+	_, sees, err := readCallerRow(ctx, q, projectPathArtifact, stepPath{"id": id}, viewer)
+	if err != nil || !sees {
 		return id, err
 	}
 	var held bool

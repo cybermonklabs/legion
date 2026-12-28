@@ -389,7 +389,7 @@ func (s *server) planStatusChangeOn(
 		writes.steps = append(writes.steps, step.issueWriteStep)
 	}
 	steps = planned
-	if readViewer != nil {
+	if readViewer != nil && !access.SeesEveryRow(*readViewer) {
 		for _, write := range writes.steps {
 			if write.key != key && !viewerReads(*readViewer, write.project) {
 				return statusChangePlan{}, nil, errStepTargetUnreadable

@@ -89,7 +89,7 @@ func issueWriterOf(caller ruleCaller, supplied *model.Actor) (issueWriter, error
 }
 
 func originalReferenceReadable(ctx context.Context, q queryer, caller ruleCaller, of projectPath, path pathValues) error {
-	found, sees, err := readSightRow(ctx, q, of, path, caller.viewer)
+	found, sees, err := readCallerRow(ctx, q, of, path, caller.viewer)
 	if err != nil {
 		return err
 	}

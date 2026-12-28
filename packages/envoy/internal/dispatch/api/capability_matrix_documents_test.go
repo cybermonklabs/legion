@@ -298,7 +298,7 @@ var capabilityMatrixDocumentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_doc_edit", state: "table-edit-under-a-precondition-naming-a-document-and-blocks",
 		lookup: matrixDocument(matrixEdited), policy: map[string]any{"ops": []any{map[string]any{"op": "delete_row", "block": "matrix-no-such-table", "index": 99}},
 			"precondition": map[string]any{"document": matrixStaleToken, "blocks": []any{map[string]any{"id": "b1", "token": matrixStaleToken}}}},
-		want: matrixIssuesWant(matrixWant{verdict: "at-call", reason: "RULE_AT_CALL", code: "PRECONDITION_FAILED", callCode: "TARGET_NOT_FOUND"}, nil)},
+		want: matrixIssuesWant(wantRuleAtCall("TARGET_NOT_FOUND"), nil)},
 	{tool: "dispatch_doc_edit", state: "replace-naming-no-with",
 		lookup: matrixDocument(matrixEdited), policy: map[string]any{"ops": []any{map[string]any{"op": "replace", "find": "alpha"}}},
 		withheld: map[string]any{"ops": matrixEditOps}, want: matrixIssuesWant(wantRuleAtCall("REPLACE_FIELDS"), nil)},

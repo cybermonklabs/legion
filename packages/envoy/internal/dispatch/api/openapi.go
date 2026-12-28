@@ -776,6 +776,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		if !route.DeploysScope {
 			codes = append(codes, apicode.DeploysOnlyToken)
 		}
+	} else if publisher := legionPublisherService; limitedServiceRefusal(model.Actor{Service: &publisher}, limitedTokenFactsOf(&route), "", route.Method, nil) != nil {
+		// The gate admits the publisher's token to these routes only while it is marked read-only.
+		codes = append(codes, apicode.ReadOnlyToken)
 	}
 	if route.Caller.Kind == callerBrowserSignIn || route.CreatesCredential || len(route.CreatesCredentialStates) > 0 {
 		codes = append(codes, apicode.BrowserSignInRequired)
