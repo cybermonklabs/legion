@@ -253,7 +253,7 @@ What the two processes share, and what each keeps to itself:
   [Background loops](/legion/dispatch/server/background-loops/) locates the loop classes and their code owners.
   Every caller of the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) that the process's roles declare reserves a connection by name at boot, including callers that renew holds, and a process reserves no caller outside its roles.
   `store.LeaseCallers.Complete` refuses startup unless the reservations match the callers those roles declare.
-  `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's default size in a process that runs all three roles, and its comment names each caller and why it holds a connection; `jobs` in `cmd/dispatch/roles.go` gives the callers of each job and its roles.
+  `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's default size in a process that runs all three roles, and its comment names each caller and why it holds a connection; `leaseCallersOf` in `cmd/dispatch/roles.go` gives the callers each set of roles declares.
   The [`reserveLeases` comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/startup_leases.go) describes how those callers reserve their connections by name at boot.
 
 - <a id="parent-status-repair"></a>The parent status repair runs before any process of a release serves, with projects in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.

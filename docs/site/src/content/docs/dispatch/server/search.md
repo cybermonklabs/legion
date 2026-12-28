@@ -344,8 +344,10 @@ The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/
 
 Coverage reconciliation checks source rows, including writes made with triggers disabled or under `session_replication_role = replica`.
 After such writes, the report can count too many or too few items until the next recount ends.
-Once search upkeep is active, the report reads its counts, and each server that runs the `worker` role recounts them about once a day, the first time after a random part of a day, and logs `upkeep recounted`.
-Until then the report reads the older counts, which each such server recounts as soon as it serves and then about every ten minutes, and logs `coverage counts recounted`.
+Once search upkeep is active, the report reads its counts, and each server whose roles include `worker` recounts them about once a day, the first time after a random part of a day, and logs `upkeep recounted`.
+Until then the report reads the older counts.
+While the older count triggers stand, each such server also recounts the older counts, as soon as it serves and then about every ten minutes, and logs `coverage counts recounted`.
+Later writes made with triggers disabled wait for the next recount of the counts that the report reads.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) documents the reconciliation schedule, bounds and diagnostics.
 
 The report's statement runs in a read-only transaction under a `statement_timeout` of 10 s:
