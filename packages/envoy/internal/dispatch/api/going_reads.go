@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -168,6 +169,11 @@ func (s *server) goingRosterTold(ctx context.Context, reader model.Actor, answer
 	if err != nil {
 		return agentwire.CallAnswer{}, err
 	}
+	untitled, err := untitledAgents(ctx, s.deps.Store.Pool, viewer, kept)
+	if err != nil {
+		return agentwire.CallAnswer{}, err
+	}
+	maps.DeleteFunc(titles, func(id, _ string) bool { return untitled(id) })
 	result := goingRoster{Total: len(listed) + len(gone), Sessions: make([]goingRosterRow, 0, min(maxSessions, len(listed)+len(gone)))}
 	slots := maxSessions - len(kept)
 	if slots > 0 && len(listed) > slots {

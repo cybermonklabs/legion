@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A Todo child of a Legion tree that waits for an issue its reader may not see now says so: `start_wait` is `dependency` in `GET /api/v2/issues/{key}?include=legion`. Before, it was `awaiting_daemon` where the daemon recorded the child. The blocker itself stays unnamed.
+time: 2026-12-28T13:10:00Z
+custom:
+  Issue: INFRA-10019

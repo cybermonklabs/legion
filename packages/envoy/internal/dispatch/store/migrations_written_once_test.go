@@ -17,7 +17,6 @@ const firstOfRequestRoles = "20261225163000"
 var writtenAgain = map[string]string{
 	"function dispatch_privacy_active": "the release that made it keeps its file, and the later form differs only for a value that no check allows yet",
 	"function dispatch_role_for_build": "the release that made it answers its own servers by the first form",
-	"function session_content_visible": "servers of the release before read a transcript by the first form until the tables behind the last one stand",
 }
 
 var (
