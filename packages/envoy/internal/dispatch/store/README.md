@@ -315,6 +315,12 @@ Each table that the role may read has a rule for it from `ReadLoginSQL` (`read_l
 The role loses the tables of the server's own work, and those of `readerWithheld`, which no key can judge.
 An event that copies a merge bot's group goes with them (`readerWithheldEvent`).
 
+A pull request whose claims have just changed keeps its old keys until the server settles its mark in `pull_request_item_claim_marks`, so the role reads no row about it until then (`reader_unsettled.go`).
+The rule covers each table whose rows take keys from a pull request, directly or through another table; the class list says which (`claimKeyed`).
+The marks and some of the tables between are closed to the role, so it asks the owner-run functions `dispatch_unsettled`, one for the row type of each such table, and `dispatch_claims_settled`, which says whether no mark stands at all.
+They answer yes or no, because the role can call them by itself and a list would name repositories of private projects.
+Each function depends on its table's row type: a migration that drops such a table drops the function first.
+
 Who wrote an event stays readable in the view `events_reader`, which leaves an agent's id empty unless a project of that agent is known and none of them is private.
 `TestTheReadLoginReadsNoHiddenAgent` writes the words of a private project and of its agent into each of these columns, on rows of a public project, and reads as the login every column that the login may read.
 It names each column that it did not reach, and `TestEveryColumnOfTheReadLoginIsJudged` names each new text column that nobody has judged: close a column that can hold such a name, and add any other to `readerOtherText` in the test.

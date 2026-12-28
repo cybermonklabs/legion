@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -38,6 +39,9 @@ func readLoginSQL(classes RowSecurityList, tables []string) (string, error) {
 	}
 	sort.Strings(tables)
 	var sql strings.Builder
+	if keyed := classes.claimKeyed(); slices.ContainsFunc(tables, func(name string) bool { return slices.Contains(keyed, name) }) {
+		sql.WriteString(classes.unsettledSQL())
+	}
 	var withheld []string
 	for _, name := range tables {
 		table, ok := classes[name]
@@ -158,7 +162,36 @@ func readerPredicate(classes RowSecurityList, name, alias string) (string, error
 		predicate += " and " + column("type") + " <> '" + readerWithheldEvent + "'"
 	}
 	return predicate + readerKeyPredicate(table, ruled, projects, column) + readerKeptPredicate(ruled, column) +
-		readerAgentPredicate(ruled, projects, column) + readerPostPredicate(ruled, projects, column), nil
+		readerAgentPredicate(ruled, projects, column) + readerPostPredicate(ruled, projects, column) +
+		classes.readerSettledPredicate(ruled, relation, column), nil
+}
+
+// checkReadLoginRules refuses with ErrKeysNotHeld while a table that ReadLoginSQL rules has no rule for the read login, or
+// while the login may read a table, or a partition that a server made, that neither has the rule nor is of
+// RowSecurityNone. A project that turned private then would stand open to it.
+func checkReadLoginRules(ctx context.Context, q Queryer, classes RowSecurityList) error {
+	var ruled, open []string
+	for name, table := range classes {
+		switch {
+		case classes.policied(name) && !slices.Contains(readerWithheld, name):
+			ruled = append(ruled, name)
+		case table.Class == RowSecurityNone:
+			open = append(open, name)
+		}
+	}
+	var unruled string
+	err := q.QueryRow(ctx, `select c.relname::text from pg_catalog.pg_class c
+		where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'f')
+			and (c.relname = any($1) or c.relname <> all($2) and pg_catalog.has_any_column_privilege(pg_catalog.to_regrole($3)::oid, c.oid, 'select'))
+			and not (c.relrowsecurity and exists (select from pg_catalog.pg_policy rule where rule.polrelid = c.oid and rule.polname = $4))
+		order by 1 limit 1`, ruled, open, readRole, readLoginPolicy).Scan(&unruled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the rules of the read login: %w", err)
+	}
+	return fmt.Errorf("%w: %s has no row security, or lacks the policy %s, and %s may read it", ErrKeysNotHeld, unruled, readLoginPolicy, readRole)
 }
 
 // CheckPolicyRole refuses attributes, memberships, owned objects and explicit privileges on the policy-only role.

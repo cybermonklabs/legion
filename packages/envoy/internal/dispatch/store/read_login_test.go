@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -185,6 +186,44 @@ func readerFixture(t *testing.T) (pgx.Tx, RowSecurityList) {
 
 // keyedTables are the tables that a migration has given their keys, and those that the login loses. ReadLoginSQL refuses
 // the others.
+func TestNoProjectTurnsPrivateWithoutEveryRuleOfTheReadLogin(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	tx := readerTx(t, database)
+	check := func(when, unruled string) {
+		t.Helper()
+		err := checkReadLoginRules(t.Context(), tx, RowSecurityClasses)
+		if unruled == "" && err != nil {
+			t.Errorf("%s: %v", when, err)
+		}
+		if unruled != "" && (!errors.Is(err, ErrKeysNotHeld) || !strings.Contains(err.Error(), ": "+unruled+" ")) {
+			t.Errorf("%s: the check answers %v, want a refusal that names %s", when, err, unruled)
+		}
+	}
+	tables := keyedTables()
+	readerExec(t, tx, readerRules(t))
+	for name, table := range RowSecurityClasses {
+		if !table.View && table.Class != RowSecurityNone && !slices.Contains(tables, name) {
+			readerExec(t, tx, `revoke select on `+pgx.Identifier{"public", name}.Sanitize()+` from `+readRole)
+		}
+	}
+	check("with every rule", "")
+
+	for _, fault := range []struct{ change, unruled string }{
+		{`drop policy ` + readLoginPolicy + ` on public.comments`, "comments"},
+		{`alter table public.issues disable row level security`, "issues"},
+		{`drop policy ` + readLoginPolicy + ` on public.comments; revoke select on public.comments from ` + readRole, "comments"},
+		{`grant select (id) on public.merge_bot_groups to ` + readRole, "merge_bot_groups"},
+		{`grant select on public.meaning_vectors_default to ` + readRole + `; drop policy if exists ` + readLoginPolicy + ` on public.meaning_vectors_default`, "meaning_vectors_default"},
+		{`create table public.of_no_class (words text); grant select on public.of_no_class to ` + readRole, "of_no_class"},
+	} {
+		readerExec(t, tx, `savepoint fault; `+fault.change)
+		check(fault.change, fault.unruled)
+		readerExec(t, tx, `rollback to fault`)
+	}
+	check("with every rule again", "")
+}
+
 func keyedTables() []string {
 	var tables []string
 	for name, table := range RowSecurityClasses {
