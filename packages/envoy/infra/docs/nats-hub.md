@@ -526,6 +526,11 @@ session gets its path at its first connection and keeps it, whatever the setting
 program learns the path from its token answer, and the hub gives the connection the rights of the
 stored path. A session on `legacy` that has not connected for 31 days counts as new.
 
+A new session whose program names the sessions that it replaces starts on `native` where the newest
+of them that the same person or service stands behind is on `native`. A person who signs in to a
+session takes the place of the machine's service there, and a later token of the machine does not put
+the service back.
+
 Four settings of the broker, all of them optional:
 
 | Setting | Values | Default |
