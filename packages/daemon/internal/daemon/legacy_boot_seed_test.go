@@ -120,6 +120,30 @@ func putV34Plan(ctx context.Context, tx pgx.Tx, v record.PlanVersion, tasks []re
 	return nil
 }
 
+// putV34PullRequest writes a pull request row with the insert of record.PutPullRequest at legion-v34.1.0, for the
+// fields the v34 fixtures set. Today's PutPullRequest writes pull_requests.head_confirmed (20261225095322) and reads
+// plan_tasks.does_not_merge (20261224173145) and the retained task history (20261225051501), which that schema has
+// not. The fixtures write it before any run of the branch is open, so the earlier release's naming of the open runs
+// changed nothing and is left out.
+func putV34PullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
+	var mergedAt *time.Time
+	if !pr.MergedAt.IsZero() {
+		mergedAt = &pr.MergedAt
+	}
+	if _, err := tx.Exec(ctx, `insert into pull_requests (issue, repo, number, branch, base, head_sha, head_updated_at,
+		failing, cancelled, check_runs, generation, snapshot, state, checked_head, mergeability, merge_state, state_read_at,
+		merged_at, merged_as_own, review_seen, review_seen_at, review_applied, review_applied_at, direct_review,
+		fix_attempts, blocked_attempts, head_counted)
+		values ($1,$2,$3,$4,$5,$6,$7,coalesce($8::jsonb,'[]'),coalesce($9::jsonb,'[]'),coalesce($10::jsonb,'null'),$11,'',$12,$13,$14,$15,$16,
+		$17,$18,$19,$20,$21,$22,$23,0,0,'')`, pr.Issue, pr.Repo, pr.Number, pr.Branch, pr.Base, pr.HeadSHA, pr.HeadUpdatedAt,
+		pr.Failing, pr.Cancelled, pr.CheckRuns, pr.Generation, pr.State, pr.CheckedHead, pr.Mergeability, pr.MergeState, pr.StateReadAt,
+		mergedAt, pr.MergedAsOwn, pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.ReviewApplied.ID, pr.ReviewApplied.SubmittedAt,
+		pr.DirectReview); err != nil {
+		return fmt.Errorf("put pull request %s#%d of %s as legion-v34.1.0: %w", pr.Repo, pr.Number, pr.Issue, err)
+	}
+	return nil
+}
+
 func putLegacyPlan(ctx context.Context, tx pgx.Tx, version record.PlanVersion, tasks []record.PlanTask, steps []record.PlanStep) error {
 	if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 		values ($1, $2, $3, $4, $5, $6, $7)`, version.Issue, int64(version.Generation), version.Version, version.Source,

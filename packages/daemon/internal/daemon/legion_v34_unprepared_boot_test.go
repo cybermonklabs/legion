@@ -120,6 +120,12 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 		t.Fatalf("seed the plan of %s as legion-v34.1.0 left it: %v", key, err)
 	}
 	seedV34ReviewingTree(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
+	// legion-v34.1.0 left e running at its review: its reviewer's phase row names the claim given that step's entry.
+	// The task import opens e's run from that row, as the boot of that release did.
+	if _, err := pool.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, entry, entry_raised_at, step_task, step_place)
+		values ($1, 'reviewer', $2, '', '', 1, now(), 'e', 2)`, key, string(agent("reviewer-5"))); err != nil {
+		t.Fatalf("record the v34 phase row of e's reviewer of %s: %v", key, err)
+	}
 	recordOutboxWrites(t, pool)
 
 	rolesTable, tasksTable := "plan_steps", "plan_tasks"
@@ -944,6 +950,18 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		t.Fatalf("seed task d of %s waiting for its join as legion-v34.1.0 left it: %v", key, err)
 	}
 	seedV34ReviewingTree(t, st, project, startedAgainIssue(cfg, key, key, phase.Reviewing))
+	if !c.inputPassed {
+		// legion-v34.1.0 left a running at its review: its reviewer's phase row names the claim given that step's
+		// entry. The task import opens a's run from that row, as the boot of that release did.
+		inspector, err := claim.AgentToken(project, key, "reviewer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, verdict, entry, entry_raised_at, step_task, step_place)
+			values ($1, 'reviewer', $2, '', '', 1, now(), 'a', 2)`, key, string(inspector)); err != nil {
+			t.Fatalf("record the v34 phase row of a's reviewer of %s: %v", key, err)
+		}
+	}
 	if got := textRows(t, pool, `select version || ' ' || source from issue_plans where issue = $1 order by version`, key); !slices.Equal(got, []string{"1 owner"}) {
 		t.Fatalf("the plan versions of %s = %q, want only the architect's version 1", key, got)
 	}
@@ -969,7 +987,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 					if row.state == record.PullRequestMerged {
 						seeded.MergedAsOwn, seeded.MergedAt = true, time.Now().UTC().Add(-time.Hour)
 					}
-					if err := records.PutPullRequest(ctx, tx, seeded); err != nil {
+					if err := putV34PullRequest(ctx, tx, seeded); err != nil {
 						return err
 					}
 				}
