@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -124,6 +125,13 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 			if !slices.Contains(args, "--dispatch-commit") {
 				return
 			}
+			if args[0] == campaignRoleShape || args[0] == campaignRoleDerive {
+				ask, err := (podCampaignTools{}).RunRequests(t.Context(), "cluster/cluster.sh", append(slices.Clone(args), "--print-requests"))
+				claims := 3.0
+				if err != nil || ask[quotaClaims] != claims || ask[quotaPods] <= claims {
+					t.Errorf("cluster.sh adds up the requests of the campaign's arguments %q as %v (%v)", args, ask, err)
+				}
+			}
 			if out, created := run(t, dropFlags(args, "--dispatch-commit")); created || !strings.Contains(out, "--dispatch-commit is required") || !strings.Contains(out, "no scratch instance was made") {
 				t.Errorf("without --dispatch-commit cluster.sh created %t, want it to refuse before its first create:\n%s", created, out)
 			}
@@ -133,7 +141,21 @@ func TestClusterShTakesTheArgumentsOfEachCampaignJob(t *testing.T) {
 
 const testRunKubectl = `#!/usr/bin/env bash
 shift 2
-if [ "$2" = resourcequota ]; then echo '{"items": []}'; exit; fi
+if [ "$2" = resourcequota ]; then
+  echo '{"items": [{"metadata": {"name": "all"}, "status": {"hard": {"requests.cpu": "308", "memory": "776Gi", "pods": "154", "services": "74", "requests.storage": "9084Gi", "services.nodeports": "0"},
+      "used": {"requests.cpu": "116050m", "memory": "501888Mi", "pods": "18", "services": "21", "requests.storage": "8870Gi", "services.nodeports": "0"}}},
+    {"metadata": {"name": "few-pods"}, "status": {"hard": {"pods": "30"}, "used": {"pods": "18"}}},
+    {"metadata": {"name": "no-priority-class"}, "spec": {"scopeSelector": {"matchExpressions": [{"operator": "Exists", "scopeName": "PriorityClass"}]}}, "status": {"hard": {"pods": "0"}, "used": {"pods": "0"}}}]}'
+  exit
+fi
+if [ "$2 $3 $4" = "pods -o json" ]; then
+  pod() { printf '{"metadata": {"name": "%s"}, "status": {"phase": "%s"}, "spec": {"containers": [{"resources": {"requests": {"cpu": "%s", "memory": "%s"}}}], "initContainers": [%s]}}' "$@"; }
+  sidecar='{"restartPolicy": "Always", "resources": {"requests": {"cpu": "12", "memory": "4Gi"}}}' first='{"resources": {"requests": {"cpu": "2", "memory": "1Gi"}}}'
+  echo "{\"items\": [$(pod c1-d1-c1-x7k2p Running 500m 512Mi ""), $(pod c1-d1-c1-dispatch-5d9c Running 8050m 16Gi "$sidecar"), $(pod c1-d1-c1-migrate-1 Succeeded 8 16Gi ""),
+    $(pod c1-d1-c1-r2-runner-1 Pending 1 2Gi "$first"), $(pod other-1 Running 4 4Gi "")]}"
+  exit
+fi
+if [ "$2" = services ]; then echo '{"items": [{"metadata": {"name": "c1-d1-c1-nats"}}, {"metadata": {"name": "c1-d1-c1-listener"}}, {"metadata": {"name": "nats"}}]}'; exit; fi
 labels=",app.kubernetes.io/part-of=dispatch-loadtest,dispatch-loadtest/run=lt-20261222t010101-ab12,"
 if [ "$1 $2" = "get pods" ]; then
   labels+="dispatch-loadtest/role=runner,job-name=c1-d1-c1-runner,"
@@ -180,6 +202,20 @@ func TestCampaignFindsARunsRunnerAndClaimsByTheNameItGaveTheJob(t *testing.T) {
 	want := map[string]campaignClaims{"c1-d1-c1": {Bytes: 10 << 30, Count: 1}, "c1-d1-c1-r2": {Bytes: 40 << 30, Count: 2}}
 	if err != nil || !maps.Equal(room.Bound, want) {
 		t.Errorf("the runs hold the claims %+v with %v, want %+v", room.Bound, err, want)
+	}
+	for line, free := range map[string]float64{quotaCPU: 191.95, quotaMemory: 776<<30 - 501888<<20, quotaPods: 12, quotaServices: 53, quotaStorage: 214 << 30} {
+		if l, ok := room.Lines[line]; !ok || math.Abs(l.Free-free) > 1e-6 {
+			t.Errorf("the quotas leave %+v of %s, want %g: the least of each quota that counts a run's pods", l, line, free)
+		}
+	}
+	if len(room.Lines) != 5 || room.Storage == nil || *room.Storage != 214<<30 || room.Claims != nil {
+		t.Errorf("the room is %+v, want the five lines that the quotas set", room)
+	}
+	used := map[string]campaignAsk{"c1-d1-c1": {quotaCPU: 20.55, quotaMemory: 20<<30 + 512<<20, quotaPods: 2, quotaServices: 2}, "c1-d1-c1-r2": {quotaCPU: 2, quotaMemory: 2 << 30, quotaPods: 1}}
+	if !maps.EqualFunc(room.Used, used, func(a, b campaignAsk) bool {
+		return maps.EqualFunc(a, b, func(a, b float64) bool { return math.Abs(a-b) < 1e-6 })
+	}) {
+		t.Errorf("the runs take %+v of the quota, want %+v", room.Used, used)
 	}
 }
 

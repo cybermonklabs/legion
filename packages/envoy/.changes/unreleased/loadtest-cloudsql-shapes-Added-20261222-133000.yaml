@@ -233,6 +233,8 @@ body: |-
   (`--sql-proxy-image`, `--sql-proxy-service-account`, `--sql-proxy-admin-address`), prove before any load that it reaches the
   run's own instance, sample its CPU and record it. `loadgen campaign` requires it and `-sql-proxy-version`, production's, but
   in a dry run, and `loadgen shapes-report` voids a run that connected any other way (`sql_proxy`).
+  A campaign, a dry run too, starts a run only where every line of the namespace's ResourceQuota has room for it, as
+  `shape --print-requests` adds it up from the manifests that the run applies; `-room-reserve` keeps a part of each line for others.
 time: 2026-12-22T13:30:00Z
 custom:
   Issue: INFRA-9502

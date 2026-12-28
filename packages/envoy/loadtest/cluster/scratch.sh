@@ -1440,11 +1440,124 @@ search_index_rule() {
   fi
 }
 
+# The manifests that up applies on a database outside the pod, and those that start --reuse-copy and
+# replay-mix add; the Jobs that come and go beside them. cluster.test.sh holds the sums to what a run
+# applies.
+REQUESTS_UP=(nats oidc-issuer listener dispatch runner stub-chat stub-identity stub-broker stub-file-store)
+REQUESTS_REPLAY=(dispatch-pods stub-legion stub-embed)
+REQUESTS_GITHUB_FAKE=(github-fake stub-merge-window)
+REQUESTS_PASSING=(migrate-probe restore scratch-sql)
+
+# One JSON object for each Service and each workload of a rendered manifest: its replicas, and what one of
+# its pods and the claims it makes ask for. A request that is no quantity is an error.
+REQUESTS_AWK='
+function plain(v) { gsub(/"/, "", v); return v }
+function number(v, m, f) {
+  v = plain(v); f = 1
+  if (match(v, /(Ki|Mi|Gi|m)$/)) { m = substr(v, RSTART); v = substr(v, 1, RSTART - 1); f = m == "Ki" ? 1024 : m == "Mi" ? 1048576 : m == "Gi" ? 1073741824 : 0.001 }
+  if (v !~ /^[0-9]+(\.[0-9]+)?$/) { print "no quantity: " $0 >"/dev/stderr"; bad = 1 }
+  return v * f
+}
+function flush() {
+  if (kind == "Service") printf "{\"kind\":\"%s\",\"name\":\"%s\"}\n", kind, name
+  else if (kind == "Deployment" || kind == "StatefulSet" || kind == "Job")
+    printf "{\"kind\":\"%s\",\"name\":\"%s\",\"replicas\":%d,\"cpu\":%.3f,\"memory\":%.0f,\"ephemeral\":%.0f,\"storage\":%.0f,\"claims\":%d}\n", kind, name, replicas, cpu, memory, ephemeral, storage, claims
+  kind = name = ""; replicas = 1; cpu = memory = ephemeral = storage = claims = asks = 0
+}
+BEGIN { flush() }
+/^---$/ { flush(); next }
+/^[[:space:]]*(#.*)?$/ { next }
+{ indent = match($0, /[^ ]/) - 1 }
+asks && indent <= asks { asks = 0 }
+/^kind: / { kind = $2 }
+name == "" && /^  name: / { name = plain($2) }
+/^  replicas: / { replicas = number($2) }
+$1 == "requests:" { if (NF > 1) { print "no block of requests: " $0 >"/dev/stderr"; bad = 1 } asks = indent; next }
+asks && $1 == "cpu:" { cpu += number($2) }
+asks && $1 == "memory:" { memory += number($2) }
+asks && $1 == "ephemeral-storage:" { ephemeral += number($2) }
+asks && $1 == "storage:" { storage += number($2); claims++ }
+END { flush(); exit bad }'
+
+# What a run asks at its most of each line of the namespace's ResourceQuota, as one JSON object by the
+# line's name: the standing pods, the Job that runs cluster.sh, one more Dispatch pod, which a roll
+# (dispatch.yaml's maxSurge) or a killed pod's replacement starts, and one pod of each Job that comes and
+# goes. Those overlap: the index swap's SQL pod is up while its replay kills a server.
+run_requests() {
+  local servers=$1 dir fake=${OPT[github-fake]:-} n i m values=() text
+  layout_opts "${OPT[dispatch-memory]:-$DISPATCH_MEMORY_DEFAULT}"
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/run-requests.XXXXXX") || die "$CMD: making a directory for the run's requests failed"
+  # shellcheck disable=SC2064 # the directory is named now
+  trap "rm -rf -- '$dir'" EXIT
+  STATE=$dir/state.json P=""
+  # The connection name sizes nothing, and the instance it would name is not made yet.
+  # shellcheck disable=SC2016 # jq's variables
+  jq -n --argjson d "$LAYOUT_DEPLOYMENTS" --argjson sp "$SQL_PROXY" --arg fake "$fake" \
+    '{database: "cloudsql", deployments: $d, github_fake: (if $fake == "" then null else {latency: $fake} end), stub_embed: {},
+      sql_proxy: (if $sp == null then null else $sp + {connection_name: "example-project:any-region1:any"} end)}' >"$STATE" ||
+    die "$CMD: writing the run's sizes failed"
+  local standing=("${REQUESTS_UP[@]}")
+  [ "$servers" != servers ] || standing+=("${REQUESTS_REPLAY[@]}")
+  [ "$servers" != servers ] || [ -z "$fake" ] || standing+=("${REQUESTS_GITHUB_FAKE[@]}")
+  n=$(dispatch_count)
+  for m in "${standing[@]}" "${REQUESTS_PASSING[@]}"; do
+    values=("NATS_CLAIM=${HUB_CLAIM_GI}Gi" "RUNNER_CPU=${OPT[runner-cpu]:-$RUNNER_CPU_DEFAULT}" "RUNNER_MEMORY=${OPT[runner-memory]:-$RUNNER_MEMORY_DEFAULT}"
+      "RESTORE_EPHEMERAL=$RESTORE_EPHEMERAL")
+    case $m in
+      dispatch)
+        for ((i = 0; i < n; i++)); do
+          # shellcheck disable=SC2016 # $i is jq's variable
+          text=$(sql_proxy_values servers && deployments_jq 'deployments[$i] | "DISPATCH_REPLICAS=\(.replicas)", dispatch_values' --argjson i "$i") || die "$CMD: reading the run's Dispatch Deployment $i failed"
+          mapfile -t values <<<"$text"
+          run_requests_of "$m" "${values[@]}" || exit 1
+        done
+        ;;
+      runner)
+        text=$(sql_proxy_values driver) || die "$CMD: reading the run's Auth Proxy failed"
+        [ -z "$text" ] || mapfile -t -O "${#values[@]}" values <<<"$text"
+        run_requests_of "$m" "${values[@]}" || exit 1
+        ;;
+      *) run_requests_of "$m" "${values[@]}" || exit 1 ;;
+    esac
+  done >"$dir/docs.jsonl" || die "$CMD: reading the requests of the run's manifests failed (above)"
+  # The listener is rendered at no replica and started as one; derive starts neither it nor Dispatch.
+  # Autopilot raises a pod of less to 500m and 512Mi (its autopilot.gke.io/resource-adjustment annotation),
+  # and gives run-job's pod, which names no ephemeral storage, 1Gi.
+  # shellcheck disable=SC2016 # jq's variables
+  jq -cs --arg servers "$servers" --arg jc "$RUNJOB_CPU_REQUEST" --arg jm "$RUNJOB_MEM_REQUEST" '
+    def raised: .cpu = ([.cpu, 0.5] | max) | .memory = ([.memory, 536870912] | max);
+    def sum(f): map(f) | add // 0;
+    ($servers == "servers") as $up
+    | {cpu: ($jc | rtrimstr("m") | tonumber / 1000), memory: ($jm | rtrimstr("Mi") | tonumber * 1048576), ephemeral: 1073741824} as $job
+    | [.[] | select(.kind != "Service") | raised
+        | if .manifest == "listener" then .replicas = (if $up then 1 else 0 end) elif .manifest == "dispatch" and ($up | not) then .replicas = 0 else . end] as $work
+    | [$work[] | select($up and .manifest == "dispatch")] as $rolled
+    | {"requests.cpu": ($job.cpu + ($work | sum(.cpu * .replicas)) + ($rolled | map(.cpu) | max // 0)),
+       "requests.memory": ($job.memory + ($work | sum(.memory * .replicas)) + ($rolled | map(.memory) | max // 0)),
+       "requests.ephemeral-storage": ($job.ephemeral + ($work | sum(.ephemeral * .replicas)) + ($rolled | map(.ephemeral) | max // 0)),
+       "requests.storage": ($work | sum(.storage * .replicas)), persistentvolumeclaims: ($work | sum(.claims * .replicas)),
+       pods: (1 + ($work | sum(.replicas)) + (if $up then 1 else 0 end)), services: ([.[] | select(.kind == "Service") | .name] | unique | length)}
+    | .["requests.cpu"] |= (. * 1000 | round / 1000)' "$dir/docs.jsonl" || die "$CMD: adding up the run's requests failed"
+}
+
+run_requests_of() {
+  local name=$1 doc
+  shift
+  doc=$(RENDER_REQUESTS=1 render_manifest "$MANIFESTS/$name.yaml" "$@") && doc=$(awk "$REQUESTS_AWK" <<<"$doc") ||
+    die "$CMD: manifests/$name.yaml gives no requests that can be read (above)"
+  jq -c --arg m "$name" '. + {manifest: $m}' <<<"$doc"
+}
+
 cmd_derive() {
   scratch_shape_split "$@"
   local up_flags=" $UP_VALUE_FLAGS "
-  parse "${up_flags/ mix / } prepared instance-part delete-after tool-configmap tool-key scratch-sql-image shapes prepare-record search-index-fix" "$UP_BOOLEAN_FLAGS" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "${up_flags/ mix / } prepared instance-part delete-after tool-configmap tool-key scratch-sql-image shapes prepare-record search-index-fix" "$UP_BOOLEAN_FLAGS print-requests" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
+  if [ -n "${OPT[print-requests]:-}" ]; then
+    HUB_CLAIM_GI=$HUB_CLAIM_FLOOR_GI SQL_PROXY=null
+    run_requests no-servers
+    return 0
+  fi
   local prepared=${OPT[prepared]:-} part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   scratch_target_opts derive
   scratch_tool_opts derive

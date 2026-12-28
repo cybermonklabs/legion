@@ -294,6 +294,7 @@ type fakeCampaignCluster struct {
 	storage          float64
 	claims           float64
 	otherUsed        float64
+	lines            campaignAsk
 	records          *fakeCampaignRecords
 	loseAt           func(j *campaignJob, before bool) bool
 	loseResume       bool
@@ -401,6 +402,17 @@ func (f *fakeCampaignCluster) Create(_ context.Context, name string, args []stri
 	}
 	if f.storage > 0 && held > f.storage {
 		f.t.Errorf("with the Job %s made, the Jobs under way may claim %.0f bytes beside the other claims, past the quota's %.0f", name, held, f.storage)
+	}
+	for line, hard := range f.lines {
+		asked := 0.0
+		for _, other := range f.jobs {
+			if !other.ended {
+				asked += other.ask()[line]
+			}
+		}
+		if asked > hard {
+			f.t.Errorf("with the Job %s made, the Jobs under way ask for %g of the quota's %g %s", name, asked, hard, line)
+		}
 	}
 	if rec.Role == campaignRoleShape {
 		wave, running, larger := 0, 0, false
@@ -562,7 +574,8 @@ func (f *fakeCampaignCluster) recordsBytes() float64 {
 }
 
 func (f *fakeCampaignCluster) Room(_ context.Context, runs []string) (campaignRoom, error) {
-	room := campaignRoom{From: "the ResourceQuota example-quota", Bound: map[string]campaignClaims{}}
+	room := campaignRoom{From: "the ResourceQuota example-quota", Bound: map[string]campaignClaims{}, Lines: map[string]campaignRoomLine{}, Used: map[string]campaignAsk{}}
+	taken := campaignAsk{}
 	used, count := f.otherUsed+f.recordsBytes(), 0
 	if used > f.otherUsed {
 		count++
@@ -573,17 +586,28 @@ func (f *fakeCampaignCluster) Room(_ context.Context, runs []string) (campaignRo
 		}
 		b, n := j.claim()
 		used, count = used+b, count+n
-		if slices.Contains(runs, name) {
-			room.Bound[name] = campaignClaims{Bytes: b, Count: n}
+		for line, v := range j.ask() {
+			taken[line] += v
 		}
+		if slices.Contains(runs, name) {
+			room.Bound[name], room.Used[name] = campaignClaims{Bytes: b, Count: n}, j.ask()
+		}
+	}
+	line := func(name string, hard, free float64) {
+		room.Lines[name] = campaignRoomLine{Hard: hard, Free: free, From: "the ResourceQuota example-quota's " + name}
 	}
 	if f.storage > 0 {
 		free := f.storage - used
 		room.Storage = &free
+		line(quotaStorage, f.storage, free)
 	}
 	if f.claims > 0 {
 		free := f.claims - float64(count)
 		room.Claims = &free
+		line(quotaClaims, f.claims, free)
+	}
+	for name, hard := range f.lines {
+		line(name, hard, hard-taken[name])
 	}
 	return room, nil
 }
@@ -770,6 +794,22 @@ func (j *fakeCampaignJob) claim() (float64, int) {
 		return 3 * 20 << 30, 3
 	}
 	return 0, 0
+}
+
+// ask is what the fake's Job takes of each line of the quota: a shape run, on the larger fleet more, or a
+// move.
+func (j *fakeCampaignJob) ask() campaignAsk {
+	bytes, n := j.claim()
+	ask := campaignAsk{quotaStorage: bytes, quotaClaims: float64(n)}
+	switch {
+	case j.role == campaignRoleShape && argAfter(j.args, "--api-replicas") == "6":
+		maps.Copy(ask, campaignAsk{quotaCPU: 140, quotaMemory: 260 << 30, quotaEphemeral: 40 << 30, quotaPods: 16, quotaServices: 16})
+	case j.role == campaignRoleShape:
+		maps.Copy(ask, campaignAsk{quotaCPU: 100, quotaMemory: 200 << 30, quotaEphemeral: 30 << 30, quotaPods: 14, quotaServices: 16})
+	case j.role == campaignRoleDerive:
+		maps.Copy(ask, campaignAsk{quotaCPU: 24, quotaMemory: 50 << 30, quotaEphemeral: 12 << 30, quotaPods: 8, quotaServices: 10})
+	}
+	return ask
 }
 
 func (j *fakeCampaignJob) measured() bool {
@@ -1161,6 +1201,13 @@ func (f *fakeCampaignTools) Loadgen(ctx context.Context, args []string) (int, er
 		f.plans = append(f.plans, slices.Clone(args))
 	}
 	return podCampaignTools{}.Loadgen(ctx, args)
+}
+
+func (f *fakeCampaignTools) RunRequests(_ context.Context, clusterSh string, args []string) (campaignAsk, error) {
+	if filepath.Base(clusterSh) != "cluster.sh" || !slices.Contains(args, "--print-requests") || argAfter(args, "--namespace") == "" {
+		return nil, fmt.Errorf("%s was asked for a run's requests with %v", clusterSh, args)
+	}
+	return (&fakeCampaignJob{role: args[0], args: args}).ask(), nil
 }
 
 func (f *fakeCampaignTools) HarnessHelp(context.Context, string) (string, error) { return f.help, nil }

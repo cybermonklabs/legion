@@ -328,7 +328,7 @@ func (c *campaign) reserveRecallClaim(ctx context.Context, j *campaignJob) error
 	if j.Role != campaignRoleRecall || argAfterFlag(j.Args, "--check-claim") == "" {
 		return nil
 	}
-	room, err := c.kube.Room(ctx, c.claimingNames())
+	room, err := c.room(ctx, c.claimingNames())
 	if err != nil {
 		return err
 	}

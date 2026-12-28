@@ -11990,6 +11990,8 @@ source "$here/test-cilane.sh"
 source "$here/test-recall.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-sql-proxy.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-sql-proxy.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-requests.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-requests.sh"
 if [[ $cluster_test_part == image-* ]]; then
 # shellcheck source=packages/envoy/loadtest/cluster/test-image.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-image.sh"

@@ -100,6 +100,7 @@ type campaignConfig struct {
 	SQLProxy            *campaignSQLProxy `json:"sql_proxy,omitempty"`
 	StorageCap          float64           `json:"storage_cap,omitempty"`
 	StorageCapSource    string            `json:"storage_cap_source,omitempty"`
+	RoomReserve         campaignAsk       `json:"room_reserve,omitempty"`
 	HubGrowth           string            `json:"hub_growth,omitempty"`
 	Hub                 *campaignHubFile  `json:"hub,omitempty"`
 	DryRun              bool              `json:"dry_run,omitempty"`
@@ -678,10 +679,12 @@ func (c *campaign) loadLateness(t time.Time) string {
 var campaignLegColumns = []string{"cross_project_ms", "cross_project_dropped", "cross_project_drop_reason"}
 
 type campaignRoom struct {
-	Storage *float64                  `json:"storage_free_bytes"`
-	Claims  *float64                  `json:"claims_free"`
-	From    string                    `json:"from,omitempty"`
-	Bound   map[string]campaignClaims `json:"bound,omitempty"`
+	Storage *float64                    `json:"storage_free_bytes"`
+	Claims  *float64                    `json:"claims_free"`
+	From    string                      `json:"from,omitempty"`
+	Bound   map[string]campaignClaims   `json:"bound,omitempty"`
+	Lines   map[string]campaignRoomLine `json:"lines,omitempty"`
+	Used    map[string]campaignAsk      `json:"used,omitempty"`
 }
 
 type campaignClaims struct {
@@ -938,6 +941,7 @@ type campaignJob struct {
 	Late             string                    `json:"late,omitempty"`
 	PlaceAt          *time.Time                `json:"place_at,omitempty"`
 	Store            *campaignRunStore         `json:"store,omitempty"`
+	Asks             campaignAsk               `json:"asks,omitempty"`
 	Step4            *campaignStep4            `json:"step_4,omitempty"`
 	YieldAsked       bool                      `json:"yield_asked,omitempty"`
 	FixRoomAsked     bool                      `json:"fix_room_asked,omitempty"`
@@ -1086,6 +1090,7 @@ type campaignTools interface {
 	StoreMigrations(ctx context.Context, repo, commit string) (map[string]string, error)
 	SeedFetch(ctx context.Context, clusterSh, namespace, manifest, issue, dir string) error
 	SeedCarry(ctx context.Context, clusterSh, namespace, job, manifest, dir, log string) error
+	RunRequests(ctx context.Context, clusterSh string, args []string) (campaignAsk, error)
 }
 
 type campaign struct {
@@ -1099,6 +1104,8 @@ type campaign struct {
 	poll          time.Duration
 	out           io.Writer
 	carriers      map[string]chan struct{}
+	asks          map[string]campaignAsk
+	short         map[string]string
 	seedFetched   bool
 	monitoring    string
 	storage       string
@@ -1397,20 +1404,23 @@ func (c *campaign) check(ctx context.Context) error {
 			return fmt.Errorf("%w; post it for the architect before the first restore", err)
 		}
 	}
-	if checks.Room, err = c.kube.Room(ctx, nil); err != nil {
+	if checks.Room, err = c.room(ctx, nil); err != nil {
 		return fmt.Errorf("the namespace %s's storage quota: %w", cfg.Namespace, err)
 	}
+	if !cfg.DryRun && checks.Room.Storage == nil && cfg.StorageCap == 0 {
+		return fmt.Errorf("no ResourceQuota of the namespace %s sets requests.storage, the room every run's hub claims are held to: give -campaign-storage-cap", cfg.Namespace)
+	}
+	var firsts []campaignPlannedRun
+	for _, s := range c.table.Shapes {
+		firsts = append(firsts, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Fleet: c.table.Fleet.Name, Headroom: true})
+	}
+	if err := c.refuseLeastStores(firsts, checks.Room); err != nil {
+		return err
+	}
+	if err := c.refuseUnheldRuns(ctx, firsts, checks.Room); err != nil {
+		return err
+	}
 	if !cfg.DryRun {
-		if checks.Room.Storage == nil && cfg.StorageCap == 0 {
-			return fmt.Errorf("no ResourceQuota of the namespace %s sets requests.storage, the room every run's hub claims are held to: give -campaign-storage-cap", cfg.Namespace)
-		}
-		var firsts []campaignPlannedRun
-		for _, s := range c.table.Shapes {
-			firsts = append(firsts, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Fleet: c.table.Fleet.Name, Headroom: true})
-		}
-		if err := c.refuseLeastStores(firsts, checks.Room); err != nil {
-			return err
-		}
 		degraded, _, err := readStepFile[campaignDegraded](cfg.DegradedCauses, "degraded causes", "the dry run's degraded-causes.json", false)
 		if err != nil {
 			return err
@@ -1841,7 +1851,13 @@ func (c *campaign) copyJob(ctx context.Context, d *campaignDump, cp *campaignCop
 		if err != nil {
 			return nil, err
 		}
-		j = &campaignJob{Name: cp.Job, Role: cp.Role, Dump: d.Index, Copy: cp.Key, Args: args,
+		var asks campaignAsk
+		if cp.Role == campaignRoleDerive {
+			if asks, err = c.requests(ctx, args); err != nil {
+				return nil, err
+			}
+		}
+		j = &campaignJob{Name: cp.Job, Role: cp.Role, Dump: d.Index, Copy: cp.Key, Args: args, Asks: asks,
 			Dir: c.path("dumps", strconv.Itoa(d.Index), "copies", cp.Key), State: jobCreating, CreatedAt: c.now()}
 		c.st.Jobs = append(c.st.Jobs, j)
 		if err := c.save(); err != nil {
@@ -2046,13 +2062,15 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 		return false, nil
 	}
 	var store *campaignRunStore
+	var asks campaignAsk
 	placed := false
 	if !c.loadWaits() && !c.searchIndexHolds(d, cp) {
 		var err error
-		if store, err = c.storeFor(j, room); err != nil {
+		var short *campaignShort
+		if store, asks, short, err = c.roomFor(ctx, j, room); err != nil {
 			return false, err
 		}
-		placed = store != nil || cfg.DryRun
+		placed = short == nil
 		if placed && j.PlaceAt == nil {
 			at := c.now()
 			j.PlaceAt = &at
@@ -2079,7 +2097,7 @@ func (c *campaign) makeRun(ctx context.Context, j *campaignJob, room campaignRoo
 		}
 		j.Settings = c.productionSettings(shape)
 	}
-	j.Args, j.PrewarmSessions, j.Store, j.Step4, j.CreatedAt, j.State = args, sessions, store, step4, c.now(), jobCreating
+	j.Args, j.PrewarmSessions, j.Store, j.Asks, j.Step4, j.CreatedAt, j.State = args, sessions, store, asks, step4, c.now(), jobCreating
 	j.RecallClaimBytes = c.prospectiveRecallBytes(j)
 	if mode := argAfterFlag(args, "--swap-index"); mode != "" {
 		j.Swap = &campaignSwap{Mode: mode}
@@ -2401,7 +2419,7 @@ func (c *campaign) postStores(ctx context.Context) error {
 		post.First = append(post.First, store{Shape: s.Name, BeforeStep4S: p.BeforeStep4S, LeastS: p.LeastS, FullS: p.FullS,
 			Least: least, LeastBytes: leastBytes, Full: full, FullBytes: fullBytes})
 	}
-	if post.Room, err = c.kube.Room(ctx, c.claimingNames()); err != nil {
+	if post.Room, err = c.room(ctx, c.claimingNames()); err != nil {
 		return err
 	}
 	out := c.path("dry-run-stores.json")
@@ -2452,11 +2470,11 @@ func (c *campaign) roomLeft(room campaignRoom) (storage, claims, whole, wholeCla
 			held.Bytes, held.Count = held.Bytes+max(float64(bytes), b.Bytes), held.Count+max(1, b.Count)
 		case j.Role == campaignRoleRecall:
 		case j.Role != campaignRoleShape:
-			held.Bytes, held.Count = held.Bytes+max(campaignCopyHub.Bytes, b.Bytes), held.Count+max(campaignCopyHub.Count, b.Count)
+			held.Bytes, held.Count = held.Bytes+max(campaignCopyHub.Bytes, j.Asks[quotaStorage], b.Bytes), held.Count+max(campaignCopyHub.Count, b.Count)
 		case j.Store != nil:
 			held.Bytes, held.Count = held.Bytes+j.Store.RoomBytes, held.Count+campaignHubReplicas
 		case j.Role == campaignRoleShape && c.st.Config.DryRun:
-			held.Bytes, held.Count = held.Bytes+max(campaignCopyHub.Bytes, b.Bytes), held.Count+max(campaignHubReplicas, b.Count)
+			held.Bytes, held.Count = held.Bytes+max(campaignCopyHub.Bytes, j.Asks[quotaStorage], b.Bytes), held.Count+max(campaignHubReplicas, b.Count)
 		}
 		if reserved := c.untransferredRecallReservation(j); reserved > 0 {
 			held.Bytes, held.Count = held.Bytes+float64(reserved), held.Count+1
@@ -2495,12 +2513,7 @@ func (c *campaign) storeFor(j *campaignJob, room campaignRoom) (*campaignRunStor
 			waiting += c.taking(p, p.LeastS).RoomBytes
 		}
 	}
-	free, claims, _, _ := c.roomLeft(room)
-	recall := c.prospectiveRecallBytes(j)
-	free -= float64(recall)
-	if recall > 0 {
-		claims--
-	}
+	free, claims := c.storageLeft(j, room)
 	least := c.taking(plan, plan.LeastS)
 	if least.RoomBytes > free || claims < campaignHubReplicas {
 		return nil, nil
@@ -2746,7 +2759,7 @@ func (c *campaign) drive(ctx context.Context, jobs []*campaignJob, places int, d
 			if j.State != jobQueued || (places != 0 && busy >= places) {
 				continue
 			}
-			room, err := c.kube.Room(ctx, c.claimingNames())
+			room, err := c.room(ctx, c.claimingNames())
 			if err != nil {
 				return err
 			}
@@ -5676,11 +5689,14 @@ func (c *campaign) nextWave(ctx context.Context, d *campaignDump) error {
 			starting = append(starting, *r)
 		}
 	}
-	room, err := c.kube.Room(ctx, c.claimingNames())
+	room, err := c.room(ctx, c.claimingNames())
 	if err != nil {
 		return err
 	}
 	if err := c.refuseLeastStores(starting, room); err != nil {
+		return fmt.Errorf("dump %d's wave %d: %w", d.Index, number, err)
+	}
+	if err := c.refuseUnheldRuns(ctx, starting, room); err != nil {
 		return fmt.Errorf("dump %d's wave %d: %w", d.Index, number, err)
 	}
 	for i := range w.Runs {
@@ -6335,6 +6351,15 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		}
 		args = append(args, "--database-gauge-project", cfg.Project)
 	}
+	size, p := c.sizeArgs(shape, r, store)
+	return append(args, size...), p.sessions, p.step4, nil
+}
+
+// sizeArgs is the part of a run's arguments that needs no copy, and holds all that sizes what it asks of
+// the namespace.
+func (c *campaign) sizeArgs(shape tableShape, r campaignPlannedRun, store *campaignRunStore) ([]string, campaignPrewarm) {
+	cfg := c.st.Config
+	var args []string
 	if r.Kind.firstSteps() && r.Steps == nil && r.Headroom && len(cfg.Headroom) > 0 {
 		args = append(args, "--headroom", strings.Join(cfg.Headroom, ","), "--headroom-duration", clusterSeconds(cfg.HeadroomDuration))
 	}
@@ -6372,8 +6397,7 @@ func (c *campaign) shapeArgs(d *campaignDump, r campaignPlannedRun, wave int, st
 		size := max(time.Duration(full)*time.Second, time.Duration(cfg.PrewarmDuration))
 		args = append(args, "--prewarm-past-60-size", clusterSeconds(campaignDuration(size)))
 	}
-	args = append(args, c.swapArgs(r, store)...)
-	return args, p.sessions, p.step4, nil
+	return append(args, c.swapArgs(r, store)...), p
 }
 
 func scheduleWindowStart(busiest int, window time.Duration) int {
@@ -6975,7 +6999,7 @@ func campaignStorageCap(v, source string) (float64, string, error) {
 var campaignResumeFlags = []string{"state", "resume", "namespace", "campaign", "dump-bucket", "dump-prefix", "dump-snapshot", "second-run", "taken", "held-ruling",
 	"window-ruling", "stop-resolution", "case-none", "poll", "server-commit", "base-commit", "dispatch-image", "campaign-storage-cap",
 	"campaign-storage-cap-source", "recall-fix", "recall-decision", "depth-constant", "dry-run-stand-in", "degraded-ruling", "copy-ruling",
-	"load-ruling", "search-index-fix", "swap-again"}
+	"load-ruling", "search-index-fix", "swap-again", "room-reserve"}
 
 var campaignVersionFlagNames = []string{"recall-version-command", "recall-version-input", "recall-version-commit", "recall-version-time",
 	"recall-version-takes", "recall-value", "recall-version-dry-run"}
@@ -7337,6 +7361,13 @@ carry. In order:
      with why, the time the sweeper deletes it (delete_after) and the cluster.sh instance command
      that deletes it sooner, run as a Job. A dry run chooses no shape: its result files open with
      that and with how each copy's recall check ended.
+Before a run's instance is made, the run is held to every line of the namespace's ResourceQuota that it
+asks for, a dry run's too: CPU, memory, ephemeral storage, volumes, claims, pods and Services. What it
+asks for at its most is cluster.sh shape --print-requests's sum over the manifests that it applies. What
+is free is what the quota does not count yet, less -room-reserve and less what each Job under way asks
+for and has not taken yet. A run that lacks room on a line waits, as one whose stores lack volumes does,
+and a line on stdout names the line, what is free and what the run needs. A run that the whole quota
+could not hold is refused before the first create.
 Each shape run is given -sql-proxy-image, -sql-proxy-service-account and -sql-proxy-admin-address, so
 that Dispatch's servers and the neighbour load connect through Google's Cloud SQL Auth Proxy as
 production's do, with -driver-sql-proxy-cpu and -driver-sql-proxy-memory for the driver's and
@@ -7358,7 +7389,7 @@ search index build, named on stdout), 1 on an error
 version's -recall-version-command, -recall-version-input, -recall-version-commit,
 -recall-version-time, -recall-version-takes, -recall-value and -recall-version-dry-run,
 -recall-version-dry-run alone, -recall-decision, a corrected -depth-constant or -dry-run-stand-in,
--poll, -campaign-storage-cap with -campaign-storage-cap-source (0 drops the cap), and
+-poll, -campaign-storage-cap with -campaign-storage-cap-source (0 drops the cap), -room-reserve, and
 -server-commit, -base-commit and -dispatch-image with the next dump's flags after a missed recall
 check, or beside a server-code fix, with the version flags of the check their commit carries.`)
 	stateDir := fs.String("state", "", "the campaign's state directory, which holds state.json, its inputs, its runs and its result (required)")
@@ -7380,6 +7411,11 @@ check, or beside a server-code fix, with the version flags of the check their co
 	scratchSQLImage := fs.String("scratch-sql-image", "", "the tool's image by digest, in place of cluster.sh's pinned one (default: cluster.sh's)")
 	namespace := fs.String("namespace", "", "the namespace the Jobs and the campaign's records claim are in (required to start; with -resume, beside -campaign)")
 	storageCap := fs.String("campaign-storage-cap", "", "the storage the runs' hub claims may hold together, in bytes or as a Kubernetes quantity such as 2052Gi, within the namespace's quota, while a wait posted elsewhere caps it; with -resume, a new cap, 0 to drop it (default: none, the quota alone)")
+	var roomReserve campaignAsk
+	fs.Func("room-reserve", "what each run leaves free of the namespace's ResourceQuota for its other tenants, as `LINE=AMOUNT[,LINE=AMOUNT...]`, LINE one of cpu, memory, ephemeral-storage, storage, persistentvolumeclaims, pods and services, for example cpu=21,memory=51Gi; with -resume, a new reserve in place of the campaign's (default: none)", func(v string) (err error) {
+		roomReserve, err = parseRoomReserve(v)
+		return err
+	})
 	storageCapSource := fs.String("campaign-storage-cap-source", "", "where the wait that caps the runs' storage is posted (required with -campaign-storage-cap)")
 	recallLauncher := fs.Bool("recall-launcher", false, "run -recall-command's unchanged stage/build/run launcher with its three original -recall-input files; required with -recall-command, -recall-goarch and -recall-build-lock")
 	recallEvidenceGiB := fs.Int64("recall-evidence-gib", 20, "unmeasured private evidence allowance in GiB per prepared recall attempt; its PVC adds 30% free space, rounded up to GiB")
@@ -7858,6 +7894,10 @@ check, or beside a server-code fix, with the version flags of the check their co
 			}
 			c.say("the runs' hub claims are held to %s from now (%s)", cmp.Or(*storageCap, "the namespace's quota alone"), cmp.Or(st.Config.StorageCapSource, "no cap"))
 		}
+		if given["room-reserve"] {
+			st.Config.RoomReserve = roomReserve
+			c.say("the runs leave %s of the namespace's quota for others from now", cmp.Or(roomReserve.String(), "nothing"))
+		}
 		if err := c.save(); err != nil {
 			return err
 		}
@@ -7881,7 +7921,7 @@ check, or beside a server-code fix, with the version flags of the check their co
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
 			config: campaignConfig{Project: *project, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
 				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, SQLProxy: sqlProxy, Namespace: *namespace, ClusterSh: *clusterSh,
-				HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, NoControls: *noControls, DegradedCauses: *degradedCauses, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
+				RoomReserve: roomReserve, HubGrowth: *hubGrowth, DryRun: *dryRun, RecallOnly: *recallOnly, OneRecallCheck: *oneRecallCheck, NoControls: *noControls, DegradedCauses: *degradedCauses, DryRunSteps: *dryRunSteps, TenTimesSteps: *tenTimesSteps,
 				Schedule: *schedule, ScheduleFullCount: *scheduleFullCount, Rehearsal: *rehearsal,
 				Image: *image, DispatchImage: *dispatchImage, BaseCommit: *baseCommit, JobDeadline: campaignDuration(*jobDeadline),
 				NeighbourTier: *neighbourTier, NeighbourTierRuling: *neighbourTierRuling, FirstWaveWaits: *firstWaveWaits, CopyTier: *copyTier, HyperdiskTier: *hyperdiskTier, CopyStorageGB: *copyStorageGB,
@@ -8690,44 +8730,30 @@ func (k kubeCampaignCluster) Room(ctx context.Context, runs []string) (campaignR
 		return room, err
 	}
 	var quotas struct {
-		Items []struct {
-			Metadata struct {
-				Name string `json:"name"`
-			} `json:"metadata"`
-			Status struct {
-				Hard map[string]string `json:"hard"`
-				Used map[string]string `json:"used"`
-			} `json:"status"`
-		} `json:"items"`
+		Items []kubeQuota `json:"items"`
 	}
 	if err := json.Unmarshal([]byte(out), &quotas); err != nil {
 		return room, fmt.Errorf("kubectl get resourcequota: %w", err)
 	}
+	if room.Lines, err = quotaRoom(quotas.Items); err != nil {
+		return room, err
+	}
 	var from []string
-	for _, q := range quotas.Items {
-		for resource, least := range map[string]**float64{"requests.storage": &room.Storage, "persistentvolumeclaims": &room.Claims} {
-			hard, ok := q.Status.Hard[resource]
-			if !ok {
-				continue
-			}
-			h, err := parseMemoryQuantity(hard)
-			u := 0.0
-			if used, ok := q.Status.Used[resource]; ok && err == nil {
-				u, err = parseMemoryQuantity(used)
-			}
-			if err != nil {
-				return room, fmt.Errorf("the ResourceQuota %s's %s: %w", q.Metadata.Name, resource, err)
-			}
-			if free := h - u; *least == nil || free < **least {
-				*least = &free
-			}
-			from = append(from, q.Metadata.Name+"'s "+resource)
+	for line, free := range map[string]**float64{quotaStorage: &room.Storage, quotaClaims: &room.Claims} {
+		if l, ok := room.Lines[line]; ok {
+			*free = &l.Free
+			from = append(from, l.From)
 		}
 	}
 	slices.Sort(from)
-	room.From = "the ResourceQuota " + strings.Join(slices.Compact(from), ", ")
+	room.From = strings.Join(from, " and ")
 	if len(runs) == 0 {
 		return room, nil
+	}
+	if len(room.Lines) > 0 {
+		if room.Used, err = k.usedBy(ctx, runs); err != nil {
+			return room, err
+		}
 	}
 	out, err = k.kubectl(ctx, "get", "pvc", "-l", "app.kubernetes.io/part-of=dispatch-loadtest", "-o", "json")
 	if err != nil {

@@ -2,14 +2,76 @@ package main
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
+
+// Each line of the namespace's quota holds two runs apart where it has room for one, whatever the others
+// have free, in a dry run as in a counted campaign. The table is three shapes on one copy: a campaign whose
+// runs go one at a time is long.
+func TestCampaignRunWaitsForRoomOnEveryLineOfTheQuota(t *testing.T) {
+	t.Parallel()
+	plenty := campaignAsk{quotaCPU: 1000, quotaMemory: 2000 << 30, quotaEphemeral: 300 << 30, quotaPods: 150, quotaServices: 170}
+	for name, tc := range map[string]struct {
+		line    string
+		hard    float64
+		claims  float64
+		reserve string
+		dry     bool
+		says    string
+		peak    int
+	}{
+		"every line free":     {},
+		"CPU":                 {line: quotaCPU, hard: 190, says: `requests\.cpu: it needs 100 CPUs, and \d+ CPUs is free for it \(the ResourceQuota example-quota's requests\.cpu`, peak: 1},
+		"memory":              {line: quotaMemory, hard: 390 << 30, says: `requests\.memory: it needs 200Gi, and \d+Gi is free`, peak: 1},
+		"ephemeral storage":   {line: quotaEphemeral, hard: 59 << 30, says: `requests\.ephemeral-storage: it needs 30Gi`, peak: 1},
+		"pods":                {line: quotaPods, hard: 27, says: `pods: it needs 14, and \d+ is free`, peak: 1},
+		"Services":            {line: quotaServices, hard: 31, says: `services: it needs 16, and \d+ is free`, peak: 1},
+		"CPU kept for others": {line: quotaCPU, hard: 210, reserve: "cpu=21,memory=51Gi", says: `21 CPUs of it kept for others`, peak: 1},
+		"CPU of two runs":     {line: quotaCPU, hard: 210, says: `requests\.cpu`, peak: 2},
+		"CPU in a dry run":    {line: quotaCPU, hard: 190, dry: true, says: `requests\.cpu: it needs 100 CPUs`, peak: 1},
+		"claims in a dry run": {claims: 6, dry: true, says: `persistentvolumeclaims: it needs 3, and 1 is free`, peak: 1},
+		"claims":              {claims: 6, says: `persistentvolumeclaims: it needs 3, and 1 is free`, peak: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newTestCampaign(t, nil)
+			c.cluster.lines, c.cluster.claims = maps.Clone(plenty), tc.claims
+			if tc.line != "" {
+				c.cluster.lines[tc.line] = tc.hard
+			}
+			table := testShapeTable()
+			table["shapes"] = table["shapes"].([]any)[:3]
+			start := dropFlags(c.start, "-aprime-sql")
+			start[slices.Index(start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
+			if tc.dry {
+				start = testDryRunStart(start)
+			}
+			if tc.reserve != "" {
+				start = append(start, "-room-reserve", tc.reserve)
+			}
+			err := c.run(start...)
+			var status exitStatusError
+			if err != nil && !(errors.As(err, &status) && status.status == campaignExitNextDump) {
+				t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &c.out)
+			}
+			if c.cluster.peak != tc.peak && (tc.says != "" || c.cluster.peak < 3) {
+				t.Errorf("%d runs went at once at most, want %d, or 3 and more where every line has room", c.cluster.peak, tc.peak)
+			}
+			if waits := regexp.MustCompile(`run waits for room on .*`).FindAllString(c.out.String(), -1); (tc.says == "") != (len(waits) == 0) ||
+				tc.says != "" && !slices.ContainsFunc(waits, regexp.MustCompile(tc.says).MatchString) {
+				t.Errorf("the campaign said %q of the runs that wait, want a line that holds %q", waits, tc.says)
+			}
+		})
+	}
+}
 
 func TestCampaignStopsWithTheReasonWhenEveryShapeAndBothLaddersFail(t *testing.T) {
 	t.Parallel()

@@ -252,6 +252,19 @@ func TestCampaignRefusesBeforeItsFirstCreate(t *testing.T) {
 		}, "source.complete"},
 		{"a scheduled window past the hour", func(c *testCampaign) { c.start[slices.Index(c.start, "-window")+1] = "61m" }, "-window 1h1m0s"},
 		{"a scheduled window of part of a minute", func(c *testCampaign) { c.start[slices.Index(c.start, "-window")+1] = "90s" }, "-window 1m30s"},
+		{"a reserve of no line of a quota", func(c *testCampaign) { c.start = append(c.start, "-room-reserve", "cpu=21,disks=3") }, "disks=3"},
+		{"a reserve of no amount", func(c *testCampaign) { c.start = append(c.start, "-room-reserve", "memory=plenty") }, "memory=plenty"},
+		{"a quota of fewer CPUs than a run asks for", func(c *testCampaign) { c.cluster.lines = campaignAsk{quotaCPU: 99} }, "100 CPUs of requests.cpu"},
+		{"a quota that holds a run only without the reserve", func(c *testCampaign) {
+			c.cluster.lines = campaignAsk{quotaMemory: 250 << 30}
+			c.start = append(c.start, "-room-reserve", "cpu=21,memory=51Gi")
+		}, "51Gi of it kept for others"},
+		{"a dry run's quota of fewer Services than a run asks for", func(c *testCampaign) {
+			c.start, c.cluster.lines = testDryRunStart(c.start), campaignAsk{quotaServices: 15}
+		}, "16 of services"},
+		{"a dry run's quota of fewer claims than one hub beside the records claim", func(c *testCampaign) {
+			c.start, c.cluster.claims = testDryRunStart(c.start), 3
+		}, "3 of persistentvolumeclaims"},
 		{"no Auth Proxy", func(c *testCampaign) {
 			c.start = dropFlags(c.start, "-sql-proxy-image", "-sql-proxy-service-account", "-sql-proxy-admin-address", "-sql-proxy-version")
 		}, "-sql-proxy-image"},

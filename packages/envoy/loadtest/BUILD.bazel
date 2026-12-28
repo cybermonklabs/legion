@@ -117,6 +117,7 @@ go_library(
         "campaign_records_command.go",
         "campaign_records_flow.go",
         "campaign_records_kube.go",
+        "campaign_room.go",
         "campaign_sql_proxy.go",
         "campaign_swap.go",
         "campaign_table.go",

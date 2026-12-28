@@ -1055,6 +1055,11 @@
 #       and one that does not stops the run, naming both. shape.json's sql_proxy gives the image, the
 #       connection name and the CPUs and memory of the servers' and the driver's, or null, and run.json,
 #       which ships with the measured step, holds the same.
+#       With --print-requests, shape makes nothing, calls no cluster and prints what a run of the same
+#       flags asks at its most of each line of a ResourceQuota, one JSON object, added up from the
+#       manifests that it renders (derive --print-requests, a derive's): the campaign holds each run to
+#       it before the run's instance is made. It needs only the flags that size a pod or a claim or add
+#       a Service, and refuses --fleet, whose servers it would leave out.
 #       Before the tool runs, --prepare-record and --search-index-fix refuse or let through the clone
 #       as derive's do (a derived copy's runs give its prepared copy's prepare.json).
 #       One shape's run, as one Job: the tool's clone of the prepared (or derived) instance from
@@ -2760,7 +2765,7 @@ render_manifest() {
   script+="s|__P__|${P}|g"$'\n'
   out=$(sed -f - "$file" <<<"$script") || die "render: filling $file's placeholders failed"
   [[ $out != *__[A-Z]*__* ]] || left=$(grep -o '__[A-Z][A-Z0-9_]*__' <<<"$out" | sort -u | tr '\n' ' ' || true)
-  [ -z "$left" ] || die "render: $file still holds ${left% } once filled"
+  [ -z "$left" ] || [ -n "${RENDER_REQUESTS:-}" ] || die "render: $file still holds ${left% } once filled"
   printf '%s\n' "$out"
 }
 

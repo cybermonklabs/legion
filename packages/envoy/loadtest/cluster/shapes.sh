@@ -4,8 +4,12 @@ cmd_shape() {
   scratch_shape_split "$@"
   dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes database-gauge-project $SQL_PROXY_FLAGS $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS prepared instance-part delete-after tool-configmap tool-key scratch-sql-image reuse-copy prepare-record search-index-fix headroom headroom-duration prewarm prewarm-duration prewarm-at prewarm-past-60 prewarm-past-60-size prewarm-scope-bytes prewarm-log-pattern neighbour-profile neighbour-conns neighbour-start-minute wave run-kind hub-claim-bytes pause-max start-by after-hour-bound swap-index swap-index-bytes database-gauge-project $SQL_PROXY_FLAGS $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS keep-instance drop-neighbours base-build pause-after-measured print-requests" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
+  if [ -n "${OPT[print-requests]:-}" ]; then
+    shape_requests
+    return 0
+  fi
   local prepared=${OPT[prepared]:-} part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-} reuse=${OPT[reuse-copy]:-} f neighbour_start neighbour_seconds
   scratch_target_opts shape
   scratch_tool_opts shape
@@ -20,9 +24,7 @@ cmd_shape() {
   [ -z "${OPT[merges-per-day]:-}" ] || [ -n "${OPT[github-fake]:-}" ] ||
     die "shape: --merges-per-day merges the open heads the GitHub fake's run seeds, so it needs --github-fake"
   shape_headroom_opts
-  HUB_CLAIM_BYTES=${OPT[hub-claim-bytes]:-}
-  [ -z "$HUB_CLAIM_BYTES" ] || [[ $HUB_CLAIM_BYTES =~ ^[1-9][0-9]{0,15}$ ]] ||
-    die "shape: --hub-claim-bytes '$HUB_CLAIM_BYTES' is not a whole number of bytes above 0: each hub replica's claim, which the campaign sizes from the dry run's measured store growth"
+  shape_hub_bytes_opt
   shape_prewarm_opts
   SHAPE_GAUGE_PROJECT=${OPT[database-gauge-project]:-}
   if [ -n "$SHAPE_GAUGE_PROJECT" ]; then
@@ -96,8 +98,7 @@ cmd_shape() {
   SHAPE_WARMUP_S=$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")
   ((SHAPE_WARMUP_S >= SHAPE_WARMUP_MIN_SECONDS)) ||
     die "shape: the measured replay's warm-up (--warmup ${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}) is under $((SHAPE_WARMUP_MIN_SECONDS / 60)) minutes at the ten-times rate; give --warmup ${SHAPE_WARMUP_MIN_SECONDS}s or more"
-  SHAPE_CACHE_PLANNED=""
-  [[ " ${SHAPE_ARGS[*]-} " != *" --data-cache "* ]] || SHAPE_CACHE_PLANNED=1
+  shape_cache_planned
   [ -z "$SHAPE_CACHE_PLANNED" ] || [ -z "${OPT[webhook-rates]:-}" ] ||
     die "shape: --webhook-rates sends for the warm-up and the window as planned, and with --data-cache the window opens when the cache's warm-up ends, up to 2 hours in, so the sender would outlast the window and hold the step past its end; give a shape with the data cache no --webhook-rates"
   SHAPE_PREWARM_LOG_PATTERN=${OPT[prewarm-log-pattern]-$PREWARM_LOG_PATTERN_DEFAULT}
@@ -131,6 +132,29 @@ cmd_shape() {
     SHAPE_DUMP_DEADLINE_S=$((f + 86400))
   fi
   replay_mix_validate_arms
+  shape_hub_claim
+  scratch_free shape
+  scratch_up_check
+  RUN="" RUN_TAKEN="" SCRATCH_DELETE="" SCRATCH_DELETE_WHAT="the clone" SCRATCH_DELETE_AFTER=$delete_after SHAPE_DELETE_AFTER=$delete_after
+  trap scratch_delete_exit EXIT
+  exit_on_signal
+  shape_run "$prepared" "$part" "$delete_after" "$reuse"
+  [ -z "$SHAPE_OWN_LATE" ] || exit "$SHAPE_OWN_LATE_EXIT"
+}
+
+shape_cache_planned() {
+  SHAPE_CACHE_PLANNED=""
+  [[ " ${SHAPE_ARGS[*]-} " != *" --data-cache "* ]] || SHAPE_CACHE_PLANNED=1
+}
+
+shape_hub_bytes_opt() {
+  HUB_CLAIM_BYTES=${OPT[hub-claim-bytes]:-}
+  [ -z "$HUB_CLAIM_BYTES" ] || [[ $HUB_CLAIM_BYTES =~ ^[1-9][0-9]{0,15}$ ]] ||
+    die "shape: --hub-claim-bytes '$HUB_CLAIM_BYTES' is not a whole number of bytes above 0: each hub replica's claim, which the campaign sizes from the dry run's measured store growth"
+}
+
+shape_hub_claim() {
+  local f
   if [ -n "$HUB_CLAIM_BYTES" ]; then
     HUB_CLAIM_GI=$(((HUB_CLAIM_BYTES + 1073741823) / 1073741824))
     HUB_CLAIM_WHY="; each hub claim is --hub-claim-bytes $HUB_CLAIM_BYTES in whole GiB"
@@ -154,13 +178,18 @@ cmd_shape() {
         past_60_size_seconds: (if $p60 == 0 then null else $p60 end)}')
     note "shape: each hub claim is ${HUB_CLAIM_GI}Gi, for the measured replay, each headroom step and each prewarm step: $HUB_NEED_WORDS"
   fi
-  scratch_free shape
-  scratch_up_check
-  RUN="" RUN_TAKEN="" SCRATCH_DELETE="" SCRATCH_DELETE_WHAT="the clone" SCRATCH_DELETE_AFTER=$delete_after SHAPE_DELETE_AFTER=$delete_after
-  trap scratch_delete_exit EXIT
-  exit_on_signal
-  shape_run "$prepared" "$part" "$delete_after" "$reuse"
-  [ -z "$SHAPE_OWN_LATE" ] || exit "$SHAPE_OWN_LATE_EXIT"
+}
+
+# The run's requests need neither its copy nor its files, so the campaign asks for them before either is there.
+shape_requests() {
+  [ -z "${OPT[fleet]:-}" ] || die "shape: --print-requests takes no --fleet: the servers of its builds are not among the pods it adds up"
+  sql_proxy_opts shape
+  shape_headroom_opts
+  shape_hub_bytes_opt
+  shape_prewarm_opts
+  shape_cache_planned
+  shape_hub_claim
+  run_requests servers
 }
 
 shape_start_opts() {

@@ -199,7 +199,7 @@ The architect and the check's owner decide by hand which of the two stands.
 `-resume -recall-decision COPY@SNAPSHOT=pass:REFERENCE` on the missed check takes it as a pass, and the campaign goes on on the same dump; `miss:REFERENCE` records that the miss stands, and the campaign stays stopped.
 The campaign asks for no new server commit: a next dump takes one only where they give it, as `-server-commit`, `-base-commit` and `-dispatch-image` beside that dump's flags, at whatever depths it has.
 The runs of the commit before it then count no more, and none of its queued runs is made, since every run goes again at the new commit.
-Each run's hub claims are sized stream by stream from the dry run's measured growth, and a run starts only where its stores fit the namespace's storage and claim quota as read before each start.
+Each run's hub claims are sized stream by stream from the dry run's measured growth, and a run starts only where its stores fit the namespace's storage and claim quota as read before each start, and [every other line of the quota](#the-room-a-run-asks-for) has room for it.
 A stream that is smaller at its last read than at its first counts as growth 0.
 A stream read only once has no growth reading: the dry run goes on and marks it `unmeasured` in `hub-growth.json`, a run's store holds the stream's whole `max_bytes`, and a campaign whose `-hub-growth` holds an unmeasured stream with no `max_bytes` is refused at its start.
 A dry run fails where one of its runs measured the growth of no stream.
@@ -226,6 +226,27 @@ It copies each run's summary.json `mix.schedule` (each source minute's factor, o
 `cluster.sh catalog` runs `loadgen catalog-fetch` in a Job whose Google identity the Cloud Billing Catalog API accepts, which writes the Cloud SQL SKUs of us-west1 and us-central1 (`-regions`) to one file; `loadgen shape-price -catalog` prices each shape from that file, regional in us-west1 at 730 hours with the zonal, committed-use and us-central1 prices beside it, and prices the neighbours' own instance at the calibration's tier for a shape that runs Dispatch alone.
 A calibration that missed a limit is refused there and by the campaign.
 `-neighbour-tier-ruling VALUE,REFERENCE` lets one miss stand, the CPU of the target's highest minute up to VALUE times its target, and the campaign's state and result page then name the miss and where the ruling is written.
+
+## The room a run asks for
+
+Before the campaign makes a run's instance, in a dry run too, it holds the run to every line of the namespace's ResourceQuota: CPU, memory, ephemeral storage, volumes, claims, pods and Services.
+A run that lacks room on any line waits, and one line on stdout names the line, what is free and what the run needs, once each time the line changes.
+A run that the whole quota could not hold is refused before anything is made, or before its wave.
+
+A run that waits for room counts as one that waits for a place.
+So a run under way ends its prewarm step early and skips its later ones for it, and a run of n4-48-inrow refuses the index swap while one waits.
+A dry run whose table has n4-48-inrow fails where no run did the swap's first commands: give it the quota and the `places` that no run still waits when n4-48-inrow reaches its swap.
+
+What a run asks for comes from the manifests that it applies: `cluster.sh shape --print-requests` renders them at the run's flags and adds up their requests, with no call to the cluster.
+It counts a run's most: every standing pod, the Job that runs `cluster.sh`, one more Dispatch pod with its proxy, which a roll or a killed pod's replacement starts, and one pod of each Job that comes and goes (the migrate probe, the SQL pod and the scratch-instance tool).
+A pod below 500m of CPU or 512Mi of memory counts as that much, to which Autopilot raises it.
+The host's recall check runs in the pause after the measured step, when no roll is under way, so its pod fits in the place of that one more Dispatch pod; its claim is counted apart.
+`derive --print-requests` does the same for a move, whose request counts once its Job is made; a prepared copy's Job waits for no room, and what it has yet to take is not foreseen.
+
+What is free is the quota's line less what it already counts, less what each Job under way asks for and has not taken yet.
+Where several quotas set a line, the one that leaves the least decides; a quota of pods with a priority class is passed over, since no pod of a run names one.
+`-room-reserve LINE=AMOUNT[,...]` (for example `cpu=21,memory=51Gi`) is taken off for the namespace's other tenants, whether or not their pods are running; `-resume` keeps it, or takes a new one.
+`-campaign-storage-cap` still bounds the volumes of a counted campaign beside the quota.
 
 ## The Cloud SQL Auth Proxy
 
