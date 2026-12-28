@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -158,7 +159,7 @@ func TestSearchReranksEveryCallerAndPage(t *testing.T) {
 		t.Fatalf("disabled control returned %d hits, steps %v and %v", len(original), off.Steps, past.Steps)
 	}
 	want := slices.Clone(original)
-	slices.Reverse(want[:50])
+	slices.Reverse(want[searchIssueLeads:50])
 	historical := withAsOf(t, path+query+"&limit=20", cut)
 	keywords := path + query + "&keywords_only=true&limit=20"
 	atCut, _ := read(historical)
@@ -209,14 +210,57 @@ func TestSearchReranksEveryCallerAndPage(t *testing.T) {
 		createSearchIssue(t, world.handler, "WING", fmt.Sprintf("Reference %d to %s", n, world.issue), "Bird census.")
 	}
 	named, _ := read(path + "?q=" + world.issue)
-	if len(named) < 4 || calls != 8 || !slices.Contains(named[:3], world.issue) {
-		t.Errorf("named issue missing from first three: %v", named)
+	if len(named) < 4 || calls != 8 || named[0] != world.issue {
+		t.Errorf("the issue %s, which the query names, does not stand first: %v", world.issue, named)
 	}
-	pair := createInteractionIssue(t, world.handler, "TAIL", "Osprey", "Osprey: the bankside passage.")
+	pair := createInteractionIssue(t, world.handler, "TAIL", "Harbour notes", "Osprey: the bankside passage.")
 	answer := searchResponse(t, world.handler, "q=osprey&project=TAIL")
 	if calls != 9 || len(answer.Results) != 2 || answer.Results[0].ID != pair.Key || answer.Results[1].ID != pair.PrimaryArtifactID ||
 		answer.Results[0].Snippet != answer.Results[1].Snippet || !strings.Contains(answer.Results[0].Snippet, "bankside") {
 		t.Fatalf("expected the issue immediately above its passage: %+v", answer.Results)
+	}
+}
+
+func TestSearchRerankLeavesTheLeadingIssuesFirst(t *testing.T) {
+	t.Parallel()
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	const query = "quillfeather lantern rota"
+	host := createInteractionIssue(t, handler, "LEADS", "Weekly crew log", "Nothing of note.").Key
+	for range 4 {
+		searchComment(t, handler, host, "alice", query+", "+query+".")
+	}
+	first := "issue/" + createSearchIssue(t, handler, "LEADS", "Quillfeather lantern rota", "Nothing of note.")
+	second := "issue/" + createSearchIssue(t, handler, "LEADS", "Lantern rota plan", "Nothing of note.")
+	target := "/api/v1/search?" + url.Values{"q": {query}}.Encode()
+	for reader, search := range map[string]func() *httptest.ResponseRecorder{
+		"a person": func() *httptest.ResponseRecorder { return serveSearch(handler, searchAs(target, "alice", "")) },
+		"an agent": func() *httptest.ResponseRecorder { return sessionRequest(t, handler, http.MethodGet, target, nil) },
+	} {
+		served.deps.SearchReranking = SearchReranking{}
+		fused := kindAndIDOf(decodeBody[displaymodel.SearchResponse](t, search()).Results)
+		var ranked []string
+		served.deps.SearchReranking = SearchReranking{Timeout: time.Second, Client: rerankForTest(func(_ context.Context, _ string, inputs []rerank.Input) ([]int, error) {
+			var comments, issues []int
+			for i, input := range slices.Backward(inputs) {
+				if input.Kind == "comment" {
+					comments = append(comments, i)
+				} else {
+					issues = append(issues, i)
+				}
+			}
+			order := slices.Concat(comments, issues)
+			for _, i := range order {
+				ranked = append(ranked, fused[i])
+			}
+			return order, nil
+		})}
+		answer := decodeBody[displaymodel.SearchResponse](t, search())
+		if answer.RerankFallback != "" || len(ranked) != 6 || !strings.HasPrefix(ranked[3], "comment/") || !slices.Equal(ranked[4:], []string{second, first}) {
+			t.Fatalf("%s: the reranker ordered %v (fallback %q); want four comments, then %s and %s, or the case decides nothing", reader, ranked, answer.RerankFallback, second, first)
+		}
+		if got, want := kindAndIDOf(answer.Results), slices.Concat([]string{first, second}, ranked[:4]); !slices.Equal(got, want) {
+			t.Errorf("%s: the page is %v; want %v, the leading issues in their order and then the reranker's", reader, got, want)
+		}
 	}
 }
 

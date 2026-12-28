@@ -316,7 +316,7 @@ func searchOwnWindowBudgetDescription() string {
 		searchOwnWindowDocumentWindows, searchOwnWindowCommentWindows)
 }
 
-const searchRerankDescription = " With a reranker configured, full searches of the present reorder their first 50 hits before paging. A page starting after the first 50, a keyword-only search, and a past-time search keep their existing order. If reranking fails or times out, the fused order is returned with rerank_fallback set to failed or timed_out; degraded continues to describe meaning search."
+const searchRerankDescription = " With a reranker configured, full searches of the present reorder their first 50 hits before paging. The issues that stand first, by a key q names or by their titles, stay first in their order, and the reranker orders the rest. A page starting after the first 50, a keyword-only search, and a past-time search keep their existing order. If reranking fails or times out, the fused order is returned with rerank_fallback set to failed or timed_out; degraded continues to describe meaning search."
 
 const searchKeywordRankDescription = "by BM25, or, where the database does not hold the extension pg_textsearch or is still moving to BM25, by how many of the query's words each item holds, then by Postgres's own rank, then the newest first,"
 

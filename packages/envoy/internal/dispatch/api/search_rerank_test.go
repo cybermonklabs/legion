@@ -26,8 +26,8 @@ func (f rerankForTest) Rerank(ctx context.Context, query string, inputs []rerank
 
 func TestSearchReranksBeforePaginationAndKeepsOrderOnFailure(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-	first := createInteractionIssue(t, handler, "RERANK", "Cormorant roster", "Cormorant roster: featured birds on the north shore.")
-	second := createInteractionIssue(t, handler, "RERANK2", "Cormorant inventory", "Cormorant inventory: count the boats on the south shore.")
+	first := createInteractionIssue(t, handler, "RERANK", "Harbour roster", "Cormorant roster: featured birds on the north shore.")
+	second := createInteractionIssue(t, handler, "RERANK2", "Harbour inventory", "Cormorant inventory: count the boats on the south shore.")
 	const target = "/api/v1/search/results?q=cormorant&kind=issue"
 	read := func(t *testing.T, suffix string) ([]string, string, storedSearchRecord) {
 		t.Helper()
@@ -335,7 +335,7 @@ func TestSearchRerankKeepsNamedKeyConditions(t *testing.T) {
 
 func TestSearchRerankKeepsNamedKeysAndOwnersAhead(t *testing.T) {
 	t.Parallel()
-	page := searchPage{SearchResponse: displaymodel.SearchResponse{Limit: 6}, ownKeys: []string{"KEY-1"}}
+	page := searchPage{SearchResponse: displaymodel.SearchResponse{Limit: 6}, leads: 1}
 	page.Results = []displaymodel.SearchResult{
 		{Kind: "issue", ID: "KEY-1", Href: "/issues/KEY-1"},
 		{Kind: "issue", ID: "OWN-1", Href: "/issues/OWN-1", Rank: 0.045},

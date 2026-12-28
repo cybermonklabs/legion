@@ -153,10 +153,12 @@ test("the palette moves to the reranked order after keyword results", async ({ b
   test.skip(process.env.DISPATCH_RERANKER !== "reverse", "requires the reverse search control");
   const word = "stratocadence";
   await createProject({ key: "CORE", name: "Core" });
-  const first = await createIssue({ project: "CORE", title: `${word} compass` });
-  const second = await createIssue({ project: "CORE", title: `${word} beacon` });
-  await searchable(word, "issue", first.key);
-  await searchable(word, "issue", second.key);
+  const weekly = await createIssue({ project: "CORE", title: "Weekly log" });
+  const quay = await createIssue({ project: "CORE", title: "Quay log" });
+  const first = await createComment(weekly.key, { body: `${word} compass` });
+  const second = await createComment(quay.key, { body: `${word} beacon` });
+  await searchable(word, "comment", first.id);
+  await searchable(word, "comment", second.id);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
@@ -175,19 +177,17 @@ test("the palette moves to the reranked order after keyword results", async ({ b
     const full = reading(false);
     await page.getByRole("combobox", { name: "Search" }).fill(word);
     const ids = async (response: Awaited<typeof keyword>): Promise<string[]> => {
-      const data = (await response.json()) as { results: { id: string; kind: string }[] };
-      return data.results.filter((row) => row.kind === "issue").map((row) => row.id);
+      const data = (await response.json()) as { results: { id: string }[] };
+      return data.results.map((row) => row.id);
     };
     const fused = await ids(await keyword);
-    expect([...fused].sort()).toEqual([first.key, second.key].sort());
+    expect([...fused].sort()).toEqual([first.id, second.id].sort());
     const reranked = [...fused].reverse();
     expect(await ids(await full)).toEqual(reranked);
-    const options = page.getByRole("dialog", { name: "Search" }).getByRole("option", {
-      name: /^issue /,
-    });
+    const options = page.getByRole("dialog", { name: "Search" }).getByRole("option");
     await expect(options).toHaveCount(2);
-    for (const [i, key] of reranked.entries()) {
-      await expect(options.nth(i)).toHaveAttribute("id", `search-option-issue-${key}`);
+    for (const [i, id] of reranked.entries()) {
+      await expect(options.nth(i)).toHaveAttribute("id", `search-option-comment-${id}`);
     }
   } finally {
     await context.close();

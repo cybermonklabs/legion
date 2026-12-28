@@ -23,7 +23,7 @@ type searchPage struct {
 	displaymodel.SearchResponse
 	inputs     []rerank.Input
 	passageIDs []string
-	ownKeys    []string
+	leads      int
 	reordered  bool
 }
 
@@ -55,7 +55,7 @@ func (r SearchReranking) finishPage(ctx context.Context, params searchParameters
 	switch {
 	case ended != nil, !time.Now().Before(deadline), errors.Is(err, context.DeadlineExceeded):
 		outcome = searchOutcomeTimedOut
-	case err != nil, !applySearchRerank(page, positions, page.ownKeys):
+	case err != nil, !applySearchRerank(page, positions):
 		outcome = searchOutcomeFailed
 	}
 	if outcome != "reranked" {
@@ -70,7 +70,7 @@ func (r SearchReranking) finishPage(ctx context.Context, params searchParameters
 	return nil
 }
 
-func applySearchRerank(page *searchPage, positions []int, keys []string) bool {
+func applySearchRerank(page *searchPage, positions []int) bool {
 	n := len(page.inputs)
 	var present [searchRerankDepth]bool
 	var order [searchRerankDepth]int
@@ -90,7 +90,7 @@ func applySearchRerank(page *searchPage, positions []int, keys []string) bool {
 	}
 	for i, pos := range order[:n] {
 		if i != pos {
-			placeSearchRerank(page, order[:n], keys)
+			placeSearchRerank(page, order[:n])
 			page.reordered = true
 			return true
 		}
@@ -98,37 +98,34 @@ func applySearchRerank(page *searchPage, positions []int, keys []string) bool {
 	return true
 }
 
-func placeSearchRerank(page *searchPage, order []int, keys []string) {
+func placeSearchRerank(page *searchPage, order []int) {
 	var issues = make(map[string]int)
-	for i, pos := range order {
-		input := page.inputs[pos]
+	for pos, input := range page.inputs {
 		if input.Kind == "issue" {
-			issues[input.OwnerKey] = i
+			issues[input.OwnerKey] = pos
 		}
 	}
 	var placed [searchRerankDepth]bool
 	var sorted [searchRerankDepth]displaymodel.SearchResult
 	n := 0
-	appendResult := func(i int) {
-		if !placed[i] {
-			sorted[n] = page.Results[order[i]]
-			placed[i] = true
+	place := func(pos int) {
+		if !placed[pos] {
+			sorted[n] = page.Results[pos]
+			placed[pos] = true
 			n++
 		}
 	}
-	for _, key := range keys {
-		if i, found := issues[key]; found {
-			appendResult(i)
-		}
+	for pos := range page.leads {
+		place(pos)
 	}
-	for i, pos := range order {
+	for _, pos := range order {
 		input := page.inputs[pos]
 		if input.Kind == "document" {
 			if issue, found := issues[input.OwnerKey]; found {
-				appendResult(issue)
+				place(issue)
 			}
 		}
-		appendResult(i)
+		place(pos)
 	}
 	copy(page.Results, sorted[:n])
 }

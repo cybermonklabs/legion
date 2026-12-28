@@ -396,7 +396,7 @@ func searchPresentPageAndTail(seen int, rerank bool) string {
 		pageStart = "select h.*, row_number() over (order by " + searchPresentOrder("h") + ") as position from (\n  "
 		pageEnd = fmt.Sprintf("limit greatest(%d, $3::bigint + $6::bigint)) h", searchRerankDepth)
 		snippetColumns = "r.position, indexed.rerank_text, "
-		payload, payloadInner = ", p.rerank_text, p.passage_id", ", x.rerank_text"
+		payload, payloadInner = ", p.rerank_text, p.passage_id, p.own_lead or p.lead_place is not null", ", x.rerank_text"
 		passagePage = " and false"
 		lookup = fmt.Sprintf(`  -- search_items holds the text the worker last indexed. A write of an item queues it
     -- (20261201082432's triggers) and the worker deletes that row in the same transaction that
@@ -2031,7 +2031,6 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	if err != nil {
 		return searchPage{}, searchEndedAt(err, bound)
 	}
-	response.ownKeys = parameters.ownKeys
 	response.Query.Broadened = broadened
 	response.TookMS = time.Since(started).Milliseconds()
 	return response, nil
@@ -2134,7 +2133,6 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	if err != nil {
 		return searchPage{}, searchEndedAt(err, bound)
 	}
-	response.ownKeys = parameters.ownKeys
 	response.Query.Broadened = read.broadened
 	if s.searchScanned != nil {
 		s.searchScanned(response.SearchResponse)
@@ -2191,6 +2189,7 @@ func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees, rerank bo
 		var blockID *string
 		var matchBlockID *string
 		var rank *float64
+		var leads *bool
 		fields := [...]any{
 			&response.Total,
 			&response.Reachable,
@@ -2223,10 +2222,11 @@ func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees, rerank bo
 			&response.TotalCapped,
 			&indexed,
 			&passageID,
+			&leads,
 		}
 		n := len(fields)
 		if !rerank {
-			n -= 2
+			n -= 3
 		}
 		if err := rows.Scan(fields[:n]...); err != nil {
 			return searchPage{}, err
@@ -2239,6 +2239,9 @@ func scanSearchPage(rows pgx.Rows, q string, limit, offset int, trees, rerank bo
 		}
 		if rerank && len(response.Results) < searchRerankDepth {
 			response.addRerankInput(*kind, deref(ownerKey), deref(ownerTitle), cmp.Or(deref(name), deref(ownerName)), deref(indexed))
+			if *leads {
+				response.leads++
+			}
 		}
 		result.Kind, result.ID, result.Rank, result.BlockID = *kind, *id, *rank, matchBlockID
 		if *ownerKind == "issue" {
