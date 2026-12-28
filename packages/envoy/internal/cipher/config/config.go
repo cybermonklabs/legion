@@ -1814,6 +1814,13 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 	return bindings, nil
 }
 
+// ParseGoogleMintSources reads a BROKER_SERVICE_ACCOUNT_MINT_SOURCES value with the parser the
+// broker's start reads it with, for `envoy-broker profiles check --mint-sources`. The start alone
+// also holds each entry to its BROKER_SERVICE_ACCOUNT_SECRETS target.
+func ParseGoogleMintSources(value string) (map[string]string, error) {
+	return parseServiceAccountSecrets("BROKER_SERVICE_ACCOUNT_MINT_SOURCES", value)
+}
+
 var slackChainKeyName = regexp.MustCompile(`^projects/[^/]+/locations/[^/]+/keyRings/[^/]+/cryptoKeys/[^/]+$`)
 
 func parseKMSAppSecrets(setting, value string) (map[string]string, error) {

@@ -1217,6 +1217,85 @@ func checkGoogleTokenHandoff(t *testing.T, rejectBody bool) {
 	t.Log(strings.TrimSpace(line))
 }
 
+// TestAMintInProgressIs409AccountTokenPending: while one release of a one-live-token account waits
+// on its mint, another session's approved release of the account is answered 409
+// ACCOUNT_TOKEN_PENDING with the reservation's expiry, mints nothing and keeps its grant live: once
+// the first mint hands its token out, the same grant's next release is 409 ACCOUNT_TOKEN_LIVE.
+func TestAMintInProgressIs409AccountTokenPending(t *testing.T) {
+	t.Parallel()
+	const account = "test-robot@example-project.iam.gserviceaccount.com"
+	expiry := time.Now().UTC().Truncate(time.Second).Add(45 * time.Minute)
+	minting, finish := make(chan struct{}), make(chan struct{})
+	var mints atomic.Int32
+	ts := newBrokerTestServer(t, "", nil, nil, func(loader *policy.Loader) {
+		loader.Configuration.ServiceAccounts = map[string]string{"GOOGLE_FIRST": account}
+		source := policytest.TypeSecret("GOOGLE_FIRST", testApprover, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+		source.Tags[policy.TagOneLiveToken] = "true"
+		loader.Store.(*memory.Store).Put(source)
+	}, func(d *api.Deps) {
+		d.Machine.Minters = map[string]requests.TypeMinter{
+			policy.TypeGoogleServiceAccount: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+				if mints.Add(1) == 1 {
+					close(minting)
+					<-finish
+				}
+				return secrets.Minted{Value: "fixture-google-token", Expires: expiry}, nil
+			}},
+		}
+	})
+	released := false
+	allowMint := func() {
+		if !released {
+			released = true
+			close(finish)
+		}
+	}
+	t.Cleanup(allowMint)
+	approve := func(enrollment string, key *ecdsa.PrivateKey) string {
+		t.Helper()
+		status, body := ts.session(t, key, enrollment, http.MethodPost, "/v1/requests", map[string]any{
+			"request": signAgentSecretRequest(t, key, ts.URL, "read the project", "GOOGLE_FIRST"),
+		})
+		created := decode[wireCreateRequestResponse](t, body)
+		if status != http.StatusOK || created.State != "pending" || created.RecordID == nil {
+			t.Fatalf("create = %d %s; want a pending approval", status, body)
+		}
+		ts.decide(t, testApprover, *created.RecordID, true)
+		status, body = ts.session(t, key, enrollment, http.MethodGet, "/v1/requests/"+created.RequestID, nil)
+		granted := decode[wireRequestStatus](t, body)
+		if status != http.StatusOK || granted.GrantID == nil {
+			t.Fatalf("status after approval = %d %s; want a grant", status, body)
+		}
+		return *granted.GrantID
+	}
+	first, firstKey := ts.newSessionEnrollment(t, "google-first", testApprover)
+	firstCall := ts.sessionCall(t, firstKey, first, http.MethodPost, "/v1/grants/"+approve(first, firstKey)+"/values", nil, nil)
+	firstResponse := httptest.NewRecorder()
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		ts.handler.ServeHTTP(firstResponse, firstCall)
+	}()
+	testwait.Receive(t, "the first release to reach its mint", minting)
+	second, secondKey := ts.newSessionEnrollment(t, "google-second", testApprover)
+	path := "/v1/grants/" + approve(second, secondKey) + "/values"
+	status, body := ts.session(t, secondKey, second, http.MethodPost, path, nil)
+	reply := decode[wireError](t, body)
+	if status != http.StatusConflict || reply.Code != "ACCOUNT_TOKEN_PENDING" || !strings.Contains(reply.Error, "a token mint for this Google service account is reserved until ") ||
+		strings.Contains(string(body), "fixture-google-token") || mints.Load() != 1 {
+		t.Fatalf("release during the first mint = %d %s, %d mints; want 409 ACCOUNT_TOKEN_PENDING with the reservation's expiry and no second mint", status, body, mints.Load())
+	}
+	allowMint()
+	testwait.Receive(t, "the first release to answer", firstDone)
+	if firstResponse.Code != http.StatusOK || !strings.Contains(firstResponse.Body.String(), "fixture-google-token") {
+		t.Fatalf("first release = %d %s; want the token", firstResponse.Code, firstResponse.Body)
+	}
+	status, body = ts.session(t, secondKey, second, http.MethodPost, path, nil)
+	if reply := decode[wireError](t, body); status != http.StatusConflict || reply.Code != "ACCOUNT_TOKEN_LIVE" || mints.Load() != 1 {
+		t.Fatalf("the pending grant's next release = %d %s, %d mints; want its grant live and refused 409 ACCOUNT_TOKEN_LIVE", status, body, mints.Load())
+	}
+}
+
 func TestCreateRequestNeedingTwoApproversIs400MixedApprovers(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)

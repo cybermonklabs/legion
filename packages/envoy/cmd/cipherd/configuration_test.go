@@ -298,3 +298,32 @@ func TestTheBootServesUnderItsConfigurationsDigest(t *testing.T) {
 		})
 	}
 }
+
+// TestTheBrokersLoaderRefusesAOneLiveTokenAccountAsAMintSource: the broker's own loader
+// (policyLoader) carries BROKER_SERVICE_ACCOUNT_MINT_SOURCES to the policy, so a name whose minting
+// source is a one-live-token secret's account is refused at the first load. The control: the same
+// configuration with no minting source serves the name.
+func TestTheBrokersLoaderRefusesAOneLiveTokenAccountAsAMintSource(t *testing.T) {
+	t.Parallel()
+	const protected, target = "robot-1@example-project.iam.gserviceaccount.com", "robot-2@example-project.iam.gserviceaccount.com"
+	tagged := policytest.TypeSecret("GCP_TAGGED", loaderPerson, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+protected+`"}`)
+	tagged.Tags[policy.TagOneLiveToken] = "true"
+	reader := policytest.TypeSecret("GCP_READER", loaderPerson, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+target+`"}`)
+	for _, mintSources := range []map[string]string{nil, {"GCP_READER": protected}} {
+		cfg := config.Config{GoogleMintSources: mintSources}
+		cfg.PolicyConfiguration = policy.Configuration{Prefix: policytest.Prefix, ServiceAccounts: map[string]string{"GCP_TAGGED": protected, "GCP_READER": target}}
+		current, err := policy.NewCurrentOn(t.Context(), policyLoader(cfg, nil, memory.New(tagged, reader), policy.Profiles{}, metrics.New(), nil, secrets.GitHubApp{}), time.Hour, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		set := current.Get()
+		_, served := set.Secrets["GCP_READER"]
+		refusal := set.Refused[policytest.ID("GCP_READER")]
+		if mintSources == nil && (!served || refusal.Reason != "") {
+			t.Errorf("with no minting source GCP_READER served = %t, refusal %+v; want it served", served, refusal)
+		}
+		if mintSources != nil && (served || refusal.Reason != policy.ReasonOneLiveTokenMintSource) {
+			t.Errorf("with GCP_READER minting through %s GCP_READER served = %t, refusal %+v; want %s", protected, served, refusal, policy.ReasonOneLiveTokenMintSource)
+		}
+	}
+}

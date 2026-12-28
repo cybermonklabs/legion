@@ -5,9 +5,11 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -572,19 +574,93 @@ func TestOneLiveTokenKeepsOnlyTheReservationAfterAnUnansweredMint(t *testing.T) 
 	first.Minters[policy.TypeGoogleServiceAccount] = TypeMinter{Mint: minter.Mint}
 	enrollment, key := newEnrollment(t, first.Store, "session", "first", new(fixtureOperator), nil)
 	grant := approvedSingleTokenGrant(t, first, "GCP_FIRST", enrollment, fixtureOperator, key)
+	databaseNow := func() time.Time {
+		t.Helper()
+		var now time.Time
+		if err := first.Store.Pool.QueryRow(t.Context(), `select statement_timestamp()`).Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		return now
+	}
+	before := databaseNow()
 	release, err := first.Values(t.Context(), grant, enrollment, ReleaseCall{})
+	after := databaseNow()
 	if !errors.Is(err, ErrMintFailed) || len(release.Values) != 0 || unanswered.Load() != 1 {
 		t.Fatalf("release without an IAM answer = %v, %v with %d attempts; want a mint failure", release.Values, err, unanswered.Load())
 	}
-	release, err = second.Values(t.Context(), grant, enrollment, ReleaseCall{})
-	if !errors.Is(err, ErrAccountTokenPending) || len(release.Values) != 0 || f.calls.Load() != 0 {
-		t.Fatalf("release during unanswered reservation = %v, %v with %d IAM calls; want no mint", release.Values, err, f.calls.Load())
+	// The reservation's expiry is the database time of its insert plus one minute, and that insert
+	// ran between the two readings of the database clock.
+	var released bool
+	var expires time.Time
+	if err := first.Store.Pool.QueryRow(t.Context(), `select released, expires_at from google_account_live_tokens where account = $1`, singleTokenAccount).Scan(&released, &expires); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := second.Store.Pool.Exec(t.Context(), `update google_account_live_tokens set expires_at = clock_timestamp() - interval '1 second' where account = $1`, singleTokenAccount); err != nil {
+	if released || expires.Before(before.Add(time.Minute)) || expires.After(after.Add(time.Minute)) {
+		t.Fatalf("reservation after an unanswered mint: released %t, expires %s; want pending, expiring one minute after a time in [%s, %s]", released, expires, before, after)
+	}
+	release, err = second.Values(t.Context(), grant, enrollment, ReleaseCall{})
+	if want := "until " + expires.UTC().Format(time.RFC3339Nano); !errors.Is(err, ErrAccountTokenPending) || !strings.Contains(err.Error(), want) || len(release.Values) != 0 || f.calls.Load() != 0 {
+		t.Fatalf("release before the reservation's expiry = %v, %v with %d IAM calls; want ErrAccountTokenPending %s and no mint", release.Values, err, f.calls.Load(), want)
+	}
+	// The minute passing: the reservation's expiry moves back by the one minute measured above, to
+	// the time of its insert, which is past.
+	if _, err := second.Store.Pool.Exec(t.Context(), `update google_account_live_tokens set expires_at = expires_at - interval '1 minute' where account = $1`, singleTokenAccount); err != nil {
 		t.Fatal(err)
 	}
 	if release, err = second.Values(t.Context(), grant, enrollment, ReleaseCall{}); err != nil || release.Values["GCP_FIRST"] != "minted-1" {
-		t.Fatalf("release after reservation expiry = %v, %v; want minted-1 without another approval", release.Values, err)
+		t.Fatalf("release after the reservation's minute = %v, %v; want minted-1 without another approval", release.Values, err)
+	}
+}
+
+// TestOneLiveTokenClearsTheFirstReservationWhenALaterNameFails: one grant of two names, released
+// in its name order. The release reserves and mints the one-live-token account for GCP_FIRST,
+// then the mint of GCP_OTHER fails, so it hands no token out. The first account's reservation is
+// gone when the release answers, so the account's next release, under a new grant, mints at once
+// rather than being refused ACCOUNT_TOKEN_PENDING for the reservation's minute.
+func TestOneLiveTokenClearsTheFirstReservationWhenALaterNameFails(t *testing.T) {
+	t.Parallel()
+	f := newSingleTokenFixture(t, true, false, nil)
+	f.loader.Store.(*memory.Store).Put(policytest.TypeSecret("GCP_OTHER", fixtureOperator, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"other-robot@example-project.iam.gserviceaccount.com"}`))
+	m := f.broker(t)
+	var mu sync.Mutex
+	var minted []string
+	inner := m.Minters[policy.TypeGoogleServiceAccount]
+	m.Minters[policy.TypeGoogleServiceAccount] = TypeMinter{Mint: func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+		mu.Lock()
+		minted = append(minted, req.Name)
+		mu.Unlock()
+		if req.Name == "GCP_OTHER" {
+			return secrets.Minted{}, fmt.Errorf("%w: the fixture refuses GCP_OTHER", secrets.ErrMintUpstream)
+		}
+		return inner.Mint(ctx, req)
+	}, Metadata: inner.Metadata}
+	enrollment, key := newEnrollment(t, m.Store, "session", "first", new(fixtureOperator), nil)
+	asked, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollment), signRequest(t, m, key, "read both", "GCP_FIRST", "GCP_OTHER"), "")
+	if err != nil || asked.State != "pending" || asked.RecordID == nil {
+		t.Fatalf("Create(GCP_FIRST, GCP_OTHER) = %+v, %v; want a request pending approval", asked, err)
+	}
+	approved, err := m.ApplyDecision(t.Context(), *asked.RecordID, true, fixtureOperator)
+	if err != nil || approved.GrantID == "" {
+		t.Fatalf("approve both = %+v, %v; want a new grant", approved, err)
+	}
+	release, err := m.Values(t.Context(), approved.GrantID, enrollment, ReleaseCall{})
+	mu.Lock()
+	order := slices.Clone(minted)
+	mu.Unlock()
+	if err == nil || len(release.Values) != 0 || f.calls.Load() != 1 || !slices.Equal(order, []string{"GCP_FIRST", "GCP_OTHER"}) {
+		t.Fatalf("release of both = %v, %v with %d IAM calls and mints %v; want GCP_FIRST minted, GCP_OTHER failed and nothing handed out", release.Values, err, f.calls.Load(), order)
+	}
+	var rows int
+	if err := m.Store.Pool.QueryRow(t.Context(), `select count(*) from google_account_live_tokens where account = $1`, singleTokenAccount).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("the failed release left %d records of GCP_FIRST's account; want its reservation cleared", rows)
+	}
+	second, secondKey := newEnrollment(t, m.Store, "session", "second", new(fixtureOperator), nil)
+	fresh := approvedSingleTokenGrant(t, m, "GCP_FIRST", second, fixtureOperator, secondKey)
+	if release, err := m.Values(t.Context(), fresh, second, ReleaseCall{}); err != nil || release.Values["GCP_FIRST"] != "minted-2" || f.calls.Load() != 2 {
+		t.Fatalf("next release of GCP_FIRST's account = %v, %v with %d IAM calls; want minted-2", release.Values, err, f.calls.Load())
 	}
 }
 

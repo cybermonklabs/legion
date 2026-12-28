@@ -2541,7 +2541,8 @@ and the variables its kind declares. A placeholder is the kind's `placeholder_pr
 file is the deployment's own, and the broker reads it once at start, so a change to it rolls the
 brokers; `envoy-broker profiles check <file> [--against <old file> [--config <new descriptor>
 --against-config <old descriptor>]] [--secrets-json <file>]
-[--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]` says whether a broker
+[--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]]
+[--mint-sources '<NAME>=<account> ...']` says whether a broker
 would serve a file, and what that file adds and removes against the one in force: the kinds,
 hosts, headers, variables, ways, `max_grant` and `allow` rows of the kinds and of the profiles, and
 the file's `namespaces`. It prints each profile's `github` and `google` block on lines of their

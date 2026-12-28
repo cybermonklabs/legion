@@ -168,22 +168,27 @@ func TestSweeperTickDeletesExpiredBrowserSessions(t *testing.T) {
 	}
 }
 
+// TestSweeperDeletesOnlyExpiredGoogleAccountTokens: the sweep deletes each expired record, a
+// released token's and a reservation still pending alike, and keeps each live one of both kinds.
 func TestSweeperDeletesOnlyExpiredGoogleAccountTokens(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newFixture(t)
-	if _, err := m.Store.Pool.Exec(t.Context(), `insert into google_account_live_tokens (account, grant_id, expires_at)
-		values ('expired@example-project.iam.gserviceaccount.com', gen_random_uuid(), clock_timestamp() - interval '1 minute'),
-		       ('live@example-project.iam.gserviceaccount.com', gen_random_uuid(), clock_timestamp() + interval '1 hour')`); err != nil {
+	if _, err := m.Store.Pool.Exec(t.Context(), `insert into google_account_live_tokens (account, grant_id, reservation_id, released, expires_at)
+		values ('expired@example-project.iam.gserviceaccount.com', gen_random_uuid(), null, true, clock_timestamp() - interval '1 minute'),
+		       ('expired-pending@example-project.iam.gserviceaccount.com', gen_random_uuid(), gen_random_uuid(), false, clock_timestamp() - interval '1 second'),
+		       ('live@example-project.iam.gserviceaccount.com', gen_random_uuid(), null, true, clock_timestamp() + interval '1 hour'),
+		       ('live-pending@example-project.iam.gserviceaccount.com', gen_random_uuid(), gen_random_uuid(), false, clock_timestamp() + interval '1 minute')`); err != nil {
 		t.Fatal(err)
 	}
 	sweeper := &Sweeper{Enrollments: enrollments(t, m.Store), Machine: m, MachineLogins: machineLogins(t, m), OAuth: oauthstore.New(m.Store.Pool)}
 	sweeper.Tick(t.Context())
 	var accounts []string
-	if err := m.Store.Pool.QueryRow(t.Context(), `select array_agg(account order by account) from google_account_live_tokens`).Scan(&accounts); err != nil {
+	if err := m.Store.Pool.QueryRow(t.Context(), `select array_agg(account) from google_account_live_tokens`).Scan(&accounts); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(accounts, []string{"live@example-project.iam.gserviceaccount.com"}) {
-		t.Fatalf("accounts after sweep = %v; want only the live account", accounts)
+	slices.Sort(accounts)
+	if want := []string{"live-pending@example-project.iam.gserviceaccount.com", "live@example-project.iam.gserviceaccount.com"}; !slices.Equal(accounts, want) {
+		t.Fatalf("accounts after sweep = %v; want only the live ones, %v", accounts, want)
 	}
 }
 

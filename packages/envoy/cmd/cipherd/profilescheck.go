@@ -22,7 +22,7 @@ const (
 )
 
 const profilesCheckForm = profilesCommand + " " + profilesCheckCommand + " <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]] [--" +
-	configFlag + " <descriptor> --" + againstConfigFlag + " <old descriptor>]"
+	configFlag + " <descriptor> --" + againstConfigFlag + " <old descriptor>] [--" + mintSourcesFlag + " '<NAME>=<account> ...']"
 
 const profilesCheckUsage = "broker: usage: broker " + profilesCheckForm + ", one profiles file and nothing else"
 
@@ -31,6 +31,8 @@ const profilesCheckName = profilesCommand + " " + profilesCheckCommand
 const privateUpstreamFlag = "private-upstream"
 
 const clusterRangesFlag = "cluster-ranges"
+
+const mintSourcesFlag = "mint-sources"
 
 const (
 	configFlag        = "config"
@@ -51,6 +53,7 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	clusterRanges := flags.String(clusterRangesFlag, "", "the value BROKER_AIRLOCK_CLUSTER_RANGES gives the broker, comma-separated CIDR prefixes, against which each destination's address is checked")
 	newConfig := flags.String(configFlag, "", "the line `policy-config descriptor` prints for the configuration the file is deployed with, computed with the image that deploys it")
 	oldConfig := flags.String(againstConfigFlag, "", "the line `policy-config descriptor` prints for the configuration in force beside the --against file, computed with the image that runs it")
+	mintSourcesText := flags.String(mintSourcesFlag, "", "the <NAME>=<account> entries the broker's BROKER_SERVICE_ACCOUNT_MINT_SOURCES holds, given empty for none: with --secrets-json and --"+configFlag+", each name whose minting source is an account a one-live-token secret is bound to is refused, as the policy load refuses it")
 	path, ok := oneFileArg(flags, args)
 	if !ok {
 		return 2
@@ -117,6 +120,20 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 			unjudged = append(unjudged, addr)
 		}
 	}
+	mintGiven := false
+	flags.Visit(func(f *flag.Flag) { mintGiven = mintGiven || f.Name == mintSourcesFlag })
+	var mintSources map[string]string
+	if mintGiven {
+		var err error
+		if mintSources, err = config.ParseGoogleMintSources(*mintSourcesText); err != nil {
+			fmt.Fprintf(stderr, "%s: --%s: %v\n", profilesCheckName, mintSourcesFlag, err)
+			flags.Usage()
+			return 2
+		}
+		if mintSources == nil {
+			mintSources = map[string]string{}
+		}
+	}
 	now, err := readProfilesFile(path, policy.ParseProfiles)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", profilesCheckName, err)
@@ -166,7 +183,7 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 	if newDescriptor != nil {
 		accounts = newDescriptor.serviceAccounts
 	}
-	refused, unknown := proxyFaults(now, tags, accounts)
+	refused, unknown := proxyFaults(now, tags, accounts, mintSources)
 	if len(refused) > 0 {
 		for _, fault := range refused {
 			fmt.Fprintf(stderr, "%s: %s: %s\n", profilesCheckName, path, fault)
@@ -181,6 +198,13 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		for _, b := range rules.Names {
 			if b.Inline != nil && b.Way == proxyrules.WayDPoP {
 				fmt.Fprintf(stdout, "%s: %s binds %s; its tie to BROKER_PROXY_PRIVATE_UPSTREAM was not checked (no --%s)\n", profilesCheckName, b.Name, strings.Join(b.Inline.Hosts, " "), privateUpstreamFlag)
+			}
+		}
+	}
+	if tags != nil && accounts != nil && !mintGiven {
+		for _, name := range tags.names() {
+			if tags.secrets[name][policy.TagOneLiveToken] == "true" {
+				fmt.Fprintf(stdout, "%s: secret %q carries one-live-token; whether BROKER_SERVICE_ACCOUNT_MINT_SOURCES names its account as a minting source was not checked (no --%s)\n", profilesCheckName, name, mintSourcesFlag)
 			}
 		}
 	}

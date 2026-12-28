@@ -159,7 +159,9 @@ func TestProfilesCheckHoldsOneLiveTokenTagRules(t *testing.T) {
 		t.Fatalf("proxied profile check = %d, %s; want one-live-token-proxy", code, stderr)
 	}
 	path = profilesFile(t, policytest.KindsFileOf(kinds, `{"name":"GOOGLE_PROFILE","source":"GOOGLE_ACCOUNT"}`))
-	if code, _, stderr := runCheck(t, path, "--secrets-json", tags); code != exitUnknown || !strings.Contains(stderr, "bindings and account aliases were not checked") {
+	// operate.md ("Ordering a profiles change") documents exit 3 for an UNKNOWN, so the test holds the
+	// literal 3 rather than exitUnknown, which a renumbering would move with it.
+	if code, _, stderr := runCheck(t, path, "--secrets-json", tags); code != 3 || !strings.Contains(stderr, "bindings and account aliases were not checked") {
 		t.Fatalf("direct profile check = %d, %s; want unchecked account bindings", code, stderr)
 	}
 	source.Tags[policy.TagOneLiveToken] = "false"
@@ -192,21 +194,51 @@ func TestProfilesCheckUsesOneLiveTokenAccountBindings(t *testing.T) {
 		return writeTempFile(t, "descriptor.json", line)
 	}
 	baseline := descriptor(t, "GOOGLE_ACCOUNT="+account)
+	valid := "GOOGLE_ACCOUNT=" + account + " GOOGLE_ALIAS=other-robot@example-project.iam.gserviceaccount.com"
+	const notChecked = `profiles check: secret "GOOGLE_ACCOUNT" carries one-live-token; whether BROKER_SERVICE_ACCOUNT_MINT_SOURCES names its account as a minting source was not checked (no --mint-sources)`
 	for _, test := range []struct {
-		name, bindings, refusal string
+		name, bindings string
+		args           []string
+		// refusals is the exact set of refusals the check writes, each after "<path>: ", and nil
+		// for a check that passes.
+		refusals []string
+		// notChecked is whether a passing check says it did not check the minting sources.
+		notChecked bool
 	}{
-		{name: "valid", bindings: "GOOGLE_ACCOUNT=" + account + " GOOGLE_ALIAS=other-robot@example-project.iam.gserviceaccount.com"},
-		{name: "missing_binding", refusal: `secret "GOOGLE_ACCOUNT": one-live-token-binding`},
-		{name: "untagged_alias", bindings: "GOOGLE_ACCOUNT=" + account + " GOOGLE_ALIAS=" + account, refusal: `secret "GOOGLE_ALIAS": one-live-token-account`},
+		{name: "valid", bindings: valid, notChecked: true},
+		{name: "missing_binding", refusals: []string{
+			`profile "GOOGLE_PROFILE": profile-source-missing: source GOOGLE_ACCOUNT: one-live-token-binding`,
+			`secret "GOOGLE_ACCOUNT": one-live-token-binding`,
+		}},
+		{name: "untagged_alias", bindings: "GOOGLE_ACCOUNT=" + account + " GOOGLE_ALIAS=" + account, refusals: []string{
+			`secret "GOOGLE_ALIAS": one-live-token-account: another secret bound to this Google service account carries one-live-token`,
+		}},
+		{name: "mint_source_of_an_untagged_account", bindings: valid, args: []string{"--mint-sources", "GOOGLE_ALIAS=third-robot@example-project.iam.gserviceaccount.com"}},
+		{name: "no_mint_sources", bindings: valid, args: []string{"--mint-sources", ""}},
+		{name: "mint_source_of_the_tagged_account", bindings: valid, args: []string{"--mint-sources", "GOOGLE_ALIAS=" + account}, refusals: []string{
+			`secret "GOOGLE_ALIAS": one-live-token-mint-source: BROKER_SERVICE_ACCOUNT_MINT_SOURCES names ` + account + ` as the minting source of GOOGLE_ALIAS, and GOOGLE_ACCOUNT, which carries one-live-token, is bound to that account`,
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			code, stdout, stderr := runCheck(t, path, "--secrets-json", tags, "--against", old, "--config", descriptor(t, test.bindings), "--against-config", baseline)
-			if test.refusal == "" {
-				if code != 0 || stderr != "" || !strings.Contains(stdout, "is valid") {
-					t.Errorf("configured check = exit %d, stderr %q; want success and no unknowns", code, stderr)
+			args := append([]string{path, "--secrets-json", tags, "--against", old, "--config", descriptor(t, test.bindings), "--against-config", baseline}, test.args...)
+			code, stdout, stderr := runCheck(t, args...)
+			if test.refusals == nil {
+				if code != 0 || stderr != "" || !strings.Contains(stdout, "is valid") || strings.Contains(stdout, notChecked) != test.notChecked {
+					t.Errorf("configured check = exit %d, stdout %q, stderr %q; want success, no unknowns, and the minting sources' not-checked line %t", code, stdout, stderr, test.notChecked)
 				}
-			} else if code != 1 || stdout != "" || !strings.Contains(stderr, test.refusal) {
-				t.Errorf("configured check = exit %d, stderr %q; want refusal %q", code, stderr, test.refusal)
+				return
+			}
+			var refusals []string
+			for line := range strings.Lines(stderr) {
+				refusal, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "profiles check: "+path+": ")
+				if !ok {
+					t.Errorf("stderr line %q is no refusal of %s", line, path)
+				}
+				refusals = append(refusals, refusal)
+			}
+			slices.Sort(refusals)
+			if code != 1 || stdout != "" || !slices.Equal(refusals, test.refusals) {
+				t.Errorf("configured check = exit %d, refusals %q; want exit 1 and exactly %q", code, refusals, test.refusals)
 			}
 		})
 	}

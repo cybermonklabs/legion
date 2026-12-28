@@ -76,7 +76,12 @@ func readStoreTags(path string) (*storeTags, error) {
 	return tags, nil
 }
 
-func proxyFaults(now policy.Profiles, tags *storeTags, accounts map[string]string) (refused, unknown []string) {
+// proxyFaults holds the profiles file now and the store's tags to the load's rules. accounts is
+// the candidate configuration's BROKER_SERVICE_ACCOUNT_SECRETS, nil where no descriptor gives it,
+// and mintSources is BROKER_SERVICE_ACCOUNT_MINT_SOURCES as --mint-sources gives it, nil where it
+// is not given; the one-live-token minting-source rule (policy.OneLiveTokenMintSourceFaults) needs
+// both, and is held only where both are given.
+func proxyFaults(now policy.Profiles, tags *storeTags, accounts, mintSources map[string]string) (refused, unknown []string) {
 	fault := func(subject, name string, f policy.ProfileFault) {
 		text := fmt.Sprintf("%s %q: %s", subject, name, f.Reason)
 		if f.Detail != "" {
@@ -111,6 +116,16 @@ func proxyFaults(now policy.Profiles, tags *storeTags, accounts map[string]strin
 				fault("secret", name, f)
 				refusedReason[name], refusedDetail[name] = f.Reason, f.Detail
 				delete(sources, name)
+			}
+			if mintSources != nil {
+				faults := policy.OneLiveTokenMintSourceFaults(accounts, mintSources, func(name string) map[string]string { return tags.secrets[name] })
+				for _, name := range slices.Sorted(maps.Keys(faults)) {
+					subject := "secret"
+					if now.Lookup(name) != nil {
+						subject = "profile"
+					}
+					fault(subject, name, faults[name])
+				}
 			}
 		}
 	}

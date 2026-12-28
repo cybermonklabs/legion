@@ -167,7 +167,7 @@ Activate only once every serving broker runs a build that reads the ring, and ro
 such a build. Like `revoke-dispatch-signins`, it reads no broker setting but
 `BROKER_DATABASE_URL`, binds no listener and applies no migration, and any other form exits 2
 with its usage line.
-`envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]] [--config <descriptor> --against-config <old descriptor>]`
+`envoy-broker profiles check <file> [--against <old file>] [--secrets-json <file>] [--private-upstream '<host>=<url> ...' [--cluster-ranges <CIDR prefixes>]] [--config <descriptor> --against-config <old descriptor>] [--mint-sources '<NAME>=<account> ...']`
 reads a profiles file with the broker's own code and exits 1, naming the kind or the profile and
 the field, or the parse position, when the broker would not serve that file: its parser holds the
 results profile `DISPATCH_RESULTS_TOKEN` to a name and a proxy block of kind `dpop`, and the
@@ -190,6 +190,10 @@ rule the start's whole one, so an address outside the private ranges and outside
 exits 2 and one inside a range given passes; without it such an address, which only a broker's
 `BROKER_AIRLOCK_CLUSTER_RANGES` admit, prints one line saying it was not judged against the
 cluster ranges.
+`--mint-sources` takes the value `BROKER_SERVICE_ACCOUNT_MINT_SOURCES` gives the broker, empty for
+none. With `--secrets-json` and `--config`, it refuses each name whose minting source is an account
+a `one-live-token` secret is bound to (`one-live-token-mint-source`), as the policy load refuses
+it; without it, each tagged secret gets one line saying the minting sources were not checked.
 On a file it would serve it prints every field of each kind and each profile the file adds and
 removes against the file `--against` names, and each field one both files hold changes: a kind's
 hosts, headers, variables, ways, `allow` rows, `placeholder_prefix` and `max_grant`; a profile's

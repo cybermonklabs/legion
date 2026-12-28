@@ -111,6 +111,73 @@ func TestOneLiveTokenRefusesProxiedProfiles(t *testing.T) {
 	}
 }
 
+// TestOneLiveTokenRefusesAProtectedAccountAsAMintSource: BROKER_SERVICE_ACCOUNT_MINT_SOURCES names
+// the account of a one-live-token secret as the minting source of a stored secret (GCP_READER) and
+// of a profile (GCP_PROFILE). Before the tag both are served; once a policy update tags the
+// account's secret, the reload refuses both, each naming itself and the account, a bare Load
+// refuses the stored one, and a reread answers the refusal. The control: a name whose minting
+// source is an untagged account (GCP_CONTROL) stays served, and so does the tagged secret.
+func TestOneLiveTokenRefusesAProtectedAccountAsAMintSource(t *testing.T) {
+	t.Parallel()
+	const (
+		protected = "robot-1@example-project.iam.gserviceaccount.com"
+		target    = "robot-2@example-project.iam.gserviceaccount.com"
+		untagged  = "robot-3@example-project.iam.gserviceaccount.com"
+	)
+	secret := func(name, account string) memory.Secret {
+		return policytest.TypeSecret(name, owner, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+account+`"}`)
+	}
+	tagged := secret("GCP_TAGGED", protected)
+	memoryStore := memory.New(tagged, secret("GCP_READER", target), secret("GCP_SOURCE", target), secret("GCP_PLAIN", untagged), secret("GCP_CONTROL", target))
+	loader := policytest.Loader(memoryStore)
+	loader.Configuration.ServiceAccounts = map[string]string{
+		"GCP_TAGGED": protected, "GCP_READER": target, "GCP_SOURCE": target, "GCP_PROFILE": target, "GCP_PLAIN": untagged, "GCP_CONTROL": target,
+	}
+	loader.GoogleMintSources = map[string]string{"GCP_READER": protected, "GCP_PROFILE": protected, "GCP_CONTROL": untagged}
+	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(`{"name":"GCP_PROFILE","source":"GCP_SOURCE"}`))
+	current, err := policy.NewCurrentOn(t.Context(), loader, time.Hour, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servedSecret(t, current.Get(), "GCP_READER")
+	servedProfile(t, current.Get(), "GCP_PROFILE")
+
+	tagged.Tags[policy.TagOneLiveToken] = "true"
+	memoryStore.Put(tagged)
+	if err := current.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	set := current.Get()
+	for _, refusal := range []policy.Refusal{
+		refusedSecret(t, set, "GCP_READER", policy.ReasonOneLiveTokenMintSource),
+		refusedProfile(t, set, "GCP_PROFILE", policy.ReasonOneLiveTokenMintSource),
+	} {
+		if !strings.Contains(refusal.Detail, protected) || !strings.Contains(refusal.Detail, "GCP_TAGGED") {
+			t.Errorf("refusal detail %q does not name the protected account %s and its tagged secret", refusal.Detail, protected)
+		}
+	}
+	if detail := set.Refused[policytest.ID("GCP_READER")].Detail; !strings.Contains(detail, "minting source of GCP_READER") {
+		t.Errorf("GCP_READER's refusal %q does not name GCP_READER", detail)
+	}
+	if detail := set.Refused[profileKey("GCP_PROFILE")].Detail; !strings.Contains(detail, "minting source of GCP_PROFILE") {
+		t.Errorf("GCP_PROFILE's refusal %q does not name GCP_PROFILE", detail)
+	}
+	if _, err := set.Evaluate("GCP_PROFILE", policy.Requester{}); !errors.Is(err, policy.ErrProfileRefused) {
+		t.Errorf("Evaluate(GCP_PROFILE) = %v; want ErrProfileRefused", err)
+	}
+	if found, err := current.RefreshOne(t.Context(), "GCP_READER"); err != nil || found.Served || found.Reason != policy.ReasonOneLiveTokenMintSource {
+		t.Errorf("RefreshOne(GCP_READER) served = %t, reason = %q, err = %v; want %s", found.Served, found.Reason, err, policy.ReasonOneLiveTokenMintSource)
+	}
+	servedSecret(t, current.Get(), "GCP_CONTROL")
+	servedSecret(t, current.Get(), "GCP_TAGGED")
+	bare, err := loader.Load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusedSecret(t, bare, "GCP_READER", policy.ReasonOneLiveTokenMintSource)
+	servedSecret(t, bare, "GCP_CONTROL")
+}
+
 // TestLoadRefusesEachUnservableSecretByNameWithTheExactLine pins every reason a secret under the
 // prefix is refused, each handed to the set under its whole name in the store with its reason
 // and its owner tag, while every other secret is still served: one person's malformed tag never
