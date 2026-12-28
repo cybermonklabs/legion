@@ -247,7 +247,9 @@ const (
 	// NATS and nothing failed, so the event settles blocked rather than backed off, as it does
 	// for a mention the base is still sending (settleEvent, batchEvent.mentionPending): no
 	// attempt is counted, no publish failure is counted and no ERROR is logged. The destination
-	// is still owed, and the rest of its chain is held behind it, as a failed send holds it.
+	// is still owed, and the rest of its chain is held behind it, as a failed send holds it. An
+	// intent's own send settles so too where a later release took its attempt after this batch
+	// read it (errIntentLeftToLaterRelease).
 	waiting
 )
 
@@ -762,6 +764,9 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		send := c.sends[c.next]
 		send.err = err
 		send.fenced = errors.Is(err, bus.ErrWindowDeadline) || errors.Is(err, errIntentFenced)
+		if errors.Is(err, errIntentLeftToLaterRelease) {
+			send.state = waiting
+		}
 		switch {
 		case send.state == skipped, send.state == waiting:
 			// D4 decided this copy before any send was made: skipped, the mention having

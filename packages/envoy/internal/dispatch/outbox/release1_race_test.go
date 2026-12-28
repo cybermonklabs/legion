@@ -4,7 +4,10 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -635,5 +638,82 @@ func laterRetryOfTheOwedMirror(t *testing.T, rig *relayRig, post string) {
 	})
 	if len(committed) != 1 || committed[0].State != model.IntentPending {
 		t.Errorf("%s committed the message intents %+v of attempt 2, want one, pending", what, committed)
+	}
+}
+
+// A Retry of the later release takes the first message's attempt after the batch read both
+// messages' events and before the relay locks it. This build then sends neither, and counts no
+// failure: the first event's next read leaves the attempt to that release, and the second
+// message goes out behind it.
+func TestAnAttemptTheLaterReleaseTakesDuringABatchFailsNoEvent(t *testing.T) {
+	t.Parallel()
+	target := "session:" + laterRaced
+	rig := newRelayRig(t, newStandInListener(t, map[string]string{laterRaced: answersStored}, nil))
+	db := rig.database
+	var posts [2]string
+	var intents [2]model.DeliveryIntent
+	var written [2]int64
+	for index := range posts {
+		posts[index] = createdID(t, "a message to "+target, dispatchAs(t, rig.handler, http.MethodPost,
+			"/api/v1/issues/"+relayIssue+"/messages",
+			map[string]any{"body": "Please look.", "target": target, "delivery": "steer"}))
+		intents[index] = requireCommittedIntents(t, db, posts[index], 1)[0]
+		written[index] = eventOfPost(t, db, "message.created", posts[index])
+	}
+	deps, failures := countingRefusals(rig.deps(t))
+	relay := deps.Intents
+	take := sync.OnceFunc(func() {
+		laterExec(t, db, "the later release's comment intent, which takes the first message's attempt", `
+			insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery,
+			                              dedupe_id, claimed_at)
+			select 'comment', post_id, target, attempt, event_owner, addressee, 'mention', delivery, dedupe_id, claimed_at
+			from delivery_intents where id = $1
+		`, intents[0].ID)
+	})
+	deps.Intents = func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
+		take()
+		return relay(ctx, intent, turn, fence)
+	}
+	outbox := holding(t, deps)
+	scan := func() {
+		t.Helper()
+		if _, err := scanBatch(testwait.Context(t), outbox.deps, unfenced{}, outbox.instance); err != nil {
+			t.Fatalf("scan a batch: %v", err)
+		}
+	}
+
+	scan()
+
+	if sends := rig.listener.allSends(); len(sends) != 0 {
+		t.Errorf("the batch sent %v, want nothing: the later release sends the first message, and the second waits behind it", sends)
+	}
+	for index, id := range written {
+		if row := readEventRow(t, db, id); row.publishedAt != nil || row.attempts != 0 {
+			t.Errorf("event %d has published_at %v and attempt_count %d after the batch, want it unpublished with no attempt counted",
+				index+1, row.publishedAt, row.attempts)
+		}
+		dueNow(t, db, id)
+	}
+	response := httptest.NewRecorder()
+	failures.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if body := response.Body.String(); strings.Contains(body, "envoy_dispatch_outbox_publish_failures_total{") {
+		t.Errorf("/metrics body = %q, want no publish failure counted", body)
+	}
+
+	scan()
+
+	if sends := rig.listener.allSends(); len(sends) != 1 || sends[0].key != intents[1].DedupeID {
+		t.Errorf("the listener took %v, want the second message alone, once", sends)
+	}
+	first, second := readEventRow(t, db, written[0]), readEventRow(t, db, written[1])
+	if first.publishedAt == nil || second.publishedAt == nil {
+		t.Errorf("the events have published_at %v and %v after the second batch, want both published", first.publishedAt, second.publishedAt)
+	}
+	if slices.Contains(first.destinations, intentSubject(intents[0].ID)) || !slices.Contains(second.destinations, intentSubject(intents[1].ID)) {
+		t.Errorf("the events record the destinations %v and %v, want the second's to name its message's intent, and the first's not to",
+			first.destinations, second.destinations)
+	}
+	if left := intentByID(t, db, intents[0].ID); left.State != model.IntentPending || left.AttemptCount != 0 {
+		t.Errorf("the first message's intent reads %+v, want it pending with no try counted", left)
 	}
 }

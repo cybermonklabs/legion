@@ -195,6 +195,10 @@ type IntentOutcome struct {
 	State   string
 	Retry   bool
 	Error   string
+	// LeftToLaterRelease is true where a later release took the attempt after the outbox read the
+	// intent: that release sends it, and no later read of this build's gives the intent again. The
+	// relay leaves both rows as they are.
+	LeftToLaterRelease bool
 }
 
 // RelayFunc relays one delivery intent: it sends the intent's post to its addressee through the
