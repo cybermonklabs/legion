@@ -60,9 +60,11 @@ func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
 		}
 		testwait.Eventually(t, "the owner hears of each message", func() bool { return c.heard(sessions) != nil })
 		times := w.timesOf(sessions, c.heard(sessions))
-		t.Logf("%d messages over %s, beside %.0f others a second: 50%% %s, 90%% %s, 99%% %s, the last %s", len(times), over, l.perSecond(),
-			times[len(times)/2], times[len(times)*9/10], times[len(times)*99/100], times[len(times)-1])
-		require.LessOrEqual(t, times[len(times)*99/100], 2*time.Second, "from the log to the owner")
+		t.Logf("%d messages over %s, beside %.0f others a second", len(sessions), over, l.perSecond())
+		t.Logf("  to the copy: %s", times.copied)
+		t.Logf("  to the answer: %s", times.answered)
+		t.Logf("  to the owner: %s", times.heard)
+		require.LessOrEqual(t, times.heard.at(99), 2*time.Second, "from the log to the owner")
 		for _, wake := range c.heard(sessions) {
 			var fields map[string]any
 			require.NoError(t, json.Unmarshal(wake.text, &fields))
@@ -85,17 +87,37 @@ func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
 	report.judged(hour, silent)
 }
 
-func (w *world) timesOf(sessions []string, wakes []wake) []time.Duration {
+type spread []time.Duration
+
+func (s spread) at(percent int) time.Duration { return s[len(s)*percent/100] }
+
+func (s spread) String() string {
+	return fmt.Sprintf("50%% %s, 90%% %s, 99%% %s, the last %s", s.at(50), s.at(90), s.at(99), s[len(s)-1])
+}
+
+type wakeTimes struct{ copied, answered, heard spread }
+
+func (w *world) timesOf(sessions []string, wakes []wake) wakeTimes {
 	w.t.Helper()
-	log, err := w.js.Stream(testwait.Context(w.t), logStore)
-	require.NoError(w.t, err)
-	var times []time.Duration
-	for i, session := range sessions {
-		message, err := log.GetLastMsgForSubject(testwait.Context(w.t), directPrefix+session)
+	storedAt := func(store, subject string) time.Time {
+		stream, err := w.js.Stream(testwait.Context(w.t), store)
 		require.NoError(w.t, err)
-		times = append(times, wakes[i].at.Sub(message.Time))
+		message, err := stream.GetLastMsgForSubject(testwait.Context(w.t), subject)
+		require.NoError(w.t, err)
+		return message.Time
 	}
-	slices.Sort(times)
+	var times wakeTimes
+	for i, session := range sessions {
+		sent := storedAt(logStore, directPrefix+session)
+		answer, err := native.DecodeAnswer(wakes[i].text)
+		require.NoError(w.t, err)
+		times.copied = append(times.copied, storedAt(mailboxStore, mailboxPrefix+session).Sub(sent))
+		times.answered = append(times.answered, answer.Since.Sub(sent))
+		times.heard = append(times.heard, wakes[i].at.Sub(sent))
+	}
+	for _, all := range []spread{times.copied, times.answered, times.heard} {
+		slices.Sort(all)
+	}
 	return times
 }
 
