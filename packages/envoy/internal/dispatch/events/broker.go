@@ -206,6 +206,9 @@ const SessionAccessChannel = "dispatch_session_access_changed"
 
 const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 
+// eventOwnerKey admits an event without an issue, a document or a project only by its payload. Name the type of a new one
+// in store's ownerlessEventTypes too: row security shows any other to those who see every project alone, once one is
+// private.
 func eventOwnerKey(e model.Event) (string, error) {
 	owners := 0
 	if e.IssueKey != nil {

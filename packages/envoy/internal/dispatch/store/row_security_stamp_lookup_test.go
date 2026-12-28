@@ -1,16 +1,29 @@
 package store
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 var writtenRowValue = regexp.MustCompile(`(?:\(\$1\)|\b[a-z_][a-z0-9_]*)\."?([a-z_]+)"?|\(InitPlan \d+\)`)
+
+// searchesEachRepository is whether plan searches the key of delivery_runs by the run alone. The key starts with the
+// repository, which a stamp compares in lower case, so PostgreSQL skips from one repository to the next. The search is as
+// long as the list of repositories that have runs, and a deployment has few.
+func searchesEachRepository(t *testing.T, plan json.RawMessage) bool {
+	t.Helper()
+	return slices.ContainsFunc(explaintest.IndexScans(t, plan), func(scan explaintest.IndexScan) bool {
+		return scan.Index == "delivery_runs_pkey" && strings.HasPrefix(scan.Cond, "(run_id = ")
+	})
+}
 
 func unsearchedStampReads(t *testing.T, planner propagationPlanner, classes RowSecurityList, child string) (planned int, problems []string) {
 	t.Helper()
@@ -22,6 +35,9 @@ func unsearchedStampReads(t *testing.T, planner propagationPlanner, classes RowS
 		plan := explaintest.GenericPlan(t, t.Context(), planner.session, "stamp_lookup",
 			"select p.* from (select ($1).*) t, public."+source.Table+" p where "+source.Join,
 			[]string{"public." + child}, []string{"null"}, "set local enable_seqscan = off")
+		if source.Table == "delivery_runs" && slices.Contains([]string{"delivery_changes", "deploys"}, child) && searchesEachRepository(t, plan) {
+			continue
+		}
 		broad := []string{"repo"}
 		if source.Table == "repo_projects" {
 			broad = nil
@@ -100,6 +116,48 @@ func TestAStampReadThatNoIndexServesIsFound(t *testing.T) {
 		}
 		if reads, problems := unsearchedStampReads(t, planner, classes, read.child); reads != 1 || len(problems) != 1 {
 			t.Errorf("%d of %d reads of %s by %s have no index, want the one read: %v", len(problems), reads, read.source, read.child, problems)
+		}
+	}
+}
+
+// TestARunIsSearchedInEachRepositoryHoweverManyRunsItHas holds the bound of searchesEachRepository: two searches of the
+// index for each repository, one for the run and one for the repository after it.
+func TestARunIsSearchedInEachRepositoryHoweverManyRunsItHas(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	const repositories = 20
+	planted := 0
+	for _, runs := range []int{500, 2000} {
+		changeRow(t, database, fmt.Sprintf(`alter table delivery_runs disable trigger user;
+			insert into delivery_runs (repo, run_id, kind, head_sha, head_commit_at, started_at, url)
+				select 'acme/planted-' || repository, run, 'deploy', md5(repository || ' ' || run), now(), now(), ''
+				from generate_series(1, %d) repository, generate_series(%d, %d) run;
+			alter table delivery_runs enable trigger user;
+			analyze delivery_runs`, repositories, planted+1, runs))
+		planted = runs
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), "set local enable_seqscan = off"); err != nil {
+			t.Fatal(err)
+		}
+		plan := readNames(t, tx, `explain (analyze, costs off, timing off) select p.* from delivery_runs p
+			where lower(p.repo) = lower('acme/planted-7') and p.run_id = 250`)
+		if err := tx.Rollback(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		searches := 0
+		for _, line := range plan {
+			if count, found := strings.CutPrefix(strings.TrimSpace(line), "Index Searches: "); found {
+				if searches, err = strconv.Atoi(count); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if searches == 0 || searches > 2*repositories+2 {
+			t.Errorf("with %d runs in each of %d repositories a run is found by %d searches of the index, want at most %d:\n%s",
+				runs, repositories, searches, 2*repositories+2, strings.Join(plan, "\n"))
 		}
 	}
 }

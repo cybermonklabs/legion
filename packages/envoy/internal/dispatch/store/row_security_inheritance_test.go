@@ -283,7 +283,7 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.user_threads_login(text)", "u"},
 		{"public.dispatch_search_coverage_facts()", "u"},
 		{"public.dispatch_search_items(text,text,tsquery,text[],text[],text,text,timestamptz,timestamptz,text,integer,tid[],text[],jsonb)", "u"},
-		{"public.dispatch_search_items_terms(tid[],text,jsonb)", "u"},
+		{"public.dispatch_search_items_terms(tid[],text,jsonb)", "s"},
 		{"public.dispatch_lock_going_inputs(uuid,text[],text[],uuid[],uuid[])", "u"},
 	} {
 		var parallel string

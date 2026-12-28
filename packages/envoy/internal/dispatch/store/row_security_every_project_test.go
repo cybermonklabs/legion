@@ -244,11 +244,11 @@ func TestEveryProjectLeavesDisconnectedTablesByteIdenticalAndRefusesParentSecond
 		Parents: from{secondProjectOf(rowOf(everyProjectMiddle, "p.id = t.middle_id"))},
 	}
 	for _, copying := range []bool{false, true} {
-		if _, err := configured.keysOfRow(leakingChild, copying); err == nil || !strings.Contains(err.Error(), "every-project target") {
-			t.Errorf("keysOfRow(%s, %t) answered %v, want every-project target refusal", leakingChild, copying, err)
+		if _, err := configured.keysOfRow(leakingChild, copying); err == nil || !strings.Contains(err.Error(), "whose target can be a marker (*)") {
+			t.Errorf("keysOfRow(%s, %t) answered %v, want the refusal of a target that can be a marker", leakingChild, copying, err)
 		}
 	}
-	if _, err := configured.stampSQL(leakingChild); err == nil || !strings.Contains(err.Error(), "every-project target") {
-		t.Errorf("stampSQL(%s) answered %v, want every-project target refusal", leakingChild, err)
+	if _, err := configured.stampSQL(leakingChild); err == nil || !strings.Contains(err.Error(), "whose target can be a marker (*)") {
+		t.Errorf("stampSQL(%s) answered %v, want the refusal of a target that can be a marker", leakingChild, err)
 	}
 }

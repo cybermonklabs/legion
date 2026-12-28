@@ -15,6 +15,15 @@ var searchRecordKeyColumns = []RowSecurityColumn{
 
 var contentMigrationRegistry RowSecurityList
 
+// ownerlessEventTypes are the types of the events that may stand without an issue, a document or a project of their own.
+// Each is about no project, or an edge of the events entry finds what it is about. An event of any other type that stands
+// alone can name a hidden item, so it takes the marker for every project.
+var ownerlessEventTypes = []string{
+	"access_group.changed", "github_repository.invalidated", "message.accepted", "message.answered", "message.created",
+	"message.deleted", "message.delivery", "message.edited", "message.withdrawn", "plan.recorded", "priority.updated",
+	"references.published", "step.recorded", "user_agent_state.updated",
+}
+
 var contentRelations = []string{
 	"agent_sessions", "answer_agreements", "architecture_snapshots", "architecture_sources",
 	"artifact_deletions", "artifact_retirements", "artifact_reviews", "artifact_version_counts",
@@ -43,7 +52,7 @@ var contentRelations = []string{
 	"user_agent_thread_dismissed", "user_ask_snooze", "user_document_reads", "word_questions", "write_suggestions",
 	"block_grammar_owed", "check_states_owed", "doc_compaction_owed", "doc_settlements_pending", "document_search_backfill",
 	"embeddings_project_key_backfill", "going_run_grants", "key_fills", "meaning_vectors_fill", "meaning_vectors_owner_repairs",
-	"podview_metric_cache", "podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
+	"dpop_proofs", "podview_metric_cache", "podview_metric_refreshes", "reference_excerpt_backoff", "search_coverage_counts", "search_coverage_deltas",
 	"search_coverage_filled", "search_items", "search_items_bm25_terms", "search_items_bm25_terms_fill", "search_items_fill",
 	"search_items_queue", "session_titles_backfill", "server_process_excerpts_owed_by_document",
 	"user_threads", "push_waits", "push_deliveries", "push_subscriptions", "request_keys", "request_key_steps",
@@ -133,6 +142,7 @@ func init() {
 	RowSecurityClasses["going_run_events"] = runEvents
 	replay := RowSecurityClasses["request_keys"]
 	replay.Source, replay.Key, replay.EachTarget, replay.Owner = true, "subject_project", true, deploymentOwned
+	replay.Unfound = "once anything is private, the server repeats a kept answer only after it finds the item that the answer names"
 	for _, name := range []string{"going_request_sources", "going_events"} {
 		table := RowSecurityClasses[name]
 		if name == "going_request_sources" {
@@ -201,13 +211,18 @@ func init() {
 	event.Parents = append(copiedRowsOf(from{comment, message}), event.Parents...)
 	ask := rowOf("asks", "t.type like 'ask.%' and p.id::text = coalesce(t.payload ->> 'ask_id', t.payload ->> 'id')")
 	event.Parents = append(copiedRowsOf(from{ask}), event.Parents...)
+	undelivered := requiredRowOf("events", "p.id = case when t.type = 'role.undelivered' and t.payload ->> 'event_id' ~ '^[0-9]{1,18}$' then (t.payload ->> 'event_id')::bigint end", "t.type = 'role.undelivered'")
 	event.Targets = append(event.Targets, rowOf("agent_sessions", "t.type = 'user_agent_state.updated' and p.id = (t.payload ->> 'session_id')"))
 	event.Targets = append(event.Targets, copiedRowsOf(from{
 		rowOf("issues", "t.type in ('result.recorded', 'result.retracted') and p.key = t.payload ->> 'issue'"),
 		secondProjectOf(message),
 		secondProjectOf(rowOf("message_deliveries", "t.type = 'message.delivery' and "+uuidNamed("message_id", "t.payload ->> 'message_id'")+" and p.attempt::text = t.payload ->> 'attempt'")),
 		secondProjectOf(rowOf("comment_deliveries", "t.type = 'comment.delivery' and "+uuidNamed("comment_id", "t.payload ->> 'comment_id'")+" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")),
+		undelivered,
+		secondProjectOf(undelivered),
 	})...)
+	event.EveryProjectWhen = "t.issue_key is null and t.artifact_id is null and t.project_key is null and t.type <> all (array[" + QuoteLiterals(ownerlessEventTypes) + "])"
+	event.EveryProjectReader = true
 	RowSecurityClasses["events"] = event
 	contentMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
 	documentRevisionSources(RowSecurityClasses)
@@ -335,9 +350,8 @@ const fullMemberOfEveryProject = `((select public.dispatch_viewer_open()) and (s
 
 // goingEvidenceConditions are what a row of a run's evidence needs beside its keys, since it copies words of other rows:
 // a request reads it once its targets are known, or as a full member of every project, and a read-only login reads it
-// only to dump the database. A post needs its run as well, which the reader sees by the rule of going_requests. They
-// belong in the permissive policies: a restrictive one would reach OpenRole too, and PostgreSQL would plan its reads
-// around the condition. The deployment's scripts find the tables that a read-only login reads in part by the literal
+// only to dump the database. A post needs its run as well, which the reader sees by the rule of going_requests. The
+// deployment's scripts find the tables that a read-only login reads in part by the literal
 // 'dispatch_row_limited' in a policy, so that name stays in this text and out of a function.
 func goingEvidenceConditions(name string) (complete, limited string, found bool) {
 	switch name {

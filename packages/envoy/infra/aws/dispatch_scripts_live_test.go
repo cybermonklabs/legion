@@ -353,7 +353,7 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		require.Equal(t, "dispatch_open|f|f|f|f|f", r.sql(t, "postgres", `SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = 'dispatch_open'`))
 		require.Equal(t, "dispatch_row_limited|f|f|f|f|f", r.sql(t, "postgres", `SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = 'dispatch_row_limited'`))
 		require.Equal(t, "t|f|f", r.sql(t, "postgres", `SELECT pg_has_role('`+login.username+`', 'dispatch_app', 'SET'), pg_has_role('`+login.username+`', 'dispatch_app', 'USAGE'), rolcreaterole FROM pg_roles WHERE rolname = '`+login.username+`'`))
-		require.Equal(t, "t|f|t|f", r.sql(t, "postgres", `SELECT pg_has_role('`+login.username+`', 'dispatch_open', 'SET'), pg_has_role('`+login.username+`', 'dispatch_open', 'USAGE'), pg_has_role('dispatch_open', 'dispatch_app', 'USAGE'), pg_has_role('dispatch_open', 'dispatch_app', 'SET')`))
+		require.Equal(t, "t|f|f", r.sql(t, "postgres", `SELECT pg_has_role('`+login.username+`', 'dispatch_open', 'SET'), pg_has_role('`+login.username+`', 'dispatch_open', 'USAGE'), pg_has_role('dispatch_open', 'dispatch_app', 'MEMBER')`))
 		code, out := r.run(t, []string{"psql", login.url, "-v", "ON_ERROR_STOP=1", "-c", "CREATE ROLE service_must_not_create_roles"}, nil)
 		require.NotZero(t, code)
 		require.Contains(t, out, "permission denied to create role")

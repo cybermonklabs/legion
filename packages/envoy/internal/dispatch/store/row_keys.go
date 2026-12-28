@@ -131,8 +131,8 @@ func (l RowSecurityList) fillStatement(name string) (string, error) {
 
 func (l RowSecurityList) fillRows(name string) string {
 	compared := "(" + l.unfilledRow(name, "t") + ")"
-	if l.everyProjectTables()[name] {
-		compared += " or (" + everyProjectRow(l[name], "t") + ")"
+	if markers := l.reachableMarkers()[name]; len(markers) != 0 {
+		compared += " or (" + l[name].holdsMarker("t."+l[name].TargetColumn(), markers) + ")"
 	}
 	_, follows := l.ownSources(name)
 	for _, on := range follows {
@@ -165,6 +165,11 @@ type followerStatements struct {
 }
 
 func (l RowSecurityList) followers(name string) (statements followerStatements, found bool, err error) {
+	if name == "events" {
+		// Pages hold uuids, and an event has a number. Chains of events that name events are short, so the fill's next
+		// walk over the table finds each one that was stored before the event that it names.
+		return followerStatements{}, false, nil
+	}
 	waits, follows := l.ownSources(name)
 	conditions := slices.Clone(follows)
 	for _, on := range waits {
@@ -205,7 +210,7 @@ func (l RowSecurityList) keyStatementAnswering(name, rows string, copying bool, 
 	}
 	stale := "(t." + strings.Join(columns, ", t.") + ") is distinct from (k.key_" + strings.Join(columns, ", k.key_") + ")"
 	if !copying {
-		if pending := l.everyProjectCopyPending(name, "t"); pending != "" {
+		if pending := l.markedCopyPending(name, "t"); pending != "" {
 			stale = "((" + stale + ") or ((" + pending + ") and (" + l.copiedSourcesReady(name) + ")))"
 		}
 	}
@@ -225,21 +230,26 @@ func (l RowSecurityList) keyStatementAnswering(name, rows string, copying bool, 
 		select ` + answer, nil
 }
 
-func everyProjectRow(table RowSecurityTable, row string) string {
-	target := row + "." + table.TargetColumn()
-	if table.EachTarget {
-		return "'" + EveryProjectTarget + "' = any(" + target + ")"
+func (t RowSecurityTable) holdsMarker(target string, markers []string) string {
+	held := make([]string, len(markers))
+	for index, marker := range markers {
+		if t.EachTarget {
+			held[index] = "'" + marker + "' = any(" + target + ")"
+		} else {
+			held[index] = target + " = '" + marker + "'"
+		}
 	}
-	return target + " = '" + EveryProjectTarget + "'"
+	return strings.Join(held, " or ")
 }
 
-func (l RowSecurityList) everyProjectCopyPending(name, row string) string {
-	if !l.everyProjectTables()[name] || !slices.ContainsFunc(l[name].edges(), func(parent RowSecurityParent) bool {
+func (l RowSecurityList) markedCopyPending(name, row string) string {
+	markers := l.reachableMarkers()[name]
+	if len(markers) == 0 || !slices.ContainsFunc(l[name].edges(), func(parent RowSecurityParent) bool {
 		return parent.Copy && l.gives(parent)
 	}) {
 		return ""
 	}
-	return "(" + everyProjectRow(l[name], row) + ") and (" + row + ".copied_project_keys is null or array_position(" + row + ".copied_project_keys, null) is not null)"
+	return "(" + l[name].holdsMarker(row+"."+l[name].TargetColumn(), markers) + ") and (" + row + ".copied_project_keys is null or array_position(" + row + ".copied_project_keys, null) is not null)"
 }
 
 func (l RowSecurityList) keysOfRow(name string, copying bool) (string, error) {
@@ -248,7 +258,7 @@ func (l RowSecurityList) keysOfRow(name string, copying bool) (string, error) {
 
 func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retainCopies bool, read *stampSourceCache) (string, error) {
 	table := l[name]
-	reachable := l.everyProjectTables()
+	reachable := l.reachableMarkers()
 	targets, err := l.targetKeysOfRow(name, copiesFilled, reachable[name], read)
 	if err != nil {
 		return "", err
@@ -271,8 +281,8 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 		home("t.project_key", "'session:' || t.id", "array_remove(array['person:' || public.dispatch_session_reader_person(t.person, t.first_at, t.seen_before)], null)", "", "false", "'owner'")
 	}
 	for _, parent := range table.Parents {
-		if parent.Second && reachable[parent.Table] {
-			return "", fmt.Errorf("row security: %s takes its home project from every-project target %s", name, parent.Table)
+		if markers := reachable[parent.Table]; parent.Second && len(markers) != 0 {
+			return "", fmt.Errorf("row security: %s takes its home project from %s, whose target can be a marker (%s)", name, parent.Table, strings.Join(markers, " "))
 		}
 		if !copying && retainCopies && parent.Copy {
 			owner, parties := "null::text", "null::text[]"
@@ -365,43 +375,54 @@ func (l RowSecurityList) keysOfRowFrom(name string, copying, copiesFilled, retai
 		order by homes.place, homes.project limit 1) home on true`, nil
 }
 
-func (l RowSecurityList) everyProjectTables() map[string]bool {
-	var reachable map[string]bool
-	for name, table := range l {
-		if table.EveryProjectWhen != "" {
-			if reachable == nil {
-				reachable = map[string]bool{}
-			}
-			reachable[name] = true
-		}
+// reservedTargets has the target that hides a row most first: a table with one target keeps the first that it reaches.
+var reservedTargets = []string{NobodyTarget, EveryProjectTarget}
+
+func (t RowSecurityTable) markerWhen(marker string) string {
+	if marker == NobodyTarget {
+		return t.NobodyWhen
 	}
-	if len(reachable) == 0 {
-		return nil
-	}
-	for changed := true; changed; {
-		changed = false
+	return t.EveryProjectWhen
+}
+
+func (t RowSecurityTable) ownMarkers() []string {
+	return slices.DeleteFunc(slices.Clone(reservedTargets), func(marker string) bool { return t.markerWhen(marker) == "" })
+}
+
+// reachableMarkers names the markers that a row of each table can hold: its own, and those of the rows whose second
+// projects it takes.
+func (l RowSecurityList) reachableMarkers() map[string][]string {
+	reachable := map[string][]string{}
+	for _, marker := range reservedTargets {
+		holds := map[string]bool{}
 		for name, table := range l {
-			if reachable[name] {
-				continue
+			if table.markerWhen(marker) != "" {
+				holds[name] = true
 			}
-			for _, edge := range table.Targets {
-				if edge.Second && l.gives(edge) && reachable[edge.Table] {
-					reachable[name] = true
-					changed = true
-					break
+		}
+		for changed := len(holds) != 0; changed; {
+			changed = false
+			for name, table := range l {
+				if !holds[name] && slices.ContainsFunc(table.Targets, func(edge RowSecurityParent) bool {
+					return edge.Second && l.gives(edge) && holds[edge.Table]
+				}) {
+					holds[name], changed = true, true
 				}
 			}
+		}
+		for name := range holds {
+			reachable[name] = append(reachable[name], marker)
 		}
 	}
 	return reachable
 }
 
-func (l RowSecurityList) targetKeysOfRow(name string, copying, everyProject bool, read *stampSourceCache) ([]string, error) {
+func (l RowSecurityList) targetKeysOfRow(name string, copying bool, markers []string, read *stampSourceCache) ([]string, error) {
 	table := l[name]
 	if !table.HasTargets() {
 		return nil, nil
 	}
-	target, err := l.targetOfRow(name, copying, everyProject, read)
+	target, err := l.targetOfRow(name, copying, markers, read)
 	if err != nil {
 		return nil, err
 	}
@@ -471,8 +492,10 @@ func (l RowSecurityList) targetRowsFrom(name string, copied bool, read *stampSou
 		}
 		targets = append(targets, rows)
 	}
-	if !copied && table.EveryProjectWhen != "" {
-		targets = append(targets, "select '"+EveryProjectTarget+"'::text as project where ("+table.EveryProjectWhen+")")
+	if !copied {
+		for _, marker := range table.ownMarkers() {
+			targets = append(targets, "select '"+marker+"'::text as project where ("+table.markerWhen(marker)+")")
+		}
 	}
 	if len(targets) == 0 {
 		return "select null::text as project where false", nil
@@ -480,7 +503,7 @@ func (l RowSecurityList) targetRowsFrom(name string, copied bool, read *stampSou
 	return strings.Join(targets, " union all "), nil
 }
 
-func (l RowSecurityList) targetOfRow(name string, copying, everyProject bool, read *stampSourceCache) (string, error) {
+func (l RowSecurityList) targetOfRow(name string, copying bool, markers []string, read *stampSourceCache) (string, error) {
 	table := l[name]
 	live, err := l.targetRowsFrom(name, false, read)
 	if err != nil {
@@ -496,15 +519,22 @@ func (l RowSecurityList) targetOfRow(name string, copying, everyProject bool, re
 	}
 	targets := "(" + live + " union all " + copied + ") targets where targets.project is not null and targets.project <> ''"
 	pending := "not (" + l.liveTargetsReady(name, read) + ") or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (" + l.copiedSourcesReadyFrom(name, read) + "))"
-	if !everyProject {
-		if table.EachTarget {
-			return "case when " + pending + " then null::text[] else array(select distinct targets.project from " + targets + " order by targets.project) end", nil
-		}
-		return "case when " + pending + " then null::text else coalesce((select targets.project from " + targets + " order by targets.project limit 1), '') end", nil
+	reaches := func(marker string) string {
+		return "exists (select from " + targets + " and targets.project = '" + marker + "')"
 	}
-	hasMarker := "exists (select from " + targets + " and targets.project = '" + EveryProjectTarget + "')"
 	if table.EachTarget {
-		return "case when (" + pending + ") and not (" + hasMarker + ") then null::text[] else array(select distinct targets.project from " + targets + " order by targets.project) end", nil
+		if len(markers) != 0 {
+			marked := make([]string, len(markers))
+			for index, marker := range markers {
+				marked[index] = reaches(marker)
+			}
+			pending = "(" + pending + ") and not (" + strings.Join(marked, " or ") + ")"
+		}
+		return "case when " + pending + " then null::text[] else array(select distinct targets.project from " + targets + " order by targets.project) end", nil
 	}
-	return "case when " + hasMarker + " then '" + EveryProjectTarget + "'::text when " + pending + " then null::text else coalesce((select targets.project from " + targets + " order by targets.project limit 1), '') end", nil
+	first := ""
+	for _, marker := range markers {
+		first += "when " + reaches(marker) + " then '" + marker + "'::text "
+	}
+	return "case " + first + "when " + pending + " then null::text else coalesce((select targets.project from " + targets + " order by targets.project limit 1), '') end", nil
 }

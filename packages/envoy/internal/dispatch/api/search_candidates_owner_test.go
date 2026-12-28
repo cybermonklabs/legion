@@ -282,3 +282,44 @@ func TestAHiddenItemChangesNoCountAndNoListOfAKeywordSearch(t *testing.T) {
 		t.Errorf("a word that only the hidden issue holds answers %+v, and a word that none holds %+v; want one empty answer", held, absent)
 	}
 }
+
+// TestTheStoredTermsAreReadUnderTheCandidatesRule compares the rule that stands written out in dispatch_search_items_terms
+// with the one that the candidate statement builds. It takes the search's own filters out of the built statement, so a
+// condition that one of the two gains alone fails here.
+func TestTheStoredTermsAreReadUnderTheCandidatesRule(t *testing.T) {
+	t.Parallel()
+	_, database := newTestHandlerWithStore(t)
+	var body, built string
+	if err := database.Pool.QueryRow(t.Context(), `select prosrc, public.dispatch_search_items_statement('keyed', '', true, false)
+		from pg_proc where oid = 'public.dispatch_search_items_terms(tid[],text,jsonb)'::regprocedure`).Scan(&body, &built); err != nil {
+		t.Fatal(err)
+	}
+	conditions := func(name, statement, after string) string {
+		t.Helper()
+		_, found, ok := strings.Cut(strings.Join(strings.Fields(statement), " "), after)
+		if !ok {
+			t.Fatalf("%s does not hold %q:\n%s", name, after, statement)
+		}
+		return found
+	}
+	wrote := conditions("the function", body, "where s.ctid = any(items) and t.stamp = fingerprint and ")
+	rule := conditions("the candidate statement", built, "from public.search_items s where ")
+	for _, filter := range []string{
+		"(cardinality($3) = 0 or s.project_key = any($3))",
+		"($5 = '' or exists (select from public.issues i where i.key = s.issue_key and i.status = $5))",
+		"($6 = '' or s.author->>'id' = $6)",
+		"($7 is null or case when s.kind = 'issue' then (select i.updated_at from public.issues i where i.key = s.id) else s.written_at end >= $7)",
+		"($8 is null or case when s.kind = 'issue' then (select i.updated_at from public.issues i where i.key = s.id) else s.written_at end < $8)",
+		"s.ctid = any($9)",
+		"(cardinality($4) = 0 or (s.kind = any($4)) is true)",
+	} {
+		if held := strings.Count(rule, " and "+filter); held != 1 {
+			t.Fatalf("the candidate statement holds the filter %q %d times, want once", filter, held)
+		}
+		rule = strings.Replace(rule, " and "+filter, "", 1)
+	}
+	rule = strings.TrimSuffix(strings.Replace(rule, "$11->", "credential->", 1), " limit $12")
+	if wrote = strings.TrimSuffix(wrote, "; end"); wrote != rule {
+		t.Errorf("dispatch_search_items_terms reads under\n%s\nand the candidate statement under\n%s", wrote, rule)
+	}
+}
