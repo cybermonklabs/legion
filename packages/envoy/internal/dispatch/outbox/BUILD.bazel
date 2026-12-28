@@ -220,7 +220,7 @@ go_test(
     deadline = 300,  # keep
     embed = [":outbox"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     # The two shards can run in different CI legs. Time-sensitive cases still run serially in
     # outbox_alone_test, and outbox_expects_reply_test reuses the shards' compiled binary.
     shards = 2,  # keep
@@ -325,7 +325,7 @@ go_tagged_test(
     timeout = "short",
     of = "outbox_test",
     deadline = 60,
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     tag = "natslive",
     tags = [],
     tools = ["nats_servers"],
