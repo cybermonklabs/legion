@@ -6,6 +6,7 @@ package sessionpath
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -72,6 +73,13 @@ func HolderOf(person, service string) string {
 		return "service:" + service
 	}
 	return ""
+}
+
+// takesThePlaceOf reports whether holder goes into the row of a session that stored stands behind. A
+// session whose first token was its machine's is its person's once the person has signed in, and a
+// later token of the machine leaves it so.
+func takesThePlaceOf(holder, stored string) bool {
+	return holder != "" && (stored == "" || strings.HasPrefix(stored, "service:") && strings.HasPrefix(holder, "person:"))
 }
 
 // ReplacesLimit is how many names of replaced sessions count, the newest ones.

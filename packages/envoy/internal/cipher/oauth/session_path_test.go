@@ -239,6 +239,8 @@ func TestAnActorsAnswerAndTokenCarryItsPathAtEachMint(t *testing.T) {
 		status, _, body := f.post(t, "/actor-bindings/"+binding.ID+"/renew", nil, key)
 		return status, body
 	}
+	first, body := issue(t)
+	accessTokenOf(t, first, body)
 	for _, mint := range []struct {
 		name string
 		mint func(*testing.T) (int, map[string]any)
@@ -572,6 +574,67 @@ func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
 				t.Errorf("the token's answer = active %t with the records %+v, %v; want the live token's, %+v", answer.Active, answer.Records, err, want)
 			}
 		})
+	}
+}
+
+func TestAPersonsNextSessionStartsWhereTheOlderOneIsWhateverWayTheySignIn(t *testing.T) {
+	t.Parallel()
+	var paths sessionpath.Store
+	var rules sessionpath.Rules
+	f := newNarrowingFixture(t, func(c *oauth.Config) {
+		c.Exchange.PersonSignIns, c.DispatchSignIn = realSignIns(t), true
+		c.Paths.Tell = func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) { return paths.Tell(ctx, rules, r) }
+	})
+	paths = sessionpath.Store{Pool: f.pool, Schema: f.idOf(t, `select current_schema()`)}
+	signsIn := func(who string) func(*testing.T, *ecdsa.PrivateKey, string) url.Values {
+		return func(t *testing.T, _ *ecdsa.PrivateKey, session string) url.Values {
+			return signInForm(f.personToken(t, who, deviceAudience, true, signInDomain), f.machineToken(t, signInMachine, machineAudience, true), session)
+		}
+	}
+	type way struct {
+		name string
+		form func(t *testing.T, key *ecdsa.PrivateKey, session string) url.Values
+		want string
+	}
+	ways := []way{
+		{"a-sign-in-on-a-shared-machine", signsIn(person), "native"},
+		{"a-machine-login", func(t *testing.T, key *ecdsa.PrivateKey, session string) url.Values {
+			return exchangeForm(f.devBoxTokenOf(t, key, person, f.newCredential(t)), oauthwire.SubjectTokenTypeAccessToken, session)
+		}, "native"},
+		{"a-dispatch-sign-in", func(t *testing.T, key *ecdsa.PrivateKey, session string) url.Values {
+			return exchangeForm(f.signInToken(t, key, person, []string{oauthwire.ScopePerson}), oauthwire.SubjectTokenTypeAccessToken, session)
+		}, "native"},
+	}
+	start := func(t *testing.T, w way, session, replaces string) (path any, login sessionpath.Login) {
+		key := newKey(t)
+		form := w.form(t, key, session)
+		form.Set(oauthwire.FormPaths, "legacy native")
+		if replaces != "" {
+			form.Set(oauthwire.FormReplaces, replaces)
+		}
+		status, body := f.exchange(t, form, key)
+		answer := f.introspected(t, accessTokenOf(t, status, body))
+		return body["envoy_path"], sessionpath.Login{Session: session, Holder: sessionpath.HolderOf(answer.Person, answer.Service),
+			Told: sessionpath.Told{Path: sessionpath.Path(answer.Path.Path)}, Programs: bothPaths}
+	}
+	for i, older := range ways {
+		rules = sessionpath.Rules{Offer: sessionpath.Offered, NewSessions: sessionpath.Native}
+		olderSession := fmt.Sprintf("older-%d", i)
+		path, login := start(t, older, olderSession, "")
+		if path != "native" {
+			t.Fatalf("the older session of %s is told %v, want native", older.name, path)
+		}
+		if _, refused, err := paths.Admit(t.Context(), rules, login); err != nil || refused != nil {
+			t.Fatalf("the older session's first connection: refused %+v, %v", refused, err)
+		}
+		rules = sessionpath.Rules{Offer: sessionpath.Offered}
+		for j, next := range append(slices.Clone(ways), way{"another-persons-sign-in-on-the-same-machine", signsIn(otherPerson), "legacy"}) {
+			t.Run(older.name+"/then-"+next.name, func(t *testing.T) {
+				if path, _ := start(t, next, fmt.Sprintf("next-%d-%d", i, j), olderSession); path != next.want {
+					t.Errorf("the next session is told %v, want %s", path, next.want)
+				}
+			})
+		}
 	}
 }
 
