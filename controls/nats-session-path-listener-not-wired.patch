@@ -1,0 +1,16 @@
+# nats-session-path-listener-not-wired: the process gives its provider no read of the stored path, so each listener is answered that it is unknown.
+# package: ./cmd/cipherd/
+# must fail: TestTheListenerIsAnsweredThePathThatIsStoredNow/ses_on_legacy
+# must fail: TestTheListenerIsAnsweredThePathThatIsStoredNow/ses_moved
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -82,9 +82,6 @@
+ 		Tell: func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
+ 			return p.store.Tell(ctx, p.rules, r)
+ 		},
+-		Stored: func(ctx context.Context, session string) (string, error) {
+-			return p.store.Stored(ctx, p.rules, session)
+-		},
+ 		Offers:  p.rules.Offers,
+ 		Install: p.text,
+ 	}
