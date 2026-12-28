@@ -65,7 +65,7 @@ publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
 Before starting Dispatch with a caller-supplied bus, provision its notification stream and private-projects bucket, or start test `natsd` with `-envoy-stream -clickhouse-durable -private-projects` and wait for `natsd: provisioned ENVOY_NOTIFICATIONS`.
-On a stream without ClickHouse's consumer, which a listener creates, a Dispatch that stops waits 5 s for it.
+`-clickhouse-durable` creates ClickHouse's consumer, as a listener does: a Dispatch that stops waits for that consumer (`githubrateevents.ShutdownGrace`) where it is missing.
 `e2e/run-server.sh` serves this tree's web dist: `DISPATCH_E2E_WEB_DIST`, an absolute path or one from `packages/envoy`, which each Bazel browser target sets to its `//packages/dispatch:web_dist`, or `web/dist`, which `bun run e2e` builds, where that variable is unset or empty.
 Each of those builds is the test build, `bun run build:web:test` (`DISPATCH_TEST_HOOKS=1`, `web/vite.config.ts`), as is the acceptance image `e2e:deployed` runs against (`dispatch.acceptance.compose.yml`): its page reads out its query activity, which `expectQueriesSettled` and `expectNothingLater` (`e2e/traffic.ts`) wait on, and `e2e/load-settled.e2e.ts` fails on a build that reads none out. Build a dist by hand for a run with the same script.
 Every spec and the stubbed layer's file server read the same dist through `webDistOf("a")` in `e2e/harness-processes.ts`, and a `DISPATCH_E2E_SERVER_WEB_DIST` the harness hands one server takes its place for that server alone.
@@ -167,7 +167,7 @@ An existing listed table is always included, even when its creating version is n
 A missing table whose version is recorded, or whose creator is not unique, still fails with its name.
 
 Search reads `search_items`, which the server's search items worker fills from the live tables when the write's commit notifies it, at most one pass a second, so a write becomes searchable shortly after its commit, not at once.
-A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item for at most 5 s.
+A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item.
 The reset runs before every row by default, as the automatic fixture `freshDatabase`
 (`e2e/test.ts`). Three kinds of group run it once instead, each group overriding
 `freshDatabase` with no reset and resetting the database once in its `beforeAll`, before its
@@ -396,8 +396,9 @@ server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
 migrated database instead of migrating its own; a run with Dispatch B of another
 build, or an IAP pair, migrates at each server's boot as before. Where `DISPATCH_E2E_PG_TEMPLATE`
 names the archive of a prebuilt, migrated cluster (`:layout_postgres_template`), each stack unpacks that
-archive into its own directory, so a run neither creates a cluster nor migrates one: the layout shards, `e2e_embedder`,
-`e2e_firefox_alone`, the verified GitHub targets and the two `e2e_multiprocess_define_recovery_*` targets start so.
+archive into its own directory, so a run neither creates a cluster nor migrates one.
+In Bazel, every target whose `data` holds `:layout_postgres_template` starts so.
+The archive's write-ahead log has segments of 1 MiB, so no stack writes 16 MiB files that hold next to nothing.
 Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
@@ -1284,7 +1285,7 @@ its own workers at one.
 Run wall-clock tests with one worker so that other rows do not affect the readings.
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
-`e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`, `e2e/code-highlighting-timing.e2e.ts`, `e2e/deep-documents.e2e.ts`, `e2e/model-aid-latency.e2e.ts`, and `e2e/textarea-list-newline-timing.e2e.ts` read their own clocks and take the one worker from the command that runs them.
+`e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`, `e2e/deep-documents.e2e.ts`, and `e2e/model-aid-latency.e2e.ts` read their own clocks and take the one worker from the command that runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
@@ -2096,7 +2097,7 @@ What gives these rows the quiet machine is no longer the order they run in: it i
 worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row itself holds
 the run to that: its guard fails a measuring row in a run of more than one worker rather than
 reporting timing contaminated by those workers.
-`agent-workspace-budget.e2e.ts`, `e2e/code-highlighting-timing.e2e.ts`, `e2e/deep-documents.e2e.ts`, and `e2e/model-aid-latency.e2e.ts` read their own clocks.
+`agent-workspace-budget.e2e.ts`, `e2e/deep-documents.e2e.ts`, and `e2e/model-aid-latency.e2e.ts` read their own clocks.
 For those files, the refusal at the top of `e2e/playwright.config.ts` (`timingFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
@@ -2122,12 +2123,6 @@ conversation's wake after exercising the pane and subscription budget.
 `deep-documents.e2e.ts` also runs only in `chromium-alone`; its default one-sample run asserts
 the editor call bounds and records the first-screen and key-to-display p90s, and
 `DISPATCH_E2E_DEEP_SAMPLES=20` asserts their measured targets too.
-`textarea-list-newline-timing.e2e.ts` also runs only in `chromium-alone`: it times the newline
-key in each writing box on a text of the boxes' size, and the key's other rows run in `chromium`,
-in `textarea-list-continue.e2e.ts`.
-`code-highlighting-timing.e2e.ts` also runs only in `chromium-alone`: it times the first draw of
-a version of 20 Go code blocks against the same blocks with no info string, and the highlighting
-rows themselves run in `chromium`, in `code-highlighting.e2e.ts`.
 The clock projects select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and

@@ -82,6 +82,17 @@ for (const newlineKey of ["Enter", "Shift+Enter"] as const) {
   }
 }
 
+test("the newline key ends the list on the last of 32,000 characters of markers and blank lines", () => {
+  const block = "\n  *\n   > - -\n\ta\n\t1)";
+  const long = `* a${block.repeat(Math.ceil(32_000 / block.length))}`;
+  const field = markedBox(`${long}|`);
+  withCommands(field, (commands) => {
+    expect(textareaListNewline(newlinePress("Enter"), field, "Enter")).toBe(true);
+    expect(commands).toHaveLength(1);
+    expect(marked(field)).toBe(`${long.slice(0, -"\t1)".length)}\n|`);
+  });
+});
+
 async function withListBox(
   before: string,
   row: (field: HTMLTextAreaElement, user: UserEvent) => Promise<void>

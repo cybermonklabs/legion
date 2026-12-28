@@ -121,13 +121,11 @@ export const clockProjectNames: readonly string[] = [
 const clockSpecNames: readonly string[] = [
   "agent-workspace-budget",
   "agent-workspace-timing",
-  "code-highlighting-timing",
   "conversation-large",
   "deep-documents",
   "heavy-bodies",
   "model-aid-latency",
   "nested-directive",
-  "textarea-list-newline-timing",
 ];
 
 export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts$`);
