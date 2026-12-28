@@ -21,6 +21,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/persistence"
+
 	"github.com/sjawhar/envoy/agentloop"
 	_ "github.com/sjawhar/envoy/agentloop/protocols"
 	"github.com/sjawhar/envoy/clock"
@@ -270,6 +273,7 @@ func keptRewrite(t *testing.T) string {
 }
 
 type rewriteRigOptions struct {
+	persistence func(*store.Store) docs.VersionedStore
 	clock       clock.Clock
 	settle      time.Duration
 	deployment  string
@@ -322,7 +326,7 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle, relay: true,
 		defineBound: options.defineBound, logger: options.logger, buildCommit: options.buildCommit,
-		testHooks: options.testHooks,
+		testHooks: options.testHooks, browserPeers: options.persistence != nil, persistence: options.persistence,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
@@ -1552,18 +1556,187 @@ func rewriteDocument(holding string) string {
 
 func (rig *rewriteRig) uploadBlock(markdown string) string {
 	rig.t.Helper()
+	rig.postBlock(markdown)
+	return rig.awaitBlock()
+}
+
+func (rig *rewriteRig) postBlock(markdown string) {
+	rig.t.Helper()
 	response := agentRequest(rig.t, rig.handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/artifacts", map[string]any{
 		"name": "rollout.md", "content": markdown, "actor": map[string]any{"kind": "session", "id": askWriter},
 	}, "agent-token")
 	if response.Code != http.StatusCreated {
 		rig.t.Fatalf("the document with a decision block: %d %s", response.Code, response.Body.String())
 	}
+}
+
+func (rig *rewriteRig) awaitBlock() string {
+	rig.t.Helper()
 	var askID string
 	pollUntil(rig.t, 20*time.Second, "the decision block's ask", func() bool {
 		return rig.database.Pool.QueryRow(context.Background(), `
 			select id::text from asks where block_id is not null and issue_key = $1`, rig.issue).Scan(&askID) == nil
 	})
 	return askID
+}
+
+func (rig *rewriteRig) documentHead(id string) int64 {
+	rig.t.Helper()
+	var version int64
+	if err := rig.database.Pool.QueryRow(rig.t.Context(), `select max(version) from doc_updates
+		where artifact_id = (select block_artifact_id from asks where id = $1)`, id).Scan(&version); err != nil {
+		rig.t.Fatal(err)
+	}
+	return version
+}
+
+func TestRewriteOfAnIdenticalDecisionKeepsTheDocumentHead(t *testing.T) {
+	t.Parallel()
+	const marked = "Check **flag** before moving it."
+	rig := newRewriteRig(t, []string{"steer"}, modeltest.Rule{Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteJSON(t, marked, false,
+		option("Ship it", "Release it today."), option("Do not file", "Wait."))}})
+	id := rig.uploadBlock(strings.Replace(rewriteDocument("Wait."), rewriteQuestion, marked, 1))
+	before := rig.documentHead(id)
+	rig.rewrite(id)
+	rig.waitRewrite(id, model.RewriteRewritten)
+	if after := rig.documentHead(id); before != after || len(rig.edits(id)) != 1 {
+		t.Fatalf("identical Rewrite moved the document head from %d to %d or failed to record one ask edit", before, after)
+	}
+}
+
+type pendingRewriteStore struct {
+	*docs.PgVersioned
+	queued   chan string
+	release  chan struct{}
+	finished chan struct{}
+	refuse   bool
+}
+
+func (s *pendingRewriteStore) AppendRoomFlush(ctx context.Context, room string, flush *docs.RoomFlush, through uint64, credit *docs.UpdateCredit) (persistence.Version, error) {
+	s.queued <- room
+	defer close(s.finished)
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+	if s.refuse {
+		return 0, docs.ErrIssueClosed
+	}
+	return s.PgVersioned.AppendRoomFlush(ctx, room, flush, through, credit)
+}
+
+func (s *pendingRewriteStore) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, int, error) {
+	if s.refuse && len(updates) > 0 {
+		return 0, 0, docs.ErrIssueClosed
+	}
+	return s.PgVersioned.AppendRoomUpdatesTx(ctx, tx, room, flush, updates)
+}
+
+func TestRewriteAtAPendingBrowserEdit(t *testing.T) {
+	t.Parallel()
+	const plain, marked = "Check flag before moving it.", "Check **flag** before moving it."
+	for _, refuse := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refuse=%v", refuse), func(t *testing.T) {
+			t.Parallel()
+			pending := &pendingRewriteStore{queued: make(chan string, 1), release: make(chan struct{}), finished: make(chan struct{}), refuse: refuse}
+			release := sync.OnceFunc(func() { close(pending.release) })
+			defer release()
+			rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{
+				settle: time.Hour,
+				persistence: func(database *store.Store) docs.VersionedStore {
+					pending.PgVersioned = docs.NewPgVersioned(database)
+					return pending
+				},
+				rules: []modeltest.Rule{{Contains: rewriteMarker, Reply: modeltest.Reply{Text: rewriteJSON(t, marked, false,
+					option("Ship it", "Release it today."), option("Do not file", "Wait."))}}},
+			})
+			rig.postBlock(strings.Replace(rewriteDocument("Wait."), rewriteQuestion, plain, 1))
+			settleIssue(t, routedDocuments(t, rig.served), rig.issue)
+			id := rig.awaitBlock()
+			ctx := t.Context()
+			var artifact, block string
+			if err := rig.database.Pool.QueryRow(ctx, `select block_artifact_id::text, block_id from asks where id = $1`, id).Scan(&artifact, &block); err != nil {
+				t.Fatal(err)
+			}
+			service := routedDocuments(t, rig.served)
+			peer := connectBrowserPeer(t, service, artifact)
+			testcleanup.Add(t, peer.close)
+			typed, err := pmdoc.Parse(marked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			peer.edit(t, func(tree *pmdoc.Node) error {
+				for _, node := range tree.Children {
+					if node.Type == "ask" && node.ID() == block {
+						node.Children[0].Children = typed.Children[0].Children
+						return nil
+					}
+				}
+				return errors.New("the decision block is missing")
+			})
+			if room := testwait.Receive(t, "the browser edit to reach persistence", pending.queued); room != artifact {
+				t.Fatalf("queued the edit in %s, want %s", room, artifact)
+			}
+			waitForLiveText(t, service, artifact, marked)
+			before := rig.documentHead(id)
+			stored := func() string {
+				t.Helper()
+				loaded, err := pending.LoadDocument(ctx, artifact)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tree, err := pmdoc.Read(loaded.Doc.GetXmlFragment("prosemirror"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				markdown, err := pmdoc.Render(tree)
+				if err != nil {
+					t.Fatal(err)
+				}
+				question, err := docs.AskBlockQuestionMarkdown(markdown, block)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return question
+			}
+			if got := stored(); got != plain {
+				t.Fatalf("before Rewrite, stored %q while the live room held %q", got, marked)
+			}
+			rig.rewrite(id)
+			var state string
+			testwait.Until(t, "the pending edit's Rewrite to finish", func() (string, bool) {
+				state = rig.runRow(id).state
+				return state, state == model.RewriteFailed || state == model.RewriteRewritten
+			})
+			beforeRelease := stored()
+			committed := rig.documentHead(id)
+			release()
+			testwait.Receive(t, "the browser append to finish", pending.finished)
+			after := stored()
+			if refuse {
+				peer.awaitLetGo(t)
+			}
+			reader := connectBrowserPeer(t, service, artifact)
+			testcleanup.Add(t, reader.close)
+			visible, err := docs.AskBlockQuestionMarkdown(renderDocument(t, reader.doc), block)
+			if err != nil {
+				t.Fatal(err)
+			}
+			end := rig.documentHead(id)
+			t.Logf("state %s, stored before and after release %q / %q, new reader %q, document head %d / %d / %d", state, beforeRelease, after, visible, before, committed, end)
+			if visible != after || end != committed {
+				t.Fatal("a new browser reader and the committed document disagreed, or release advanced the head")
+			}
+			if refuse {
+				if state != model.RewriteFailed || committed != before || beforeRelease != plain || after != plain || len(rig.edits(id)) != 0 {
+					t.Fatal("the refused browser edit became a saved Rewrite")
+				}
+			} else if state != model.RewriteRewritten || committed != before+1 || beforeRelease != marked || after != marked || len(rig.edits(id)) != 1 {
+				t.Fatal("Rewrite did not commit the pending mark with the ask edit")
+			}
+		})
+	}
 }
 
 // A person's Rewrite of a decision block writes a new version of its document, through the one
