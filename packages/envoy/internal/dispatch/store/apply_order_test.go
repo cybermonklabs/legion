@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -73,8 +74,12 @@ func applyOrderPairs(base, head []pgmigrate.Migration) (pairs []applyOrderPair, 
 }
 
 type applyOrderResult struct {
-	pairs      []applyOrderPair
-	varying    runVaryingColumns
+	pairs   []applyOrderPair
+	varying runVaryingColumns
+	// replay replays one pair as the comparison does after a whole-set difference in rows, not in
+	// the schemas (replayApplyOrderPair with schemaMismatch false), with the whole set's
+	// run-varying columns and tables; nil where the comparison found no pair.
+	replay     func(context.Context, applyOrderPair) (applyOrderEvidence, error)
 	difference string
 }
 
@@ -167,17 +172,26 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 	}
 	differences = append(differences, appliedChecksumMismatches(t, ctx, fresh, "the fresh order's clone", freshFiles)...)
 
-	result.varying = runVaryingOf(t, ctx, deployed[0], deployed[1])
+	wholeTables, err := comparedTableNames(ctx, deployed[0].Pool)
+	if err != nil {
+		t.Fatalf("list the tables to read run-varying columns from: %v", err)
+	}
+	if result.varying, err = runVaryingOf(ctx, deployed[0], deployed[1], wholeTables); err != nil {
+		t.Fatal(err)
+	}
 	for _, table := range slices.Sorted(maps.Keys(result.varying)) {
 		for _, column := range slices.Sorted(maps.Keys(result.varying[table])) {
 			t.Logf("apply order: run-varying column %s.%s, compared on whether each value is null", table, column)
 		}
 	}
+	result.replay = func(ctx context.Context, pair applyOrderPair) (applyOrderEvidence, error) {
+		return replayApplyOrderPair(t, ctx, admin, seeded, head, pair, result.varying, wholeTables, false)
+	}
 	if difference := applyOrderDifference(t, ctx, deployed[0], fresh, result.varying); difference.summary != "" {
 		t.Logf("apply order: whole-set difference: %s", difference.summary)
 		schemaMismatch := difference.schemas != [2]string{}
 		report := divergentPair(t, ctx, pairs, difference, func(ctx context.Context, pair applyOrderPair) (applyOrderEvidence, error) {
-			return replayApplyOrderPair(t, ctx, admin, seeded, head, pair, result.varying, schemaMismatch)
+			return replayApplyOrderPair(t, ctx, admin, seeded, head, pair, result.varying, wholeTables, schemaMismatch)
 		})
 		differences = append(differences, report)
 	}
@@ -312,21 +326,18 @@ func migrateSubset(t *testing.T, ctx context.Context, store *Store, fsys fs.FS, 
 	return store.migrate(ctx, subset)
 }
 
-func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVaryingColumns {
-	t.Helper()
-	tables, err := comparedTableNames(ctx, first.Pool)
-	if err != nil {
-		t.Fatalf("list the tables to read run-varying columns from: %v", err)
-	}
-	multisets := func(store *Store, table string) map[string]string {
+// runVaryingOf names, among tables, the columns whose values differ between first and second, two
+// databases one order built from one seeded database (runVaryingColumns).
+func runVaryingOf(ctx context.Context, first, second *Store, tables []string) (runVaryingColumns, error) {
+	multisets := func(store *Store, table string) (map[string]string, error) {
 		rows, err := comparedRows(ctx, store.Pool, table, nil)
 		if err != nil {
-			t.Fatalf("read the columns of %s: %v", table, err)
+			return nil, fmt.Errorf("read the columns of %s: %w", table, err)
 		}
 		read, err := store.Pool.Query(ctx, `select e.key, md5(string_agg(e.value::text, E'\n' order by e.value::text collate "C"))
 			from (`+rows+`) r cross join lateral jsonb_each(to_jsonb(r)) e group by e.key`)
 		if err != nil {
-			t.Fatalf("read the values of each column of %s: %v", table, err)
+			return nil, fmt.Errorf("read the values of each column of %s: %w", table, err)
 		}
 		values := map[string]string{}
 		var column, digest string
@@ -334,16 +345,23 @@ func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVa
 			values[column] = digest
 			return nil
 		}); err != nil {
-			t.Fatalf("read the values of each column of %s: %v", table, err)
+			return nil, fmt.Errorf("read the values of each column of %s: %w", table, err)
 		}
-		return values
+		return values, nil
 	}
 	varying := runVaryingColumns{}
 	for _, table := range tables {
 		if table == versionTable {
 			continue
 		}
-		one, other := multisets(first, table), multisets(second, table)
+		one, err := multisets(first, table)
+		if err != nil {
+			return nil, err
+		}
+		other, err := multisets(second, table)
+		if err != nil {
+			return nil, err
+		}
 		columns := maps.Clone(one)
 		maps.Copy(columns, other)
 		for column := range columns {
@@ -358,13 +376,16 @@ func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVa
 			}
 		}
 	}
-	return varying
+	return varying, nil
 }
 
 type applyOrderEvidence struct {
 	summary string
 	schemas [2]string
 	tables  map[string][2]rowDigest
+	// learned is, of a replay, the run-varying columns of the tables its databases hold and the
+	// whole set's do not, read from a second database in the deployed order (replayApplyOrderPair).
+	learned runVaryingColumns
 }
 
 func applyOrderSchemaDifference(ctx context.Context, deployed, fresh *Store) (applyOrderEvidence, error) {
@@ -467,22 +488,32 @@ func divergentPair(t *testing.T, ctx context.Context, pairs []applyOrderPair, wh
 	return "The whole set differs and no pair reproduced the whole orders' difference: " + whole.summary
 }
 
-func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pair applyOrderPair, varying runVaryingColumns, schemaMismatch bool) (applyOrderEvidence, error) {
+// replayApplyOrderPair applies to two copies of the seeded database the migrations below pair's
+// base file and then the pair, in the deployed order and in the fresh one. With schemaMismatch,
+// it compares their schemas alone, and where those differ it applies the remaining migrations to
+// both and compares the schemas again. Otherwise it compares them as the whole set's databases are
+// compared, each column of varying, the whole set's run-varying columns, read on whether it is
+// null. A table the whole set's databases do not hold, as one a later migration drops, has no
+// column in varying, though a migration can fill it with now() as it fills one the whole set
+// holds: where the replay's deployed-order database holds such a table, a third copy, migrated in
+// the deployed order, names its run-varying columns (runVaryingOf), as the whole set's second
+// deployed clone names those of the tables it holds. A column of a table the whole set holds is
+// still read as the whole set reads it: a clock column a later migration drops or rewrites is
+// read by value.
+func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seeded string, head fs.FS, pair applyOrderPair, varying runVaryingColumns, wholeTables []string, schemaMismatch bool) (applyOrderEvidence, error) {
 	t.Helper()
 	added, merged := pair.added.Version, pair.base.Version
 	below := func(version int) bool { return version < merged && version != added }
 	throughAdded := func(version int) bool { return below(version) || version == added }
 	throughMerged := func(version int) bool { return below(version) || version == merged }
 	throughBoth := func(version int) bool { return throughMerged(version) || version == added }
-	var copies [2]struct {
+	type replayCopy struct {
 		name  string
 		store *Store
 	}
+	var copies []replayCopy
 	defer func() {
 		for _, copy := range copies {
-			if copy.name == "" {
-				continue
-			}
 			if err := dropApplyOrderReplayCopy(admin, copy.name, copy.store); err != nil {
 				t.Logf("apply order: drop replay database %s: %v", copy.name, err)
 				t.Cleanup(func() {
@@ -493,24 +524,32 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 			}
 		}
 	}()
-	for i := range copies {
+	open := func() (*Store, error) {
 		name, err := testdb.NewDatabaseName("dispatch_test")
 		if err != nil {
-			return applyOrderEvidence{}, err
+			return nil, err
 		}
-		copies[i].name = name
+		copies = append(copies, replayCopy{name: name})
 		if err := execOnReplayAdmin(ctx, admin, name,
 			"create database "+pgx.Identifier{name}.Sanitize()+" template "+pgx.Identifier{seeded}.Sanitize()+" strategy file_copy",
 			testdb.WithoutJIT(name)); err != nil {
-			return applyOrderEvidence{}, fmt.Errorf("create replay database: %w", err)
+			return nil, fmt.Errorf("create replay database: %w", err)
 		}
 		store, err := Open(ctx, testdb.DatabaseURL(admin, name))
 		if err != nil {
-			return applyOrderEvidence{}, fmt.Errorf("open replay database: %w", err)
+			return nil, fmt.Errorf("open replay database: %w", err)
 		}
-		copies[i].store = withTestDeadline(t, store)
+		copies[len(copies)-1].store = withTestDeadline(t, store)
+		return copies[len(copies)-1].store, nil
 	}
-	deployed, fresh := copies[0].store, copies[1].store
+	deployed, err := open()
+	if err != nil {
+		return applyOrderEvidence{}, err
+	}
+	fresh, err := open()
+	if err != nil {
+		return applyOrderEvidence{}, err
+	}
 	for _, step := range []struct {
 		store *Store
 		keep  func(int) bool
@@ -542,7 +581,36 @@ func replayApplyOrderPair(t *testing.T, ctx context.Context, admin url.URL, seed
 	if err != nil {
 		return applyOrderEvidence{}, err
 	}
-	return readApplyOrderDifference(ctx, deployed, fresh, held)
+	tables, err := comparedTableNames(ctx, deployed.Pool)
+	if err != nil {
+		return applyOrderEvidence{}, fmt.Errorf("list the replay's tables: %w", err)
+	}
+	unheld := slices.DeleteFunc(tables, func(table string) bool { return slices.Contains(wholeTables, table) })
+	var learned runVaryingColumns
+	if len(unheld) > 0 {
+		again, err := open()
+		if err != nil {
+			return applyOrderEvidence{}, err
+		}
+		for _, keep := range []func(int) bool{below, throughMerged, throughBoth} {
+			if err := migrateSubset(t, ctx, again, head, keep); err != nil {
+				return applyOrderEvidence{}, err
+			}
+		}
+		if learned, err = runVaryingOf(ctx, deployed, again, unheld); err != nil {
+			return applyOrderEvidence{}, err
+		}
+		for _, table := range slices.Sorted(maps.Keys(learned)) {
+			for _, column := range slices.Sorted(maps.Keys(learned[table])) {
+				t.Logf("apply order: replay of %s and %s: run-varying column %s.%s, of a table the whole set does not hold, compared on whether each value is null",
+					pair.added.Name, pair.base.Name, table, column)
+			}
+		}
+		maps.Copy(held, learned)
+	}
+	evidence, err := readApplyOrderDifference(ctx, deployed, fresh, held)
+	evidence.learned = learned
+	return evidence, err
 }
 
 const lockReplayCopySQL = "select pg_advisory_lock(hashtextextended('apply order replay:' || $1, 0))"
@@ -624,7 +692,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows:  []map[string]string{{"name": "'seed-group-1'"}, {"name": "'seed-group-2'"}},
 	},
 	"agent_read_tokens.scopes": {meets: "agent_read_tokens_scopes_check", literal: "'{read}'"},
-	"artifact_reviews.state":   {meets: "artifact_reviews_state_check", literal: "'approved'"},
 	"artifact_version_forms": {
 		meets: "artifact_version_forms_shape, a whole version's row, which records its schema version, and a delta row",
 		rows: []map[string]string{
@@ -668,11 +735,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"handed_back_reply_id": "null", "artifact_id": "null", "issue_key": "(select max(key) from issues)"},
 		},
 	},
-	"block_grammar_owed.kind":        {meets: "block_grammar_owed_kind_check", literal: "'comment'"},
 	"check_results.commit_sha":       {meets: "check_results_commit_sha_check", literal: seedCommitSHA},
 	"check_results.role":             {meets: "check_results_role_check", literal: "'tester'"},
-	"check_results.verdict":          {meets: "check_results_verdict_check", literal: "'pass'"},
-	"check_run_verdicts.conclusion":  {meets: "check_run_verdicts_conclusion_check", literal: "'success'"},
 	"check_state_sets.head_sha":      {meets: "check_state_sets_head_sha_check", literal: seedCommitSHA},
 	"check_state_serials.basis_owed": {meets: "the transaction that made an issue owe Verification repair", literal: "'1'::xid8"},
 	"check_state_serials.parent_verification_owed": {
@@ -680,9 +744,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		literal: "'1'::xid8",
 	},
 	"check_states.head_sha":  {meets: "check_states_head_sha_check", literal: seedCommitSHA},
-	"check_states.state":     {meets: "check_states_state_check", literal: "'yes'"},
 	"ci_event_parked.reason": {meets: "ci_event_parked_reason_check", literal: "'no_handler'"},
-	"ci_loss_recovery.phase": {meets: "ci_loss_recovery_phase_check", literal: "'waiting'"},
 	"ci_reconcile_passes": {
 		meets: "ci_reconcile_passes_outcome_check and ci_reconcile_passes_ended_with_an_outcome: an ended pass with its outcome, and one still running",
 		rows:  []map[string]string{{"outcome": "'complete'"}, {}},
@@ -691,13 +753,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "comment_blocks_check, a block at a position and a block removed",
 		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
 	},
-	"comment_deliveries.delivery": {meets: "comment_deliveries_delivery_check", literal: "'btw'"},
-	"comment_deliveries.state":    {meets: "comment_deliveries_state_check", literal: "'sent'"},
+	"comment_deliveries.state": {meets: "comment_deliveries_state_check", literal: "'sent'"},
 	"comment_fallback_copies": {
 		meets: "comment_fallback_copies_check, a session's copy or a target's, never both",
 		rows:  []map[string]string{{"target": "null"}, {"session_id": "'seed-session'"}},
 	},
-	"comment_mentions.delivery": {meets: "comment_mentions_delivery_check", literal: "'btw'"},
 	"comments": {
 		meets: "comments_one_owner, an issue's comment and an artifact's; comments_turn_value, a turn on a comment of an ask",
 		rows: []map[string]string{
@@ -709,7 +769,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "component_depends_kind_check: a build edge, and an edge with a null kind, as every edge stored before the kinds holds",
 		rows:  []map[string]string{{"kind": "'build'"}, {}},
 	},
-	"core_outage_effects.operation":        {meets: "core_outage_effects_operation_check", literal: "'join'"},
 	"dashboard_builds.owner_lock_protocol": {meets: "dashboard_builds_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"definitions": {
 		meets: "definitions_one_subject, document subjects; the second row's artifact named here since the seed leaves nullable columns null",
@@ -718,24 +777,17 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
-	"delivery_intents.post_kind":   {meets: "delivery_intents_post_kind_check", literal: "'comment'"},
-	"delivery_intents.reason":      {meets: "delivery_intents_reason_check", literal: "'mention'"},
-	"delivery_intents.state":       {meets: "delivery_intents_state_check", literal: "'pending'"},
 	"delivery_run_jobs.conclusion": {meets: "delivery_run_jobs_conclusion_check", literal: "'success'"},
 	"delivery_runs.conclusion":     {meets: "delivery_runs_conclusion_check", literal: "'success'"},
-	"delivery_runs.kind":           {meets: "delivery_runs_kind_check", literal: "'deploy'"},
 	"delivery_settings": {
 		meets: "delivery_settings_singleton_check, one row; delivery_settings_production_job_names_check, at least one job",
 		rows:  []map[string]string{{"production_job_names": "'{deploy}'"}},
 	},
-	"deploys.commit_sha":            {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
-	"deploys.image_digest":          {meets: "deploys_image_digest_check", literal: "'sha256:' || repeat('0', 64)"},
-	"deploys.program":               {meets: "deploys_program_check", literal: "'dispatch'"},
-	"deploys.source":                {meets: "deploys_source_check", literal: "'route'"},
-	"design_gates.step":             {meets: "design_gates_step_check", literal: "'spec'"},
-	"embedding_window_states.kind":  {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
-	"embeddings.kind":               {meets: "embeddings_kind_check", literal: "'issue'"},
-	"embeddings_write_counts.class": {meets: "embeddings_write_counts_class_check", literal: "'insert'"},
+	"deploys.commit_sha":   {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
+	"deploys.image_digest": {meets: "deploys_image_digest_check", literal: "'sha256:' || repeat('0', 64)"},
+	"deploys.program":      {meets: "deploys_program_check", literal: "'dispatch'"},
+	"deploys.source":       {meets: "deploys_source_check", literal: "'route'"},
+	"design_gates.step":    {meets: "design_gates_step_check", literal: "'spec'"},
 	"events": {
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},
@@ -757,12 +809,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"github_repository_visibility.visibility": {meets: "github_repository_visibility_visibility_check", literal: "'PUBLIC'"},
-	"going_plan_rows.state":                   {meets: "going_plan_rows_state_check", literal: "'waiting'"},
 	"going_plans": {
 		meets: "going_plans_approver_check, a sign-in approver with the generation and expiry the seed writes, and a plan with no approver",
 		rows:  []map[string]string{{"approver_kind": "'sign_in'"}, {}},
 	},
-	"going_plans.state": {meets: "going_plans_state_check", literal: "'waiting'"},
 	"going_request_posts": {
 		meets: "going_request_posts_one_post, a comment's post and a message's",
 		rows: []map[string]string{
@@ -777,8 +827,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"going_runs.mode":       {meets: "going_runs_mode_check", literal: "'ask'"},
 	"going_runs.state":      {meets: "going_runs_state_check", literal: "'queued'"},
 	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
-	"issue_components.mode": {meets: "issue_components_mode_check and issue_components_check", literal: "'explicit'"},
-	"issue_filings.class":   {meets: "issue_filings_class_check", literal: "'in_tree_at_design'"},
 	"issue_links": {
 		meets: "issue_links_check, an issue blocked by another",
 		rows: []map[string]string{
@@ -786,7 +834,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"target_key": "(select min(key) from issues)"},
 		},
 	},
-	"issue_links.kind":        {meets: "issue_links_kind_check", literal: "'blocked_by'"},
 	"issue_role_holders.role": {meets: "issue_role_holders_role_check", literal: "'implementer'"},
 	"issues": {
 		meets: "issues_key_has_project_prefix, a key that begins with the key of the project the seed's key gives its row",
@@ -799,21 +846,16 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"message_id": "(select id from messages order by id limit 1)"},
 		},
 	},
-	"kept_delivery_expiries.post_kind": {meets: "kept_delivery_expiries_post_kind_check", literal: "'comment'"},
-	"kept_delivery_forwards.post_kind": {meets: "kept_delivery_forwards_post_kind_check", literal: "'comment'"},
 	"legion_reads": {
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
-	"merge_bot_merges.action":       {meets: "merge_bot_merges_action_check", literal: "'merge'"},
-	"merge_bot_merges.refused_kind": {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
-	"merge_bot_outcomes.kind":       {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
 
+	"merge_bot_merges.refused_kind":                {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
 	"merge_bot_pull_request_claims.body_issue_key": {meets: "merge_bot_pull_request_claims_body_issue_key_check", literal: "'ACME-1'"},
 
-	"merge_bot_queue_actions.action": {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
-	"merge_bot_run_causes.verdict":   {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
-	"merge_bot_stagings.members":     {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
+	"merge_bot_run_causes.verdict": {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
+	"merge_bot_stagings.members":   {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
 	"merge_group_cancel_calls": {
 		meets: "merge_group_cancel_calls_state_check, merge_group_cancel_calls_check, " +
 			"merge_group_cancel_calls_check1 and merge_group_cancel_calls_check2, an answered call and one still attempting",
@@ -834,8 +876,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "merge_window_decisions_verdict_check, a verdict of held, free or unread",
 		rows:  []map[string]string{{"verdict": "'held'"}, {"verdict": "'free'"}},
 	},
-	"merge_window_label_writes.action":  {meets: "merge_window_label_writes_action_check", literal: "'add'"},
-	"merge_window_label_writes.outcome": {meets: "merge_window_label_writes_outcome_check", literal: "'written'"},
 	"merge_window_stack_lending": {
 		meets: "merge_window_stack_lending_check, whose lower layer and lender are different pull requests, " +
 			"where the seed gives every integer column of a row the row's own number",
@@ -844,7 +884,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"lender_pr": "102"},
 		},
 	},
-	"merge_window_verdicts.conclusion": {meets: "merge_window_verdicts_conclusion_check", literal: "'success'"},
 	"message_blocks": {
 		meets: "message_blocks_check, a block at a position and a block removed",
 		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
@@ -858,8 +897,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{},
 		},
 	},
-	"message_deliveries.delivery": {meets: "message_deliveries_delivery_check", literal: "'btw'"},
-	"message_deliveries.state":    {meets: "message_deliveries_state_check", literal: "'sent'"},
+	"message_deliveries.state": {meets: "message_deliveries_state_check", literal: "'sent'"},
 	"messages": {
 		meets: "messages_issue_or_target, an issue's message and a target's",
 		rows:  []map[string]string{{}, {"target": "'seed-target'"}},
@@ -876,7 +914,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "outbox_role_copy_expiries_outcome_check and outbox_role_copy_expiries_check: a settled copy with its outcome, and one unsettled",
 		rows:  []map[string]string{{"outcome": "'kept'"}, {}},
 	},
-	"outbox_role_undelivered_notes.reason": {meets: "outbox_role_undelivered_notes_reason_check", literal: "'expired'"},
 	"post_body_history": {
 		meets: "post_body_history_one_owner, a comment's history and a message's",
 		rows: []map[string]string{
@@ -891,10 +928,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"own": "false", "inherited": "true"},
 		},
 	},
-	"project_access.principal_kind":         {meets: "project_access_principal_kind_check", literal: "'person'"},
 	"project_privacy_preparations.revision": {meets: "project_privacy_preparations_revision_check", literal: "1"},
-	"project_privacy_preparations.state":    {meets: "project_privacy_preparations_state_check", literal: "'preparing'"},
-	"project_privacy_acks.held":             {meets: "project_privacy_acks_held_check", literal: "'held'"},
 	"project_rank_orders.rank_order":        {meets: "project_rank_orders_rank_order_check", literal: "'priority_first'"},
 	"projects": {
 		meets: "projects_key_check, a key of capitals, unique as the key",
@@ -908,9 +942,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"rule": "'idle'", "idle_since": "'2026-01-03 00:00:00+00'"},
 		},
 	},
-	"pull_request_heads.state":       {meets: "pull_request_heads_state_check", literal: "'open'"},
-	"pull_request_reads_owed.reason": {meets: "pull_request_reads_owed_reason_check", literal: "'failure'"},
-	"pull_request_reviews.state":     {meets: "pull_request_reviews_state_check", literal: "'APPROVED'"},
 	"question_owner_revisions": {
 		meets: "question_owner_revisions_one_owner, an issue's revision and an artifact's",
 		rows: []map[string]string{
@@ -918,12 +949,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"issue_key": "null", "artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
-	"refs_decisions_forms_owed.kind":      {meets: "refs_decisions_forms_owed_kind_check", literal: "'comment'"},
-	"refs_decisions_forms_seed_owed.kind": {meets: "refs_decisions_forms_seed_owed_kind_check", literal: "'comment'"},
-	"refs_one_source_owed.kind":           {meets: "refs_one_source_owed_kind_check", literal: "'comment'"},
-	"refs_one_source_seed_owed.kind":      {meets: "refs_one_source_seed_owed_kind_check", literal: "'comment'"},
-	"refs_result_forms_owed.kind":         {meets: "refs_result_forms_owed_kind_check", literal: "'comment'"},
-	"refs_store_forms_owed.kind":          {meets: "refs_store_forms_owed_kind_check", literal: "'comment'"},
 	"related_checks": {
 		meets: "related_checks_check, an issue's check; related_checks_check1 and related_checks_check2, of no ask and no block; " +
 			"related_checks_check3 and related_checks_search_check, one made with its search and one not made with its reason",
@@ -941,17 +966,11 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "route_roster_id_check, one row; route_roster_session_projects_sync reads its sessions as an array",
 		rows:  []map[string]string{{"sessions": "'[]'"}},
 	},
-	"search_items.kind":                     {meets: "search_items_kind_check", literal: "'issue'"},
-	"search_records.fallback_reason":        {meets: "search_records_fallback_reason_check", literal: "'no_embedder'"},
-	"search_records.source":                 {meets: "search_records_source_check", literal: "'/api/v1/search'"},
-	"search_records.status":                 {meets: "search_records_status_check", literal: "'ok'"},
-	"search_term_totals.snapshot":           {meets: "the type pg_snapshot, which the seed has no rule for", literal: "pg_current_snapshot()"},
-	"search_text_versions.body_from":        {meets: "search_text_versions_body_from_check", literal: "'row'"},
-	"search_text_versions.kind":             {meets: "search_text_versions_kind_check", literal: "'issue'"},
-	"search_text_versions_spec.spec_vector": {meets: "search_text_versions_spec_spec_vector_check", literal: "'row'"},
-	"server_processes.owner_lock_protocol":  {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
-	"spec_check_results.commit_sha":         {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
-	"spec_check_results.verdict":            {meets: "spec_check_results_verdict_check", literal: "'pass'"},
+	"search_records.fallback_reason":       {meets: "search_records_fallback_reason_check", literal: "'no_embedder'"},
+	"search_term_totals.snapshot":          {meets: "the type pg_snapshot, which the seed has no rule for", literal: "pg_current_snapshot()"},
+	"search_text_versions.body_from":       {meets: "search_text_versions_body_from_check", literal: "'row'"},
+	"server_processes.owner_lock_protocol": {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
+	"spec_check_results.commit_sha":        {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
 	"spec_check_run_reads": {
 		meets: "spec_check_run_reads_outcome_check; spec_check_run_reads_reason, a refused read with its reason and no " +
 			"results, and a recorded one with neither",
@@ -983,9 +1002,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"source_issue_key": "(select max(key) from issues)"},
 		},
 	},
-	"write_suggestions.role":        {meets: "write_suggestions_role_check", literal: "'related'"},
-	"write_suggestions.source_kind": {meets: "write_suggestions_source_kind_check", literal: "'issue'"},
-	"writing_check_events.outcome":  {meets: "writing_check_events_outcome_check", literal: "'rewrite_requested'"},
+	"writing_check_events.outcome": {meets: "writing_check_events_outcome_check", literal: "'rewrite_requested'"},
 }
 
 type seedTable struct {
@@ -1002,6 +1019,7 @@ type seedColumn struct {
 	typeName, category string
 	sqlType            string
 	maxLength, typmod  int
+	listed             []string
 }
 
 type seedForeignKey struct {
@@ -1110,7 +1128,55 @@ func seedTables(ctx context.Context, conn *pgx.Conn) (map[string]*seedTable, err
 	}); err != nil {
 		return nil, fmt.Errorf("read the insert triggers of the tables to seed: %w", err)
 	}
+	checks, err := conn.Query(ctx, `select c.conrelid::regclass::text, a.attname::text, quote_ident(a.attname), pg_get_expr(c.conbin, c.conrelid)
+		from pg_constraint c
+		join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
+		where c.contype = 'c' and cardinality(c.conkey) = 1
+		order by c.conname`)
+	if err != nil {
+		return nil, fmt.Errorf("read the check constraints of the tables to seed: %w", err)
+	}
+	var name, quoted, expression string
+	if _, err := pgx.ForEachRow(checks, []any{&table, &name, &quoted, &expression}, func() error {
+		listed, ok := checkListed(quoted, expression)
+		if !ok || tables[table] == nil {
+			return nil
+		}
+		for i := range tables[table].columns {
+			column := &tables[table].columns[i]
+			if column.name != name || (column.typeName != "text" && column.typeName != "varchar") {
+				continue
+			}
+			if column.maxLength > 0 {
+				listed = slices.DeleteFunc(listed, func(value string) bool { return len([]rune(value)) > column.maxLength })
+			}
+			if column.listed == nil {
+				column.listed = listed
+			} else {
+				column.listed = slices.DeleteFunc(column.listed, func(value string) bool { return !slices.Contains(listed, value) })
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the check constraints of the tables to seed: %w", err)
+	}
 	return tables, nil
+}
+
+func checkListed(column, expression string) ([]string, bool) {
+	const literal = `'(?:[^']|'')*'::(?:text|character varying(?:\(\d+\))?)`
+	list := literal + `(?:, ` + literal + `)*`
+	subject := `(?:` + regexp.QuoteMeta(column) + `|\(` + regexp.QuoteMeta(column) + `\)::text)`
+	form := regexp.MustCompile(`^\(` + subject + ` = (` + literal + `|ANY \((?:ARRAY\[` + list + `\]|\(ARRAY\[` + list + `\]\)::text\[\])\))\)$`)
+	match := form.FindStringSubmatch(expression)
+	if match == nil {
+		return nil, false
+	}
+	var listed []string
+	for _, quotedValue := range regexp.MustCompile(`'((?:[^']|'')*)'`).FindAllStringSubmatch(match[1], -1) {
+		listed = append(listed, strings.ReplaceAll(quotedValue[1], "''", "'"))
+	}
+	return listed, true
 }
 
 func seedEntryRows(table string) ([]map[string]string, bool) {
@@ -1353,6 +1419,10 @@ func seedInsert(table *seedTable, row map[string]string, ordinal int, parentRows
 			value(column, parents[min(ordinal, len(parents))-1][slices.Index(key.columns, column.name)])
 			continue
 		}
+		if len(column.listed) > 0 {
+			value(column, column.listed[0])
+			continue
+		}
 		text, err := seedTypeValue(table.name, column, ordinal)
 		if err != nil {
 			return "", nil, err
@@ -1517,10 +1587,11 @@ func requireNoSeedLine(t *testing.T, lines []string, text string) {
 // or writes: an empty table hides an order difference, an `insert … select` from it among them.
 // The test fails naming each table the seed leaves with no row, with the constraint, trigger or
 // type that refused it. A table that already holds rows when the seed reaches it, rows its
-// migration or a trigger wrote, needs no entry in applyOrderSeedValues, and nor does a later row
-// that the table's own unique or check constraint refuses, which the seed drops; a pull request
-// whose table, constraint, trigger or column type refuses any other row, and so leaves a table
-// with no row, adds its entry (seedEveryTable, seedRows). The crafted rows hold the seed to its
+// migration or a trigger wrote, needs no entry in applyOrderSeedValues, nor does a text column
+// whose own check lists the values it allows, which the seed reads (checkListed), nor a later row that
+// the table's own unique or check constraint refuses, which the seed drops; a pull request whose
+// table, constraint, trigger or column type refuses any other row, and so leaves a table with no
+// row, adds its entry (seedEveryTable, seedRows). The crafted rows hold the seed to its
 // rules on tables of their own, each in an empty database and named by no entry, so each refusal
 // comes from the crafted tables themselves.
 func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
@@ -1598,6 +1669,40 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			"the constraint is seed_probe_first_check_n_check")
 		requireSeedRows(t, store, map[string]int{"seed_probe_first_check": 0})
 		requireNoSeedLine(t, lines, "seed_probe_first_check drops")
+	})
+
+	t.Run("a text column whose check lists its values takes the first of them with no entry", func(t *testing.T) {
+		t.Parallel()
+		store, _, seeded := seedProbe(t, `create table seed_probe_listed (
+			state text not null check (state in ('waiting', 'done')),
+			kind varchar(16) not null check (kind in ('short', 'long')),
+			width varchar(4) not null check (width in ('impossible', 'seed')),
+			mode text not null check (mode = 'only'),
+			"rate'code'raw" text not null check ("rate'code'raw" in ('good')),
+			level text not null check (level in ('low', 'mid', 'high')) check (level in ('top', 'high', 'mid')),
+			note text not null check (note in ('it''s', 'its')))`)
+		if seeded != nil {
+			t.Errorf("the seed refuses: %v", seeded)
+		}
+		read, err := store.Pool.Query(context.Background(), `select array[state, kind, width, mode, "rate'code'raw", level, note] from seed_probe_listed`)
+		if err != nil {
+			t.Fatalf("read the seeded rows: %v", err)
+		}
+		rows, err := pgx.CollectRows(read, pgx.RowTo[[]string])
+		if err != nil {
+			t.Fatalf("read the seeded rows: %v", err)
+		}
+		want := []string{"waiting", "short", "seed", "only", "good", "mid", "it's"}
+		if len(rows) != 2 || !slices.Equal(rows[0], want) || !slices.Equal(rows[1], want) {
+			t.Errorf("the seed wrote %q, want two rows of %q", rows, want)
+		}
+	})
+
+	t.Run("a list check on a column that is not text is not read", func(t *testing.T) {
+		t.Parallel()
+		store, _, seeded := seedProbe(t, "create table seed_probe_listed_numeric (code numeric(2,0) not null check (code::text in ('2', '1.00')))")
+		requireSeedError(t, seeded, "seed_probe_listed_numeric refuses the seed in its row 1: ", "the constraint is seed_probe_listed_numeric_code_check")
+		requireSeedRows(t, store, map[string]int{"seed_probe_listed_numeric": 0})
 	})
 
 	for _, refused := range []struct {
@@ -2413,6 +2518,10 @@ func TestTheApplyOrderTestKeepsFindingOrderWithinALens(t *testing.T) {
 }
 
 // TestTheApplyOrderTestReportsTheWholeSetDifference checks that a replay cannot replace unrelated evidence.
+// receipt copies t's n at 0006 and 0007 drops it, so the replay of 0002 and 0006 alone sees it
+// differ, 2 in the deployed order and 3 in the fresh one. That is an order difference, which the
+// replay reads by value; a clock value there it would read on whether it is null
+// (replayApplyOrderPair), and see no difference.
 func TestTheApplyOrderTestReportsTheWholeSetDifference(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -2435,8 +2544,8 @@ func TestTheApplyOrderTestReportsTheWholeSetDifference(t *testing.T) {
 			base := map[string]string{
 				"0001_t.up.sql":      "create table t (n integer not null)",
 				"0005_double.up.sql": "update t set n = 2 * n",
-				"0006_receipt.up.sql": `create table receipt (id bigint not null);
-					insert into receipt values (txid_current())`,
+				"0006_receipt.up.sql": `create table receipt (n integer not null);
+					insert into receipt select n from t`,
 				"0007_drop_receipt.up.sql": "drop table receipt",
 			}
 			wantDeployed, wantFresh := 3, 4
@@ -2453,6 +2562,68 @@ func TestTheApplyOrderTestReportsTheWholeSetDifference(t *testing.T) {
 				fmt.Sprintf("t: row 1 of its rows in the order of their text is (%d) in the deployed order and (%d) in the fresh order", wantDeployed, wantFresh))
 			if strings.Contains(result.difference, "the rows of receipt differ") {
 				t.Errorf("a replay-only difference replaced the whole-set evidence: %s", result.difference)
+			}
+		})
+	}
+}
+
+// A table a later migration drops has no column among the whole set's run-varying ones, so a
+// replay that still holds it reads its clock column by value unless the replay names that column
+// itself. Here the base's 0003 doubles t and records it in f, a row in the shape of
+// search_items_bm25_fill with completed_at = now() (20261213152844), and 0004 drops f
+// (20261217064910); the head adds n + 1 at 0002. The whole set differs on t alone, 3 in the
+// deployed order and 4 in the fresh one, and the replay of 0002 and 0003 reproduces it, with
+// f.completed_at, and only it, read on whether it is null. The control copies t's n into f, a real
+// order difference in another column of f: the replay reports f's row by that column, and no
+// pair reproduces the whole set's difference.
+func TestTheApplyOrderTestReplayReadsAClockColumnOfATableTheSetDrops(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, fillN, wantEvidence, wantReplay string
+	}{
+		{
+			name:         "a clock column alone",
+			fillN:        "null",
+			wantEvidence: "the pair 0002_increment.up.sql and 0003_fill.up.sql reproduces the whole-set difference",
+		},
+		{
+			name:         "control: an order difference in another column",
+			fillN:        "(select n from t)",
+			wantEvidence: "no pair reproduced the whole orders' difference",
+			wantReplay:   "f: row 1 of its rows in the order of their text is (t,2,t,f) in the deployed order and (t,4,t,f) in the fresh order",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			base := map[string]string{
+				"0001_t.up.sql": "create table t (n integer not null)",
+				"0003_fill.up.sql": `update t set n = 2 * n;
+					create table f (singleton boolean primary key default true check (singleton), n integer,
+						done boolean not null, completed_at timestamptz);
+					insert into f (n, done, completed_at) values (` + test.fillN + `, true, now())`,
+				"0004_drop_fill.up.sql": "drop table f",
+			}
+			result := compareApplyOrders(t, t.Context(), craftedSet(base),
+				craftedSet(base, map[string]string{"0002_increment.up.sql": "update t set n = n + 1"}),
+				seedStatements("insert into t (n) values (1)"), nil)
+			requirePairs(t, result, [2]string{"0002_increment.up.sql", "0004_drop_fill.up.sql"},
+				[2]string{"0002_increment.up.sql", "0003_fill.up.sql"})
+			requireDifferenceNames(t, result, test.wantEvidence,
+				"t: row 1 of its rows in the order of their text is (3) in the deployed order and (4) in the fresh order")
+
+			replay, err := result.replay(t.Context(), result.pairs[1])
+			if err != nil {
+				t.Fatalf("replay 0002 and 0003: %v", err)
+			}
+			if want := (runVaryingColumns{"f": {"completed_at": true}}); !maps.EqualFunc(replay.learned, want, maps.Equal) {
+				t.Errorf("the replay of 0002 and 0003 reads %v on whether each value is null, want %v", replay.learned, want)
+			}
+			if test.wantReplay == "" {
+				if _, differs := replay.tables["f"]; differs {
+					t.Errorf("the replay of 0002 and 0003 reports f, whose orders differ only in completed_at's clock: %s", replay.summary)
+				}
+			} else if !strings.Contains(replay.summary, test.wantReplay) {
+				t.Errorf("the replay of 0002 and 0003 reports:\n%s\nwant it to name %q", replay.summary, test.wantReplay)
 			}
 		})
 	}
@@ -2682,9 +2853,16 @@ func TestTheApplyOrderTestWaitsForCloneCreationBeforeDropping(t *testing.T) {
 // Both sides leave out the set's baselines (pgmigrate.WithoutBaselines): its subject is one pair of
 // ordinary files, and a base that lacks a file a baseline covers is a set Load refuses, while a
 // baseline in the head alone would be one more added migration, paired with every file above it.
+// The test then replays the pair of that migration and 20261213152844_search_items_bm25_counts,
+// as a comparison that found a whole-set difference would: the file writes
+// search_items_bm25_fill.completed_at with now() where search_items is empty, as it is in each
+// replay database, and 20261217064910 drops the table, so the whole set's run-varying columns do
+// not name it. The replay names that column, and no other of the table, and finds both orders
+// equal.
 func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {
 	t.Parallel()
 	const added, addedVersion = "20261125163551_asks_node_index.up.sql", 20261125163551
+	const fill = "20261213152844_search_items_bm25_counts.up.sql"
 	set := pgmigrate.WithoutBaselines(migrationFiles, "migrations")
 	base := migrationSubset(t, set, func(version int) bool { return version != addedVersion })
 	result := compareApplyOrders(t, context.Background(), base, set, seedEveryTable(t.Logf), nil)
@@ -2697,6 +2875,21 @@ func TestTheApplyOrderTestAgreesOnARealPairOfTheSet(t *testing.T) {
 	requirePairs(t, result, want...)
 	if result.difference != "" {
 		t.Error(result.difference)
+	}
+
+	at := slices.IndexFunc(result.pairs, func(pair applyOrderPair) bool { return pair.base.Name == fill })
+	if at < 0 {
+		t.Fatalf("no pair of %s and %s", added, fill)
+	}
+	replay, err := result.replay(t.Context(), result.pairs[at])
+	if err != nil {
+		t.Fatalf("replay %s and %s: %v", added, fill, err)
+	}
+	if got, want := replay.learned["search_items_bm25_fill"], map[string]bool{"completed_at": true}; !maps.Equal(got, want) {
+		t.Errorf("the replay of %s and %s reads the columns %v of search_items_bm25_fill on whether each value is null, want %v", added, fill, got, want)
+	}
+	if replay.summary != "" {
+		t.Errorf("the replay of %s and %s differs: %s", added, fill, replay.summary)
 	}
 }
 

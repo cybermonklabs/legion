@@ -163,6 +163,8 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 			fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
+				case r.URL.Path == "/repos/acme/widgets":
+					_, _ = fmt.Fprint(w, `{"full_name":"acme/widgets","default_branch":"main"}`)
 				case strings.Contains(r.URL.Path, "/rulesets/"):
 					_, _ = fmt.Fprint(w, `{}`)
 				case strings.Contains(r.URL.Path, "/contents/"):
@@ -189,6 +191,7 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 				args = append(args, "--run", "101", "--sha", fixture.ExpectedSHA)
 			case "required-set":
 				args = append(args, "--profile", "cutover", "--before", filepath.Join("testdata", "required-set", "profile-cutover.json"))
+				args = append(args, legionRequiredSetFlags()...)
 			}
 			var stdout, stderr bytes.Buffer
 			if code := run(t.Context(), args, &stdout, &stderr); code != 3 || strings.Contains(stdout.String(), "PASS") {

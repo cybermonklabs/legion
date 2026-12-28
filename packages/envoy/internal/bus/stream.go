@@ -46,7 +46,7 @@ const (
 	// names no listener and does not route delivery.
 	InterestBucket = "envoy_interests"
 	// RoleClaimBucket holds each role lane's claim, its holder session, keyed by role
-	// (internal/store).
+	// (internal/store). The two records under RoleGroupKeys belong beside the claims.
 	RoleClaimBucket = "envoy_roles"
 	// SessionBucket holds each live session's registration, keyed by session id
 	// (internal/session).
@@ -135,6 +135,17 @@ const (
 	RoleLeaseDroppedRebuiltKeys = "$KV." + RoleLeasesBucket + ".dropped.rebuilt.>"
 	RoleLeaseHoldBarrierKey     = "$KV." + RoleLeasesBucket + ".hold.barrier"
 	RoleLeaseAccountsMovedKey   = "$KV." + RoleLeasesBucket + ".accounts.moved"
+)
+
+// The keys in RoleClaimBucket of the two records that say who serves a role, the listener or the role
+// service (internal/roles, Group). Nothing in this build writes or reads them. RoleGroupKeys is the
+// subject filter of both and matches no claim: once a record exists, a scan of the claims has to pass
+// over what it matches. A missing record counts as one that says moving. Without RoleGroupSmall no role
+// at all is served, since only its list says which group a role is in.
+const (
+	RoleGroupSmall = "group.small"
+	RoleGroupRest  = "group.rest"
+	RoleGroupKeys  = "group.*"
 )
 
 // ListenerBuckets reports the KV buckets envoy-listener opens, in the order its NATS grant lists
@@ -290,8 +301,8 @@ const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // The writer hold's two stream barriers: the message the held operator stores in the notification
 // stream, and the one it stores in the mailbox stream, each to mark where the hold began. Only the
-// held operator publishes either (packages/envoy/natsgrant, operatorHeldRows), and every grant
-// built on the listener grant denies both.
+// held operator publishes either (natsgrant's operatorHeldRows). Every grant built on the listener
+// grant denies both: Dispatch's through natsgrant.FamilyDeny, each other one from listenerGrant.
 const (
 	NotificationsHoldBarrier = NotificationTopicPrefix + "envoy.hold.barrier"
 	MailboxHoldBarrier       = NotificationTopicPrefix + "envoy.mailbox.hold.barrier"
@@ -326,7 +337,8 @@ const (
 // on: a message published to a role topic with no live holder, a message sent to the agent
 // subject of a session that is gone, a message published on a topic a gone session follows, and
 // the listener's own `listener_ready`. A report of a known project goes on that project's wake
-// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject). Each is a leaf
+// subject too, notifications.legion.<token>.wake (contracts.LegionWakeSubject), except from a
+// listener under ENVOY_LISTENER_ROLE=host, which stores the shared copy alone. Each is a leaf
 // under notifications.legion.>, which the stream already carries, so it is retained with no stream
 // change and no new grant. Only the listener sees these, and it does not know which daemon owns a
 // session: every Legion daemon consumes the topic on a durable of its own and acts only on a
@@ -465,15 +477,17 @@ func listenerName(prefix, machineID string) string {
 // ListenerQueue) can be the names of another id, or that NATS refuses, for a listener in the fixed
 // naming mode (consumernames.ModeFixed: ENVOY_CONSUMER_NAMES unset or fixed). An id that holds
 // machineIDEscape can spell the escape of a dot in another id, and then the two ids share one
-// durable and one queue group. An id whose durable, listener-<id>, is over NATS's 255-byte limit
+// durable and one queue group. An id whose durable is ListenerCIRepairsDurable would take the CI
+// repair reader's. An id whose durable, listener-<id>, is over NATS's 255-byte limit
 // for a consumer name names no durable: a plain id fits up to 246 bytes, each escape counting
 // three. CheckFreshListenerMachineID is the fresh naming mode's rule. The error does not name the
 // setting: the caller adds the name of the setting it read the id from.
 func CheckListenerMachineID(machineID string) error {
-	if err := checkMachineIDEscape(machineID); err != nil {
+	durable := ListenerDurable(machineID)
+	if err := checkMachineIDNames(machineID, durable); err != nil {
 		return err
 	}
-	if n := len(ListenerDurable(machineID)); n > maxConsumerNameBytes {
+	if n := len(durable); n > maxConsumerNameBytes {
 		return fmt.Errorf("makes the durable name listener-<id> %d bytes long, over NATS's %d-byte limit for a consumer name", n, maxConsumerNameBytes)
 	}
 	return nil
@@ -482,14 +496,16 @@ func CheckListenerMachineID(machineID string) error {
 // CheckFreshListenerMachineID is CheckListenerMachineID for a listener in the fresh naming mode
 // (consumernames.ModeFresh), whose durable is a fresh name (consumernames.FreshName): listener-<id>,
 // '~' and consumernames.FreshSuffixLength characters. It refuses an id that holds machineIDEscape
-// as CheckListenerMachineID does, and an id whose fresh durable is over NATS's 255-byte limit for
-// a consumer name, naming the mode: a plain id fits up to 223 bytes, each escape counting three.
+// or takes the CI repair reader's durable as CheckListenerMachineID does, and an id whose fresh
+// durable is over NATS's 255-byte limit for a consumer name, naming the mode: a plain id fits up to
+// 223 bytes, each escape counting three.
 // The error does not name the setting either.
 func CheckFreshListenerMachineID(machineID string) error {
-	if err := checkMachineIDEscape(machineID); err != nil {
+	durable := ListenerDurable(machineID)
+	if err := checkMachineIDNames(machineID, durable); err != nil {
 		return err
 	}
-	if n := len(ListenerDurable(machineID)) + len("~") + consumernames.FreshSuffixLength; n > maxConsumerNameBytes {
+	if n := len(durable) + len("~") + consumernames.FreshSuffixLength; n > maxConsumerNameBytes {
 		return fmt.Errorf("makes the fresh durable name listener-<id>~<%d characters> %d bytes long in the fresh naming mode (%s=%s), over NATS's %d-byte limit for a consumer name",
 			consumernames.FreshSuffixLength, n, consumernames.ModeEnvVar, consumernames.ModeFresh, maxConsumerNameBytes)
 	}
@@ -505,9 +521,14 @@ func CheckListenerMachineIDInMode(machineID string, mode consumernames.Mode) err
 	return CheckListenerMachineID(machineID)
 }
 
-func checkMachineIDEscape(machineID string) error {
+// checkMachineIDNames compares the durable the id spells, since a space and a hyphen spell the same
+// one. It holds in the fresh naming mode too: a grant names a listener's durable by its fixed name.
+func checkMachineIDNames(machineID, durable string) error {
 	if strings.ContainsRune(machineID, machineIDEscape) {
 		return fmt.Errorf("holds %q, which starts an escape in the listener's NATS names, so another machine id can give the same names", machineIDEscape)
+	}
+	if durable == ListenerCIRepairsDurable {
+		return fmt.Errorf("makes the durable name %s, which the CI repair reader owns", ListenerCIRepairsDurable)
 	}
 	return nil
 }
@@ -740,6 +761,8 @@ var listenerOwnStreamLanes = []string{
 	DirectSendReceiptPrefix + ">",
 }
 
+var streamFilterLanes = []string{native.BrokerWakePrefix + ">", native.NoticePrefix + ">"}
+
 // RefusedMessageEndSubjectPrefix precedes the session token of a refused-message end event.
 const RefusedMessageEndSubjectPrefix = NotificationTopicPrefix + "envoy.refused_message_end."
 
@@ -752,11 +775,7 @@ const RefusedMessageEndSubjectPrefix = NotificationTopicPrefix + "envoy.refused_
 // second time. A caller judging one topic asks ListenerOwnLaneOf instead, which reads the same
 // list.
 func ListenerOwnLanes() []string {
-	lanes := make([]string, len(listenerOwnStreamLanes))
-	for i, lane := range listenerOwnStreamLanes {
-		lanes[i] = listenerOwnLanePrefix(lane)
-	}
-	return lanes
+	return lanePrefixes(listenerOwnStreamLanes)
 }
 
 // ListenerOwnLaneOf is the lane of the listener's own that topic lies under, spelled as
@@ -766,7 +785,30 @@ func ListenerOwnLanes() []string {
 // another session's delivery (cmd/listener/api.go). So a lane added to listenerOwnStreamLanes
 // is covered wherever the question is asked, and no caller lists a lane of its own.
 func ListenerOwnLaneOf(topic string) string {
-	for _, lane := range listenerOwnStreamLanes {
+	return laneOf(listenerOwnStreamLanes, topic)
+}
+
+// StreamFilterLanes reports streamFilterLanes, each spelled as ListenerOwnLanes spells a lane.
+func StreamFilterLanes() []string {
+	return lanePrefixes(streamFilterLanes)
+}
+
+// StreamFilterLaneOf is the envoy lane topic lies under, spelled as StreamFilterLanes spells it,
+// and "" for a topic under neither.
+func StreamFilterLaneOf(topic string) string {
+	return laneOf(streamFilterLanes, topic)
+}
+
+func lanePrefixes(lanes []string) []string {
+	prefixes := make([]string, len(lanes))
+	for i, lane := range lanes {
+		prefixes[i] = listenerOwnLanePrefix(lane)
+	}
+	return prefixes
+}
+
+func laneOf(lanes []string, topic string) string {
+	for _, lane := range lanes {
 		if SubjectContains(lane, topic) {
 			return listenerOwnLanePrefix(lane)
 		}
@@ -901,17 +943,18 @@ func OverlapsPrivateStreamSubject(topic string) bool {
 	return slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) })
 }
 
-// StreamSubjects reports the notification subjects the stream carries, excluding the role lanes
-// and the listener's own lanes, the kept one and the resume one: the list every consumer filter
-// built over the notification subjects uses. The stream's own list, which carries both of those
-// lanes too, is StreamCarriedSubjects.
+// StreamSubjects reports the list every consumer filter over the notification subjects takes, the
+// listener's durable's among them: the notification subjects the stream carries (streamSubjects)
+// and the two envoy lanes it does not carry yet (streamFilterLanes). The listener's own kept,
+// resume and takeover lanes are in no filter. The stream's own list is StreamCarriedSubjects.
 func StreamSubjects() []string {
-	return slices.Clone(streamSubjects)
+	return slices.Concat(streamSubjects, streamFilterLanes)
 }
 
 // StreamCarriedSubjects reports every subject the stream itself carries (streamCarriedSubjects):
-// the notification subjects, the listener's own lanes and the lanes of a reader outside it. A
-// caller that builds or checks the stream takes it, where a consumer's filter takes StreamSubjects.
+// the notification subjects, the listener's own lanes and the lanes of a reader outside it, and
+// neither envoy lane every consumer filter names (streamFilterLanes). A caller that builds or
+// checks the stream takes it, where a consumer's filter takes StreamSubjects.
 func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
 }
