@@ -62,11 +62,12 @@ const controlMargin = 5 * time.Second
 // measured were second-generation tmux spawns still tearing down through killLaunched after their
 // contexts ended, during local compilation load with the fixture's /tmp socket fallback: cleanup
 // started 11.377 s after the context ended, and the process exited less than 12.29 s after it, the
-// bound that the starting test's end gives. In a 60 s small target a child's -test.timeout is 48 s,
-// so its waits get 23 s; the longest child body measured in that shape, one test per shard, took
-// 18.03 s. A local run of several controls in one process on a loaded host can take longer. A
-// child out of time fails at any check that needs time to pass, and can reach an assertion only
-// on a state it reads as true after its time ended.
+// bound that the starting test's end gives. In a 60 s small target a child that starts with its
+// test binary gets a 48 s -test.timeout, so its waits get 23 s; one that starts later, in a shard
+// it shares with other tests, gets less. The longest child body measured in that shape, one test
+// per shard, took 22.64 s. A local run of several controls in one process on a loaded host can
+// take longer. A child out of time fails at any check that needs time to pass, and can reach an
+// assertion only on a state it reads as true after its time ended.
 const childMargin = 25 * time.Second
 
 // controlRun returns the context that bounds a child's run, and the child's -test.timeout.
