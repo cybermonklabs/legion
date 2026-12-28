@@ -2614,8 +2614,12 @@ A helper failure does not prevent ordinary inspection, testing or a verdict supp
 
 The reviewer uses the runtime's normal Git path and configuration, without a reviewer-only shim or command filter.
 Ordinary Git configuration can select external diff commands and text conversions.
-Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`); the launcher packs its refs.
-Tmux shared clones keep Git's automatic maintenance for every role, the reviewer included.
+Ordinary Git and jj commands in issue pods and tmux workspaces use Git's maintenance defaults unless Git configuration overrides them.
+Issue-pod setup suppresses automatic maintenance for the commands it starts.
+When a clone retains evidence of prior issue-pod provisioning, setup can remove the exact old pair of local maintenance settings once.
+When the clone keeps only its default-branch fetch rule, that evidence includes the retained Jujutsu operation that initialized the issue clone and a creation record from its checkout.
+A clone with only that fetch rule and no retained initialization operation keeps its maintenance settings.
+An intentional `gc.auto=0` plus `maintenance.auto=false` on a positively identified old issue clone is indistinguishable from the old provisioning settings.
 In issue pods, reviewers have no separate contract-floor launch or delivery wait; a below-floor pod is kept for every role ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
 A role of type `review` that the issue's plan defines starts, and receives tasks and held messages, only in a pod whose role-init prepares its recorded review commits; a pod made before that support waits for its normal update round ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
 The ordinary credential routing, commit trailers and push leak checks remain unchanged.

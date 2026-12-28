@@ -19,6 +19,7 @@ The reference graph combines present projections with tuple history, so it canno
 Imports replace the component rows, so those rows cannot supply a past component model.
 Events do not record design-gate lists, snooze deadlines, block tokens or embeddings, so replay cannot recover those values.
 `pull_request_heads` keeps only the present state, so it cannot supply an issue's pull request at a cut.
+A result's `not_counted` can depend on the live deploy, or on the issue's present workflow steps, selected plan or role holders, so a read at a cut leaves it out there.
 An ask's events do not give a complete history of its revision or part ids, so unchanged text cannot prove those values at a cut.
 The block index can be rewritten after a version is saved with no record of when, so it cannot date a check's version, digest or moved words.
 A reply's event carries the block that it quotes as it was then, but no event carries the blocks of a comment or message, so that block's text or removal state at a later cut cannot be reconstructed; the block of a deleted post reads removed with no text at every cut, even one before the delete.
@@ -48,8 +49,8 @@ The keyword fill sets `idle_in_transaction_session_timeout` so PostgreSQL frees 
 
 Dispatch disables PostgreSQL JIT compilation: compiling a meaning search at a cut took 7.5 s of an 8.3 s read.
 Production's Cloud SQL runs with JIT off too, so a time measured with JIT on includes compilation that production never pays.
-A statement bound to a cut holds the cut in its text, so the pool sends it in pgx's describe-cache mode: the default mode would leave a prepared statement on the connection for each cut.
-pgx has no mode for one batch, so the pool sends a batch's statements at a cut one at a time.
+A statement bound to a cut holds the cut in its text, so Dispatch sends it in pgx's describe-cache mode: the default mode would leave a prepared statement on the connection for each cut.
+pgx has no mode for one batch, so Dispatch sends a batch's statements at a cut one at a time.
 Name each base table of a shadow with the schema `public`, so that no shadow reads another shadow.
 The approval-event GIN index carries `payload ? 'approval'` in its predicate so unrelated ask-event queries do not imply the partial index and scan it whole; candidate reads must state the same predicate to use it.
 Its `fastupdate` setting stays off so lookups do not scan a pending list of unrelated event writes.
