@@ -111,6 +111,13 @@ func standingIn(t *testing.T, own markstore.OwnMarks, session string) marks.Stan
 	return standing
 }
 
+func requireComplete(t *testing.T, own markstore.OwnMarks, want bool) {
+	t.Helper()
+	isComplete, isKnown := own.IsComplete()
+	require.True(t, isKnown)
+	require.Equal(t, want, isComplete)
+}
+
 func TestAnOwnerWorksOnItsOwnKeysAlone(t *testing.T) {
 	r := startOwners(t)
 	ctx := testwait.Context(t)
@@ -123,7 +130,7 @@ func TestAnOwnerWorksOnItsOwnKeysAlone(t *testing.T) {
 	own := readAll(t, side)
 	require.Empty(t, own.Sessions(), "the mark of another owner")
 	require.Equal(t, "identity-a", own.Store)
-	require.False(t, own.IsComplete())
+	requireComplete(t, own, false)
 	_, err = side.SetComplete(ctx, own)
 	require.NoError(t, err)
 	_, err = side.Set(ctx, own, "ses_a", standsAs(first))
@@ -134,7 +141,8 @@ func TestAnOwnerWorksOnItsOwnKeysAlone(t *testing.T) {
 	own = testwait.Until(t, "the owner's own writes", func() (markstore.OwnMarks, bool) {
 		own, err := side.Next(time.Second)
 		require.NoError(t, err)
-		return own, own.IsComplete() && len(own.Marks) == 1
+		isComplete, _ := own.IsComplete()
+		return own, isComplete && len(own.Marks) == 1
 	})
 	require.Equal(t, marks.Stands, standingIn(t, own, "ses_a"))
 	before, _ := own.Of("ses_a")
@@ -152,12 +160,12 @@ func TestAnOwnerSeesANewStoreOnItsReader(t *testing.T) {
 	set(t, side, "ses_a", first)
 	_, err := side.SetComplete(ctx, readAll(t, side))
 	require.NoError(t, err)
-	require.True(t, readAll(t, side).IsComplete())
+	requireComplete(t, readAll(t, side), true)
 
 	r.make(t, "identity-b", 0)
 	own := readAll(t, side)
 	require.Equal(t, "identity-b", own.Store)
-	require.False(t, own.IsComplete())
+	requireComplete(t, own, false)
 	require.Equal(t, marks.Unknown, standingIn(t, own, "ses_a"))
 
 	r.make(t, "", 0)
@@ -211,6 +219,8 @@ func TestAReadingWhoseLastValuesAnotherProcessTookIsShared(t *testing.T) {
 	r := startOwners(t)
 	side, former := r.open(t), r.open(t)
 	set(t, side, "ses_a", first)
+	_, err := side.SetComplete(testwait.Context(t), readAll(t, side))
+	require.NoError(t, err)
 	readAll(t, former)
 	side.BeforeFetch(func(number int) {
 		if number == 0 {
@@ -223,6 +233,8 @@ func TestAReadingWhoseLastValuesAnotherProcessTookIsShared(t *testing.T) {
 	require.True(t, own.IsShared, "nothing came and nothing waits, but the store is not empty")
 	_, isKnown := own.Of("ses_a")
 	require.False(t, isKnown)
+	_, isKnown = own.IsComplete()
+	require.False(t, isKnown, "a complete key that did not come does not tell of a loss")
 }
 
 func TestAnOwnerWritesACompleteKeyAgainThatItCannotDecode(t *testing.T) {
@@ -233,10 +245,10 @@ func TestAnOwnerWritesACompleteKeyAgainThatItCannotDecode(t *testing.T) {
 	require.NoError(t, err)
 	side := r.open(t)
 	own := readAll(t, side)
-	require.False(t, own.IsComplete())
+	requireComplete(t, own, false)
 	_, err = side.SetComplete(testwait.Context(t), own)
 	require.NoError(t, err)
-	require.True(t, readAll(t, side).IsComplete())
+	requireComplete(t, readAll(t, side), true)
 }
 
 func TestAnOwnerWritesAMarkAgainThatItCannotDecode(t *testing.T) {
@@ -317,7 +329,8 @@ func TestAKeyThatTheServerCannotReadIsUnknown(t *testing.T) {
 	own := readAll(t, side)
 	require.Equal(t, 3, own.Unread, "the reader stops at ses_a, so what lies behind it does not come either")
 	require.Empty(t, own.Sessions())
-	require.False(t, own.IsComplete())
+	_, isCompleteKnown := own.IsComplete()
+	require.False(t, isCompleteKnown, "the store holds a complete key that did not come")
 	_, isKnown := own.Of("ses_b")
 	require.False(t, isKnown)
 	_, err = side.Set(testwait.Context(t), own, "ses_b", standsAs(second))

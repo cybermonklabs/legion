@@ -137,14 +137,24 @@ func (m *OwnMarks) take(keys []Key) {
 // and reads again where IsShared is true.
 func (m OwnMarks) Of(session string) (reading Reading, isKnown bool) {
 	reading = m.of(session)
-	return reading, reading.Mark.Data != nil || !m.IsShared && m.Unread == 0
+	return reading, reading.Mark.Data != nil || m.isWhole()
 }
 
-// IsComplete reports whether the owner's complete key names the store.
-func (m OwnMarks) IsComplete() bool { return m.Store != "" && m.of("").IsComplete() }
+// IsComplete reports whether the owner's complete key names the store. isKnown is false where the key did
+// not come and the reading does not prove it missing, or where the reader does not name the store: that
+// tells of no loss, so the owner sets no mark again for it.
+func (m OwnMarks) IsComplete() (isComplete, isKnown bool) {
+	if m.Store == "" {
+		return false, false
+	}
+	return m.of("").IsComplete(), m.Complete.Data != nil || m.isWhole()
+}
 
 // Sessions are the sessions under the owner's marks, in order.
 func (m OwnMarks) Sessions() []string { return slices.Sorted(maps.Keys(m.Marks)) }
+
+// isWhole is true where a key that is not here is not in the store.
+func (m OwnMarks) isWhole() bool { return !m.IsShared && m.Unread == 0 }
 
 func (m OwnMarks) of(session string) Reading {
 	return Reading{Owner: m.owner, Session: session, Store: m.Store, Complete: m.Complete, Mark: m.Marks[session], connection: m.connection}
@@ -174,7 +184,7 @@ func (o *Owner) SetComplete(ctx context.Context, m OwnMarks) (uint64, error) {
 	switch {
 	case m.Store == "":
 		return 0, &Refused{Op: op, Err: ErrNoStore}
-	case m.IsShared || m.Unread > 0:
+	case !m.isWhole():
 		return 0, &Refused{Op: op, Err: ErrUnread}
 	}
 	return o.writes().complete(ctx, m.of(""))
