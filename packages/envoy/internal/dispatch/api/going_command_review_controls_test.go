@@ -1193,7 +1193,7 @@ func TestAReversalWhoseWriteConflictsRunsAgainUnderItsKey(t *testing.T) {
 
 	const key = "one-row-reversal"
 	before := tableDigests(t, w.db)
-	requireWriteConflict(t, keyedRequest(t, w.alice, http.MethodPut, path+"/reversal", nil, "", key), key)
+	requireWriteConflict(t, reverseCommandUnder(w.alice, path, key), key)
 	if after := tableDigests(t, w.db); !maps.Equal(after, before) {
 		for table, digest := range after {
 			if before[table] != digest {
@@ -1212,7 +1212,7 @@ func TestAReversalWhoseWriteConflictsRunsAgainUnderItsKey(t *testing.T) {
 	}
 
 	clearTestConflict(t, w.alice, fault)
-	requireCommandStatus(t, "the reversal sent again", keyedRequest(t, w.alice, http.MethodPut, path+"/reversal", nil, "", key), http.StatusOK)
+	requireCommandStatus(t, "the reversal sent again", reverseCommandUnder(w.alice, path, key), http.StatusOK)
 	e4IssueTitle(t, w.alice, issue, "", "Unpublished chart")
 }
 
@@ -1220,7 +1220,7 @@ func TestAReversalWhoseSecondRowConflictsFinishesUnderItsKey(t *testing.T) {
 	t.Parallel()
 	w := newCookieCommandWitness(t, storetest.Open(t), true)
 	last := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished chart")
-	first := createTestIssue(t, w.alice, commandWitnessProject, "Unpublished log")
+	first := w.newChild(t, "Unpublished log", last)
 	path, client := w.propose(t, "Publish both titles", e4Rename(t, last, "Published chart"), e4Rename(t, first, "Published log"))
 	plan := w.readPlan(t, path)
 	requireCommandStatus(t, "approve the setup rows",
@@ -1229,12 +1229,12 @@ func TestAReversalWhoseSecondRowConflictsFinishesUnderItsKey(t *testing.T) {
 	fault := armTestConflict(t, w.alice, http.MethodPatch, "/api/v2/issues/"+last, "40001", "every", store.CommitConflict, 1, "")
 
 	const key = "two-row-reversal"
-	requireWriteConflict(t, keyedRequest(t, w.alice, http.MethodPut, path+"/reversal", nil, "", key), key)
+	requireWriteConflict(t, reverseCommandUnder(w.alice, path, key), key)
 	e4IssueTitle(t, w.alice, first, "", "Unpublished log")
 	e4IssueTitle(t, w.alice, last, "", "Published chart")
 
 	clearTestConflict(t, w.alice, fault)
-	done := keyedRequest(t, w.alice, http.MethodPut, path+"/reversal", nil, "", key)
+	done := reverseCommandUnder(w.alice, path, key)
 	requireCommandStatus(t, "the reversal sent again", done, http.StatusOK)
 	if undo := decodeBody[goingplan.Undo](t, done); len(undo.Lines) != 2 {
 		t.Fatalf("the reversal sent again answers %d rows, want both: %s", len(undo.Lines), done.Body)
@@ -1248,6 +1248,14 @@ func TestAReversalWhoseSecondRowConflictsFinishesUnderItsKey(t *testing.T) {
 			t.Errorf("%s has %d edits of the command, want its change and one reversal (%v)", issue, edits, err)
 		}
 	}
+}
+
+func reverseCommandUnder(handler http.Handler, path, key string) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(http.MethodPut, path+"/reversal", nil)
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	return response
 }
 
 func clearTestConflict(t *testing.T, handler http.Handler, id string) {

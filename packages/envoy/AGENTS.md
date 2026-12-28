@@ -44,7 +44,7 @@ Run each command from `packages/envoy`, unless it names another directory.
 
   - work outside its transaction that a new attempt does again, where the pull request does not say why doing it twice is safe.
 
-- A Dispatch transaction that can wait for longer than about 10 seconds for something outside Postgres, such as the load of a document or a command run's worker, ends that wait by a limit of its own (`store.Within`) and gives the limit to `store.AllowIdle` or `store.AllowIdleDuring` (`internal/dispatch/store/idle_transaction.go`): Postgres ends a session that sits idle in a transaction for longer than 15 seconds.
+- A Dispatch transaction that can wait for longer than about 10 seconds for something outside Postgres, such as the load of a document or the write of a command run's approved row on another connection, ends that wait by a limit of its own (`store.Within`) and gives the limit to `store.AllowIdle` or `store.AllowIdleDuring` (`internal/dispatch/store/idle_transaction.go`): Postgres ends a session that sits idle in a transaction for longer than 15 seconds.
 
 - A transaction that appends events for more than one owner calls `events.Broker.LockOwners` on all of them before its first `Append`, or two writers can deadlock (`internal/dispatch/events/broker.go`).
 
