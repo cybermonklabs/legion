@@ -66,7 +66,7 @@ source_0_present boolean := false;
 source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
 
 begin
-if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.subject_project is null and old.owner is null; end if;
 t := new;
 t := new;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id)) then
@@ -77,10 +77,10 @@ if (t.artifact_id) is not null then
   with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
 end if;
 end if;
-select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
+select * into k from (select home.project as key_subject_project, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
 		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
-new.project_key := k.key_project_key;
+new.subject_project := k.key_subject_project;
 new.owner := k.key_owner;
 new.parties := k.key_parties;
 return new;
@@ -5647,85 +5647,6 @@ return new;
 end
 $$;
 revoke all on function public.search_items_row_security_stamp() from public;
-create or replace function public.search_term_queue_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-  t public.search_term_queue%rowtype;
-  k record;
-  recorded_writer record;
-  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
-source_scan boolean;
-source_0_present boolean := false;
-source_fact_3_present boolean := false; source_fact_3_project text; source_fact_3_owner text; source_fact_3_parties text[];
-source_1_present boolean := false;
-source_fact_4_present boolean := false; source_fact_4_project text; source_fact_4_owner text; source_fact_4_parties text[];
-source_2_present boolean := false;
-source_fact_1_present boolean := false; source_fact_1_project text; source_fact_1_owner text; source_fact_1_parties text[];
-source_3_present boolean := false;
-source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
-source_4_present boolean := false;
-source_fact_2_present boolean := false; source_fact_2_project text; source_fact_2_owner text; source_fact_2_parties text[];
-
-begin
-if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
-t := new;
-t := new;
-if tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled then
-if (t.issue_key) is not null then
-  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties into source_0_present, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
-end if;
-end if;
-if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) or was_unfilled) then
-if (t.artifact_id) is not null then
-  if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) or was_unfilled then
-    perform 1 from public.artifacts p where (p.id = t.artifact_id) order by p.id for key share;
-  end if;
-  with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_4.present, false), source_home_4.project, source_home_4.owner, source_home_4.parties into source_1_present, source_fact_4_present, source_fact_4_project, source_fact_4_owner, source_fact_4_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_4 on true;
-end if;
-end if;
-if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind) or was_unfilled) then
-if (t.kind = 'ask') and (t.item_id) is not null then
-  if tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind) or was_unfilled then
-    perform 1 from public.asks p where (p.id = t.item_id) order by p.id for key share;
-  end if;
-  with source_rows as materialized (select p.project_key from public.asks p where (p.id = t.item_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_1.present, false), source_home_1.project, source_home_1.owner, source_home_1.parties into source_2_present, source_fact_1_present, source_fact_1_project, source_fact_1_owner, source_fact_1_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_1 on true;
-end if;
-end if;
-if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind) or was_unfilled) then
-if (t.kind = 'comment') and (t.item_id) is not null then
-  if tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind) or was_unfilled then
-    perform 1 from public.comments p where (p.id = t.item_id) order by p.id for key share;
-  end if;
-  with source_rows as materialized (select p.project_key from public.comments p where (p.id = t.item_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_3_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
-end if;
-end if;
-if (tg_op = 'INSERT' or replacing or copy_replacing or was_unfilled) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind) or was_unfilled) then
-if (t.kind = 'message') and (t.item_id) is not null then
-  if tg_op = 'INSERT' or replacing or copy_replacing or (new.item_id is distinct from old.item_id or new.kind is distinct from old.kind) or was_unfilled then
-    perform 1 from public.messages p where (p.id = t.item_id) order by p.created_at, p.id for key share;
-  end if;
-  with source_rows as materialized (select p.owner, p.parties, p.project_key from public.messages p where (p.id = t.item_id) order by p.created_at, p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_2.present, false), source_home_2.project, source_home_2.owner, source_home_2.parties into source_4_present, source_fact_2_present, source_fact_2_project, source_fact_2_owner, source_fact_2_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_2 on true;
-end if;
-end if;
-if tg_op = 'INSERT' or was_unfilled or replacing then
-select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
-		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, (source_fact_1_project)::text as project, (source_fact_1_owner)::text as owner, (source_fact_1_parties)::text[] as parties where source_fact_1_present union all select 2 as place, (source_fact_2_project)::text as project, (source_fact_2_owner)::text as owner, (source_fact_2_parties)::text[] as parties where source_fact_2_present union all select 3 as place, (source_fact_3_project)::text as project, (source_fact_3_owner)::text as owner, (source_fact_3_parties)::text[] as parties where source_fact_3_present union all select 4 as place, (source_fact_4_project)::text as project, (source_fact_4_owner)::text as owner, (source_fact_4_parties)::text[] as parties where source_fact_4_present) homes
-		order by homes.place, homes.project limit 1) home on true) expected;
-else
-t.project_key := old.project_key;
-t.owner := old.owner;
-t.parties := old.parties;
-select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
-		select * from (select 0 as place, (t.project_key)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties  union all select 1 as place, (t.project_key)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties  union all select 2 as place, (t.project_key)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties  union all select 3 as place, (t.project_key)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties  union all select 4 as place, (t.project_key)::text as project, (t.owner)::text as owner, (t.parties)::text[] as parties ) homes
-		order by homes.place, homes.project limit 1) home on true) expected;
-end if;
-new.project_key := k.key_project_key;
-new.owner := k.key_owner;
-new.parties := k.key_parties;
-return new;
-end
-$$;
-revoke all on function public.search_term_queue_row_security_stamp() from public;
 create or replace function public.search_text_versions_spec_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -6209,19 +6130,22 @@ declare
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
-source_fact_2_present boolean := false; source_fact_2_project text; source_fact_2_owner text; source_fact_2_parties text[];
+source_fact_5_present boolean := false; source_fact_5_project text; source_fact_5_owner text; source_fact_5_parties text[];
 source_1_present boolean := false;
-source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
+source_fact_3_present boolean := false; source_fact_3_project text; source_fact_3_owner text; source_fact_3_parties text[];
 source_2_present boolean := false;
-source_fact_1_present boolean := false; source_fact_1_project text; source_fact_1_owner text; source_fact_1_parties text[];
+source_fact_0_values text[] := '{}'::text[];
+source_fact_1_exists boolean := false;
+source_fact_2_required boolean := false; source_fact_2_parties text[] := '{}'::text[];
+source_fact_4_present boolean := false; source_fact_4_project text; source_fact_4_owner text; source_fact_4_parties text[];
 
 begin
-if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project is null and old.owner is null; end if;
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.project is null and old.owner is null) or old.target_project_keys is null; end if;
 t := new;
 t := new;
 if true then
 if (t.project) is not null then
-  with source_rows as materialized (select p.key from public.projects p where (p.key = t.project) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_2.present, false), source_home_2.project, source_home_2.owner, source_home_2.parties into source_0_present, source_fact_2_present, source_fact_2_project, source_fact_2_owner, source_fact_2_parties from (values (0)) one left join lateral (select true as present, (p.key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_2 on true;
+  with source_rows as materialized (select p.key from public.projects p where (p.key = t.project) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_5.present, false), source_home_5.project, source_home_5.owner, source_home_5.parties into source_0_present, source_fact_5_present, source_fact_5_project, source_fact_5_owner, source_fact_5_parties from (values (0)) one left join lateral (select true as present, (p.key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_5 on true;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.source is distinct from old.source or new.text_key is distinct from old.text_key)) then
@@ -6229,7 +6153,7 @@ if (t.source = 'define') then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.source is distinct from old.source or new.text_key is distinct from old.text_key) then
     perform 1 from public.definitions p where ('define:' || p.id::text = t.text_key) and (p.id = (case when (substr(t.text_key, 8)) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (substr(t.text_key, 8))::uuid end)) order by p.id for key share;
   end if;
-  with source_rows as materialized (select p.owner, p.parties, p.project from public.definitions p where ('define:' || p.id::text = t.text_key) and (p.id = (case when (substr(t.text_key, 8)) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (substr(t.text_key, 8))::uuid end)) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_1_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+  with source_rows as materialized (select p.owner, p.parties, p.project from public.definitions p where ('define:' || p.id::text = t.text_key) and (p.id = (case when (substr(t.text_key, 8)) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then (substr(t.text_key, 8))::uuid end)) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_3.present, false), source_home_3.project, source_home_3.owner, source_home_3.parties into source_1_present, source_fact_3_present, source_fact_3_project, source_fact_3_owner, source_fact_3_parties from (values (0)) one left join lateral (select true as present, (p.project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_3 on true;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.event_id is distinct from old.event_id or new.source is distinct from old.source)) then
@@ -6237,15 +6161,35 @@ if (t.source = 'event') and (t.event_id) is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.event_id is distinct from old.event_id or new.source is distinct from old.source) then
     perform 1 from public.events p where (p.id = t.event_id) order by p.id for key share;
   end if;
-  with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.events p where (p.id = t.event_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_1.present, false), source_home_1.project, source_home_1.owner, source_home_1.parties into source_2_present, source_fact_1_present, source_fact_1_project, source_fact_1_owner, source_fact_1_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_1 on true;
+  with source_rows as materialized (select p.owner, p.parties, p.subject_project, p.target_owner_required, p.target_parties, p.target_project_keys from public.events p where (p.id = t.event_id) order by p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where (p.subject_project is null and p.owner is null) or p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), coalesce(source_home_4.present, false), source_home_4.project, source_home_4.owner, source_home_4.parties into source_2_present, source_fact_0_values, source_fact_1_exists, source_fact_2_required, source_fact_2_parties, source_fact_4_present, source_fact_4_project, source_fact_4_owner, source_fact_4_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_4 on true;
 end if;
 end if;
-select * into k from (select home.project as key_project, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
-		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, (source_fact_1_project)::text as project, (source_fact_1_owner)::text as owner, (source_fact_1_parties)::text[] as parties where source_fact_1_present union all select 2 as place, (source_fact_2_project)::text as project, (source_fact_2_owner)::text as owner, (source_fact_2_parties)::text[] as parties where source_fact_2_present union all select 3 as place, (null::text)::text as project, (case when t.person is null then 'deployment' else 'person:' || t.person end)::text as owner, (array(select distinct person from unnest(array[(case when t.person is null then 'deployment' else 'person:' || t.person end)::text]) person where person like 'person:%'))::text[] as parties ) homes
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  if exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied) then
+    new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+    new.copied_owner_required := true;
+  else
+    new.copied_parties := '{}'::text[];
+    new.copied_owner_required := false;
+  end if;
+end if;
+t := new;
+select * into k from (select home.project as key_project, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties, case when not (not source_fact_1_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true)) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select source_fact_2_parties as parties where source_fact_2_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one left join lateral (
+		select * from (select 0 as place, (source_fact_3_project)::text as project, (source_fact_3_owner)::text as owner, (source_fact_3_parties)::text[] as parties where source_fact_3_present union all select 1 as place, (source_fact_4_project)::text as project, (source_fact_4_owner)::text as owner, (source_fact_4_parties)::text[] as parties where source_fact_4_present union all select 2 as place, (source_fact_5_project)::text as project, (source_fact_5_owner)::text as owner, (source_fact_5_parties)::text[] as parties where source_fact_5_present union all select 3 as place, (null::text)::text as project, (case when t.person is null then 'deployment' else 'person:' || t.person end)::text as owner, (array(select distinct person from unnest(array[(case when t.person is null then 'deployment' else 'person:' || t.person end)::text]) person where person like 'person:%'))::text[] as parties ) homes
 		order by homes.place, homes.project limit 1) home on true) expected;
 new.project := k.key_project;
 new.owner := k.key_owner;
 new.parties := k.key_parties;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
 return new;
 end
 $$;
@@ -6777,10 +6721,10 @@ if (new.id is distinct from old.id) and (started is null or 'embeddings' = any(s
 update public.embeddings t set "project_key" = t."project_key" from (select (old).*) p where t.kind = 'document_block' and p.id::text = split_part(t.id, '#', 1);
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'artifact_deletions' = any(started)) then
-update public.artifact_deletions t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
+update public.artifact_deletions t set "subject_project" = t."subject_project" from (select (new).*) p where p.id = t.artifact_id;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'artifact_deletions' = any(started)) then
-update public.artifact_deletions t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.artifact_id;
+update public.artifact_deletions t set "subject_project" = t."subject_project" from (select (old).*) p where p.id = t.artifact_id;
 end if;
 if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'artifact_retirements' = any(started)) then
 update public.artifact_retirements t set "project_key" = t."project_key" from (select (new).*) p where p.id = t.artifact_id;
@@ -7314,7 +7258,7 @@ end if;
 if (new.id is distinct from old.id) and (started is null or 'project_access_changes' = any(started)) then
 update public.project_access_changes t set "project_key" = t."project_key" from (select (old).*) p where p.id = t.event_id;
 end if;
-if (new.subject_project is distinct from old.subject_project or new.owner is distinct from old.owner or new.parties is distinct from old.parties or new.id is distinct from old.id) and (started is null or 'word_questions' = any(started)) then
+if (started is null or 'word_questions' = any(started)) then
 update public.word_questions t set "project" = t."project" from (select (new).*) p where t.source = 'event' and p.id = t.event_id;
 end if;
 if (new.id is distinct from old.id) and (started is null or 'word_questions' = any(started)) then
@@ -7690,8 +7634,8 @@ revoke all on function public.agent_sessions_first_use() from public;
 create or replace trigger agent_sessions_first_use before insert on public.agent_sessions for each row execute function public.agent_sessions_first_use();
 create or replace trigger zz_row_security_stamp before insert or update of "ask_id", "project_key" on public.answer_agreements for each row execute function public.answer_agreements_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.answer_agreements for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.answer_agreements_row_security_stamp();
-create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.artifact_deletions for each row execute function public.artifact_deletions_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.artifact_deletions for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.artifact_deletions_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "subject_project" on public.artifact_deletions for each row execute function public.artifact_deletions_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.artifact_deletions for each row when ((old.subject_project is null and old.owner is null) and (new.subject_project is null and new.owner is null)) execute function public.artifact_deletions_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "owner", "parties", "project_key" on public.artifact_retirements for each row execute function public.artifact_retirements_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.artifact_retirements for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.artifact_retirements_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "actor", "artifact_id", "owner", "parties", "project_key", "recipient_project", "writer_decides", "writer_origin", "writer_person", "writer_project", "writer_project_known", "writer_recorded" on public.artifact_reviews for each row execute function public.artifact_reviews_row_security_stamp();
@@ -7888,8 +7832,6 @@ create or replace trigger zz_row_security_stamp before insert or update of "key"
 create or replace trigger zz_row_security_stamp_unfilled before update on public.search_coverage_issues for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.search_coverage_issues_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "id", "kind", "owner", "parties", "subject_project", "target_owner_required", "target_parties", "target_project_keys" on public.search_items for each row execute function public.search_items_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.search_items for each row when (((old.subject_project is null and old.owner is null) or old.target_project_keys is null) and ((new.subject_project is null and new.owner is null) or new.target_project_keys is null)) execute function public.search_items_row_security_stamp();
-create or replace trigger zz_row_security_stamp before insert or update of "artifact_id", "issue_key", "item_id", "kind", "owner", "parties", "project_key" on public.search_term_queue for each row execute function public.search_term_queue_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.search_term_queue for each row when ((old.project_key is null and old.owner is null) and (new.project_key is null and new.owner is null)) execute function public.search_term_queue_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "event_seq", "id", "project_key" on public.search_text_versions_spec for each row execute function public.search_text_versions_spec_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.search_text_versions_spec for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.search_text_versions_spec_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "owner", "parties", "project_key", "session_id" on public.session_owners for each row execute function public.session_owners_row_security_stamp();
@@ -7914,8 +7856,8 @@ create or replace trigger zz_row_security_stamp before insert or update of "issu
 create or replace trigger zz_row_security_stamp_unfilled before update on public.user_issue_state for each row when ((old.project_key is null) and (new.project_key is null)) execute function public.user_issue_state_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "kind", "login", "owner", "parties", "project_key", "subject_project", "thread_id" on public.user_threads for each row execute function public.user_threads_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.user_threads for each row when ((old.subject_project is null and old.owner is null) and (new.subject_project is null and new.owner is null)) execute function public.user_threads_row_security_stamp();
-create or replace trigger zz_row_security_stamp before insert or update of "event_id", "owner", "parties", "person", "project", "source", "text_key" on public.word_questions for each row execute function public.word_questions_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.word_questions for each row when ((old.project is null and old.owner is null) and (new.project is null and new.owner is null)) execute function public.word_questions_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "event_id", "owner", "parties", "person", "project", "source", "target_owner_required", "target_parties", "target_project_keys", "text_key" on public.word_questions for each row execute function public.word_questions_row_security_stamp();
+create or replace trigger zz_row_security_stamp_unfilled before update on public.word_questions for each row when (((old.project is null and old.owner is null) or old.target_project_keys is null) and ((new.project is null and new.owner is null) or new.target_project_keys is null)) execute function public.word_questions_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "owner", "parties", "project_key", "source_artifact_id", "source_ask_id", "source_issue_key", "suggested_id", "suggested_issue_key", "suggested_kind", "suggested_project_key", "target_owner_required", "target_parties", "target_project_keys" on public.write_suggestions for each row execute function public.write_suggestions_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.write_suggestions for each row when (((old.project_key is null and old.owner is null) or old.target_project_keys is null) and ((new.project_key is null and new.owner is null) or new.target_project_keys is null)) execute function public.write_suggestions_row_security_stamp();
 create or replace trigger zz_row_security_propagate after insert or update on public.agent_sessions for each row execute function public.agent_sessions_row_security_propagate();

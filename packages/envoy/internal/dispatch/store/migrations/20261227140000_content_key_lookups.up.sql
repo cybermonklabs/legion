@@ -13,7 +13,7 @@ as $$
      and t.target like 'session:%'
      and t.author->>'kind' = 'user'
      and lower(t.author->>'id') = login
-     and (not (select public.dispatch_request_role()) or (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and (("t"."target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("t"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "t"."target_owner_required" or ((select public.dispatch_viewer_open())) or "t"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("t"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))))
+     and (not (select public.dispatch_request_role()) or ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("t"."project_key" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ((("t"."target_project_keys" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or ((select coalesce(jsonb_object_agg(k, 1), '{}') from unnest(((select public.dispatch_viewer_projects()))::text[]) k) ?& "t"."target_project_keys" and array_position("t"."target_project_keys", null) is null)) or ("t"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "t"."target_owner_required" or ((select public.dispatch_viewer_open())) or "t"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("t"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))))
 $$;
 revoke all on function public.dispatch_direct_message_keys(text) from public;
 grant execute on function public.dispatch_direct_message_keys(text) to dispatch_app;
@@ -25,7 +25,7 @@ as $$
     from public.asks t
    where t.author->>'kind' = 'session'
      and t.author->>'id' = any(session_ids)
-     and (not (select public.dispatch_request_role()) or (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
+     and (not (select public.dispatch_request_role()) or ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
 $$;
 revoke all on function public.dispatch_session_ask_keys(text[]) from public;
 grant execute on function public.dispatch_session_ask_keys(text[]) to dispatch_app;
@@ -39,7 +39,7 @@ as $$
      and t.block_artifact_id = any(document_ids)
      and public.block_id_key(t.block_id) = any(array(select public.block_id_key(named.id) from unnest(block_ids) named(id)))
      and t.block_id = any(block_ids)
-     and (not (select public.dispatch_request_role()) or (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
+     and (not (select public.dispatch_request_role()) or ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
 $$;
 revoke all on function public.dispatch_ask_block_keys(uuid[], text[]) from public;
 grant execute on function public.dispatch_ask_block_keys(uuid[], text[]) to dispatch_app;
@@ -50,7 +50,7 @@ as $$
   select t.id
     from public.asks t
    where coalesce(t.block_artifact_id, (t.anchor->>'artifact_id')::uuid) = any(document_ids)
-     and (not (select public.dispatch_request_role()) or (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
+     and (not (select public.dispatch_request_role()) or ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
 $$;
 revoke all on function public.dispatch_ask_anchor_keys(uuid[]) from public;
 grant execute on function public.dispatch_ask_anchor_keys(uuid[]) to dispatch_app;
@@ -61,7 +61,7 @@ as $$
   select t.id
     from public.comments t
    where (t.anchor->>'artifact_id')::uuid = any(document_ids)
-     and (not (select public.dispatch_request_role()) or (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
+     and (not (select public.dispatch_request_role()) or ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
 $$;
 revoke all on function public.dispatch_comment_anchor_keys(uuid[]) from public;
 grant execute on function public.dispatch_comment_anchor_keys(uuid[]) to dispatch_app;
@@ -74,7 +74,7 @@ as $$
    where t.kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
      and t.kind = window_kind
      and split_part(t.id, '#', 1) = any(owner_keys)
-     and (not (select public.dispatch_request_role()) or (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and (("t"."target_project_keys" <@ ((select public.dispatch_viewer_projects()))::text[]) or ("t"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "t"."target_owner_required" or ((select public.dispatch_viewer_open())) or "t"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("t"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))))
+     and (not (select public.dispatch_request_role()) or ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("t"."project_key" is null and (((select public.dispatch_viewer_open())) or ("t"."owner" is not null and "t"."parties" && ((select public.dispatch_viewer_parties()))::text[])))) and ((("t"."target_project_keys" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or ((select coalesce(jsonb_object_agg(k, 1), '{}') from unnest(((select public.dispatch_viewer_projects()))::text[]) k) ?& "t"."target_project_keys" and array_position("t"."target_project_keys", null) is null)) or ("t"."target_project_keys" is null and ((select public.dispatch_viewer_open())))) and ((not "t"."target_owner_required" or ((select public.dispatch_viewer_open())) or "t"."target_parties" && ((select public.dispatch_viewer_parties()))::text[]) or ("t"."target_owner_required" is null and ((select public.dispatch_viewer_open()))))))
 $$;
 revoke all on function public.dispatch_embedding_window_keys(text, text[]) from public;
 grant execute on function public.dispatch_embedding_window_keys(text, text[]) to dispatch_app;
@@ -85,7 +85,7 @@ as $$
   select t.url
     from public.issue_external_links t
    where lower(t.url) = any(spellings)
-     and (not (select public.dispatch_request_role()) or (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
+     and (not (select public.dispatch_request_role()) or ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
 $$;
 revoke all on function public.dispatch_external_link_keys(text[]) from public;
 grant execute on function public.dispatch_external_link_keys(text[]) to dispatch_app;
@@ -97,7 +97,7 @@ as $$
     from public.components t
    where t.parent is not null
      and t.project_key || '/' || t.parent = any(parents)
-     and (not (select public.dispatch_request_role()) or (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
+     and (not (select public.dispatch_request_role()) or ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
 $$;
 revoke all on function public.dispatch_component_child_keys(text[]) from public;
 grant execute on function public.dispatch_component_child_keys(text[]) to dispatch_app;
@@ -108,7 +108,7 @@ as $$
   select t.project_key, t.from_id, t.to_id
     from public.component_depends t
    where t.project_key || '/' || t.to_id = any(targets)
-     and (not (select public.dispatch_request_role()) or (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
+     and (not (select public.dispatch_request_role()) or ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
 $$;
 revoke all on function public.dispatch_component_dependent_keys(text[]) from public;
 grant execute on function public.dispatch_component_dependent_keys(text[]) to dispatch_app;
@@ -119,7 +119,7 @@ as $$
   select t.issue_key, t.component_id
     from public.issue_component_members t
    where t.project_key || '/' || t.component_id = any(components)
-     and (not (select public.dispatch_request_role()) or (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
+     and (not (select public.dispatch_request_role()) or ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("t"."project_key" is null and ((select public.dispatch_viewer_open()))))))
 $$;
 revoke all on function public.dispatch_component_member_keys(text[]) from public;
 grant execute on function public.dispatch_component_member_keys(text[]) to dispatch_app;

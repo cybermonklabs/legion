@@ -68,7 +68,7 @@ func TestAnUndeclaredOwnerRuleIsRefused(t *testing.T) {
 				return store.AsOwner(ctx, tx, rule, func(tx pgx.Tx) error {
 					ran = true
 					var role string
-					if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil || role == store.RequestRole {
+					if err := tx.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil || store.IsRequestRole(role) {
 						t.Errorf("the rule ran as %q, %v, want the tables' owner", role, err)
 					}
 					return nil

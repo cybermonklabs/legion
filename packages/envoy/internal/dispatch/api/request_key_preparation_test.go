@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 //nolint:paralleltest // it sets the process-wide TMPDIR with t.Setenv.
@@ -40,7 +41,8 @@ func TestPreparedKeyedRequestRetainsCleanupUntilOwnershipTransfers(t *testing.T)
 		r.Header.Set("Content-Type", "application/octet-stream")
 		r.Header.Set("X-Dispatch-User", "alice")
 		r.Header.Set(contracts.IdempotencyKeyHeader, key)
-		return withAdmittedCaller(t, served, r)
+		r = withAdmittedCaller(t, served, r)
+		return r.WithContext(withRequestViewer(served.requestContext(r.Context()), model.BrowserActor("alice")))
 	}
 	requireSpool := func(t *testing.T) string {
 		t.Helper()

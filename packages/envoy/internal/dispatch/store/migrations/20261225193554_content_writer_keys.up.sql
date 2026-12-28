@@ -16,7 +16,7 @@ begin
             case when place.seen or held.id is not distinct from public.dispatch_viewer_session() then 'seen' else 'unseen' end
         into recipient_project, recipient_person, recipient_sight from public.agent_sessions held
         cross join lateral (select public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) as person) reader
-        cross join lateral (select coalesce(not seen_by_viewer or nullif(current_setting('dispatch.viewer_open', true), '') is null or ("held"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("held"."project_key" is null and (((select public.dispatch_viewer_open())) or ("held"."owner" is not null and "held"."parties" && ((select public.dispatch_viewer_parties()))::text[])))), false) as seen) place
+        cross join lateral (select coalesce(not seen_by_viewer or nullif(current_setting('dispatch.viewer_open', true), '') is null or ("held"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("held"."project_key" is null and (((select public.dispatch_viewer_open())) or ("held"."owner" is not null and "held"."parties" && ((select public.dispatch_viewer_parties()))::text[])))), false) as seen) place
         where held.id = substring(recipient from 9);
         if not found then
             recipient_sight := case when not seen_by_viewer or nullif(current_setting('dispatch.viewer_open', true), '') is null then 'seen' else 'absent' end;
@@ -64,7 +64,7 @@ begin
         if project_key is not null then writer_origin := 'broker-session'; end if;
     end if;
     if (writer_project is null or missing_project) and conversation is not null and stored_origin is null and recorded and conversation is distinct from public.dispatch_viewer_session() then
-        select case when not coalesce(("held"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("held"."project_key" is null and (((select public.dispatch_viewer_open())) or ("held"."owner" is not null and "held"."parties" && ((select public.dispatch_viewer_parties()))::text[])))), false) then 'unseen-session' end into mark from public.agent_sessions held where held.id = conversation;
+        select case when not coalesce(("held"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("held"."project_key" is null and (((select public.dispatch_viewer_open())) or ("held"."owner" is not null and "held"."parties" && ((select public.dispatch_viewer_parties()))::text[])))), false) then 'unseen-session' end into mark from public.agent_sessions held where held.id = conversation;
         if not found and conversation is distinct from writer_session then mark := 'absent-session'; end if;
     end if;
     if project_key is null and conversation is not null and mark is null and (stored_origin is null or stored_origin = 'conversation') then

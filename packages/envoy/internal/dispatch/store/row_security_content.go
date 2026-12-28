@@ -105,6 +105,7 @@ func init() {
 		rowOf("messages", "t.kind = 'message' and p.id = t.thread_id"),
 		rowOf("projects", "p.key = t.project_key"),
 	}
+	threads.HomeOnly = "a conversation makes no thread row (user_threads_record needs a project), and " + quotesWithinItsIssue
 	RowSecurityClasses["user_threads"] = threads
 	for name, columns := range map[string][]string{
 		"messages":           {"in_reply_to", "replies_to_quote", "replies_to_block"},
@@ -330,19 +331,31 @@ func visibleToWriter(column string) string {
 
 const fullMemberOfEveryProject = `((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project()))`
 
-func goingEvidenceReadPolicy(name string) (RowSecurityPolicy, bool) {
+// goingEvidenceConditions are what a row of a run's evidence needs beside its keys, since it copies words of other rows:
+// a request reads it once its targets are known, or as a full member of every project, and a read-only login reads it
+// only to dump the database. A post needs its run as well, which the reader sees by the rule of going_requests. They
+// belong in the permissive policies: a restrictive one would reach OpenRole too, and PostgreSQL would plan its reads
+// around the condition. The deployment's scripts find the tables that a read-only login reads in part by the literal
+// 'dispatch_row_limited' in a policy, so that name stays in this text and out of a function.
+func goingEvidenceConditions(name string) (complete, limited string, found bool) {
 	switch name {
 	case "going_request_sources", "going_request_posts", "going_events":
 	default:
-		return RowSecurityPolicy{}, false
+		return "", "", false
 	}
-	predicate := `("target_project_keys" is not null and array_position("target_project_keys", null) is null
+	complete = `("target_project_keys" is not null and array_position("target_project_keys", null) is null
 		and "target_owner_required" is not null and "target_parties" is not null) or ` + fullMemberOfEveryProject
-	if name == "going_events" {
-		predicate = `"name" <> 'item' or (` + predicate + `)`
+	limited = `(select coalesce(pg_has_role(current_user, to_regrole('dispatch_dump_reader')::oid, 'USAGE'), false)
+		or (not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
+			and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false)))`
+	switch name {
+	case "going_events":
+		complete = `"name" <> 'item' or (` + complete + `)`
+		limited = `"name" <> 'item' or ` + limited
+	case "going_request_posts":
+		complete = `(` + complete + `) and exists (select from public.going_requests r where r.id = "request_id")`
 	}
-	return RowSecurityPolicy{Name: "dispatch_going_evidence_read", Command: "SELECT",
-		Roles: []string{RequestRole}, Using: predicate}, true
+	return complete, limited, true
 }
 
 func goingEvidenceSourcePresent(classes RowSecurityList, name string, read *stampSourceCache) string {
@@ -362,15 +375,4 @@ func goingEvidenceSourcePresent(classes RowSecurityList, name string, read *stam
 		present = "t.name <> 'item' or " + present
 	}
 	return present
-}
-
-func goingEvidenceReaderPolicy(name string) RowSecurityPolicy {
-	using := `(select coalesce(pg_has_role(current_user, to_regrole('dispatch_dump_reader')::oid, 'USAGE'), false)
-		or (not pg_has_role(current_user, 'dispatch_row_limited', 'USAGE')
-			and not coalesce(pg_has_role(current_user, to_regrole('dispatch_reader')::oid, 'USAGE'), false)))`
-	if name == "going_events" {
-		using = `"name" <> 'item' or ` + using
-	}
-	return RowSecurityPolicy{Name: "dispatch_going_evidence_reader", Command: "SELECT",
-		Roles: []string{"public"}, Using: using}
 }
