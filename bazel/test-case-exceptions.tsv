@@ -6554,7 +6554,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/projection:projection_test	go	["TestWaitingLineReasonNamesTheMembersPlaceInWords"]	300	-
 //packages/daemon/internal/projection:projection_test	go	["TestWaitingLineReasonSaysThePriorityThatPlacedTheMember"]	300	-
 //packages/daemon/internal/projection:projection_test	go	["TestWhyStateAnswersEveryIssueThatIsNotWorkingNow"]	300	-
-//packages/daemon/internal/record:record_check_states_test	go	["TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead"]	300	-
 //packages/daemon/internal/record:record_fence_reads_test	go	["TestEveryProjectReadOfTreeStateRefusesUnderATreeScope"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestABackfilledHandoffRaisedWithinAMillisecondStaysListed"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestABackfilledHandoffStaysListedPastAnotherTasksEarlierCompletion"]	300	-
@@ -6898,7 +6897,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestHashGateBasisTransitionsReadThePersonsOwnApproval"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestHashGateOpenRule"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestHashGatePersonsOwnApprovalHoldsTheStep"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestHeadStatesReadsEachCheckAsItWasPut"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestHeldTodoWakeReadsOnlyItsProjectsHeldRows"]	300	-
@@ -7066,7 +7064,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestTheBootQueuesTheAttestationsOfOpenRuns"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheBootResetAnswersEachStepWhoseAnswerItMoves"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheCapCountsTheHoldersBelowP0AndTheP0BoundTheRest"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestTheCheckStatesCursorIsRaisedAndNeverLowered"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheCheckWorkerIsTheClaimOfTheRolesRunAtTheChecksGeneration"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheClaimAStartRunsAPlannedStepOnIsTheTokenOfTheNameItsClaimRunsOn"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheClaimAStartRunsAStepOnIsTheClaimOfItsPlanStep"]	300	-
@@ -10151,7 +10148,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/workflow:workflow_test	go	["TestAStartOfAnIssueWithNoPlanRowsNamesNoBranch"]	300	-
 //packages/daemon/internal/workflow:workflow_test	go	["TestAStartQueuedForNewsAloneIsNoStartOfItsPhase"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_9","go",["TestAStartQueuedForNewsAloneIsNoStartOfItsPhase"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAStartReadsItsTasksPullRequestOnce"]	300	-
-//packages/daemon/internal/workflow:workflow_test	go	["TestAStateEventReachesTheRecordThroughTheEngine"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestAStateEventReachesTheRecordThroughTheEngine"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAStatusChangeAfterASetBackRetiresItSoAPersonsRetroEndsTheWaitAtItsEvent"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_8","go",["TestAStatusChangeAfterASetBackRetiresItSoAPersonsRetroEndsTheWaitAtItsEvent"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAStatusThatTurnsGreenLeavesNoRedName"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_5","go",["TestAStatusThatTurnsGreenLeavesNoRedName"]]
 //packages/daemon/internal/workflow:workflow_test	go	["TestAStepIDIsStableAndDistinct"]	300	["//packages/daemon/internal/workflow:workflow_test_shard_3","go",["TestAStepIDIsStableAndDistinct"]]

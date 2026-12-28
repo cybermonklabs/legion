@@ -752,7 +752,6 @@
 ["TestAStartOfAnIssueWithNoPlanRowsNamesNoBranch"]	300
 ["TestAStartQueuedForNewsAloneIsNoStartOfItsPhase"]	300
 ["TestAStartReadsItsTasksPullRequestOnce"]	300
-["TestAStateEventReachesTheRecordThroughTheEngine"]	300
 ["TestAStatusChangeAfterASetBackRetiresItSoAPersonsRetroEndsTheWaitAtItsEvent"]	300
 ["TestAStatusThatTurnsGreenLeavesNoRedName"]	300
 ["TestAStepIDIsStableAndDistinct"]	300

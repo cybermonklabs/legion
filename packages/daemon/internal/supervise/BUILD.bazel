@@ -201,6 +201,7 @@ go_test(
         "resume_task_news_test.go",
         "retire_stopped_task_test.go",
         "retirementalreadymade_test.go",
+        "retry_waiting_launch_test.go",
         "review_head_test.go",
         "role_entries_test.go",
         "root_supersede_test.go",

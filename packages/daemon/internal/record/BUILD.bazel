@@ -1,9 +1,5 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-CHECK_STATES_TESTS = [
-    "TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead",
-]
-
 go_library(
     name = "record",
     srcs = [
@@ -13,7 +9,6 @@ go_library(
         "attestations.go",
         "beneath.go",
         "blocker_merges.go",
-        "check_states.go",
         "check_worker.go",
         "children_first.go",
         "ci_records.go",
@@ -185,7 +180,6 @@ go_test(
         "attestations_test.go",
         "awaiting_test.go",
         "blocker_merges_test.go",
-        "check_states_test.go",
         "child_in_backlog_elsewhere_test.go",
         "children_close_echo_test.go",
         "children_wait_test.go",
@@ -364,7 +358,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(CHECK_STATES_TESTS + FENCE_READ_TESTS),
+        anchored(FENCE_READ_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_test.tsv",
     data = [
@@ -412,19 +406,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
-)
-
-# keep
-go_test_part(
-    name = "record_check_states_test",
-    of = "record_test",
-    args = [
-        "-test.run",
-        anchored(CHECK_STATES_TESTS),
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/record/record_check_states_test.tsv",
-    data = [],
-    package_test_files = False,
 )
 
 # keep

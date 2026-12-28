@@ -625,6 +625,11 @@ func (q *taskIssueQueue) applyTaskCloseFactFrom(ctx context.Context, source stri
 			return q.work.engine.KeepClosedCheckFailure(ctx, tx, failed)
 		})}
 	}
+	if issue, ok := fact.(intake.DispatchIssue); ok {
+		if err := q.work.catchUpPendingOwnWrite(ctx, issue); err != nil {
+			return err
+		}
+	}
 	_, err := intake.ApplyFact(ctx, q.work.pool, source, intake.DispatchEventID(id), fact, handlers...)
 	return err
 }
@@ -805,6 +810,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	resume := change.Resumed && !parked
 	if !snapshot.Open || !stop && !resume {
 		return false, nil
+	}
+	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
+		return false, err
 	}
 	if resume && !change.Reopened && !recovered && snapshot.Status == "todo" &&
 		snapshot.Parent == nil && snapshot.Labeled && snapshot.Admission.Eligible {
@@ -1388,6 +1396,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if snapshot.Project != w.dispatchProject {
 		return outsideErr
 	}
+	outsideErr = errors.Join(outsideErr, w.tellTaskCheckFailures(ctx, snapshot))
 	team, err := w.bootStore.TaskTeamRun(ctx, snapshot.Issue)
 	if err != nil {
 		return err
@@ -1437,6 +1446,142 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		}
 	}
 	return errors.Join(outsideErr, errors.Join(failures...))
+}
+
+func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	if !snapshot.Open || snapshot.Plan == nil || taskMergeOrRetroRuns(snapshot) {
+		return nil
+	}
+	for _, pull := range snapshot.PullRequests {
+		if pull.State != "open" {
+			continue
+		}
+		for _, set := range snapshot.Checks {
+			if set.Head != pull.Head || !strings.EqualFold(set.Repository, pull.Repository) {
+				continue
+			}
+			for _, check := range set.Checks {
+				if !workflow.CIFailed(check.State, check.Reason, check.CI) {
+					continue
+				}
+				if err := w.tellTaskCheckFailure(ctx, snapshot, pull, check.ID); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func taskMergeOrRetroRuns(snapshot dispatch.WorkflowSnapshot) bool {
+	return slices.ContainsFunc(snapshot.Attempts, func(attempt dispatch.WorkflowAttempt) bool {
+		role := claim.Role(attempt.Definition.Role)
+		return attempt.Current && attempt.Report == nil && len(attempt.Launches) > 0 && (role == claim.RoleMerger || role == claim.RoleRetro)
+	})
+}
+
+func taskCheckFailureRecipient(snapshot dispatch.WorkflowSnapshot) (claim.Role, []dispatch.WorkflowTaskSlot) {
+	definitions := make(map[string]string, len(snapshot.Plan.Tasks))
+	for _, task := range snapshot.Plan.Tasks {
+		definitions[task.ID] = task.Role
+	}
+	held := make(map[claim.Role][]dispatch.WorkflowTaskSlot)
+	for _, slot := range snapshot.Tasks {
+		if !slot.Cancelled {
+			role := claim.Role(cmp.Or(slot.Role, definitions[slot.ID]))
+			held[role] = append(held[role], slot)
+		}
+	}
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
+		if len(held[role]) > 0 {
+			return role, held[role]
+		}
+	}
+	return claim.RoleArchitect, nil
+}
+
+func (w *workflowRuntime) taskCheckFailureLaunch(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slots []dispatch.WorkflowTaskSlot) (claim.Token, error) {
+	if w.bootStore == nil {
+		return "", nil
+	}
+	for _, slot := range slots {
+		for i := len(snapshot.Attempts) - 1; i >= 0; i-- {
+			attempt := snapshot.Attempts[i]
+			if attempt.TaskKey != slot.Key {
+				continue
+			}
+			launch, found, err := w.bootStore.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, attempt.ID)
+			if err != nil {
+				return "", err
+			}
+			if found && launch.Claim != "" {
+				return launch.Claim, nil
+			}
+		}
+	}
+	return "", nil
+}
+
+func (w *workflowRuntime) taskCheckFailureRoleWorker(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	runs, err := w.records.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return "", err
+	}
+	return workflow.RoleWorker(project, issue.Key, role, runs)
+}
+
+func (w *workflowRuntime) tellTaskCheckFailure(ctx context.Context, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) error {
+	role, slots := taskCheckFailureRecipient(snapshot)
+	launched, err := w.taskCheckFailureLaunch(ctx, snapshot, slots)
+	if err != nil {
+		return err
+	}
+	queued := false
+	err = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		queued, err = w.queueTaskCheckFailure(ctx, tx, snapshot.Issue, pull, check, role, launched)
+		return err
+	})
+	if err == nil && queued {
+		w.log.Info("workflow: told a CI failure", "issue", snapshot.Issue, "check", check, "repo", pull.Repository, "head", pull.Head)
+		w.wakeOutbox(snapshot.Issue, record.OutboxKindRoleMessage)
+	}
+	return err
+}
+
+func (w *workflowRuntime) queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, key string, pull dispatch.WorkflowPull, check string, role claim.Role, launched claim.Token) (bool, error) {
+	issue, err := w.records.Issue(ctx, tx, key)
+	if err != nil || issue == nil || !record.InWorkflow(*issue) {
+		return false, err
+	}
+	told, err := workflow.ToldTaskCheckFailure(ctx, tx, key, pull.Repository, pull.Head, check)
+	if err != nil || told {
+		return false, err
+	}
+	took, err := workflow.TakeTaskCheckFailure(ctx, tx, key, pull.Repository, pull.Head, check)
+	if err != nil || !took {
+		return false, err
+	}
+	worker := launched
+	if worker == "" {
+		if worker, err = w.taskCheckFailureRoleWorker(ctx, tx, *issue, role); err != nil {
+			return false, err
+		}
+	}
+	first, err := w.records.MarkProcessed(ctx, tx, workflow.TaskCheckFailureSource,
+		workflow.TaskCheckFailureKey(key, pull.Repository, pull.Head, check, worker))
+	if err != nil || !first {
+		return false, err
+	}
+	row, err := record.NewOutboxRow(issue.Key, record.RoleMessage{Role: string(worker),
+		Body: workflow.CheckFailureMessage(issue.Key, pull.Repository, pull.Number, check, pull.Head)}, w.clockNow())
+	if err != nil {
+		return false, err
+	}
+	return true, w.records.Enqueue(ctx, tx, row)
 }
 
 func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue string) (taskIssueFacts, error) {

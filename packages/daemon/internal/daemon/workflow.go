@@ -46,6 +46,7 @@ type workflowRuntime struct {
 	pool                                                               *store.Pool
 	records                                                            record.Store
 	architectStarts                                                    sync.Map
+	admissionWaits                                                     sync.Map
 	engine                                                             *workflow.Engine
 	virtualWorkspaceOf                                                 func(runtime.Locator) (bool, error)
 	admission                                                          *admit.Admission
@@ -101,8 +102,6 @@ type workflowRuntime struct {
 	dropConsumedEvent                                                  func(intake.Fact) bool
 	bootID                                                             string
 	caughtUp                                                           map[string]struct{}
-	checkStatesRead                                                    map[string]*checkStatesProgress
-	listedSeqs                                                         map[string]int64
 	catchUpRootTimeout                                                 time.Duration
 	catchUpRetryDelay                                                  time.Duration
 	holdPollInterval                                                   time.Duration
@@ -156,6 +155,7 @@ type workflowRuntime struct {
 	issueReconcileOwed                                                 issueReconcileOwed
 	issueReconcileReading                                              issueReconcileOwed
 	issueRepairs                                                       atomic.Uint64
+	priorityReads                                                      priorityReads
 	rereadWake, recoverWake, heardWake, heldWake, liveWake, followWake chan struct{}
 	heldMu                                                             sync.Mutex
 	heldReads                                                          map[string]limitedRead
@@ -435,12 +435,6 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 	issues, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	if err != nil {
 		return fmt.Errorf("list Dispatch issues for admission: %w", err)
-	}
-	w.listedSeqs = make(map[string]int64, len(issues))
-	for _, summary := range issues {
-		if summary.LastSeq > 0 {
-			w.listedSeqs[summary.Key] = summary.LastSeq
-		}
 	}
 	refused, leftOut, err := w.reconcileListing(ctx, issues, nil, true, nil)
 	if err != nil {

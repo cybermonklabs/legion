@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -22,6 +24,9 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 	listed, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
 	if err != nil {
 		return fmt.Errorf("list Dispatch issues for admission: %w", err)
+	}
+	if _, err := w.catchUpListedOwnWrites(ctx, listed); err != nil {
+		return err
 	}
 	if err := w.reconcileTaskAdmission(ctx, listed, true); err != nil {
 		return err
@@ -44,7 +49,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 	}
 	candidates := make([]intake.DispatchIssue, 0, len(listed))
 	summaries := make([]dispatch.IssueSummary, 0, len(listed))
-	var retained []intake.DispatchIssue
+	var retained, standing []intake.DispatchIssue
 	keys := make(map[string]struct{})
 	for key, issue := range records {
 		_, slotted := holders[key]
@@ -58,7 +63,20 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			keys[summary.Key] = struct{}{}
 		}
 		fact := intake.ListedIssue(summary)
+		if records[fact.Key] == nil && fact.LabelledTriageRoot() {
+			handover, handed, err := w.listedPersonHandover(ctx, fact)
+			if err != nil {
+				return err
+			}
+			if handed {
+				candidates = append(candidates, handover)
+			}
+			continue
+		}
 		if !fact.AdmissionBound() {
+			if records[fact.Key] != nil {
+				standing = append(standing, fact)
+			}
 			continue
 		}
 		recorded := records[fact.Key]
@@ -141,8 +159,14 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		if err := blockers.Reconcile(ctx, tx, w.records, w.dispatchProject, summaries); err != nil {
 			return err
 		}
+		if err := w.recordListedPriorities(ctx, tx, standing); err != nil {
+			return err
+		}
 		reconcile := w.admission.Recover
 		if boot {
+			if err := w.holdForCatchUp(ctx, tx); err != nil {
+				return err
+			}
 			reconcile = w.admission.Reconcile
 		}
 		if _, err := reconcile(ctx, tx, candidates, 0, intake.DispatchConsumerPosition{}); err != nil {
@@ -150,6 +174,73 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 		w.admission.QueueRetainedListings(ctx, retained)
 		return nil
+	})
+}
+
+type priorityReads struct {
+	mu   sync.Mutex
+	seqs map[string]int64
+}
+
+func (r *priorityReads) note(key string, seq int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seqs == nil {
+		r.seqs = map[string]int64{}
+	}
+	r.seqs[key] = max(r.seqs[key], seq)
+}
+
+func (r *priorityReads) newerThan(key string, seq int64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return seq < r.seqs[key]
+}
+
+func (w *workflowRuntime) recordListedPriorities(ctx context.Context, tx pgx.Tx, listed []intake.DispatchIssue) error {
+	for _, fact := range listed {
+		stored, err := w.records.Issue(ctx, tx, fact.Key)
+		if err != nil {
+			return fmt.Errorf("read %s to record the priorities its listing shows: %w", fact.Key, err)
+		}
+		if stored == nil || stored.Project != w.dispatchProject || record.OutOfWorkflow(stored.Status) ||
+			stored.Outdates(record.ReadSeq, fact.Seq) || w.priorityReads.newerThan(fact.Key, fact.Seq) ||
+			stored.Priority == fact.Priority && stored.Resolved == fact.Resolved {
+			continue
+		}
+		stored.Priority, stored.Resolved = fact.Priority, fact.Resolved
+		if err := w.engine.WriteIssue(ctx, tx, *stored); err != nil {
+			return fmt.Errorf("record the priorities the listing shows of %s: %w", fact.Key, err)
+		}
+	}
+	return nil
+}
+
+func (w *workflowRuntime) recordEventPriorities(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+	if !hint.Priority || !claim.KeyOfProject(w.dispatchProject, hint.Issue) {
+		return nil
+	}
+	fact, err := intake.ReadTaskIssueFact(ctx, w.dispatch.IssueEvent, hint)
+	if err != nil {
+		return err
+	}
+	issue, ok := fact.(intake.DispatchIssue)
+	if !ok {
+		return fmt.Errorf("Dispatch event %d of %s carries no issue", hint.Event, hint.Issue)
+	}
+	if snapshot.Revision > issue.Seq {
+		current, err := w.dispatch.IssueRow(ctx, hint.Issue)
+		if err != nil {
+			return err
+		}
+		if current.Key != hint.Issue || current.LastSeq < snapshot.Revision {
+			return fmt.Errorf("Dispatch shows %s at revision %d, behind its workflow at %d", current.Key, current.LastSeq, snapshot.Revision)
+		}
+		issue = intake.ObservedIssue(current)
+	}
+	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		w.priorityReads.note(issue.Key, issue.Seq)
+		return w.recordListedPriorities(ctx, tx, []intake.DispatchIssue{issue})
 	})
 }
 
@@ -203,4 +294,16 @@ func (w *workflowRuntime) readAdmittedTask(issue string) {
 
 func (w *workflowRuntime) productionCheckRole() string {
 	return string(w.engine.ProductionCheckRole())
+}
+
+func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.DispatchIssue) (intake.DispatchIssue, bool, error) {
+	setter, err := w.labelSetter(ctx, fact.Key)
+	if w.leftOutOfListing(fact.Key, err) {
+		return fact, false, nil
+	}
+	if err != nil {
+		return fact, false, fmt.Errorf("prepare who set the label of %s for admission: %w", fact.Key, err)
+	}
+	fact.LabelSetter = setter
+	return fact, fact.LabelSetByPerson(), nil
 }

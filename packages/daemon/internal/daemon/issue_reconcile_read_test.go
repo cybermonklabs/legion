@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -609,4 +610,77 @@ func TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing(t *testing.
 		t.Fatalf("%s after the replay of its todo's give-up (answered %+v) = %+v, want it unrecorded: Dispatch shows it in backlog",
 			reconcileUnrecorded, answer, got)
 	}
+}
+
+type listingThenHook struct {
+	*droppingDispatch
+	after func()
+}
+
+func (d *listingThenHook) ListIssues(ctx context.Context, project string, labels []string) ([]dispatch.IssueSummary, error) {
+	listed, err := d.droppingDispatch.ListIssues(ctx, project, labels)
+	if after := d.after; after != nil {
+		d.after = nil
+		after()
+	}
+	return listed, err
+}
+
+func (d *droppingDispatch) showPriority(key string, level int) int64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+	summary := d.listed[at]
+	summary.Priority, summary.Resolved = &level, &dispatch.ResolvedPriority{Priority: &level}
+	summary.LastSeq++
+	d.listed[at] = summary
+	payload := map[string]any{"key": key, "status": summary.Status, "title": summary.Title, "rank": summary.Rank, "labels": []string{dispatch.LegionLabel},
+		"resolved_repo": summary.ResolvedRepo, "external_links": []any{}, "priority": level, "resolved_priority": level, "priority_from": nil,
+		"changed": []string{"priority", "resolved_priority"}}
+	if d.logs == nil {
+		d.logs = map[string][]json.RawMessage{}
+	}
+	d.logs[key] = append(d.logs[key], issueEvent(key, summary.LastSeq, "issue.updated", aPerson, payload))
+	return summary.LastSeq
+}
+
+func recordedPriorities(t *testing.T, rig *issueReconcileRig, after string, want record.Priority) {
+	t.Helper()
+	got := readIssue(t, rig.w.pool, reconcileRunning)
+	if got == nil {
+		t.Fatalf("nothing read of %s after %s: its record is missing, so this case decides nothing", reconcileRunning, after)
+	}
+	if got.Priority != want || !got.Resolved.Known || got.Resolved.Priority != want {
+		t.Fatalf("%s after %s records own %s and resolved %s (known %t), want %s for both",
+			reconcileRunning, after, got.Priority, got.Resolved.Priority, got.Resolved.Known, want)
+	}
+}
+
+func TestAListingReadBeforeALivePriorityEventLeavesTheEventsPriority(t *testing.T) {
+	t.Parallel()
+	rig := newIssueReconcileRig(t)
+	rig.w.taskIssues = &taskIssueQueue{}
+	hooked := &listingThenHook{droppingDispatch: rig.client}
+	rig.w.dispatch = hooked
+	rig.client.showPriority(reconcileRunning, 1)
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+	recordedPriorities(t, rig, "a listing that shows P1", record.P1)
+
+	hooked.after = func() {
+		seq := rig.client.showPriority(reconcileRunning, 0)
+		hint := intake.IssueHint{Issue: reconcileRunning, Revision: seq, Event: 1000 + seq, Kind: "issue.updated", Priority: true}
+		if err := rig.w.recordEventPriorities(t.Context(), dispatch.WorkflowSnapshot{Issue: reconcileRunning, Revision: seq}, hint); err != nil {
+			t.Fatalf("record the priorities of the P0 event at %d: %v", seq, err)
+		}
+		recordedPriorities(t, rig, "the P0 event delivered while the listing was read", record.P0)
+	}
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+	if hooked.after != nil {
+		t.Fatal("the pass read no listing, so no event was delivered during it and this case decides nothing")
+	}
+	recordedPriorities(t, rig, "a listing read before the P0 event and applied after it", record.P0)
+
+	rig.client.showPriority(reconcileRunning, 2)
+	rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+	recordedPriorities(t, rig, "a listing that shows P2 after the P0 event", record.P2)
 }

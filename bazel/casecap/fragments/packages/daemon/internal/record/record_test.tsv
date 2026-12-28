@@ -340,7 +340,6 @@
 ["TestHashGateBasisTransitionsReadThePersonsOwnApproval"]	300
 ["TestHashGateOpenRule"]	300
 ["TestHashGatePersonsOwnApprovalHoldsTheStep"]	300
-["TestHeadStatesReadsEachCheckAsItWasPut"]	300
 ["TestHeldRowsListsLifecycleRowsBehindTheirIssuesRunningOne"]	300
 ["TestHeldTodoWakeDoesNotStartFromTheSharedHeldMoment"]	300
 ["TestHeldTodoWakeReadsOnlyItsProjectsHeldRows"]	300
@@ -508,7 +507,6 @@
 ["TestTheBootQueuesTheAttestationsOfOpenRuns"]	300
 ["TestTheBootResetAnswersEachStepWhoseAnswerItMoves"]	300
 ["TestTheCapCountsTheHoldersBelowP0AndTheP0BoundTheRest"]	300
-["TestTheCheckStatesCursorIsRaisedAndNeverLowered"]	300
 ["TestTheCheckWorkerIsTheClaimOfTheRolesRunAtTheChecksGeneration"]	300
 ["TestTheClaimAStartRunsAPlannedStepOnIsTheTokenOfTheNameItsClaimRunsOn"]	300
 ["TestTheClaimAStartRunsAStepOnIsTheClaimOfItsPlanStep"]	300

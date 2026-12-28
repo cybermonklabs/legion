@@ -180,7 +180,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.DispatchAskRestored:
 		return e.dispatchAskRestored(ctx, tx, fact)
 	case intake.DispatchCheckState:
-		return e.checkState(ctx, tx, fact)
+		return intake.Result{}, nil
 	case intake.DefectReport:
 		return e.defectReport(ctx, tx, fact)
 	case intake.DefectWithdrawal:
