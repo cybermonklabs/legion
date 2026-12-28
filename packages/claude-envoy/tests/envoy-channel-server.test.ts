@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test"
+import { expect, jest, spyOn, test } from "bun:test"
 import { closeSync, constants, openSync, writeSync } from "node:fs"
 import { type FileHandle, mkdir, open, readFile, rename, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
@@ -22,6 +22,7 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
+import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -330,6 +331,7 @@ async function paneSendHarness(
     readonly acceptGate?: { readonly messageId: string; readonly waiting: Promise<void> }
     readonly acceptedBody?: string
     readonly replyGate?: Promise<void>
+    readonly runGate?: Promise<void>
     readonly pictureGate?: Promise<void>
     readonly stateDirectory?: string
     readonly nats?: FakeNats
@@ -357,7 +359,9 @@ async function paneSendHarness(
   const secondWrite = Promise.withResolvers<void>()
   const takeStarted = Promise.withResolvers<void>()
   const takeLanded = Promise.withResolvers<void>()
+  const landedTakes: string[] = []
   const idleWaiters: (() => void)[][] = []
+  const answerWaits: number[] = []
   const notifier = {
     async notification(notification: ChannelNotification): Promise<"taken"> {
       switch (writes.push(notification)) {
@@ -443,10 +447,11 @@ async function paneSendHarness(
     const claude = modSession({
       link: {
         connected: () => true,
-        request: (name) => {
+        request: async (name) => {
           modCalls.push(name)
           if (name === "model.fork") sideTurns.push(name)
-          return Promise.reject(new Error(`unexpected mod request: ${name}`))
+          await options.runGate
+          throw new Error(`unexpected mod request: ${name}`)
         },
       },
       warn: () => undefined,
@@ -471,6 +476,7 @@ async function paneSendHarness(
                     takeStarted.resolve()
                     await takeHold
                     await taken(take)
+                    landedTakes.push(take.messageId)
                     takeLanded.resolve()
                   },
             sessionId: () => identity.id,
@@ -483,6 +489,7 @@ async function paneSendHarness(
                   ...shared,
                   ask: async (question) => {
                     sideTurns.push(question)
+                    await options.runGate
                     return question
                   },
                   deliver: async ({ content, dispatchMessageId }) => {
@@ -502,6 +509,10 @@ async function paneSendHarness(
           const index = idleWaiters.push([]) - 1
           return {
             ...router,
+            answersPosted() {
+              answerWaits.push(index)
+              return router.answersPosted()
+            },
             idle() {
               for (const waiter of idleWaiters[index]?.splice(0) ?? []) waiter()
               return router.idle()
@@ -522,9 +533,11 @@ async function paneSendHarness(
     }
     return {
       accepts,
+      answerWaits,
       commentReplies,
       channel,
       firstWrite,
+      landedTakes,
       nextIdleOf: (index: number): Promise<void> => {
         const { promise, resolve } = Promise.withResolvers<void>()
         idleWaiters[index]?.push(resolve)
@@ -889,6 +902,159 @@ test("a stop of a Codex session waits for the take record of a command its route
     expect(await recordedTakes(stateDirectory, recipient)).toEqual(new Set([FIRST_SEND]))
   } finally {
     takeHold.resolve()
+    await harness.stop()
+  }
+})
+
+async function askedForAnswers(
+  harness: { readonly answerWaits: readonly number[] },
+  stopped: Promise<unknown>,
+): Promise<void> {
+  let ended = false
+  void stopped.then(() => {
+    ended = true
+  })
+  await turnsUntil(
+    "the stop to wait for the answers or to end",
+    () => ended || harness.answerWaits.length > 0,
+  )
+}
+
+for (const { answer, options, mode } of [
+  {
+    answer: "the answer to a command in Claude Code",
+    options: { host: "Claude Code", acceptedBody: "/compact" },
+    mode: "steer",
+  },
+  {
+    answer: "the refusal of a command in Codex",
+    options: { host: "Codex", acceptedBody: "/compact" },
+    mode: "steer",
+  },
+  { answer: "a BTW answer in Codex", options: { host: "Codex" }, mode: "btw" },
+] as const) {
+  test(`a stop waits for ${answer} that is being posted, and for its note`, async () => {
+    const reply = Promise.withResolvers<void>()
+    const harness = await paneSendHarness({ ...options, replyGate: reply.promise })
+    const { channel, nats, replies, stateDirectory } = harness
+    const recipient = "ses_claude"
+    try {
+      relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient, mode }))
+      await waitFor(async () => replies.length === 1, "the answer to reach Dispatch")
+      const atStop = channel.shutdown().then(() => recordedTakes(stateDirectory, recipient))
+      await askedForAnswers(harness, atStop)
+      reply.resolve()
+      expect(await atStop).toEqual(new Set([FIRST_SEND]))
+    } finally {
+      reply.resolve()
+      await harness.stop()
+    }
+  })
+}
+
+test("a stop waits for the refusal of a command it found queued, and for the receipt of it", async () => {
+  const recipient = "ses_claude"
+  const key = handledAttemptKey(FIRST_SEND, 1)
+  const stateDirectory = scratchState()
+  const file = userTurnStateFile(stateDirectory, recipient)
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify({ handled: [key], commands: [[key, "queued"]], rows: [] }))
+  const reply = Promise.withResolvers<void>()
+  const harness = await paneSendHarness({ stateDirectory, replyGate: reply.promise })
+  const { channel, nats, replies } = harness
+  try {
+    relayed(nats, 1, listenerSend("replay", { messageId: FIRST_SEND, recipient }), recipient, 2)
+    await waitFor(async () => replies.length === 1, "the refusal to reach Dispatch")
+    const atStop = channel.shutdown().then(() => readUserTurnState(file))
+    await askedForAnswers(harness, atStop)
+    reply.resolve()
+    expect((await atStop).commands).toEqual([[key, "answered"]])
+  } finally {
+    reply.resolve()
+    await harness.stop()
+  }
+})
+
+for (const { running, options, mode } of [
+  {
+    running: "a command in Claude Code",
+    options: { host: "Claude Code", acceptedBody: "/compact" },
+    mode: "steer",
+  },
+  { running: "a side question in Codex", options: { host: "Codex" }, mode: "btw" },
+] as const) {
+  test(`a stop does not wait for ${running} that still runs, and its answer leaves no note after the stop`, async () => {
+    const run = Promise.withResolvers<void>()
+    const harness = await paneSendHarness({
+      ...options,
+      runGate: run.promise,
+      takeHold: Promise.resolve(),
+    })
+    const { channel, landedTakes, modCalls, nats, replies, sideTurns, stateDirectory } = harness
+    const recipient = "ses_claude"
+    try {
+      relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient, mode }))
+      await waitFor(async () => modCalls.length + sideTurns.length > 0, "the run to start")
+      await settled("the stop to end while the run goes on", channel.shutdown())
+      expect(replies).toEqual([])
+      run.resolve()
+      await waitFor(async () => landedTakes.length === 1, "the late answer to be posted")
+      expect(replies.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
+      expect(await recordedTakes(stateDirectory, recipient)).toEqual(new Set())
+    } finally {
+      run.resolve()
+      await harness.stop()
+    }
+  })
+}
+
+test("a stop ends 3 s after it began though Dispatch answers no session's post, and no note follows it", async () => {
+  const reply = Promise.withResolvers<void>()
+  const harness = await paneSendHarness({
+    host: "Codex",
+    acceptedBody: "/compact",
+    replyGate: reply.promise,
+    takeHold: Promise.resolve(),
+  })
+  const { answerWaits, channel, landedTakes, move, nats, replies, stateDirectory } = harness
+  const sends = { ses_claude: FIRST_SEND, ses_new: SECOND_SEND }
+  try {
+    relayed(nats, 1, listenerSend("first", { messageId: FIRST_SEND, recipient: "ses_claude" }))
+    await waitFor(async () => replies.length === 1, "the first session's answer to reach Dispatch")
+    await move("ses_new")
+    relayed(
+      nats,
+      2,
+      listenerSend("second", { messageId: SECOND_SEND, recipient: "ses_new" }),
+      "ses_new",
+    )
+    await waitFor(async () => replies.length === 2, "the second session's answer to reach Dispatch")
+    let ended = false
+    jest.useFakeTimers()
+    try {
+      const stopped = channel.shutdown().then(() => {
+        ended = true
+      })
+      await turnsUntil(
+        "the stop to wait for both sessions' answers",
+        () => answerWaits.length === 2,
+      )
+      jest.advanceTimersByTime(2_999)
+      await turn()
+      expect(ended, "the stop ended before its limit").toBe(false)
+      jest.advanceTimersByTime(1)
+      await settledInRealTime("the stop to end at its limit", stopped)
+    } finally {
+      jest.useRealTimers()
+    }
+    reply.resolve()
+    await waitFor(async () => landedTakes.length === 2, "both late answers to be posted")
+    for (const [recipient, send] of Object.entries(sends)) {
+      expect(replies.map(({ messageId }) => messageId)).toContain(send)
+      expect(await recordedTakes(stateDirectory, recipient)).toEqual(new Set())
+    }
+  } finally {
+    reply.resolve()
     await harness.stop()
   }
 })
@@ -2336,6 +2502,7 @@ test("a session answers Dispatch under the User-Agent it was started with", asyn
             return {
               prepare: async () => undefined,
               observe: () => undefined,
+              answersPosted: async () => undefined,
               idle: async () => undefined,
             }
           },

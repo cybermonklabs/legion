@@ -86,6 +86,21 @@ test("a returned slash command retries a queued refusal but not an answered one 
   ).toBe(true)
 })
 
+test("a refusal that Dispatch takes after the session ended leaves the receipt as it was", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  const key = "m1#1"
+  let ended = false
+  const state = userTurnState(file, await readUserTurnState(file), () => ended)
+  await state.queueCommand(key)
+  expect(
+    await state.settleCommand(key, async () => {
+      ended = true
+      return true
+    }),
+  ).toBe(true)
+  expect((await readUserTurnState(file)).commands).toEqual([[key, "queued"]])
+})
+
 test("a relay that closes before a slash command can start refuses it without handoff", async () => {
   const file = userTurnStateFile(commandState(), "ses_a")
   const key = "m1#1"

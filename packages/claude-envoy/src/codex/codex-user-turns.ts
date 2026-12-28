@@ -69,6 +69,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
                 ),
               warn,
               () => writes.take({ sessionId: acceptingSessionId, messageId: btw.id }),
+              writes.answering,
             )
           },
         }
@@ -107,7 +108,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             void retained?.forget(delivery).catch((error: unknown) => warn(messageFor(error)))
             const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
             if (said !== undefined) {
-              void postThenRecordTake(
+              const answer = postThenRecordTake(
                 () =>
                   options.reply(
                     delivery,
@@ -115,7 +116,8 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
                     acceptingSessionId,
                   ),
                 () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
-              ).catch((error: unknown) => {
+              )
+              writes.answering(answer).catch((error: unknown) => {
                 warn(replyWarning(delivery.id, error))
                 lost.tell(delivery, { body: said }, acceptingSessionId, error)
               })
@@ -144,6 +146,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         },
       }
     },
+    answersPosted: writes.answersPosted,
     idle: writes.idle,
     observe() {},
   }
