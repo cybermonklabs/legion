@@ -829,8 +829,8 @@ func TestAPinnedCommentBlockReadsItsRevision(t *testing.T) {
 	requireNotFound := func(step, ref, message string) {
 		t.Helper()
 		response := graphRequest(t, handler, url.Values{"to": {ref}})
-		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), message) {
-			t.Fatalf("%s: status=%d body=%s, want 404 saying %q", step, response.Code, response.Body.String(), message)
+		if body := response.Body.String(); response.Code != http.StatusNotFound || !strings.Contains(body, `"code":"NOT_FOUND"`) || !strings.Contains(body, message) {
+			t.Fatalf("%s: status=%d body=%s, want a 404 NOT_FOUND saying %q", step, response.Code, body, message)
 		}
 	}
 

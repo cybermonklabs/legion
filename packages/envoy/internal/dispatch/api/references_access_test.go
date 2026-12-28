@@ -56,9 +56,10 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 // database of its own, take c-access's seed and the same seed without the rows the second reader may
 // not read, and each is sent its own world's whole reads, paired by name, as each reader. Each answer
 // of the second reader, normalized by its world, must be the same on both databases; the third
-// reader's answers 403 on both; and a read must not err alike on both. The first reader may read every row, so her
-// answers on the two databases differ: the comparison of hers must fail, or the normalizer erases a
-// difference.
+// reader's answers 403 on both; and a read must not err alike on both. The first reader may read
+// every row, so her answers on the two databases differ: the comparison of hers must fail, or the
+// normalizer erases a difference. To stay within the 60 s of a small target, four reads go at a time
+// and each database plans a statement once (planCacheStore).
 //
 //nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead(t *testing.T) {
@@ -254,7 +255,11 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 		fullAnswer, withoutAnswer []byte
 	}
 	answered := make([]answers, len(pairs))
-	next := make(chan int)
+	next := make(chan int, len(pairs))
+	for index := range pairs {
+		next <- index
+	}
+	close(next)
 	var readers sync.WaitGroup
 	for range referencesAccessConcurrentReads {
 		readers.Go(func() {
@@ -266,11 +271,10 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 			}
 		})
 	}
-	for index := range pairs {
-		next <- index
-	}
-	close(next)
 	readers.Wait()
+	if slices.ContainsFunc(answered, func(pair answers) bool { return pair.fullStatus == 0 || pair.withoutStatus == 0 }) {
+		t.Fatal("a read failed before its answer, so the two databases are not compared")
+	}
 	differs, firstReaderReads, firstReaderDiffers := map[string]string{}, 0, 0
 	for index, pair := range pairs {
 		read := pair.full
