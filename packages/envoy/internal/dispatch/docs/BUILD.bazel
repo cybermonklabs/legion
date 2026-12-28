@@ -372,6 +372,7 @@ go_test(
         "ledger_read_context_test.go",
         "ledger_readback_memory_test.go",
         "ledger_rollback_cancellation_test.go",
+        "link_definition_edit_test.go",
         "list_anchor_test.go",
         "live_read_bench_test.go",
         "live_read_race_test.go",

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A document write keeps a reference-style link. An upload, a replacement, an edit or an accepted
+  suggestion that holds `[text][ref]` and its definition `[ref]: https://example.com/a` stores
+  `[text](https://example.com/a)`, and an image likewise. Such a write was refused with 400
+  `INVALID_MARKDOWN` before. A definition is not stored itself, so one that nothing uses is left
+  out. The write is still refused where it holds definitions and no text, where a heading or a
+  table cell uses a definition whose title holds a line break, and where a paragraph of more than
+  1024 lines opens with definitions. Links whose addresses and titles together add more than a
+  document may hold are refused as too large. A comment draws the link as it did.
+time: 2026-12-28T19:00:00Z
+custom:
+    Issue: INFRA-7437

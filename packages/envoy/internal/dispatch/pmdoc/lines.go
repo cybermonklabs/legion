@@ -53,6 +53,15 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 	if err, _ := pc.Get(tablePaddingErrorKey).(error); err != nil {
 		return nil, err
 	}
+	if reader.written {
+		took, err := takeLinkDefinitions(root, source, pc, budget, at)
+		if reader.tookDefinitions != nil {
+			*reader.tookDefinitions = took
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	return root, nil
 }
 
@@ -78,36 +87,6 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	}
 	pc.Set(writeBudgetKey, budget)
 	return pc, budget.elements.countParse(pc, server)
-}
-
-const maxReferenceLines = 1_024
-
-type linkReferenceDefinitions struct{ parser.ParagraphTransformer }
-
-func (t linkReferenceDefinitions) Transform(node *ast.Paragraph, reader gmtext.Reader, pc parser.Context) {
-	lines := node.Lines()
-	if lines.Len() <= maxReferenceLines {
-		t.ParagraphTransformer.Transform(node, reader, pc)
-		return
-	}
-	parent, next := node.Parent(), node.NextSibling()
-	rest := lines.Sliced(maxReferenceLines, lines.Len())
-	head := gmtext.NewSegments()
-	head.AppendAll(lines.Sliced(0, maxReferenceLines))
-	node.SetLines(head)
-	t.ParagraphTransformer.Transform(node, reader, pc)
-	if node.Parent() == nil {
-		node = ast.NewParagraph()
-		node.SetLines(gmtext.NewSegments())
-		if next != nil {
-			parent.InsertBefore(parent, next, node)
-		} else {
-			parent.AppendChild(parent, node)
-		}
-	}
-	kept := node.Lines()
-	kept.AppendAll(rest)
-	node.SetLines(kept)
 }
 
 var unclosedFrontmatterKey = parser.NewContextKey()
