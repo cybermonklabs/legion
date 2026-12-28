@@ -48,12 +48,15 @@ var (
 )
 
 // ruleBody is what the rule read of a body: whether it read GitHub's envelope whole (read), the
-// highest rate limit its messages name (said), and the kind of the first non-rate message among
-// them (nonRate), empty for none.
+// highest rate limit its messages name (said), the kind of the first non-rate message among them
+// (nonRate), and the kind of the first top-level message that is a non-rate one (topNonRate): a
+// REST envelope's message or a line of git's text, never an error of an errors array. Each kind is
+// empty for none.
 type ruleBody struct {
-	read    bool
-	said    LimitKind
-	nonRate string
+	read       bool
+	said       LimitKind
+	nonRate    string
+	topNonRate string
 }
 
 func (b *ruleBody) note(errorType, message string) {
@@ -107,7 +110,18 @@ func ruleHeaders(header http.Header) LimitKind {
 	return NoLimit
 }
 
+// ruleKind is the rate limit the rule reads in an answer of status, from its headers and the body
+// read, NoLimit for an answer that is no rate refusal. GitHub's documented non-rate exclusion comes
+// first: a 403 or a 422 whose top-level message is one of its non-rate messages (topNonRate) is no
+// rate refusal, whatever limit its errors array or its headers name. Else a 429 is a refusal; a 403
+// is one unless an error carries a non-rate message and no message names a limit; a 422 is one only
+// on rate evidence; a query's 200 is one when its errors name a limit, whatever other error is
+// beside it; and any other answer is none. A refusal's kind is primary for X-RateLimit-Remaining 0,
+// else secondary for any Retry-After, else the limit its messages name, else unclassified.
 func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
+	if body.read && body.topNonRate != "" && (status == http.StatusForbidden || status == http.StatusUnprocessableEntity) {
+		return NoLimit
+	}
 	switch status {
 	case http.StatusTooManyRequests:
 	case http.StatusForbidden:
@@ -135,10 +149,11 @@ func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
 }
 
 // parseRuleBody reads a REST answer's body as GitHub's error envelope: a JSON object with a
-// message, or with a list of errors each naming its type or its message. A body of anything else
-// (no JSON, JSON stopped short, an object with neither, an empty message, an error that names
-// neither type nor message beside no message) is no envelope, so its ruleBody is not read and the
-// rule names the answer a gap.
+// message, or with a list of errors each naming its type or its message. Its message is the
+// top-level one: where that is a non-rate message, it names topNonRate, and an error's does not. A
+// body of anything else (no JSON, JSON stopped short, an object with neither, an empty message, an
+// error that names neither type nor message beside no message) is no envelope, so its ruleBody is
+// not read and the rule names the answer a gap.
 func parseRuleBody(body []byte) ruleBody {
 	var reply struct {
 		Message *string        `json:"message"`
@@ -151,6 +166,7 @@ func parseRuleBody(body []byte) ruleBody {
 	if reply.Message != nil && *reply.Message != "" {
 		read.read = true
 		read.note("", *reply.Message)
+		_, read.topNonRate = ruleMessage(*reply.Message)
 	}
 	var entries []struct {
 		Type    string `json:"type"`
@@ -201,8 +217,9 @@ func decodeRuleBody(reader io.Reader, compressed bool) (ruleBody, bool) {
 // JSON envelope where the body is one (parseRuleBody), else each line, trimmed of the space around
 // it, as a message (ruleMessage), so a line that starts with a documented rate message names its
 // limit, one that starts with a non-rate message (nonRateMessages) names that, and one that names
-// either only after words of its own names nothing. Text in which no line names one is nothing the
-// rule decoded: its ruleBody is not read, and the rule names the answer a gap.
+// either only after words of its own names nothing. Text has no errors array, so each line is a
+// top-level message, and the first non-rate one names topNonRate. Text in which no line names one
+// is nothing the rule decoded: its ruleBody is not read, and the rule names the answer a gap.
 func parseRuleText(body []byte) ruleBody {
 	if read := parseRuleBody(body); read.read {
 		return read
@@ -213,6 +230,7 @@ func parseRuleText(body []byte) ruleBody {
 		if said, nonRate := ruleMessage(message); said != NoLimit || nonRate != "" {
 			read.read = true
 			read.note("", message)
+			read.topNonRate = cmp.Or(read.topNonRate, nonRate)
 		}
 	}
 	return read
@@ -303,7 +321,7 @@ func readRuleAnswer(response *http.Response, query bool, decode func(io.Reader, 
 		read, inspected := decode(reader, compressed)
 		kind := ruleKind(status, header, read)
 		if kind == NoLimit && status == http.StatusForbidden {
-			nonRate = read.nonRate
+			nonRate = cmp.Or(read.topNonRate, read.nonRate)
 		}
 		return quotaBodyResult{kind, inspected}
 	}
@@ -331,22 +349,26 @@ type AnswerReading struct {
 }
 
 // ReadAnswer reads GitHub's answer to one call by the refusal rule as its body passes, unchanged,
-// to whoever reads the body it returns. The rule: a 429 is always a refusal; a 403 is one unless
-// its body's message is one of GitHub's non-rate messages (nonRateMessages: a missing
-// permission, SAML enforcement, an IP allow list, a suspended installation), whatever its headers
-// say; a 422 is one only on rate evidence: X-RateLimit-Remaining 0, any Retry-After, or a
-// documented rate message in its body, so a 422 of a validation failure is none; a GraphQL query's
-// 200 (graphQL) is one when the errors of its body name a rate limit, by type RATE_LIMITED or by a
-// documented rate message. A refusal's kind is primary for X-RateLimit-Remaining 0, else secondary
-// for any Retry-After, else the limit its body's documented rate message names ("API rate limit
-// exceeded" or "API rate limit already exceeded" primary, "You have exceeded a secondary rate
-// limit" or "You have triggered an abuse detection mechanism" secondary), else unclassified. The
-// body is read to the inspection limit (64 KiB of a 403's, a 422's or a 429's body; for a query's
-// 200, the bound the quota observer's GraphQL reader keeps); a body that is cut off, passes that
-// limit or has an encoding the reader does not read is left to the headers, and the reading names
-// that gap: for a 422 whose headers name no limit, a gap of no class. A 401, and a 403 of a
-// non-rate message, refuse for no rate: the reading names no class and no gap. Any other answer's
-// body is returned as it was, and its reading names neither.
+// to whoever reads the body it returns. The rule: GitHub's documented non-rate exclusion comes
+// first, so a 403 or a 422 whose body's top-level message (its message, not an error of its errors
+// array) is one of GitHub's non-rate messages (nonRateMessages: a missing permission, SAML
+// enforcement, an IP allow list, a suspended installation) is no rate refusal, whatever limit its
+// errors or its headers name. Else a 429 is always a refusal; a 403 is one unless an error of its
+// body carries a non-rate message and no message names a limit, whatever its headers say; a 422 is
+// one only on rate evidence: X-RateLimit-Remaining 0, any Retry-After, or a documented rate message
+// in its body, so a 422 of a validation failure is none; a GraphQL query's 200 (graphQL) is one
+// when the errors of its body name a rate limit, by type RATE_LIMITED or by a documented rate
+// message, whatever other error is beside it. A refusal's kind is primary for
+// X-RateLimit-Remaining 0, else secondary for any Retry-After, else the limit its body's documented
+// rate message names ("API rate limit exceeded" or "API rate limit already exceeded" primary, "You
+// have exceeded a secondary rate limit" or "You have triggered an abuse detection mechanism"
+// secondary), else unclassified. The body is read to the inspection limit (64 KiB of a 403's, a
+// 422's or a 429's body; for a query's 200, the bound the quota observer's GraphQL reader keeps); a
+// body that is cut off, passes that limit or has an encoding the reader does not read is left to
+// the headers, and the reading names that gap: for a 422 whose headers name no limit, a gap of no
+// class. A 401, and a 403 of a non-rate message, refuse for no rate: the reading names no class and
+// no gap, and a 403's kind is its top-level message's where that is a non-rate one (NonRate). Any
+// other answer's body is returned as it was, and its reading names neither.
 func ReadAnswer(status int, header http.Header, body io.ReadCloser, graphQL bool) (io.ReadCloser, *AnswerReading) {
 	reading := &AnswerReading{status: status, header: header}
 	response := &http.Response{StatusCode: status, Header: header, Body: body}
@@ -358,12 +380,14 @@ func ReadAnswer(status int, header http.Header, body io.ReadCloser, graphQL bool
 // pack exchange) by the rule ReadAnswer keeps, as its body passes, unchanged, to whoever reads the
 // body it returns. The body of a 403 or a 429 there is text, not GitHub's JSON: it is read to the
 // inspection limit as GitHub's envelope where it is one, else line by line, each line, trimmed of
-// the space around it, a message that names a limit or a non-rate refusal only where it starts
-// with one of the documented messages. Text in which no line starts with one is nothing the rule
-// decoded, so the reading names a gap, of the class the headers give, as it does for a body that
-// is cut off, passes the limit or has an encoding the reader does not read. A 401, and a 403 of a
-// non-rate message, refuse for no rate, as they do for ReadAnswer. Every other answer, a 200's
-// pack among them, is returned as it was, unread, and its reading names neither.
+// the space around it, a message that names a limit or a non-rate refusal only where it starts with
+// one of the documented messages. Text has no errors array, so each line is a top-level message,
+// and a 403 with a line of a non-rate message is no rate refusal whatever limit another line names.
+// Text in which no line starts with one is nothing the rule decoded, so the reading names a gap, of
+// the class the headers give, as it does for a body that is cut off, passes the limit or has an
+// encoding the reader does not read. A 401, and a 403 of a non-rate message, refuse for no rate, as
+// they do for ReadAnswer. Every other answer, a 200's pack among them, is returned as it was,
+// unread, and its reading names neither.
 func ReadTextAnswer(status int, header http.Header, body io.ReadCloser) (io.ReadCloser, *AnswerReading) {
 	reading := &AnswerReading{status: status, header: header}
 	response := &http.Response{StatusCode: status, Header: header, Body: body}
@@ -396,10 +420,10 @@ func (r *AnswerReading) Class() (class string, gap bool) {
 }
 
 // NonRate is the kind of the reading's refusal of no rate (NonRateUnauthorized for a 401, the kind
-// of a 403's non-rate message: NonRatePermission and the rest), and empty for an answer that is no
-// such refusal, a rate refusal among them. A 403 whose body is not yet read to its end or closed
-// names none: until the rule has read its message it is a rate refusal of a class from its headers
-// (Class).
+// of a 403's non-rate message, its top-level message's where that is one: NonRatePermission and the
+// rest), and empty for an answer that is no such refusal, a rate refusal among them. A 403 whose
+// body is not yet read to its end or closed names none: until the rule has read its message it is a
+// rate refusal of a class from its headers (Class).
 func (r *AnswerReading) NonRate() string {
 	if r == nil {
 		return ""
