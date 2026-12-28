@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strconv"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -48,24 +49,36 @@ type DeliveryReady struct {
 	MissingSince *int64            \`json:"missing_since,omitempty"\`
 }
 
+// DeliveryReadyRefusal is DecodeDeliveryReady's refusal of a report. Field is the first field it
+// refuses, kind, at, path, session or missing_since, or payload for a payload that is not a JSON
+// object encoding/json reads, as the field of parseDeliveryReadyReport's DeliveryReadyRefusal is.
+type DeliveryReadyRefusal struct {
+	Field  string
+	reason string
+}
+
+func (r *DeliveryReadyRefusal) Error() string {
+	return "listenerwire: a " + DeliveryReadyKind + " report's " + r.Field + " " + r.reason
+}
+
 // DecodeDeliveryReady reads a delivery_ready report from its envelope's payload by the rules of
-// parseDeliveryReadyReport in @legion/contracts/legion-wake-report, and refuses it with an error
-// naming the first field it refuses, in the order of DeliveryReady's fields: kind is
-// DeliveryReadyKind; at, and missing_since when present, are whole JSON numbers from 1 to
+// parseDeliveryReadyReport in @legion/contracts/legion-wake-report, and refuses it with a
+// *DeliveryReadyRefusal naming the first field it refuses, in the order of DeliveryReady's fields:
+// kind is DeliveryReadyKind; at, and missing_since when present, are whole JSON numbers from 1 to
 // deliveryReadyMillisMax; path is ${paths}; and session is a session id of the native path
 // (native.ValidNativeSessionID). It ignores a key it does not know, so a later release can add one,
 // and matches a key by its case, as the TypeScript reader does.
 func DecodeDeliveryReady(payload string) (DeliveryReady, error) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal([]byte(payload), &fields) != nil || fields == nil {
-		return DeliveryReady{}, fmt.Errorf("listenerwire: a %s report is not a JSON object", DeliveryReadyKind)
+		return DeliveryReady{}, &DeliveryReadyRefusal{Field: "payload", reason: "is not a JSON object"}
 	}
 	kind, err := deliveryReadyText(fields, "kind")
 	if err != nil {
 		return DeliveryReady{}, err
 	}
 	if kind != DeliveryReadyKind {
-		return DeliveryReady{}, fmt.Errorf("listenerwire: a %s report's kind is %q", DeliveryReadyKind, kind)
+		return DeliveryReady{}, &DeliveryReadyRefusal{Field: "kind", reason: fmt.Sprintf("%q is not %s", kind, DeliveryReadyKind)}
 	}
 	at, err := deliveryReadyMillis(fields, "at")
 	if err != nil {
@@ -76,14 +89,14 @@ func DecodeDeliveryReady(payload string) (DeliveryReady, error) {
 		return DeliveryReady{}, err
 	}
 	if !slices.Contains(deliveryReadyPaths, DeliveryReadyPath(path)) {
-		return DeliveryReady{}, fmt.Errorf("listenerwire: a %s report's path %q is not ${paths}", DeliveryReadyKind, path)
+		return DeliveryReady{}, &DeliveryReadyRefusal{Field: "path", reason: fmt.Sprintf("%q is not ${paths}", path)}
 	}
 	session, err := deliveryReadyText(fields, "session")
 	if err != nil {
 		return DeliveryReady{}, err
 	}
 	if !native.ValidNativeSessionID(session) {
-		return DeliveryReady{}, fmt.Errorf("listenerwire: a %s report's session %q is not a session id of the native path", DeliveryReadyKind, session)
+		return DeliveryReady{}, &DeliveryReadyRefusal{Field: "session", reason: fmt.Sprintf("%q is not a session id of the native path", session)}
 	}
 	report := DeliveryReady{Kind: kind, At: at, Path: DeliveryReadyPath(path), Session: session}
 	if _, ok := fields["missing_since"]; ok {
@@ -99,27 +112,85 @@ func DecodeDeliveryReady(payload string) (DeliveryReady, error) {
 func deliveryReadyText(fields map[string]json.RawMessage, key string) (string, error) {
 	raw, ok := fields[key]
 	if !ok {
-		return "", fmt.Errorf("listenerwire: a %s report has no %s", DeliveryReadyKind, key)
+		return "", &DeliveryReadyRefusal{Field: key, reason: "is absent"}
 	}
 	var text *string
 	if json.Unmarshal(raw, &text) != nil || text == nil {
-		return "", fmt.Errorf("listenerwire: a %s report's %s is not a string", DeliveryReadyKind, key)
+		return "", &DeliveryReadyRefusal{Field: key, reason: "is not a string"}
 	}
 	return *text, nil
 }
 
-// deliveryReadyMillis reads the number as a float64, as JavaScript does, so 1.0 and 1e3 are the
-// whole numbers 1 and 1000 here too, and a number past a float64's precision rounds alike.
 func deliveryReadyMillis(fields map[string]json.RawMessage, key string) (int64, error) {
 	raw, ok := fields[key]
 	if !ok {
-		return 0, fmt.Errorf("listenerwire: a %s report has no %s", DeliveryReadyKind, key)
+		return 0, &DeliveryReadyRefusal{Field: key, reason: "is absent"}
 	}
-	var number *float64
-	if json.Unmarshal(raw, &number) != nil || number == nil || *number < 1 || *number > deliveryReadyMillisMax || *number != math.Trunc(*number) {
-		return 0, fmt.Errorf("listenerwire: a %s report's %s is not a whole number from 1 to %d", DeliveryReadyKind, key, int64(deliveryReadyMillisMax))
+	number, isNumber := deliveryReadyNumber(raw)
+	if !isNumber || number < 1 || number > deliveryReadyMillisMax || number != math.Trunc(number) {
+		return 0, &DeliveryReadyRefusal{Field: key, reason: fmt.Sprintf("is not a whole number from 1 to %d", int64(deliveryReadyMillisMax))}
 	}
-	return int64(*number), nil
+	return int64(number), nil
+}
+
+// deliveryReadyNumber reads a JSON value as JSON.parse reads a number: the float64 nearest its exact
+// value, so 1.0 and 1e3 are the whole numbers 1 and 1000 here too, and a number past a float64's
+// precision rounds alike. strconv.ParseFloat stops counting an exponent's digits at 10,000, so it
+// gets the number's significant digits after a point, with an exponent first bounded to 400 either
+// way: a number whose first significant digit stands at 10^400 or above is Infinity, and one below
+// 10^-400 is 0, however far past it stands. Neither bound needs an exponent digit past the token's
+// length plus 400, so the exponent stops growing there, and its only error is ErrRange, whose
+// Infinity is JSON.parse's value too.
+func deliveryReadyNumber(token json.RawMessage) (float64, bool) {
+	if token[0] != '-' && (token[0] < '0' || token[0] > '9') {
+		return 0, false
+	}
+	canonical := make([]byte, 0, len(token)+8)
+	i := 0
+	if token[0] == '-' {
+		canonical = append(canonical, '-')
+		i++
+	}
+	canonical = append(canonical, '0', '.')
+	var point int64
+	significant, fraction := false, false
+	for ; i < len(token) && token[i] != 'e' && token[i] != 'E'; i++ {
+		switch digit := token[i]; {
+		case digit == '.':
+			fraction = true
+		case digit == '0' && !significant:
+			if fraction {
+				point--
+			}
+		default:
+			significant = true
+			canonical = append(canonical, digit)
+			if !fraction {
+				point++
+			}
+		}
+	}
+	if i < len(token) {
+		i++
+		sign := int64(1)
+		if token[i] == '-' || token[i] == '+' {
+			if token[i] == '-' {
+				sign = -1
+			}
+			i++
+		}
+		var exponent int64
+		for limit := int64(len(token)) + 400; i < len(token); i++ {
+			if exponent <= limit {
+				exponent = exponent*10 + int64(token[i]-'0')
+			}
+		}
+		point += sign * exponent
+	}
+	canonical = append(canonical, 'e')
+	canonical = strconv.AppendInt(canonical, min(max(point, -400), 400), 10)
+	number, _ := strconv.ParseFloat(string(canonical), 64)
+	return number, true
 }
 `;
 }

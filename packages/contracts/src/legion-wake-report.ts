@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isNativeSessionId } from "./envoy-native-subjects";
+import { nestsPastGoDepth } from "./envoy-native-text";
 import { lazySchema } from "./lazy-schema";
 
 export const DELIVERY_READY_KIND = "delivery_ready";
@@ -24,10 +25,31 @@ export const DeliveryReadyReportSchema = /* @__PURE__ */ lazySchema(
 
 export type DeliveryReadyReport = z.infer<typeof DeliveryReadyReportSchema>;
 
+export type DeliveryReadyRefusedField = keyof DeliveryReadyReport | "payload";
+
+export class DeliveryReadyRefusal extends Error {
+  constructor(
+    readonly field: DeliveryReadyRefusedField,
+    reason: string
+  ) {
+    super(`${DELIVERY_READY_KIND} report: ${field}: ${reason}`);
+    this.name = "DeliveryReadyRefusal";
+  }
+}
+
 export function parseDeliveryReadyReport(payload: string): DeliveryReadyReport {
-  const read = DeliveryReadyReportSchema.safeParse(JSON.parse(payload));
+  if (nestsPastGoDepth(payload)) {
+    throw new DeliveryReadyRefusal("payload", "nested deeper than encoding/json reads");
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(payload);
+  } catch (error) {
+    throw new DeliveryReadyRefusal("payload", (error as Error).message);
+  }
+  const read = DeliveryReadyReportSchema.safeParse(value);
   if (read.success) return read.data;
   const [issue] = read.error.issues;
-  const field = issue?.path.join(".") || "the payload";
-  throw new Error(`${DELIVERY_READY_KIND} report: ${field}: ${issue?.message}`);
+  const field = issue?.path[0] as keyof DeliveryReadyReport | undefined;
+  throw new DeliveryReadyRefusal(field ?? "payload", `${issue?.message}`);
 }

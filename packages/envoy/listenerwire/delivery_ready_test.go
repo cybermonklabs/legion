@@ -1,68 +1,101 @@
 package listenerwire_test
 
 import (
-	"fmt"
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-const (
-	deliveryReadySession = "01a267a4-8b26-780d-b92a-f3fac36dc874"
-	deliveryReadyAt      = int64(1_798_416_000_000)
-)
-
-func deliveryReadyPayload(fields string) string {
-	return fmt.Sprintf(`{"kind":"delivery_ready","at":%d%s}`, deliveryReadyAt, fields)
+type deliveryReadyRow struct {
+	Name     string                      `json:"name"`
+	Payload  *string                     `json:"payload"`
+	Recipe   []deliveryReadyPart         `json:"recipe"`
+	Accepted *listenerwire.DeliveryReady `json:"accepted"`
+	Refused  string                      `json:"refused"`
 }
 
-func refusesNaming(err error, field string) bool {
-	return err != nil && (strings.HasSuffix(err.Error(), "report has no "+field) || strings.Contains(err.Error(), "report's "+field+" "))
+type deliveryReadyPart struct {
+	Text  string `json:"text"`
+	Times int    `json:"times"`
 }
 
-func TestDecodeDeliveryReadyRefusesAReportWithNoSessionOrAnEmptyOne(t *testing.T) {
+func (row deliveryReadyRow) payload() string {
+	if row.Payload != nil {
+		return *row.Payload
+	}
+	var payload strings.Builder
+	for _, part := range row.Recipe {
+		payload.WriteString(strings.Repeat(part.Text, part.Times))
+	}
+	return payload.String()
+}
+
+func readDeliveryReadyRows(t *testing.T) []deliveryReadyRow {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "contracts", "fixtures", "legion-wake-report", "delivery-ready.json"))
+	if err != nil {
+		t.Fatalf("read the delivery_ready fixture: %v", err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var fixture struct {
+		Description string             `json:"description"`
+		Rows        []deliveryReadyRow `json:"rows"`
+	}
+	if err := decoder.Decode(&fixture); err != nil {
+		t.Fatalf("decode the delivery_ready fixture: %v", err)
+	}
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		t.Fatalf("after the JSON value in the delivery_ready fixture: got %v, want EOF", err)
+	}
+	return fixture.Rows
+}
+
+func refusedField(err error) string {
+	var refusal *listenerwire.DeliveryReadyRefusal
+	if !errors.As(err, &refusal) {
+		return ""
+	}
+	return refusal.Field
+}
+
+func reportText(report listenerwire.DeliveryReady) string {
+	text, err := json.Marshal(report)
+	if err != nil {
+		return err.Error()
+	}
+	return string(text)
+}
+
+func TestDecodeDeliveryReadyAnswersEachRowOfTheSharedFixture(t *testing.T) {
 	t.Parallel()
-	for _, payload := range []string{
-		deliveryReadyPayload(`,"path":"old"`),
-		deliveryReadyPayload(`,"path":"old","session":""`),
-	} {
-		if report, err := listenerwire.DecodeDeliveryReady(payload); !refusesNaming(err, "session") {
-			t.Errorf("DecodeDeliveryReady(%s) = %+v, %v, want a refusal naming session", payload, report, err)
+	accepted, refused := 0, 0
+	for _, row := range readDeliveryReadyRows(t) {
+		if (row.Accepted == nil) == (row.Refused == "") || (row.Payload == nil) == (row.Recipe == nil) {
+			t.Fatalf("%s: want exactly one of accepted and refused, and exactly one of payload and recipe", row.Name)
+		}
+		report, err := listenerwire.DecodeDeliveryReady(row.payload())
+		if row.Accepted != nil {
+			accepted++
+			if err != nil || !reflect.DeepEqual(report, *row.Accepted) {
+				t.Errorf("%s: DecodeDeliveryReady = %s, %v; want %s", row.Name, reportText(report), err, reportText(*row.Accepted))
+			}
+			continue
+		}
+		refused++
+		if refusedField(err) != row.Refused {
+			t.Errorf("%s: DecodeDeliveryReady = %s, %v; want a refusal of %s", row.Name, reportText(report), err, row.Refused)
 		}
 	}
-}
-
-func TestDecodeDeliveryReadyRefusesAPathOtherThanNewOrOld(t *testing.T) {
-	t.Parallel()
-	for _, path := range []string{"", "NEW", "new ", "later"} {
-		payload := deliveryReadyPayload(fmt.Sprintf(`,"path":%q,"session":%q`, path, deliveryReadySession))
-		if report, err := listenerwire.DecodeDeliveryReady(payload); !refusesNaming(err, "path") {
-			t.Errorf("DecodeDeliveryReady(%s) = %+v, %v, want a refusal naming path", payload, report, err)
-		}
-	}
-}
-
-func TestDecodeDeliveryReadyLeavesMissingSinceNilWhenTheReportCarriesNoneAndKeepsOneItCarries(t *testing.T) {
-	t.Parallel()
-	without := deliveryReadyPayload(fmt.Sprintf(`,"path":"old","session":%q`, deliveryReadySession))
-	if report, err := listenerwire.DecodeDeliveryReady(without); err != nil || report.MissingSince != nil {
-		t.Errorf("DecodeDeliveryReady(%s) = %+v, %v, want a report with a nil MissingSince", without, report, err)
-	}
-	missingSince := deliveryReadyAt - 60_000
-	with := deliveryReadyPayload(fmt.Sprintf(`,"path":"old","session":%q,"missing_since":%d`, deliveryReadySession, missingSince))
-	if report, err := listenerwire.DecodeDeliveryReady(with); err != nil || report.MissingSince == nil || *report.MissingSince != missingSince {
-		t.Errorf("DecodeDeliveryReady(%s) = %+v, %v, want MissingSince %d", with, report, err, missingSince)
-	}
-}
-
-func TestDecodeDeliveryReadyReadsAReportOfEachPath(t *testing.T) {
-	t.Parallel()
-	for _, path := range []listenerwire.DeliveryReadyPath{listenerwire.DeliveryReadyPathNew, listenerwire.DeliveryReadyPathOld} {
-		payload := deliveryReadyPayload(fmt.Sprintf(`,"path":%q,"session":%q`, path, deliveryReadySession))
-		want := listenerwire.DeliveryReady{Kind: listenerwire.DeliveryReadyKind, At: deliveryReadyAt, Path: path, Session: deliveryReadySession}
-		if report, err := listenerwire.DecodeDeliveryReady(payload); err != nil || report != want {
-			t.Errorf("DecodeDeliveryReady(%s) = %+v, %v, want %+v", payload, report, err, want)
-		}
+	if accepted == 0 || refused == 0 {
+		t.Fatalf("the delivery_ready fixture holds %d accepted and %d refused rows, want at least one of each", accepted, refused)
 	}
 }
