@@ -2,7 +2,7 @@
 # Its input is the exact script archive `spike.sh stage` writes, independently of a harness build.
 # The input object's generation and SHA-256 are checked
 # before extraction, and kept in started.json with the image's index digest. No registry, bucket,
-# label domain, project or account has a default in this public file.
+# label domain, project, account or compute class has a default in this public file.
 #
 # Submitter: server dry-run on the manager, check spec.managedBy, create, watch worker pod state
 # and driver logs, save the manager's active and complete/failed Job JSON before deletion. Read
@@ -50,7 +50,7 @@ spec:
       activeDeadlineSeconds: 3600
       terminationGracePeriodSeconds: 30
       nodeSelector:
-        cloud.google.com/compute-class: build-nosandbox-c4d
+        cloud.google.com/compute-class: "${COMPUTE_CLASS}"
       volumes:
         - name: work
           emptyDir:

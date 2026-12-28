@@ -123,7 +123,7 @@ func TestReducingTheLargestRegistrationInProductionWeighsEachPairOnce(t *testing
 	for index, filter := range reduced {
 		filters[index] = filter.subject
 	}
-	if want := SessionConsumerFilters(topics); !slices.Equal(filters, want) {
+	if want := SessionConsumerFilters(nil, topics); !slices.Equal(filters, want) {
 		t.Fatalf("the pass reduced here gives %d filters and SessionConsumerFilters %d: this case is not weighing the list SessionConsumerFilters reduces", len(filters), len(want))
 	}
 	if subjects == len(filters) {
@@ -386,7 +386,15 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 	if config.Replicas != 0 {
 		t.Errorf("replicas = %d, want 0 (the stream's)", config.Replicas)
 	}
-	if want := []string{"notifications.agent.*.ses_settings", contracts.LegacyAgentSubject("ses_settings"), "notifications.github.o.r.>"}; !slices.Equal(config.FilterSubjects, want) {
+	if want := []string{
+		"notifications.agent.*.ses_settings",
+		contracts.LegacyAgentSubject("ses_settings"),
+		"notifications.dispatch.agent.*.ses_settings",
+		"notifications.envoy.brokerwake.ses_settings",
+		"notifications.envoy.notice.*.ses_settings",
+		"notifications.github._._.merge_state.ses_settings.>",
+		"notifications.github.o.r.>",
+	}; !slices.Equal(config.FilterSubjects, want) {
 		t.Errorf("filters = %q, want %q", config.FilterSubjects, want)
 	}
 
@@ -1027,11 +1035,95 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("info: %v", err)
 	}
-	if want := []string{"notifications.agent.*." + session, agent}; !slices.Equal(info.Config.FilterSubjects, want) {
-		t.Fatalf("filters after UpdateFilter = %q, want only %s in both forms", info.Config.FilterSubjects, agent)
+	want := []string{
+		"notifications.agent.*." + session,
+		agent,
+		"notifications.dispatch.agent.*." + session,
+		"notifications.envoy.brokerwake." + session,
+		"notifications.envoy.notice.*." + session,
+		"notifications.github._._.merge_state." + session + ".>",
+	}
+	if !slices.Equal(info.Config.FilterSubjects, want) {
+		t.Fatalf("filters after UpdateFilter = %q, want only %s in both forms and the session's other own subjects, %q", info.Config.FilterSubjects, agent, want)
 	}
 	if err := madeAgainOnceBack(ctx, func() error { return consumers.UpdateFilter(ctx, "ses_missing", []string{agent}) }); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("UpdateFilter of a missing consumer = %v, want ErrSessionConsumerNotFound", err)
+	}
+}
+
+// TestAFilterChangeCountsAMessageTwoKeptFiltersMatchOnce holds the passed-over count of a filter
+// change whose kept filters overlap in part, where a message a follow and an own form both match is
+// kept once: it is taken off the count once, and an overlap that another contains is left out of
+// the counting consumer, whose create the server would refuse. A change that drops no filter
+// reports nothing.
+func TestAFilterChangeCountsAMessageTwoKeptFiltersMatchOnce(t *testing.T) {
+	t.Parallel()
+	const session = "ses_passed_over_once"
+	const everyDispatch, infraForms, infra = "notifications.dispatch.>", "notifications.dispatch.agent.INFRA.>", "notifications.dispatch.*.INFRA.>"
+	const ownForm, otherIssue = "notifications.dispatch.agent.INFRA." + session, "notifications.dispatch.issue.OTHER.OTHER-1.comment.created"
+	for _, row := range []struct {
+		name            string
+		before, follows []string
+		stored          []string
+		want            map[string]uint64
+	}{
+		{"one message passed over, one matched by both kept filters", []string{everyDispatch}, []string{infra}, []string{ownForm, otherIssue}, map[string]uint64{everyDispatch: 1}},
+		{"two messages passed over, one matched by both kept filters", []string{everyDispatch}, []string{infra}, []string{ownForm, otherIssue, otherIssue}, map[string]uint64{everyDispatch: 2}},
+		{"two overlaps with the dropped filter that are one subject", []string{infraForms}, []string{"notifications.dispatch.*.INFRA." + session}, []string{ownForm, "notifications.dispatch.agent.INFRA.ses_b"}, map[string]uint64{infraForms: 1}},
+		{"the same follow, from its own filters to the session's", followFilters(session, []string{infra}), []string{infra}, []string{ownForm, "notifications.dispatch.issue.INFRA.INFRA-1.comment.created"}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			owner, consumers := sessionConsumersOnStream(t)
+			addSessionConsumer(t, owner.JS(), session, row.before, 1)
+			for _, subject := range row.stored {
+				publishStored(t, owner, subject, "pending at the change")
+			}
+			var reports []map[string]uint64
+			consumers.SetNarrowed(func(_ string, passedOver map[string]uint64, _ bool) {
+				reports = append(reports, maps.Clone(passedOver))
+			})
+			if err := consumers.UpdateFilter(testwait.Context(t), session, row.follows); err != nil {
+				t.Fatalf("change the filters: %v", err)
+			}
+			switch {
+			case row.want == nil && len(reports) != 0:
+				t.Fatalf("the change reported %v passed over, want nothing", reports)
+			case row.want != nil && (len(reports) != 1 || !maps.Equal(reports[0], row.want)):
+				t.Fatalf("the change reported %v passed over, want %v once", reports, row.want)
+			}
+		})
+	}
+}
+
+// TestAFilterChangeWhoseOverlapGoesUncountedReportsNoNumber holds a dropped filter whose own messages
+// are counted and whose overlap with a kept filter is not, since the second counting consumer is
+// refused: the count is unknown, and the change reports nothing rather than the whole of it.
+func TestAFilterChangeWhoseOverlapGoesUncountedReportsNoNumber(t *testing.T) {
+	t.Parallel()
+	const session, everyDispatch, infra = "ses_passed_over_unknown", "notifications.dispatch.>", "notifications.dispatch.*.INFRA.>"
+	owner, consumers := sessionConsumersOnStream(t)
+	addSessionConsumer(t, owner.JS(), session, []string{everyDispatch}, 1)
+	publishStored(t, owner, "notifications.dispatch.issue.INFRA.INFRA-1.comment.created", "kept by the change")
+	var reports []map[string]uint64
+	consumers.SetNarrowed(func(_ string, passedOver map[string]uint64, _ bool) {
+		reports = append(reports, maps.Clone(passedOver))
+	})
+	counts := 0
+	consumers.SetCreateFault(func(consumer string) error {
+		if !strings.HasPrefix(consumer, passedOverConsumerPrefix) {
+			return nil
+		}
+		if counts++; counts == 2 {
+			return errors.New("the overlap's counting consumer is refused")
+		}
+		return nil
+	})
+	if err := consumers.UpdateFilter(testwait.Context(t), session, []string{infra}); err != nil {
+		t.Fatalf("change the filters: %v", err)
+	}
+	if counts != 2 || len(reports) != 0 {
+		t.Fatalf("%d counting consumers were asked for and the change reported %v; want 2 and nothing, since the count is unknown", counts, reports)
 	}
 }
 
@@ -2439,7 +2531,13 @@ func TestAConsumerReadThatFailsIsNotAskedAgain(t *testing.T) {
 		repeats int
 	}{
 		{name: "an answer that is an error", answer: func(t *testing.T, r *unansweredRead) {
-			testnats.RespondOn(t, r.owner.Connection(), refused, testnats.ConsumerReadUnavailable)
+			answer := fmt.Appendf(nil, `{"type":"io.nats.jetstream.api.v1.consumer_info_response","error":{"code":503,"err_code":%d,"description":"JetStream system temporarily unavailable"}}`, clusterNotAvailable)
+			if _, err := r.owner.Connection().Subscribe(refused, func(m *nats.Msg) { _ = m.Respond(answer) }); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.owner.Connection().Flush(); err != nil {
+				t.Fatal(err)
+			}
 			r.relay.Misdirect(0, 2, refused)
 		}, want: func(err error) bool {
 			var api *jetstream.APIError
@@ -2475,6 +2573,44 @@ func TestAConsumerReadThatFailsIsNotAskedAgain(t *testing.T) {
 			r.requireLine(t, 1+row.repeats, false)
 		})
 	}
+}
+
+//nolint:paralleltest // every read of the process shares the count of open repeats.
+func TestAConsumerReadEndsWithItsBudgetWhileItsRepeatsAreStuckAtTheirPublish(t *testing.T) {
+	r := newUnansweredRead(t, "ses_repeats_stuck", clocktest.New(time.Now()))
+	r.relay.Arm(16)
+	read := r.begin(t)
+	awaitSent(t, r.relay, 1, "the first request")
+	stuck, release := make(chan struct{}, 2), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(free)
+	publish := func(context.Context) {
+		stuck <- struct{}{}
+		<-release
+	}
+	r.client.beforeConfirmedPublish.Store(&publish)
+	moveTo(t, r.fake, r.start.Add(2*time.Second), "the first repeat")
+	testwait.Receive(t, "the first repeat to be stuck at its publish", stuck)
+	moveTo(t, r.fake, r.start.Add(3*time.Second), "the second repeat")
+	testwait.Receive(t, "the second repeat to be stuck at its publish", stuck)
+	moveTo(t, r.fake, r.start.Add(5*time.Second), "the budget's end")
+	if info, err := read.await(t, "the read to end with its budget while both repeats are stuck"); info != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the read = %+v, %v; want deadline exceeded", info, err)
+	}
+	if open := len(openConsumerReadRepeats); open != 2 {
+		t.Errorf("%d repeats are counted open while two are stuck, want 2", open)
+	}
+	free()
+	untilNoRepeatIsOpen(t)
+	r.requireLine(t, 3, false)
+}
+
+func untilNoRepeatIsOpen(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "every repeat to end and give its place back (the last read is how many are open)", func() (int, bool) {
+		open := len(openConsumerReadRepeats)
+		return open, open == 0
+	})
 }
 
 //nolint:paralleltest // every read of the process shares the count of open repeats.
@@ -2517,9 +2653,7 @@ func TestTenUnansweredConsumerReadsKeepTwoRepeatsOpen(t *testing.T) {
 	if total := sent(); total != reads+2 {
 		t.Errorf("ten reads sent %d requests, want their ten first ones and two repeats", total)
 	}
-	if open := len(openConsumerReadRepeats); open != 0 {
-		t.Errorf("%d repeats are still counted open once every read ended", open)
-	}
+	untilNoRepeatIsOpen(t)
 }
 
 //nolint:paralleltest // every read of the process shares the count of open repeats.
@@ -3262,7 +3396,7 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 				waitForAckPending(t, consumers, session, 2)
 			}
 			info := consumerInfo(t, consumers, session)
-			filters := SessionConsumerFilters([]string{agent})
+			filters := SessionConsumerFilters(SessionOwnSubjects(session), []string{agent})
 			call := func() error {
 				if row.fresh {
 					_, err := consumers.freshRestartAtFloor(ctx, session, []string{agent}, false)

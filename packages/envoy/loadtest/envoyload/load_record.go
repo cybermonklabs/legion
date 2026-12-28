@@ -92,7 +92,8 @@ func (f FamilyStores) short() bool {
 // StepLoad is how a step kept its schedule. Steady holds each axis over the schedule's steady
 // window, from the ramp's end to the schedule's, and the fetches of each service durable that the
 // harness reads itself beside them (fetches/<durable>). StoredByFamily sets what the stream stored
-// in that window beside the profile. Lag is how late each kind of action began, over the whole
+// in that window beside the profile, and ControlWakes counts the wakes in it that the listeners
+// stored for messages of the harness's own, which are no load. Lag is how late each kind of action began, over the whole
 // schedule, each durable's fetches a kind of their own; Waited counts the actions that waited for a
 // free slot (bound) and for their turn (turn); NotStarted counts those the schedule ended before.
 // Refused holds each axis the system refused some of over the whole schedule, but the burst, whose
@@ -108,12 +109,24 @@ type StepLoad struct {
 	Short          []string                  `json:"short"`
 	Steady         map[string]LoadCounts     `json:"steady"`
 	StoredByFamily map[string]FamilyStores   `json:"stored_by_family"`
+	ControlWakes   int                       `json:"control_wakes"`
 	Refused        map[string]AxisRefusals   `json:"refused"`
 	RefusedActions map[string]AxisRefusals   `json:"refused_actions"`
 	NotServed      map[string]float64        `json:"not_served"`
 	Lag            map[string]LatencySummary `json:"lag"`
 	Waited         map[string]int            `json:"waited"`
 	NotStarted     int                       `json:"not_started"`
+	Crossed        []CrossedAction           `json:"crossed,omitempty"`
+}
+
+// CrossedAction is an action that started in another minute of the steady window than it was due in,
+// or on the other side of one of the window's ends. Planned counts it where it was due and Sent where
+// it started, so these rows are the whole difference between the two in a step that sent every action.
+type CrossedAction struct {
+	Action    string             `json:"action"`
+	DueAt     time.Time          `json:"due_at"`
+	StartedAt time.Time          `json:"started_at"`
+	Axes      map[string]float64 `json:"axes"`
 }
 
 const (
@@ -140,11 +153,22 @@ func familyStores(axes ProfileAxes, schedule Schedule, ramp time.Duration, repla
 		families[message.Family] = stores
 	}
 	for _, message := range stored {
+		if message.Control {
+			continue
+		}
 		stores := families[message.Family]
 		stores.Stored++
 		families[message.Family] = stores
 	}
 	return families
+}
+
+// steadyMinute is the minute of the steady window that an offset lies in, or -1 outside the window.
+func steadyMinute(ramp, end, offset time.Duration) time.Duration {
+	if offset < ramp || offset >= end {
+		return -1
+	}
+	return (offset - ramp) / time.Minute
 }
 
 func stepLoad(kept ScheduleKept, ramp, end time.Duration, gauges map[string]LoadCounts, families map[string]FamilyStores) StepLoad {
@@ -153,7 +177,8 @@ func stepLoad(kept ScheduleKept, ramp, end time.Duration, gauges map[string]Load
 	if load.Steady == nil {
 		load.Steady = map[string]LoadCounts{}
 	}
-	steady := func(offset time.Duration) bool { return offset >= ramp && offset < end }
+	steady := func(offset time.Duration) bool { return steadyMinute(ramp, end, offset) >= 0 }
+	minute := func(offset time.Duration) time.Duration { return steadyMinute(ramp, end, offset) }
 	plannedMinutes, sentMinutes, acceptedMinutes := map[time.Duration]float64{}, map[time.Duration]float64{}, map[time.Duration]float64{}
 	lags := map[string][]float64{}
 	for i, action := range kept.actions {
@@ -165,11 +190,11 @@ func stepLoad(kept ScheduleKept, ramp, end time.Duration, gauges map[string]Load
 			refused, parts := timing.outcome.of(axis)
 			if axis.axis == "burst" {
 				if steady(action.at) {
-					plannedMinutes[(action.at-ramp)/time.Minute] += axis.n
+					plannedMinutes[minute(action.at)] += axis.n
 				}
 				if sent && steady(sentAt) {
-					sentMinutes[(sentAt-ramp)/time.Minute] += axis.n
-					acceptedMinutes[(sentAt-ramp)/time.Minute] += axis.n - refused
+					sentMinutes[minute(sentAt)] += axis.n
+					acceptedMinutes[minute(sentAt)] += axis.n - refused
 				}
 				continue
 			}
@@ -210,6 +235,13 @@ func stepLoad(kept ScheduleKept, ramp, end time.Duration, gauges map[string]Load
 		lags[action.kind] = append(lags[action.kind], float64(timing.lag)/float64(time.Millisecond))
 		if timing.waited != "" {
 			load.Waited[timing.waited]++
+		}
+		if minute(sentAt) != minute(action.at) && len(action.axes) > 0 {
+			crossed := CrossedAction{Action: action.kind, DueAt: kept.start.UTC().Add(action.at), StartedAt: kept.start.UTC().Add(sentAt), Axes: map[string]float64{}}
+			for _, axis := range action.axes {
+				crossed.Axes[axis.axis] += axis.n
+			}
+			load.Crossed = append(load.Crossed, crossed)
 		}
 	}
 	if len(plannedMinutes) > 0 {
@@ -376,4 +408,14 @@ func (w *loadWorkload) sampleHeld(ctx context.Context, e *EventContext, sessions
 	live, held := heldRows(rows, running, roles, time.Now())
 	reads.add(heldSample{at: at, sessions: live, roles: held})
 	return nil
+}
+
+func countOf[T any](list []T, is func(T) bool) int {
+	n := 0
+	for _, one := range list {
+		if is(one) {
+			n++
+		}
+	}
+	return n
 }

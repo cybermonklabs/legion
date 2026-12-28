@@ -11,9 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	envoyclock "github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -152,8 +150,6 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 		}
 	}
 	revision := judged.revision
-	read, readAnswered, readErr := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.ReadFromLeader(ctx, candidate.sessionID) })
-	registration := readAnswered && readErr == nil && r.endsRegistration(candidate.sessionID, read, revision)
 	r.mu.Lock()
 	r.beginOwnDeleteLocked(candidate.sessionID)
 	r.mu.Unlock()
@@ -173,15 +169,11 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 	r.mu.Lock()
 	r.cache.Evict(r.watcher, epoch, candidate.sessionID, revision+1)
 	r.unlockAndNotify()
-	if registration {
-		eventline.NewSessionEnd(candidate.sessionID, eventline.SessionEndReaped).Write()
-	}
 	return true, nil
 }
 
 func (r *SessionRegistry) judgeGone(ctx context.Context, kv bus.KeyValue, sessionID string) (revision uint64, lastSeen int64, err error) {
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
-	eventline.APIError("SessionRegistry.judgeGone", "DIRECT.GET", err)
 	if !answered {
 		return 0, 0, fmt.Errorf("read session %s's record before deleting it: %w", sessionID, err)
 	}
@@ -217,7 +209,6 @@ func (reaper SessionReaper) streamState(ctx context.Context) nats.StreamState {
 		return nats.StreamState{}
 	}
 	info, err := js.StreamInfo(bus.Stream, nats.Context(ctx))
-	eventline.APIError("SessionReaper.streamState", "STREAM.INFO", err)
 	if err != nil {
 		return nats.StreamState{}
 	}
@@ -228,7 +219,8 @@ func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID s
 	if reaper.Client == nil || stream.LastSeq == 0 || lastSeen <= 0 {
 		return 0, false
 	}
-	for _, subject := range contracts.TopicForms(contracts.LegacyAgentSubject(sessionID)) {
+	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, sessionID)
+	for _, subject := range bus.SessionOwnSubjects(sessionID) {
 		stored, partial := reaper.storedOnAfter(ctx, subject, lastSeen, stream, readsEnd)
 		count += stored
 		if partial {

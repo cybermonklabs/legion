@@ -11,13 +11,12 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 var ErrSubjectExists = errors.New("the subject holds a value")
 
-var ErrUnreadableSubject = errors.New("the stream's leader lists the subject but cannot read its last message")
+var ErrUnreadableSubject = errors.New("the stream's leader lists a message on the subject that it does not return")
 
 type UnreadableSubjectError struct {
 	Stream, Subject string
@@ -29,12 +28,21 @@ func (e *UnreadableSubjectError) Error() string {
 
 func (e *UnreadableSubjectError) Is(target error) bool { return target == ErrUnreadableSubject }
 
+const (
+	listenerSessionUnreadableWriter = "listener_session"
+	listenerRoleUnreadableWriter    = "listener_role"
+)
+
 func RegisterUnreadableSubjects(registry *metrics.Registry) *metrics.Counter {
 	if registry == nil {
 		return nil
 	}
-	return registry.NewCounter("envoy_unreadable_subject_total",
-		"Subjects a stream's leader lists in its index but whose last message it cannot read, by stream and writer; each read wrote nothing")
+	counter := registry.NewCounter("envoy_unreadable_subject_total",
+		"Reads for which the stream's leader lists a message on the subject that it does not return, by stream and writer")
+	registry.NewGaugeSetFunc("envoy_unreadable_subjects",
+		"Each series of envoy_unreadable_subject_total at its count, read at each scrape",
+		counter.Samples)
+	return counter
 }
 
 type JetStreamAPI struct {
@@ -59,6 +67,37 @@ func (api JetStreamAPI) RegisterUnreadableSeries(stream, writer string) {
 
 func unreadableLabels(stream, writer string) [][2]string {
 	return [][2]string{{"stream", stream}, {"writer", writer}}
+}
+
+type unreadableSeries struct {
+	counter *metrics.Counter
+	writer  string
+}
+
+func (s unreadableSeries) count(listenerWriter string) string {
+	writer := s.writer
+	if writer == "listener" {
+		writer = listenerWriter
+	}
+	if s.counter != nil {
+		s.counter.Inc(unreadableLabels(Stream, writer)...)
+	}
+	return writer
+}
+
+// WithUnreadableSubjects counts each persistent stored-message miss on counter and its gauge.
+// Writer "listener" uses bounded listener_role and listener_session values; caller-known identity
+// refines a shared read's family. Other writers retain their configured label.
+func WithUnreadableSubjects(counter *metrics.Counter, writer string) ConnectOption {
+	return clientOption(func(o *connectOpts) {
+		if writer == "listener" {
+			counter.Declare(unreadableLabels(Stream, listenerSessionUnreadableWriter)...)
+			counter.Declare(unreadableLabels(Stream, listenerRoleUnreadableWriter)...)
+		} else {
+			counter.Declare(unreadableLabels(Stream, writer)...)
+		}
+		o.unreadable = unreadableSeries{counter: counter, writer: writer}
+	})
 }
 
 type SubjectRead struct {
@@ -112,7 +151,6 @@ func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string
 		return false, err
 	}
 	page, err := decodeSubjectsPage(answer.Data)
-	eventline.APIError("subjectListed", "STREAM.INFO", err)
 	if err != nil {
 		return false, err
 	}
@@ -145,7 +183,6 @@ func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string
 		return SubjectRead{}, fmt.Errorf("decode the stream's answer: %w", err)
 	}
 	if got.Error != nil {
-		eventline.APIErrorCode("lastOnSubject", "STREAM.MSG.GET", int(got.Error.ErrorCode))
 		return SubjectRead{}, got.Error
 	}
 	if got.Message == nil {

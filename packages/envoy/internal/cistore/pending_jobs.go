@@ -14,7 +14,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -169,7 +168,6 @@ func (s *Store) recordsOnLeader(ctx context.Context, owner, repo, sha string) ([
 		kv := s.kv()
 		listed, err := kvCall(ctx, s.logger, s.nextRewatch(), func() ([]string, error) {
 			state, err := kv.ReadStreamState(ctx)
-			eventline.APIError("Store.recordsOnLeader", "STREAM.INFO", err)
 			if err != nil {
 				return nil, err
 			}

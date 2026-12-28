@@ -527,7 +527,7 @@ func TestReferencedByIncludesArtifactSources(t *testing.T) {
 		t.Fatalf("commit fixture: %v", err)
 	}
 
-	got, err := ReferencedBy(ctx, database.Pool, model.Actor{}, d2RefKey, text.Origins{})
+	got, err := ReferencedBy(ctx, database.Pool, model.ServerReader, d2RefKey, text.Origins{})
 	if err != nil {
 		t.Fatalf("read artifact sources: %v", err)
 	}
@@ -552,7 +552,7 @@ func TestReferencedByListsAnAskCitingFromItsParts(t *testing.T) {
 	writeAskAnswer(t, tx, &ask, "bob", []string{"gRPC"}, "Ship it, as dispatch://"+refKey+" says.")
 	indexAskPartsAt(t, tx, ask, 1)
 
-	got, err := ReferencedBy(ctx, tx, model.Actor{}, refKey, text.Origins{})
+	got, err := ReferencedBy(ctx, tx, model.ServerReader, refKey, text.Origins{})
 	if err != nil {
 		t.Fatalf("read the citers of %s: %v", refKey, err)
 	}
@@ -582,21 +582,21 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	insertReference(t, tx, "comment", commentID, "future", "x#y")
 	insertReference(t, tx, "future", "x#y", "issue", "OPS-1")
 
-	incoming, err := Edges(ctx, tx, model.Actor{}, Query{Direction: "in", Kind: "issue", ID: "CORE-1", Kinds: []string{"mentions"}})
+	incoming, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "in", Kind: "issue", ID: "CORE-1", Kinds: []string{"mentions"}})
 	if err != nil {
 		t.Errorf("read CORE-1 backlinks: %v", err)
 	} else if len(incoming) != 1 || incoming[0].Kind != "mentions" || incoming[0].Direction != "in" || incoming[0].Node.Kind != "comment" || incoming[0].Node.ID != commentID {
 		t.Errorf("CORE-1 backlinks = %#v; want only the mention from comment %q", incoming, commentID)
 	}
 
-	outgoing, err := Edges(ctx, tx, model.Actor{}, Query{Direction: "out", Kind: "comment", ID: commentID})
+	outgoing, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "out", Kind: "comment", ID: commentID})
 	if err != nil {
 		t.Errorf("read comment links: %v", err)
 	} else if len(outgoing) != 1 || outgoing[0].Kind != "mentions" || outgoing[0].Direction != "out" || outgoing[0].Node.Kind != "issue" || outgoing[0].Node.ID != "CORE-1" {
 		t.Errorf("comment links = %#v; want only the mention of CORE-1", outgoing)
 	}
 
-	unknownOnly, err := Edges(ctx, tx, model.Actor{}, Query{Direction: "in", Kind: "issue", ID: "OPS-1"})
+	unknownOnly, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "in", Kind: "issue", ID: "OPS-1"})
 	if err != nil {
 		t.Errorf("read OPS-1 backlinks: %v", err)
 	} else if unknownOnly == nil || len(unknownOnly) != 0 {

@@ -37,6 +37,8 @@ The listener drops a role message whose source holds that role.
 
 - **Handle redelivery.** Envoy delivers at least once and may deliver out of order across topics.
   Drop a repeated `id`; when two deliveries conflict, act on the one with the later `at`.
+  Do not act again on a comment or message ID that you have acted on, unless its `edited_at` is later or its `attempt` is higher.
+  Where you have seen a later `edited_at` for this ID, read the comment by its ID before you act.
 - **Read the live source before you act.** A message gives its sender's account.
   For a claim about a deployment, pull request, ask or other third thing, read that thing's live source first.
 - **Identify the sender.** Use `from` to attribute the delivery, not as proof of who wrote it.
