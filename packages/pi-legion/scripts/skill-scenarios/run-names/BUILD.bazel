@@ -11,6 +11,7 @@ bun_test(
     ],
     data = [
         ":srcs",
+        "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
         "//packages/pi-legion:reads_run_names",
         "//packages/test-fixtures:srcs",
