@@ -249,6 +249,7 @@ func TestAReplicaThatDropsHeartbeatsCountsThemAndWritesNoRecord(t *testing.T) {
 	r.awaitLastTry(t, "held_back")
 	require.Positive(t, r.metric(t, "envoy_catchup_heartbeats_dropped_total"))
 	r.awaitLine(t, "the replica to say why it writes no record", "does not write its own record", "the replica dropped heartbeats")
+	require.NoError(t, r.service.LimitPending(8))
 	release()
 	require.Equal(t, native.HeartbeatPresenceStands, h.signIn(t, sessionA).beat(t, "a2").Presence)
 	require.True(t, h.record(t).Since.Equal(first.Since))
