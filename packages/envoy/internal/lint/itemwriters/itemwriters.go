@@ -73,6 +73,7 @@ var ItemRowWriters = map[string]map[string]string{
 		"keepRefusal":        pathTableException,
 		"lockAndTakeTheTime": pathTableException,
 		"record":             pathTableException,
+		"setLink":            pathTableException,
 		"setPath":            pathTableException,
 		"storeWhereNone":     pathTableException,
 	},

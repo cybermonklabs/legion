@@ -125,6 +125,7 @@ type pathAsked struct {
 	From     string `json:"from"`
 	To       string `json:"to"`
 	Place    int    `json:"place,omitempty"`
+	After    string `json:"after,omitempty"`
 }
 
 func moveID(move int) string { return fmt.Sprintf("%032x", move) }
@@ -141,6 +142,7 @@ func (s *pathStand) askOf(t *testing.T, broker *brokerProcess, session string, a
 
 func (s *pathStand) askAs(t *testing.T, broker *brokerProcess, bearer, session string, asked pathAsked) (int, map[string]any) {
 	t.Helper()
+	asked = s.asRead(t, broker, session, asked)
 	body, err := json.Marshal(asked)
 	if err != nil {
 		t.Fatal(err)

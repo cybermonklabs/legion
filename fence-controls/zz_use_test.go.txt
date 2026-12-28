@@ -1,0 +1,40 @@
+//go:build unix
+
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+)
+
+func TestZZUseTheFence(t *testing.T) {
+	s := newPathStand(t)
+	s.start(t, []string{offersNative})
+	p := s.session(t, "ses_used")
+	p.requireAdmittedOn(t, "legacy")
+	call := func(what, method, bearer, body string) map[string]any {
+		t.Helper()
+		status, answer := newPlainBroker(s.brokers[0].Addr).callAs(t, method, "/v1/nats/sessions/ses_used/path", bearer, "application/json", body)
+		text, _ := json.Marshal(answer)
+		t.Logf("USE %s\n  %s %s\n  -> %d %s", what, method, body, status, text)
+		return answer
+	}
+	tool, operator := s.platformToken(t, pathMover), s.operatorToken(t)
+	first, _ := call("the run reads the path", http.MethodGet, tool, "")["link"].(string)
+	link := func(answer map[string]any) string { l, _ := answer["link"].(string); return l }
+	move := func(id, from, to, after string) string {
+		return `{"transfer":"` + moveID(int(id[0])) + `","from":"` + from + `","to":"` + to + `","after":"` + after + `"}`
+	}
+	second := link(call("the operator gives a new link", http.MethodPut, operator, `{"from":"any","to":"legacy","after":"`+first+`"}`))
+	call("the same request again", http.MethodPut, operator, `{"from":"any","to":"legacy","after":"`+first+`"}`)
+	call("the late request of the run", http.MethodPut, tool, move("a", "legacy", "native", first))
+	call("the same id with the present link", http.MethodPut, tool, move("a", "legacy", "native", second))
+	call("the tool asks for a new link", http.MethodPut, tool, `{"from":"any","to":"legacy","after":"`+second+`"}`)
+	call("a move without after", http.MethodPut, tool, `{"transfer":"`+moveID(7)+`","from":"legacy","to":"native"}`)
+	call("a move with a short after", http.MethodPut, tool, move("b", "legacy", "native", second[1:]))
+	call("a new move with the present link", http.MethodPut, tool, move("b", "legacy", "native", second))
+	call("a new link on native", http.MethodPut, operator, `{"from":"any","to":"native","after":"`+link(call("read", http.MethodGet, operator, ""))+`"}`)
+	call("the move again", http.MethodPut, tool, move("b", "legacy", "native", second))
+	call("read", http.MethodGet, operator, "")
+}

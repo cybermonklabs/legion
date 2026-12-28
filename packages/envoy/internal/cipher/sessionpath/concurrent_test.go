@@ -84,6 +84,7 @@ func startLogin(t *testing.T, s Store, session string, told Path) (<-chan outcom
 
 func startChange(t *testing.T, s Store, rules Rules, r ChangeRequest, stopAt string) (<-chan outcome, *gate, uint32) {
 	t.Helper()
+	r = asRead(t, s, r)
 	mine, g, pid := oneConnection(t, s, stopAt)
 	done := make(chan outcome, 1)
 	go func() {

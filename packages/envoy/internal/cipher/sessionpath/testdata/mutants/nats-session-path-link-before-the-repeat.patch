@@ -1,0 +1,17 @@
+# nats-session-path-link-before-the-repeat: the link is compared before the look for the change, so a repeat after a new link never gets the change that it made.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestARepeatAfterANewLinkGetsItsChangeWithItsOwnLink
+--- a/packages/envoy/internal/cipher/sessionpath/change.go
++++ b/packages/envoy/internal/cipher/sessionpath/change.go
+@@ -77,6 +77,11 @@
+ }
+ 
+ func (s Store) change(ctx context.Context, tx pgx.Tx, rules Rules, r ChangeRequest) (verdict, error) {
++	if row, found, err := s.storedPath(ctx, tx, r.Session, ""); err != nil {
++		return verdict{}, err
++	} else if r.After != "" && found && row.link != r.After {
++		return verdict{refused: &ChangeRefused{Code: RefusedOtherPath}}, nil
++	}
+ 	made, err := s.madeBefore(ctx, tx, r)
+ 	if err != nil {
+ 		return verdict{}, err

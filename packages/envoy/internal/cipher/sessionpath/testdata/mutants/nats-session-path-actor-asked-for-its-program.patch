@@ -5,12 +5,12 @@
 # must fail: TestAnActorIsMovedWhateverItsProgramSaid/a-login
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -276,7 +276,7 @@
- 		return RefusedChangeOpen
+@@ -300,7 +300,7 @@
+ 		return RefusedChangeOpen, ""
  	case transfer.elsewhere:
- 		return RefusedTransferUsed
+ 		return RefusedTransferUsed, ""
 -	case !row.actor && !slices.Contains(row.programs, Path(r.To)):
 +	case !slices.Contains(row.programs, Path(r.To)):
- 		return RefusedProgramTooOld
+ 		return RefusedProgramTooOld, ""
  	case Path(r.To) == Native && !rules.Offers(r.Session) && !transfer.back:
- 		return RefusedNotOffered
+ 		return RefusedNotOffered, ""

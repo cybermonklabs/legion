@@ -3,10 +3,10 @@
 # must fail: TestWhatRefusesARestoresRequest/a-place-that-the-tools-record-cannot-hold
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -227,7 +227,7 @@
- 			return `"from": "none" takes "to": "legacy", and no "transfer" and no "place"`
+@@ -243,7 +243,7 @@
+ 		if linked && (move || placed) {
+ 			return `"from": "any" with an "after" takes no "transfer" and no "place"`
  		}
- 	case FromAny:
 -		if move != placed || placed && (r.Place < 1 || r.Place > native.JSONSequenceMax) {
 +		if move != placed || placed && (r.Place < 1) {
  			return fmt.Sprintf(`"from": "any" takes a "transfer" with a "place" from 1 to %d, or neither`, native.JSONSequenceMax)

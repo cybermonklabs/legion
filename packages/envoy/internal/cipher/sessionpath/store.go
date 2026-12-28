@@ -84,6 +84,13 @@ func withoutARow(newest *RecordedChange) (Path, string) {
 	return Native, newest.Link
 }
 
+func pathThatCounts(row storedPath, found bool, newest *RecordedChange) (Path, string) {
+	if found {
+		return row.path, row.link
+	}
+	return withoutARow(newest)
+}
+
 func (s Store) pathNow(ctx context.Context, q queryer, session string) (Path, error) {
 	stored, found, err := s.storedPath(ctx, q, session, "")
 	if err != nil || found {

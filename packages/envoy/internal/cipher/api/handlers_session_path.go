@@ -88,6 +88,10 @@ type pathAnswer struct {
 	// The session's path now: legacy, native, or none if its stored path has lapsed. Where it is not
 	// the change's to, the change no longer counts.
 	Path string `json:"path"`
+	// The path's new link, 64 lower-case hex characters, where the request asked for one; absent for
+	// every other request. A repeated request is answered with its change's own link alone, since a
+	// caller that was given up must not learn the present one.
+	Link string `json:"link,omitempty"`
 	// The change that the request made or repeats; absent for a request without a transfer.
 	Change *pathChange `json:"change,omitempty"`
 	// From when on no login that was judged by the change's from can still live, RFC 3339 in UTC, by
@@ -129,6 +133,9 @@ type recordedPathChange struct {
 type pathState struct {
 	// The session's stored path: legacy, native, or none without one.
 	Path string `json:"path"`
+	// The random id of the stored path, 64 lower-case hex characters, which a request to move the
+	// session names in after; absent where no path is stored.
+	Link string `json:"link,omitempty"`
 	// The paths that the session's program said it can run; null where it has not said so.
 	ProgramPaths []string `json:"program_paths"`
 	// Whether the stack offers native to this session. Where it does not, a move there is refused.
@@ -222,13 +229,19 @@ type sessionPathBody struct {
 	// is there where the change is recorded as that move's.
 	Transfer *string `json:"transfer,omitempty"`
 	// The path that the caller expects: legacy or native; none, for the operator's step that stores a
-	// path where there is none; or any, after a restore of the broker's database.
+	// path where there is none; or any, for the operator's new link of the path and, without an after,
+	// for its request after a restore of the broker's database.
 	From string `json:"from"`
-	// The path that the caller wants: legacy or native; legacy alone with from none.
+	// The path that the caller wants: legacy or native; legacy alone with from none, and the present
+	// path for a new link.
 	To string `json:"to"`
 	// With from any and a transfer, the place that the change gets, from 1 to 9007199254740991; absent
 	// otherwise.
 	Place *int64 `json:"place,omitempty"`
+	// The link of the stored path as the caller read it before its first request, 64 lower-case hex
+	// characters. With from legacy or native it is required, and with from any it asks for a new link;
+	// absent otherwise.
+	After *string `json:"after,omitempty"`
 }
 
 func (b sessionPathBody) request(session string, who pathCaller) sessionpath.ChangeRequest {
@@ -238,6 +251,9 @@ func (b sessionPathBody) request(session string, who pathCaller) sessionpath.Cha
 	}
 	if b.Place != nil {
 		asked.Place = *b.Place
+	}
+	if b.After != nil {
+		asked.After = *b.After
 	}
 	return asked
 }
@@ -265,8 +281,8 @@ func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, who p
 	if !readPathBody(w, r, &body) {
 		return
 	}
-	if body.Transfer != nil && *body.Transfer == "" || body.Place != nil && *body.Place == 0 {
-		refusePathRequest(w, `"transfer" and "place" are left out where they have no value`)
+	if body.Transfer != nil && *body.Transfer == "" || body.Place != nil && *body.Place == 0 || body.After != nil && *body.After == "" {
+		refusePathRequest(w, `"transfer", "place" and "after" are left out where they have no value`)
 		return
 	}
 	paths := s.deps.SessionPaths
@@ -277,7 +293,7 @@ func (s *server) changeSessionPath(w http.ResponseWriter, r *http.Request, who p
 	case refused != nil:
 		writeChangeRefused(w, *refused)
 	default:
-		answer := pathAnswer{Path: changed.Path}
+		answer := pathAnswer{Path: changed.Path, Link: changed.Link}
 		answer.Change, answer.FromPathEnds, answer.FromPathEnded = pathChangeOf(changed)
 		writeJSON(w, http.StatusOK, answer)
 	}
@@ -300,7 +316,7 @@ func writeChangeRefused(w http.ResponseWriter, refused sessionpath.ChangeRefused
 	case sessionpath.RefusedNoPath:
 		writePathRefusal(w, http.StatusNotFound, sessionpath.RefusedNoPath, why("no path is stored for the session, and its newest change is not to native"), refused.Changed)
 	case sessionpath.RefusedOtherPath:
-		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedOtherPath, why(`the session is on another path than "from"`), refused.Changed)
+		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedOtherPath, why(refused.Why), refused.Changed)
 	case sessionpath.RefusedChangeOpen:
 		writePathRefusal(w, http.StatusConflict, sessionpath.RefusedChangeOpen, "another move changed the session's path, and from_path_ended is still false: send the request again later", refused.Changed)
 	case sessionpath.RefusedTransferUsed:
@@ -325,7 +341,7 @@ func (s *server) readSessionPath(w http.ResponseWriter, r *http.Request, who pat
 		refusePathUnread(w, "read the session's path", err, "session", session)
 		return
 	}
-	answer := pathState{Path: state.Path, Offered: paths.Rules.Offers(session), Changes: []recordedPathChange{}}
+	answer := pathState{Path: state.Path, Link: state.Link, Offered: paths.Rules.Offers(session), Changes: []recordedPathChange{}}
 	if state.Programs != nil {
 		answer.ProgramPaths = make([]string, 0, len(state.Programs))
 	}

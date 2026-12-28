@@ -36,7 +36,9 @@ const (
 	pathListRoute    = "/v1/nats/sessions?changed_since=2026-01-02T03:04:05Z"
 	pathTransfer     = "0123456789abcdef0123456789abcdef"
 	pathLink         = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
-	pathMove         = `{"transfer":"` + pathTransfer + `","from":"legacy","to":"native"}`
+	pathAfter        = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+	pathMove         = `{"transfer":"` + pathTransfer + `","from":"legacy","to":"native","after":"` + pathAfter + `"}`
+	pathNewLink      = `{"from":"any","to":"native","after":"` + pathAfter + `"}`
 	pathStep         = `{"from":"none","to":"legacy"}`
 	pathRestore      = `{"from":"any","to":"native","transfer":"` + pathTransfer + `","place":7}`
 )
@@ -221,19 +223,19 @@ func TestAChangeOfASessionsPathAnswersThePathNowAndTheChange(t *testing.T) {
 		{
 			"the first change", pathMoverAccount, pathMove, sessionpath.Offered,
 			sessionpath.Changed{Path: "native", Change: &change},
-			sessionpath.ChangeRequest{Session: pathSession, Transfer: pathTransfer, From: "legacy", To: "native", By: pathMoverAccount},
+			sessionpath.ChangeRequest{Session: pathSession, Transfer: pathTransfer, From: "legacy", To: "native", After: pathAfter, By: pathMoverAccount},
 			`{"path":"native","change":` + pathChangeJSON + `,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":false}`,
 		},
 		{
 			"a repeat after a move back", pathMoverAccount, pathMove, sessionpath.NotOffered,
 			sessionpath.Changed{Path: "legacy", Change: &change, FromPathEnded: true},
-			sessionpath.ChangeRequest{Session: pathSession, Transfer: pathTransfer, From: "legacy", To: "native", By: pathMoverAccount},
+			sessionpath.ChangeRequest{Session: pathSession, Transfer: pathTransfer, From: "legacy", To: "native", After: pathAfter, By: pathMoverAccount},
 			`{"path":"legacy","change":` + pathChangeJSON + `,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":true}`,
 		},
 		{
 			"a repeat after the row lapsed", holdOperatorAccount, pathMove, sessionpath.Offered,
 			sessionpath.Changed{Path: "none", Change: &change, FromPathEnded: true},
-			sessionpath.ChangeRequest{Session: pathSession, Transfer: pathTransfer, From: "legacy", To: "native", By: holdOperatorAccount, Operator: true},
+			sessionpath.ChangeRequest{Session: pathSession, Transfer: pathTransfer, From: "legacy", To: "native", After: pathAfter, By: holdOperatorAccount, Operator: true},
 			`{"path":"none","change":` + pathChangeJSON + `,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":true}`,
 		},
 		{
@@ -253,6 +255,12 @@ func TestAChangeOfASessionsPathAnswersThePathNowAndTheChange(t *testing.T) {
 			sessionpath.Changed{Path: "native"},
 			sessionpath.ChangeRequest{Session: pathSession, From: "any", To: "native", By: holdOperatorAccount, Operator: true},
 			`{"path":"native"}`,
+		},
+		{
+			"a new link", holdOperatorAccount, pathNewLink, sessionpath.Offered,
+			sessionpath.Changed{Path: "native", Link: pathLink},
+			sessionpath.ChangeRequest{Session: pathSession, From: "any", To: "native", After: pathAfter, By: holdOperatorAccount, Operator: true},
+			`{"path":"native","link":"` + pathLink + `"}`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -291,7 +299,7 @@ func TestEachRefusalOfASessionsPathHasItsStatusAndError(t *testing.T) {
 		{"no_path_after_a_change", "no_path", sessionpath.Changed{Path: "none", Change: &change, FromPathEnded: true}, http.StatusNotFound,
 			`{"error":"no_path","message":"no path is stored for the session, and its newest change is not to native","path":"none","change":` + pathChangeJSON + `,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":true}`},
 		{"other_path", "other_path", sessionpath.Changed{Path: "legacy", Change: &change}, http.StatusConflict,
-			`{"error":"other_path","message":"the session is on another path than \"from\"",` + pathStateJSON + `}`},
+			`{"error":"other_path","message":"an example reason",` + pathStateJSON + `}`},
 		{"change_open", "change_open", sessionpath.Changed{Path: "legacy", Change: &change}, http.StatusConflict,
 			`{"error":"change_open","message":"another move changed the session's path, and from_path_ended is still false: send the request again later",` + pathStateJSON + `}`},
 		{"transfer_used", "transfer_used", sessionpath.Changed{Path: "legacy", Change: &change}, http.StatusConflict,
@@ -334,10 +342,14 @@ func TestAnInvalidChangeIsRefusedWithoutTheDatabase(t *testing.T) {
 		from     = `\"from\" is legacy, native, none or any`
 		to       = `\"to\" is legacy or native`
 		hex      = `\"transfer\" is 32 lower-case hex characters`
-		move     = `\"from\": \"legacy\" or \"native\" takes a \"transfer\" and the other path in \"to\", and no \"place\"`
-		step     = `\"from\": \"none\" takes \"to\": \"legacy\", and no \"transfer\" and no \"place\"`
+		after    = `"after":"` + pathAfter + `"`
+		link     = `\"after\" is 64 lower-case hex characters`
+		move     = `\"from\": \"legacy\" or \"native\" takes a \"transfer\", the other path in \"to\" and the present link in \"after\", and no \"place\"`
+		step     = `\"from\": \"none\" takes \"to\": \"legacy\", and no \"transfer\", no \"place\" and no \"after\"`
 		restore  = `\"from\": \"any\" takes a \"transfer\" with a \"place\" from 1 to 9007199254740991, or neither`
-		empty    = `\"transfer\" and \"place\" are left out where they have no value`
+		newLink  = `\"from\": \"any\" with an \"after\" takes no \"transfer\" and no \"place\"`
+		restored = `\"from\": \"any\" takes no \"after\" while the stack's setting says that a restore is not finished`
+		empty    = `\"transfer\", \"place\" and \"after\" are left out where they have no value`
 	)
 	for _, tc := range []struct{ name, body, message string }{
 		{"no body", ``, object + "the body ends before its JSON value does"},
@@ -346,8 +358,8 @@ func TestAnInvalidChangeIsRefusedWithoutTheDatabase(t *testing.T) {
 		{"null", `null`, to},
 		{"an empty object", `{}`, to},
 		{"two objects", pathMove + pathMove, object + "the body holds more than one JSON value, or does not decode"},
-		{"a bracket after the object", pathMove + `]`, object + "a JSON syntax error at byte 78"},
-		{"a brace after the object", pathMove + `}`, object + "a JSON syntax error at byte 78"},
+		{"a bracket after the object", pathMove + `]`, object + "a JSON syntax error at byte 153"},
+		{"a brace after the object", pathMove + `}`, object + "a JSON syntax error at byte 153"},
 		{"spaces over the limit", pathMove + strings.Repeat(" ", 1<<20), "the body exceeds 1048576 bytes"},
 		{"an unknown field", `{` + transfer + `,"from":"legacy","to":"native","force":true}`, object + "it holds a field the route does not take"},
 		{"a body over the limit", `{"from":"` + strings.Repeat("a", 1<<20) + `"}`, "the body exceeds 1048576 bytes"},
@@ -355,9 +367,16 @@ func TestAnInvalidChangeIsRefusedWithoutTheDatabase(t *testing.T) {
 		{"an unknown from", `{` + transfer + `,"from":"Legacy","to":"native"}`, from},
 		{"no to", `{` + transfer + `,"from":"legacy"}`, to},
 		{"an unknown to", `{` + transfer + `,"from":"legacy","to":"none"}`, to},
-		{"no transfer", `{"from":"legacy","to":"native"}`, move},
-		{"from and to alike", `{` + transfer + `,"from":"native","to":"native"}`, move},
-		{"a place beside a path", `{` + transfer + `,"from":"legacy","to":"native","place":1}`, move},
+		{"no transfer", `{"from":"legacy","to":"native",` + after + `}`, move},
+		{"no after", `{` + transfer + `,"from":"legacy","to":"native"}`, move},
+		{"an empty after", `{` + transfer + `,"from":"legacy","to":"native","after":""}`, empty},
+		{"a short after", `{` + transfer + `,"from":"legacy","to":"native","after":"` + pathAfter[1:] + `"}`, link},
+		{"an after in capitals", `{` + transfer + `,"from":"legacy","to":"native","after":"` + strings.ToUpper(pathAfter) + `"}`, link},
+		{"none with an after", `{"from":"none","to":"legacy",` + after + `}`, step},
+		{"any with an after and a move", `{` + transfer + `,"from":"any","to":"native","place":7,` + after + `}`, newLink},
+		{"any with an after during a restore", pathNewLink, restored},
+		{"from and to alike", `{` + transfer + `,"from":"native","to":"native",` + after + `}`, move},
+		{"a place beside a path", `{` + transfer + `,"from":"legacy","to":"native","place":1,` + after + `}`, move},
 		{"an empty transfer", `{"transfer":"","from":"legacy","to":"native"}`, empty},
 		{"a short transfer", `{"transfer":"` + pathTransfer[1:] + `","from":"legacy","to":"native"}`, hex},
 		{"a transfer in capitals", `{"transfer":"` + strings.ToUpper(pathTransfer) + `","from":"legacy","to":"native"}`, hex},
@@ -407,8 +426,10 @@ func TestAKeptRefusalSaysThatANewTryIsANewMove(t *testing.T) {
 func TestTheMoveToolMovesNoSessionFromAnyPath(t *testing.T) {
 	t.Parallel()
 	rig := newPathRig(t, nil, func(d *api.Deps) { d.SessionPaths.Store = sessionpath.Store{} })
-	answeredExactly(t, "the move tool's request", rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), pathRestore),
-		http.StatusForbidden, "", `{"error":"not_operator","message":"\"from\": \"any\" is the operator's alone"}`)
+	for name, body := range map[string]string{"a restore's request": pathRestore, "a new link": pathNewLink} {
+		answeredExactly(t, "the move tool's request for "+name, rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), body),
+			http.StatusForbidden, "", `{"error":"not_operator","message":"\"from\": \"any\" is the operator's alone"}`)
+	}
 }
 
 func TestDuringARestoreTheMoveToolTriesAgain(t *testing.T) {
@@ -527,13 +548,13 @@ func TestTheStoredPathOfASessionAnswersEachChangeWithItsOwnTimes(t *testing.T) {
 		state sessionpath.State
 		want  string
 	}{
-		{"there and back", sessionpath.State{Path: "legacy", Programs: []sessionpath.Path{sessionpath.Legacy, sessionpath.Native},
+		{"there and back", sessionpath.State{Path: "legacy", Link: pathAfter, Programs: []sessionpath.Path{sessionpath.Legacy, sessionpath.Native},
 			Changes: []sessionpath.RecordedChange{{Change: first, FromPathEnded: true}, {Change: back}}},
-			`{"path":"legacy","program_paths":["legacy","native"],"offered":true,"changes":[` +
+			`{"path":"legacy","link":"` + pathAfter + `","program_paths":["legacy","native"],"offered":true,"changes":[` +
 				`{"place":1,"link":"` + pathLink + `","at":"2026-01-02T03:04:05.123456Z","transfer":"` + pathTransfer + `","from":"legacy","to":"native","from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":true},` +
 				`{"place":2,"link":"` + strings.Repeat("ab", 32) + `","at":"2026-01-03T03:04:05.123456Z","transfer":"` + pathTransfer + `","from":"native","to":"legacy","from_path_ends":"2026-01-03T03:16:05.123456Z","from_path_ended":false}]}`},
-		{"never moved", sessionpath.State{Path: "native", Programs: []sessionpath.Path{sessionpath.Native}},
-			`{"path":"native","program_paths":["native"],"offered":true,"changes":[]}`},
+		{"never moved", sessionpath.State{Path: "native", Link: pathAfter, Programs: []sessionpath.Path{sessionpath.Native}},
+			`{"path":"native","link":"` + pathAfter + `","program_paths":["native"],"offered":true,"changes":[]}`},
 		{"no stored path", sessionpath.State{Path: "none"},
 			`{"path":"none","program_paths":null,"offered":true,"changes":[]}`},
 	} {
@@ -660,6 +681,7 @@ func pathCallsOfAStranger() map[string]pathCall {
 	calls := pathCalls()
 	calls["an invalid body"] = pathCall{http.MethodPut, pathRoute, `{"force":true}`}
 	calls["the operator's own request"] = pathCall{http.MethodPut, pathRoute, pathRestore}
+	calls["the operator's request for a new link"] = pathCall{http.MethodPut, pathRoute, pathNewLink}
 	calls["an invalid session"] = pathCall{http.MethodGet, "/v1/nats/sessions/ses%2A/path", ""}
 	calls["an invalid query"] = pathCall{http.MethodGet, "/v1/nats/sessions", ""}
 	return calls
