@@ -5,83 +5,83 @@ import (
 )
 
 var (
-	AnsweredAskKept = both("ANSWERED_ASK_KEPT", http.StatusConflict)
+	AnsweredAskKept = both("ANSWERED_ASK_KEPT", http.StatusConflict, "An agent's write to a document would remove the block of an answered ask, or change that block's type.")
 )
 
 var (
-	AskAnswerChanged    = both("ASK_ANSWER_CHANGED", http.StatusConflict)
-	AskAnswered         = both("ASK_ANSWERED", http.StatusConflict)
-	AskApprovalReview   = both("ASK_APPROVAL_REVIEW", http.StatusConflict)
-	AskBlockText        = both("ASK_BLOCK_TEXT", http.StatusBadRequest)
-	AskEdited           = both("ASK_EDITED", http.StatusConflict)
-	AskIDInput          = both("ASK_ID_INPUT", http.StatusBadRequest)
-	AskKindFixed        = both("ASK_KIND_FIXED", http.StatusConflict)
-	AskKindInput        = both("ASK_KIND_INPUT", http.StatusBadRequest)
-	AskNotDeclinable    = both("ASK_NOT_DECLINABLE", http.StatusConflict)
-	AskNotOpen          = both("ASK_NOT_OPEN", http.StatusConflict)
-	AskResolved         = both("ASK_RESOLVED", http.StatusConflict)
-	AskRevisionRequired = both("ASK_REVISION_REQUIRED", http.StatusBadRequest)
-	AskStateInvalid     = both("ASK_STATE_INVALID", http.StatusInternalServerError)
+	AskAnswerChanged    = both("ASK_ANSWER_CHANGED", http.StatusConflict, "The ask's answer changed after the caller read it. Review the current answer and confirm the change.")
+	AskAnswered         = both("ASK_ANSWERED", http.StatusConflict, "The ask is already answered, so it does not move to the state the request names.")
+	AskApprovalReview   = both("ASK_APPROVAL_REVIEW", http.StatusConflict, "An approval request's answer is not changed: an approval is a review of a document version, so record a new review on the document.")
+	AskBlockText        = both("ASK_BLOCK_TEXT", http.StatusBadRequest, "The ask's question or options cannot be written as the text of its ask block.")
+	AskEdited           = both("ASK_EDITED", http.StatusConflict, "The ask's question changed after the caller read it. Review the latest wording and confirm the answer.")
+	AskIDInput          = both("ASK_ID_INPUT", http.StatusBadRequest, "The ask id the path names is not a full UUID.")
+	AskKindFixed        = both("ASK_KIND_FIXED", http.StatusConflict, "An approval request's question and options are Dispatch's own, so they are not edited or rewritten.")
+	AskKindInput        = both("ASK_KIND_INPUT", http.StatusBadRequest, "The ask's kind is not question: only the server opens an approval request, and the action kind was removed.")
+	AskNotDeclinable    = both("ASK_NOT_DECLINABLE", http.StatusConflict, "An approval request is answered with one of its options; it is not declined.")
+	AskNotOpen          = both("ASK_NOT_OPEN", http.StatusConflict, "The ask is not open, and only an open ask is edited, rewritten or handed to another person.")
+	AskResolved         = both("ASK_RESOLVED", http.StatusConflict, "The ask is already resolved.")
+	AskRevisionRequired = both("ASK_REVISION_REQUIRED", http.StatusBadRequest, "An answer to an ask names no expected_edited_at, the version of the question it answers.")
+	AskStateInvalid     = both("ASK_STATE_INVALID", http.StatusInternalServerError, "A server fault: the ask's stored state is one this build does not know.")
 )
 
 var (
-	AuthorSessionOrProjectConflict = both("AUTHOR_SESSION_OR_PROJECT_CONFLICT", http.StatusBadRequest)
-	AuthorSessionOrProjectRequired = both("AUTHOR_SESSION_OR_PROJECT_REQUIRED", http.StatusBadRequest)
+	AuthorSessionOrProjectConflict = both("AUTHOR_SESSION_OR_PROJECT_CONFLICT", http.StatusBadRequest, "A list of open asks names both author_session and project; it takes exactly one.")
+	AuthorSessionOrProjectRequired = both("AUTHOR_SESSION_OR_PROJECT_REQUIRED", http.StatusBadRequest, "A list of open asks names neither author_session nor project; it takes exactly one.")
 )
 
 var (
-	ExcludeIssueInput = both("EXCLUDE_ISSUE_INPUT", http.StatusBadRequest)
+	ExcludeIssueInput = both("EXCLUDE_ISSUE_INPUT", http.StatusBadRequest, "The issue or issues a related read excludes are not issue keys, are not issues of the project, or are more than it takes.")
 )
 
 var (
-	FollowerForbidden = both("FOLLOWER_FORBIDDEN", http.StatusForbidden)
-	FollowerInput     = both("FOLLOWER_INPUT", http.StatusBadRequest)
-	FollowerNotFound  = both("FOLLOWER_NOT_FOUND", http.StatusNotFound)
+	FollowerForbidden = both("FOLLOWER_FORBIDDEN", http.StatusForbidden, "A session follows or unfollows an ask only for itself; acting for another session needs the person scope.")
+	FollowerInput     = both("FOLLOWER_INPUT", http.StatusBadRequest, "The follower session id is missing, or is not one literal notification address token.")
+	FollowerNotFound  = both("FOLLOWER_NOT_FOUND", http.StatusNotFound, "The session does not follow this ask.")
 )
 
 var (
-	InvalidAnswer = both("INVALID_ANSWER", http.StatusBadRequest)
+	InvalidAnswer = both("INVALID_ANSWER", http.StatusBadRequest, "The answer does not fit the ask: more than one option for a single-select ask, a selection that is no option's label, neither an option nor text, or a time that is not an RFC 3339 timestamp.")
 )
 
 var (
-	InvalidAsk = both("INVALID_ASK", http.StatusBadRequest)
+	InvalidAsk = both("INVALID_ASK", http.StatusBadRequest, "The ask's input is invalid: for example its question is empty, an option label is empty or repeated, or asked_of is not a person's email.")
 
-	InvalidAskBlock  = both("INVALID_ASK_BLOCK", http.StatusBadRequest)
-	InvalidAskState  = both("INVALID_ASK_STATE", http.StatusBadRequest)
-	InvalidAskThread = both("INVALID_ASK_THREAD", http.StatusBadRequest)
+	InvalidAskBlock  = both("INVALID_ASK_BLOCK", http.StatusBadRequest, "The document's ask content breaks the rules for ask blocks.")
+	InvalidAskState  = both("INVALID_ASK_STATE", http.StatusBadRequest, "An ask list's state is not all, open or answered.")
+	InvalidAskThread = both("INVALID_ASK_THREAD", http.StatusBadRequest, "An ask list's thread is neither 1 nor absent.")
 )
 
 var (
-	InvalidResolution = both("INVALID_RESOLUTION", http.StatusBadRequest)
+	InvalidResolution = both("INVALID_RESOLUTION", http.StatusBadRequest, "The resolution of an ask has no reason, a kind other than retracted or resolved, or a reason that begins with the words that mark a retraction the document's settlement wrote.")
 )
 
 var (
-	NotAnswerer = both("NOT_ANSWERER", http.StatusForbidden)
+	NotAnswerer = both("NOT_ANSWERER", http.StatusForbidden, "Only the person who gave the ask's current answer may change it.")
 )
 
 var (
-	SnoozeInput = both("SNOOZE_INPUT", http.StatusBadRequest)
+	SnoozeInput = both("SNOOZE_INPUT", http.StatusBadRequest, "The snoozed_until time is missing, is not an RFC 3339 timestamp, or is not in the future.")
 )
 
 var (
-	RewriteNoModel = both("REWRITE_NO_MODEL", http.StatusServiceUnavailable)
+	RewriteNoModel = both("REWRITE_NO_MODEL", http.StatusServiceUnavailable, "This deployment sets no model group for Rewrite and Define, so it does not rewrite a question.")
 )
 
 var (
-	RewriteInstructionsTooLong = both("REWRITE_INSTRUCTIONS_TOO_LONG", http.StatusBadRequest)
+	RewriteInstructionsTooLong = both("REWRITE_INSTRUCTIONS_TOO_LONG", http.StatusBadRequest, "The instructions of a Rewrite hold more characters than their limit, so no rewrite starts.")
 )
 
 var (
-	AskClosed = renamed("ASK_CLOSED", http.StatusConflict, "ASK_ANSWERED")
+	AskClosed = renamed("ASK_CLOSED", http.StatusConflict, "ASK_ANSWERED", "Somebody answered the ask before this answer, which names no answer it replaces.")
 )
 
 var (
-	AskNotFound = v2Only("ASK_NOT_FOUND", http.StatusNotFound)
+	AskNotFound = v2Only("ASK_NOT_FOUND", http.StatusNotFound, "No ask has the id the request names.")
 )
 
 var (
-	AnswerNotFound = v1Only("ANSWER_NOT_FOUND", http.StatusConflict)
+	AnswerNotFound = v1Only("ANSWER_NOT_FOUND", http.StatusConflict, "The event the mark names records no answer of the ask.")
 	// AnswerNotCurrent refuses a mark on an answer the ask no longer holds: a person agrees with
 	// the answer that stands, and a changed answer is the mark of their disagreement.
-	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict)
+	AnswerNotCurrent = v1Only("ANSWER_NOT_CURRENT", http.StatusConflict, "The mark names an answer the ask no longer holds: a person agrees with the answer that stands, and a changed answer marks their disagreement.")
 )

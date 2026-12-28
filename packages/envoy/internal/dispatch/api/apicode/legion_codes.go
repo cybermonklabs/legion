@@ -7,28 +7,28 @@ import (
 )
 
 var (
-	HandoffForbidden = both("HANDOFF_FORBIDDEN", http.StatusForbidden)
-	HandoffIDInput   = both("HANDOFF_ID_INPUT", http.StatusBadRequest)
-	HandoffInput     = both("HANDOFF_INPUT", http.StatusBadRequest)
-	HandoffNotFound  = both("HANDOFF_NOT_FOUND", http.StatusNotFound)
+	HandoffForbidden = both("HANDOFF_FORBIDDEN", http.StatusForbidden, "A handoff comes from a cookie caller, or names a step_session that only the Legion daemon of the issue's own project writes, on its own broker token.")
+	HandoffIDInput   = both("HANDOFF_ID_INPUT", http.StatusBadRequest, "A handoff id is not a whole UUID: the path's id, or one of the ids a read of several handoffs' bodies names.")
+	HandoffInput     = both("HANDOFF_INPUT", http.StatusBadRequest, "The handoff's input is invalid: its body is missing or not one JSON object, its phase is not a handoff phase, or its step_session is blank.")
+	HandoffNotFound  = both("HANDOFF_NOT_FOUND", http.StatusNotFound, "No handoff has the id the request names.")
 )
 
 var (
-	InvalidRoleHolder = both("INVALID_ROLE_HOLDER", http.StatusBadRequest)
+	InvalidRoleHolder = both("INVALID_ROLE_HOLDER", http.StatusBadRequest, "The role holders are invalid: holders is missing, a role is no role of an issue, a role is named twice, or a claim is no claim of the issue.")
 )
 
 var (
-	LegionNotConfigured = both("LEGION_NOT_CONFIGURED", http.StatusNotFound)
-	LegionSettingInput  = both("LEGION_SETTING_INPUT", http.StatusBadRequest)
+	LegionNotConfigured = both("LEGION_NOT_CONFIGURED", http.StatusNotFound, "No Legion settings are set, so the Legion board or live view has nothing to read.")
+	LegionSettingInput  = both("LEGION_SETTING_INPUT", http.StatusBadRequest, "The Legion settings the write names are invalid; the error says which.")
 )
 
 var (
-	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable)
+	PodViewUnavailable = both("POD_VIEW_UNAVAILABLE", http.StatusServiceUnavailable, "The pod view cannot read the pods' bindings or their series in Cloud Monitoring, or its project names no pod locations.")
 )
 
 var (
-	RoleHolderForbidden = both("ROLE_HOLDER_FORBIDDEN", http.StatusForbidden)
-	RoleHolderNotProven = both("ROLE_HOLDER_NOT_PROVEN", http.StatusForbidden)
+	RoleHolderForbidden = both("ROLE_HOLDER_FORBIDDEN", http.StatusForbidden, "Only the project's Legion daemon publishes role holders or the controller, and only it or a person clears the controller.")
+	RoleHolderNotProven = both("ROLE_HOLDER_NOT_PROVEN", http.StatusForbidden, "The project records proven sessions, and the credential does not prove the session the daemon publishes as.")
 )
 
 var (
@@ -36,29 +36,29 @@ var (
 	// stores; no handler of this build makes it, but a replay of a stored one answers it. It is no
 	// outage: use a new key to retry while the old key is retained, since replay cannot write a
 	// handoff after a later settle.
-	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable)
+	CheckStatesUnsettled = both(contracts.CheckStatesUnsettled, http.StatusServiceUnavailable, "A stored answer of a release whose test handoff waited for its issue's check states and found them unsettled: no handler of this build makes it, but a repeat under the same Idempotency-Key replays it. Retry under a new key.")
 
-	StepInput      = both(contracts.StepInputCode, http.StatusBadRequest)
-	StepWriter     = both(contracts.StepWriterCode, http.StatusForbidden)
-	StepOtherIssue = both(contracts.StepOtherIssueCode, http.StatusConflict)
-	PlanInput      = both(contracts.PlanInputCode, http.StatusBadRequest)
-	PlanOtherIssue = both(contracts.PlanOtherIssueCode, http.StatusConflict)
+	StepInput      = both(contracts.StepInputCode, http.StatusBadRequest, "The step record's input is invalid; the error names the member.")
+	StepWriter     = both(contracts.StepWriterCode, http.StatusForbidden, "The step or plan is written by another writer than the project's Legion daemon or the step's own writer, or a person records an acceptance of an issue it is not the assignee of.")
+	StepOtherIssue = both(contracts.StepOtherIssueCode, http.StatusConflict, "The step record belongs to another issue.")
+	PlanInput      = both(contracts.PlanInputCode, http.StatusBadRequest, "The plan's input is invalid; the error names the member.")
+	PlanOtherIssue = both(contracts.PlanOtherIssueCode, http.StatusConflict, "The plan belongs to another issue.")
 )
 
 var (
-	StepNotFound = both("STEP_NOT_FOUND", http.StatusNotFound)
+	StepNotFound = both("STEP_NOT_FOUND", http.StatusNotFound, "No step record has the id, and the write does not name the run's identity, so it cannot make one.")
 )
 
 var (
-	ParentApprovalNeedsPerson = v2Only("PARENT_APPROVAL_NEEDS_PERSON", http.StatusConflict)
-	ParentApproverRequired    = v2Only("PARENT_APPROVER_REQUIRED", http.StatusForbidden)
+	ParentApprovalNeedsPerson = v2Only("PARENT_APPROVAL_NEEDS_PERSON", http.StatusConflict, "A person must approve the child's design: the child is in another project, a person's request for changes still stands, or Dispatch cannot confirm the design stays within the parent architect's authority.")
+	ParentApproverRequired    = v2Only("PARENT_APPROVER_REQUIRED", http.StatusForbidden, "Only the session that holds the architect claim on the child's parent issue, on that session's proven credential, approves the child's design.")
 )
 
 var (
-	RunReportInput     = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
-	RunReportForbidden = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
-	RunReportMissing   = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
-	RunReportConflict  = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
+	RunReportInput     = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest, "The run report's input is invalid: for example an id is not a nonzero UUID, a launch number or start ordinal is not positive, a session id is missing, or retirement options contradict each other.")
+	RunReportForbidden = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden, "The caller is not the issue's Legion daemon or the launch's worker, as the run report write requires.")
+	RunReportMissing   = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound, "The issue and run hold no matching launch or report receipt.")
+	RunReportConflict  = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict, "The run or launch is not current, the run already holds a report not yet returned, the launch binding is registered already, or the submission already holds different report facts.")
 )
 
 var (
@@ -68,5 +68,5 @@ var (
 	// other has: it is a 503 so the request key is released (storedStatus), and the daemon's
 	// repeat under the key of the effect that raised it runs the write again rather than being
 	// answered this refusal from the key for as long as the key is kept.
-	OutageNotReady = v2Only("OUTAGE_NOT_READY", http.StatusServiceUnavailable)
+	OutageNotReady = v2Only("OUTAGE_NOT_READY", http.StatusServiceUnavailable, "The project's state does not take the outage write yet: a join while another item's outage is open, or an end of an item whose join has not opened its issue. The same write lands once the other has.")
 )

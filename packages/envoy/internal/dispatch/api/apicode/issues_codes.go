@@ -5,96 +5,96 @@ import (
 )
 
 var (
-	AdvancesInput = both("ADVANCES_INPUT", http.StatusBadRequest)
+	AdvancesInput = both("ADVANCES_INPUT", http.StatusBadRequest, "The advances input names more ids than its cap, a priority that does not exist or is gone, or an issue that does not exist.")
 
-	AdvancesRevision = both("ADVANCES_REVISION", http.StatusConflict)
+	AdvancesRevision = both("ADVANCES_REVISION", http.StatusConflict, "The advances write carries a revision the issue no longer holds, or carries none and changes more than one relation. Read the issue again and write against its revision.")
 )
 
 var (
-	AmbiguousIssueRef = both("AMBIGUOUS_ISSUE_REF", http.StatusBadRequest)
+	AmbiguousIssueRef = both("AMBIGUOUS_ISSUE_REF", http.StatusBadRequest, "The external issue reference is linked to more than one Dispatch issue.")
 )
 
 var (
-	AssigneeNotAllowed = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest)
+	AssigneeNotAllowed = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest, "The assignee has not signed in to Dispatch or is not an available assignee on the project, or a project's default assignee is not a full member who has signed in.")
 )
 
 var (
-	BlockedByInput = both("BLOCKED_BY_INPUT", http.StatusBadRequest)
+	BlockedByInput = both("BLOCKED_BY_INPUT", http.StatusBadRequest, "The blocked_by, needs_add or needs_remove input is invalid: an issue is in both lists, a key is malformed, or the issue would have more blockers than its cap.")
 )
 
 var (
-	ClaimContended = both("CLAIM_CONTENDED", http.StatusConflict)
+	ClaimContended = both("CLAIM_CONTENDED", http.StatusConflict, "The issue's claim moved to another holder while the request ran; the answer carries the current claim.")
 )
 
 var (
-	ComponentsInput = both("COMPONENTS_INPUT", http.StatusBadRequest)
+	ComponentsInput = both("COMPONENTS_INPUT", http.StatusBadRequest, "The components input is not null or an object with mode inherit, explicit or none, names no ids for mode explicit, names too many, or names one that is not a component id.")
 )
 
 var (
-	DueDateInput = both("DUE_DATE_INPUT", http.StatusBadRequest)
+	DueDateInput = both("DUE_DATE_INPUT", http.StatusBadRequest, "The due_date is neither null nor a calendar day written YYYY-MM-DD, from 0001-01-01 to 9999-12-31. Nothing is written.")
 )
 
 var (
-	ExternalLinkTaken       = both("EXTERNAL_LINK_TAKEN", http.StatusConflict)
-	ExternalProjectMismatch = both("EXTERNAL_PROJECT_MISMATCH", http.StatusBadRequest)
+	ExternalLinkTaken       = both("EXTERNAL_LINK_TAKEN", http.StatusConflict, "The external link is already linked from another issue.")
+	ExternalProjectMismatch = both("EXTERNAL_PROJECT_MISMATCH", http.StatusBadRequest, "The external reference is already linked to another project, so it is not imported into this one.")
 )
 
 var (
-	ForeignChildOpen = both("FOREIGN_CHILD_OPEN", http.StatusConflict)
+	ForeignChildOpen = both("FOREIGN_CHILD_OPEN", http.StatusConflict, "The issue has an open child in another project, so it is accepted or closed only once each such child is done or in icebox; the answer lists them.")
 )
 
 var (
-	InvalidAdvances = both("INVALID_ADVANCES", http.StatusBadRequest)
+	InvalidAdvances = both("INVALID_ADVANCES", http.StatusBadRequest, "An advances filter value is neither a priority id nor none or any.")
 )
 
 var (
-	InvalidClosedBefore = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
-	InvalidClosedSince  = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)
-	InvalidClosedWindow = both("INVALID_CLOSED_WINDOW", http.StatusBadRequest)
+	InvalidClosedBefore = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest, "An issue list's closed_before is not an RFC 3339 time.")
+	InvalidClosedSince  = both("INVALID_CLOSED_SINCE", http.StatusBadRequest, "An issue list's closed_since is not an RFC 3339 time.")
+	InvalidClosedWindow = both("INVALID_CLOSED_WINDOW", http.StatusBadRequest, "The closed window is empty: its start, closed_since or closed_from, is not before its end, closed_before or closed_to.")
 )
 
 var (
-	InvalidIssue    = both("INVALID_ISSUE", http.StatusBadRequest)
-	InvalidIssueRef = both("INVALID_ISSUE_REF", http.StatusBadRequest)
+	InvalidIssue    = both("INVALID_ISSUE", http.StatusBadRequest, "The issue's input is invalid: for example its assignee is not a person's email or null, unassigned is set beside an assignee, or external is set with no project.")
+	InvalidIssueRef = both("INVALID_ISSUE_REF", http.StatusBadRequest, "The external issue reference is not of a form Dispatch reads.")
 )
 
 var (
-	InvalidPriority = both("INVALID_PRIORITY", http.StatusBadRequest)
+	InvalidPriority = both("INVALID_PRIORITY", http.StatusBadRequest, "The priority is not an integer from 0 to 3 or null, or a priority filter value is not 0 to 3 or the word for unset.")
 )
 
 var (
-	InvalidRouteStatus = both("INVALID_ROUTE_STATUS", http.StatusBadRequest)
+	InvalidRouteStatus = both("INVALID_ROUTE_STATUS", http.StatusBadRequest, "An issue list's route_status is not live, holder_unresponsive, no_holder or unknown.")
 )
 
 var (
-	InvalidStatus = both("INVALID_STATUS", http.StatusBadRequest)
+	InvalidStatus = both("INVALID_STATUS", http.StatusBadRequest, "The status is not one of the Legion lifecycle's statuses.")
 )
 
 var (
-	InvalidURL = both("INVALID_URL", http.StatusBadRequest)
+	InvalidURL = both("INVALID_URL", http.StatusBadRequest, "The external link's URL is not an absolute HTTP or HTTPS URL.")
 )
 
 var (
-	IssueChanged = both("ISSUE_CHANGED", http.StatusConflict)
-	IssueClaimed = both("ISSUE_CLAIMED", http.StatusConflict)
-	IssueClosed  = both("ISSUE_CLOSED", http.StatusConflict)
+	IssueChanged = both("ISSUE_CHANGED", http.StatusConflict, "The issue changed after the read the write was made over.")
+	IssueClaimed = both("ISSUE_CLAIMED", http.StatusConflict, "Another holder holds the issue's claim; the answer carries the claim.")
+	IssueClosed  = both("ISSUE_CLOSED", http.StatusConflict, "The issue is closed, so the write does not apply to it.")
 )
 
 var (
-	IssueNotFound = both("ISSUE_NOT_FOUND", http.StatusNotFound)
+	IssueNotFound = both("ISSUE_NOT_FOUND", http.StatusNotFound, "No issue has the key the request names, or the caller cannot see it.")
 
-	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
+	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden, "Issue creation is limited on this server, and the credential holds neither the person scope nor issue-create, holds issue-create for another project, or opens an outage issue the project's outage grant does not cover. Nothing is written.")
 )
 
 var (
-	LabelsInput             = both("LABELS_INPUT", http.StatusBadRequest)
-	LegionLabelNotPermitted = both("LEGION_LABEL_NOT_PERMITTED", http.StatusForbidden)
+	LabelsInput             = both("LABELS_INPUT", http.StatusBadRequest, "The labels are invalid: labels and labels_add are both set, there are more than the cap, or a label is empty or longer than its limit.")
+	LegionLabelNotPermitted = both("LEGION_LABEL_NOT_PERMITTED", http.StatusForbidden, "The issue keeps its legion label: only a person or its project's controller removes it.")
 )
 
 var (
-	NearCopyCheckIDInput  = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
-	NearCopyCheckNotFound = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
-	NeedsInput            = both("NEEDS_INPUT", http.StatusBadRequest)
+	NearCopyCheckIDInput  = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest, "The near-copy check id in the path is not a whole UUID.")
+	NearCopyCheckNotFound = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound, "No near-copy check has the id the request names.")
+	NeedsInput            = both("NEEDS_INPUT", http.StatusBadRequest, "The needs input is invalid, as blocked_by's is refused: a key is malformed, an issue is in both lists, or there are more than the cap.")
 )
 
 var (
@@ -102,15 +102,15 @@ var (
 	// changed. The Legion daemon retries a status write it refuses rather
 	// than dropping it (packages/daemon/internal/dispatch/types.go, ParentContended, which
 	// PermanentRefusal reads), so the two spellings change together: each Go module holds its own.
-	ParentContended         = both("PARENT_CONTENDED", http.StatusConflict)
-	ParentStatusConflict    = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
-	StatusChangeInput       = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
-	StatusWriteInput        = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
-	StatusWriteNotPermitted = both("STATUS_WRITE_NOT_PERMITTED", http.StatusForbidden)
+	ParentContended         = both("PARENT_CONTENDED", http.StatusConflict, "The issue's parent, or the issues the write must lock, changed at every attempt to lock them, so nothing was applied. Read the issue and retry.")
+	ParentStatusConflict    = both("PARENT_STATUS_CONFLICT", http.StatusConflict, "The status change would leave a parent's status out of line with its children's; the answer lists the issues.")
+	StatusChangeInput       = both("STATUS_CHANGE_INPUT", http.StatusBadRequest, "The status change's options are invalid: it names no status, sets include_children and unlink_children together, or previews a close's basis without dry_run or with a status other than done.")
+	StatusWriteInput        = both("STATUS_WRITE_INPUT", http.StatusBadRequest, "A marked status write names no status, no expected_sequence, or a write_id that is not a UUID.")
+	StatusWriteNotPermitted = both("STATUS_WRITE_NOT_PERMITTED", http.StatusForbidden, "The issue's management rule does not let this writer write its status or parent; the error says why.")
 )
 
 var (
-	PossibleDuplicate = both("POSSIBLE_DUPLICATE", http.StatusConflict)
+	PossibleDuplicate = both("POSSIBLE_DUPLICATE", http.StatusConflict, "The new issue's title is a near copy of another issue's; the answer lists the candidates.")
 )
 
 var (
@@ -120,35 +120,35 @@ var (
 	// too (packages/daemon/internal/dispatch/types.go, WriteIDTaken) and reads the issue's log for
 	// the event that carries its UUID, so the two spellings change together: each Go module holds
 	// its own.
-	WriteIDTaken = both("WRITE_ID_TAKEN", http.StatusConflict)
+	WriteIDTaken = both("WRITE_ID_TAKEN", http.StatusConflict, "An event, on this issue or another, already carries the marked status write's write_id, and Dispatch stores a UUID on at most one event, so the write wrote nothing.")
 )
 
 var (
 	// RankContended refuses a board move with nothing applied: one between equal neighbours while
 	// a live process of an earlier release serves (boardrank.ProbeOlderRelease), or any move whose
 	// placement changed three times under it. The caller can retry.
-	RankContended = both("RANK_CONTENDED", http.StatusConflict)
+	RankContended = both("RANK_CONTENDED", http.StatusConflict, "The board move applied nothing: it falls between equal neighbours while a process of an earlier release serves, or the issues around it kept changing. Retry.")
 
-	RankInput = both("RANK_INPUT", http.StatusBadRequest)
+	RankInput = both("RANK_INPUT", http.StatusBadRequest, "The move names a place the order does not have: a neighbour that is the issue itself, that does not exist, or neighbours out of order, or no neighbour at all.")
 )
 
 var (
-	TreeNodeTooLarge = v2Only("TREE_NODE_TOO_LARGE", http.StatusRequestEntityTooLarge)
+	TreeNodeTooLarge = v2Only("TREE_NODE_TOO_LARGE", http.StatusRequestEntityTooLarge, "A node of the issue tree cannot fit on one page.")
 )
 
 var (
-	RouteInvalid = both("ROUTE_INVALID", http.StatusBadRequest)
+	RouteInvalid = both("ROUTE_INVALID", http.StatusBadRequest, "The issue's route is invalid.")
 )
 
 var (
-	ParentInput = both("PARENT_INPUT", http.StatusBadRequest)
-	ParentCycle = renamed("PARENT_INPUT", http.StatusConflict, "ISSUE_CYCLE")
+	ParentInput = both("PARENT_INPUT", http.StatusBadRequest, "The parent named cannot be the issue's parent: it is not an issue key or is blank, it is the issue itself, or no such issue exists, as an issue of a private project answers a credential that names another project.")
+	ParentCycle = renamed("PARENT_INPUT", http.StatusConflict, "ISSUE_CYCLE", "The parent would make the issue its own ancestor.")
 
-	ParentTooDeep = renamed("PARENT_INPUT", http.StatusConflict, "PARENT_TOO_DEEP")
+	ParentTooDeep = renamed("PARENT_INPUT", http.StatusConflict, "PARENT_TOO_DEEP", "The parent would put an issue more links below its root than the cap allows.")
 
-	DependencyCycle = renamed("DEPENDENCY_CYCLE", http.StatusConflict, "ISSUE_CYCLE")
+	DependencyCycle = renamed("DEPENDENCY_CYCLE", http.StatusConflict, "ISSUE_CYCLE", "The blocked_by or parent link would make an issue wait on itself, or the dependency graph is deeper than the walk that looks for such a loop.")
 )
 
 var (
-	MapTooLarge = both("MAP_TOO_LARGE", http.StatusUnprocessableEntity)
+	MapTooLarge = both("MAP_TOO_LARGE", http.StatusUnprocessableEntity, "The issue map's walk found more issues than its limit; the answer gives the count and the limit.")
 )
