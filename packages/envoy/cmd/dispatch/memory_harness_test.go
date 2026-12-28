@@ -481,6 +481,9 @@ func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service,
 	testwait.Until(t, "the drain to leave no document, item, item block or text owed a block index", func() (withOutput[string], bool) {
 		tick, err := service.ReconcileBlockIndex(reading, cursors, nil)
 		if err != nil {
+			if reading.Err() == nil {
+				t.Fatalf("write the block index a starting server would write: %v; the documents owed one: %s", err, owed)
+			}
 			return readWith(fmt.Sprintf("write the block index a starting server would write: %v; the documents owed one:", err), owed), false
 		}
 		cursors = tick.Cursor
