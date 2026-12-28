@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -117,13 +118,11 @@ func (s *server) tryIntent(
 	if !now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
 	}
-	if intent.FirstTriedAt == nil {
-		if _, err := s.deps.Store.Pool.Exec(ctx, stampFirstTrySQL, intent.ID); err != nil {
-			if undoErr := attempt.undoStopped(ctx); undoErr != nil {
-				return model.IntentOutcome{}, undoErr
-			}
-			return model.IntentOutcome{}, err
+	if err := s.stampTry(ctx, attempt, fence); err != nil {
+		if undoErr := attempt.undoStopped(ctx); undoErr != nil {
+			return model.IntentOutcome{}, undoErr
 		}
+		return model.IntentOutcome{}, err
 	}
 	outcome := s.sendResolvedDelivery(ctx, send)
 	fence.Answered()
@@ -165,10 +164,30 @@ func (s *server) tryIntent(
 	})
 }
 
+func (s *server) stampTry(ctx context.Context, attempt relayedAttempt, fence model.Fence) error {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	stamped, err := attempt.stampTry(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if stamped.RowsAffected() == 0 {
+		return model.ErrSendTurnStopped
+	}
+	if err := fence.Lock(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 type relayedAttempt interface {
 	load(ctx context.Context) (found bool, err error)
 	inspectAndClaim(ctx context.Context) (relayAttemptState, error)
 	prepare(ctx context.Context, claim attemptClaim) (send resolvedDelivery, instead *relaySettle, err error)
+	stampTry(ctx context.Context, tx pgx.Tx) (pgconn.CommandTag, error)
 	undoStopped(ctx context.Context) error
 	endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error)
 	createdAt() time.Time
@@ -379,9 +398,16 @@ const settleIntentSQL = `
 		    receipt_event_id = coalesce($4, receipt_event_id)
 		where id = $1 and state = 'pending'`
 
-const stampFirstTrySQL = `
-		update delivery_intents set first_tried_at = now()
-		where id = $1 and state = 'pending' and first_tried_at is null`
+func stampTrySQL(table, where string) string {
+	return `
+		with owed as (
+			select 1 from ` + table + `
+			where ` + where + ` and state = 'pending'
+			for update
+		)
+		update delivery_intents set first_tried_at = coalesce(first_tried_at, now())
+		where id = $1 and state = 'pending' and exists (select 1 from owed)`
+}
 
 const markCommentListSQL = `
 		select comment_list_mark(issue_key, artifact_id, id) from comments where id = $1`

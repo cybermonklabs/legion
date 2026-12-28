@@ -368,6 +368,31 @@ func TestAnIntentOneRelayOfTheOutboxRunsIsNotRelayedBesideIt(t *testing.T) {
 	}
 }
 
+func TestALaneStartsNoRelayAfterOneThatStoppedAtItsTurn(t *testing.T) {
+	t.Parallel()
+	lane := intentLane{key: "session:s-ended"}
+	for range chainRelayWindow + 2 {
+		lane.intents = append(lane.intents, model.DeliveryIntent{ID: uuid.NewString()})
+	}
+	var relays atomic.Int32
+	box := New(Deps{Intents: func(
+		ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, _ model.Fence,
+	) (model.IntentOutcome, error) {
+		relays.Add(1)
+		if intent.ID == lane.intents[0].ID {
+			return model.IntentOutcome{}, model.ErrSendTurnStopped
+		}
+		return model.IntentOutcome{}, turn.Await(ctx)
+	}})
+	failed, fenced, settled := box.relayIntentLane(t.Context(), unfenced{}, box.deps, lane, true)
+	if failed || fenced || settled {
+		t.Errorf("the lane answered failed %v, fenced %v, settled %v, want none of them", failed, fenced, settled)
+	}
+	if got := relays.Load(); got != chainRelayWindow {
+		t.Errorf("the lane started %d relays, want the %d already beside the one that stopped", got, chainRelayWindow)
+	}
+}
+
 // A lost publisher hold stops the batch without counting the intent or a publish failure.
 func TestAnIntentFencedByThePublisherHoldStopsItsChainWithoutCounting(t *testing.T) {
 	t.Parallel()

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -147,6 +148,11 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: m.isConnectedOnly,
 		directSend: directSend,
 	}, nil, nil
+}
+
+func (m *messageRelay) stampTry(ctx context.Context, tx pgx.Tx) (pgconn.CommandTag, error) {
+	return tx.Exec(ctx, stampTrySQL("message_deliveries", "message_id = $2 and attempt = $3"),
+		m.intent.ID, m.intent.PostID, m.intent.Attempt)
 }
 
 func (m *messageRelay) undoStopped(ctx context.Context) error {

@@ -278,6 +278,7 @@ var Exemptions = map[string]map[string][]exemption{
 		"answerMessageDelivery": {{"from message_deliveries where message_id = $1 and attempt = $2 for update", rowLockReadsItsAnswer}},
 		"recordPendingMessageDelivery": {
 			{"where message_id = $1 and state = 'pending' order by attempt limit 1 for update", rowLockReadsItsAnswer},
+			{"select first_tried_at is null from delivery_intents where post_kind = $1 and post_id = $2 and target = $3 and attempt = $4 for update", rowLockReadsItsAnswer},
 			{"select target from messages where id = $1 for no key update", rowLockReadsItsAnswer},
 			{"select target, body, edited_at, deleted_at is not null from messages where id = $1 for no key update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/project_controller.go": {
@@ -288,6 +289,8 @@ var Exemptions = map[string]map[string][]exemption{
 		"searchTermTotalsMode":   {{"from search_term_totals where project_key = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/relay_comment_intent.go": {
 		"inspectAndClaim": {{"from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = $3 for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/api/relay_intent.go": {
+		"stampTrySQL": {{"and state = 'pending' for update ) update delivery_intents set first_tried_at", lockInsideALargerStatement}}},
 	"internal/dispatch/api/relay_message_intent.go": {
 		"inspectAndClaim": {{"from message_deliveries d where d.message_id = $1 and d.attempt = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/search_opened_hits.go": {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -166,6 +167,11 @@ func (c *commentRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
 		body: comment.Body, idempotencyKey: c.intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
 	}, nil, nil
+}
+
+func (c *commentRelay) stampTry(ctx context.Context, tx pgx.Tx) (pgconn.CommandTag, error) {
+	return tx.Exec(ctx, stampTrySQL("comment_deliveries", "comment_id = $2 and target = $3 and attempt = $4"),
+		c.intent.ID, c.intent.PostID, c.intent.Target, c.intent.Attempt)
 }
 
 func (c *commentRelay) undoStopped(ctx context.Context) error {

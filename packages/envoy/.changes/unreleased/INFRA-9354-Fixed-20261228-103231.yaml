@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch no longer sends a delivery attempt that ended while it waited behind an earlier one for the same
+  session. A message that a person sent again in another mode could go out in both modes, and its first
+  attempt could read "not sent: replaced by a retry in another mode" although the session had received it.
+  A comment could still reach a session that an edit had removed from its mentions. Dispatch now sends no
+  such attempt, and a server process sends nothing once another has taken over the sending.
+time: 2026-12-28T10:32:31Z
+custom:
+  Issue: INFRA-9354

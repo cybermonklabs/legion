@@ -57,7 +57,7 @@ type DeliveryIntent struct {
 	// the same value the attempt row's claimed_at carries.
 	ClaimedAt *time.Time
 	// FirstTriedAt is when the relay first tried the intent: the try that finds it null writes it
-	// right before its listener send, and no try writes it again. A try includes looking up the
+	// right before its listener send, and no later try changes it. A try includes looking up the
 	// session, so one that the look-up's answer ends has a first try and no send. It is nil while
 	// no try has come so far, so an intent that ends without one keeps none. The listener
 	// take-over window is counted from it, which an intent held behind an earlier event of its
@@ -207,8 +207,9 @@ type SendTurn struct {
 }
 
 // ErrSendTurnStopped is what Await answers once an earlier turn of its chain was released as not
-// sent: the relay behind it makes no send.
-var ErrSendTurnStopped = errors.New("delivery intent relay: an earlier intent on its chain did not send, so this one did not either")
+// sent, and what a relay answers whose attempt or intent ended before its turn came: it makes no
+// send.
+var ErrSendTurnStopped = errors.New("delivery intent relay: stopped at its turn, before its send")
 
 // NewSendTurn is the turn of an intent whose chain relays after as the turn of the intent before
 // it, nil for the first intent of the chain.
