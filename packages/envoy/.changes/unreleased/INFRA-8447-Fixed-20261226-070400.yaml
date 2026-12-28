@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
   Bus tests freeze both time reads and timers in the session-consumer scan fixture so a delayed read does not trigger its pull-stall check. The marker read and token-keeper waits retain the test-wide give-up when bounded, using a finite fallback only when no deadline exists. The token-keeper check waits for the reconnect before identifying the later token's renewal.
+  The service-token fixture anchors native admission grants after the test's give-up while keeping its synthetic renewal timeline and the production 900-second cap separate.
 time: 2026-12-26T07:04:00Z
 custom:
   Issue: INFRA-8447

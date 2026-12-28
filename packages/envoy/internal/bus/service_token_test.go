@@ -57,10 +57,18 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	serviceLog := &logtest.Buffer{}
 	services, err := config.ParseNATSServices("listener/example-hub/*="+serviceTokenAccount, boot.Settings{})
 	require.NoError(t, err)
+	wait := testwait.Context(t)
+	if _, bounded := wait.Deadline(); !bounded {
+		var cancel context.CancelFunc
+		wait, cancel = context.WithTimeout(wait, testwait.PastTheRun)
+		defer cancel()
+	}
+	giveUp, _ := wait.Deadline()
 	service, err := natscallout.Start(t.Context(), natscallout.Settings{
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
 	}, natscallout.Deps{
+		Now: func() time.Time { return giveUp },
 		ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
 			mu.Lock()
 			presented = append(presented, raw)
@@ -70,15 +78,12 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 			if err != nil {
 				return identity.Caller{}, err
 			}
-			var claims struct {
-				Sub      string
-				Iat, Exp int64
-			}
+			var claims struct{ Sub string }
 			if err := json.Unmarshal(payload, &claims); err != nil {
 				return identity.Caller{}, err
 			}
 			account := identity.Account{Kind: services[0].Account.Kind, Address: claims.Sub}
-			return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
+			return identity.Caller{Account: account, IssuedAt: giveUp, Expiry: giveUp.Add(30 * time.Minute)}, nil
 		},
 		Log: slog.New(slog.NewTextHandler(serviceLog, nil)),
 	})
@@ -157,13 +162,6 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	name := nc.Opts.Name
 	reconnecting := nc.StatusChanged(nats.RECONNECTING)
 	defer nc.RemoveStatusListener(reconnecting)
-	wait := testwait.Context(t)
-	if _, bounded := wait.Deadline(); !bounded {
-		var cancel context.CancelFunc
-		wait, cancel = context.WithTimeout(wait, testwait.PastTheRun)
-		defer cancel()
-	}
-	giveUp, _ := wait.Deadline()
 
 	later = unsignedToken(start.Add(50 * time.Minute))
 	require.NoError(t, os.WriteFile(tokenFile, []byte(later), 0o600))
