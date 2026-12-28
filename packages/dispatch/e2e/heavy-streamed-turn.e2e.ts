@@ -186,7 +186,11 @@ test("a reader who opens the live view while a long turn streams is never shown 
     await page.goto(`/agents/${session}/live`);
     const turns = page.getByTestId("agent-message-assistant");
     await expect
-      .poll(() => turns.count(), { message: "the turn never reached the page", timeout: 0 })
+      .poll(() => turns.count(), {
+        intervals: [16],
+        message: "the turn never reached the page",
+        timeout: 0,
+      })
       .toBe(1);
     const turn = turns.last();
 
