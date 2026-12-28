@@ -592,7 +592,8 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 | `e2e_cross_build_previous_saved_edit_residuals` | Read-only pruning and writable deduplication of saved rows, with v40.2.0 |
 | `e2e_cross_build_previous_saved_edit_refusals` | Saved edits after removed and hidden document responses, with v40.2.0 |
 | `e2e_cross_build_previous_saved_edit_recovery` | Rollback and login isolation, with v40.2.0 |
-| `e2e_cross_build_previous_before_comment_body` | Comment edits (a)–(d), with v35.150.1 |
+| `e2e_cross_build_previous_before_comment_body_no_route` | Comment edit (a), which receives a no-route response from v35.150.1 |
+| `e2e_cross_build_previous_before_comment_body` | Comment edits (b)–(d), with v35.150.1 |
 | `e2e_cross_build_previous_earlier_input` | An earlier page typing through a delete and restore |
 | `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
 | `e2e_cross_build_previous_returning_tab` | A tab returning after a delete and restore |
