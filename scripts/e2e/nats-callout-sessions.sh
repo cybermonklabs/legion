@@ -170,6 +170,7 @@ fi
 mkdir -p "$evidence/answers"
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/nats-callout-sessions.XXXXXX")
 work=$scratch
+private_logs=$work/private-logs
 if [ -n "$outputs" ]; then
   mkdir -p "$outputs/client-logs"
   ln -s "$outputs/client-logs" "$work/logs"
@@ -218,6 +219,9 @@ teardown() {
   else
     mkdir -p "$evidence/client-logs"
   fi
+  for log in "$private_logs"/*.log; do
+    [ -f "$log" ] && cp "$log" "$evidence/client-logs/"
+  done
   if [ -n "${claude_home:-}" ] && declare -F claude_transcript >/dev/null; then
     file=$(claude_transcript) && transcripts+=("$file")
   fi
@@ -258,7 +262,7 @@ host_bin=$(host_tools "$work/host-bin" "${host_names[@]}") ||
 PATH=$host_bin:$PATH
 
 if [ "$hosts" = real ]; then
-  mkdir -p "$work/bin" "$work/real" "$work/bun-cache"
+  mkdir -p "$work/bin" "$work/real" "$work/bun-cache" "$private_logs"
   (umask 077 && tr -d '[:space:]' <"$model_key_file" >"$work/model-key")
   [ -s "$work/model-key" ] || refuse "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
   model_key_preflight "$model_base_url" "$work/model-key" "$work/model-header" \
@@ -267,8 +271,8 @@ if [ "$hosts" = real ]; then
   [ -s "$work/codex-model-key" ] || refuse "LEGION_E2E_CODEX_KEY_FILE ($codex_key_file) holds no key"
   responses_key_preflight "$codex_base_url" "$work/codex-model-key" "$work/codex-model-header" \
     "LEGION_E2E_CODEX_KEY_FILE ($codex_key_file)" "$codex_model"
-  (cd "$root/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion) >"$work/logs/build-legion.log" 2>&1 ||
-    refuse "legion did not build; see $work/logs/build-legion.log"
+  (cd "$root/packages/daemon" && go build -o "$work/bin/legion" ./cmd/legion) >"$private_logs/build-legion.log" 2>&1 ||
+    refuse "legion did not build; see $evidence/client-logs/build-legion.log"
   tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack" 2>"$work/logs/pack-pi-envoy.log") ||
     refuse "pi-envoy did not pack; see $work/logs/pack-pi-envoy.log"
   mkdir -p "$work/pi-envoy"
@@ -283,8 +287,8 @@ if [ "$hosts" = real ]; then
   cp "$claude_pin/package.json" "$claude_pin/package-lock.json" "$work/claude-code/" ||
     refuse "could not copy the Claude Code pin out of $claude_pin"
   (cd "$work/claude-code" && npm ci --ignore-scripts --omit=dev --no-audit --no-fund --cache "$work/npm-cache") \
-    >"$work/logs/npm-claude-code.log" 2>&1 ||
-    refuse "installing the Claude Code $claude_version that $claude_pin pins failed; see $work/logs/npm-claude-code.log"
+    >"$private_logs/npm-claude-code.log" 2>&1 ||
+    refuse "installing the Claude Code $claude_version that $claude_pin pins failed; see $evidence/client-logs/npm-claude-code.log"
   claude_bin=$work/claude-code/node_modules/@anthropic-ai/claude-code-linux-x64/claude
   [ -x "$claude_bin" ] || refuse "the install left no executable at $claude_bin"
   claude_reported=$("$claude_bin" --version) || refuse "the installed Claude Code does not run"
