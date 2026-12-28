@@ -425,6 +425,7 @@ function AnsweredAsk({
             renderText={renderText}
           />
           <AskOptionList
+            bare={framed}
             options={ask.options ?? []}
             palette={palette}
             renderText={renderText}
@@ -564,6 +565,7 @@ function ResolvedAsk({
             place="resolved"
           />
           <AskOptionList
+            bare={framed}
             options={ask.options ?? []}
             palette={palette}
             renderText={renderText}
@@ -603,7 +605,6 @@ interface AskCompletionCardProps {
   palette?: AskPalette;
   quoteRef?: QuoteRef;
   questionTestId?: string;
-  showProvenance?: boolean;
   renderText?: AskTextRenderer;
 }
 
@@ -625,14 +626,13 @@ export function AskCompletionCard({
   quoteRef,
   questionTestId,
   renderText = markdownText,
-  showProvenance = true,
 }: AskCompletionCardProps): ReactNode {
   if (ask.state === "resolved") {
     if (ask.resolution === undefined) {
       throw new Error("resolved ask is missing its resolution");
     }
     return (
-      <FramedAskHeaderContext.Provider value={framed || !showProvenance}>
+      <FramedAskHeaderContext.Provider value={framed}>
         <ResolvedAsk
           agentNames={agentNames}
           approvalState={approvalState}
@@ -641,7 +641,7 @@ export function AskCompletionCard({
           documentPanel={documentPanel}
           edits={edits}
           frame={frame}
-          framed={framed || !showProvenance}
+          framed={framed}
           owner={owner}
           palette={palette}
           quoteRef={quoteRef}
@@ -652,7 +652,7 @@ export function AskCompletionCard({
     );
   }
   return (
-    <FramedAskHeaderContext.Provider value={framed || !showProvenance}>
+    <FramedAskHeaderContext.Provider value={framed}>
       <AnsweredAsk
         agentNames={agentNames}
         answers={answers}
@@ -663,7 +663,7 @@ export function AskCompletionCard({
         documentPanel={documentPanel}
         edits={edits}
         frame={frame}
-        framed={framed || !showProvenance}
+        framed={framed}
         markRef={markRef}
         onChangeAnswer={onChangeAnswer}
         owner={owner}

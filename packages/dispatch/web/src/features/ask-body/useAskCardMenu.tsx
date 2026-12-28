@@ -28,6 +28,7 @@ export interface AskCardMenu {
   readonly overlays: ReactNode;
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   readonly splitButton: (state: { onRefusedPress?: () => void; reasonId?: string }) => ReactNode;
+  readonly openDecline: (() => void) | undefined;
 }
 
 export function useAskCardMenu({
@@ -317,6 +318,7 @@ export function useAskCardMenu({
     asksBack,
     define: () => (canDefine() ? define : undefined),
     handOn,
+    openDecline: declinable ? () => setDeclineOpen(true) : undefined,
     overlays,
     splitButton,
   };

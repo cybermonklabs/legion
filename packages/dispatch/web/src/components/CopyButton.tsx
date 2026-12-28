@@ -7,7 +7,6 @@ import { COPY_FALLBACK_ATTRIBUTE } from "../lib/clipboard";
 import { pageFailedText, pageRowAct, pageStatusDoneText, successText } from "../theme/classes";
 import { dangerText, linkHoverText, linkText, pageMutedText } from "../theme/shell-classes";
 import { copyBoxClassName, copyIconBoxClassName } from "./copy-button-classes";
-import { dsGhostControl } from "./design-controls";
 import { useTooltips } from "./tooltips";
 
 export function CopyButton({
@@ -27,7 +26,7 @@ export function CopyButton({
   copiedMark?: boolean;
   failureIn?: Element | null;
   label?: string;
-  look?: "design" | "row" | "value";
+  look?: "row" | "value";
   role?: "menuitem";
   statusIn?: Element | null;
   value: string | ((event: MouseEvent<HTMLButtonElement>) => string);
@@ -54,9 +53,7 @@ export function CopyButton({
   const name = label ?? (typeof value === "string" ? `Copy ${what} ${value}` : `Copy ${what}`);
   const box =
     children === undefined
-      ? look === "design"
-        ? `${dsGhostControl} justify-center`
-        : copyIconBoxClassName
+      ? copyIconBoxClassName
       : `${copyBoxClassName} ${tooltips ? "shrink-0" : "min-w-0"} max-w-full gap-1 ${look === "row" ? "text-sm" : "px-1 font-mono text-xs"} font-medium select-text`;
   const statusHost = statusIn ?? (typeof status === "object" ? failureIn : null);
   const marked = copiedMark && status === "copied";

@@ -13,11 +13,13 @@ import { createPortal } from "react-dom";
 
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, InboxRow, OpenAskOwner } from "../../api/types";
-import { askUrgency } from "../../components/list/urgency-words";
+import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
+import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
-import { dsCardFrame } from "../../theme/classes";
+import { dsCardFrame, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { card } from "../../theme/shell-classes";
 import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
@@ -76,6 +78,7 @@ export interface AskCardProps {
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
   documentLink?: boolean;
+  showHighUrgency?: boolean;
   onAnswered?: AskAnswered;
   mode?: "answer" | "change";
   takeInitialChangeFocus?: () => boolean;
@@ -97,7 +100,7 @@ export const AskCard = memo(function AskCard({
   frame = "card",
   bylineIn,
   headIn,
-  head = {},
+  head,
   marks,
   palette = "main",
   agentNames = "live",
@@ -112,6 +115,7 @@ export const AskCard = memo(function AskCard({
   initialThread,
   initialThreadUpdatedAt,
   documentLink = true,
+  showHighUrgency = false,
   onAnswered,
   mode = "answer",
   takeInitialChangeFocus,
@@ -145,10 +149,11 @@ export const AskCard = memo(function AskCard({
   const row = ask as OwnedAsk & Partial<Pick<InboxRow, "snoozed_until">>;
   const snoozeState = useAskSnoozeState(
     ask.id,
-    head.actions?.snoozes === true && completed === null && displayedAsk.state === "open",
+    head?.actions?.snoozes === true && completed === null && displayedAsk.state === "open",
     row.snoozed_until
   );
   const snoozedUntil = snoozeState.state === "ready" ? snoozeState.until : row.snoozed_until;
+  const tooltips = useTooltips();
   const urgency = askUrgency(displayedAsk.urgency);
   const dense = useContext(ReadingViewSlotsContext) !== null;
   const [article, setArticle] = useState<HTMLElement | null>(null);
@@ -256,6 +261,7 @@ export const AskCard = memo(function AskCard({
         owner={askOwner}
         quote={threadQuote}
         replyBody={replyBody}
+        replyCount={head !== undefined}
         replyIds={replyIds}
         thread={threadQuery}
         threadOn={threadOn}
@@ -278,7 +284,7 @@ export const AskCard = memo(function AskCard({
       documentLink={documentLink}
       form={form}
       frame={frame}
-      framed
+      framed={head !== undefined}
       kindWords={false}
       markRecord={answerIsNewest ? markNewest : undefined}
       marks={marks}
@@ -290,16 +296,61 @@ export const AskCard = memo(function AskCard({
       renderText={renderText}
       rewrite={rewriteAsk}
       snoozedUntil={isSnoozed({ snoozed_until: snoozedUntil }) ? snoozedUntil : null}
-      statusLine={head.statusLine}
+      showHighUrgency={showHighUrgency}
+      statusLine={head?.statusLine}
       thread={completed === null ? threadNode : undefined}
-      time={head.time}
-      who={head.who}
+      time={head?.time}
+      who={head?.who}
     />
   );
   const readNotice =
     form.unsettled === undefined ? null : (
       <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
     );
+
+  if (head === undefined) {
+    if (completed !== null) {
+      return (
+        <>
+          {questionReads}
+          {body}
+          {readNotice}
+          {referencedByNode}
+          {threadNode}
+        </>
+      );
+    }
+    return (
+      <>
+        {keepsAnswer ? <div aria-hidden="true" ref={setRoomAbove} /> : null}
+        <article
+          aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
+          className={
+            inBlock
+              ? "relative mt-3"
+              : // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+                `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${pageHairBorder} ${pagePaperBg} ${urgencyAccent(urgency, "page")}`}`
+          }
+          data-ask-card={displayedAsk.id}
+          data-testid={`ask-${displayedAsk.id}`}
+          {...(!inBlock ? urgencyMarks("accent") : {})}
+          ref={setArticle}
+          tabIndex={
+            article !== null && article.closest("[data-inbox-row]") === null ? -1 : undefined
+          }
+        >
+          {questionReads}
+          {body}
+          {readNotice}
+          {displayedAsk.rewrite?.state === "rewritten" ? null : (
+            <AskEditHistory ask={displayedAsk} edits={edits} renderText={renderText} />
+          )}
+          {referencedByNode}
+        </article>
+        {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}
+      </>
+    );
+  }
 
   const content = documentLoading ? (
     documentPanel

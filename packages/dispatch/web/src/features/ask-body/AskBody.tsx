@@ -94,6 +94,7 @@ import {
   ASK_CARD_WORDS,
   ASK_FORM_WORDS,
   ASK_LINE_WORDS,
+  ASK_MENU_WORDS,
 } from "./ask-body-words";
 import { type AskPalette, type AskTextRenderer, ownPart, type TextMarks } from "./ask-text";
 import { EarlierApproval } from "./EarlierApproval";
@@ -234,6 +235,7 @@ function AskByline({
   const labelled = (name: ReactNode) => (
     <AskAsker
       ask={asker}
+      framed
       label={
         <span
           className="min-w-0 [overflow-wrap:break-word]"
@@ -381,6 +383,7 @@ export interface AskBodyProps {
   renderText: AskTextRenderer;
   rewrite: (id: string, bounds: WriteBounds, instructions?: string) => Promise<AskRewriteAnswer>;
   kindWords: boolean;
+  showHighUrgency?: boolean;
   thread?: ReactNode;
 }
 
@@ -407,6 +410,7 @@ export function AskBody({
   frame,
   framed = false,
   kindWords,
+  showHighUrgency = false,
   markRecord,
   marks,
   onAnswered,
@@ -535,7 +539,8 @@ export function AskBody({
     [askedBack, formRef, takeChoiceFocus]
   );
   const urgency = askUrgency(displayedAsk.urgency);
-  const drawsUrgencyWord = kindWords && (urgency === "high" || urgency === "blocking");
+  const drawsUrgencyWord =
+    urgency === "high" ? kindWords || showHighUrgency : urgency === "blocking" && kindWords;
   const turnHolder = askTurnHolder(displayedAsk, (threadQuery.data?.replies ?? []).at(-1));
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
@@ -674,6 +679,26 @@ export function AskBody({
         >
           {ASK_FORM_WORDS.cancel}
         </button>
+      </div>
+    ) : framed ? (
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-3" data-ask-box-controls="">
+        {menu.openDecline === undefined ? null : (
+          <button
+            className={`ds-control inline-flex h-7 shrink-0 items-center rounded-md px-2 text-sm font-medium pointer-coarse:h-9 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+            data-ask-decline=""
+            onClick={menu.openDecline}
+            type="button"
+            {...marks?.pageChrome}
+          >
+            {ASK_MENU_WORDS.decline}
+          </button>
+        )}
+        <div className="ml-auto flex items-center gap-2">
+          {menu.splitButton({
+            onRefusedPress: menu.asksBack ? refusedPress.askBack : refusedPress.answer,
+            reasonId: menu.asksBack ? reasonId.askBack : reasonId.answer,
+          })}
+        </div>
       </div>
     ) : (
       <div className="flex gap-2">
@@ -932,6 +957,7 @@ export function AskBody({
       </legend>
       {(displayedAsk.options ?? []).map((option, index) => (
         <AskChoiceRow
+          bare={framed}
           checked={selected.includes(option.label)}
           form={formId}
           held={refusing}
@@ -951,6 +977,7 @@ export function AskBody({
       ))}
       {isApproval ? null : (
         <AskChoiceRow
+          bare={framed}
           checked={otherSelected}
           form={formId}
           held={refusing}
@@ -1055,7 +1082,7 @@ export function AskBody({
         {thread}
       </div>
     );
-  const questionClass = `text-[15px] leading-relaxed font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
+  const questionClass = `${framed ? "text-sm leading-5" : "text-[15px] leading-relaxed font-medium"} ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
   const question =
     (inBlock || documentPanel !== undefined) && ownWording === undefined ? null : (
       <div

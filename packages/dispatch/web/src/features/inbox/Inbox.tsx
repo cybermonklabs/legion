@@ -225,7 +225,7 @@ import {
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
-import { ASK_OPTION_KEYS, askOptionForKey, OptionDigitsContext } from "./option-digits";
+import { ASK_OPTION_KEYS, askOptionForKey } from "./option-digits";
 import {
   AskAnswerWritesContext,
   AskClarificationWritesContext,
@@ -4964,15 +4964,7 @@ function InboxBody({
     );
     return (
       <InboxOwnSendContext value={ownSend.contextFor(subject)}>
-        <OptionDigitsContext
-          value={
-            mode === "cards"
-              ? { kind: "row" }
-              : { askId: subject === undefined ? undefined : rowId(subject), kind: "drawn" }
-          }
-        >
-          <InboxItemFocusContext value={true}>{content}</InboxItemFocusContext>
-        </OptionDigitsContext>
+        <InboxItemFocusContext value={true}>{content}</InboxItemFocusContext>
       </InboxOwnSendContext>
     );
   }

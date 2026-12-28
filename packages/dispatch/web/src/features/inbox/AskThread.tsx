@@ -445,6 +445,7 @@ export interface AskThreadProps {
   unread?: ReadonlySet<string>;
   repliesWhileOpen?: boolean;
   replyBody?: AskReplyBody;
+  replyCount?: boolean;
   replyIds?: ReadonlySet<string>;
   threadOn?: OpenAskOwner | null;
 }
@@ -464,6 +465,7 @@ export function AskThread({
   repliesWhileOpen = false,
   threadOn,
   replyBody,
+  replyCount = false,
   replyIds,
 }: AskThreadProps): ReactNode {
   const tooltips = useTooltips();
@@ -532,7 +534,7 @@ export function AskThread({
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}
     >
-      {replies.length === 0 ? null : (
+      {!replyCount || replies.length === 0 ? null : (
         <p
           className={`text-xs ${tooltips ? textSecondaryOnCanvas : pageQuietText}`}
           data-quote-skip=""
