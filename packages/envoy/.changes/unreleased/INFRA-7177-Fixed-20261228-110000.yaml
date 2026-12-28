@@ -1,0 +1,9 @@
+kind: Fixed
+custom:
+  Issue: INFRA-7177
+body: |-
+  Dispatch publishes a private project's plan and step records only on the private
+  form of the record subject,
+  `private.<PROJECT>.notifications.dispatch.record.<PROJECT>.<KEY>.<type>`. The
+  event, its ids and its place in the outbox do not change. A record whose project
+  has no stored visibility is tried again and is never sent on the public subject.

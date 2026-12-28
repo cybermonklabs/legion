@@ -170,6 +170,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
+- The outbox sends a Legion plan or step record on exactly one subject, chosen by the stored visibility of its issue's project: the record subject for a public project, that subject's private form for a private one.
+  A record whose project has no stored visibility is an error that is tried again, never a public send.
+  A record read before the visibility changed can finish on the earlier subject, and a subject already stored is not rewritten.
+
 - The outbox sends a lane's consecutive publishes to its owner's topic family as one JetStream fast batch with gaps refused, up to `DISPATCH_OUTBOX_LANE_WINDOW` sends (200 by default), so a commit of many events costs a few round trips, not one per event.
   The stream stores a batch in its order and never past a missing or refused message, and a lane has one batch in flight: the rest of a stopped batch goes again one at a time in the same pass, before the lane's next batch, so a failed send keeps the owner's order.
   A run of fewer than three sends goes one at a time, since a batch costs two round trips.

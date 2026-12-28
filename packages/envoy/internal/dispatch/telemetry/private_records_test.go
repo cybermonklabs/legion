@@ -388,12 +388,13 @@ func privateRecordMessage(t *testing.T, fixture, project string, id int64, priva
 		t.Fatalf("producer fixture %s carries no object payload", fixture)
 	}
 	payload["issue"] = issue
-	item, subjects, err := outbox.Envelope(event, "")
+	visibility := model.ProjectPublic
+	if private {
+		visibility = model.ProjectPrivate
+	}
+	item, subjects, err := outbox.Envelope(event, "", visibility)
 	if err != nil || len(subjects) != 1 {
 		t.Fatalf("encode producer record %d: %v, subjects %v", id, err, subjects)
-	}
-	if private {
-		item.Topic = contracts.PrivateSubject(project, item.Topic)
 	}
 	body, err := json.Marshal(item)
 	if err != nil {
@@ -706,9 +707,9 @@ func privateDerivativeStep(t *testing.T, id int64, issue, run, role, worker, day
 	if err != nil {
 		t.Fatal(err)
 	}
-	modelName := "eligible-model"
+	modelName, visibility := "eligible-model", model.ProjectPublic
 	if private {
-		modelName = "private-model"
+		modelName, visibility = "private-model", model.ProjectPrivate
 	}
 	item, subjects, err := outbox.Envelope(model.Event{
 		ID: id, Project: timelineProject, IssueKey: &issue, Type: "step.recorded", Actor: daemon, CreatedAt: at,
@@ -716,12 +717,9 @@ func privateDerivativeStep(t *testing.T, id int64, issue, run, role, worker, day
 			"id": run, "issue": issue, "kind": "step", "role": role, "session": worker, "model": modelName,
 			"attempt": 1, "started_at": day + "T" + start + ":00Z", "ended_at": day + "T" + end + ":00Z", "result": "passed",
 		},
-	}, "")
+	}, "", visibility)
 	if err != nil || len(subjects) != 1 {
 		t.Fatalf("encode derivative step %d: %v, subjects %v", id, err, subjects)
-	}
-	if private {
-		item.Topic = contracts.PrivateSubject(timelineProject, item.Topic)
 	}
 	body, err := json.Marshal(item)
 	if err != nil {

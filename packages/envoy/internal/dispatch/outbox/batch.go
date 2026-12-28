@@ -115,6 +115,9 @@ func destinationKey(subject string) string {
 	if strings.HasPrefix(subject, dispatchTopicPrefix) {
 		return ownerTopicKey
 	}
+	if _, _, _, ok := contracts.DispatchRecordSubjectParts(subject); ok {
+		return ownerTopicKey
+	}
 	return subject
 }
 

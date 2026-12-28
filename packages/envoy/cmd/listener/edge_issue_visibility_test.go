@@ -129,7 +129,7 @@ func TestEdgeProjectsStatusSummaryFromOutbox(t *testing.T) {
 		"id": commentID, "author": author, "body": body,
 	})
 	event.Actor = author
-	item, _, err := outbox.Envelope(event, "")
+	item, _, err := outbox.Envelope(event, "", model.ProjectPublic)
 	if err != nil {
 		t.Fatal(err)
 	}
