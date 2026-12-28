@@ -143,7 +143,7 @@ packages/envoy/loadtest/stack.sh loadgen replay-plan \
 ## Cluster copy
 
 Use a dedicated namespace with permission to manage the copy's workloads, Jobs, Services, Secrets and volumes.
-Check quota and storage against `cluster/cluster.sh --help`.
+Before it creates anything, `up` reads the namespace's ResourceQuotas and refuses the run's new claims when they do not fit the `requests.storage` room left, naming each claim and the quota's numbers (`cluster/cluster.sh --help`).
 The worker needs `kubectl`, `gh` and read access to the deployment repo; help lists other tools and prebuilt binaries.
 Use a Dispatch commit with an image and production's Postgres major, and a stored-order checker commit if that build lacks one.
 
