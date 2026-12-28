@@ -25,6 +25,7 @@ go_library(
     name = "outbox",
     srcs = [
         "batch.go",
+        "zz_planted.go",
         "batch_read.go",
         "controller_wake.go",
         "delivered_graph.go",
