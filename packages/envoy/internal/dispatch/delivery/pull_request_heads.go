@@ -1114,22 +1114,20 @@ func dropMoveEvents(ctx context.Context, tx pgx.Tx, broker *events.Broker, dropp
 }
 
 // AttributedHead is one pull request Dispatch holds for an issue, as the results read names it
-// among the heads a `before_merge` check compares its results with: the repository of its head's
-// commit, the pull request's number, whether it is open, the commit its head is, and the two times
-// Dispatch may have learned that head by. Repo is the repository of the head's commit, the one to
-// read the head's check runs from and the one a result's commit is placed in: the row's own, as
-// NewestHead.Repo is, which for a pull request an issue links may be another than the issue's, and
-// for a parent's pull request the fork it was learned through (read_via), whose commit its head
-// is. PullRepo is the row's own repository where it is not Repo, a parent's pull request's, and ""
-// otherwise: the repository the pull request is in, which a reader names beside the number, and
-// the key a read of the row takes (MergeTime). CheckedAt is when Dispatch last read the pull
-// request from GitHub and EventAt is the pull request's own update time as its newest webhook
-// event carried it; each is nil where no writer has carried it. The reader shows the later of the
-// two and names which it is (model.BasisLearnedReadAt, model.BasisLearnedUpdatedAt). LinkedRepo is
-// the repository of a pull request the issue links in a repository it does not resolve to
-// (linkedPullRequestTerms), as those terms read it, and "" for a pull request attributed to it:
-// the reader names that repository beside the number, which alone would read as a pull request
-// of the issue's own repository.
+// among the heads a `before_merge` check compares its results with: its two repositories, the pull
+// request's number, whether it is open, the commit its head is, and the two times Dispatch may have
+// learned that head by. Repo is the pull request's repository, the row's key, which a read of the
+// row takes (MergeTime); HeadRepo is the repository of its head commit
+// (pull_request_head_repository: head_repo, else read_via, else the key), Repo where the head is
+// the pull request's own and a fork's for a parent's pull request (CommitRepo). Names and
+// NewestHead.CIRecordRepo are the one rule every reader asks of the two. CheckedAt is when Dispatch
+// last read the pull request from GitHub and EventAt is the pull request's own update time as its
+// newest webhook event carried it; each is nil where no writer has carried it. The reader shows the
+// later of the two and names which it is (model.BasisLearnedReadAt, model.BasisLearnedUpdatedAt).
+// LinkedRepo is the repository of a pull request the issue links in a repository it does not
+// resolve to (linkedPullRequestTerms), as those terms read it, and "" for a pull request attributed
+// to it: the reader names that repository beside the number, which alone would read as a pull
+// request of the issue's own repository.
 //
 // MergedAt is when a merged pull request merged, as GitHub gave it (pull_request_heads.merged_at),
 // and nil where Dispatch holds no time of its merge; AttributionRule is the rule that last judged
@@ -1149,7 +1147,6 @@ type AttributedHead struct {
 	CheckedAt       *time.Time
 	EventAt         *time.Time
 	LinkedRepo      string
-	PullRepo        string
 	HeadRepo        string
 	MergedAt        *time.Time
 	AttributionRule int
@@ -1176,16 +1173,87 @@ type MergeTime struct {
 	AttributionRule int
 }
 
-// RowRepo is the repository head's row is keyed under: PullRepo where it is set, a parent's pull
-// request's, and else Repo.
-func (head AttributedHead) RowRepo() string {
-	return cmp.Or(head.PullRepo, head.Repo)
+// MergeTime is head's row as a read orders merged pull requests by when each merged, keyed by the
+// row's own repository (Repo), since a refresh of the merge time reads the row by its key.
+func (head AttributedHead) MergeTime() MergeTime {
+	return MergeTime{Repo: head.Repo, Number: head.Number, MergedAt: head.MergedAt, AttributionRule: head.AttributionRule}
 }
 
-// MergeTime is head's row as a read orders merged pull requests by when each merged, keyed by the
-// row's own repository (RowRepo), since a refresh of the merge time reads the row by its key.
-func (head AttributedHead) MergeTime() MergeTime {
-	return MergeTime{Repo: head.RowRepo(), Number: head.Number, MergedAt: head.MergedAt, AttributionRule: head.AttributionRule}
+// CommitRepo is the repository of head's commit: HeadRepo, and Repo where no HeadRepo is held.
+func (head AttributedHead) CommitRepo() string { return cmp.Or(head.HeadRepo, head.Repo) }
+
+// Names reports whether repo is either of head's repositories (refs.NamesEither): the one test of
+// "a repository names this head", for a result's commit_repo, a ci_repo and a scope.
+func (head AttributedHead) Names(repo string) bool {
+	return refs.NamesEither(head.Repo, head.CommitRepo(), repo)
+}
+
+// Newest is head as a CI read takes it.
+func (head AttributedHead) Newest() NewestHead {
+	return NewestHead{Repo: head.Repo, HeadRepo: head.HeadRepo, Number: head.Number, HeadSHA: head.HeadSHA}
+}
+
+// Names reports whether repo is either of h's repositories (refs.NamesEither).
+func (h NewestHead) Names(repo string) bool { return refs.NamesEither(h.Repo, h.CommitRepo(), repo) }
+
+// CommitRepo is the repository of h's commit: HeadRepo, and Repo where no HeadRepo is held.
+func (h NewestHead) CommitRepo() string { return cmp.Or(h.HeadRepo, h.Repo) }
+
+// CIRecordRepo is the repository whose CI record a check with no ci_repo reads at h: Repo where the
+// head is the pull request's own; else Repo where hasFact(Repo) answers true or an error (a failed
+// read answers Repo, so the check reads unread rather than from the head's repository); else
+// the head's repository. The two records are never merged.
+func (h NewestHead) CIRecordRepo(hasFact func(repo string) (bool, error)) string {
+	if strings.EqualFold(h.CommitRepo(), h.Repo) {
+		return h.Repo
+	}
+	if fact, err := hasFact(h.Repo); fact || err != nil {
+		return h.Repo
+	}
+	return h.CommitRepo()
+}
+
+// ScopedRepo is h's own spelling of scope where h.Names(scope), and scope otherwise.
+func (h NewestHead) ScopedRepo(scope string) string {
+	switch {
+	case strings.EqualFold(scope, h.Repo):
+		return h.Repo
+	case strings.EqualFold(scope, h.CommitRepo()):
+		return h.CommitRepo()
+	}
+	return scope
+}
+
+func lowerHead(a, b NewestHead) bool {
+	if a.Number != b.Number {
+		return a.Number < b.Number
+	}
+	return a.Repo < b.Repo
+}
+
+// CIHeadFor is the head whose CI record answers a check at its commit: among heads (all at that
+// commit), those the check applies to (applies) and whose repositories name its ci_repo scope where
+// it has one (Names), current heads before former ones (current), then the lowest Number, ties by
+// Repo in byte order. false where none is.
+func CIHeadFor(heads []NewestHead, scope string, applies, current func(NewestHead) bool) (NewestHead, bool) {
+	var best NewestHead
+	found := false
+	for _, head := range heads {
+		if !applies(head) || (scope != "" && !head.Names(scope)) {
+			continue
+		}
+		switch {
+		case !found:
+			best, found = head, true
+		case current(head) != current(best):
+			if current(head) {
+				best = head
+			}
+		case lowerHead(head, best):
+			best = head
+		}
+	}
+	return best, found
 }
 
 const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `, ci_read_whole_sha) as not materialized (
@@ -1529,28 +1597,27 @@ func (a HeadAnswers) args() []any {
 }
 
 var headsAttributedQuery = `
-	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule,
-		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, pull_repo) as merge_rank,
-		pull_request_head_in_repo(coalesce(nullif(pull_repo, ''), repo), number) as in_repo, coalesce(ci_read_whole_sha, '') from (
-		select distinct on (lower(repo), number, head_sha, checked_at, event_at, pull_repo)
-			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, pull_repo, merged_at, attribution_rule, ci_read_whole_sha
+	select repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, head_repo, merged_at, attribution_rule,
+		row_number() over (partition by is_open order by ` + NewestMergeFirst + `, repo) as merge_rank,
+		lower(head_repo) = lower(repo) and pull_request_head_in_repo(repo, number) as in_repo, coalesce(ci_read_whole_sha, '') from (
+		select distinct on (lower(repo), number, head_sha, checked_at, event_at)
+			repo, number, head_sha, head_ref, base_ref, merge_commit_sha, is_open, checked_at, event_at, linked_repo, head_repo, merged_at, attribution_rule, ci_read_whole_sha
 		from (
-			select coalesce(h.read_via, h.repo) as repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open' as is_open,
+			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open' as is_open,
 				h.checked_at, h.event_at, '' as linked_repo,
-				case when h.read_via is null then '' else h.repo end as pull_repo, h.merged_at, h.attribution_rule, h.ci_read_whole_sha
+				pull_request_head_repository(h.repo, h.head_repo, h.read_via) as head_repo, h.merged_at, h.attribution_rule, h.ci_read_whole_sha
 			from pull_request_heads h
 			where h.issue_key = $1 and h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
 			union all
-			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open', h.checked_at, h.event_at, l.repo, '',
-				h.merged_at, h.attribution_rule, h.ci_read_whole_sha
+			select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.merge_commit_sha, h.state = 'open', h.checked_at, h.event_at, l.repo,
+				pull_request_head_repository(h.repo, h.head_repo, h.read_via), h.merged_at, h.attribution_rule, h.ci_read_whole_sha
 			from linked_pulls l
 			` + linkedHeadJoin + `
 			where h.state in ('open', 'merged') and ` + HeadWinsItsSpellings + `
-				and h.read_via is null
 		) arms
-		order by lower(repo), number, head_sha, checked_at, event_at, pull_repo, linked_repo desc
+		order by lower(repo), number, head_sha, checked_at, event_at, linked_repo desc
 	) heads
-	order by greatest(checked_at, event_at) desc nulls last, number desc, repo, pull_repo`
+	order by greatest(checked_at, event_at) desc nulls last, number desc, repo`
 
 // HeadWinsItsSpellings is true of the row h that wins among the rows of its pull request under
 // every case spelling of its repository: the one whose repository sorts first, the order the CI
@@ -1615,11 +1682,11 @@ var sharedPullRequestHeadRepoQuery = "with attributed as (" + headsAttributedWri
 	select h.* from attributed h
 	where (h.head_sha = $2 or exists (
 		select from pull_request_former_heads f
-		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
+		where lower(f.repo) = lower(h.repo)
 		  and f.number = h.number and f.head_sha = $2
 	)) and (h.head_sha = $3 or exists (
 		select from pull_request_former_heads f
-		where lower(f.repo) = lower(coalesce(nullif(h.pull_repo, ''), h.repo))
+		where lower(f.repo) = lower(h.repo)
 		  and f.number = h.number and f.head_sha = $3
 	))
 	order by repo, number
@@ -1646,7 +1713,7 @@ func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]Attribute
 	for rows.Next() {
 		var head AttributedHead
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.BaseRef, &head.MergeCommitSHA, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.PullRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo, &head.CIReadWholeSHA); err != nil {
+			&head.LinkedRepo, &head.HeadRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank, &head.InRepo, &head.CIReadWholeSHA); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)
@@ -1657,9 +1724,9 @@ func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]Attribute
 	return heads, nil
 }
 
-// NewestHead is the one pull request head the results read derives a check CI proves at: the
-// repository of its head commit (the row's own, or for a parent's pull request the fork it was
-// learned through, read_via), the pull request's number and its head commit.
+// NewestHead is the one pull request head the results read derives a check CI proves at: the pull
+// request's repository (the row's key), the repository of its head commit (HeadRepo, as
+// AttributedHead holds it), the pull request's number and its head commit.
 type NewestHead struct {
 	Repo     string
 	HeadRepo string
@@ -1672,11 +1739,11 @@ type NewestHead struct {
 // last, and false where Dispatch holds neither. GitHub's numbers rise, so the highest is the
 // newest open one; merged pull requests are ordered by NewestMergeFirst. A read that must not
 // take the newest of rows it cannot order asks first whether each holds a time (api's
-// fillMergeTimes). Both are heads
-// HeadsAttributedTo lists, so a result at the commit answered here stands at one of the heads a
-// `before_merge` check compares its results with. A closed-unmerged pull request is no head. The
-// repository is the one to read the head's check runs from (api/results_ci.go): the row's own, or
-// a parent's pull request's read_via, as HeadsAttributedTo's Repo is.
+// fillMergeTimes). Both are heads HeadsAttributedTo lists, so a result at the commit answered here
+// stands at one of the heads a `before_merge` check compares its results with. A closed-unmerged
+// pull request is no head. Repo is the row's key and HeadRepo the repository of its head commit,
+// as HeadsAttributedTo's are: the head's check runs are read from its commit repository
+// (NewestHead.CommitRepo), or from a parent's record where NewestHead.CIRecordRepo names it.
 //
 // The read uses pull_request_heads_issue_head's leading column, as HeadsAttributedTo's does, and
 // takes the caller's request's answers as HeadsAttributedTo takes them.
@@ -1688,7 +1755,7 @@ func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string
 		row = q.QueryRow(ctx, newestPullRequestHeadAnsweredRead, append([]any{issueKey}, answers.args()...)...)
 	}
 	var head NewestHead
-	err := row.Scan(&head.Repo, &head.Number, &head.HeadSHA)
+	err := row.Scan(&head.Repo, &head.HeadRepo, &head.Number, &head.HeadSHA)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return NewestHead{}, false, nil
 	}
@@ -1699,7 +1766,7 @@ func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string
 }
 
 const newestPullRequestHeadQuery = `
-	select coalesce(read_via, repo), number, head_sha from pull_request_heads
+	select repo, pull_request_head_repository(repo, head_repo, read_via), number, head_sha from pull_request_heads
 	where issue_key = $1 and state in ('open', 'merged')
 	order by state = 'open' desc, ` + NewestMergeFirst + `
 	limit 1`
@@ -3530,41 +3597,4 @@ func receivedAt(ctx context.Context) time.Time {
 		return at
 	}
 	return time.Now()
-}
-
-// Red stubs for the readers' tests (INFRA-3663): the names the readers' fix gives a parent's pull
-// request whose head is the fork's, with today's behaviour, where Repo is the commit's repository
-// and HeadRepo is not read. The fix replaces each.
-
-// CommitRepo is today's Repo.
-func (head AttributedHead) CommitRepo() string { return head.Repo }
-
-// Names is today's Repo alone.
-func (head AttributedHead) Names(repo string) bool { return strings.EqualFold(head.Repo, repo) }
-
-// Newest is head without its HeadRepo.
-func (head AttributedHead) Newest() NewestHead {
-	return NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA}
-}
-
-// CommitRepo is today's Repo.
-func (h NewestHead) CommitRepo() string { return h.Repo }
-
-// Names is today's Repo alone.
-func (h NewestHead) Names(repo string) bool { return strings.EqualFold(h.Repo, repo) }
-
-// CIRecordRepo is today's Repo, whatever record holds a fact.
-func (h NewestHead) CIRecordRepo(func(repo string) (bool, error)) string { return h.Repo }
-
-// ScopedRepo is today's scope as written.
-func (h NewestHead) ScopedRepo(scope string) string { return scope }
-
-// CIHeadFor is today's first head that applies, whatever its scope, number or currency.
-func CIHeadFor(heads []NewestHead, _ string, applies, _ func(NewestHead) bool) (NewestHead, bool) {
-	for _, head := range heads {
-		if applies(head) {
-			return head, true
-		}
-	}
-	return NewestHead{}, false
 }

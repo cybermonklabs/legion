@@ -170,7 +170,7 @@ func closeCheckBasisOf(repo *string, heads []delivery.AttributedHead) closeCheck
 	basis.heads = make([]closeCheckHead, len(heads))
 	for i, head := range heads {
 		identity := closeCheckHead{
-			repo: head.Repo, pullRepo: head.PullRepo, sha: head.HeadSHA, branch: head.ApplicabilityBranch(), linkedRepo: head.LinkedRepo,
+			repo: head.Repo, pullRepo: head.HeadRepo, sha: head.HeadSHA, branch: head.ApplicabilityBranch(), linkedRepo: head.LinkedRepo,
 			base: head.BaseRef, merge: head.MergeCommitSHA,
 			number: head.Number, rank: head.MergeRank, attribution: head.AttributionRule, open: head.Open,
 		}
