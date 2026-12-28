@@ -61,6 +61,7 @@ go_test(
         "github_status_gate_test.go",
         "github_test.go",
         "main_test.go",
+        "slack_line_test.go",
         "slack_test.go",
         "subject_not_deployed_test.go",
         "suite_request_test.go",
