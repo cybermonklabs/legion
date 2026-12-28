@@ -1,0 +1,28 @@
+diff --git a/packages/dispatch/web/src/features/ask-body/AskBody.tsx b/packages/dispatch/web/src/features/ask-body/AskBody.tsx
+index f7611075b41cca617cd3a71c449c0b9264ba3ec5..2a1629d0dace8248155dc2f53ee857c5c1f0cfba 100644
+--- a/packages/dispatch/web/src/features/ask-body/AskBody.tsx
++++ b/packages/dispatch/web/src/features/ask-body/AskBody.tsx
+@@ -871,7 +871,7 @@ export function AskBody({
+       {inBlock ? (
+         rest
+       ) : (
+-        <div className="flex gap-x-2 [&>[data-ask-bullet]]:mt-[calc((var(--copy-box)_-_1.5rem)/2)]">
++        <div className="flex gap-x-2 @max-[15rem]/ask-body:gap-x-1 @max-[15rem]/ask-body:[&>[data-ask-bullet]]:w-2">
+           <KindBullet colour={pageKindBullet.question} mark="data-ask-bullet" />
+           <div className="min-w-0 flex-1">{rest}</div>
+         </div>
+diff --git a/packages/dispatch/web/src/styles.css b/packages/dispatch/web/src/styles.css
+index 46011c0d86e2e52118b1d6ba0c677676d3d28d75..f41b0b8064de0ca78ff01d867a44b56cd73d714f 100644
+--- a/packages/dispatch/web/src/styles.css
++++ b/packages/dispatch/web/src/styles.css
+@@ -193,6 +193,10 @@ aside[aria-label="Navigation"]:has([data-slot="nav-surface"]) {
+   }
+ }
+ 
++[data-ask-bullet] {
++  margin-top: calc((var(--copy-box) - 1.5rem) / 2);
++}
++
+ [data-inbox-head]
+   :is(
+     [data-control="segmented-control"] button,

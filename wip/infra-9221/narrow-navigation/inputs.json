@@ -1,0 +1,7 @@
+{
+  "merged_fix": "8b7787b932a09a73876d0b534411dbf0d3b44549",
+  "patch_sha256": "b15a108ed1290d6dd69bf656490d1c8dc9b2ddded07dcadefe0f69e6c7db47ef",
+  "preimage_tree": "c5a81813fa6f98ab7092aa316930cf9c9ba3801a",
+  "result_tree": "21268ef3c1d94c73c28f02d26ceeedc9ba250438",
+  "source_commit": "979b22e8abb62722c2699f39fcf145b039aec93c"
+}
