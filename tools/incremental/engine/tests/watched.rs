@@ -21,6 +21,8 @@ struct Project {
     options: Vec<&'static str>,
     level: Option<&'static str>,
     hands_out: bool,
+    /// A program that starts the engine, with its words, such as `nice -n 1`.
+    starter: Vec<&'static str>,
 }
 
 impl Project {
@@ -31,11 +33,20 @@ impl Project {
             options: options.to_vec(),
             level: None,
             hands_out: false,
+            starter: Vec::new(),
         }
     }
 
     fn engine(&self, command: &str) -> Command {
-        let mut engine = Command::new(env!("CARGO_BIN_EXE_incremental-engine"));
+        let engine = env!("CARGO_BIN_EXE_incremental-engine");
+        let mut engine = match self.starter.split_first() {
+            Some((starter, words)) => {
+                let mut starter = Command::new(starter);
+                starter.args(words).arg(engine);
+                starter
+            }
+            None => Command::new(engine),
+        };
         engine.arg(command).arg("--store").arg(self.scratch.store_dir());
         engine.env_remove("DEMO_LEVEL").envs(self.level.map(|level| ("DEMO_LEVEL", level)));
         engine.env_remove("HAND_OUT").envs(self.hands_out.then_some(("HAND_OUT", "1")));
@@ -334,6 +345,32 @@ fn a_fact_of_the_machine_that_is_accepted_is_named_and_not_compared() {
     let record = project.records("name")[0].to_string();
     assert!(record.contains(r#"{"accepted":"host: uname"}"#) && !record.contains(r#"{"host":"uname"}"#), "{record}");
     assert_eq!(project.ran(), NONE);
+}
+
+/// The second run starts with this priority. A unit that asked for its own runs, and one that did not is kept. They write
+/// nothing in the project, which a unit would find in its next run.
+fn a_changed_priority_runs_only_the_unit_that_asked_for_it(starter: &[&'static str]) {
+    let units = ["asks=shell:nice > /dev/null", "quiet=shell:echo same > /dev/null"];
+    let mut project = Project::new(&units, &["--watch"]);
+    project.run();
+    assert_eq!(project.ran(), NONE);
+    project.starter = starter.to_vec();
+    let again = project.run();
+    assert!(again["asks"].starts_with("ran: ") && again["asks"].contains(r#"{"host":"nice"}"#), "{again:?}");
+    assert!(again["quiet"].starts_with("kept: "), "{again:?}");
+}
+
+/// A renice between two runs.
+#[test]
+#[ignore = "it needs a niceness below 19, and the pod's renicer gives each process 19: it runs in a build Job"]
+fn a_unit_that_asks_for_its_niceness_runs_after_a_renice_and_no_other() {
+    a_changed_priority_runs_only_the_unit_that_asked_for_it(&["nice", "-n", "1"]);
+}
+
+/// Another way of being scheduled, which anybody may take, unlike a lower niceness.
+#[test]
+fn a_unit_that_asks_for_its_niceness_runs_after_its_way_of_being_scheduled_changed_and_no_other() {
+    a_changed_priority_runs_only_the_unit_that_asked_for_it(&["chrt", "--batch", "0"]);
 }
 
 #[test]
