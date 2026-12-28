@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/verdict_time_test.go
++++ b/packages/envoy/internal/dispatch/mergewindow/verdict_time_test.go
+@@ -37,7 +37,7 @@
+ 	conflictRequestsAtOnce = 4
+ 	windowPassGap          = 2*time.Second + 2*time.Second/10
+ 
+-	passStatementLimit = 40
++	passStatementLimit = 1
+ 	inputsOfAPush      = 3
+ )
+ 

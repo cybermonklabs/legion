@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/issue_tree_children.go
++++ b/packages/envoy/internal/dispatch/api/issue_tree_children.go
+@@ -83,7 +83,7 @@
+ 		return displaymodel.IssueTreeRead{}, err
+ 	}
+ 	project := access.VisibilityArgument(viewer)
+-	asked, err := parseIssueTreeQuery(query, who, treeProjectScope(viewer))
++	asked, err := parseIssueTreeQuery(query, who, string(project))
+ 	if err != nil {
+ 		return displaymodel.IssueTreeRead{}, err
+ 	}

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/relationship_visibility.go
++++ b/packages/envoy/internal/dispatch/refs/relationship_visibility.go
+@@ -99,7 +99,7 @@
+ func visibleSessionParent(address, param string, who model.Actor) string {
+ 	node := `(` + VisibleKind("session", address, param) + `
+ 		or (current_user = 'dispatch_app' and not public.dispatch_graph_node_recorded('session', ` + address + `)))`
+-	if access.SeesEveryRow(*who.Viewer) {
++	if who.Viewer == nil {
+ 		return node
+ 	}
+ 	return `(` + sessionSourceVisibility(address) + ` and ` + node + `)`

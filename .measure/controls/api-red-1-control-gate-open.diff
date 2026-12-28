@@ -1,0 +1,15 @@
+--- a/packages/envoy/internal/dispatch/api/server.go
++++ b/packages/envoy/internal/dispatch/api/server.go
+@@ -1846,8 +1846,10 @@
+ 
+ func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
+ 	admitted := s.refuseLimitedToken(liveSocketRoute, apiRoute{}, s.trackTransactions(s.socketGate(liveSocketPattern,
+-		s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeAuthenticationError,
+-			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
++		holdForFullMembers("", func(r *http.Request) (*http.Request, model.Viewer, bool, error) {
++			r, viewer, _, err := s.liveSocketViewer(r)
++			return r, viewer, false, err
++		}, s.writeAuthenticationError, s.refuseUnstorableParameters(liveSocketPattern, serve)))))
+ 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
+ 		s.callerStillResolves, nil, s.timeAuth(s.decideBrokerToken(admitted))))), s.clock(), s.deps.Logger, s.deps.Shares)
+ }

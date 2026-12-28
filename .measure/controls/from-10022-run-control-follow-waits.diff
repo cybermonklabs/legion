@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261227064932_graph_source_locks.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261227064932_graph_source_locks.up.sql
+@@ -976,7 +976,7 @@
+     ) candidates
+   ) lock_input_keys using ("kind", "id")
+   order by p."kind", p."id"
+-  for key share of p;
++  for update of p;
+   end if;
+ end;
+ 

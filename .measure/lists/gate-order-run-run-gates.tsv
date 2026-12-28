@@ -1,0 +1,6 @@
+./internal/dispatch/delivery	TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository	4m
+./internal/dispatch/delivery	TestReadPullRequestItemUsesKeepsBatchDecisionsAndTargetsAligned	4m
+./internal/dispatch/routes	TestGitHubProxyReadsNoItemForAReaderFromWhomNothingIsHidden	4m
+./internal/dispatch/routes	TestGitHubProxyEnforcesViewerRepositories	4m
+./internal/dispatch/routes	TestGitHubProxyHidesAHiddenIssuesItemsInASharedRepository	6m
+./internal/dispatch/routes	TestGitHubProxyWithholdsUnreadPullRequestsOnlyWhereAHiddenProjectNamesTheRepository	4m

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/server_test.go
++++ b/packages/envoy/internal/dispatch/api/server_test.go
+@@ -611,7 +611,7 @@
+ 	deps.LiveSocketPingClock = options.liveSocketPingClock
+ 	deps.SocketAccessClock = options.socketAccessClock
+ 	if _, moved := options.clock.(interface{ Set(time.Time) }); moved && deps.SocketAccessClock == nil {
+-		deps.SocketAccessClock = clocktest.Held()
++		deps.SocketAccessClock = options.clock
+ 	}
+ 	deps.GoingStreamPollClock = options.goingStreamPollClock
+ 	deps.BodyDrainClock = options.bodyDrainClock

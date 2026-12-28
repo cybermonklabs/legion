@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/graphcensus/backfill_block_refs.go
++++ b/packages/envoy/internal/dispatch/graphcensus/backfill_block_refs.go
+@@ -47,7 +47,7 @@
+ 			writable = append(writable, row)
+ 		}
+ 		if len(writable) > 0 {
+-			written, err := retryBlockRefBatch(ctx, database, writable)
++			written, err := writeBlockRefBatch(ctx, database, writable)
+ 			if err != nil {
+ 				return done, err
+ 			}
