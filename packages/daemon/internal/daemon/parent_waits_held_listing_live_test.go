@@ -20,7 +20,7 @@ const retryCommittedLine = "workflow: the retry after the boot took the issues a
 func (r *parentWaitsCloseLive) listVerifyingChild(personRoundTrip bool, dispatchURL string) {
 	r.t.Helper()
 	child, _ := r.childAndMirror(r.child)
-	if child == nil || child.Phase != phase.Verifying || child.Status != "testing" || child.DispatchStatus != "retro" || child.LastDispatchSeq != 1 {
+	if child == nil || child.Phase != phase.Verifying || child.Status != "in_progress" || child.DispatchStatus != "retro" || child.LastDispatchSeq != 1 {
 		r.t.Fatalf("the listing must be prepared from verifying/testing with retro at 1: %+v", child)
 	}
 	r.dispatchCaughtUp()

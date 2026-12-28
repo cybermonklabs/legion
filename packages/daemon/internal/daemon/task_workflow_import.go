@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
@@ -171,12 +172,16 @@ func (w *workflowRuntime) forwardTaskWorkflowReports(ctx context.Context, issue 
 		if err != nil {
 			return err
 		}
-		receipt, err := client.SubmitRunReport(ctx, issue, queued.Attempt, report.Submission{
+		write := report.Submission{
 			Launch: queued.Launch, BindingID: attempt.Launches[launch].BindingID, Session: queued.Session, Facts: facts,
-		})
+		}
+		receipt, err := client.SubmitRunReport(ctx, issue, queued.Attempt, write)
 		if err != nil {
 			receipt, err = existingLegacyReport(ctx, client, issue, queued, facts, err)
 			if err != nil {
+				if noticeErr := api.KeepForwardReportRefusal(context.WithoutCancel(ctx), w.pool, w.records, issue, queued.Attempt, write, err, w.clockNow().UTC()); noticeErr != nil {
+					return errors.Join(err, fmt.Errorf("queue the report refusal for the architect: %w", noticeErr))
+				}
 				return err
 			}
 		}

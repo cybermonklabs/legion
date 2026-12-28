@@ -65,6 +65,16 @@ func checkIssueAdmission(ctx context.Context, tx pgx.Tx, issue model.Issue, writ
 	return nil
 }
 
+// readAdmissionBlockerKeys answers the keys of the issues key is blocked by, the issues whose
+// owner locks a checked admission write takes beside its own before checkIssueAdmission reads them.
+func readAdmissionBlockerKeys(ctx context.Context, q queryer, key string) ([]string, error) {
+	rows, err := q.Query(ctx, `select target_key from issue_links where issue_key = $1 and kind = 'blocked_by' order by target_key`, key)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 func readWorkflowChildren(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, parent *string, facts *report.WorkflowIssueFacts) error {
 	var parentPlan *workflowstore.Plan
 	if parent != nil {

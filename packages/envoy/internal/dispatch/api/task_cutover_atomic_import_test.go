@@ -159,7 +159,7 @@ func TestTaskCutoverImportKeepsAReportAcceptedDuringTheUpgrade(t *testing.T) {
 	issue, attempt, binding := rig.issue.Key, uuid.NewString(), uuid.NewString()
 	worker := rig.worker(t, "session-0123456789abcdef")
 	rig.writeStep(t, rig.issue, attempt, implementerStart(daemonSessionOf(legionProjectOf(issue))))
-	wantStatus(t, "bind the original step launch", rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1",
+	wantStatus(t, "bind the original step launch", rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind,
 		rig.daemon, report.Binding{Session: worker.Token, Start: 1, BindingID: binding}), http.StatusOK)
 	facts := report.Facts{Summary: "Worked during the upgrade", Commit: taskWorkflowHead, Body: "{}"}
 	accepted := decodeBody[report.Receipt](t, wantStatus(t, "accept a report on the old binding",
@@ -188,6 +188,95 @@ func TestTaskCutoverImportKeepsAReportAcceptedDuringTheUpgrade(t *testing.T) {
 		rig.submit(t, attempt, binding, worker, facts), http.StatusOK))
 	if replayed.ID != accepted.ID || replayed.HandoffID != accepted.HandoffID {
 		t.Fatalf("the original launch returned another receipt after import: %+v", replayed)
+	}
+}
+
+func TestReportReplayKeepsItsOriginalAnswerAfterSignedImport(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	issue, attempt, binding := rig.issue.Key, uuid.NewString(), uuid.NewString()
+	worker := rig.worker(t, "session-0123456789abcdef")
+	rig.writeStep(t, rig.issue, attempt, implementerStart(daemonSessionOf(legionProjectOf(issue))))
+	path := "/runs/" + attempt
+	wantStatus(t, "bind the launch for durable reports",
+		rig.call(t, http.MethodPut, path+"/launches/1"+durableReportBind, rig.daemon,
+			report.Binding{Session: worker.Token, Start: 1, BindingID: binding}), http.StatusOK)
+
+	submission := report.Submission{Launch: 1, BindingID: binding, Facts: report.Facts{
+		Summary: "Work kept across the signed import", Commit: taskWorkflowHead, Body: "{}",
+	}}
+	key := uuid.NewString()
+	send := func(caller tourCaller) *httptest.ResponseRecorder {
+		return rig.serve(rig.reportRequest(t, attempt, caller, submission, key))
+	}
+	first := wantStatus(t, "accept the original worker report", send(worker), http.StatusOK)
+	accepted := decodeBody[report.Receipt](t, first)
+	if accepted.ID == "" || accepted.Status != report.Accepted || accepted.HandoffID == "" ||
+		first.Header().Get(contracts.IdempotencyKeyHeader) != key {
+		t.Fatalf("original report = %+v, key = %q, want the accepted report and returned key", accepted, first.Header().Get(contracts.IdempotencyKeyHeader))
+	}
+
+	importID, planID := uuid.NewString(), uuid.NewString()
+	input := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1,
+			"tasks": []map[string]any{{"id": "change", "role": "implementer", "merges": false}}},
+		"attempts": []map[string]any{{"id": attempt, "task": "change", "team_run": uuid.NewString(), "current": true,
+			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": binding, "retired": true,
+				"placement": map[string]any{"workspace": "issue", "place_key": "default/change"}}}}},
+	}
+	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, input), importID, planID, 1)
+	readCurrent := func() {
+		t.Helper()
+		current := decodeBody[report.Receipt](t, wantStatus(t, "read the current exact report",
+			rig.call(t, http.MethodGet, path+"/reports/"+accepted.ID, worker, nil), http.StatusOK))
+		if current.Status != report.Historical || current.ID != accepted.ID || current.HandoffID != accepted.HandoffID {
+			t.Fatalf("current exact report = %+v, want the original report now historical", current)
+		}
+	}
+	readCurrent()
+	wrongWorker := rig.worker(t, "session-fedcba9876543210")
+	wantStatus(t, "refuse another session before disclosing the saved reply", send(wrongWorker), http.StatusForbidden)
+	removed, err := rig.database.Pool.Exec(t.Context(), `delete from request_keys where idempotency_key = $1`, key)
+	if err != nil || removed.RowsAffected() != 1 {
+		t.Fatalf("expire the ordinary key before replay: %v (%v)", removed, err)
+	}
+	retry := wantStatus(t, "recover the original report answer after the import", send(worker), http.StatusOK)
+	if retry.Body.String() != first.Body.String() || retry.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+		t.Fatalf("replay after signed import = %s, want original accepted answer %s", retry.Body.String(), first.Body.String())
+	}
+	readCurrent()
+}
+
+func TestFirstSignedImportKeepsThePendingReportBinding(t *testing.T) {
+	rig := newTaskWorkflowRig(t)
+	issue, attempt, binding := rig.issue.Key, uuid.NewString(), uuid.NewString()
+	importID, planID := uuid.NewString(), uuid.NewString()
+	worker := rig.worker(t, "session-0123456789abcdef")
+	body := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1,
+			"tasks": []map[string]any{{"id": "change", "role": "implementer", "merges": false}}},
+		"attempts": []map[string]any{{"id": attempt, "task": "change", "team_run": uuid.NewString(), "current": true,
+			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": binding,
+				"placement": map[string]any{"workspace": "issue", "place_key": "default/change"}}}}},
+	}
+	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body), importID, planID, 1)
+
+	write := report.Submission{Launch: 1, BindingID: binding, Session: worker.Token,
+		Facts: report.Facts{Summary: "Preserved work on the imported launch", Commit: taskWorkflowHead, Body: "{}"}}
+	key := uuid.NewString()
+	send := func() *httptest.ResponseRecorder {
+		return rig.serve(rig.reportRequest(t, attempt, rig.daemon, write, key))
+	}
+	first := wantStatus(t, "forward the pending report on the first signed import's binding", send(), http.StatusOK)
+	accepted := decodeBody[report.Receipt](t, first)
+	if !accepted.ForLaunch(issue, attempt, 1, worker.Token) || accepted.Status != report.Accepted || accepted.HandoffID == "" {
+		t.Fatalf("the first imported report returned %+v", accepted)
+	}
+	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body), importID, planID, 0)
+	retry := wantStatus(t, "recover the same accepted report after replaying the import", send(), http.StatusOK)
+	if retry.Body.String() != first.Body.String() || retry.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+		t.Fatalf("retry %s with headers %v, want original receipt %s", retry.Body.String(), retry.Header(), first.Body.String())
 	}
 }
 

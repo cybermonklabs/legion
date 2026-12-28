@@ -6,6 +6,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -177,5 +178,5 @@ func (e *Engine) CloseDelivered(ctx context.Context, tx pgx.Tx, key, status stri
 	// status is Dispatch's own status in the snapshot. The close request names it as the status it
 	// closes over, where e.status reads Dispatch's status, not the workflow's.
 	issue.DispatchStatus = status
-	return e.status(ctx, tx, issue, record.DoneStatus, "")
+	return e.status(ctx, tx, issue, phase.Done, "")
 }

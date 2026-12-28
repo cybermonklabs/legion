@@ -167,6 +167,46 @@ func twoMergingRetros(t *testing.T) (*retroRig, record.Issue, int64, func()) {
 	return r, root, mark, func() { give("b", &b) }
 }
 
+func retroOfTaskNow(t *testing.T, r *retroRig, key string, generation uint64, task string) *record.RunRetro {
+	t.Helper()
+	var retro *record.RunRetro
+	factTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		retro, err = r.engine.store.RetroOfTask(ctx, tx, record.TaskRetroKey{Issue: key, Generation: generation, Task: task})
+		return err
+	})
+	return retro
+}
+
+func retroAtTheMerge(t *testing.T) (*retroRig, record.Issue) {
+	t.Helper()
+	r := newRetroRig(t)
+	root := stepRoot(t, r.pool, phase.Merging)
+	key := root.Key
+	seedTasks(t, r.pool, key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning,
+			place: record.TaskPlace{Kind: record.PlaceMerge}})
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		return r.engine.store.MarkRunStarted(t.Context(), tx, key, root.Generation, root.Tree, r.engine.now(), true)
+	})
+	seedTaskBranch(t, r.pool, key, "a", claim.IssueBranch(key))
+	pr := record.PullRequest{Issue: key, Repo: root.GitHubRepo, Number: 42, State: record.PullRequestOpen,
+		Branch: claim.IssueBranch(key), HeadSHA: headOne, Base: "main", Failing: []string{}}
+	seedPR(t, r.pool, pr)
+	factTx(t, r.pool, r.engine, func(ctx context.Context, tx pgx.Tx) error {
+		scope, err := r.engine.scopeOf(ctx, tx, root, "a")
+		if err != nil {
+			return err
+		}
+		return r.engine.giveRetroBesideMerge(ctx, tx, scope, &pr, false)
+	})
+	issueStandsIn(t, r.pool, key, phase.Merging)
+	if row, found := runRetroOf(t, r.pool, key, root.Generation); !found || !row.open() {
+		t.Fatalf("the run_retros row of %s in merging = %+v (found %t), want the retro beside the merge open", key, row, found)
+	}
+	return r, root
+}
+
 func TestAFailedClaimEndsOnlyItsOwnTasksRetro(t *testing.T) {
 	t.Parallel()
 	r, root, mark, _ := twoMergingRetros(t)

@@ -117,12 +117,12 @@ const SCOPED_BODY = [
   {
     match: routes([
       ["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"],
-      ["PUT", "/api/v2/issues/{key}/runs/{run}/report"],
+      ["PUT", "/api/v2/issues/{key}/runs/{run}/reports"],
     ]),
     fields: exclusions(["binding_id", "the launch binding's nonzero UUID"]),
   },
   {
-    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/report"]]),
+    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/reports"]]),
     fields: exclusions(
       ["after_receipt", "the returned report receipt's nonzero UUID that a correction names"],
       ["failed_tasks.[]", "identifiers of failed implementation input tasks"],
@@ -503,6 +503,10 @@ const SCOPED_QUERY = [
       ["as", "test-only stream selector"],
       ["before", "test-only history cursor the hook answers"]
     ),
+  },
+  {
+    match: routes([["PUT", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),
+    fields: exclusions(["report_write_route", "the fixed durable report route selector"]),
   },
   {
     match: routes([["DELETE", "/api/v2/issues/{key}/runs/{run}/launches/{number}"]]),

@@ -136,7 +136,7 @@ func TestTaskReviewCannotConfirmAtHeadOlderThanItsReportedContribution(t *testin
 		"team_run": f.team, "session": worker.Token, "binding_id": uuid.NewString(), "agent_key": worker.Token,
 		"repository": settlementRepo, "pull_request": settlementPull, "readiness_revision": f.launchRevision(t, attempt),
 	}
-	path := "/runs/" + attempt + "/launches/1"
+	path := "/runs/" + attempt + "/launches/1" + durableReportBind
 	wantStatus(t, "refuse the pull request's old recorded head while the contribution is already newer",
 		f.call(t, http.MethodPut, path, f.daemon, body), http.StatusConflict)
 	writeHead(t, f.database, settlementRepo, settlementPull, lifecycleNextHead, "open", f.issue.Key)

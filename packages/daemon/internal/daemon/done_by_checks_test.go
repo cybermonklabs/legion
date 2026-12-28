@@ -263,8 +263,8 @@ func inPhase(want phase.Phase) func(api.Issue) error {
 }
 
 func inVerifying(issue api.Issue) error {
-	if issue.Phase != phase.Verifying || issue.Status != "testing" || issue.CloseWait == nil {
-		return fmt.Errorf("it stands in %s with status %s and closeWait %+v, want verifying with status testing", issue.Phase, issue.Status, issue.CloseWait)
+	if issue.Phase != phase.Verifying || issue.Status != "in_progress" || issue.CloseWait == nil {
+		return fmt.Errorf("it stands in %s with status %s and closeWait %+v, want verifying with status in_progress", issue.Phase, issue.Status, issue.CloseWait)
 	}
 	return nil
 }

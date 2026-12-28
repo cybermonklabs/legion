@@ -53,7 +53,7 @@ func TestALastLookThatEndsWhileItsIssueIsParkedStartsAgainAtTheResume(t *testing
 			}
 			looks := len(rig.lookStarts(waitChild))
 			rig.controllerMoves("todo", 3)
-			rig.stands(waitChild, phase.Verifying, "testing")
+			rig.stands(waitChild, phase.Verifying, "in_progress")
 			wake, says := check.LastWakeKind, "woken by the bound: "
 			if got := rig.check(waitChild); !got.LookOpen || got.Looks != check.Looks+1 || !got.Last || got.LastWakeKind != wake {
 				t.Fatalf("the check of %s at its resume = %+v, want its last look %d open, woken by %s", waitChild, got, check.Looks+1, wake)

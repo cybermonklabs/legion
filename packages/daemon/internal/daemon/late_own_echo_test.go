@@ -102,6 +102,7 @@ func TestTheCloseSurvivesAnOutstandingTestingEchoFromThePredecessor(t *testing.T
 	r.dispatch.append(daemon, "retro")
 	r.catchUp()
 	r.merges(42)
+	r.writesStatuses()
 	echo := r.dispatch.append(daemon, "testing")
 	if echo.status != "testing" || echo.seq <= r.applied {
 		t.Fatalf("Dispatch's last event after the merge is %+v with the record at sequence %d, want the daemon's testing, not yet applied", echo, r.applied)
@@ -128,7 +129,7 @@ func TestTheEchoOfAnUnsettledAcceptancesSetBack(t *testing.T) {
 	r.movesTo(phase.Testing, "testing")
 	r.dispatch.append(daemon, "testing")
 	r.catchUp()
-	r.movesTo(phase.Accepting, "needs_review")
+	r.movesTo(phase.Accepting, "in_progress")
 	read := r.dispatch.append(daemon, "retro")
 	if err := intake.WriteOwnStatus(t.Context(), r.pool, r.records, intake.OwnWrite{
 		Asker: record.OwnWriteAsker{Issue: ownerMoveChild, ReadingSeq: read.seq, Status: "testing", Operation: "retained-acceptance-set-back"},
@@ -144,10 +145,22 @@ func TestTheEchoOfAnUnsettledAcceptancesSetBack(t *testing.T) {
 		t.Fatalf("the predecessor set-back left Dispatch at %+v, want its own testing event pending at sequence %d", setBack, r.applied)
 	}
 	r.catchUp()
-	if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Phase != phase.Accepting || child.Status != "needs_review" ||
+	if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Phase != phase.Accepting || child.Status != "in_progress" ||
 		child.DispatchStatus != "testing" || child.LastDispatchSeq != setBack.seq {
-		t.Fatalf("after the set-back's echo the child's record = phase %s, status %s, Dispatch status %s at sequence %d, want accepting at needs_review with Dispatch's testing at %d",
+		t.Fatalf("after the set-back's echo the child's record = phase %s, status %s, Dispatch status %s at sequence %d, want accepting at in_progress with Dispatch's testing at %d",
 			child.Phase, child.Status, child.DispatchStatus, child.LastDispatchSeq, setBack.seq)
+	}
+	if _, err := intake.ApplyFact(context.Background(), r.pool, "controller", "tick", intake.ControllerTick{}, r.engine, r.admission); err != nil {
+		t.Fatalf("apply the controller's tick: %v", err)
+	}
+	settleOwedPasses(t, r.pool, r.engine, r.admission)
+	r.writesStatuses()
+	r.catchUp()
+	if shown := r.dispatch.last(); shown.seq != setBack.seq || shown.status != setBack.status {
+		t.Fatalf("after a tick Dispatch shows %+v, want the historical event to stand with no daemon write; its log is %+v", shown, r.dispatch.log)
+	}
+	if child := storedIssueOf(t, context.Background(), r.pool, r.records, ownerMoveChild); child.Status != "in_progress" || child.DispatchStatus != "testing" {
+		t.Fatalf("after a tick the child's record = status %s, Dispatch status %s, want in_progress locally and the historical testing on Dispatch", child.Status, child.DispatchStatus)
 	}
 }
 

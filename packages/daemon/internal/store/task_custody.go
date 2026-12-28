@@ -287,13 +287,25 @@ func (s *Store) reserveTaskTake(ctx context.Context, teamIssue, teamRun, issue, 
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		return tx.QueryRow(ctx, `insert into task_take_requests (issue, task_key, team_run, readiness_revision, take_basis)
-			values ($1, $2, $3::uuid, $4, nullif($5, '')::jsonb)
+		return tx.QueryRow(ctx, `insert into task_take_requests (issue, task_key, team_run, readiness_revision, take_basis, reserved_outbox_row)
+			values ($1, $2, $3::uuid, $4, nullif($5, '')::jsonb, nextval(pg_get_serial_sequence('outbox', 'id')::regclass))
 			returning request_id::text, readiness_revision, coalesce(take_basis::text, '')`,
 			issue, task, saved.TeamRun, revision, basis).
 			Scan(&saved.RequestID, &saved.ReadinessRevision, &saved.TakeBasis)
 	})
 	return saved, err
+}
+
+// TaskTakePosition returns the position reserved before asking Dispatch for this attempt.
+// Zero means the store has no position for the attempt.
+func (s *Store) TaskTakePosition(ctx context.Context, issue, task, team, attempt string) (int64, error) {
+	return ReadOnly(ctx, s.pool, "read the task take's outbox position", func(ctx context.Context, tx pgx.Tx) (int64, error) {
+		var position int64
+		err := tx.QueryRow(ctx, `select coalesce(min(coalesce(reserved_outbox_row, 0)), 0) from task_take_requests
+			where issue = $1 and task_key = $2 and team_run = $3::uuid and attempt = $4::uuid and not refused`,
+			issue, task, team, attempt).Scan(&position)
+		return position, err
+	})
 }
 
 type TaskTeam struct {

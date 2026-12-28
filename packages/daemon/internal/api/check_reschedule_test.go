@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -352,4 +353,16 @@ func checkRecordJSON(t *testing.T, check record.ProductionCheck) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+// recordWrite was review_assignment_test.go's helper; that file left with the
+// review routes (4a71b4203ec), so the reschedule tests keep their own copy.
+func recordWrite(t *testing.T, pool *store.Pool, fn func(ctx context.Context, tx pgx.Tx, records record.Store) error) {
+	t.Helper()
+	records := record.NewStore()
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return fn(ctx, tx, records)
+	}); err != nil {
+		t.Errorf("write the record: %v", err)
+	}
 }

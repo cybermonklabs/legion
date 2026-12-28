@@ -80,7 +80,7 @@ func (e *Engine) holdChildrenWait(ctx context.Context, tx pgx.Tx, s TaskScope, f
 		if err := e.endsAcceptedBases(ctx, tx, issue, status); err != nil {
 			return err
 		}
-		if err := e.status(ctx, tx, issue, status, ""); err != nil {
+		if err := e.status(ctx, tx, issue, at, ""); err != nil {
 			return err
 		}
 		if status != record.DoneStatus {
@@ -428,7 +428,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 		return err
 	}
 	status := PhaseStatus(at)
-	if err := e.status(ctx, tx, issue, status, ""); err != nil {
+	if err := e.status(ctx, tx, issue, at, ""); err != nil {
 		return err
 	}
 	if status != "" && status != record.DoneStatus {

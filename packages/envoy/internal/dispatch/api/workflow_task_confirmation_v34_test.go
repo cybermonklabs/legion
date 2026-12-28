@@ -75,6 +75,47 @@ func TestTaskConfirmationRetriesAtALaterReadyRevisionWithoutTakingAgain(t *testi
 	if len(launches) != 1 || launches[0].Number != 1 || launches[0].Session != worker.Token {
 		t.Fatalf("want one confirmed launch of the original grant for %s, got %+v", worker.Token, launches)
 	}
+
+	for _, query := range []string{"", durableReportBind} {
+		name := "unmarked launch remains observation-only"
+		if query != "" {
+			name = "marked launch can submit after its worker binds"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := newTaskWorkflowRig(t)
+			rig.setPlan(t, map[string]any{"id": "work", "role": "implementer"})
+			team := uuid.NewString()
+			attempt := rig.take(t, "work", team)
+			worker := rig.worker(t, "session-task-report-provenance")
+			path := "/runs/" + attempt + "/launches/1"
+			input := report.Binding{TeamRun: team, BindingID: uuid.NewString(), ReadinessRevision: rig.launchRevision(t, attempt)}
+			wantStatus(t, "confirm the launch before a worker session is known",
+				rig.call(t, http.MethodPut, path+query, rig.daemon, input), http.StatusOK)
+			facts := report.Facts{Summary: "Completed the task", Commit: taskWorkflowHead, Body: "{}"}
+			unbound := report.Submission{Launch: 1, BindingID: input.BindingID, Facts: facts}
+			requireRefused(t, rig.serve(rig.reportRequest(t, attempt, rig.daemon, unbound, uuid.NewString())),
+				http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+			changedQuery := durableReportBind
+			if query != "" {
+				changedQuery = ""
+			}
+			input.Session = worker.Token
+			requireRefused(t, rig.call(t, http.MethodPut, path+changedQuery, rig.daemon, input),
+				http.StatusConflict, "RUN_REPORT_CONFLICT")
+			wantStatus(t, "bind the worker under the original confirmation query",
+				rig.call(t, http.MethodPut, path+query, rig.daemon, input), http.StatusOK)
+			wantStatus(t, "exactly replay the binding",
+				rig.call(t, http.MethodPut, path+query, rig.daemon, input), http.StatusOK)
+			wantStatus(t, "read eligibility for the proven bound worker",
+				rig.call(t, http.MethodGet, path+"?task=work", worker, nil), http.StatusOK)
+			reply := rig.submit(t, attempt, input.BindingID, worker, facts)
+			if query == "" {
+				requireRefused(t, reply, http.StatusConflict, "RUN_REPORT_CONFLICT")
+			} else {
+				wantStatus(t, "submit evidence for the confirmed and bound launch", reply, http.StatusOK)
+			}
+		})
+	}
 }
 
 func TestFirstTaskLaunchKeepsItsConfirmedReportRoute(t *testing.T) {

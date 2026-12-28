@@ -1113,6 +1113,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 	if err := m.withheld(); err != nil {
 		return err
 	}
+	if err := m.stopHeldStart("start task process"); err != nil {
+		return err
+	}
 	if matches != nil && !matches(m.claim) {
 		return nil
 	}

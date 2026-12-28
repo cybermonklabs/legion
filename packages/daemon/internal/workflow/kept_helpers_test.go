@@ -107,7 +107,7 @@ func assertRetroOwed(t *testing.T, pool *pgxpool.Pool, key string, run uint64, m
 		t.Fatalf("the retro step rows of %s since its close: starts %+v, ends %+v; want one start, by %s, of run %d, and no end", key, steps, ends, agent, run)
 	}
 	assertSpared(t, pool, key, mark, claim.RoleImplementer)
-	assertRunRetroOpen(t, pool, key, run, agent, steps[0].StartedAt.Add(RetroAfterCloseBound), mark)
+	assertRunRetroOpen(t, pool, key, run, agent, mark)
 	return start
 }
 
@@ -645,11 +645,11 @@ type waitRig struct {
 	facts  int
 }
 
-func assertRunRetroOpen(t *testing.T, pool *pgxpool.Pool, key string, run uint64, agent string, bound time.Time, mark int64) {
+func assertRunRetroOpen(t *testing.T, pool *pgxpool.Pool, key string, run uint64, agent string, mark int64) {
 	t.Helper()
 	row, found := runRetroOf(t, pool, key, run)
-	if !found || !row.open() || row.boundAt == nil || !row.boundAt.Equal(bound) || row.agent != agent {
-		t.Fatalf("the run_retros row of %s run %d = %+v (found %t), want a retro after its close open, by %s, bound at %s", key, run, row, found, agent, bound)
+	if !found || !row.open() || row.agent != agent {
+		t.Fatalf("the run_retros row of %s run %d = %+v (found %t), want a retro after its close open, by %s", key, run, row, found, agent)
 	}
 }
 

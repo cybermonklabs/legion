@@ -83,7 +83,7 @@ func TestTaskCutoverResultPullRequestIsIndependentOfLaunchPlacement(t *testing.T
 			if tc.named {
 				body["pull_request"] = map[string]any{"repository": repo, "number": pull, "repository_id": 31, "pull_id": pull}
 			}
-			response := rig.call(t, http.MethodPut, "/runs/"+attempt+"/report", worker, body)
+			response := rig.serve(rig.reportRequest(t, attempt, worker, body, uuid.NewString()))
 			if tc.delivered || !tc.named {
 				wantStatus(t, "record an exact authored result", response, http.StatusOK)
 			} else if response.Code != http.StatusOK && response.Code != http.StatusConflict {

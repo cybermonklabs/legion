@@ -107,7 +107,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 		}
 		t.Run(tc.name, func(t *testing.T) {
 			f := taskSettlementFixture{taskWorkflowRig: newTaskWorkflowRig(t), team: uuid.NewString()}
-			h := mergewindowtest.NewHarness(t, f.database)
+			h := mergewindowtest.NewHarness(t, f.database, mergewindowtest.CountGitHub())
 			const (
 				repo          = mergewindowtest.Repo
 				joinPull      = settlementPull
@@ -341,6 +341,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 			}
 			deps := f.served.deps
 			deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}))
+			deps.ConflictWorker = h.Evaluator.Worker
 			ownerName, repositoryName, _ := strings.Cut(repo, "/")
 			token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), ownerName, repositoryName)
 			if err != nil {
@@ -359,7 +360,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				}
 			}
 
-			gate := NewGateReader(deps, h.Evaluator.Worker)
+			gate := NewGateReader(deps, deps.ConflictWorker)
 			settler := newCheckStatesSettler(deps, nil, checkStatesTestSchedule, checkStatesHooks{})
 			settle := func(stage string) bool {
 				t.Helper()
@@ -1425,7 +1426,18 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 						}
 						t.Logf("original Verification pass %s at %s, later failure %s at %s, no result at %s", originalManual, joinHead, currentFailure, intermediate, next)
 						h.Settle(joinPull, next)
-						assertVerification("second forward merge after an unretracted intermediate Verification failure", []string{forwardManual}, nil, 0)
+						start := len(h.Counter.Requests())
+						const stage = "second forward merge after an unretracted intermediate Verification failure"
+						assertVerification(stage, []string{forwardManual}, nil, 0)
+						if !slices.ContainsFunc(h.Counter.Requests()[start:], func(r githubtest.Request) bool {
+							return r.Method == http.MethodGet && r.Path == "/repos/"+repo+"/git/ref/heads/main"
+						}) {
+							t.Fatalf("%s: check settlement did not read the protected main tip", stage)
+						}
+						if retries := countRows(t, f.database, `select count(*) from check_states_owed where issue_key = $1 and failures > 0`, f.issue.Key); retries != 0 {
+							t.Fatalf("%s: settlement left %d retry marks after reading protected main at %s", stage, retries, currentBase)
+						}
+						assertStanding(stage, next, f.workflow(t))
 
 						retract(currentFailure)
 						wantTotal += len(forwardedReceipts)

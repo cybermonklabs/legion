@@ -1249,7 +1249,7 @@ func TestResumeRestoresAHeldWakeConsumedWhileParkedBeforeSettlement(t *testing.T
 		t.Fatalf("person resumes verification: %+v, %v", result, err)
 	}
 	runner.settle(ctx, row, nil)
-	if err := pool.QueryRow(ctx, "select status from issues where key = $1", issue.Key).Scan(&status); err != nil || status != "testing" {
+	if err := pool.QueryRow(ctx, "select status from issues where key = $1", issue.Key).Scan(&status); err != nil || status != "in_progress" {
 		t.Fatalf("resumed issue status = %s, %v", status, err)
 	}
 	var wakes int

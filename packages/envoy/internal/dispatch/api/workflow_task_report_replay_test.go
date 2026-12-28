@@ -25,13 +25,15 @@ func TestTaskReportRetirementPreservesSubmissionIdentityAndDisposition(t *testin
 				wantStatus(t, "retire the launch before its report arrives",
 					f.call(t, http.MethodDelete, path+"/launches/1?cancel=true", f.daemon, nil), http.StatusOK)
 				wantStatus(t, "a late correction needs an actual returned predecessor",
-					f.call(t, http.MethodPut, path+"/report", worker, map[string]any{
-						"launch": 1, "binding_id": binding, "after_receipt": uuid.NewString(),
-						"summary": facts.Summary, "commit": facts.Commit, "verdict": facts.Verdict, "pull_request": facts.PullRequest,
-					}), http.StatusConflict)
+					f.serve(f.reportRequest(t, attempt, worker, report.Submission{
+						Launch: 1, BindingID: binding, AfterReceipt: uuid.NewString(), Facts: facts,
+					}, uuid.NewString())), http.StatusConflict)
 			}
-			original := decodeBody[report.Receipt](t, wantStatus(t, "submit the original report",
-				f.submit(t, attempt, binding, worker, facts), http.StatusOK))
+			submission := report.Submission{Launch: 1, BindingID: binding, Facts: facts}
+			key := uuid.NewString()
+			first := wantStatus(t, "submit the original report",
+				f.serve(f.reportRequest(t, attempt, worker, submission, key)), http.StatusOK)
+			original := decodeBody[report.Receipt](t, first)
 			if original.ID == "" || !reflect.DeepEqual(facts, original.Facts) {
 				t.Fatalf("original receipt did not retain its exact report facts: %+v", original)
 			}
@@ -41,20 +43,51 @@ func TestTaskReportRetirementPreservesSubmissionIdentityAndDisposition(t *testin
 				wantStatus(t, "retire the launch with its applied report",
 					f.call(t, http.MethodDelete, path+"/launches/1?cancel=true", f.daemon, nil), http.StatusOK)
 			}
-			repeated := decodeBody[report.Receipt](t, wantStatus(t, "retry the same submission after retirement",
-				f.submit(t, attempt, binding, worker, facts), http.StatusOK))
-			if repeated.ID != original.ID || repeated.Status != disposition || !reflect.DeepEqual(facts, repeated.Facts) {
-				t.Fatalf("retry returned %+v, want receipt %s in state %s with its exact facts", repeated, original.ID, disposition)
+			replayedAnswer := wantStatus(t, "retry the identical keyed submission after retirement",
+				f.serve(f.reportRequest(t, attempt, worker, submission, key)), http.StatusOK)
+			if !replayed(replayedAnswer) || replayedAnswer.Body.String() != first.Body.String() {
+				t.Fatalf("keyed replay returned %s, want the original %s", replayedAnswer.Body.String(), first.Body.String())
+			}
+			freshKey := uuid.NewString()
+			fresh := wantStatus(t, "repeat the same submission under a fresh key",
+				f.serve(f.reportRequest(t, attempt, worker, submission, freshKey)), http.StatusOK)
+			if fresh.Body.String() != first.Body.String() {
+				t.Fatalf("repeat under a fresh key returned %s, want the original %s", fresh.Body.String(), first.Body.String())
+			}
+			expired, err := f.database.Pool.Exec(t.Context(), `
+				update request_keys set created_at = now() - interval '25 hours'
+				where idempotency_key in ($1, $2)
+			`, key, freshKey)
+			if err != nil || expired.RowsAffected() != 2 {
+				t.Fatalf("expire the task report's original and fresh keys: %v (%d rows)", err, expired.RowsAffected())
+			}
+			if err := sweepRequestKeys(t.Context(), f.database.Pool); err != nil {
+				t.Fatalf("sweep the task report's expired keys: %v", err)
+			}
+			if got := countRows(t, f.database, `select count(*) from request_keys where idempotency_key in ($1, $2)`, key, freshKey); got != 0 {
+				t.Fatalf("ordinary sweep left %d task report request keys, want 0", got)
+			}
+			for _, retryKey := range []string{key, freshKey} {
+				answer := wantStatus(t, "retry the task report after its key was swept",
+					f.serve(f.reportRequest(t, attempt, worker, submission, retryKey)), http.StatusOK)
+				if !replayed(answer) || answer.Body.String() != first.Body.String() {
+					t.Fatalf("swept task report replay returned %s, replayed %t, want %s",
+						answer.Body.String(), replayed(answer), first.Body.String())
+				}
+			}
+			exact := decodeBody[report.Receipt](t, wantStatus(t, "read the exact receipt's current disposition",
+				f.call(t, http.MethodGet, path+"/reports/"+original.ID, worker, nil), http.StatusOK))
+			if exact.ID != original.ID || exact.Status != disposition || !reflect.DeepEqual(facts, exact.Facts) {
+				t.Fatalf("exact read returned %+v, want receipt %s in state %s with its exact facts", exact, original.ID, disposition)
 			}
 			changed := facts
 			changed.PullRequest = &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull + 1}
 			wantStatus(t, "the same submission cannot change its result pull request",
 				f.submit(t, attempt, binding, worker, changed), http.StatusConflict)
 			wantStatus(t, "a correction cannot name a receipt that was never returned",
-				f.call(t, http.MethodPut, path+"/report", worker, map[string]any{
-					"launch": 1, "binding_id": binding, "after_receipt": original.ID,
-					"summary": facts.Summary, "commit": facts.Commit, "verdict": facts.Verdict, "pull_request": facts.PullRequest,
-				}), http.StatusConflict)
+				f.serve(f.reportRequest(t, attempt, worker, report.Submission{
+					Launch: 1, BindingID: binding, AfterReceipt: original.ID, Facts: facts,
+				}, uuid.NewString())), http.StatusConflict)
 			var stored int
 			if err := f.database.Pool.QueryRow(t.Context(), `select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2`,
 				f.issue.Key, attempt).Scan(&stored); err != nil || stored != 1 {
@@ -113,11 +146,11 @@ func TestLatestTaskReceiptPrefersAcceptedEvidenceToNewerHistory(t *testing.T) {
 	firstBinding := f.confirmAt(t, attempt, first, taskWorkflowHead)
 	wantStatus(t, "retire the unreported first launch", f.call(t, http.MethodDelete, path+"/launches/1?cancel=true", f.daemon, nil), http.StatusOK)
 	secondBinding := uuid.NewString()
-	wantStatus(t, "confirm another launch of the same attempt", f.call(t, http.MethodPut, path+"/launches/2", f.daemon, report.Binding{
+	wantStatus(t, "confirm another launch of the same attempt", f.call(t, http.MethodPut, path+"/launches/2"+durableReportBind, f.daemon, report.Binding{
 		TeamRun: f.team, Session: second.Token, BindingID: secondBinding, ReadinessRevision: f.launchRevision(t, attempt),
 	}), http.StatusOK)
-	accepted := decodeBody[report.Receipt](t, wantStatus(t, "record live evidence", f.call(t, http.MethodPut, path+"/report", second,
-		report.Submission{Launch: 2, BindingID: secondBinding, Facts: report.Facts{Summary: "Live evidence", Commit: taskWorkflowHead}}), http.StatusOK))
+	accepted := decodeBody[report.Receipt](t, wantStatus(t, "record live evidence", f.serve(f.reportRequest(t, attempt, second,
+		report.Submission{Launch: 2, BindingID: secondBinding, Facts: report.Facts{Summary: "Live evidence", Commit: taskWorkflowHead}}, uuid.NewString())), http.StatusOK))
 	history := decodeBody[report.Receipt](t, wantStatus(t, "retain older launch's late evidence", f.submit(t, attempt, firstBinding, first,
 		report.Facts{Summary: "Late evidence", Commit: taskWorkflowHead}), http.StatusOK))
 	latest := decodeBody[report.Receipt](t, wantStatus(t, "prefer standing evidence", f.call(t, http.MethodGet, path+"/report", f.daemon, nil), http.StatusOK))

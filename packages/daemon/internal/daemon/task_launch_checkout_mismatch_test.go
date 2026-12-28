@@ -37,6 +37,11 @@ func TestTaskLaunchReportsCheckoutMismatchWithoutStartingAProcess(t *testing.T) 
 	const repo = "acme/widgets"
 	const launchPath = "/api/v2/issues/" + custodyTestIssue + "/runs/" + custodyTestAttempt + "/launches/1"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/openapi" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+			return
+		}
 		if req.URL.Path != launchPath {
 			http.NotFound(w, req)
 			return
@@ -44,6 +49,10 @@ func TestTaskLaunchReportsCheckoutMismatchWithoutStartingAProcess(t *testing.T) 
 		w.Header().Set("Content-Type", "application/json")
 		switch req.Method {
 		case http.MethodPut:
+			if req.URL.RawQuery != "report_write_route=reports" {
+				http.Error(w, "confirmation lacked the durable report route", http.StatusBadRequest)
+				return
+			}
 			var binding report.Binding
 			if err := json.NewDecoder(req.Body).Decode(&binding); err != nil || binding.TeamRun != take.TeamRun ||
 				binding.Repository != repo || binding.PullRequest != 41 || binding.Revision != checkoutMismatchHead {
@@ -51,8 +60,11 @@ func TestTaskLaunchReportsCheckoutMismatchWithoutStartingAProcess(t *testing.T) 
 				return
 			}
 			confirmedBinding.Store(binding.BindingID)
-			_ = json.NewEncoder(w).Encode(report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue,
-				Repository: binding.Repository, Revision: binding.Revision, PullRequest: binding.PullRequest}})
+			_ = json.NewEncoder(w).Encode(report.Confirmation{
+				Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue,
+					Repository: binding.Repository, Revision: binding.Revision, PullRequest: binding.PullRequest},
+				ReportWriteRoute: "reports",
+			})
 		case http.MethodDelete:
 			binding, _ := confirmedBinding.Load().(string)
 			if req.URL.Query().Get("result") != "checkout_mismatch" || binding == "" || req.Header.Get("X-Dispatch-Task-Binding") != binding {

@@ -11,22 +11,34 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, status, reason string) error {
-	switch {
-	case status == record.DoneStatus && issue.DispatchStatus != record.DoneStatus:
-		if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
-			return err
+func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, at phase.Phase, reason string) error {
+	switch at {
+	case phase.Done:
+		if issue.DispatchStatus != record.DoneStatus {
+			if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
+				return err
+			}
+			return e.enqueue(ctx, tx, issue.Key, record.CloseRequest(issue.DispatchStatus, reason, issue.Generation))
 		}
-		return e.enqueue(ctx, tx, issue.Key, record.CloseRequest(issue.DispatchStatus, reason, issue.Generation))
-	case status == PhaseStatus(phase.Implementing) && issue.DispatchStatus == "todo":
-		if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
-			return err
+	case phase.AwaitingChildren, phase.Planning, phase.Implementing, phase.Step:
+		if issue.DispatchStatus == "todo" {
+			if err := e.store.DropStatusWritesOfKinds(ctx, tx, issue.Key, record.OrdinaryStatusRow, record.CloseStatusRow); err != nil {
+				return err
+			}
+			return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", issue.DispatchStatus, reason))
 		}
-		return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.DispatchStatus, reason))
-	case reason != "":
+	}
+	if reason != "" {
 		return e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: reason})
 	}
 	return nil
+}
+
+func repairStatus(status string) string {
+	if record.ArchitectDisplayStatus(status) {
+		return "in_progress"
+	}
+	return status
 }
 
 func moveReason(trigger TriggerKind, from, to phase.Phase, by claim.Role, reason string) string {

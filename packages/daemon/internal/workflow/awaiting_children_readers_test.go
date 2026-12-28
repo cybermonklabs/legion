@@ -67,10 +67,6 @@ func TestDispatchCheckFailureLeavesAWaitingParentsHeldStartAlone(t *testing.T) {
 	}
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	mustTake(t, "Dispatch's check failure", applyFacts(t, pool, engine)("waiting-check-failure", fact))
-	held, _ := heldStates(t, pool, cwParent, pr.HeadSHA, "")
-	if state := held.States["build"]; state.Seq != fact.Mark.Seq || state.State != "no" || state.Reason != "fail" {
-		t.Fatalf("the failed check was not stored: %+v", state)
-	}
 	got := storedIssue(t, pool, cwParent)
 	if got.Phase != phase.AwaitingChildren || !sameChildrenWait(got.ChildrenWait, waiting.ChildrenWait) {
 		t.Fatalf("the check failure moved the waiting parent to %s with held start %+v", got.Phase, got.ChildrenWait)

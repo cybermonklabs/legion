@@ -59,13 +59,14 @@ func TestPinnedProductionTesterLeavesIncompatibleReviewerPodUnread(t *testing.T)
 			loc, err := g.r.Spawn(g.ctx, spec)
 			reads, replacements := len(g.workspaceReadsSent()), taken.all()
 			if !tc.pinned {
-				if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID == oldPod || reads != baseline+1 || len(replacements) != 1 {
+				// ruling: replacement makes no workspace read (E3 ca726aa8)
+				if err != nil || loc.Sandbox == nil || loc.Sandbox.PodUID == oldPod || reads != baseline || len(replacements) != 1 {
 					t.Fatalf("ordinary launch did not replace the old Pod through the disk path: reads %d to %d, replacements %+v, locator %+v, error %v",
 						baseline, reads, replacements, loc, err)
 				}
-				want := readTaken(worker, oldPod, runtime.VolumeAct("uid-sandbox-superseded"), "")
+				want := takenBy(worker, oldPod, runtime.VolumeAct("uid-sandbox-superseded"), "")
 				want.WithPod = true
-				taken.want(t, want, "disk shape", "")
+				taken.want(t, want, "disk shape")
 				return
 			}
 			if reads != baseline || len(replacements) != 0 {

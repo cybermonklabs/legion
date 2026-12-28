@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runreport"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -133,6 +135,31 @@ func decisionFromStored(refusal *intake.Refusal) reportDecision {
 		return reportDecision{disposition: reportReturned, refusal: refusal}
 	}
 	return reportDecision{disposition: reportApplied}
+}
+
+// KeepForwardReportRefusal records a definite Dispatch refusal and queues one architect notice per forwarded report key.
+func KeepForwardReportRefusal(ctx context.Context, pool store.TxPool, records record.Store, issue, run string, write report.Submission, submitErr error, at time.Time) error {
+	var refusal *dispatch.Error
+	if dispatch.VerdictOf(submitErr) != dispatch.Refused || !errors.As(submitErr, &refusal) ||
+		dispatch.NoRoute(submitErr) || dispatch.NoRouteAtV2(submitErr) {
+		return nil
+	}
+	key, err := dispatch.ForwardReportKey(issue, run, write)
+	if err != nil {
+		return err
+	}
+	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := records.MarkProcessed(ctx, tx, "dispatch-report-refused", key)
+		if err != nil || !fresh {
+			return err
+		}
+		reason := "Dispatch refused a forwarded task report. " + storetext.FarSideError(refusal.Message)
+		row, err := record.NewOutboxRow(issue, record.Notice{Kind: "message-refused", Role: claim.RoleArchitect, Reason: reason}, at.UTC())
+		if err != nil {
+			return err
+		}
+		return records.Enqueue(ctx, tx, row)
+	})
 }
 
 func (s *server) cancelTaskReports(ctx context.Context, issue, task string) error {

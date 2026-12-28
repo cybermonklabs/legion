@@ -28,16 +28,16 @@ func TestAMergedIssuesCloseLandsOnScratchDispatchWhenItsOwnEchoArrivesLate(t *te
 		name string
 		late func(s *lateEchoScratch)
 	}{
-		{name: "the echo of the daemon's testing arrives after its move to merging", late: func(s *lateEchoScratch) {
-			testing := s.writes("testing")
+		{name: "the echo of the daemon's in_progress arrives after its move to merging", late: func(s *lateEchoScratch) {
+			active := s.writes("in_progress")
 			s.movesToMerging()
 			s.writes("retro")
-			s.deliverThrough(testing)
+			s.deliverThrough(active)
 			s.merges()
 			s.writesStatuses()
 		}},
 		{name: "the echo of the daemon's retro arrives after its move to verifying", late: func(s *lateEchoScratch) {
-			s.deliverThrough(s.writes("testing"))
+			s.deliverThrough(s.writes("in_progress"))
 			s.movesToMerging()
 			retro := s.writes("retro")
 			s.merges()
@@ -45,7 +45,7 @@ func TestAMergedIssuesCloseLandsOnScratchDispatchWhenItsOwnEchoArrivesLate(t *te
 			s.deliverThrough(retro)
 		}},
 		{name: "control: each echo arrives before the daemon's next move", late: func(s *lateEchoScratch) {
-			s.deliverThrough(s.writes("testing"))
+			s.deliverThrough(s.writes("in_progress"))
 			s.movesToMerging()
 			s.deliverThrough(s.writes("retro"))
 			s.merges()
@@ -107,11 +107,11 @@ func newLateEchoScratch(t *testing.T) *lateEchoScratch {
 	s := &lateEchoScratch{t: t, board: board, issue: key, client: client, pool: pool, records: records, engine: engine, admission: admission,
 		runner: &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission},
 			now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}}
-	s.applied = s.writes("in_progress")
 	shown := s.shown()
+	s.applied = shown.LastSeq
 	putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, HandedOver: true, Rank: shown.Rank, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: "LEGION", Title: shown.Title, Phase: phase.Testing, Generation: 1, Status: "testing",
-		DispatchStatus: "in_progress", LastDispatchSeq: s.applied})
+		GitHubRepo: "acme/widgets", Project: "LEGION", Title: shown.Title, Phase: phase.Testing, Generation: 1, Status: "in_progress",
+		DispatchStatus: shown.Status, LastDispatchSeq: s.applied})
 	holdSlot(t, pool, key)
 	openTree(t, pool, "LEGION", key)
 	return s

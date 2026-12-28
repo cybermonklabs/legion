@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -193,16 +194,23 @@ func (rig taskWorkflowRig) requireLaunchReady(t *testing.T, attempt string, read
 func (rig taskWorkflowRig) confirm(t *testing.T, attempt, team string, worker tourCaller) string {
 	t.Helper()
 	binding := uuid.NewString()
-	wantStatus(t, "confirm launch "+attempt, rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.daemon, map[string]any{
+	wantStatus(t, "confirm launch "+attempt, rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, rig.daemon, map[string]any{
 		"team_run": team, "session": worker.Token, "binding_id": binding,
 		"readiness_revision": rig.launchRevision(t, attempt),
 	}), http.StatusOK)
 	return binding
 }
 
+func (rig taskWorkflowRig) reportRequest(t *testing.T, attempt string, caller tourCaller, body any, key string) *http.Request {
+	t.Helper()
+	request := rig.requestFor(t, http.MethodPut, "/runs/"+attempt+"/reports", caller, body)
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	return request
+}
+
 func (rig taskWorkflowRig) submit(t *testing.T, attempt, binding string, caller tourCaller, facts report.Facts) *httptest.ResponseRecorder {
 	t.Helper()
-	return rig.call(t, http.MethodPut, "/runs/"+attempt+"/report", caller, report.Submission{Launch: 1, BindingID: binding, Facts: facts})
+	return rig.serve(rig.reportRequest(t, attempt, caller, report.Submission{Launch: 1, BindingID: binding, Facts: facts}, uuid.NewString()))
 }
 
 func TestTaskTakeGrantsOnlyOneTeam(t *testing.T) {
@@ -301,14 +309,14 @@ func TestClosedTaskRetainsItsBoundReportAsHistory(t *testing.T) {
 	attempt := rig.take(t, "work", team)
 	worker := rig.worker(t, "session-0123456789abcdef")
 	binding := rig.confirm(t, attempt, team, worker)
-	wantStatus(t, "do not replay a task confirmation as a legacy step binding", rig.call(t, http.MethodPut,
-		"/runs/"+attempt+"/launches/1", rig.daemon, map[string]any{
+	wantStatus(t, "do not replay a task confirmation as a projected step binding", rig.call(t, http.MethodPut,
+		"/runs/"+attempt+"/launches/1"+durableReportBind, rig.daemon, map[string]any{
 			"session": worker.Token, "start": 1, "binding_id": binding,
 		}), http.StatusNotFound)
-	path := "/runs/" + attempt + "/report"
 	facts := report.Facts{Summary: "Finished before stop", Commit: taskWorkflowHead, Body: "{}"}
 	body := report.Submission{Launch: 1, BindingID: binding, Facts: facts}
-	stalled := rig.requestFor(t, http.MethodPut, path, worker, body)
+	key := uuid.NewString()
+	stalled := rig.reportRequest(t, attempt, worker, body, key)
 	wantStatus(t, "close the whole task before delivering the prepared report", rig.call(t, http.MethodPost, "/tasks/work/release/close", rig.daemon, map[string]string{"team_run": team, "attempt": attempt}), http.StatusOK)
 	before := rig.snapshot(t)
 	feed := "/api/v1/issues/" + rig.issue.Key + "/events"
@@ -379,7 +387,7 @@ func measureWorkflowSnapshot(t *testing.T, taskForm bool) {
 		run, binding = grant.Attempt, uuid.NewString()
 		revision = rig.launchRevision(t, run)
 		start = time.Now()
-		wantStatus(t, "confirm the target launch", rig.call(t, http.MethodPut, "/runs/"+run+"/launches/1", rig.daemon, map[string]any{
+		wantStatus(t, "confirm the target launch", rig.call(t, http.MethodPut, "/runs/"+run+"/launches/1"+durableReportBind, rig.daemon, map[string]any{
 			"team_run": team, "session": worker.Token, "binding_id": binding, "readiness_revision": revision,
 		}), http.StatusOK)
 		t.Logf("synthetic target take %s, confirmation %s, HTTP handler elapsed", takeTime, time.Since(start))
@@ -387,7 +395,7 @@ func measureWorkflowSnapshot(t *testing.T, taskForm bool) {
 		run, binding = uuid.NewString(), uuid.NewString()
 		rig.writePlan(t, rig.issue, uuid.NewString(), defaultPlanBody(daemonSessionOf(legionProjectOf(rig.issue.Key)), 1))
 		rig.writeStep(t, rig.issue, run, implementerStart(daemonSessionOf(legionProjectOf(rig.issue.Key))))
-		wantStatus(t, "bind a legacy launch", rig.call(t, http.MethodPut, "/runs/"+run+"/launches/1", rig.daemon,
+		wantStatus(t, "bind a projected step launch", rig.call(t, http.MethodPut, "/runs/"+run+"/launches/1"+durableReportBind, rig.daemon,
 			report.Binding{Session: worker.Token, Start: 1, BindingID: binding}), http.StatusOK)
 	}
 	accepted := decodeBody[report.Receipt](t, wantStatus(t, "write target evidence", rig.submit(t, run, binding, worker,
@@ -501,7 +509,7 @@ func TestSerialLessStepTesterStillUsesItsVerdict(t *testing.T) {
 	rig.writeStep(t, rig.issue, run, withFields(implementerStart(daemonSessionOf(legionProjectOf(rig.issue.Key))), map[string]any{"role": "tester", "type": "testing"}))
 	worker := rig.worker(t, "session-0123456789abcdef")
 	binding := uuid.NewString()
-	wantStatus(t, "bind legacy tester", rig.call(t, http.MethodPut, "/runs/"+run+"/launches/1", rig.daemon,
+	wantStatus(t, "bind legacy tester", rig.call(t, http.MethodPut, "/runs/"+run+"/launches/1"+durableReportBind, rig.daemon,
 		report.Binding{Session: worker.Token, Start: 1, BindingID: binding}), http.StatusOK)
 	facts := report.Facts{Summary: "Test passed", Commit: taskWorkflowHead, Body: "{}"}
 	wantStatus(t, "legacy tester requires a verdict", rig.submit(t, run, binding, worker, facts), http.StatusBadRequest)
@@ -524,7 +532,7 @@ func TestTaskTesterUsesCheckStatesOnTheTestedHead(t *testing.T) {
 	worker := rig.worker(t, "session-0123456789abcdef")
 	const repo = "acme/widgets"
 	binding := uuid.NewString()
-	wantStatus(t, "confirm exact tester subject", rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.daemon, map[string]any{
+	wantStatus(t, "confirm exact tester subject", rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, rig.daemon, map[string]any{
 		"team_run": team, "session": worker.Token, "binding_id": binding, "repository": repo, "revision": taskWorkflowHead,
 		"readiness_revision": rig.launchRevision(t, attempt),
 	}), http.StatusOK)
@@ -1077,7 +1085,7 @@ func TestTaskMergeRequiresIndependentPassForEveryContributor(t *testing.T) {
 		attempt := rig.take(t, task, team)
 		worker := rig.worker(t, session)
 		binding := uuid.NewString()
-		wantStatus(t, "confirm "+task, rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.daemon, map[string]any{
+		wantStatus(t, "confirm "+task, rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, rig.daemon, map[string]any{
 			"team_run": team, "session": session, "agent_key": agent, "binding_id": binding,
 			"repository": repo, "revision": commit, "pull_request": pullNumber,
 			"readiness_revision": rig.launchRevision(t, attempt),
@@ -1712,7 +1720,6 @@ func TestTaskRetroReportRetainsItsSignedRating(t *testing.T) {
 				wantStatus(t, "close the exact task before its report arrives", rig.call(t, http.MethodPost,
 					"/tasks/retro/release/close", rig.daemon, map[string]string{"team_run": team, "attempt": attempt}), http.StatusOK)
 			}
-			path := "/runs/" + attempt + "/report"
 			input := map[string]any{"launch": 1, "binding_id": binding, "summary": "Rated the plan",
 				"rating": 4, "rating_reason": "The documented scope fit the work."}
 			type ratedReceipt struct {
@@ -1734,11 +1741,12 @@ func TestTaskRetroReportRetainsItsSignedRating(t *testing.T) {
 				}
 				return got.ID
 			}
-			id := check(rig.call(t, http.MethodPut, path, worker, input), "")
-			check(rig.call(t, http.MethodPut, path, worker, input), id)
+			key := uuid.NewString()
+			id := check(rig.serve(rig.reportRequest(t, attempt, worker, input, key)), "")
+			check(rig.serve(rig.reportRequest(t, attempt, worker, input, key)), id)
 			check(rig.call(t, http.MethodGet, "/runs/"+attempt+"/reports/"+id, worker, nil), id)
-			wantStatus(t, "refuse a retry with a different rating reason", rig.call(t, http.MethodPut, path, worker,
-				withFields(input, map[string]any{"rating_reason": "A different reason"})), http.StatusConflict)
+			wantStatus(t, "refuse a retry with a different rating reason under a fresh key",
+				rig.serve(rig.reportRequest(t, attempt, worker, withFields(input, map[string]any{"rating_reason": "A different reason"}), uuid.NewString())), http.StatusConflict)
 			if !historical {
 				response := wantStatus(t, "read the standing signed report through the snapshot", rig.call(t,
 					http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK)

@@ -21,8 +21,11 @@ func TestProtectedConsumerNamesHoldEachDaemonDurable(t *testing.T) {
 				t.Fatal(err)
 			}
 			names := consumernames.DaemonDurables(project)
+			// The GitHub durable of earlier releases: the daemon opens it no more, its start deletes it
+			// (previousConsumerNames), and no listener may.
+			earlierGitHub := "legion-go-" + project + "-github"
 			grant := pc.Deny(natsgrant.Listener("m"), natsgrant.SessionListenerOwner("m"))
-			for _, name := range []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project), handoffConsumerName(token)} {
+			for _, name := range []string{dispatchConsumerName(project), earlierGitHub, WakeConsumerName(project), handoffConsumerName(token)} {
 				if !slices.Contains(names, name) {
 					t.Errorf("daemon durable %s absent from its family: %v", name, names)
 				}

@@ -7,6 +7,12 @@
     "preceding_review": {
       "$ref": "#/components/schemas/Receipt"
     },
+    "report_write_route": {
+      "enum": [
+        "reports"
+      ],
+      "type": "string"
+    },
     "review_base": {
       "type": "string"
     },

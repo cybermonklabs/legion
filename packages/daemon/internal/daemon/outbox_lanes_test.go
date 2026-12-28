@@ -818,8 +818,8 @@ func TestTheLaneWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.
 	records := record.NewStore()
 	clock := microClock()
 	now := clock.Now()
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("testing", "in_progress", ""), now))
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("needs_review", "testing", ""), now))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("retro", "in_progress", ""), now))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("todo", "retro", ""), now))
 	board := &laneBoard{status: "in_progress", failures: 1}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	runLanes(t, runner, clock)
@@ -838,8 +838,8 @@ func TestTheLaneWritesOneIssuesStatusesInOrderWhenTheOlderFailsFirst(t *testing.
 		t.Fatalf("backoff timers fired = %d, want the lane's", fired)
 	}
 	testwait.Eventually(t, "both statuses landed", func() bool { return outboxRows(t, pool) == 0 })
-	if got := board.statuses(); fmt.Sprint(got) != "[testing needs_review]" {
-		t.Fatalf("statuses landed %v, want testing then needs_review", got)
+	if got := board.statuses(); fmt.Sprint(got) != "[retro todo]" {
+		t.Fatalf("statuses landed %v, want retro then todo", got)
 	}
 }
 

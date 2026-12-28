@@ -16,7 +16,6 @@ func TestABacklogOfTheRootStopsTheCheckerOfItsVerifyingChild(t *testing.T) {
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, phase.Merging, "retro")
 	rig.mergeChild()
-	rig.read(waitChild, answerOf(waitChild, nil, noResult("c-after", waitChildMerge)))
 	if check := rig.check(waitChild); !check.Open() {
 		t.Fatalf("the child's check after its first read = %+v, want it open", check)
 	}
@@ -40,7 +39,6 @@ func TestABacklogOfAVerifyingRootStopsItsOwnChecker(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
 	mergedRoot(t, rig)
-	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 	if check := rig.check(waitRoot); !check.Open() {
 		t.Fatalf("the root's check after its first read = %+v, want it open", check)
 	}

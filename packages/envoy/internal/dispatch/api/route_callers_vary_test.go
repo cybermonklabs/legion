@@ -154,11 +154,10 @@ var callerValueChecks = []callerValueCheck{
 			}), built.target)
 		}},
 	{code: apicode.RunReportForbidden, check: "the hold of a report to its launch's worker, or to the issue's daemon forwarding that worker's report (reportSubmitter, readRunReport)",
-		value: "the launch the path or the body names, and the session a forwarding daemon's body names",
-		why:   "the rule admits every proven session and the issue's daemon, and the stored launch says which session reports for it",
-		mounts: []string{"PUT /api/v2/issues/{key}/runs/{run}/report", "GET /api/v2/issues/{key}/runs/{run}/report",
-			"GET /api/v2/issues/{key}/runs/{run}/reports/{receipt}"},
-		witness: callerMounted{mount: "PUT /api/v2/issues/{key}/runs/{run}/report"},
+		value:   "the launch the path or the body names, and the session a forwarding daemon's body names",
+		why:     "the rule admits every proven session and the issue's daemon, and the stored launch says which session reports for it",
+		mounts:  []string{reportWriteRow, latestReportReadRow, receiptReportReadRow},
+		witness: callerMounted{mount: reportWriteRow},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			built := v.fresh(t)
 			session, run := v.credentialActor(t, built).ID, v.mount.pathValue(built.send.target, "{run}")

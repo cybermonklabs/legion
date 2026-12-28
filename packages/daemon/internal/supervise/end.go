@@ -254,13 +254,24 @@ func (m *Machine) stopHeldStart(request string) error {
 	return fmt.Errorf("%s %s: %w", request, m.claim.Token, ErrStopHolds)
 }
 
-// LiftStop lifts a person's or the controller's stop for a start the daemon writes after it without an outbox
-// start row: the task roster's first launch of a new task attempt (spec R36; a new task lifts a stop).
+// LiftStop clears a claim's recorded stop.
 func (m *Machine) LiftStop(ctx context.Context) error {
+	return m.liftStopAt(ctx, nil)
+}
+
+// LiftStopBefore lifts a held stop only when the take was reserved after its outbox position.
+func (m *Machine) LiftStopBefore(ctx context.Context, takePosition int64) error {
+	return m.liftStopAt(ctx, &takePosition)
+}
+
+func (m *Machine) liftStopAt(ctx context.Context, takePosition *int64) error {
 	m.mu.Lock()
 	defer m.unlock()
 	if err := m.rereadWait(); err != nil {
 		return err
+	}
+	if takePosition != nil && m.claim.StopHolds() && *takePosition <= max(m.claim.StoppedStartRow, 0) {
+		return ErrStopHolds
 	}
 	if m.claim.StoppedStartRow == 0 {
 		return nil

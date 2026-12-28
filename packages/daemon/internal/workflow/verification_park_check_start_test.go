@@ -186,7 +186,7 @@ func TestAResumedVerificationKeepsTheCheckRetry(t *testing.T) {
 		wakes, looks := rig.rows(waitChild, "check_wake"), len(rig.lookStarts(waitChild))
 		rig.now = rig.now.Add(10 * time.Minute)
 		rig.controllerMoves("todo", 3)
-		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.stands(waitChild, phase.Verifying, "in_progress")
 		if got := rig.check(waitChild); got.WakeAt != nil || got.LookOpen || got.Looks != failed.Looks ||
 			rig.rows(waitChild, "check_wake") != wakes || len(rig.lookStarts(waitChild)) != looks {
 			t.Fatalf("resuming before the failed retry floor and bound queued or started an ordinary wake: %+v", got)
@@ -215,7 +215,7 @@ func TestAResumedVerificationKeepsTheCheckRetry(t *testing.T) {
 		}
 		looks := len(rig.lookStarts(waitChild))
 		rig.controllerMoves("todo", 3)
-		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.stands(waitChild, phase.Verifying, "in_progress")
 		got := rig.check(waitChild)
 		if got.WakeAt != nil || got.LookOpen || got.Looks != initial.Looks ||
 			rig.rows(waitChild, "check_wake") != 1 || len(rig.lookStarts(waitChild)) != looks {
@@ -240,7 +240,7 @@ func TestAResumedVerifyingIssuesCheckStartsTheLookItsParkDropped(t *testing.T) {
 		rig.fact(intake.CheckWakeDue{Issue: waitChild, Look: 1, OpenedAt: check.OpenedAt, WakeAt: *check.WakeAt, Reason: parkedPending})
 		wakes, looks := rig.rows(waitChild, "check_wake"), len(rig.lookStarts(waitChild))
 		rig.controllerMoves("todo", 3)
-		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.stands(waitChild, phase.Verifying, "in_progress")
 		rows := checkWakeRows(t, rig.pool, waitChild)
 		if len(rows) != wakes+1 {
 			t.Fatalf("check_wake rows of %s after its resume = %d, want %d: the resume names the wake its park dropped", waitChild, len(rows), wakes+1)
@@ -267,7 +267,7 @@ func TestAResumedVerifyingIssuesCheckStartsTheLookItsParkDropped(t *testing.T) {
 		rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: check.OpenedAt})
 		looks := len(rig.lookStarts(waitChild))
 		rig.controllerMoves("todo", 3)
-		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.stands(waitChild, phase.Verifying, "in_progress")
 		if got := rig.check(waitChild); got.Looks != 2 || !got.LookOpen || !got.Last || got.LastWakeKind != wakeBound {
 			t.Fatalf("the resumed check of %s past its bound = %+v, want its last look 2 open, woken by the bound", waitChild, got)
 		}
@@ -285,7 +285,7 @@ func TestAResumedVerifyingIssuesCheckStartsTheLookItsParkDropped(t *testing.T) {
 		rig.fact(intake.CheckBound{Issue: waitChild, OpenedAt: check.OpenedAt})
 		bounds, looks := len(issueOutboxOf(t, rig.pool, waitChild, "check_bound")), len(rig.lookStarts(waitChild))
 		rig.controllerMoves("todo", 3)
-		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.stands(waitChild, phase.Verifying, "in_progress")
 		rows := issueOutboxOf(t, rig.pool, waitChild, "check_bound")
 		if len(rows) != bounds+1 || rows[len(rows)-1].nextAt.After(rig.now) {
 			t.Fatalf("check_bound rows of %s after its resume with look 1 open = %d, want %d due now: the resume names the bound its park dropped", waitChild, len(rows), bounds+1)
@@ -313,7 +313,7 @@ func TestAResumedVerifyingIssuesCheckStartsTheLookItsParkDropped(t *testing.T) {
 				waitChild, check.Role, ended, after, len(rig.lookStarts(waitChild)))
 		}
 		rig.controllerMoves("todo", 3)
-		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.stands(waitChild, phase.Verifying, "in_progress")
 		if _, after := lookStartsAfterTheEnd(t, rig, check); after != 1 {
 			t.Fatalf("look %d starts of %s queued after the park's end of its %s, at its resume = %d, want 1: the start queued before that end runs first, and the end then stops its checker",
 				check.Looks, waitChild, check.Role, after)
@@ -327,7 +327,7 @@ func TestAResumedVerifyingIssuesCheckStartsTheLookItsParkDropped(t *testing.T) {
 		rig.ranOut(waitChild, "supervise")
 		check := rig.check(waitChild)
 		rig.controllerMoves("todo", 3)
-		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.stands(waitChild, phase.Verifying, "in_progress")
 		starts := rig.lookStarts(waitChild)
 		if len(starts) != 1 || starts[0].CheckLook != check.Looks || starts[0].LookID != check.LookID || !starts[0].CheckOpenedAt.Equal(check.OpenedAt) {
 			t.Fatalf("look starts of %s after its resume with look %d open and no checker = %+v, want that look's start queued again", waitChild, check.Looks, starts)
@@ -350,7 +350,7 @@ func TestAResumedVerifyingIssuesCheckStartsTheLookItsParkDropped(t *testing.T) {
 		check := rig.check(waitChild)
 		seedLiveChecker(t, rig, check)
 		rig.controllerMoves("todo", 3)
-		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.stands(waitChild, phase.Verifying, "in_progress")
 		if starts := rig.lookStarts(waitChild); len(starts) != 0 {
 			t.Fatalf("look starts of %s after its resume while its checker runs look %d = %+v, want none: no second checker", waitChild, check.Looks, starts)
 		}
@@ -369,7 +369,7 @@ func TestAResumedVerifyingIssuesCheckStartsTheLookItsParkDropped(t *testing.T) {
 		}
 		seedLiveChecker(t, rig, check)
 		rig.controllerMoves("todo", 3)
-		rig.stands(waitChild, phase.Verifying, "testing")
+		rig.stands(waitChild, phase.Verifying, "in_progress")
 		starts := rig.lookStarts(waitChild)
 		if len(starts) != 1 || starts[0].CheckLook != check.Looks || starts[0].LookID != check.LookID {
 			t.Fatalf("look starts of %s after its resume while the park's end of its %s is still queued = %+v, want look %d's start queued again: that end stops the checker",

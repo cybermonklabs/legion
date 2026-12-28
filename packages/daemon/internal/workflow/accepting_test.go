@@ -103,7 +103,7 @@ func TestTheArchitectsBackwardMoveFromAcceptingStartsThePhaseAndCountsAPass(t *t
 		status string
 	}{
 		{phase.Implementing, claim.RoleImplementer, "in_progress"},
-		{phase.Testing, claim.RoleTester, "testing"},
+		{phase.Testing, claim.RoleTester, "in_progress"},
 	} {
 		t.Run(string(tc.to), func(t *testing.T) {
 			pool := migratedPool(t)
@@ -202,7 +202,7 @@ func TestArchitectUnchangedByABackwardMoveFromAdmitted(t *testing.T) {
 	}
 }
 
-func TestABackwardMoveOntoAcceptingWritesNeedsReview(t *testing.T) {
+func TestABackwardMoveOntoAcceptingKeepsAnActiveStatus(t *testing.T) {
 	t.Parallel()
 	for _, from := range []phase.Phase{phase.Retro, phase.Merging} {
 		t.Run(string(from), func(t *testing.T) {
@@ -214,8 +214,8 @@ func TestABackwardMoveOntoAcceptingWritesNeedsReview(t *testing.T) {
 				intake.BackwardMove{Issue: "LEGION-208", Requester: role, To: phase.Accepting, Reason: "the architect should look again"})
 			assertPhase(t, pool, phase.Accepting)
 			var status string
-			if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != "needs_review" {
-				t.Fatalf("status = %q, %v; want needs_review", status, err)
+			if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != "in_progress" {
+				t.Fatalf("status = %q, %v; want in_progress", status, err)
 			}
 			var statusRows int
 			if err := pool.QueryRow(context.Background(), "select count(*) from outbox where kind = 'dispatch_status'").Scan(&statusRows); err != nil || statusRows != 0 {

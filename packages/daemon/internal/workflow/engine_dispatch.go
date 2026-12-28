@@ -402,8 +402,8 @@ func (e *Engine) verificationPark(ctx context.Context, tx pgx.Tx, issue record.I
 		return true, err
 	case resumesPark(issue, fact):
 		issue.Status = fact.Status
-		if fact.Status == "todo" {
-			issue.Status = PhaseStatus(phase.Verifying)
+		if status := PhaseStatus(phase.Verifying); fact.Status == "todo" && status != "" {
+			issue.Status = status
 		}
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 			return false, err
@@ -506,6 +506,9 @@ func statusMoved(recorded *record.Issue, fact intake.DispatchIssue) bool {
 func staleOwnEcho(fact intake.DispatchIssue) bool {
 	if !fact.DaemonActor || fact.StatusMoveSeq != 0 || fact.Status == record.DoneStatus {
 		return false
+	}
+	if record.ArchitectDisplayStatus(fact.Status) {
+		return true
 	}
 	for _, status := range phaseStatus {
 		if status != "" && status == fact.Status {
