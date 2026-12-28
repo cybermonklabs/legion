@@ -153,58 +153,42 @@ func TestAPendingRequestWaitsAcrossTheSignInsLease(t *testing.T) {
 				}
 			}))
 			setup := rig.leaseExpiry()
-			initialRenewer := 0
-			if row.killed {
-				if code, stdout, stderr := rig.runReaped("self"); code != 0 {
-					t.Fatalf("self before the waiting use command: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
-				}
-				initialRenewer = rig.renewerAfter(setup)
-				rig.holdReaped(initialRenewer)
-				unlock, held, err := tryRenewerLock(filepath.Join(rig.renewalDir(), renewalLockFile), false)
-				if unlock != nil {
-					unlock()
-				}
-				if err != nil || !held {
-					t.Fatalf("the stopped renewer %d holds its lock: %v (%v); want the lock held before the use command starts", initialRenewer, held, err)
-				}
-				rig.setEnrollmentLease(rig.enrollmentID, setupLease)
-			}
 			var cmd *exec.Cmd
 			var stdout, stderr bytes.Buffer
 			waited := make(chan struct{})
-			if row.waits {
-				cmd = rig.machine.command(rig.useSecret(heldGrant)...)
-				cmd.Stdout, cmd.Stderr = &stdout, &stderr
-				if err := cmd.Start(); err != nil {
-					t.Fatal(err)
-				}
-				go func() { defer close(waited); _ = cmd.Wait() }()
-				defer func() {
-					_ = cmd.Process.Kill()
-					if _, ended := testwait.Within(waited, testwait.CleanupShare()); !ended {
-						t.Errorf("the waiting use command did not exit within %s after it was killed", testwait.CleanupShare())
+			ask := func() (requestRow, *exec.Cmd) {
+				t.Helper()
+				if row.waits {
+					cmd = rig.machine.command(rig.useSecret(heldGrant)...)
+					cmd.Stdout, cmd.Stderr = &stdout, &stderr
+					if err := cmd.Start(); err != nil {
+						t.Fatal(err)
 					}
-				}()
-			} else if code, stdout, stderr := rig.machine.run("request", "TEST_SECRET", "--reason", "check the sign-in renewal", "--ttl", "1m"); code != exitPending {
-				t.Fatalf("request: exit %d, stdout %q, stderr %q; want %d", code, stdout, stderr, exitPending)
+					go func() { defer close(waited); _ = cmd.Wait() }()
+					t.Cleanup(func() {
+						_ = cmd.Process.Kill()
+						if _, ended := testwait.Within(waited, testwait.CleanupShare()); !ended {
+							t.Errorf("the waiting use command did not exit within %s after it was killed", testwait.CleanupShare())
+						}
+					})
+				} else if code, stdout, stderr := rig.machine.run("request", "TEST_SECRET", "--reason", "check the sign-in renewal", "--ttl", "1m"); code != exitPending {
+					t.Fatalf("request: exit %d, stdout %q, stderr %q; want %d", code, stdout, stderr, exitPending)
+				}
+				pending := testwait.Until(t, "the request to wait for its person", func() (requestRow, bool) {
+					requests := rig.requests()
+					return firstOr(requests), len(requests) == 1 && requests[0].State == "pending"
+				})
+				return pending, cmd
 			}
-			pending := testwait.Until(t, "the request to wait for its person", func() (requestRow, bool) {
-				requests := rig.requests()
-				return firstOr(requests), len(requests) == 1 && requests[0].State == "pending"
-			})
-			if !row.killed {
-				rig.waitRenewed(setup)
-			}
-			killed := 0
+			var pending requestRow
 			if row.killed {
-				killed = rig.killRenewerOncePending(pending.ID, cmd.Process, initialRenewer, &polls)
+				pending = rig.killRenewerWhileAUseWaits(setup, ask, &polls)
+			} else {
+				pending, _ = ask()
+				rig.waitRenewed(setup)
+				rig.waitLeases(4)
 			}
 
-			rig.waitLeases(4)
-
-			if pids := rig.renewerPIDs(); row.killed && (len(pids) != 1 || pids[0] == killed) {
-				t.Fatalf("four leases after renewer %d was killed, renewers %v; want one the waiting command started again (renewer log %q)", killed, pids, rig.renewerLog())
-			}
 			if requests := rig.requests(); len(requests) != 1 || requests[0].State != "pending" || !rig.enrollmentLive() {
 				t.Fatalf("after four leases: the enrollment holds requests %+v and is live %v; want the one request still pending (renewer log %q)", requests, rig.enrollmentLive(), rig.renewerLog())
 			}
@@ -534,24 +518,84 @@ func TestAPIDTheReaperReportsStartedAgainIsLiveWithNoExit(t *testing.T) {
 	for _, line := range reports {
 		reaped.record(line)
 	}
-	if stops, exited, code, failure := reaped.of(pid); stops != 0 || exited || failure != "" {
-		t.Fatalf("after the reports %q the reaper's record of %d = %d stops, exited %v with code %d, failure %q; want the command started second live, with no stop and no exit", reports, pid, stops, exited, code, failure)
+	if child, failure := reaped.of(pid), reaped.failed(); child.stops != 0 || child.exited || failure != "" {
+		t.Fatalf("after the reports %q the reaper's record of %d = %d stops, exited %v with code %d, failure %q; want the command started second live, with no stop and no exit", reports, pid, child.stops, child.exited, child.code, failure)
 	}
 	if live := reaped.live(); !slices.Equal(live, []int{pid}) {
 		t.Fatalf("after the reports %q the reaper's live processes = %v; want [%d], the command started second", reports, live, pid)
 	}
 }
 
+func TestTheRigHoldsARenewerThatReusesAnEndedCommandsPID(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	rig := &renewalRig{t: t, executable: os.Args[0], machine: &chainRig{home: home, env: map[string]string{"HOME": home}}, broker: &ciphertest.Rig{Operator: "person@example.com"}}
+	standIn, _ := startStandIn(t, home, rig.executable, "renew", "--sign-in")
+	pid := standIn.Process.Pid
+	renewers := filepath.Join(rig.renewalDir(), renewalRenewersDir)
+	if err := os.MkdirAll(renewers, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(renewers, strconv.Itoa(pid)), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rig.reaped.record(fmt.Sprintf("started %d", pid))
+	rig.reaped.record(fmt.Sprintf("exited %d 3", pid))
+	go func() {
+		var info unix.Siginfo
+		if err := unix.Waitid(unix.P_PID, pid, &info, unix.WSTOPPED|unix.WNOWAIT, nil); err == nil && info.Code == cldStopped {
+			rig.reaped.record(fmt.Sprintf("stopped %d", pid))
+		}
+	}()
+	if found := rig.oneRenewer(); found != pid {
+		t.Fatalf("the rig found renewer %d in its PID file; want the stand-in %d", found, pid)
+	}
+	rig.holdReaped(pid)
+}
+
 func TestTheRigsTeardownKillsARenewerThatOutlivesSIGTERM(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
 	rig := &renewalRig{t: t, executable: os.Args[0], machine: &chainRig{home: home}}
+	standIn, exited := startStandIn(t, home, rig.executable, "renew", "--sign-in")
+	if pids := rig.renewerProcesses(); !slices.Equal(pids, []int{standIn.Process.Pid}) {
+		t.Fatalf("the rig finds the renewers %v; want the stand-in %d", pids, standIn.Process.Pid)
+	}
+	if killed, ended := rig.endRenewers(testwait.Poll, testwait.CleanupShare()); !killed || !ended {
+		t.Fatalf("the rig's end of a renewer that ignores SIGTERM: killed %v, ended %v; want it killed and ended", killed, ended)
+	}
+	testwait.Receive(t, "the killed renewer stand-in to exit", exited)
+	if status, ok := standIn.ProcessState.Sys().(syscall.WaitStatus); !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+		t.Fatalf("the renewer stand-in ended with %v; want it killed by SIGKILL", standIn.ProcessState)
+	}
+}
+
+func TestTheRigsTeardownKillsAReapedCommandThatOutlivesItsReaper(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	rig := &renewalRig{t: t, executable: os.Args[0], machine: &chainRig{home: home}}
+	standIn, exited := startStandIn(t, home, rig.executable, "self")
+	reportsEnded := make(chan struct{})
+	close(reportsEnded)
+	rig.reapers = []*renewalReaper{{reportsEnded: reportsEnded}}
+	rig.reaped.record(fmt.Sprintf("started %d", standIn.Process.Pid))
+	if killed, ended := rig.endRenewers(testwait.Poll, testwait.CleanupShare()); !killed || !ended {
+		t.Fatalf("the rig's end of a reaped command that ignores SIGTERM after its reaper's reports ended: killed %v, ended %v; want it killed and ended", killed, ended)
+	}
+	testwait.Receive(t, "the killed command stand-in to exit", exited)
+	if status, ok := standIn.ProcessState.Sys().(syscall.WaitStatus); !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+		t.Fatalf("the command stand-in ended with %v; want it killed by SIGKILL", standIn.ProcessState)
+	}
+}
+
+func startStandIn(t *testing.T, home string, args ...string) (standIn *exec.Cmd, exited <-chan struct{}) {
+	t.Helper()
 	ready, readyWrite, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ready.Close()
-	standIn := &exec.Cmd{Path: os.Args[0], Args: []string{rig.executable, "renew", "--sign-in"}, Env: []string{"HOME=" + home, renewerStandInVar + "=1"}, Stdout: readyWrite}
+	standIn = &exec.Cmd{Path: os.Args[0], Args: args, Env: []string{"HOME=" + home, standInVar + "=1"}, Stdout: readyWrite}
 	hold, err := standIn.StdinPipe()
 	if err != nil {
 		readyWrite.Close()
@@ -567,19 +611,15 @@ func TestTheRigsTeardownKillsARenewerThatOutlivesSIGTERM(t *testing.T) {
 	t.Cleanup(func() {
 		_ = standIn.Process.Kill()
 		_ = hold.Close()
-		testwait.ReceiveInCleanup(t, "the renewer stand-in to exit", waited)
+		testwait.ReceiveInCleanup(t, "the stand-in to exit", waited)
 	})
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		if err := ready.SetReadDeadline(end); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if line, err := bufio.NewReader(ready).ReadString('\n'); err != nil || line != "ignoring SIGTERM\n" {
-		t.Fatalf("the renewer stand-in wrote %q (%v); want it to say that it ignores SIGTERM", line, err)
+		t.Fatalf("the stand-in wrote %q (%v); want it to say that it ignores SIGTERM", line, err)
 	}
-	if pids := rig.renewerProcesses(); !slices.Equal(pids, []int{standIn.Process.Pid}) {
-		t.Fatalf("the rig finds the renewers %v; want the stand-in %d", pids, standIn.Process.Pid)
-	}
-	if killed, ended := rig.endRenewers(testwait.Poll, testwait.CleanupShare()); !killed || !ended {
-		t.Fatalf("the rig's end of a renewer that ignores SIGTERM: killed %v, ended %v; want it killed and ended", killed, ended)
-	}
-	testwait.Receive(t, "the killed renewer stand-in to exit", waited)
-	if status, ok := standIn.ProcessState.Sys().(syscall.WaitStatus); !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
-		t.Fatalf("the renewer stand-in ended with %v; want it killed by SIGKILL", standIn.ProcessState)
-	}
+	return standIn, waited
 }

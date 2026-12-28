@@ -4,20 +4,24 @@ body: |-
   under a ptrace tracer too, which can stop a process before the stop signal is delivered. The
   prompt job test waits for the shell's `Stopped` job report rather than reading the prompt's state
   from `/proc`. The sign-in renewer tests run each command whose renewer a test stops under a test
-  reaper, a child subreaper that reports the start, each stop and the end of the command and of the
-  renewer it adopts; the rig takes a renewer's stop from that report and a direct child's stop from
-  `waitid` on the child's pidfd. When the reaper reports a command started under a process number
-  it reported ended before, the rig forgets that earlier exit. The rig signals a process only
-  through a pidfd it opened before checking that the process is the one it means (a renewer by its
-  command line and `HOME`, a reaped command by its `HOME`), so no signal reaches a process that
-  reused the number. Teardown sends `SIGTERM` and `SIGCONT` for three quarters of the cleanup
-  share, then `SIGKILL` to each renewer and reaped command still alive, and fails the test when it
-  had to kill one. The rig opens a reaper's standard input pipe last, just before it starts the
-  reaper, so a failure to open any of the reaper's pipes leaves none of them open. The row that
-  kills the renewer while a use command waits kills the renewer that held the lock before the
-  command started, once the command's first long poll for its request has reached the broker. The
-  broker's session reread test leaves the test binary's margin before its deadline rather than a
-  fixed 30 seconds, and the approver revoke tests build only the grant they revoke.
+  reaper, a child subreaper that reports the command's start, and each stop and the end of the
+  command and of the renewer it adopts; the rig takes a renewer's stop from that report and a
+  direct child's stop from `waitid` on the child's pidfd. When the reaper reports a command started
+  under a process number it reported ended before, or the rig finds a renewer under such a number in
+  the sign-in's renewers directory, the rig forgets what the reaper reported of that number before.
+  The rig signals a process only through a pidfd it opened before checking that the process is the
+  one it means (a renewer by its command line and `HOME`, a reaped command by its `HOME`), so no
+  signal reaches a process that reused the number, and it takes a killed renewer's end from that
+  pidfd. Teardown sends `SIGTERM` and `SIGCONT` for three quarters of the cleanup share, then, for
+  what is left of the share, `SIGKILL` to each renewer and reaped command still alive, a reaped
+  command counting until it is gone even when its reaper ended first; it fails the test when it had
+  to kill one, and when a reaper reported a failure. The rig opens a reaper's standard input pipe
+  last, just before it starts the reaper, so a failure to open any of the reaper's pipes leaves none
+  of them open. The row that kills the renewer while a use command waits kills the renewer that
+  held the lock before the command started, once the command's first long poll for its request has
+  reached the broker. The broker's session reread test leaves the test binary's margin before its
+  deadline rather than a fixed 30 seconds, and the approver revoke tests build only the grant they
+  revoke.
 time: 2026-12-28T01:36:26Z
 custom:
   Issue: INFRA-8747

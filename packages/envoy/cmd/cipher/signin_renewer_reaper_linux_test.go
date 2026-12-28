@@ -21,19 +21,17 @@ import (
 
 const renewalReaperVar = "AGENT_SECRETS_RENEWAL_REAPER"
 
-const renewerStandInVar = "AGENT_SECRETS_RENEWER_STAND_IN"
+const standInVar = "AGENT_SECRETS_STAND_IN"
 
 func init() {
-	renewalReaperMain = func() {
-		if os.Getenv(renewalReaperVar) != "" {
-			os.Exit(runRenewalReaper())
-		}
-		if os.Getenv(renewerStandInVar) != "" {
-			signal.Ignore(syscall.SIGTERM)
-			fmt.Fprintln(os.Stdout, "ignoring SIGTERM")
-			_, _ = io.Copy(io.Discard, os.Stdin)
-			os.Exit(0)
-		}
+	if os.Getenv(renewalReaperVar) != "" {
+		os.Exit(runRenewalReaper())
+	}
+	if os.Getenv(standInVar) != "" {
+		signal.Ignore(syscall.SIGTERM)
+		fmt.Fprintln(os.Stdout, "ignoring SIGTERM")
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
 	}
 }
 
@@ -88,51 +86,83 @@ func runRenewalReaper() int {
 	}
 }
 
+type reapedChild struct {
+	stops  int
+	exited bool
+	code   int
+}
+
 type reapedChildren struct {
-	mu      sync.Mutex
-	stops   map[int]int
-	exits   map[int]int
-	failure string
+	mu       sync.Mutex
+	children map[int]reapedChild
+	failure  string
 }
 
 func (c *reapedChildren) record(line string) (started int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.stops == nil {
-		c.stops, c.exits = map[int]int{}, map[int]int{}
+	if c.children == nil {
+		c.children = map[int]reapedChild{}
 	}
 	var pid, code int
 	if _, err := fmt.Sscanf(line, "started %d", &pid); err == nil {
-		c.stops[pid] = 0
-		delete(c.exits, pid)
+		c.children[pid] = reapedChild{}
 		return pid
 	} else if _, err := fmt.Sscanf(line, "stopped %d", &pid); err == nil {
-		c.stops[pid]++
+		child := c.children[pid]
+		child.stops++
+		c.children[pid] = child
 	} else if _, err := fmt.Sscanf(line, "exited %d %d", &pid, &code); err == nil {
-		c.exits[pid] = code
+		child := c.children[pid]
+		child.exited, child.code = true, code
+		c.children[pid] = child
 	} else {
 		c.failure = line
 	}
 	return 0
 }
 
-func (c *reapedChildren) of(pid int) (stops int, exited bool, code int, failure string) {
+func (c *reapedChildren) forget(pid int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	code, exited = c.exits[pid]
-	return c.stops[pid], exited, code, c.failure
+	delete(c.children, pid)
+}
+
+func (c *reapedChildren) of(pid int) reapedChild {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.children[pid]
+}
+
+func (c *reapedChildren) failed() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.failure
 }
 
 func (c *reapedChildren) live() []int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var pids []int
-	for pid := range c.stops {
-		if _, exited := c.exits[pid]; !exited {
+	for pid, child := range c.children {
+		if !child.exited {
 			pids = append(pids, pid)
 		}
 	}
 	return pids
+}
+
+func (r *renewalRig) requireReapersSound() {
+	r.t.Helper()
+	if failure := r.reaped.failed(); failure != "" {
+		r.t.Fatalf("the rig's reaper %s", failure)
+	}
+}
+
+func (r *renewalRig) reapedOf(pid int) reapedChild {
+	r.t.Helper()
+	r.requireReapersSound()
+	return r.reaped.of(pid)
 }
 
 type renewalReaper struct {
@@ -248,12 +278,9 @@ func (r *renewalRig) runReaped(args ...string) (code int, stdout, stderr string)
 			default:
 			}
 		}
-		_, exited, exitCode, failure := r.reaped.of(pid)
-		if failure != "" {
-			r.t.Fatalf("the rig's reaper %s", failure)
-		}
-		code = exitCode
-		return pid != 0 && exited
+		child := r.reapedOf(pid)
+		code = child.code
+		return pid != 0 && child.exited
 	})
 	testwait.Receive(r.t, fmt.Sprintf("agent-secrets %v stdout and stderr to close", args), reaper.outputEnded)
 	return code, string(output[0]), string(output[1])

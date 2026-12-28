@@ -779,14 +779,19 @@ func resolvedAs(failure *net.DNSError) *http.Client {
 	}}}
 }
 
+func grantOnlyRows(t *testing.T, m *Machine, grantID, approver string) approverRows {
+	t.Helper()
+	rows := approverRows{m: m, dispatch: projectaccesstest.NewServer(t, nil, approverKinds()), grant: grantID}
+	requireGrantApprover(t, m, rows.grant, approver)
+	rows.asks()
+	return rows
+}
+
 func personSessionOwnerRows(t *testing.T, owner string) approverRows {
 	t.Helper()
 	m, session, key := newJudgeFixture(t)
 	retag(t, m, policytest.Judged(policytest.Secret("DEEL_API_KEY", owner, policy.TierHuman, "deel-v1"), 900, ""))
-	rows := approverRows{m: m, dispatch: projectaccesstest.NewServer(t, nil, approverKinds()), grant: judgedGrant(t, m, session, key, 600, "DEEL_API_KEY")}
-	requireGrantApprover(t, m, rows.grant, owner)
-	rows.asks()
-	return rows
+	return grantOnlyRows(t, m, judgedGrant(t, m, session, key, 600, "DEEL_API_KEY"), owner)
 }
 
 func personSessionGroupRows(t *testing.T) approverRows {
@@ -794,21 +799,15 @@ func personSessionGroupRows(t *testing.T) approverRows {
 	f := newGroupFixture(t)
 	f.directory.Set(approversGroup, groupMember, secondMember, guestMember)
 	recordID, grantID := f.approvedTeamKey(t)
-	rows := approverRows{m: f.m, dispatch: projectaccesstest.NewServer(t, nil, approverKinds()), grant: grantID}
 	requireRecordApprover(t, f.m, recordID, approversForm)
-	requireGrantApprover(t, f.m, rows.grant, approversForm)
-	rows.asks()
-	return rows
+	return grantOnlyRows(t, f.m, grantID, approversForm)
 }
 
 func servicePodAnyoneRows(t *testing.T) approverRows {
 	t.Helper()
 	m, _, _ := newJudgeFixture(t)
 	pod, key := newServiceEnrollment(t, m.Store, fixtureService, fixtureSubject, "pod-judged-"+t.Name())
-	rows := approverRows{m: m, dispatch: projectaccesstest.NewServer(t, nil, approverKinds()), grant: judgedGrant(t, m, pod, key, 600, "SHARED_KEY")}
-	requireGrantApprover(t, m, rows.grant, record.AnyoneApprover)
-	rows.asks()
-	return rows
+	return grantOnlyRows(t, m, judgedGrant(t, m, pod, key, 600, "SHARED_KEY"), record.AnyoneApprover)
 }
 
 // servicePodGroupRows is the group arm's grant on a session that acts for no person: TEAM_KEY,
@@ -824,10 +823,7 @@ func servicePodGroupRows(t *testing.T) approverRows {
 	if err != nil || dec.GrantID == "" {
 		t.Fatalf("ApplyDecision(TEAM_KEY on a service's pod) by %s = %+v, %v; want a grant", groupMember, dec, err)
 	}
-	rows := approverRows{m: f.m, dispatch: projectaccesstest.NewServer(t, nil, approverKinds()), grant: dec.GrantID}
-	requireGrantApprover(t, f.m, rows.grant, approversForm)
-	rows.asks()
-	return rows
+	return grantOnlyRows(t, f.m, dec.GrantID, approversForm)
 }
 
 // personSessionAnyoneRows is the anyone arm's grant on a person's session: SHARED_KEY, shared and
@@ -836,10 +832,7 @@ func servicePodGroupRows(t *testing.T) approverRows {
 func personSessionAnyoneRows(t *testing.T) approverRows {
 	t.Helper()
 	m, session, key := newJudgeFixture(t)
-	rows := approverRows{m: m, dispatch: projectaccesstest.NewServer(t, nil, approverKinds()), grant: judgedGrant(t, m, session, key, 600, "SHARED_KEY")}
-	requireGrantApprover(t, m, rows.grant, record.AnyoneApprover)
-	rows.asks()
-	return rows
+	return grantOnlyRows(t, m, judgedGrant(t, m, session, key, 600, "SHARED_KEY"), record.AnyoneApprover)
 }
 
 // TestAnApproversRevokeGoesAheadOnlyWhileDispatchDoesNotAnswer: an approver's revoke fails open
