@@ -66,15 +66,17 @@ func testCrossRankScalePlan(t *testing.T) {
 	if err := testdb.ExecSetupMaintenance(ctx, r.db.Pool, `analyze issues`); err != nil {
 		t.Fatal(err)
 	}
+	everyProject, oneProject := []string{"issues_rank_order", "issues_rank_list_order"}, []string{"issues_project_rank_order"}
 	for _, row := range []struct {
-		target, index string
+		target  string
+		indexes []string
 	}{
-		{"/api/v1/issues?order=rank&limit=250", "issues_rank_order"},
-		{"/api/v1/issues?order=rank&project=" + projects[3] + "&limit=250", "issues_project_rank_order"},
-		{"/api/v2/issues?sort=rank&limit=250", "issues_rank_order"},
-		{"/api/v2/issues?sort=rank&project=" + projects[3] + "&limit=250", "issues_project_rank_order"},
-		{"/api/v1/issues?order=rank&route_status=unknown&limit=250", "issues_rank_order"},
-		{"/api/v2/issues?sort=rank&route_status=unknown&limit=250", "issues_rank_order"},
+		{"/api/v1/issues?order=rank&limit=250", everyProject},
+		{"/api/v1/issues?order=rank&project=" + projects[3] + "&limit=250", oneProject},
+		{"/api/v2/issues?sort=rank&limit=250", everyProject},
+		{"/api/v2/issues?sort=rank&project=" + projects[3] + "&limit=250", oneProject},
+		{"/api/v1/issues?order=rank&route_status=unknown&limit=250", everyProject},
+		{"/api/v2/issues?sort=rank&route_status=unknown&limit=250", everyProject},
 	} {
 		t.Run(strings.TrimPrefix(row.target, "/api/"), func(t *testing.T) {
 			requestCtx, cancel := context.WithTimeout(ctx, time.Minute)
@@ -93,13 +95,13 @@ func testCrossRankScalePlan(t *testing.T) {
 				t.Fatalf("%s sent no page statement", row.target)
 			}
 			custom := explaintest.AnalyzedPlanUnder(t, ctx, r.db.Pool, page.SQL, nil, page.Args...)
-			requireRankPagePlan(t, "the plan for the request's values", custom, row.index, true)
-			requireRankPagePlan(t, "the generic plan", genericPlanOf(t, ctx, r, page.SQL), row.index, false)
+			requireRankPagePlan(t, "the plan for the request's values", custom, row.indexes, true)
+			requireRankPagePlan(t, "the generic plan", genericPlanOf(t, ctx, r, page.SQL), row.indexes, false)
 		})
 	}
 }
 
-func requireRankPagePlan(t *testing.T, subject string, plan json.RawMessage, index string, analyzed bool) {
+func requireRankPagePlan(t *testing.T, subject string, plan json.RawMessage, indexes []string, analyzed bool) {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
 	sorts := func(node explaintest.Node) bool { return node.Type == "Sort" || node.Type == "Incremental Sort" }
@@ -117,11 +119,11 @@ func requireRankPagePlan(t *testing.T, subject string, plan json.RawMessage, ind
 			within = nodes[cur].SubplanName
 		}
 		scans = append(scans, node.Index+" in "+within)
-		ordered = ordered || (node.Index == index && within == "CTE page" && !sorted)
+		ordered = ordered || (slices.Contains(indexes, node.Index) && within == "CTE page" && !sorted)
 	}
 	if !ordered {
-		t.Errorf("%s reads the page's CTE through no unsorted scan of %s (its index scans of issues: %v):\n%s",
-			subject, index, scans, explaintest.Outline(t, plan))
+		t.Errorf("%s reads the page's CTE through no unsorted scan of %v (its index scans of issues: %v):\n%s",
+			subject, indexes, scans, explaintest.Outline(t, plan))
 	}
 	if !analyzed {
 		return
