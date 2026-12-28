@@ -139,14 +139,17 @@ func sameVerdicts(got, want map[string][]string) bool {
 // The deny read finds a fault in a protected family that a run's captures add unless a row of the
 // family table covers it and neither a builder nor a static user that the row does not name a
 // writer can publish on the family, through an import of its account included; a writer may, and
-// denies that cover the family, one alone or several together, take it out of an allow. A capture
-// of no protected family is judged by nothing. Each case's break is the rule it names dropped from
-// the read.
+// denies that cover the family, one alone or several together, take it out of an allow. A family is
+// judged whole where the run captures only a part of it, as ENVOY_MAILBOXES' row does: role mail,
+// which no stream captures, stays denied. A capture of no protected family is judged by nothing.
+// Each case's break is the rule it names dropped from the read.
 func TestTheDenyReadFindsAFaultByEachRule(t *testing.T) {
 	t.Parallel()
 	barrier := []string{"notifications.envoy.hold.barrier"}
 	control := []string{"notifications.envoy.control.>"}
 	notice := []string{"notifications.envoy.notice.>"}
+	stores := topology.Declared()
+	mailboxes := stores[slices.IndexFunc(stores, func(row topology.Store) bool { return row.Name() == topology.MailboxStream })].Config().Subjects
 	listener := natsgrant.Listener("fixture")
 	for _, c := range []readCase{
 		{name: "a family with no fault", captures: barrier, env: passingEnv(nil), maps: harmlessUsers(),
@@ -155,6 +158,10 @@ func TestTheDenyReadFindsAFaultByEachRule(t *testing.T) {
 			env: map[string]string{}, want: map[string][]string{}},
 		{name: "a family that a wider row covers", captures: []string{"notifications.envoy.mailbox.>"}, env: passingEnv(nil), maps: harmlessUsers(),
 			want: map[string][]string{"notifications.envoy.mailbox.>": nil, "notifications.envoy.mailbox.hold.barrier": nil}},
+		{name: "a static user that can publish the part of the family no stream captures", captures: mailboxes, env: passingEnv(nil),
+			maps: configMapsInMemory{"envoy/envoy-nats-config": {"auth.conf": authConfOf(namedUser("edge-b", userB, `"notifications.envoy.mailbox.role.>"`))}},
+			want: map[string][]string{"notifications.envoy.mailbox.>": {"the static user edge-b, no writer of notifications.envoy.mailbox.>, can publish on it"},
+				"notifications.envoy.mailbox.hold.barrier": nil}},
 		{name: "a builder no writer of the family that can publish on it", captures: control, env: passingEnv(nil), maps: harmlessUsers(),
 			table: builtBy(natsgrant.Builder{Name: "Listener", Grant: listener}),
 			want:  map[string][]string{"notifications.envoy.control.>": {"the builder Listener, no writer of notifications.envoy.control.>, can publish on it"}}},
@@ -297,17 +304,20 @@ func TestTheRecordWritesOnlyTheAgreedOwedReasons(t *testing.T) {
 	}
 }
 
-// Each protected family the deny read gates is a capture of a row of the table. The break it
-// catches is a family spelt so that no capture ever meets it, which would gate nothing.
-func TestEachGatedFamilyIsACaptureOfTheTable(t *testing.T) {
+// Each protected family the deny read gates holds a capture of a row of the table, or lies under
+// one. The break it catches is a family spelt so that no capture ever meets it, which would gate
+// nothing.
+func TestEachGatedFamilyMeetsACaptureOfTheTable(t *testing.T) {
 	t.Parallel()
 	var captures []string
 	for _, store := range topology.Declared() {
 		captures = append(captures, store.Config().Subjects...)
 	}
 	for _, family := range gatedFamilies {
-		if !slices.ContainsFunc(captures, func(capture string) bool { return contracts.FilterCovers(capture, family) }) {
-			t.Errorf("no row of the table captures the gated family %s", family)
+		if !slices.ContainsFunc(captures, func(capture string) bool {
+			return contracts.FilterCovers(capture, family) || contracts.FilterCovers(family, capture)
+		}) {
+			t.Errorf("no row of the table captures any of the gated family %s", family)
 		}
 	}
 }

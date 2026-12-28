@@ -437,6 +437,7 @@ func TestEveryFiniteLimitHoldsTwiceItsTenTimesStock(t *testing.T) {
 		{"at its input ÷ 0.7", "KV_" + topology.DPoPProofBucket, func(int64) int64 { return atThirtyPercentFree(big.NewRat(510*181*172, 1)) }},
 		{"at ten times its 7-day maximum ÷ 0.7", "KV_" + topology.CIStateBucket, func(int64) int64 { return 16_231 * mib }},
 		{"a MiB below twice its input", topology.IntakeDeliveriesStream, func(int64) int64 { return limitOver(deliveries) - mib }},
+		{"a MiB below twice the copies of its age", topology.MailboxStream, func(limit int64) int64 { return limit - mib }},
 		{"halved", "KV_" + topology.LegionAgentBucket, func(limit int64) int64 { return limit / 2 }},
 		{"halved", "KV_" + topology.LastSeenBucket, func(limit int64) int64 { return limit / 2 }},
 		{"set while its input is owed", topology.ControlStream, func(int64) int64 { return floorBytes }},
@@ -448,6 +449,34 @@ func TestEveryFiniteLimitHoldsTwiceItsTenTimesStock(t *testing.T) {
 		if got := added(limitFaults(changed, bytes, held), found); len(got) != 1 || !strings.HasPrefix(got[0], control.row+": ") {
 			t.Errorf("control: with %s's limit %s the check adds %q, want one fault of that row", control.row, control.name, got)
 		}
+	}
+}
+
+// ENVOY_MAILBOXES' input is every copy of the stream's age, read or not, since only that age ends
+// one, and the writer holds' barriers: 35 million copies of 90 GB at ten times the load, so its byte
+// limit is 180 GB and the barriers' room, in whole MiB. The breaks it catches are a sum of the unread
+// copies alone, a hold time other than the row's age, a load taken as today's, and room in the input
+// or the limit for anything else.
+func TestTheMailboxLimitIsTwiceTheCopiesOfItsAge(t *testing.T) {
+	t.Parallel()
+	row := rowNamed(t, topology.MailboxStream)
+	config := row.Config()
+	copies := row.Sizing.Terms[0]
+	if copies.Rate == nil || copies.Rate.Basis != topology.TenTimes || copies.Hold == nil || copies.Hold.Value != "259200" || config.MaxAge != 259_200*time.Second {
+		t.Fatalf("the session copies are counted as %+v over an age of %s, want a rate at ten times over the row's 72 hours", copies, config.MaxAge)
+	}
+	bytes, missing := sizingBytes(&topology.Sizing{Terms: []topology.Term{copies}})
+	if missing != nil || bytes.Cmp(big.NewRat(90_000_000_000, 1)) != 0 {
+		t.Errorf("the session copies hold %v B (%v), want 90,000,000,000", bytes, missing)
+	}
+	if count := new(big.Rat).Mul(exact(t, copies.Rate.Value), big.NewRat(259_200, 1)); count.Cmp(big.NewRat(35_000_000, 1)) != 0 {
+		t.Errorf("the session copies are %s, want 35,000,000", count.FloatString(1))
+	}
+	if total, missing := sizingBytes(row.Sizing); missing != nil || total.Cmp(big.NewRat(90_000_000_000+294*92, 1)) != 0 {
+		t.Errorf("the input holds %v B (%v), want the copies' 90,000,000,000 and 294 barriers of 92", total, missing)
+	}
+	if config.MaxBytes != 171_662*mib {
+		t.Errorf("the byte limit is %d, want 180,000,653,312: twice the input, in whole MiB", config.MaxBytes)
 	}
 }
 

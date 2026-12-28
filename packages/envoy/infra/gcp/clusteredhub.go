@@ -52,6 +52,16 @@ var (
 	clusteredHubServerMemory      = new(big.Rat).SetInt64(32 << 30)
 )
 
+// A stream of three copies keeps an open atomic batch in its leader's memory until the commit.
+// nats-server 2.15.4 takes at most clusteredHubOpenBatches of them on one stream
+// (server/stream.go streamDefaultMaxAtomicBatchInflightPerStream), and fan-out, which alone writes
+// batches to ENVOY_MAILBOXES, sends none above clusteredHubOpenBatchBytes
+// (dispatch://INFRA-7052/comment/42dceaaa-084b-4595-941f-7545fb3660e6).
+const (
+	clusteredHubOpenBatches    = 50
+	clusteredHubOpenBatchBytes = 4 << 20
+)
+
 // clusteredHubResidentFraction is the part of natsMemory that the resident memory of a hub with
 // streamMaxBytes may take, and clusteredHubNonHeapMemory the most of it measured outside
 // nats-server 2.15.4's heap, at 32 GiB, so its GOMEMLIMIT is the first less the second.
@@ -551,9 +561,9 @@ func memoryBelowFloor(natsMemory string, streamMaxBytes int, floor, subjectIndex
 	messages := new(big.Rat).Quo(big.NewRat(int64(streamMaxBytes), 1), clusteredHubMeanMessageBytes)
 	subjects := new(big.Rat).Quo(subjectIndex, clusteredHubSubjectEntryBytes)
 	text := fmt.Sprintf("natsMemory %q is below the %s GiB that streamMaxBytes %d and the topology table need: nats-server holds the id of each of the stream's %s messages at that limit for its duplicate window, %s B each, "+
-		"and a subject-index entry of %s B for each of the %s subjects the table's stores hold at ten times, beside its idle memory, and runs with GOMEMLIMIT at 70%% of natsMemory less 2271 MiB, the most memory measured outside its heap; leave it unset for %dGi",
+		"a subject-index entry of %s B for each of the %s subjects the table's stores hold at ten times, and ENVOY_MAILBOXES' %d open atomic batches of %d MiB, beside its idle memory, and runs with GOMEMLIMIT at 70%% of natsMemory less 2271 MiB, the most memory measured outside its heap; leave it unset for %dGi",
 		natsMemory, ceilDecimals(new(big.Rat).Quo(floor, gibibyte), 2), streamMaxBytes, messages.FloatString(0), clusteredHubMessageIDBytes.FloatString(2),
-		clusteredHubSubjectEntryBytes.FloatString(2), subjects.FloatString(0), defaultMemoryGi)
+		clusteredHubSubjectEntryBytes.FloatString(2), subjects.FloatString(0), clusteredHubOpenBatches, clusteredHubOpenBatchBytes>>20, defaultMemoryGi)
 	if floor.Cmp(clusteredHubServerMemory) > 0 {
 		text += ". That is above the 32 GiB each server of the clustered hub runs with (dispatch://INFRA-7052/spec#b-storage-headroom)"
 	}
@@ -565,7 +575,8 @@ func memoryBelowFloor(natsMemory string, streamMaxBytes int, floor, subjectIndex
 
 func clusteredHubMemoryFloor(limit, subjectIndex *big.Rat) *big.Rat {
 	floor := new(big.Rat).Quo(limit, clusteredHubMeanMessageBytes)
-	floor.Mul(floor, clusteredHubMessageIDBytes).Add(floor, subjectIndex).Add(floor, clusteredHubIdleMemory).Add(floor, clusteredHubNonHeapMemory)
+	floor.Mul(floor, clusteredHubMessageIDBytes).Add(floor, subjectIndex).Add(floor, big.NewRat(clusteredHubOpenBatches*clusteredHubOpenBatchBytes, 1))
+	floor.Add(floor, clusteredHubIdleMemory).Add(floor, clusteredHubNonHeapMemory)
 	return floor.Quo(floor, clusteredHubResidentFraction)
 }
 

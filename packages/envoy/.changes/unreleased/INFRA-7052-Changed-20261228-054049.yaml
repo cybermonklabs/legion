@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+  The topology table's `ENVOY_MAILBOXES` row now holds session mail alone. It captures
+  `notifications.envoy.mailbox.session.>` and the writer hold's barrier,
+  `notifications.envoy.mailbox.hold.barrier`, in place of `notifications.envoy.mailbox.>`. It takes
+  atomic batches, its 72-hour age ends each message, its duplicate window is 2 minutes, and it no
+  longer sets `allow_msg_ttl` or `deny_purge`, which nats-server lets no update turn off again. Its
+  byte limit is 180,000,653,312 B, at least twice 72 hours of copies at ten times today's load, so
+  only its `max_msg_size` is still owed and no apply makes it yet. No stack has this stream, so
+  nothing is migrated. The table is at version 3.
+  `gcp:ClusteredNatsHub`'s sizes follow: the file store the table needs is 2,475.99 GiB, and the
+  memory floor with `streamMaxBytes` counts the stream's 85,220 subjects and its 50 open atomic
+  batches of 4 MiB. At INFRA-546's `streamMaxBytes` the floor is 85.02 GiB, the default
+  `natsMemory` is 86Gi, which Autopilot runs only with `natsCpu` of at least `13160m`, and the
+  default `diskSizeGb` is 2752.
+time: 2026-12-28T05:40:49Z
+custom:
+  Issue: INFRA-7052

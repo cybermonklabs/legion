@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/big"
 	"os"
 	"reflect"
@@ -510,7 +511,7 @@ func TestOnlyTheDeclaredInterestStreamsHaveInterestRetentionAndNoAge(t *testing.
 
 const notificationsAll = bus.NotificationTopicPrefix + ">"
 
-func notificationStreamFaults(stores []topology.Store, exceptions map[string]string) []string {
+func notificationStreamFaults(stores []topology.Store, exceptions map[string][]string) []string {
 	var found []string
 	for _, store := range stores {
 		config := store.Config()
@@ -519,7 +520,7 @@ func notificationStreamFaults(stores []topology.Store, exceptions map[string]str
 		}
 		under := slices.ContainsFunc(config.Subjects, func(subject string) bool { return topology.SubjectsOverlap(subject, notificationsAll) })
 		if want, excepted := exceptions[config.Name]; excepted {
-			if !slices.Equal(config.Subjects, []string{want}) {
+			if !slices.Equal(config.Subjects, want) {
 				found = append(found, config.Name)
 			}
 			continue
@@ -531,15 +532,11 @@ func notificationStreamFaults(stores []topology.Store, exceptions map[string]str
 	return found
 }
 
-func declaredExceptions(t *testing.T) map[string]string {
+func declaredExceptions(t *testing.T) map[string][]string {
 	t.Helper()
-	exceptions := map[string]string{}
+	exceptions := map[string][]string{}
 	for _, name := range []string{topology.CIEventsStream, topology.ControlStream, topology.MailboxStream} {
-		subjects := rowNamed(t, name).Stream.Subjects
-		if len(subjects) != 1 {
-			t.Fatalf("%s's declared row holds %v, want one subject", name, subjects)
-		}
-		exceptions[name] = subjects[0]
+		exceptions[name] = rowNamed(t, name).Stream.Subjects
 	}
 	return exceptions
 }
@@ -548,7 +545,7 @@ func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
 	exceptions := declaredExceptions(t)
-	if got := exceptions[topology.ControlStream]; got != "notifications.envoy.control.>" {
+	if got := exceptions[topology.ControlStream]; !slices.Equal(got, []string{"notifications.envoy.control.>"}) {
 		t.Fatalf("ENVOY_CONTROL's declared row holds %q, want notifications.envoy.control.>", got)
 	}
 	if found := notificationStreamFaults(stores, exceptions); len(found) > 0 {
@@ -655,12 +652,8 @@ func TestTheTopologyHoldsOneNotificationStream(t *testing.T) {
 	if got := notificationStreamFaults(widened, exceptions); !slices.Equal(got, []string{topology.ControlStream}) {
 		t.Fatalf("control: a second subject on ENVOY_CONTROL is named %v", got)
 	}
-	undeclared := map[string]string{}
-	for name, subject := range exceptions {
-		if name != topology.ControlStream {
-			undeclared[name] = subject
-		}
-	}
+	undeclared := maps.Clone(exceptions)
+	delete(undeclared, topology.ControlStream)
 	if got := notificationStreamFaults(stores, undeclared); !slices.Equal(got, []string{topology.ControlStream}) {
 		t.Fatalf("control: without ENVOY_CONTROL's declared row the check names %v, want ENVOY_CONTROL", got)
 	}
@@ -1343,14 +1336,15 @@ func TestTheReservedRowsAreTheMailboxAndNotificationStreams(t *testing.T) {
 }
 
 // ENVOY_NOTIFICATIONS and ENVOY_MAILBOXES each count the barrier messages of the writer holds of
-// 72 hours: two for each of the 147 holds, the backup schedule's and R1's raising holds,
-// each a put of the 22-character hold id, 84 B on ENVOY_NOTIFICATIONS' subject and 127 B on
-// ENVOY_MAILBOXES', whose put carries Nats-TTL 72h. The role service's copies are no input of
+// 72 hours: two for each of the 147 holds, the backup schedule's and R1's raising holds, each a plain
+// put of the 22-character hold id, 84 B on ENVOY_NOTIFICATIONS' subject and 92 B on
+// ENVOY_MAILBOXES', which refuses a put with a Nats-TTL. The role service's copies are no input of
 // ENVOY_MAILBOXES. The breaks it catches are a reserved row that leaves the barriers out of its
-// input, and one that waits for the role service's copies.
+// input, a barrier counted with a header its stream refuses, and a row that waits for the role
+// service's copies.
 func TestTheReservedRowsCountTheHoldBarriers(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ stream, size string }{{topology.Stream, "84"}, {topology.MailboxStream, "127"}} {
+	for _, row := range []struct{ stream, size string }{{topology.Stream, "84"}, {topology.MailboxStream, "92"}} {
 		store := rowNamed(t, row.stream)
 		if !slices.ContainsFunc(store.Sizing.Terms, func(term topology.Term) bool {
 			return strings.HasPrefix(term.What, "the hold barriers ") && term.Size.Value == row.size && term.Count != nil && term.Count.Value == "294"

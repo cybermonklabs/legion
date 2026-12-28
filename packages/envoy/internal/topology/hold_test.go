@@ -388,7 +388,7 @@ func applyStampsACopiedBucketAnOlderCreateMadeAndKeepsOnlyItsRefusedLimit(t *tes
 			t.Fatalf("hold %t: apply returned the changes %v, want the stamps set", hold, keys)
 		}
 		config := h.stream(t, row.Name())
-		if config.MaxBytes != -1 || config.Metadata[topology.VersionMetadataKey] != "2" ||
+		if config.MaxBytes != -1 || config.Metadata[topology.VersionMetadataKey] != topology.Version ||
 			config.Metadata[topology.InputsMetadataKey] != topology.InputsDigest(topology.DefaultInputs()) {
 			t.Fatalf("hold %t: after the apply the bucket holds a byte limit of %d and the metadata %v, want no limit and the stamps", hold, config.MaxBytes, config.Metadata)
 		}

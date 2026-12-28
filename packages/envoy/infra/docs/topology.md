@@ -31,12 +31,15 @@ store missing as owed. On a fixture hub, `apply --fixture-capacity ENVOY_CONTROL
 it at that byte limit with the row's other settings; the flag takes only a stream whose byte limit
 is owed and is never for production.
 
-`ENVOY_MAILBOXES` captures `notifications.envoy.mailbox.>` for 72 hours of duplicates, with
-per-message TTL, purges denied and the republish of
-`notifications.envoy.mailbox.session.>` to `envoy.live.session.>`. Its byte limit waits for counts
-that INFRA-7049 and INFRA-8633 owe, so the row is unresolved: `apply` makes no such store, under
-the hold too, and prints it as `left stream ENVOY_MAILBOXES unmade: ...`; `check` prints it missing
-as owed.
+`ENVOY_MAILBOXES` holds session mail alone. It captures `notifications.envoy.mailbox.session.>`,
+which it republishes to `envoy.live.session.>`, and the writer hold's barrier,
+`notifications.envoy.mailbox.hold.barrier`. It takes atomic batches, and its 72-hour age alone ends
+a message: it refuses one that carries a `Nats-TTL`, and no service's grant holds a purge right on
+it. Its one limit is 180,000,653,312 B, at least twice the 90 GB that 72 hours of copies take at
+ten times today's load, and a full stream refuses a new message. No stream captures role mail,
+`notifications.envoy.mailbox.role.>`. `notifications.envoy.mailbox.>` is still one protected
+family, role mail included, so `deny-check` names each builder and each static user that can publish
+anywhere in it and is no writer of it.
 
 The `max_msg_size` of `ENVOY_NOTIFICATIONS`, owed to production's measurement of its largest
 retained source and at least 87,791 B plus the header an import adds to a fast batch's message

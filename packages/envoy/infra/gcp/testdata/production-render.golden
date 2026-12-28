@@ -7244,9 +7244,9 @@
                   "jetstream": {
                     "enabled": true,
                     "fileStore": {
-                      "maxSize": "2292Gi",
+                      "maxSize": "2476Gi",
                       "pvc": {
-                        "size": "2547Gi"
+                        "size": "2752Gi"
                       }
                     },
                     "memoryStore": {
@@ -7322,7 +7322,7 @@
                     "metadata": {
                       "annotations": {
                         "envoy-infra.sjawhar.dev/deny-render": "728a56db5ccd68d24a5982c62147414d343ab223adafac2b06725c455e6195f2",
-                        "envoy-infra.sjawhar.dev/max-file-store": "2292Gi",
+                        "envoy-infra.sjawhar.dev/max-file-store": "2476Gi",
                         "envoy-infra.sjawhar.dev/no-auth-user": "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA"
                       }
                     },
@@ -8740,9 +8740,9 @@
                   "jetstream": {
                     "enabled": true,
                     "fileStore": {
-                      "maxSize": "2292Gi",
+                      "maxSize": "2476Gi",
                       "pvc": {
-                        "size": "2547Gi"
+                        "size": "2752Gi"
                       }
                     },
                     "memoryStore": {
@@ -8820,7 +8820,7 @@
                     "metadata": {
                       "annotations": {
                         "envoy-infra.sjawhar.dev/deny-render": "b512d9de9ed9a84e7f4d7366163d8f38bdd1017624b68f9c806e872085759096",
-                        "envoy-infra.sjawhar.dev/max-file-store": "2292Gi",
+                        "envoy-infra.sjawhar.dev/max-file-store": "2476Gi",
                         "envoy-infra.sjawhar.dev/no-auth-user": "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA"
                       }
                     },
@@ -11108,9 +11108,9 @@
                   "jetstream": {
                     "enabled": true,
                     "fileStore": {
-                      "maxSize": "2292Gi",
+                      "maxSize": "2476Gi",
                       "pvc": {
-                        "size": "2547Gi"
+                        "size": "2752Gi"
                       }
                     },
                     "memoryStore": {
@@ -11188,7 +11188,7 @@
                     "metadata": {
                       "annotations": {
                         "envoy-infra.sjawhar.dev/deny-render": "b512d9de9ed9a84e7f4d7366163d8f38bdd1017624b68f9c806e872085759096",
-                        "envoy-infra.sjawhar.dev/max-file-store": "2292Gi",
+                        "envoy-infra.sjawhar.dev/max-file-store": "2476Gi",
                         "envoy-infra.sjawhar.dev/no-auth-user": "UCNPQVMRWOOJWCD7XDVLH6MEOVFBMTV4LAQSKZYROSETYJVFAWDMNKVA"
                       }
                     },

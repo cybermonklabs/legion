@@ -49,6 +49,7 @@ go_test(
         "hold_test.go",
         "isolation_test.go",
         "limit_lowering_test.go",
+        "mailbox_stream_test.go",
         "provision_test.go",
         "show_internal_test.go",
         "topology_test.go",

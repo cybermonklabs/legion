@@ -110,7 +110,11 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	notifications := listed.store(t, topology.Stream)
 	require.Equal(t, []string{topology.ClickHouseNotificationsDurable}, notifications.Consumers)
 	require.Equal(t, int64(-1), *notifications.MaxMsgsPerSubject, "a stream that declares -1")
-	require.Equal(t, int64(-1), *listed.store(t, topology.MailboxStream).MaxMsgsPerSubject, "a stream that sets none")
+	mailboxes := listed.store(t, topology.MailboxStream)
+	require.Equal(t, int64(-1), *mailboxes.MaxMsgsPerSubject, "a stream that sets none")
+	require.Equal(t, "72h0m0s", mailboxes.MaxAge)
+	require.Equal(t, int64(180_000_653_312), mailboxes.MaxBytes, "a row that waits for its max_msg_size alone lists its byte limit")
+	require.Zero(t, mailboxes.MaxMsgs, "ENVOY_MAILBOXES has no message-count limit")
 	control := listed.store(t, topology.ControlStream)
 	require.Equal(t, "48h0m0s", control.MaxAge)
 	require.LessOrEqual(t, control.MaxBytes, int64(0), "an unresolved row lists no byte limit")
@@ -241,7 +245,8 @@ func TestTopologyListPrintsTheCIEventsRowAtHalfItsInputsLimit(t *testing.T) {
 			row.Stream.MaxBytes = 0
 		}
 	}
-	require.Equal(t, int64(328_465_593_139), listed.FileStore-reconcile.FileStore(without))
+	const share = 328_465_593_139.2
+	require.InDelta(t, share, listed.FileStore-reconcile.FileStore(without), 1, "each of the two sums is rounded up to a byte")
 }
 
 func TestTopologyListRequiresJSON(t *testing.T) {

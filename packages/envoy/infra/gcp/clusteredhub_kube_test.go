@@ -368,11 +368,11 @@ func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
 	require.NoError(t, err)
 	want := wantChartValues(t, s.AuthConf)
 	want["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"] = map[string]any{
-		"pvc": map[string]any{"size": "2315Gi", "storageClassName": "premium-rwo"}, "maxSize": "2292Gi",
+		"pvc": map[string]any{"size": "2499Gi", "storageClassName": "premium-rwo"}, "maxSize": "2476Gi",
 	}
 	want["container"].(map[string]any)["resources"] = appResources("2", "4Gi")
 	want["container"].(map[string]any)["env"] = map[string]any{"GOMEMLIMIT": "3276MiB"}
-	podAnnotations(want)["envoy-infra.sjawhar.dev/max-file-store"] = "2292Gi"
+	podAnnotations(want)["envoy-infra.sjawhar.dev/max-file-store"] = "2476Gi"
 	require.Equal(t, want, values)
 }
 
@@ -384,8 +384,8 @@ func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 	for _, row := range []struct {
 		name, natsMemory, memory, goMemLimit string
 	}{
-		{"default natsMemory", "", "85Gi", "58657MiB"},
-		{"natsMemory 86Gi", "86Gi", "86Gi", "59373MiB"},
+		{"default natsMemory", "", "86Gi", "59373MiB"},
+		{"natsMemory 87Gi", "87Gi", "87Gi", "60090MiB"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
@@ -395,11 +395,11 @@ func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 			}
 			want := wantChartValues(t, s.AuthConf)
 			want["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"] = map[string]any{
-				"pvc": map[string]any{"size": "2547Gi"}, "maxSize": "2292Gi",
+				"pvc": map[string]any{"size": "2752Gi"}, "maxSize": "2476Gi",
 			}
 			want["container"].(map[string]any)["resources"] = appResources(sizedCPU, row.memory)
 			want["container"].(map[string]any)["env"] = map[string]any{"GOMEMLIMIT": row.goMemLimit}
-			podAnnotations(want)["envoy-infra.sjawhar.dev/max-file-store"] = "2292Gi"
+			podAnnotations(want)["envoy-infra.sjawhar.dev/max-file-store"] = "2476Gi"
 			require.Equal(t, want, chartValues(t, runClusteredHub(t, args)))
 		})
 	}
@@ -492,8 +492,8 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 		return chartValues(t, runClusteredHub(t, args))
 	}
 	lowered := store(tableStoreGiB)
-	require.Equal(t, "2292Gi", lowered["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"].(map[string]any)["maxSize"])
-	require.Equal(t, "2292Gi", podAnnotations(lowered)["envoy-infra.sjawhar.dev/max-file-store"], "a lower store rolls the pods")
+	require.Equal(t, "2476Gi", lowered["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"].(map[string]any)["maxSize"])
+	require.Equal(t, "2476Gi", podAnnotations(lowered)["envoy-infra.sjawhar.dev/max-file-store"], "a lower store rolls the pods")
 	require.Equal(t, withoutKeys(store(tableStoreGiB+1), storeMaxSizePath, maxFileStorePath),
 		withoutKeys(lowered, storeMaxSizePath, maxFileStorePath))
 

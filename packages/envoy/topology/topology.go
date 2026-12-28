@@ -66,7 +66,7 @@ const (
 	// ClickHouseNotificationsDurable is ClickHouse's durable pull consumer of Stream, which Stream's
 	// row declares with the configuration internal/bus.ClickHouseDurableConfig gives it.
 	ClickHouseNotificationsDurable = "clickhouse-notifications"
-	// MailboxStream is the stream of native mailbox copies and fences, a reserved row of the table.
+	// MailboxStream is the stream of session mail and of no other mail, a reserved row of the table.
 	MailboxStream = "ENVOY_MAILBOXES"
 
 	// InterestBucket holds each session's interests (internal/store).
@@ -128,7 +128,7 @@ const (
 // Version is the version of the table's rules, which every store's rendered configuration carries
 // under VersionMetadataKey. Each change of a row takes a new version and a new pinned rendering,
 // testdata/version-<Version>.json.
-const Version = "2"
+const Version = "3"
 
 // Replicas is the copies the table keeps of every store, on file storage.
 const Replicas = 3

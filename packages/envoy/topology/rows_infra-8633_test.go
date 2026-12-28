@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-var fanoutStreams = []string{"KV_envoy_fanout", "KV_envoy_fanout_liveness", "ENVOY_CONTROL", topology.Stream, "ENVOY_MAILBOXES"}
+var fanoutStreams = []string{"KV_envoy_fanout", "KV_envoy_fanout_liveness", "ENVOY_CONTROL", topology.Stream}
 
 var fanoutRows = fanoutStreams[:2]
 
@@ -196,39 +196,6 @@ const (
 	pastDay      = "dispatch://INFRA-8633/artifact/pastday-results-2026-12-23-md@v1"
 )
 
-// The count of the mailbox markers carries its sourced bounds beside the counts still owed, and
-// stays owed through those: R_ctx, R_rebuild and R_gap's restore part under at most 3 restores in
-// 72 hours, R_term under T ≤ 2 × 2 × n + 1, and mailboxes with A = 7,939, with c, the live
-// sessions, R_reg, R_gap's other parts and n owed. The breaks it catches are a bound left out or
-// unsourced, and a count read as resolved while a part is owed.
-func TestTheMailboxMarkerCountStatesItsSourcedBoundsAndStaysOwed(t *testing.T) {
-	t.Parallel()
-	const restores = "dispatch://INFRA-7052/comment/2dfd7dc7-4b7b-4b35-9375-488b98cf7ec9"
-	const markers = "mailbox markers `notifications.envoy.mailbox.session.<sid>.<ctx>`"
-	var count *topology.Number
-	for _, term := range rowNamed(t, topology.MailboxStream).Sizing.Terms {
-		if term.What == markers {
-			count = term.Count
-		}
-	}
-	if count == nil || count.Value != "" {
-		t.Fatalf("the %s count is %+v, want it owed", markers, count)
-	}
-	for _, part := range []string{
-		"at most 3 recovery events in 72 hours across ENVOY_NOTIFICATIONS and the context-record bucket together, storage's assumption (" + restores + ")",
-		"R_ctx ≤ 3 × 8 × mailboxes, R_rebuild ≤ 3 × mailboxes and R_gap's restore part ≤ 3 × mailboxes",
-		"R_term ≤ (T + 3) × mailboxes, with T ≤ 2 × 2 × n + 1 (" + fanoutBounds + ")",
-		"mailboxes, c × (the live sessions + A), with A = 7,939",
-		"waiting for c and the live sessions: INFRA-7049: c, the contexts of each session",
-		"R_reg, and R_gap's retention and repository_withheld parts",
-		"n, the envoy-listener Deployment's pod starts",
-	} {
-		if !strings.Contains(count.Owed, part) {
-			t.Errorf("the %s count owes %q, which lacks %q", markers, count.Owed, part)
-		}
-	}
-}
-
 func fanoutTermOf(stores []topology.Store, stream, what string) *topology.Term {
 	for _, store := range stores {
 		if store.Name() != stream || store.Sizing == nil {
@@ -247,16 +214,10 @@ const (
 	fanoutStateRow = "KV_" + topology.FanoutStateBucket
 	nonceKeys      = "nonce keys `nonce.<partition>.<copy id>`"
 	retirements    = "owners' retirement requests `notifications.envoy.retire.<partition>`"
-	sessionCopies  = "session copies `notifications.envoy.mailbox.session.<sid>.<ctx>`"
 	copyFences     = "copy-fence versions `notifications.envoy.fanout.owner.<partition>`"
 )
 
 func landedInputFaults(stores []topology.Store) []string {
-	copies := int64(142_682 + 574_786 + 650_662 + 16_236)
-	bodies := int64(270_349_463 + 1_252_156_273 + 2_548_095_734 + 17_184_700)
-	copySize := big.NewRat(bodies+copies*(6_843+65*8), copies).RatString()
-	count := func(term *topology.Term) *topology.Number { return term.Count }
-	size := func(term *topology.Term) *topology.Number { return &term.Size }
 	const absent = "A = 7,939"
 	const c = "C = 36 × 8 = 288"
 	fenceStores := []string{
@@ -267,30 +228,26 @@ func landedInputFaults(stores []topology.Store) []string {
 	var found []string
 	for _, row := range []struct {
 		stream, term string
-		number       func(*topology.Term) *topology.Number
 		value, lead  string
 		want         []string
 	}{
-		{fanoutStateRow, nonceKeys, count, strconv.Itoa(256 * 256 * 36 * 8), "", []string{"Batch = 256", c, pastDay}},
-		{fanoutStateRow, "purge markers of settled nonce keys", count, strconv.Itoa(256 * 7 * 256 * 36 * 8), "", []string{
+		{fanoutStateRow, nonceKeys, strconv.Itoa(256 * 256 * 36 * 8), "", []string{"Batch = 256", c, pastDay}},
+		{fanoutStateRow, "purge markers of settled nonce keys", strconv.Itoa(256 * 7 * 256 * 36 * 8), "", []string{
 			"M ≤ 7 checkpoint commits a partition makes in one second, while S ≤ 1,024 a second with no batch split (" + fanoutBounds + ")", c, pastDay,
 		}},
-		{topology.MailboxStream, sessionCopies, size, copySize, "", []string{"sender_notice, taken out", pastDay}},
-		{topology.MailboxStream, sessionCopies, count, "", "INFRA-7049", []string{fmt.Sprintf("Σ_f κ_f = %d ÷ 86400", copies), pastDay}},
-		{fanoutStateRow, "context states `context.<partition>.<sid>.<ctx>`", count, "", "INFRA-7049", []string{absent, pastDay}},
-		{fanoutStateRow, "the router's context views `routing.router.<sid>.<ctx>`", count, "", "INFRA-8633", []string{absent, pastDay}},
-		{topology.Stream, retirements, count, "", "INFRA-7049", []string{absent, pastDay}},
-		{topology.MailboxStream, "mailbox markers `notifications.envoy.mailbox.session.<sid>.<ctx>`", count, "", "INFRA-8633", []string{absent, pastDay}},
-		{topology.ControlStream, "partition 0's control-fence versions", count, "", "INFRA-8633", append([]string{"F × 48 h = 1968"}, fenceStores...)},
-		{topology.Stream, copyFences, count, "", "INFRA-8633", append([]string{"F × 72 h = 2952"}, fenceStores...)},
-		{topology.Stream, "the router's copy-fence versions notifications.envoy.fanout.owner.router", count, "", "INFRA-8633", append([]string{"F × 72 h = 2952"}, fenceStores...)},
+		{fanoutStateRow, "context states `context.<partition>.<sid>.<ctx>`", "", "INFRA-7049", []string{absent, pastDay}},
+		{fanoutStateRow, "the router's context views `routing.router.<sid>.<ctx>`", "", "INFRA-8633", []string{absent, pastDay}},
+		{topology.Stream, retirements, "", "INFRA-7049", []string{absent, pastDay}},
+		{topology.ControlStream, "partition 0's control-fence versions", "", "INFRA-8633", append([]string{"F × 48 h = 1968"}, fenceStores...)},
+		{topology.Stream, copyFences, "", "INFRA-8633", append([]string{"F × 72 h = 2952"}, fenceStores...)},
+		{topology.Stream, "the router's copy-fence versions notifications.envoy.fanout.owner.router", "", "INFRA-8633", append([]string{"F × 72 h = 2952"}, fenceStores...)},
 	} {
 		term := fanoutTermOf(stores, row.stream, row.term)
-		if term == nil || row.number(term) == nil {
-			found = append(found, fmt.Sprintf("%s states no %s", row.stream, row.term))
+		if term == nil || term.Count == nil {
+			found = append(found, fmt.Sprintf("%s states no count of %s", row.stream, row.term))
 			continue
 		}
-		n := row.number(term)
+		n := term.Count
 		text := n.Source
 		switch {
 		case row.value != "" && n.Value != row.value:
@@ -318,12 +275,11 @@ func landedInputFaults(stores []topology.Store) []string {
 
 // The fan-out counts whose inputs have landed state them with their sources. The measured day's
 // results resolve a partition's nonce keys, Batch × C = 256 × 36 × 8, and its purge markers, M ×
-// Batch × C with M ≤ 7, at P = 256, and a session copy's stored size, the mean (Σ_f β_f + Σ_f κ_f
-// × (6,843 + 65 × 8)) ÷ Σ_f κ_f over the day's agent, dispatch, github and slack copies; the counts
-// that still wait for c or the layout state A = 7,939 or Σ_f κ_f, and no row owes INFRA-8286 an
-// input. The fence counts, still owed through n, state F = 41 copy-fence versions a partition-hour,
-// INFRA-8633's cap at 77ea9a2164, and F × 48 h and F × 72 h. The breaks it catches are a landed
-// input left owed or unsourced, and a count still owed to INFRA-8286.
+// Batch × C with M ≤ 7, at P = 256; the counts that still wait for c or the layout state A = 7,939,
+// and no row owes INFRA-8286 an input. The fence counts, still owed through n, state F = 41
+// copy-fence versions a partition-hour, INFRA-8633's cap at 77ea9a2164, and F × 48 h and F × 72 h.
+// The breaks it catches are a landed input left owed or unsourced, and a count still owed to
+// INFRA-8286.
 func TestTheFanoutCountsStateTheirLandedInputs(t *testing.T) {
 	t.Parallel()
 	if found := landedInputFaults(topology.Declared()); len(found) > 0 {
@@ -335,16 +291,11 @@ func TestTheFanoutCountsStateTheirLandedInputs(t *testing.T) {
 	}{
 		{"the nonce keys' count owed again", fanoutStateRow, nonceKeys, topology.Number{Owed: "INFRA-8286: the largest session-recipient count of a source"}},
 		{"the retirement requests' count owed to INFRA-8286 again", topology.Stream, retirements, topology.Number{Owed: "INFRA-8286: A, the absent population"}},
-		{"a session copy's size owed again", topology.MailboxStream, sessionCopies, topology.Number{Owed: "INFRA-8286: β_f, each subject family's body bytes copied to session recipients a second"}},
 		{"F owed again in the copy-fence versions", topology.Stream, copyFences, topology.Number{Owed: "INFRA-8633: n, the envoy-listener Deployment's pod starts in its busiest 72 hours of the last 30 days, and F, the largest count of a partition's copy-fence stores other than refreshes and takeovers in one run, divided by that run's length in hours, which the deciding run's report measures at each tested count"}},
 	} {
 		stores := topology.Declared()
 		term := fanoutTermOf(stores, control.stream, control.term)
-		if control.term == sessionCopies {
-			term.Size = control.owed
-		} else {
-			term.Count = &control.owed
-		}
+		term.Count = &control.owed
 		if found := landedInputFaults(stores); !slices.ContainsFunc(found, func(fault string) bool { return strings.Contains(fault, control.term) }) {
 			t.Errorf("control: with %s the check finds %q, nothing of the %s", control.name, found, control.term)
 		}

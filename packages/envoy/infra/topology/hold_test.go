@@ -133,6 +133,7 @@ func applyHoldsTheReservedRows(t *testing.T, h *commandHub) {
 		`ENVOY_NOTIFICATIONS subjects "notifications.envoy.brokerwake.>"`,
 		`ENVOY_NOTIFICATIONS subjects "notifications.envoy.notice.>"`,
 		fmt.Sprintf("ENVOY_NOTIFICATIONS max_msg_size at least %d", 87_791+topology.FastBatchRequestInfoHeaderMaxBytes),
+		fmt.Sprintf("ENVOY_MAILBOXES max_msg_size at least %d", 93_114+topology.RequestInfoHeaderMaxBytes),
 	}, owedFields(stdout.String()))
 	read = readRecordOf(t, record)
 	require.Equal(t, "passed", read.result)

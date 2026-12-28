@@ -55,7 +55,7 @@ func TestApplyProvisionsEachStoreOnAHubOfThree(t *testing.T) {
 		{"a consumer is made only once its stream's replicas are assigned and current", applyMakesAConsumerOnlyOnceItsStreamsReplicasAreAssignedAndCurrent},
 		{"a copied bucket an older create made is stamped, its refused limit kept", applyStampsACopiedBucketAnOlderCreateMadeAndKeepsOnlyItsRefusedLimit},
 		{"a reserved row's absent stream is made where nothing withholds it", applyMakesAReservedRowsAbsentStreamNothingWithholds},
-		{"ENVOY_MAILBOXES is made at a fixture capacity", applyMakesTheMailboxStreamAtAFixtureCapacity},
+		{"ENVOY_MAILBOXES is made at a fixture max_msg_size", applyMakesTheMailboxStreamAtAFixtureMaxMsgSize},
 		{"the listener's ensure leaves the first-created notification stream as its row", theListenersEnsureLeavesTheFirstCreatedNotificationStreamAsItsRow},
 	})
 }

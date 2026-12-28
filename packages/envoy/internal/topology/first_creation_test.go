@@ -8,7 +8,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -102,15 +101,12 @@ func applyMakesAReservedRowsAbsentStreamNothingWithholds(t *testing.T, h *hub) {
 	}
 }
 
-// ENVOY_MAILBOXES' row, at a fixture capacity in place of the counts its owners owe and at a fixture
-// max_msg_size of its own, since the role service's growth term of it is owed too, so that
-// ENVOY_NOTIFICATIONS' fixture value would not give it one, takes the same first creation where
-// nothing withholds its one capture: the stream is made with its republish, its per-message TTLs and
-// its denied purge, and Check then finds no difference. The table's own row,
-// whose byte limit and max_msg_size wait for those inputs, is never made and never asked about:
-// Apply owes it as unresolved. The breaks it catches are a first creation that asks nothing, a
-// republish Check cannot match, and an unresolved reserved row made.
-func applyMakesTheMailboxStreamAtAFixtureCapacity(t *testing.T, h *hub) {
+// ENVOY_MAILBOXES' row, at a fixture max_msg_size in place of the one it waits for, takes the same
+// first creation where nothing withholds its two captures, and Check then finds no difference. The
+// table's own row is never made and never asked about: Apply owes it as unresolved. The breaks it
+// catches are a first creation that asks nothing, a setting of the row Check cannot match, and an
+// unresolved reserved row made.
+func applyMakesTheMailboxStreamAtAFixtureMaxMsgSize(t *testing.T, h *hub) {
 	row := rowNamed(t, topology.MailboxStream)
 	var asked withholding
 	changes, err := reconcile.Apply(testwait.Context(t), h.api, []topology.Store{row}, reconcile.Options{Hold: true, BeforeCut: true, Withheld: asked.why})
@@ -118,26 +114,28 @@ func applyMakesTheMailboxStreamAtAFixtureCapacity(t *testing.T, h *hub) {
 		t.Fatalf("apply of the unresolved row returned %v (%v), asking Withheld about %v; want it owed as unresolved and Withheld asked nothing", changes, err, asked.asked)
 	}
 	if _, there := (&single{admin: h.admin}).streamConfig(t, topology.MailboxStream); there {
-		t.Fatal("apply made ENVOY_MAILBOXES while its byte limit waits")
+		t.Fatal("apply made ENVOY_MAILBOXES while its max_msg_size waits")
 	}
 	fixture := atFixtureMsgSize(row)
-	stream := *fixture.Stream
-	stream.MaxBytes = 64 << 20
-	fixture.Stream = &stream
 	changes, err = reconcile.Apply(testwait.Context(t), h.api, []topology.Store{fixture}, reconcile.Options{Hold: true, BeforeCut: true, Withheld: asked.why})
 	if err != nil || !slices.Equal(changes, []reconcile.Change{{Stream: topology.MailboxStream}}) {
 		t.Fatalf("apply returned %v (%v), want ENVOY_MAILBOXES made", changes, err)
 	}
-	if len(asked.asked) != 1 || !slices.Equal(asked.asked[0], []string{"notifications.envoy.mailbox.>"}) {
-		t.Fatalf("Withheld was asked about %v, want ENVOY_MAILBOXES' one capture once", asked.asked)
-	}
-	config, _ := (&single{admin: h.admin}).streamConfig(t, topology.MailboxStream)
-	if config.RePublish == nil || config.RePublish.Source != "notifications.envoy.mailbox.session.>" || config.RePublish.Destination != "envoy.live.session.>" ||
-		!config.AllowMsgTTL || !config.DenyPurge || config.Duplicates != 72*time.Hour {
-		t.Fatalf("ENVOY_MAILBOXES was made as %+v, want its row's republish, per-message TTLs, denied purge and 72-hour window", config)
+	if len(asked.asked) != 1 || !slices.Equal(asked.asked[0], []string{"notifications.envoy.mailbox.session.>", "notifications.envoy.mailbox.hold.barrier"}) {
+		t.Fatalf("Withheld was asked about %v, want ENVOY_MAILBOXES' two captures once", asked.asked)
 	}
 	if differences, err := reconcile.Check(testwait.Context(t), h.api, []topology.Store{fixture}, nil); err != nil || len(differences) != 0 {
 		t.Fatalf("after the first creation Check finds %v (%v), want nothing", differences, err)
+	}
+	held := h.rawConfig(t, "$JS.API.STREAM.INFO."+topology.MailboxStream)
+	for key, want := range map[string]string{
+		"max_age": "259200000000000", "duplicate_window": "120000000000", "max_msgs": "-1", "max_bytes": "180000653312", "discard": `"new"`,
+		"allow_atomic": "true", "allow_direct": "false", "deny_purge": "false", "allow_msg_ttl": "false",
+		"republish": `{"src":"notifications.envoy.mailbox.session.\u003e","dest":"envoy.live.session.\u003e"}`,
+	} {
+		if got := string(held[key]); got != want {
+			t.Errorf("ENVOY_MAILBOXES was made with %s %s, want %s", key, got, want)
+		}
 	}
 }
 

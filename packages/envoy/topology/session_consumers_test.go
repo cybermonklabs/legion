@@ -46,7 +46,7 @@ func TestTheSessionConsumersRowTakesAThirtyDayKeyTTL(t *testing.T) {
 		t.Fatalf("per-message TTL declarations break the rule: %v", faults)
 	}
 	sessions := "KV_" + topology.SessionConsumersBucket
-	if want := []string{topology.MailboxStream, "KV_" + topology.FanoutStateBucket, sessions}; !slices.Equal(declared, want) {
+	if want := []string{"KV_" + topology.FanoutStateBucket, sessions}; !slices.Equal(declared, want) {
 		t.Fatalf("the rows that take a per-message TTL are %v, want %v", declared, want)
 	}
 	keyTTL := bus.KnownSessionBucketMaxAge

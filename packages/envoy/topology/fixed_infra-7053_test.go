@@ -32,8 +32,9 @@ func mailboxRow(t *testing.T) topology.Store {
 	return topology.Store{}
 }
 
-// ENVOY_MAILBOXES' row keeps the native fixed settings, is reserved, takes atomic batch publishes,
-// and declares no byte limit while a count of fan-out's part of its input is owed.
+// ENVOY_MAILBOXES' row is session mail's alone, and only its max_msg_size waits for an input.
+// nats-server refuses an update that turns allow_msg_ttl or deny_purge off again, so a row that sets
+// either is wrong for good once a stack has made the stream.
 func TestTheMailboxRowKeepsItsFixedSettings(t *testing.T) {
 	t.Parallel()
 	store := mailboxRow(t)
@@ -41,15 +42,15 @@ func TestTheMailboxRowKeepsItsFixedSettings(t *testing.T) {
 		t.Fatalf("incomplete mailbox row: %+v", store)
 	}
 	want := nats.StreamConfig{
-		Name:        "ENVOY_MAILBOXES",
-		Subjects:    []string{"notifications.envoy.mailbox.>"},
-		Retention:   nats.LimitsPolicy,
-		Discard:     nats.DiscardNew,
-		Storage:     nats.FileStorage,
-		Replicas:    3,
-		Duplicates:  72 * time.Hour,
-		AllowMsgTTL: true,
-		DenyPurge:   true,
+		Name:       "ENVOY_MAILBOXES",
+		Subjects:   []string{"notifications.envoy.mailbox.session.>", "notifications.envoy.mailbox.hold.barrier"},
+		Retention:  nats.LimitsPolicy,
+		MaxBytes:   171_662 << 20,
+		Discard:    nats.DiscardNew,
+		MaxAge:     72 * time.Hour,
+		Storage:    nats.FileStorage,
+		Replicas:   3,
+		Duplicates: 2 * time.Minute,
 		RePublish: &nats.RePublish{
 			Source:      "notifications.envoy.mailbox.session.>",
 			Destination: "envoy.live.session.>",
@@ -59,12 +60,12 @@ func TestTheMailboxRowKeepsItsFixedSettings(t *testing.T) {
 		t.Fatalf("mailbox row settings = %+v, want %+v", store.Stream, want)
 	}
 	want.Metadata = map[string]string{topology.VersionMetadataKey: topology.Version, topology.InputsMetadataKey: topology.InputsDigest(topology.DefaultInputs())}
-	wire := topology.WireConfig{StreamConfig: want}
+	wire := topology.WireConfig{StreamConfig: want, AllowAtomicPublish: true}
 	if got := store.CreateConfig(); !reflect.DeepEqual(got, wire) {
 		t.Fatalf("mailbox create = %+v, want %+v", got, wire)
 	}
-	if !store.Unresolved() || len(store.Owed()) == 0 || store.Sizing == nil {
-		t.Fatalf("the mailbox row reads resolved (%t) owing %v, want it unresolved while fan-out's counts are owed", !store.Unresolved(), store.Owed())
+	if owed := store.Owed(); len(owed) != 0 || store.MaxMsgSizeOwed == nil || !store.Unresolved() {
+		t.Fatalf("the mailbox row owes %v and the max_msg_size %+v, want its max_msg_size alone owed and the row unresolved", owed, store.MaxMsgSizeOwed)
 	}
 }
 

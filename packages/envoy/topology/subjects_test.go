@@ -19,7 +19,7 @@ func TestEachStoreTakesItsR2SubjectCount(t *testing.T) {
 		owed        bool
 	}{
 		topology.Stream:                          {"1496200", "ten times", false},
-		topology.MailboxStream:                   {"806", "stated terms count", true},
+		topology.MailboxStream:                   {"85220", "one subject for each session", false},
 		topology.ControlStream:                   {"5760", "stated terms count", true},
 		"KV_" + topology.DPoPProofBucket:         {"92310", "rates write in their hold", false},
 		"KV_" + topology.LegionAgentBucket:       {"0", "ten times", false},

@@ -117,7 +117,7 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `syncAlways` | `false` | `true` sets JetStream's `sync_interval: always` on every server: each replicated store's Raft log syncs every write to disk, the leader's before it sends it and a follower's before it answers, so an acknowledged write is on disk on two of the three servers and survives one server's OS or VM failure. It slows every write. `false` renders no `sync_interval`, and nats-server keeps its default, a sync every 2 minutes, which covers only a process crash. A change restarts the hub pods one at a time (see above). |
 | `diskSizeGb` | see [Sizing](#sizing) | Each hub pod's claim, in whole GiB, above `maxFileStoreGb`. It is the StatefulSet's claim template: [The protected StatefulSet](#the-protected-statefulset) says how to grow it. |
 | `storageClassName` | the cluster's default class | The claims' StorageClass, a DNS subdomain. |
-| `natsCpu`, `natsMemory` | `1` and `2Gi`; with `streamMaxBytes`, `natsMemory` defaults to the memory floor (see [Sizing](#sizing)), 85Gi at today's table, which Autopilot runs only with `natsCpu` of at least `13006m`, 14 in whole CPUs | nats-server's container size, Kubernetes quantities, each rendered as both its request and its limit. |
+| `natsCpu`, `natsMemory` | `1` and `2Gi`; with `streamMaxBytes`, `natsMemory` defaults to the memory floor (see [Sizing](#sizing)), 86Gi at today's table, which Autopilot runs only with `natsCpu` of at least `13160m`, 14 in whole CPUs | nats-server's container size, Kubernetes quantities, each rendered as both its request and its limit. |
 | `priorityClassName` | none | The name, a DNS subdomain, of an existing PriorityClass that every pod of the component names, hub pods, tailnet hosts and the listener pod alike. The component reads the class and never creates it. |
 | `clientNamespaces` | required | The namespaces admitted to NATS's client port, 4222: at least one, each a DNS label, none repeated. |
 | `monitorNamespaces` | none | The namespaces admitted to NATS's monitoring port, 8222, with the same rules. Without one, no namespace is. Refused beside `privateProjects`: the port answers `/connz`, `/subsz` and `/jsz` with no authentication, naming every client's subjects, connections and consumers, a private project's among them. No reader needs it then: the kubelet probes from the pod's own node, which the NetworkPolicy does not fence; the exporter in each pod reads `localhost:8222`; `kubectl port-forward` and `exec` go through the API server; and Managed Prometheus reads the exporter's port. |
@@ -700,12 +700,11 @@ other 144 holds the table counts in 72 hours, since what a returned raise admitt
 until it ages out. A term the table still owes counts at the least the spec or the table states:
 a row whose byte limit is a placeholder, none yet or the 64 MiB floor, below what its stated terms
 hold counts at the limit those terms give (`topology.Store.StatedLimit`: their bytes at ten times
-÷ 0.5, the table's rule, rounded up to a MiB), today `KV_envoy_fanout` at 157,049,421,824 B,
-`ENVOY_CONTROL` at 618,659,840 B and
-`ENVOY_MAILBOXES` at 1,048,576 B; and P_src_max and a raising hold's W count at 15,931,738,800 B,
+÷ 0.5, the table's rule, rounded up to a MiB), today `KV_envoy_fanout` at 157,049,421,824 B and
+`ENVOY_CONTROL` at 618,659,840 B; and P_src_max and a raising hold's W count at 15,931,738,800 B,
 8 × 21,690 heads × 91,815 B (4,608 B of each the `Nats-Stream-Source` header), while the table
 holds no `KV_envoy_context_records` row. N is then a lower bound, and a hub that holds it has not
-shown that it fits. At today's table N is 2,291.59 GiB.
+shown that it fits. At today's table N is 2,475.99 GiB.
 
 - An explicit `maxFileStoreGb` below N is refused, with or without `streamMaxBytes`; nothing above
   N is refused.
@@ -714,46 +713,50 @@ shown that it fits. At today's table N is 2,291.59 GiB.
   `maxFileStoreGb` + 1, so the filesystem's own overhead never fills the claim before JetStream's
   limit holds.
 
-With `streamMaxBytes` L, the memory floor counts three parts against nats-server's `GOMEMLIMIT`,
-each cost the largest heap rise of any of three nats-server 2.15.4 servers: the stream's message
-ids for its duplicate window, L ÷ the mean message size of 1,682,300 / 809 bytes (sjawhar/legion#2362,
-"Sizing of ENVOY_STREAM_MAX_BYTES"), at 539,932,264 / 2,064,165 = 261.57 bytes each for ids of 127
-bytes, the longest the listener writes, where 36-byte ids took 166.42
+With `streamMaxBytes` L, the memory floor counts four parts against nats-server's `GOMEMLIMIT`,
+the first two each at the largest heap rise of any of three nats-server 2.15.4 servers: the
+stream's message ids for its duplicate window, L ÷ the mean message size of 1,682,300 / 809 bytes
+(sjawhar/legion#2362, "Sizing of ENVOY_STREAM_MAX_BYTES"), at 539,932,264 / 2,064,165 = 261.57
+bytes each for ids of 127 bytes, the longest the listener writes, where 36-byte ids took 166.42
 (dispatch://INFRA-7052/artifact/storage-v-memory-127-byte-ids-20261227-tar-gz); the subject index of
 every store `topology.Declared()` declares, its subject count at 512,179,135 / 1,600,000 = 320.11
-bytes an entry (dispatch://INFRA-7052/artifact/storage-v-memory-evidence-20261224-tar-gz); and the
-idle memory, 38,486,016 bytes, a three-server JetStream cluster's resident memory once formed.
+bytes an entry (dispatch://INFRA-7052/artifact/storage-v-memory-evidence-20261224-tar-gz); the open
+atomic batches of `ENVOY_MAILBOXES`, 200 MiB, since a stream with three copies keeps a batch in
+memory until it is complete, and nats-server takes at most 50 open batches on a stream, each of at
+most 4 MiB from fan-out; and the idle memory, 38,486,016 bytes, a three-server JetStream cluster's
+resident memory once formed.
 
 A store's subject count (`topology.Store.SubjectCount`) is the first of these that applies: its
 message-count limit (`ENVOY_INTAKE_DELIVERIES`, 1,600,000); the count its row states
-(`ENVOY_CI_EVENTS`, 12,120: the CI census model's 404 repositories × 3 event kinds, at ten times);
-for a store production holds, ten times its measured subject count, or the messages its Sizing's
-rates write in their hold at ten times where that is larger (`KV_envoy_dpop_proofs`, 92,310); and
+(`ENVOY_CI_EVENTS`, 12,120: the CI census model's 404 repositories × 3 event kinds, at ten times;
+`ENVOY_MAILBOXES`, 85,220: one for each session seen in 72 hours, at ten times); for a store
+production holds, ten times its measured subject count, or the messages its Sizing's rates write in
+their hold at ten times where that is larger (`KV_envoy_dpop_proofs`, 92,310); and
 for a new store, its byte limit ÷ the mean size of the messages its Sizing counts
 (`KV_envoy_ci_evidence`, 15,099,203). A row whose input is owed counts the messages its stated
 terms count where its byte limit is a placeholder below them (`KV_envoy_fanout`, 151,001,859),
 else its byte limit ÷ their mean size, and is named owed. At today's table the stores hold
-174,023,207 subjects, five of the counts owed.
+174,107,621 subjects, four of the counts owed.
 
 - `natsMemory` holds F = (L ÷ the mean message size × 261.57 bytes + the subject counts × 320.11
-  bytes + the idle memory + 2,271 MiB) ÷ 0.7, where 2,271 MiB is the most memory measured outside
-  nats-server's heap: ⌈F⌉ in whole Gi by default, never below `2Gi`, and a value below F is
+  bytes + 200 MiB + the idle memory + 2,271 MiB) ÷ 0.7, where 2,271 MiB is the most memory measured
+  outside nats-server's heap: ⌈F⌉ in whole Gi by default, never below `2Gi`, and a value below F is
   refused. While a count is owed, F is a lower bound, and the refusal names each owed count.
 
 For `streamMaxBytes: 44023414784` (41 GiB), below `ENVOY_NOTIFICATIONS`' declared 109,947,387,904 B,
-`maxFileStoreGb` is ⌈N⌉ = 2292 and `diskSizeGb` ⌈2292 / 0.9⌉ = 2547. The stream holds about 21.17
+`maxFileStoreGb` is ⌈N⌉ = 2476 and `diskSizeGb` ⌈2476 / 0.9⌉ = 2752. The stream holds about 21.17
 million messages at that limit, whose ids take about 5.16 GiB, and the subject index takes about
-51.88 GiB, so with the idle memory and the 2,271 MiB, over 0.7, F is 84.71 GiB, rounded up.
-`natsMemory` is `85Gi` by default, and Autopilot runs that only with `natsCpu` of at least
-`13006m`, 14 in whole CPUs. F is above the 32 GiB each server of the clustered hub runs with
+51.91 GiB, so with the open batches, the idle memory and the 2,271 MiB, over 0.7, F is 85.02 GiB,
+rounded up. `natsMemory` is `86Gi` by default, and Autopilot runs that only with `natsCpu` of at
+least `13160m`, 14 in whole CPUs. F is above the 32 GiB each server of the clustered hub runs with
 ([R9](dispatch://INFRA-7052/spec#b-storage-headroom)), so production's inputs today,
-`natsMemory: 5Gi` on 1 CPU, are refused: `natsMemory "5Gi" is below the 84.71 GiB that
+`natsMemory: 5Gi` on 1 CPU, are refused: `natsMemory "5Gi" is below the 85.02 GiB that
 streamMaxBytes 44023414784 and the topology table need`, with the costs, the 32 GiB servers and
-the five owed counts.
+the four owed counts.
 
 Without `streamMaxBytes`, nats-server runs with `GOMEMLIMIT` at ⌊80%⌋ of `natsMemory`, in whole
 MiB, as the chart's README recommends: `1638MiB` for `2Gi`. With `streamMaxBytes`, it runs with
-`GOMEMLIMIT` at ⌊70% of `natsMemory` − 2,271 MiB⌋, in whole MiB: `58657MiB` for `85Gi`. The
+`GOMEMLIMIT` at ⌊70% of `natsMemory` − 2,271 MiB⌋, in whole MiB: `59373MiB` for `86Gi`. The
 2,271 MiB leaves room for the memory outside the heap, so resident memory stays at or under 70% of
 the container's limit. On nats-server 2.15.4 at 32 GiB, resident memory peaked at 24,301 to 24,942
 MiB with `GOMEMLIMIT` at 26,214 MiB, the 80% rule, above 70% (22,937 MiB); with 20,666 MiB, the
@@ -762,7 +765,7 @@ MiB with `GOMEMLIMIT` at 26,214 MiB, the 80% rule, above 70% (22,937 MiB); with 
 Without `GOMEMLIMIT` the Go runtime lets the heap grow to about twice its live size before it
 collects, so a live duplicate map and subject index could reach the container's limit and have it
 OOM-killed; with it the runtime collects before the heap reaches the limit, which is why F is the
-`natsMemory` at which `GOMEMLIMIT` equals the three parts.
+`natsMemory` at which `GOMEMLIMIT` equals the four parts.
 
 Autopilot sizes a pod by its containers' sum, so the component holds each pod to Autopilot's
 general-purpose bounds for a pod with neither pod anti-affinity nor the safe-to-evict annotation,

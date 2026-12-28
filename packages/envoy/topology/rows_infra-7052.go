@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -17,6 +16,10 @@ const notificationRetention = 72 * time.Hour
 const notificationMaxConsumers = 24_000
 
 const notificationMaxBytes = 104_854 << 20
+
+const mailboxRetention = 72 * time.Hour
+
+const mailboxMaxBytes = 171_662 << 20
 
 const controlRetention = 48 * time.Hour
 
@@ -39,6 +42,7 @@ const (
 	brokerWakeCaptures   = "notifications.envoy.brokerwake.>"
 	noticeCaptures       = "notifications.envoy.notice.>"
 	notificationsBarrier = "notifications.envoy.hold.barrier"
+	mailboxBarrier       = "notifications.envoy.mailbox.hold.barrier"
 )
 
 func notificationSubjects() []string {
@@ -164,20 +168,12 @@ func legionTasksSizing() *Sizing {
 // minutes, 144, and R1's raising holds, n_r = 3.
 const holdsIn72Hours = 72*2 + 3
 
-func streamHoldBarriers(stream, subject string, header []string) Term {
-	headerBytes, headerText := 0, ""
-	if len(header) > 0 {
-		headerBytes = len("NATS/1.0\r\n") + len("\r\n")
-		for _, line := range header {
-			headerBytes += len(line) + len("\r\n")
-		}
-		headerText = ", with the header " + strings.Join(header, ", ")
-	}
+func streamHoldBarriers(stream, subject string) Term {
 	return Term{
 		What: "the hold barriers " + subject,
 		Size: Number{
-			Value:  strconv.Itoa(StoredRecordBytes(len(subject), headerBytes, 22)),
-			Source: "the writer hold's barrier on " + stream + " (dispatch://INFRA-7052/spec, \"What each decision rests on\", the floor rule; internal/holdrecord Barrier): a put on " + subject + " of the 22-character nuid hold id" + headerText + ", in nats-server 2.15.3's file store record (StoredRecordBytes)",
+			Value:  strconv.Itoa(StoredRecordBytes(len(subject), 0, 22)),
+			Source: "the writer hold's barrier on " + stream + " (dispatch://INFRA-7052/spec, \"What each decision rests on\", the floor rule; internal/holdrecord Barrier): a put on " + subject + " of the 22-character nuid hold id, in nats-server 2.15.3's file store record (StoredRecordBytes)",
 		},
 		Count: &Number{
 			Value:  strconv.Itoa(2 * holdsIn72Hours),
@@ -188,7 +184,7 @@ func streamHoldBarriers(stream, subject string, header []string) Term {
 
 func notificationSizing() *Sizing {
 	return &Sizing{
-		Terms:  append(append(fanoutRowTerms(Stream), catchupOldPairTerms()...), streamHoldBarriers(Stream, notificationsBarrier, nil)),
+		Terms:  append(append(fanoutRowTerms(Stream), catchupOldPairTerms()...), streamHoldBarriers(Stream, notificationsBarrier)),
 		Source: "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\": catch-up's old pair, notifications.envoy.catchup.visibility and notifications.envoy.catchup.witness, at INFRA-8632's rates until the change that drops it, fan-out's parts at dispatch://INFRA-8633's rows (legion/INFRA-8633.storage-rows at 77eb8dfd), and the hold barriers (R1); the row's byte limit is its measured bytes' while a number of this input is owed",
 	}
 }
@@ -201,11 +197,27 @@ func controlSizing() *Sizing {
 }
 
 func mailboxSizing() *Sizing {
+	const load = "160 session copies a second at ten times today's load, by sender and type (dispatch://INFRA-8632/artifact/log-composition-md), less the second copy of an issue event: about 35 million copies and 90 GB in 72 hours, for copies without `github_body` (dispatch://INFRA-7053/comment/fac743b7-a474-4146-9389-6103e84be18d); calculated, since nobody has counted either in sessions"
 	return &Sizing{
-		Terms: append(fanoutRowTerms(MailboxStream),
-			streamHoldBarriers(MailboxStream, "notifications.envoy.mailbox.hold.barrier", []string{"Nats-TTL: " + (72 * time.Hour).String()}),
-		),
-		Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): fan-out's sourced upper bound, its marker part 10 × (R_reg + R_ctx + R_rebuild + R_term + R_gap) × (6,843 + 65 × cap) bytes over 72 hours beside its session-copy part, at dispatch://INFRA-8633's rows (legion/INFRA-8633.storage-rows at 77eb8dfd), and the hold barriers; the role service's copies are no input of this stream; the row declares no byte limit while a count of it is owed, so no apply makes the stream",
+		Terms: []Term{
+			{
+				What: "session copies `notifications.envoy.mailbox.session.<sid>.<ctx>`",
+				Size: Number{Value: "18000/7", Source: "the mean stored copy, 90,000,000,000 ÷ 35,000,000 B, of " + load},
+				Rate: &Rate{Number: Number{Value: "35000000/259200", Source: "35,000,000 copies in 72 hours, of " + load}, Basis: TenTimes},
+				Hold: &Number{Value: strconv.Itoa(int(mailboxRetention / time.Second)), Source: "ENVOY_MAILBOXES' age, " + mailboxRetention.String() + ", which alone removes a copy, read or not (its row's MaxAge)"},
+			},
+			streamHoldBarriers(MailboxStream, mailboxBarrier),
+		},
+		Source: "dispatch://INFRA-7052/spec#b-storage-bytes (R1): twice the copies of 72 hours at ten times the load of the sessions that the stream serves, 180 GB once every session has moved, and the hold barriers",
+	}
+}
+
+// mailboxSubjects is one subject for each session: the index keeps a session's subject while a copy
+// of it is stored, so an ended session counts for the stream's age, as the sessions of 72 hours do.
+func mailboxSubjects() *Number {
+	return &Number{
+		Value:  "85220",
+		Source: "dispatch://INFRA-7052/spec#b-storage-memory (R2): one subject for each session, 10 × 8,522, the sessions seen in the 72 hours before 2026-12-23T23:55Z (dispatch://INFRA-8633/spec@v96, \"The absent population\")",
 	}
 }
 
@@ -286,29 +298,31 @@ func rowsINFRA7052() []Store {
 		notifications,
 		{
 			Stream: &nats.StreamConfig{
-				Name:        MailboxStream,
-				Subjects:    []string{"notifications.envoy.mailbox.>"},
-				Retention:   nats.LimitsPolicy,
-				MaxMsgSize:  mailboxMsgSize,
-				Discard:     nats.DiscardNew,
-				Storage:     nats.FileStorage,
-				Replicas:    Replicas,
-				Duplicates:  72 * time.Hour,
-				AllowMsgTTL: true,
-				DenyPurge:   true,
+				Name:       MailboxStream,
+				Subjects:   []string{"notifications.envoy.mailbox.session.>", mailboxBarrier},
+				Retention:  nats.LimitsPolicy,
+				MaxBytes:   mailboxMaxBytes,
+				MaxMsgSize: mailboxMsgSize,
+				Discard:    nats.DiscardNew,
+				MaxAge:     mailboxRetention,
+				Storage:    nats.FileStorage,
+				Replicas:   Replicas,
+				Duplicates: 2 * time.Minute,
 				RePublish: &nats.RePublish{
 					Source:      "notifications.envoy.mailbox.session.>",
 					Destination: "envoy.live.session.>",
 				},
 			},
+			AllowAtomic:    true,
 			Reserved:       true,
 			Owner:          "INFRA-7052",
-			Writer:         "native fan-out and role-mail services",
-			WriteRule:      "session and role mailbox copies and writer fences; Nats-TTL controls expiry, the role service deletes settled or compacted role copies and old writer-fence versions, and fan-out deletes older mailbox-fence versions",
+			Writer:         "native fan-out, and the held operator, which puts the hold's barrier",
+			WriteRule:      "each session's copies in atomic batches on the condition of its last copy, and the hold's barrier, a plain put; a message leaves only by the 72-hour age, since none carries a Nats-TTL, and a full stream refuses a new one (discard new)",
 			BackedUp:       true,
 			Sizing:         mailboxSizing(),
+			Subjects:       mailboxSubjects(),
 			MaxMsgSizeOwed: mailboxMsgSizeOwed,
-			Source:         "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\": ENVOY_MAILBOXES' duplicate window of exactly 72 hours and the republish of notifications.envoy.mailbox.session.> to envoy.live.session.>; dispatch://INFRA-7053/spec v39 (Shared identities/subjects, Fan-out storage and recovery, Role mail); direct reads off, purge denied and backup from dispatch://INFRA-7053/comment/1b2b81a3-51de-4b23-91b5-35a44c74c8a8; max_msg_size the source limit plus the growth of fan-out's copy",
+			Source:         "dispatch://INFRA-7052/spec, \"Behavioral contract of the shared stream rows\", ENVOY_MAILBOXES: session mail's subjects and the hold's barrier, the republish of notifications.envoy.mailbox.session.> to envoy.live.session.>, max_age 72 hours, allow_atomic true, nats-server's default duplicate window of 2 minutes, and no allow_msg_ttl and no deny_purge, neither of which nats-server lets an update turn off again (dispatch://INFRA-7052/comment/eed906e2-d375-4f2a-afce-ce2c0ca62f4f); direct reads off and backup from dispatch://INFRA-7053/comment/1b2b81a3-51de-4b23-91b5-35a44c74c8a8; max_msg_size the source limit plus the growth of fan-out's copy",
 		},
 		{
 			Stream: &nats.StreamConfig{
