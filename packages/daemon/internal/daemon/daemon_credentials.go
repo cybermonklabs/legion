@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type credentials struct {
@@ -401,8 +402,8 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 	lookup := credential.publisher(cfg.EnvoyURL).RoleHolder
 	var answer listenerLookup
 	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
-		holder, _, err := lookup(ctx, string(claim.ControllerToken(project)))
-		answer.holder = holder
+		holder, err := lookup(ctx, string(claim.ControllerToken(project)))
+		answer.holder = holder.Session
 		if refused := (*notify.RoleLookupRefused)(nil); errors.As(err, &refused) && fault.EnvoyBootLookup(refused.Status) == nil {
 			answer.fault = refused
 			return nil
@@ -430,6 +431,14 @@ func listenerUnanswered(err error) bool {
 	var refused *notify.RoleLookupRefused
 	var unreadable *notify.UnreadableRoleLookup
 	return !errors.As(err, &refused) && !errors.As(err, &unreadable) && tradeTransient(err)
+}
+
+func (p plan) roles(envoyURL string, pool *store.Pool, log *slog.Logger) notify.Roles {
+	side := p.roleSide
+	if side == nil {
+		side = p.listener.publisher(envoyURL)
+	}
+	return epochKeeper{Roles: side, pool: pool, log: log}
 }
 
 func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
