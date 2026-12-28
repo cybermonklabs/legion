@@ -19,3 +19,12 @@ func profileWriteOp(t *testing.T, d neighbourDatabase, op string) neighbourWrite
 }
 
 func nearRel(a, b float64) bool { return math.Abs(a-b) <= 1e-6*max(1, math.Abs(b)) }
+
+func nearNeighbourMinutes(got, want neighbourMinutes) bool {
+	for m := range got {
+		if !nearRel(got[m], want[m]) {
+			return false
+		}
+	}
+	return true
+}

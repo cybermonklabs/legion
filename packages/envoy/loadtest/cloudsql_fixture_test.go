@@ -63,7 +63,7 @@ func cloudsqlLabeledAnswer(metric, label string, series map[string][]cloudsqlPoi
 		if i > 0 {
 			b.WriteString(",")
 		}
-		fmt.Fprintf(&b, `{"metric":{"type":%q,"labels":{%q:%q}},"resource":{"type":"cloudsql_database","labels":{"database_id":%q}},"metricKind":"GAUGE","valueType":"DOUBLE","points":[`,
+		fmt.Fprintf(&b, `{"metric":{"type":%q,"labels":{%q:%q}},"resource":{"type":"cloudsql_database","labels":{"database_id":%q}},"metricKind":"DELTA","valueType":"DOUBLE","points":[`,
 			metric, label, value, cloudsqlDatabaseID(cloudsqlTestProject, cloudsqlTestInstance))
 		for j, p := range series[value] {
 			if j > 0 {

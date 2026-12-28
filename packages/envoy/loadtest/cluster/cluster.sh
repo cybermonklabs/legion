@@ -1321,7 +1321,8 @@
 #   cluster.sh calibrate --namespace NS --instance-part PART --delete-after TIME --tier TIER
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP --neighbour-profile FILE --neighbour-schema FILE --profile-wait D
-#                  [--warmup D] [--neighbour-conns N] [--keep-instance] <up's flags but the database's and --mix>
+#                  [--warmup D] [--neighbour-conns N] [--alone-minutes N] [--keep-instance]
+#                  <up's flags but the database's and --mix>
 #       The neighbour load's calibration alone on a scratch instance of its own, as one Job (run-job),
 #       each step timed in calibrate.json: the tool's create from PART at --tier, one of production's
 #       series (db-custom-32-212992, db-custom-48-319488, db-custom-64-425984 or db-custom-96-638976:
@@ -1334,10 +1335,11 @@
 #       which loadgen neighbour-drive reads the server's statements; the neighbour databases made as
 #       prepare makes them, by loadgen neighbour-seed on the instance's postgres DSN with
 #       --neighbour-schema (loadgen neighbour-schema's) and --neighbour-profile (loadgen
-#       neighbour-profile's); the trial, loadgen neighbour-drive -start-minute 0 -minutes 10 in the
-#       runner on that DSN with the profile, the whole load of the hour's first ten minutes, -warmup
-#       --warmup (default 30m), -duration that warm-up, the ten minutes and 2 min, -conns
-#       --neighbour-conns (default 64), into neighbour-trial.json, which job-files ships at once with
+#       neighbour-profile's); the trial, loadgen neighbour-drive in the runner on that DSN with the
+#       profile, the whole load of the minutes that the profile's trial_window names (-start-minute
+#       and -minutes), -warmup --warmup (default 30m), -full-minute, -duration that warm-up, the
+#       minute the window may wait for, its minutes and 2 min, -conns --neighbour-conns (default
+#       64), into neighbour-trial.json, which job-files ships at once with
 #       instance.json and neighbour-seed.json; then the pause: the runner's
 #       /work/steps/calibrate/paused holds one line, "calibrate <UTC time>", and every 10 s the run
 #       looks for /work/steps/calibrate/profile.json, for at most --profile-wait D (a whole number of
@@ -1347,15 +1349,19 @@
 #       half a file). No file by then stops the run, and so does one whose trial.profile_sha256 is not
 #       --neighbour-profile's sha256, the profile the trial ran, or that holds no database. A file
 #       that holds stop, a reason, ends the calibration there with no hour: loadgen neighbour-profile
-#       -trial writes one where the trial's blocks were in memory in fewer than 5 minutes or a
-#       database's blocks for each call were over 25% from production's, and {"stop": "<reason>"}
-#       written by hand is one. The run prints the reason and each database's figures where the file
+#       -trial writes one where the trial's blocks were in memory in fewer than 5 minutes, a
+#       database's blocks for each call were over 25% from production's or the hour's CPU would fall
+#       short of its target, and {"stop": "<reason>"} written by hand is one. The run prints the reason and each database's figures where the file
 #       holds them, records both in calibrate.json's stop, ships it and exits 1. Else the hour, loadgen
-#       neighbour-drive on the profile made again with the same warm-up and connections, -duration that
-#       warm-up, the hour and 2 min, into neighbour.json, judged on its own minutes; loadgen job-files of
-#       neighbour.json and calibrate.json (the instance's name, --tier, the relations' bytes and the
+#       neighbour-drive on the profile made again with the same warm-up and connections, -full-minute,
+#       -duration that warm-up, a minute, the hour and 2 min, into neighbour.json, judged on its own
+#       minutes, which job-files ships at once where --alone-minutes N is given: then each database of
+#       the profile's trial_window.distances, the large ones, runs alone (neighbour-drive -databases)
+#       for N minutes of that window from its first, after a warm-up of 1 min, into
+#       neighbour-alone-<database>.json, which shows the CPU that a second of its work costs; loadgen
+#       job-files of the files not shipped yet and calibrate.json (the instance's name, --tier, the relations' bytes and the
 #       disk sized from them, the track_io_timing flag as the tool answered it, the warm-up, the
-#       trial's minutes, each drive's duration, the connections, --profile-wait, the sha256 of the
+#       trial's first minute and minutes, --alone-minutes, each drive's duration, the connections, --profile-wait, the sha256 of the
 #       profile the trial ran and of the hour's, null where no hour ran, stop, null but at a stop, and
 #       each step's start and end); down; and the tool's delete of the instance unless --keep-instance,
 #       which names its delete command. Any exit after the create runs down and that delete. calibrate
@@ -2154,6 +2160,8 @@ NEIGHBOUR_CONNS_DEFAULT=64
 NEIGHBOUR_DRIVING_LINE='neighbour-drive: driving '
 NEIGHBOUR_START_SECONDS=600
 NEIGHBOUR_AFTER_SECONDS=120
+# A window on the full clock minute opens up to this long after its warm-up.
+FULL_MINUTE_SECONDS=60
 NEIGHBOUR_STOP_SECONDS=120
 AFTER_HOUR_POLL_SECONDS=30
 AFTER_HOUR_BEFORE_TRIES=200
@@ -2192,7 +2200,7 @@ SWAP_SCALE_UP_S="" SWAP_SERVERS_STOPPED_S="" SWAP_BACK_START_S="" SWAP_BACK_END_
 SWAP_START_LINE="" SWAP_END_LINE="" SWAP_FAIL_LINE="" SWAP_PODS_SEEN='[]' SWAP_DEF="" SWAP_NEXT=null SWAP_OLD=null SWAP_SQL_POD=""
 CALIBRATE_TIERS=" db-custom-32-212992 db-custom-48-319488 db-custom-64-425984 db-custom-96-638976 "
 CALIBRATE_DIR=/work/steps/calibrate
-CALIBRATE_TRIAL_MINUTES=10
+CALIBRATE_TRIAL_START="" CALIBRATE_TRIAL_MINUTES="" CALIBRATE_ALONE_MINUTES="" CALIBRATE_ALONE_WARMUP_S=60
 BASELINE_DOCUMENTS_DEFAULT=130089
 BASELINE_COMMENTS_DEFAULT=268870
 BASELINE_ASKS_DEFAULT=13293
@@ -2245,7 +2253,7 @@ REPLAY_LATE="" SHAPE_LATE='{"late": false}' SHAPE_DUMP_SNAPSHOT="" SHAPE_DUMP_DE
 SHAPE_LATE_NOTE="the shape's own prewarm wait would have started the run after the dump turned 24 hours old: the run is late, and the campaign's late-run rule decides whether its shape stops or the run moves to the next dump"
 SEED_MANIFEST="" SHAPE_COPY_BUILD_START="" SHAPE_COPY_READY_AT="" SHAPE_COPY_SOURCE_KIND="" SHAPE_START_BY="" SHAPE_START_BY_S=0 SHAPE_OWN_LATE="" SHAPE_OWN_LATE_EXIT=75
 GRAPH_BOUNDS=() SHAPE_PREWARM_LOG_PATTERN=""
-SHAPE_WARMUP_S=0 SHAPE_CACHE_PLANNED="" SHAPE_CACHE_ON="" REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE="" SCRATCH_SETTINGS=null SCRATCH_TRACK_IO=null
+SHAPE_WARMUP_S=0 SHAPE_CACHE_PLANNED="" SHAPE_CACHE_ON="" REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE="" REPLAY_WARMUP_FROM="" SCRATCH_SETTINGS=null SCRATCH_TRACK_IO=null
 REPLAY_BASE_BUILD=""
 SHAPE_BASE_BUILD_NOTE="the base's build has no meaning-vector reach, prewarm or degraded mark"
 REPLAY_START_S=0 REPLAY_WINDOW_START_S=0 REPLAY_WINDOW_END_S=0 REPLAY_STARTED_AT="" REPLAY_WINDOW_POLL_SECONDS=10
@@ -8288,14 +8296,14 @@ replay_neighbour_start() {
   local name=$1 job=neighbour-$1 seconds deadline warmup_end=() start=${OPT[neighbour-start-minute]:-0} window_s minutes
   window_s=$(duration_seconds "$3")
   minutes=$((window_s / 60))
-  seconds=$(($2 + window_s + NEIGHBOUR_AFTER_SECONDS))
+  seconds=$(($2 + FULL_MINUTE_SECONDS + window_s + NEIGHBOUR_AFTER_SECONDS))
   [ -z "$REPLAY_WARMUP_END_FILE" ] || warmup_end=(-warmup-min "$REPLAY_WARMUP_MIN" -warmup-end-file "$REPLAY_WARMUP_END_FILE")
   runner_put "$REPLAY_NEIGHBOUR_PROFILE" "/work/steps/$name/neighbour-profile.json"
   endpoints "$job"
-  note "replay-mix $name: starting the neighbour load (loadgen neighbour-drive, -start-minute $start, -minutes $minutes, -warmup ${2}s, -duration ${seconds}s, -conns $REPLAY_NEIGHBOUR_CONNS) and waiting for its schedule to start before the replay"
+  note "replay-mix $name: starting the neighbour load (loadgen neighbour-drive, -start-minute $start, -minutes $minutes, -warmup ${2}s, -full-minute, -duration ${seconds}s, -conns $REPLAY_NEIGHBOUR_CONNS) and waiting for its schedule to start before the replay"
   runner_start -C "$JOB_SECRETS" "$job" /work/loadgen neighbour-drive -dsn-file "$JOB_SECRETS/pg-url" \
     -profile "/work/steps/$name/neighbour-profile.json" -start-minute "$start" -minutes "$minutes" \
-    -warmup "${2}s" ${warmup_end[@]+"${warmup_end[@]}"} -duration "${seconds}s" \
+    -warmup "${2}s" ${warmup_end[@]+"${warmup_end[@]}"} -full-minute -duration "${seconds}s" \
     -conns "$REPLAY_NEIGHBOUR_CONNS" -out "/work/steps/$name/neighbour.json"
   deadline=$(($(now) + NEIGHBOUR_START_SECONDS))
   until kube_read exec "$RUNNER_POD" -c runner -- grep -qF "$NEIGHBOUR_DRIVING_LINE" "/work/logs/$job.log" 2>/dev/null; do
@@ -8304,6 +8312,9 @@ replay_neighbour_start() {
     fi
     sleep 1
   done
+  REPLAY_WARMUP_FROM=$(kube_read exec "$RUNNER_POD" -c runner -- sed -n "s/.*$NEIGHBOUR_DRIVING_LINE.*, the warm-up from //p" "/work/logs/$job.log") &&
+    [[ $REPLAY_WARMUP_FROM =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] ||
+    die "replay-mix $name: loadgen neighbour-drive's log names no time that its warm-up counts from ('$REPLAY_WARMUP_FROM'), so the replay's window could not open with the neighbour load's and no replay was started"
 }
 
 replay_neighbour_stop() {
@@ -8521,6 +8532,7 @@ replay_mix_run() {
   runner_start "scrape-$name" /work/loadgen scrape-processes \
     -targets "${P}dispatch-pods.$NS.svc:$REPLAY_METRICS_PORT" -interval "${REPLAY_SCRAPE_INTERVAL}s" \
     -pods "/work/steps/$name/pods.json" -meta "/work/steps/$name/meta.json" -out "/work/steps/$name/envoy-processes.jsonl"
+  REPLAY_WARMUP_FROM=""
   [ -z "$REPLAY_NEIGHBOUR_PROFILE" ] || replay_neighbour_start "$name" "$(duration_seconds "${OPT[warmup]:-${HUB_WARMUP_SECONDS}s}")" "$duration"
   endpoints "pg-$name"
   local pg_secrets=$JOB_SECRETS pg_args=() bound
@@ -8541,9 +8553,10 @@ replay_mix_run() {
     /work/loadgen pg-statements -step "/work/steps/$name" -meta "/work/steps/$name/meta.json" -pg-file "$pg_secrets/pg-url" ${pg_args[@]+"${pg_args[@]}"}
 
   endpoints "replay-mix-$name"
-  local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane warmup=${OPT[warmup]:-${HUB_WARMUP_SECONDS}s} warmup_s warmup_end=() window_end=()
+  local probe_args=() run_seconds step_parts=pod_restarts,pg_statements,hub_store,layout,background,stand_ins,bus_stream,ci_lane warmup=${OPT[warmup]:-${HUB_WARMUP_SECONDS}s} warmup_s warmup_end=() window_end=() full_minute_s=0
   warmup_s=$(duration_seconds "$warmup")
   [ -z "$REPLAY_WARMUP_END_FILE" ] || warmup_end=(-warmup-min "$REPLAY_WARMUP_MIN" -warmup-end-file "$REPLAY_WARMUP_END_FILE")
+  [ -z "$REPLAY_WARMUP_FROM" ] || { warmup_end+=(-warmup-from "$REPLAY_WARMUP_FROM") && full_minute_s=$FULL_MINUTE_SECONDS; }
   [ -z "$REPLAY_WINDOW_END_FILE" ] || window_end=(-window-end-file "$REPLAY_WINDOW_END_FILE")
   [ -z "$probe" ] || probe_args=(-probe "$probe")
   if [ -n "$fake_latency" ]; then
@@ -8565,14 +8578,16 @@ replay_mix_run() {
     probe_args+=(-merges-per-day "${OPT[merges-per-day]}" -merge-heads "$COPY_DIR/seeded-heads.json" -merge-settings "$COPY_DIR/delivery-settings.json")
     [ -z "${OPT[merge-views]:-}" ] || probe_args+=(-merge-views "${OPT[merge-views]}")
   fi
-  run_seconds=$((warmup_s + $(duration_seconds "$duration") + 20 + RUNNER_RUN_SLACK_SECONDS))
+  run_seconds=$((warmup_s + full_minute_s + $(duration_seconds "$duration") + 20 + RUNNER_RUN_SLACK_SECONDS))
   replay_pods_listing "$name" "$dir" start
   : >"$dir/pods-watch.events"
   replay_deleted_watch_start "$name" "$dir"
   stand_in_served "$name" start
   note "replay-mix $name: starting the replay (loadgen run -source mix)"
   REPLAY_START_S=$(now) REPLAY_STARTED_AT=$(utc_ms)
-  REPLAY_WINDOW_START_S=$((REPLAY_START_S + warmup_s)) REPLAY_WINDOW_END_S=$((REPLAY_START_S + warmup_s + $(duration_seconds "$duration")))
+  REPLAY_WINDOW_START_S=$((REPLAY_START_S + warmup_s))
+  [ -z "$REPLAY_WARMUP_FROM" ] || REPLAY_WINDOW_START_S=$((($(date -d "$REPLAY_WARMUP_FROM" +%s) + warmup_s) / 60 * 60 + 60))
+  REPLAY_WINDOW_END_S=$((REPLAY_WINDOW_START_S + $(duration_seconds "$duration")))
   runner_start -C "$JOB_SECRETS" "replay-mix-$name" \
     /work/loadgen run -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 \
     -mix "/work/steps/$name/$base" -copy /work/copy/copy.json -mix-hour "$hour" \
@@ -8581,7 +8596,7 @@ replay_mix_run() {
     -rng-seed 1 -build-commit "$(state .dispatch_commit)" -step-parts "$step_parts" \
     ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
   [ -z "${OPT[webhook-rates]:-}" ] ||
-    replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "$hour" "$((warmup_s + $(duration_seconds "$duration")))s" -rate-multiple "$rate"
+    replay_webhooks_start "$name" "webhooks-$name" "/work/steps/$name/$WEBHOOKS_FILE" "$hour" "$((warmup_s + full_minute_s + $(duration_seconds "$duration")))s" -rate-multiple "$rate"
 
   replay_mix_arms_fire "$name"
 

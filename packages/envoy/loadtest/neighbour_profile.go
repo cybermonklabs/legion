@@ -390,12 +390,15 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 		logger.Printf("sizes: %s", neighbourSeedSizesRule)
 	}
 	for _, g := range p.Groups {
-		peak, at := g.cpuPeak()
 		ownPeak, _ := g.OwnWorkTarget.peak()
-		logger.Printf("%s: CPU target %.3f s/s over the hour, %.3f at its highest minute (%d); own work %.3f, %.3f at its highest; blocks target %.0f/s; busiest stored hour %s at %.3f",
-			g.Name, g.cpuHour(), peak, at, g.OwnWorkTarget.sum()/60, ownPeak, g.blocksHour(), g.Busiest.Hour.Format("15:04Z"), g.Busiest.TargetCPUSPerS)
+		logger.Printf("%s: CPU target %s; own work %.3f, %.3f at its highest; blocks target %.0f/s; busiest stored hour %s at %.3f",
+			g.Name, neighbourTargetLine(g.CPUTarget), g.OwnWorkTarget.sum()/60, ownPeak, g.blocksHour(), g.Busiest.Hour.Format("15:04Z"), g.Busiest.TargetCPUSPerS)
 	}
 	cpu, own := neighbourGroupsTotal(p.Groups)
+	logger.Printf("every group: CPU target %s", neighbourTargetLine(cpu))
+	change := neighbourReadsChange(p.Databases)
+	logger.Printf("to follow production's CPU, a minute's reads change by %+.1f%% to %+.1f%%", 100*change[0], 100*change[1])
+	logger.Printf("the trial's window: %s", p.TrialWindow)
 	logger.Printf("the CPU target gives %s; the own work target gives %s", neighbourTierOf(cpu, nil).Why, neighbourTierOf(own, nil).Why)
 	for _, d := range p.Databases {
 		factor := ""
@@ -798,6 +801,8 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 			d.IdleSeries = &neighbourIdleSeries{Transactions: f.transactions[db], Statements: f.statements[db], Disk: f.disk[db], BufferCache: f.bufferCache[db]}
 		} else {
 			d.Target = neighbourTargetOf(f, db, in.multiple)
+			reads := f.readsScale(db)
+			d.ReadsScale = &reads
 			tw, missing := (*neighbourTableWrites)(nil), "no catalog snapshot pair: nothing divides its writes across its tables, so none runs"
 			if in.pair != nil {
 				tw, missing = in.pair.tableWrites(db)
@@ -811,18 +816,18 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 				if len(hashes) == 0 {
 					return neighbourProfile{}, fmt.Errorf("-sources names %s own, but the series hold no statement of its own", db)
 				}
-				d.Mix, d.Statements = neighbourMixSchedule(f, db, db, hashes, texts, in.multiple)
+				d.Mix, d.Statements = neighbourMixSchedule(f, db, db, hashes, texts, reads, in.multiple)
 			case neighbourSourceBorrowed:
 				hashes := ownStatements(lender)
 				if len(hashes) == 0 {
 					return neighbourProfile{}, fmt.Errorf("%s borrows %s's statements, but the series hold none of %s's", db, lender, lender)
 				}
-				d.Mix, d.Statements = neighbourMixSchedule(f, db, lender, hashes, texts, in.multiple)
+				d.Mix, d.Statements = neighbourMixSchedule(f, db, lender, hashes, texts, reads, in.multiple)
 				if d.Mix.WorkUs.sum() == 0 {
 					d.Gaps = append(d.Gaps, "no work in Query Insights' series, so the borrowed mix runs no call")
 				}
 			case neighbourSourceFitted:
-				d.Fitted = fittedSchedule(f, db, in.multiple)
+				d.Fitted = fittedSchedule(f, db, reads, in.multiple)
 				if len(d.Fitted.Unfitted) > 0 {
 					d.Gaps = append(d.Gaps, fmt.Sprintf("statements of no fitted kind: %v", d.Fitted.Unfitted))
 				}
@@ -875,6 +880,7 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 		}
 		p.Groups = append(p.Groups, g)
 	}
+	p.TrialWindow = neighbourTrialWindowOf(p.Databases)
 	return p, nil
 }
 
@@ -886,7 +892,28 @@ func neighbourTargetOf(f neighbourHourFigures, db string, multiple float64) neig
 
 const neighbourSparseMixShare = 0.1
 
-func neighbourMixSchedule(f neighbourHourFigures, db, mixDB string, hashes []string, texts map[[2]string]string, multiple float64) (*neighbourMixScale, []neighbourStatement) {
+// readsScale moves a database's reads between the minutes of the hour, its work over the hour
+// unchanged, so that each minute costs its share of production's CPU there: the CPU for each second of
+// statement work changes from minute to minute in production, and a load that followed the work alone
+// would fall short in the minutes the CPU limits read.
+func (f neighbourHourFigures) readsScale(db string) neighbourMinutes {
+	work, inst := f.statementS(db), f.instanceStatementS()
+	var perWork neighbourMinutes
+	var cpu float64
+	for m := range perWork {
+		perWork[m] = ratio(f.cpu[m], inst[m])
+		cpu += perWork[m] * work[m]
+	}
+	mean := ratio(cpu, work.sum())
+	for m := range perWork {
+		if perWork[m] = ratio(perWork[m], mean); mean == 0 || inst[m] == 0 {
+			perWork[m] = 1
+		}
+	}
+	return perWork
+}
+
+func neighbourMixSchedule(f neighbourHourFigures, db, mixDB string, hashes []string, texts map[[2]string]string, reads neighbourMinutes, multiple float64) (*neighbourMixScale, []neighbourStatement) {
 	scale := &neighbourMixScale{WorkUs: f.workUs(db)}
 	work := map[string]neighbourMinutes{}
 	for _, hash := range hashes {
@@ -905,7 +932,7 @@ func neighbourMixSchedule(f neighbourHourFigures, db, mixDB string, hashes []str
 			scale.BaseWorkUs[m] = mixMean
 			scale.SparseMinutes = append(scale.SparseMinutes, m)
 		}
-		scale.Factor[m] = ratio(scale.WorkUs[m], scale.BaseWorkUs[m])
+		scale.Factor[m] = ratio(scale.WorkUs[m], scale.BaseWorkUs[m]) * reads[m]
 	}
 	origin := neighbourSourceOwn
 	if mixDB != db {
@@ -935,9 +962,13 @@ func neighbourMixSchedule(f neighbourHourFigures, db, mixDB string, hashes []str
 	return scale, out
 }
 
-func fittedSchedule(f neighbourHourFigures, db string, multiple float64) *neighbourFitted {
+func fittedSchedule(f neighbourHourFigures, db string, reads neighbourMinutes, multiple float64) *neighbourFitted {
 	ops := f.byOperation[db]
-	out := &neighbourFitted{Selects: roundMinutes(ops["SELECT"].scaled(multiple)), TuplesPerRead: max(1, ratio(f.fetched[db].sum(), ops["SELECT"].sum()))}
+	selects := ops["SELECT"].scaled(multiple)
+	for m := range selects {
+		selects[m] *= reads[m]
+	}
+	out := &neighbourFitted{Selects: roundMinutes(selects), TuplesPerRead: max(1, ratio(f.fetched[db].sum(), ops["SELECT"].sum()))}
 	for op, v := range ops {
 		run := op == "SELECT" || slices.ContainsFunc(neighbourWriteOperations, func(w struct{ op, column string }) bool { return w.op == op })
 		if !run && v.sum() > 0 {
@@ -1002,6 +1033,9 @@ func checkNeighbourProfile(stored, recomputed neighbourProfile) []string {
 		if len(off) > 0 {
 			diffs = append(diffs, fmt.Sprintf("%s differs in %d minutes, first minute %d: %g, recomputed %g", what, len(off), off[0], got[off[0]], want[off[0]]))
 		}
+	}
+	if stored.TrialWindow.StartMinute != recomputed.TrialWindow.StartMinute || stored.TrialWindow.Minutes != recomputed.TrialWindow.Minutes {
+		diffs = append(diffs, fmt.Sprintf("the trial's window is %s, recomputed %s", stored.TrialWindow, recomputed.TrialWindow))
 	}
 	diffs = append(diffs, checkNeighbourTrial(stored.Trial, recomputed.Trial)...)
 	groups := map[string]neighbourGroup{}

@@ -34,6 +34,7 @@ type neighbourDriveOptions struct {
 	warmupMin     time.Duration
 	warmupEndFile string
 	warmupPoll    time.Duration
+	fullMinute    bool
 	duration      time.Duration
 	startMinute   int
 	minutes       int
@@ -73,11 +74,13 @@ additional synthetic statement per table receiving tuples. Each such statement a
 table's entire allocation in that minute, without carrying tuples to another minute; the measured
 statement count stays zero. An insert makes
 new rows as the seed's fill makes them (keys past every row there, each foreign key a row
-its table holds, every check met); an update of existing rows' first column that is no key to
-itself, and a delete of existing rows no foreign key that refuses a delete refers to, each
-reading its rows from a key drawn from the table, along its primary key. An insert's foreign key
-refers only to one half of its table's rows by a hash of the referred key, and a delete of that
-table takes only the other half, so no insert and delete running at once fail on each other's
+its table holds, one that no row refers to yet where the table takes one row for each), and makes
+as many as it takes for its tuples to meet every check; an update of existing rows' first column
+that is no key to itself, and a delete of existing rows no foreign key that refuses a delete
+refers to, each reading its rows from a key drawn from the table, along its primary key and on
+from its first row past the last. Where the profile deletes from a table and inserts rows that
+refer to it, the inserts refer only to one half of its rows by a hash of the referred key and the
+deletes take only the other half, so no insert and delete running at once fail on each other's
 key. A table the schema lacks, or whose update or delete has no primary key to read rows by, is
 named with its share.
 A statement that does not prepare on its schema runs no call and is named with its share of its
@@ -109,6 +112,7 @@ additional tuple-only calls, at table and operation levels, not measured product
 	warmup := fs.Duration("warmup", 0, "the time from the schedule's start to the measured window's start, the replay's warm-up; with -warmup-end-file, the longest warm-up")
 	warmupMin := fs.Duration("warmup-min", 0, "with -warmup-end-file, the shortest warm-up: the first look for the file is this long after the schedule's start; 0 to -warmup")
 	warmupEndFile := fs.String("warmup-end-file", "", "a file whose appearance ends the warm-up: looked for every "+endFilePoll.String()+" from -warmup-min on, the measured window starting at the first look that finds it, or at -warmup")
+	fullMinute := fs.Bool("full-minute", false, fullMinuteUsage+". The log's \"driving\" line gives the time that the warm-up counts from, for loadgen run -warmup-from")
 	startMinute := fs.Int("start-minute", 0, "first measured minute of the profile's replayed hour, 0 to 59; begins as warm-up ends")
 	minutes := fs.Int("minutes", 0, "consecutive measured minutes from -start-minute; 0 means the rest of the hour, otherwise positive with start + minutes at most 60")
 	conns := fs.Int("conns", 16, "connections to each test-owned database")
@@ -154,7 +158,7 @@ additional tuple-only calls, at table and operation levels, not measured product
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	f, err := driveNeighbours(ctx, neighbourDriveOptions{dsn: dsn, profile: profile, profileSHA256: sum, only: splitList(*only),
-		warmup: *warmup, warmupMin: *warmupMin, warmupEndFile: *warmupEndFile, warmupPoll: endFilePoll,
+		warmup: *warmup, warmupMin: *warmupMin, warmupEndFile: *warmupEndFile, warmupPoll: endFilePoll, fullMinute: *fullMinute,
 		duration: *duration, startMinute: *startMinute, minutes: *minutes, minute: time.Minute, conns: int32(*conns), inFlight: int64(*inFlight), seed: *seed,
 		logger: newLogger("neighbour-drive"), readings: readNeighbourReadings})
 	if err != nil {
@@ -205,7 +209,7 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 	}
 	defer admin.Close(context.Background())
 	file := neighbourFile{ProfileSHA256: opt.profileSHA256, Hour: opt.profile.Hour, Multiple: opt.profile.Multiple, Trial: opt.profile.Trial,
-		StartMinute: opt.startMinute, Minutes: opt.minutes, Groups: opt.profile.Groups, Sources: opt.profile.Sources}
+		StartMinute: opt.startMinute, Minutes: opt.minutes, Only: opt.only, ReadsChange: neighbourReadsChange(opt.profile.Databases), Groups: opt.profile.Groups, Sources: opt.profile.Sources}
 	var ioTiming string
 	if err := admin.QueryRow(ctx, "show track_io_timing").Scan(&ioTiming); err != nil {
 		return neighbourFile{}, err
@@ -241,7 +245,7 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 
 	begin := time.Now()
 	file.DriveStart = begin
-	warm := newWarmupGate(begin, opt.warmupMin, opt.warmup, opt.warmupEndFile, opt.warmupPoll)
+	warm := newWarmupGate(begin, opt.warmupMin, opt.warmup, opt.warmupEndFile, opt.warmupPoll, opt.fullMinute)
 	sideCtx, stopSide := context.WithCancel(ctx)
 	var sideWG sync.WaitGroup
 	sideWG.Go(func() { warm.watch(sideCtx) })
@@ -252,7 +256,7 @@ func driveNeighbours(ctx context.Context, opt neighbourDriveOptions) (neighbourF
 	} else if _, err := opt.readings(ctx, admin); err != nil {
 		serverNote = err.Error()
 	}
-	opt.logger.Printf("driving %d databases", len(driven))
+	opt.logger.Printf("driving %d databases, the warm-up from %s", len(driven), begin.UTC().Format(time.RFC3339Nano))
 	if serverNote == "" {
 		sideWG.Go(func() {
 			windowStart, ok := warm.wait(sideCtx)

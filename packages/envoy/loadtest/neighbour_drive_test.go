@@ -84,22 +84,19 @@ func TestTheNeighbourDriveSendsEachMinutesScheduleInItsMeasuredMinute(t *testing
 			t.Errorf("ledger's %s sent %d of %d scheduled (%s)", hash, sent, scheduled, s.FirstError)
 		}
 	}
-	for _, c := range []struct {
-		hash          string
-		writesAllAsks bool
-	}{{"INSERT claims", false}, {"INSERT pending_task_deliveries", true}, {"UPDATE claims", false}, {"DELETE claims", false}, {"DELETE pending_task_deliveries", false}} {
-		s := drivenStatement(t, infra, c.hash)
+	for _, hash := range []string{"INSERT claims", "INSERT pending_task_deliveries", "UPDATE claims", "DELETE claims", "DELETE pending_task_deliveries"} {
+		s := drivenStatement(t, infra, hash)
 		var sent, scheduled, errors, asked, written int64
 		for m := range s.Sent {
 			sent, scheduled, errors = sent+s.Sent[m], scheduled+s.Scheduled[m], errors+s.Errors[m]
 			asked, written = asked+s.Tuples[m], written+s.TuplesWritten[m]
 		}
-		if scheduled == 0 || sent != scheduled || errors != 0 || asked == 0 || written == 0 || written > asked || (c.writesAllAsks && written != asked) {
-			t.Errorf("legion_infra's %s sent %d of %d scheduled with %d failed (%s), writing %d of the %d tuples it asked for; want every call, no failure and its tuples written",
-				c.hash, sent, scheduled, errors, s.FirstError, written, asked)
+		if scheduled == 0 || sent != scheduled || errors != 0 || asked == 0 || written != asked {
+			t.Errorf("legion_infra's %s sent %d of %d scheduled with %d failed (%s), writing %d of the %d tuples it asked for; want every call, no failure and every tuple written",
+				hash, sent, scheduled, errors, s.FirstError, written, asked)
 		}
-		if *s.ProductionTuples != profileWriteShare(t, profile.Databases[0], c.hash) {
-			t.Errorf("legion_infra's %s schedules tuples %v, want its share of its operation's", c.hash, s.ProductionTuples)
+		if *s.ProductionTuples != profileWriteShare(t, profile.Databases[0], hash) {
+			t.Errorf("legion_infra's %s schedules tuples %v, want its share of its operation's", hash, s.ProductionTuples)
 		}
 	}
 	if len(infra.Writes) != 3 {

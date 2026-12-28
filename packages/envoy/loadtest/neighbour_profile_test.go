@@ -67,14 +67,12 @@ func (f *storedTestFixture) add(file, kind string, labels, resource map[string]s
 		switch kind {
 		case "DELTA":
 			pts = append(pts, pt{minute.Add(time.Millisecond), minute.Add(time.Minute), v})
-		case "GAUGE":
-			pts = append(pts, pt{minute, minute, v})
 		case "CUMULATIVE", "DISTRIBUTION":
 			if i == 0 {
-				pts = append(pts, pt{cumStart, minute.Add(-22 * time.Second), cum})
+				pts = append(pts, pt{cumStart, minute, cum})
 			}
 			cum += v
-			pts = append(pts, pt{cumStart, minute.Add(38 * time.Second), cum})
+			pts = append(pts, pt{cumStart, minute.Add(time.Minute), cum})
 		}
 	}
 	for _, p := range slices.Backward(pts) {
@@ -341,13 +339,15 @@ func TestTheNeighbourProfileScalesEachMixToItsDatabasesWork(t *testing.T) {
 		t.Errorf("the profile carries %v, want %v alone: dispatch and postgres are excluded", sources, want)
 	}
 
+	const cpuShare = 600.0 / 610
 	b := profileDatabase(t, p, "broker")
 	if !nearRel(b.OwnMixWorkShare, 0.6) || !nearRel(b.Target.ExecMs[3], 12000) || !nearRel(b.Target.Calls[3], 1200) || !nearRel(b.Target.Disk[3], 6000) {
 		t.Errorf("broker's own statements hold %g of its work and its target is %g ms, %g calls and %g disk blocks in minute 3; want 0.6, 12,000, 1,200 and 6,000",
 			b.OwnMixWorkShare, b.Target.ExecMs[3], b.Target.Calls[3], b.Target.Disk[3])
 	}
-	if b.Mix == nil || !nearRel(b.Mix.Factor[3], 1/0.6) || !nearRel(profileStatement(t, b, "b1").Calls[3], 50*10/0.6) {
-		t.Errorf("broker's factor in minute 3 is %+v, want its 1 s of work over its mix's 0.6, 1/0.6, so b1 runs 10 x 50 x 1/0.6 calls", b.Mix)
+	if b.Mix == nil || !nearRel(b.Mix.Factor[3], cpuShare/0.6) || !nearRel(b.Mix.Factor[7], 2*cpuShare/0.6) || !nearRel(profileStatement(t, b, "b1").Calls[3], 50*10*cpuShare/0.6) {
+		t.Errorf("broker's factors in minutes 3 and 7 are %g and %g, want its 1 s of work over its mix's 0.6, times the minute's CPU over the hour's mean of 610, 600 and 1200 of it, so b1 runs that much of 10 x 50 calls",
+			b.Mix.Factor[3], b.Mix.Factor[7])
 	}
 	infra := profileDatabase(t, p, "legion_infra")
 	const mixMean, s1Mean, s2Mean = 87.03e6 / 60, 11602.0 / 60, 5801.0 / 60
@@ -370,8 +370,8 @@ func TestTheNeighbourProfileScalesEachMixToItsDatabasesWork(t *testing.T) {
 		{"legion_linux_k8s", "s2", 6, 10 * s2Mean * 1e6 / mixMean},
 		{"legion_bet_v2", "s1", 3, 200 * 10 * 2 / 1.5},
 	} {
-		if got := profileStatement(t, profileDatabase(t, p, c.db), c.hash).Calls[c.minute]; math.Abs(got-c.want) > 1e-3 {
-			t.Errorf("%s runs %s %g times in minute %d, want %g", c.db, c.hash, got, c.minute, c.want)
+		if got := profileStatement(t, profileDatabase(t, p, c.db), c.hash).Calls[c.minute]; math.Abs(got-c.want*cpuShare) > 1e-3 {
+			t.Errorf("%s runs %s %g times in minute %d, want %g of %g", c.db, c.hash, got, c.minute, cpuShare, c.want)
 		}
 	}
 	for db, src := range map[string]string{"legion_infra": neighbourSizeMeasured, "broker": neighbourSizeMeasured, "dispatch_stg": neighbourSizeMeasured,
@@ -480,8 +480,8 @@ func TestANeighbourMixUnderATenthOfItsWorkTakesTheNextSource(t *testing.T) {
 	if len(d.Statements) != 0 || d.Fitted == nil || d.Mix != nil {
 		t.Fatalf("the fitted broker holds %d statements, fitted %+v and a factor %+v; want its fitted reads alone", len(d.Statements), d.Fitted, d.Mix)
 	}
-	if !nearRel(d.Fitted.Selects[0], 100) || !nearRel(d.Fitted.TuplesPerRead, 5) || d.Fitted.Unfitted["UTILITY"] != 180 {
-		t.Errorf("broker is fitted to %+v, want 100 reads a minute (its 10 SELECTs at ten times), 5 tuples a read, 180 utility statements unfitted", d.Fitted)
+	if !nearRel(d.Fitted.Selects[0], math.Round(100*600.0/610*1000)/1000) || !nearRel(d.Fitted.TuplesPerRead, 5) || d.Fitted.Unfitted["UTILITY"] != 180 {
+		t.Errorf("broker is fitted to %+v, want 98.361 reads in minute 0 (its 10 SELECTs at ten times, by the minute's 600 of CPU over the hour's mean of 610), 5 tuples a read, 180 utility statements unfitted", d.Fitted)
 	}
 }
 
@@ -591,7 +591,8 @@ func TestTheNeighbourProfileCheckRecomputesItFromTheSeries(t *testing.T) {
 		t.Fatalf("neighbour-profile: %v", err)
 	}
 	trial := neighbourTestTrial(t, base, func(f *neighbourCPUFile) {
-		f.Databases[slices.IndexFunc(f.Databases, func(d neighbourCPUDatabase) bool { return d.Name == "legion_infra" })].CPU = everyNeighbourMinute(16)
+		infra := &f.Databases[slices.IndexFunc(f.Databases, func(d neighbourCPUDatabase) bool { return d.Name == "legion_infra" })]
+		infra.CPU, infra.WorkUs = everyNeighbourMinute(16), everyNeighbourMinute(16/neighbourTestCPUPerWork*60e6)
 	})
 	const ruling = "dispatch://EX-1/comment/7"
 	_, path, err := runNeighbourTestProfile(t, dir, storedTestHour, "-catalog-snapshots", snapshots, "-trial", trial, "-factor-ruling", "legion_infra="+ruling)
@@ -633,8 +634,8 @@ func TestTheNeighbourProfileCheckRecomputesItFromTheSeries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if infra := profileDatabase(t, stored, "legion_infra"); !nearRel(infra.Mix.Factor[3], 2/1.5) {
-		t.Fatalf("legion_infra's factor is %g in minute 3, want its 2 s of work over its mix's 1.5", infra.Mix.Factor[3])
+	if infra := profileDatabase(t, stored, "legion_infra"); !nearRel(infra.Mix.Factor[3], 2/1.5*600/610) {
+		t.Fatalf("legion_infra's factor is %g in minute 3, want its 2 s of work over its mix's 1.5, by the minute's 600 of CPU over the hour's mean of 610", infra.Mix.Factor[3])
 	}
 	rewrite := func(edit func(p *neighbourProfile)) string {
 		var p neighbourProfile
@@ -684,8 +685,8 @@ func TestTheNeighbourProfileCheckRecomputesItFromTheSeries(t *testing.T) {
 		}, "legion_infra's statement s1's calls"},
 		{"a factor of another minute's work", func(p *neighbourProfile) { database(p, "legion_infra").Mix.Factor[3] = 1.8 / 1.5 }, "legion_infra's factor"},
 		{"a changed reads' factor", func(p *neighbourProfile) { measured(p, "legion_infra").Factor = 1.5 }, "legion_infra's reads' factor"},
-		{"the writes' CPU left out of a reads' factor", func(p *neighbourProfile) { measured(p, "legion_infra").WritesCPU = 0 }, "legion_infra's reads' factor"},
-		{"a reads' factor from another target", func(p *neighbourProfile) { measured(p, "legion_infra").CPUTarget = 20 }, "legion_infra's CPU target"},
+		{"the writes' work left out of a reads' factor", func(p *neighbourProfile) { measured(p, "legion_infra").WritesWork = 0 }, "legion_infra's reads' factor"},
+		{"a reads' factor from another target", func(p *neighbourProfile) { measured(p, "legion_infra").WorkTarget = 0.3 }, "legion_infra's work target"},
 		{"a factor outside its bounds with no ruling", func(p *neighbourProfile) { measured(p, "legion_infra").Ruling = "" }, "ruling"},
 		{"factors from a minute not in memory", func(p *neighbourProfile) { p.Trial.FactorStartMinute, p.Trial.FactorMinutes = 2, 8 }, "minutes 2 to 9"},
 		{"a trial whose blocks for each call were outside their band", func(p *neighbourProfile) { measured(p, "broker").Blocks.Within = false }, "broker"},
@@ -906,6 +907,10 @@ func TestTheIdleRuleWeighsADatabasesWritesAndStatementsAgainstPostgres(t *testin
 	})
 	if _, _, err := runNeighbourTestProfile(t, noPostgres, storedTestHour); err == nil || !strings.Contains(err.Error(), "postgres") {
 		t.Errorf("series with no statement of postgres answered %v, want them refused naming postgres", err)
+	}
+	gauge := writeNeighbourTestSeries(t, func(f *storedTestFixture) { f.files[neighbourSeriesCPUUsage][0]["metricKind"] = "GAUGE" })
+	if _, _, err := runNeighbourTestProfile(t, gauge, storedTestHour); err == nil || !strings.Contains(err.Error(), "GAUGE") {
+		t.Errorf("a stored gauge answered %v, want it refused, since its points are no increments", err)
 	}
 }
 

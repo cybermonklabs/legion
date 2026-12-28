@@ -189,6 +189,9 @@ func (c *campaign) swapDryRunEnd() error {
 		hosts = append(hosts, fmt.Sprintf("%s (%s): %s", j.Name, j.what(), c.swapRunText(j)))
 	}
 	if len(hosts) == 0 {
+		if c.st.Outcome != nil && c.st.Outcome.Stopped != "" {
+			return nil
+		}
 		hosts = append(hosts, fmt.Sprintf("no first or second run of %s at the head's build was given --swap-index %s", campaignSwapShape, swapModeFirst))
 	}
 	return fmt.Errorf("the dry run fails: no run ran the index swap's first commands with no replay, which c-dry-run posts: %s", strings.Join(hosts, "; "))

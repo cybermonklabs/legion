@@ -136,6 +136,8 @@ type neighbourFile struct {
 	Hour                      time.Time                 `json:"hour"`
 	Multiple                  float64                   `json:"multiple"`
 	Trial                     *neighbourTrial           `json:"trial,omitempty"`
+	Only                      []string                  `json:"only,omitempty"`
+	ReadsChange               [2]float64                `json:"reads_change"`
 	DriveStart                time.Time                 `json:"drive_start"`
 	DriveEnd                  time.Time                 `json:"drive_end"`
 	WindowStart               time.Time                 `json:"window_start"`
@@ -199,6 +201,7 @@ type neighbourDatabaseRun struct {
 	StatBlocks        *neighbourStatBlocks    `json:"stat_blocks,omitempty"`
 	Gaps              []string                `json:"gaps,omitempty"`
 	Factor            *neighbourMinutes       `json:"factor,omitempty"`
+	WorkTarget        neighbourMinutes        `json:"work_target_s_per_s"`
 	CPUTarget         neighbourMinutes        `json:"cpu_target_s_per_s"`
 	DiskTarget        neighbourMinutes        `json:"disk_target_per_s"`
 	BufferCacheTarget neighbourMinutes        `json:"buffer_cache_target_per_s"`
@@ -321,6 +324,8 @@ func scheduleMinutes(dbs []neighbourDatabaseRun, first, n int) ([]neighbourSched
 	}
 	return out, lowest, hour
 }
+
+const neighbourWriteFloor = 0.95
 
 func serverMinutes(dbs []neighbourDatabaseRun, readings []neighbourReadings, first int) {
 	for i := range dbs {

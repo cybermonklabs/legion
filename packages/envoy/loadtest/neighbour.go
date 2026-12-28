@@ -183,11 +183,11 @@ func neighbourDatabaseRunOf(db neighbourDatabase, inst neighbourInstance) neighb
 		factor := db.Mix.Factor
 		d.Factor = &factor
 	}
-	work := db.Target.workMs()
+	work := db.Target.workMs().scaled(1.0 / 60e3)
+	d.WorkTarget = db.workTarget()
 	for m := range d.CPUTarget {
-		workS := work[m] / 1e3 / 60
 		if inst.StatementSPerS[m] > 0 {
-			d.CPUTarget[m] = workS / inst.StatementSPerS[m] * inst.CPUSecondsPerSecond[m]
+			d.CPUTarget[m] = work[m] / inst.StatementSPerS[m] * inst.CPUSecondsPerSecond[m]
 		}
 	}
 	if db.Writes != nil {
@@ -206,18 +206,31 @@ func neighbourDatabaseRunOf(db neighbourDatabase, inst neighbourInstance) neighb
 	return d
 }
 
+// workTarget is the work, in seconds a second, that the database's load is made for in each minute:
+// production's at the multiple, moved between the minutes as its reads are.
+func (d neighbourDatabase) workTarget() neighbourMinutes {
+	work := d.Target.workMs().scaled(1.0 / 60e3)
+	if d.ReadsScale != nil {
+		for m := range work {
+			work[m] *= d.ReadsScale[m]
+		}
+	}
+	return work
+}
+
 type neighbourProfile struct {
-	Hour       time.Time              `json:"hour"`
-	Multiple   float64                `json:"multiple"`
-	Series     neighbourSeriesSource  `json:"series"`
-	Instance   neighbourInstance      `json:"instance"`
-	Groups     []neighbourGroup       `json:"groups"`
-	Sources    []neighbourSourceShare `json:"sources"`
-	WritesRule string                 `json:"writes_rule"`
-	Trial      *neighbourTrial        `json:"trial,omitempty"`
-	Sizes      neighbourSizesSource   `json:"sizes"`
-	Databases  []neighbourDatabase    `json:"databases"`
-	Excluded   []neighbourExcluded    `json:"excluded"`
+	Hour        time.Time              `json:"hour"`
+	Multiple    float64                `json:"multiple"`
+	Series      neighbourSeriesSource  `json:"series"`
+	Instance    neighbourInstance      `json:"instance"`
+	Groups      []neighbourGroup       `json:"groups"`
+	Sources     []neighbourSourceShare `json:"sources"`
+	WritesRule  string                 `json:"writes_rule"`
+	TrialWindow neighbourTrialWindow   `json:"trial_window"`
+	Trial       *neighbourTrial        `json:"trial,omitempty"`
+	Sizes       neighbourSizesSource   `json:"sizes"`
+	Databases   []neighbourDatabase    `json:"databases"`
+	Excluded    []neighbourExcluded    `json:"excluded"`
 }
 
 type neighbourSeriesSource struct {
@@ -243,8 +256,6 @@ type neighbourGroup struct {
 }
 
 func (g neighbourGroup) cpuHour() float64 { return g.CPUTarget.sum() / 60 }
-
-func (g neighbourGroup) cpuPeak() (float64, int) { return g.CPUTarget.peak() }
 
 func (g neighbourGroup) blocksHour() float64 {
 	return (g.DiskTarget.sum() + g.BufferCacheTarget.sum()) / 60
@@ -282,6 +293,7 @@ type neighbourDatabase struct {
 	ReplayedSeries  bool                    `json:"replayed_series"`
 	OwnMixWorkShare float64                 `json:"own_mix_work_share"`
 	Target          neighbourDatabaseTarget `json:"target"`
+	ReadsScale      *neighbourMinutes       `json:"reads_scale,omitempty"`
 	IdleSeries      *neighbourIdleSeries    `json:"idle_series,omitempty"`
 	Mix             *neighbourMixScale      `json:"mix,omitempty"`
 	Statements      []neighbourStatement    `json:"statements,omitempty"`

@@ -412,7 +412,7 @@ func TestTheWarmUpEndsAtItsFirstLookThatFindsTheEndFile(t *testing.T) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(context.Background(), bound+10*time.Second)
 		defer cancel()
-		g := newWarmupGate(time.Now(), minimum, bound, file, every)
+		g := newWarmupGate(time.Now(), minimum, bound, file, every, false)
 		go g.watch(ctx)
 		end, ok := g.wait(ctx)
 		if !ok {
@@ -469,9 +469,36 @@ func TestTheWarmUpEndsAtItsFirstLookThatFindsTheEndFile(t *testing.T) {
 			}
 		})
 	})
+	t.Run("two commands on full minutes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			time.Sleep(7 * time.Second)
+			start, file := time.Now(), filepath.Join(t.TempDir(), "warm")
+			ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+			defer cancel()
+			replay := newWarmupGate(start, time.Minute, 30*time.Minute, file, 10*time.Second, true)
+			neighbours := newWarmupGate(start.Add(3*time.Second), time.Minute, 30*time.Minute, file, 10*time.Second, true)
+			go replay.watch(ctx)
+			go neighbours.watch(ctx)
+			at := start.Add(161 * time.Second)
+			time.AfterFunc(161*time.Second, func() {
+				if err := errors.Join(os.WriteFile(file, nil, 0o644), os.Chtimes(file, at, at)); err != nil {
+					t.Error(err)
+				}
+			})
+			first, _ := replay.wait(ctx)
+			second, _ := neighbours.wait(ctx)
+			if want := start.Truncate(time.Minute).Add(3 * time.Minute); !first.Equal(want) || !second.Equal(want) {
+				t.Errorf("a file of %s opens the two windows at %s and %s, want both on the full minute %s", at, first, second, want)
+			}
+			bound, _ := newWarmupGate(start, time.Minute, 5*time.Minute, "", 10*time.Second, true).ended()
+			if want := start.Truncate(time.Minute).Add(6 * time.Minute); !bound.Equal(want) {
+				t.Errorf("a warm-up of 5 minutes from %s ends at %s, want the next full minute %s", start, bound, want)
+			}
+		})
+	})
 	t.Run("no end file", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
-			g := newWarmupGate(time.Now(), minimum, 400*time.Millisecond, "", every)
+			g := newWarmupGate(time.Now(), minimum, 400*time.Millisecond, "", every, false)
 			end, ok := g.ended()
 			ended(t, g, warmupEndedByBound, 400*time.Millisecond)
 			if !ok || !end.Equal(g.start.Add(400*time.Millisecond)) {
@@ -654,7 +681,7 @@ func TestTheEndFileFlagsAreRefusedByName(t *testing.T) {
 
 func TestAWarmUpWithoutAnEndFileWaitsForEachTimeInIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		g := newWarmupGate(time.Now(), 0, time.Second, "", endFilePoll)
+		g := newWarmupGate(time.Now(), 0, time.Second, "", endFilePoll, false)
 		at := time.Now().Add(200 * time.Millisecond)
 		if !g.waitBefore(context.Background(), at) || !time.Now().Equal(at) {
 			t.Errorf("waitBefore returned at %s, want at %s, the time it waited for", time.Now(), at)

@@ -118,6 +118,9 @@ func readStoredSeries(dir, name string) ([]storedSeries, error) {
 			return nil, fmt.Errorf("%s line %d does not decode as a timeSeries.list page: %w", path, line, err)
 		}
 		for _, s := range page.TimeSeries {
+			if s.MetricKind != "DELTA" && s.MetricKind != "CUMULATIVE" {
+				return nil, fmt.Errorf("%s line %d: %s is a series of kind %q, not of counted increments", path, line, s.Metric.Type, s.MetricKind)
+			}
 			series := storedSeries{kind: s.MetricKind, labels: map[string]string{}}
 			for k, v := range s.Resource.Labels {
 				series.labels[k] = v
@@ -142,32 +145,34 @@ func readStoredSeries(dir, name string) ([]storedSeries, error) {
 	return out, nil
 }
 
-func minuteOf(hourStart, from, to time.Time) (int, bool) {
-	mid := from.Add(to.Sub(from) / 2)
-	if mid.Before(hourStart) {
-		return 0, false
-	}
-	m := int(mid.Sub(hourStart) / time.Minute)
-	return m, m < 60
-}
+const (
+	neighbourSampleMost  = 90 * time.Second
+	neighbourMinuteLeast = 59 * time.Second
+)
 
+// minutes shares each sample's increment out over the clock minutes of the hour from hourStart that
+// the sample covers, by time: the instance's CPU is sampled on the full minute and Query Insights'
+// counters half a minute past it, and the profile weighs each against the other minute by minute. A
+// minute is read where samples of at most neighbourSampleMost cover it.
 func (s storedSeries) minutes(hourStart time.Time) (neighbourMinutes, [60]bool) {
 	var out neighbourMinutes
-	var have [60]bool
+	var covered [60]time.Duration
 	add := func(from, to time.Time, v float64) {
-		if m, ok := minuteOf(hourStart, from, to); ok {
-			out[m] += v
-			have[m] = true
+		span, start, end := to.Sub(from), from.Sub(hourStart), to.Sub(hourStart)
+		for m := max(0, int(start/time.Minute)); m < 60 && time.Duration(m)*time.Minute < end; m++ {
+			minute := time.Duration(m) * time.Minute
+			within := min(end, minute+time.Minute) - max(start, minute)
+			if within <= 0 {
+				continue
+			}
+			out[m] += v * float64(within) / float64(span)
+			if span <= neighbourSampleMost {
+				covered[m] += within
+			}
 		}
 	}
 	for i, p := range s.points {
 		switch s.kind {
-		case "GAUGE":
-			from := p.start
-			if from.IsZero() {
-				from = p.end
-			}
-			add(from, p.end, p.value)
 		case "DELTA":
 			add(p.start, p.end, p.value)
 		case "CUMULATIVE":
@@ -183,6 +188,10 @@ func (s storedSeries) minutes(hourStart time.Time) (neighbourMinutes, [60]bool) 
 			}
 			add(from, p.end, value)
 		}
+	}
+	var have [60]bool
+	for m := range have {
+		have[m] = covered[m] >= neighbourMinuteLeast
 	}
 	return out, have
 }

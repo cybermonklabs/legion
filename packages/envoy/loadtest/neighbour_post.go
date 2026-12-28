@@ -16,11 +16,10 @@ func renderNeighbourComparison(run neighbourFile, f neighbourCPUFile) string {
 	md.line("Profile %s: minutes %d to %d of the replayed hour from %s for %g times production's work, measured from %s to %s on an instance of %d vCPUs. "+
 		"A database's CPU is its share of the instance's work times the instance's CPU, its share from %s.",
 		run.ProfileSHA256, first, first+n-1, run.Hour.Format(time.RFC3339), run.Multiple, run.WindowStart.Format(time.RFC3339), run.WindowEnd.Format(time.RFC3339), f.VCPUs, f.ShareSource)
-	md.line("Stored and live series assign each increment to the minute holding its interval's midpoint. " +
-		"Query Insights' 60-second increments ending at :38 are assigned at :08 to the minute holding 38 of their 60 seconds; " +
-		"the increment still includes 22 seconds of the preceding minute.")
+	md.line("Each series is read in full clock minutes: a sample that covers parts of two minutes is shared out between them by time.")
 	renderNeighbourFactors(&md, run)
 	renderNeighbourCalibration(&md, f)
+	renderNeighbourWorkCost(&md, f)
 
 	md.line("\n## Work by source\n")
 	md.line("Each source's share of every neighbour database's measured work (execution − I/O − lock time) at %g times.\n", run.Multiple)
@@ -44,19 +43,36 @@ func renderNeighbourFactors(md *markdown, run neighbourFile) {
 		return
 	}
 	t := *run.Trial
+	least, most := run.ReadsChange[0], run.ReadsChange[1]
 	var factors []string
 	for _, d := range t.Databases {
 		factors = append(factors, fmt.Sprintf("%s %.3f", d.Name, d.Factor))
 	}
 	md.line("\n## The reads' factors\n")
 	md.line("The reads of the other databases run at another number of calls than %g times production's, each database's by one factor of its own, the same in every minute and in every run of this profile: %s. "+
+		"Within the hour, the reads of a minute change by %+.1f%% to %+.1f%%, the hour's total unchanged, so that the minute costs production's CPU there and not only its work. "+
 		"Their writes run at %g times production's. "+
-		"Each factor aims its database's CPU, its writes' included, at %g of the target, by what its calls cost in %s of the trial %s (sha256 %s, of the profile %s), the minutes after the tables were in memory.\n",
-		run.Multiple, strings.Join(factors, ", "), run.Multiple, t.Aim, neighbourWindowSpan(t.FactorStartMinute, t.FactorMinutes), t.File, t.SHA256, t.ProfileSHA256)
-	md.header("Database", "Reads' factor", "Share of the neighbours' work", "CPU target in those minutes, s/s", "CPU, s/s", "Its writes' part of that, s/s", "Blocks a call in the trial, of production's", "Ruling")
+		"Each factor aims its database's work, its writes' included, at %g of production's at the multiple, by what its calls took in %s of the trial %s (sha256 %s, of the profile %s), the minutes after the tables were in memory.\n",
+		run.Multiple, strings.Join(factors, ", "), 100*least, 100*most, run.Multiple, t.Aim, neighbourWindowSpan(t.FactorStartMinute, t.FactorMinutes), t.File, t.SHA256, t.ProfileSHA256)
+	md.header("Database", "Reads' factor", "Share of the neighbours' work", "Work target in those minutes, s/s", "Work, s/s", "Its writes' part of that, s/s", "CPU, s/s", "Blocks a call in the trial, of production's", "Ruling")
 	for _, d := range t.Databases {
-		md.row(d.Name, fmt.Sprintf("%.3f", d.Factor), neighbourPercent(d.WorkShare), fmt.Sprintf("%.3f", d.CPUTarget), fmt.Sprintf("%.3f", d.CPU), fmt.Sprintf("%.3f", d.WritesCPU),
+		md.row(d.Name, fmt.Sprintf("%.3f", d.Factor), neighbourPercent(d.WorkShare), fmt.Sprintf("%.3f", d.WorkTarget), fmt.Sprintf("%.3f", d.Work), fmt.Sprintf("%.3f", d.WritesWork), fmt.Sprintf("%.3f", d.CPU),
 			fmt.Sprintf("%.3f", d.Blocks.OfProduction), mdCell(d.Ruling))
+	}
+}
+
+func renderNeighbourWorkCost(md *markdown, f neighbourCPUFile) {
+	md.line("\n## CPU for each second of work\n")
+	md.line("Work is execution − I/O − lock time over %s. Production's CPU for each second of work is known for its whole instance alone, Dispatch's work included, so the target gives every database that same figure in each minute.\n", neighbourWindowSpan(f.StartMinute, f.Minutes))
+	md.header("Group or database", "Work, s/s", "Of its target", "CPU seconds for each second of work", "By the target")
+	row := func(name string, c neighbourWorkCost) {
+		md.row(name, fmt.Sprintf("%.3f", c.Work), fmt.Sprintf("%.3f", c.WorkOfTarget), fmt.Sprintf("%.3f", c.CPUPerWork), fmt.Sprintf("%.3f", c.TargetPerWork))
+	}
+	for _, g := range f.Groups {
+		row("group "+g.Name, g.neighbourWorkCost)
+	}
+	for _, d := range f.Databases {
+		row(d.Name, d.neighbourWorkCost)
 	}
 }
 
@@ -78,7 +94,7 @@ func renderNeighbourCalibration(md *markdown, f neighbourCPUFile) {
 	}
 	held := func(of float64, within bool) string {
 		switch {
-		case f.isTrial():
+		case f.isTrial() || len(f.Only) > 0:
 			return fmt.Sprintf("%.3f", of)
 		case within:
 			return fmt.Sprintf("%.3f (holds)", of)
@@ -160,6 +176,26 @@ func renderNeighbourDatabase(md *markdown, run neighbourFile, d neighbourDatabas
 			rows, churn = fmt.Sprint(r.Rows), fmt.Sprintf("%.1f", r.Churn)
 		}
 		md.row(mdCell(r.Name), r.Kind, fmt.Sprint(r.ProductionBytes), got, rows, churn)
+	}
+
+	short := false
+	for _, s := range d.Statements {
+		if s.Tuples == nil || s.TuplesWritten == nil {
+			continue
+		}
+		var asked, written int64
+		for m := first; m < first+n; m++ {
+			asked, written = asked+s.Tuples[m], written+s.TuplesWritten[m]
+		}
+		if float64(written) >= neighbourWriteFloor*float64(asked) {
+			continue
+		}
+		if !short {
+			md.line("\n### Writes under %.0f%% of the tuples they asked for\n", 100*neighbourWriteFloor)
+			md.header("Write", "Tuples asked for", "Tuples written", "Share of its operation's tuples")
+			short = true
+		}
+		md.row(mdCell(s.Hash), fmt.Sprint(asked), fmt.Sprint(written), neighbourPercent(s.Share))
 	}
 
 	md.line("\n### Each minute\n")

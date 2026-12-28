@@ -5,9 +5,11 @@ import (
 	"time"
 )
 
-// TestStoredSeriesConsumersUseIntervalMidpoints: every stored series, through each of its
-// consumers, goes to the minute that holds its interval's midpoint, at both edges of the hour.
-func TestStoredSeriesConsumersUseIntervalMidpoints(t *testing.T) {
+// TestStoredSeriesConsumersShareOutASampleByTime: every stored series, through each of its
+// consumers, gives each clock minute the part of a sample's increment that the minute's part of the
+// sample's time holds, at both edges of the hour, and holds a minute as read only where samples of at
+// most 90 s cover it.
+func TestStoredSeriesConsumersShareOutASampleByTime(t *testing.T) {
 	hour := time.Date(2026, 11, 30, 22, 0, 0, 0, time.UTC)
 	point := func(start, end time.Duration, value float64) storedPoint {
 		return storedPoint{start: hour.Add(start), end: hour.Add(end), value: value}
@@ -21,91 +23,70 @@ func TestStoredSeriesConsumersUseIntervalMidpoints(t *testing.T) {
 		seen   []int
 	}{
 		{
-			name: "delta_hour_edges",
+			name: "delta_on_the_minute_at_the_hours_edges",
 			kind: "DELTA",
 			points: []storedPoint{
-				point(-time.Minute+time.Millisecond, 0, 11),
-				point(time.Millisecond, time.Minute, 3),
-				point(59*time.Minute+time.Millisecond, time.Hour, 7),
-				point(time.Hour+time.Millisecond, 61*time.Minute, 13),
+				point(-time.Minute, 0, 11),
+				point(0, time.Minute, 3),
+				point(59*time.Minute, time.Hour, 7),
+				point(time.Hour, 61*time.Minute, 13),
 			},
 			want: neighbourMinutes{0: 3, 59: 7},
 			seen: []int{0, 59},
 		},
 		{
-			name: "delta_midpoint_at_minute_start",
-			kind: "DELTA",
-			points: []storedPoint{
-				point(30*time.Second, 90*time.Second, 3),
-				point(40*time.Second, 80*time.Second, 7),
-			},
-			want: neighbourMinutes{1: 10},
-			seen: []int{1},
-		},
-		{
-			name: "cumulative_38_second_offset_and_zero_increment",
+			name: "cumulative_32_seconds_past_the_minute",
 			kind: "CUMULATIVE",
 			points: []storedPoint{
-				point(old, -22*time.Second, 100),
-				point(old, 38*time.Second, 106),
-				point(old, 98*time.Second, 116),
-				point(old, 158*time.Second, 116),
+				point(old, -28*time.Second, 100),
+				point(old, 32*time.Second, 160),
+				point(old, 92*time.Second, 280),
+				point(old, 152*time.Second, 280),
 			},
-			want: neighbourMinutes{0: 6, 1: 10},
-			seen: []int{0, 1, 2},
+			want: neighbourMinutes{0: 32 + 56, 1: 64},
+			seen: []int{0, 1},
 		},
 		{
-			name: "cumulative_sample_endpoints_and_hour_edges",
+			name: "cumulative_past_the_hours_end",
 			kind: "CUMULATIVE",
 			points: []storedPoint{
-				point(old, -time.Minute, 100),
-				point(old, 0, 102),
-				point(old, time.Minute, 105),
-				point(old, 59*time.Minute, 109),
-				point(old, time.Hour, 116),
-				point(old, 61*time.Minute, 129),
+				point(old, 59*time.Minute-28*time.Second, 100),
+				point(old, 59*time.Minute+32*time.Second, 160),
+				point(old, time.Hour+32*time.Second, 220),
 			},
-			want: neighbourMinutes{0: 3, 30: 4, 59: 7},
-			seen: []int{0, 30, 59},
+			want: neighbourMinutes{58: 28, 59: 60},
+			seen: []int{59},
 		},
 		{
-			name: "cumulative_reset_after_previous_sample",
+			name: "a_sample_over_a_gap_fills_its_minutes_and_reads_none",
 			kind: "CUMULATIVE",
 			points: []storedPoint{
-				point(old, 40*time.Second, 100),
-				point(50*time.Second, 70*time.Second, 3),
-				point(50*time.Second, 130*time.Second, 8),
+				point(old, 0, 100),
+				point(old, time.Minute, 103),
+				point(old, 4*time.Minute, 109),
+				point(old, 5*time.Minute, 116),
 			},
-			want: neighbourMinutes{1: 8},
-			seen: []int{1},
+			want: neighbourMinutes{0: 3, 1: 2, 2: 2, 3: 2, 4: 7},
+			seen: []int{0, 4},
 		},
 		{
-			name: "cumulative_changed_start_uses_new_count",
+			name: "cumulative_reset_counts_from_its_new_start",
 			kind: "CUMULATIVE",
 			points: []storedPoint{
 				point(old, 40*time.Second, 100),
 				point(50*time.Second, 70*time.Second, 200),
+				point(50*time.Second, 130*time.Second, 206),
 			},
-			want: neighbourMinutes{1: 200},
+			want: neighbourMinutes{0: 100, 1: 105, 2: 1},
 			seen: []int{1},
-		},
-		{
-			name: "cumulative_reset_start_before_previous_sample",
-			kind: "CUMULATIVE",
-			points: []storedPoint{
-				point(old, 50*time.Second, 100),
-				point(10*time.Second, 90*time.Second, 4),
-			},
-			want: neighbourMinutes{0: 4},
-			seen: []int{0},
 		},
 		{
 			name: "cumulative_fall_without_new_start",
 			kind: "CUMULATIVE",
 			points: []storedPoint{
-				point(old, 50*time.Second, 100),
-				point(old, 90*time.Second, 4),
-				point(old, 150*time.Second, 9),
+				point(old, time.Minute, 100),
+				point(old, 2*time.Minute, 4),
+				point(old, 3*time.Minute, 9),
 			},
 			want: neighbourMinutes{1: 4, 2: 5},
 			seen: []int{1, 2},
@@ -116,39 +97,6 @@ func TestStoredSeriesConsumersUseIntervalMidpoints(t *testing.T) {
 			points: []storedPoint{
 				point(10*time.Second, 30*time.Second, 7),
 			},
-		},
-		{
-			name: "gauge_without_start_is_instant_at_end",
-			kind: "GAUGE",
-			points: []storedPoint{
-				{end: hour.Add(-time.Nanosecond), value: 11},
-				{end: hour, value: 3},
-				{end: hour.Add(time.Hour - time.Nanosecond), value: 7},
-				{end: hour.Add(time.Hour), value: 13},
-			},
-			want: neighbourMinutes{0: 3, 59: 7},
-			seen: []int{0, 59},
-		},
-		{
-			name: "gauge_point_with_explicit_start",
-			kind: "GAUGE",
-			points: []storedPoint{
-				point(0, 0, 3),
-				point(time.Hour, time.Hour, 13),
-			},
-			want: neighbourMinutes{0: 3},
-			seen: []int{0},
-		},
-		{
-			name: "gauge_interval_uses_midpoint",
-			kind: "GAUGE",
-			points: []storedPoint{
-				point(-time.Minute, 0, 11),
-				point(0, time.Minute, 3),
-				point(59*time.Minute, time.Hour, 7),
-			},
-			want: neighbourMinutes{0: 3, 59: 7},
-			seen: []int{0, 59},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -183,7 +131,7 @@ func TestStoredSeriesConsumersUseIntervalMidpoints(t *testing.T) {
 				if name == "instance CPU" {
 					want = wantCPU
 				}
-				if values != want {
+				if !nearNeighbourMinutes(values, want) {
 					t.Errorf("%s minutes = %v, want %v", name, values, want)
 				}
 			}

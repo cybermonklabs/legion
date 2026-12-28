@@ -119,7 +119,7 @@ func neighbourCPUTestRun(t *testing.T, edit func(run *neighbourFile)) string {
 				Statements: []neighbourStatementRun{{Hash: "s1", Text: "select token from claims where project = $1", Origin: neighbourSourceOwn, Share: 1,
 					ProfileCalls: production, ProductionMeanMs: productionMean, Scheduled: sent, Sent: sent, ServerCalls: &s1Calls, ServerMeanMs: &mean10,
 					ProductionBlocks: 100, ServerMeanBlocks: 130},
-					{Hash: "INSERT claims", Origin: neighbourOriginWrites, Share: 1, Scheduled: insertsSent, Sent: insertsSent, ServerCalls: &insertCalls, ServerMeanMs: &mean3, ServerMeanBlocks: 4}},
+					{Hash: "INSERT claims", Origin: neighbourOriginWrites, Share: 1, Scheduled: insertsSent, Sent: insertsSent, Tuples: &insertsWritten, TuplesWritten: &insertsSent, ServerCalls: &insertCalls, ServerMeanMs: &mean3, ServerMeanBlocks: 4}},
 				Writes: []neighbourWriteRun{{Operation: "INSERT", ProductionStatements: inserts, ProductionTuples: insertTuples, Sent: insertsSent, TuplesWritten: insertsWritten}}},
 		}}
 	if edit != nil {
@@ -541,6 +541,7 @@ func TestNeighbourCPUPostsTheComparisonBesideProductionsFigures(t *testing.T) {
 		{"the mix's source and why", section, "its own statements hold 0.737 of its work"},
 		{"its own statements' cover of its work", section, "73.7%"},
 		{"claims' size beside its measured size", section, "| claims | table | 2097152 | 3145728 | 40 | 12.5 |"},
+		{"the insert that wrote half the tuples it asked for", section, "| INSERT claims | 11800 | 5900 | 100.0% |"},
 		{"s1's calls and mean time in minute 7 beside production's", section, "| 7 | 900 | 880 | 8.000 | 10.000 |"},
 	} {
 		if !strings.Contains(c.in, c.want) {

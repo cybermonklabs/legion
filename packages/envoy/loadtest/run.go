@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -61,6 +62,7 @@ type runConfig struct {
 	warmup                           time.Duration
 	warmupMin                        time.Duration
 	warmupEndFile                    string
+	warmupFrom                       time.Time
 	windowEndFile                    string
 	endFilePoll                      time.Duration
 	duration                         time.Duration
@@ -283,6 +285,7 @@ Other environment:
 	warmup := fs.Duration("warmup", 30*time.Second, "warm-up before the measured window; with -warmup-end-file, the longest warm-up")
 	warmupMin := fs.Duration("warmup-min", 0, "with -warmup-end-file, the shortest warm-up: the first look for the file is this long after the start; 0 to -warmup")
 	warmupEndFile := fs.String("warmup-end-file", "", fmt.Sprintf("a file whose appearance ends the warm-up: looked for every %s from -warmup-min on, the window opening at the first look that finds it, or at -warmup", endFilePoll))
+	warmupFrom := fs.String("warmup-from", "", "an RFC 3339 time, such as the one in neighbour-drive -full-minute's \"driving\" line, that the warm-up counts from in place of this command's own start, so that two loads open their windows at one moment; "+fullMinuteUsage)
 	duration := fs.Duration("duration", 180*time.Second, "measured window; must be greater than 0 and -restart-at even when a replay measures its own window; with -window-end-file, the longest window")
 	windowEndFile := fs.String("window-end-file", "", fmt.Sprintf("a file whose appearance ends the window: looked for every %s from the window's opening on, the window ending at the first look that finds it, or at -duration", endFilePoll))
 	grace := fs.Duration("grace", 20*time.Second, "wait for late deliveries once the generators finish")
@@ -431,6 +434,20 @@ Other environment:
 	if !replay && !fromMix && *source != sourceRequests {
 		return fmt.Errorf("-source must be %s, %s or %s, not %q", sourceRequests, sourceReplay, sourceMix, *source)
 	}
+	var warmFrom time.Time
+	if *warmupFrom != "" {
+		at, err := time.Parse(time.RFC3339, *warmupFrom)
+		if err != nil {
+			return fmt.Errorf("-warmup-from %q is not an RFC 3339 time", *warmupFrom)
+		}
+		least := *warmup
+		if *warmupEndFile != "" {
+			least = *warmupMin
+		}
+		if warmFrom = at; !time.Now().Before(at.Add(least)) {
+			return fmt.Errorf("-warmup-from %s and a warm-up of %s leave none of it: the window would open before this command starts", *warmupFrom, least)
+		}
+	}
 	switch {
 	case *events < 0 || !finite(*events):
 		return fmt.Errorf("-events is required and must be 0 or more")
@@ -487,6 +504,8 @@ Other environment:
 		return fmt.Errorf("-warmup-min must be 0 or more, not %s", *warmupMin)
 	case *warmupMin > *warmup:
 		return fmt.Errorf("-warmup-min %s is more than -warmup %s: -warmup is the longest warm-up", *warmupMin, *warmup)
+	case *warmupFrom != "" && !fromMix:
+		return errors.New("-warmup-from applies only to -source mix")
 	case *warmupEndFile != "" && replay:
 		return fmt.Errorf("-warmup-end-file cannot be used with -source replay: the replay's window is fixed at the step's start")
 	case *warmupEndFile != "" && *editors > 0:
@@ -689,7 +708,7 @@ Other environment:
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
 		baselineEvents: *baselineEvents, baselineRequests: *baselineRequests,
 		sessions: *sessions, events: *events, requests: *requests,
-		warmup: *warmup, warmupMin: *warmupMin, warmupEndFile: *warmupEndFile, windowEndFile: *windowEndFile, endFilePoll: endFilePoll,
+		warmup: *warmup, warmupMin: *warmupMin, warmupEndFile: *warmupEndFile, warmupFrom: warmFrom, windowEndFile: *windowEndFile, endFilePoll: endFilePoll,
 		duration: *duration, grace: *grace, mix: mix, routes: routes,
 		loopFactor: *loopFactor, generatorRole: *generatorRole,
 		human: *human, live: *live, liveResume: *liveResume, liveStale: *liveStale,
@@ -1369,7 +1388,8 @@ func issueTopicOf(key string) string { return "notifications.dispatch.issue." + 
 
 func (st *step) openWindow(start time.Time) {
 	st.start = start
-	st.warm = newWarmupGate(start, st.cfg.warmupMin, st.cfg.warmup, st.cfg.warmupEndFile, st.cfg.endFilePoll)
+	from := cmp.Or(st.cfg.warmupFrom, start)
+	st.warm = newWarmupGate(from, st.cfg.warmupMin, st.cfg.warmup, st.cfg.warmupEndFile, st.cfg.endFilePoll, !st.cfg.warmupFrom.IsZero())
 	st.windowEnd = newWindowEnd(st.warm, st.cfg.duration, st.cfg.windowEndFile, st.cfg.endFilePoll)
 	if st.cfg.restartAt > 0 {
 		st.restart = &restarter{stackSh: st.cfg.stackSh, done: make(chan struct{}), sum: restartSummary{AtS: st.cfg.restartAt.Seconds()}}
@@ -1439,6 +1459,8 @@ func inWindow(t, winStart, winEnd time.Time) bool { return !t.Before(winStart) &
 
 const endFilePoll = 10 * time.Second
 
+const fullMinuteUsage = "the window opens on the first full clock minute at or after the warm-up's end, since Cloud Monitoring reads an instance's CPU in full clock minutes"
+
 const (
 	endedByFile           = "file"
 	warmupEndedByBound    = "bound"
@@ -1464,6 +1486,7 @@ type spanEnd struct {
 	minimum, length time.Duration
 	every           time.Duration
 	file            string
+	fullMinute      bool
 	boundBy         string
 	opened          chan struct{}
 	mu              sync.Mutex
@@ -1471,12 +1494,35 @@ type spanEnd struct {
 	endedBy         string
 }
 
-func newWarmupGate(start time.Time, minimum, maximum time.Duration, file string, every time.Duration) *spanEnd {
-	g := &spanEnd{start: start, minimum: minimum, length: maximum, every: every, file: file, boundBy: warmupEndedByBound, opened: make(chan struct{})}
+func newWarmupGate(start time.Time, minimum, maximum time.Duration, file string, every time.Duration, fullMinute bool) *spanEnd {
+	g := &spanEnd{start: start, minimum: minimum, length: maximum, every: every, file: file, fullMinute: fullMinute, boundBy: warmupEndedByBound, opened: make(chan struct{})}
 	if file == "" {
-		g.open(start.Add(maximum), false)
+		g.open(g.bound(start), g.boundBy)
 	}
 	return g
+}
+
+func (g *spanEnd) bound(start time.Time) time.Time { return g.onMinute(start.Add(g.length)) }
+
+func (g *spanEnd) onMinute(t time.Time) time.Time {
+	if up := t.Truncate(time.Minute); g.fullMinute && up.Before(t) {
+		return up.Add(time.Minute)
+	}
+	return t
+}
+
+// byFile is the end that the file gives at a look that found it. On full minutes it is counted from
+// the file's own time, and past the look that finds it, so that two commands whose looks fall at
+// different moments open on the same minute.
+func (g *spanEnd) byFile(start time.Time, file os.FileInfo) time.Time {
+	if !g.fullMinute {
+		return time.Now()
+	}
+	from := start.Add(g.minimum)
+	if file.ModTime().After(from) {
+		from = file.ModTime()
+	}
+	return g.onMinute(from.Add(g.every + time.Second))
 }
 
 func newWindowEnd(warm *spanEnd, length time.Duration, file string, every time.Duration) *spanEnd {
@@ -1501,30 +1547,31 @@ func (g *spanEnd) watch(ctx context.Context) {
 			return
 		}
 	}
-	bound := start.Add(g.length)
+	bound := g.bound(start)
 	if g.file != "" {
 		for at := start.Add(g.minimum); at.Before(bound); at = at.Add(g.every) {
 			if !sleepUntil(ctx, at) {
 				return
 			}
-			if _, err := os.Stat(g.file); err == nil {
-				g.open(bound, true)
+			if file, err := os.Stat(g.file); err == nil {
+				if end := g.byFile(start, file); end.Before(bound) {
+					g.open(end, endedByFile)
+				} else {
+					g.open(bound, g.boundBy)
+				}
 				return
 			}
 		}
 	}
 	if sleepUntil(ctx, bound) {
-		g.open(bound, false)
+		g.open(bound, g.boundBy)
 	}
 }
 
-func (g *spanEnd) open(bound time.Time, byFile bool) {
+func (g *spanEnd) open(end time.Time, by string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.end, g.endedBy = bound, g.boundBy
-	if now := time.Now(); byFile && now.Before(bound) {
-		g.end, g.endedBy = now, endedByFile
-	}
+	g.end, g.endedBy = end, by
 	close(g.opened)
 }
 
@@ -1548,7 +1595,7 @@ func (g *spanEnd) endBy(t time.Time) (time.Time, bool) {
 	if !ok {
 		return time.Time{}, false
 	}
-	bound := start.Add(g.length)
+	bound := g.bound(start)
 	return bound, !t.Before(bound)
 }
 
@@ -1778,7 +1825,7 @@ func (st *step) newPacer() *pacer {
 	}
 	winStart, ok := st.warm.ended()
 	if !ok {
-		winStart = st.start.Add(st.cfg.warmup)
+		winStart = st.warm.bound(st.warm.start)
 	}
 	return newPacer(st.start, winStart, winStart.Add(st.cfg.duration))
 }
@@ -1917,7 +1964,7 @@ func (st *step) startProbes(ctx, winCtx context.Context, pulls *pullSpy) *probes
 	p.smp.heapSamples = st.cfg.heapSamples
 	go func() {
 		defer close(p.accDone)
-		p.acc.loop(winCtx, st.start, st.start.Add(st.cfg.warmup+st.cfg.duration), st.windowAt, st.lg)
+		p.acc.loop(winCtx, st.start, st.warm.bound(st.warm.start).Add(st.cfg.duration), st.windowAt, st.lg)
 	}()
 	go func() {
 		defer close(p.smpDone)

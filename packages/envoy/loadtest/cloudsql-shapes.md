@@ -29,11 +29,14 @@ In a `run-job` Job, `prepare`, `derive`, `shape` and `calibrate` give their runn
 There each of the four also checks every flag `up` takes before it makes its instance, so a flag `up` refuses makes none.
 Before the clone's delete, `shape` stores the related checks created in the measured hour as related-checks.json.
 `loadgen run` and `neighbour-drive` end that warm-up at the file the issue pod creates (`-warmup-end-file`, looked for every 10 s from `-warmup-min` on, `-warmup` at the latest), and the measured hour and the neighbour hour start at that end, which summary.json's and neighbour.json's `warmup` record.
+Beside a neighbour load both windows open on the first full clock minute after it, since Cloud Monitoring reads an instance's CPU in full clock minutes: `neighbour-drive -full-minute` logs the time its warm-up counts from, and `loadgen run -warmup-from` counts from the same.
+`neighbour-cpu` refuses a run whose window opens within a minute.
 `cluster.sh instance` runs one verb of the deployment's scratch-instance tool in a Job of `run-job`, for example to delete an instance a failed run left.
 `cluster.sh calibrate --tier TIER --profile-wait D` calibrates the neighbour load alone on a scratch instance of its own: a tier of production's series (32, 48, 64 or 96 vCPUs at 6,656 MiB each), Enterprise, zonal, on PD-SSD that holds the profile's relations with 30% free.
-Behind the target guard on its `postgres`, it seeds the neighbour databases as `prepare` does and drives a trial: the whole load on the profile as given, for the warm-up and the hour's first ten minutes (`neighbour-trial.json`).
+Behind the target guard on its `postgres`, it seeds the neighbour databases as `prepare` does and drives a trial: the whole load on the profile as given, for the warm-up and the twenty minutes in a row whose statements are most like the whole hour's in each large database, which the profile names (`trial_window`; `neighbour-trial.json`).
 It then waits at `/work/steps/calibrate/paused` until the issue pod copies in `/work/steps/calibrate/profile.json`: the profile made again with `neighbour-profile -trial` from the `neighbour-cpu` file of that trial, which must name the profile the trial ran.
 It drives the hour on that profile (`neighbour.json`), ships it with `calibrate.json`, and deletes the instance unless `--keep-instance`.
+With `--alone-minutes N`, it then runs each large database alone for N of the trial's minutes (`neighbour-alone-<database>.json`), which shows what a second of its work costs in CPU.
 A file with `stop`, a reason, in place of the profile ends the calibration there, with no hour: `neighbour-profile -trial` writes one where the trial shows that the hour could not hold, and one of a reason alone can be written by hand.
 The Job's log prints the stop's reason and each database's figures, `calibrate.json` records and ships them (`stop`), and the instance is deleted as on any other end.
 The trial proves nothing: `neighbour-cpu` judges it against no target, and the hour is judged on its own minutes.
@@ -82,9 +85,12 @@ A table takes its rows without the checks and foreign keys that no row the fill 
 Each row of a daemon's database is of one project, as production's are, so a read by project reads the whole table.
 Query Insights holds the first 4,500 bytes of a statement, which no server runs: `neighbour-profile -statement-texts` takes the whole texts by query hash, each refused unless it starts with the one held.
 It tells no list's length either: `neighbour-drive` probes each statement that takes a list before the warm-up, and gives the list as many values as make a call touch production's mean blocks (`list_values`, `production_mean_blocks` and `probed_mean_blocks` in `neighbour.json`).
+A database's work is its execution time without I/O and lock waits, and Google measures CPU for the whole instance alone, so a minute in which production's work cost more CPU than the hour's mean is to cost more here too.
+`neighbour-profile` therefore multiplies a minute's reads by production's CPU for each second of work in that minute over the hour's (`reads_scale`), equally in every database, and the comparison names the widest change; the writes keep ten times their calls in each minute.
 A call on synthetic data does not cost what production's call costs, so the profile a calibration drives for its hour, and every shape's run after it, multiplies each read's calls in every minute by one factor of its database (`trial` in the profile), while the writes keep ten times their calls.
 Those reads therefore run at another number of calls than ten times production's, and the comparison says so in one sentence with each factor.
-A database's factor is (1.05 × T − W) / (C − W), and at least 0: T is its CPU target, C the CPU it measured in the trial, and W the part of C its writes took, by their share of the server's time in its statements; 1.05 is the middle of the band that the hour's CPU is judged by.
+A database's factor is (1.05 × T − W) / (C − W), and at least 0: T is the work it is to do, C the work it did in the trial, and W the part of C its writes took, by their share of the server's time in its statements; 1.05 is the middle of the band that the hour's CPU is judged by.
+With the factors, the profile records the CPU that a second of work cost in the trial and what the hour's CPU would then be of each group's target (`cpu_s_per_work_s`, `forecast`); one that falls short of its target in the hour, its p95 minute or its highest minute stops the calibration before its hour.
 T, C and W are taken over the same minutes: the trial's from the first one from which on every minute reads at most 1% of the neighbour databases' blocks from disk, all of them together, since production's single databases read far more than that from disk in some minutes.
 Fewer than 5 such minutes stop the calibration before its hour, and so does a database whose blocks for each call are over 25% from production's or not known.
 A database's blocks for each call are those of its reads that ran, ours (`server_mean_blocks`) and production's (`production_mean_blocks`), each statement weighted in both by the calls the run sent of it, so that they compare what a call reads and not the mix.
@@ -97,11 +103,14 @@ A group's total of blocks is posted beside production's and not judged, since a 
 A factor below 0.65 or above 1.6 of a database with a tenth or more of the neighbours' work writes no profile until `-factor-ruling DATABASE=REFERENCE` names INFRA-7170's architect's ruling, which the profile records.
 A table left under 95% of its size ends the seed naming it, unless `neighbour-schema -accept-short SCHEMA.TABLE` put it in the schema file.
 A table whose keys take fewer rows than production's keeps those it takes, and the seed's record names it among the database's `gaps` with both counts.
-Stored and live metric intervals go to the minute containing their midpoint, with slot 0 at the replayed hour's start.
+Stored and live metric intervals are split over the clock minutes they cover, by the seconds in each, with slot 0 at the replayed hour's start.
 Cumulative counters contribute differences between adjacent sample ends; a reset contributes its new count over its new interval.
-A 60-second Query Insights increment ending 38 seconds past the minute is assigned to the minute holding 38 of those seconds, so its value includes 22 seconds of the preceding minute.
+Google gives CPU at the full minute and the statement counters some seconds past it, so a 60-second Query Insights increment ending 32 seconds past the minute gives 32/60 of itself to that minute and 28/60 to the one before.
+A minute with a part that no interval covers is no reading.
 When an operation has tuples but no statements in a minute, the tuple target is divided across the measured table shares and sent with one synthetic statement per table receiving tuples.
 The profile and run retain the zero production count beside `synthetic_statements`, the additional calls needed only in tuple-only minutes; the comparison names the affected minute without attributing a cause.
+A write writes the tuples it asks for: an insert makes rows until enough of them meet the table's checks, and a delete or an update reads on from the table's first row past its last.
+The comparison names each write that still wrote under 95% of them, such as a table of fewer rows than an update asks for.
 `neighbour-drive -start-minute S -minutes W` measures profile minutes S through S+W−1, with minute m running at window minute m−S; its arrays and `schedule_minutes` keep the replayed hour's minute labels.
 `shape --neighbour-start-minute S` selects that start for the neighbour load, with its measured length taken from the step's duration; the schedule's sent-share check and the CPU and block comparison use only those measured minutes.
 `shape --schedule FILE --schedule-start-minute M` runs that schedule in the measured step alone, from minute M; its headroom, restart, prewarm and past-60 steps run at the hour's mean rate, so a headroom step's multiple means what it says. `shape` refuses before its clone a `--neighbour-start-minute` other than M, and shape.json's `schedule` names the file, M and the steps it ran in.

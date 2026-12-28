@@ -695,7 +695,7 @@ func TestCampaignReservesEachLauncherAttemptsStopAndCollectionInItsScheduleAndFi
 			for _, s := range c.table.Shapes {
 				life = min(life, c.checkLife(s, campaignPlannedRun{Shape: s.Name, Kind: shapeKindFirst, Headroom: true}))
 			}
-			edge := (life-15*time.Minute)/2 - 30*time.Minute - 60*time.Second - 5*time.Minute - 15*time.Minute - 30*time.Second
+			edge := (life-15*time.Minute)/2 - 30*time.Minute - 60*time.Second - 5*time.Minute - time.Hour - 30*time.Second
 			if err := c.refuseUnfitTime("-recall-time", campaignDuration(edge)); err != nil {
 				t.Errorf("a recall time of %s, whose attempt and rerun fill the instance's %s with their stops, session bounds and collections, was refused: %v", edge, life, err)
 			}

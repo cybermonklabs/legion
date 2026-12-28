@@ -40,6 +40,7 @@ type neighbourCPUFile struct {
 	WindowStart         time.Time              `json:"window_start"`
 	WindowEnd           time.Time              `json:"window_end"`
 	StartMinute         int                    `json:"start_minute"`
+	Only                []string               `json:"only,omitempty"`
 	Minutes             int                    `json:"minutes"`
 	CPUSecondsPerSecond neighbourMinutes       `json:"cpu_s_per_s"`
 	VCPUs               int                    `json:"vcpus"`
@@ -59,6 +60,7 @@ type neighbourCPUDatabase struct {
 	TestDatabase      string               `json:"test_database"`
 	Group             string               `json:"group"`
 	WorkUs            neighbourMinutes     `json:"work_us"`
+	WorkTarget        neighbourMinutes     `json:"work_target_s_per_s"`
 	ReadsServerMs     neighbourMinutes     `json:"reads_server_ms"`
 	WritesServerMs    neighbourMinutes     `json:"writes_server_ms"`
 	CPU               neighbourMinutes     `json:"cpu_s_per_s"`
@@ -68,6 +70,33 @@ type neighbourCPUDatabase struct {
 	DiskTarget        neighbourMinutes     `json:"disk_target_per_s"`
 	BufferCacheTarget neighbourMinutes     `json:"buffer_cache_target_per_s"`
 	CallBlocks        *neighbourCallBlocks `json:"call_blocks,omitempty"`
+	neighbourWorkCost
+}
+
+// neighbourWorkCost is what the work over the window cost: production's CPU for each second of its
+// statements' work is known for the whole instance alone, so the target gives each database the same.
+type neighbourWorkCost struct {
+	Work          float64 `json:"work_s_per_s"`
+	WorkOfTarget  float64 `json:"work_of_target"`
+	CPUPerWork    float64 `json:"cpu_s_per_work_s"`
+	TargetPerWork float64 `json:"target_cpu_s_per_work_s"`
+}
+
+func neighbourWorkCostOf(work, workTarget, cpu, cpuTarget neighbourMinutes, first, n int) neighbourWorkCost {
+	part := func(of neighbourMinutes) float64 {
+		var sum float64
+		for _, v := range of[first : first+n] {
+			sum += v / float64(n)
+		}
+		return sum
+	}
+	c := neighbourWorkCost{Work: part(work)}
+	c.WorkOfTarget, c.CPUPerWork, c.TargetPerWork = ratio(c.Work, part(workTarget)), ratio(part(cpu), c.Work), ratio(part(cpuTarget), part(workTarget))
+	return c
+}
+
+func (c neighbourWorkCost) String() string {
+	return fmt.Sprintf("%.3f CPU seconds for each second of its work, %.3f by the target; its work %.3f s/s, %.3f of its target", c.CPUPerWork, c.TargetPerWork, c.Work, c.WorkOfTarget)
 }
 
 type neighbourCPUGroup struct {
@@ -92,6 +121,7 @@ type neighbourCPUGroup struct {
 	DiskTarget         neighbourMinutes `json:"disk_target_per_s"`
 	BufferCacheTarget  neighbourMinutes `json:"buffer_cache_target_per_s"`
 	BlocksHourOfTarget float64          `json:"blocks_hour_of_target"`
+	neighbourWorkCost
 }
 
 func runNeighbourCPU(args []string) error { return neighbourCPUCommand(args, googleTokenSource) }
@@ -224,6 +254,9 @@ shape-price prices the neighbours' own instance at tier.`)
 			g.Name, g.CPUHourOfTarget, neighbourWindowSpan(f.StartMinute, f.Minutes), g.CPUP95OfTarget, g.CPUP95Minute, g.CPUPeakOfTarget, g.CPUPeakMinute, g.BlocksHourOfTarget)
 	}
 	for _, d := range f.Databases {
+		if d.Work > 0 {
+			logger.Printf("%s: %s", d.Name, d.neighbourWorkCost)
+		}
 		if d.CallBlocks != nil {
 			logger.Printf("%s: %s", d.Name, d.CallBlocks)
 		}
@@ -239,7 +272,8 @@ shape-price prices the neighbours' own instance at tier.`)
 }
 
 func minuteIndex(start, end time.Time) (int, bool) {
-	return minuteOf(start, end.Add(-cloudsqlAlignment), end)
+	at := end.Add(-cloudsqlAlignment / 2)
+	return int(at.Sub(start) / time.Minute), !at.Before(start)
 }
 
 func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource, project, instance string, run neighbourFile, earlier []neighbourTierRun) (neighbourCPUFile, error) {
@@ -248,9 +282,12 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 	}
 	first, n := run.StartMinute, neighbourWindowMinutes(run.StartMinute, run.Minutes)
 	ws, we := run.WindowStart, run.WindowEnd
+	if ws.Truncate(time.Minute) != ws {
+		return neighbourCPUFile{}, fmt.Errorf("the measured window starts at %s, not on a full clock minute, and Cloud Monitoring reads the CPU of full clock minutes: give neighbour-drive -full-minute", ws.Format(time.RFC3339Nano))
+	}
 	databaseID := cloudsqlDatabaseID(project, instance)
 	f := neighbourCPUFile{ProfileSHA256: run.ProfileSHA256, Hour: run.Hour, Multiple: run.Multiple, Trial: run.Trial,
-		WindowStart: ws, WindowEnd: we, StartMinute: first, Minutes: n}
+		WindowStart: ws, WindowEnd: we, StartMinute: first, Minutes: n, Only: run.Only}
 	index := func(at time.Time) (int, bool) {
 		m, ok := minuteIndex(ws, at)
 		return first + m, ok && m < n
@@ -353,18 +390,20 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 	}
 	for _, d := range run.Databases {
 		w := neighbourCPUDatabase{Name: d.Name, TestDatabase: d.TestDatabase, Group: d.Group,
-			CPUTarget: d.CPUTarget, DiskTarget: d.DiskTarget, BufferCacheTarget: d.BufferCacheTarget, CallBlocks: neighbourCallBlocksOf(d)}
+			WorkTarget: d.WorkTarget, CPUTarget: d.CPUTarget, DiskTarget: d.DiskTarget, BufferCacheTarget: d.BufferCacheTarget, CallBlocks: neighbourCallBlocksOf(d)}
 		if s := statement[d.TestDatabase]; s != nil {
 			w.WorkUs = *s
 		}
 		w.ReadsServerMs, w.WritesServerMs = neighbourServerMs(d, first, n)
 		w.CPU, w.Disk, w.BufferCache = readingOf(d.TestDatabase)
+		w.neighbourWorkCost = neighbourWorkCostOf(w.WorkUs.scaled(1.0/60e6), w.WorkTarget, w.CPU, w.CPUTarget, first, n)
 		f.Databases = append(f.Databases, w)
 	}
 	f.spareBorrowers(run)
 	f.Sources = run.Sources
 	for _, target := range run.Groups {
 		g := neighbourCPUGroup{Name: target.Name, CPUTarget: target.CPUTarget, DiskTarget: target.DiskTarget, BufferCacheTarget: target.BufferCacheTarget}
+		var work, workTarget neighbourMinutes
 		for _, db := range target.Databases {
 			test := neighbourTestDatabase(db)
 			g.TestDatabases = append(g.TestDatabases, test)
@@ -374,7 +413,16 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 				g.Disk[m] += fromDisk[m]
 				g.BufferCache[m] += fromBuffer[m]
 			}
+			for _, d := range f.Databases {
+				for m := range work {
+					if d.TestDatabase == test {
+						work[m] += d.WorkUs[m] / 60e6
+						workTarget[m] += d.WorkTarget[m]
+					}
+				}
+			}
 		}
+		g.neighbourWorkCost = neighbourWorkCostOf(work, workTarget, g.CPU, g.CPUTarget, first, n)
 		for m := first; m < first+n; m++ {
 			f.MeasuredCPU[m] += g.CPU[m]
 		}
@@ -386,7 +434,10 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 			f.Misses = append(f.Misses, fmt.Sprintf("%s: %s", d.Name, d.CallBlocks))
 		}
 	}
-	if f.isTrial() {
+	switch {
+	case len(f.Only) > 0:
+		f.Misses = []string{fmt.Sprintf("%s ran alone, which shows what a second of its work costs and is judged against no target", strings.Join(f.Only, ", "))}
+	case f.isTrial():
 		f.Misses = []string{neighbourTrialRunNote}
 	}
 	f.Meets = len(f.Misses) == 0

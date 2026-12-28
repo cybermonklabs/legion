@@ -224,9 +224,17 @@ type neighbourWrite struct {
 	hourPerCall float64
 	carry       float64
 	next        int64
-	parents     []neighbourWriteParent
-	key         neighbourPool
+	// kept is the share of an insert's made rows that meet the table's checks.
+	kept    float64
+	parents []neighbourWriteParent
+	key     neighbourPool
 }
+
+// neighbourSpareRows are made beside twice the rows an insert needs, since the rows a check refuses
+// follow each other.
+const neighbourSpareRows = 8
+
+const neighbourKeptProbe = 1000
 
 type neighbourWriteParent struct {
 	pool neighbourPool
@@ -246,8 +254,12 @@ func (w *neighbourWrite) args(r *mrand.Rand, measured bool, m int) ([]any, int64
 	if w.op != "INSERT" {
 		return []any{neighbourDraw{}.row(r, w.key)[0], n}, n
 	}
-	args := []any{w.next, w.next + n - 1}
-	w.next += n
+	made := n
+	if w.kept < 1 && n > 0 {
+		made = int64(math.Ceil(2*float64(n)/w.kept)) + neighbourSpareRows
+	}
+	args := []any{w.next, w.next + made - 1, n}
+	w.next += made
 	for _, p := range w.parents {
 		row := neighbourDraw{}.row(r, p.pool)
 		for _, c := range p.cols {
@@ -293,10 +305,20 @@ func neighbourWriteStatements(ctx context.Context, conn *pgx.Conn, db neighbourD
 		return nil, nil, fmt.Errorf("read the tables' rows and keys: %w", err)
 	}
 	pool := func(t *fillTable, cols []string) (neighbourPool, error) {
-		p, err := readNeighbourPool(ctx, conn, t.schema+"."+t.name, slices.Clone(cols))
-		p.skewed(db.Distribution.DrawSkew)
-		return p, err
+		return readNeighbourPool(ctx, conn, t.schema+"."+t.name, slices.Clone(cols))
 	}
+	writes := func(operation string) map[*fillTable]bool {
+		out := map[*fillTable]bool{}
+		for _, op := range db.Writes.Operations {
+			for _, share := range op.Tables {
+				if t := byName[share.Table]; t != nil && op.Operation == operation && share.Share > 0 {
+					out[t] = true
+				}
+			}
+		}
+		return out
+	}
+	inserted, deleted := writes("INSERT"), writes("DELETE")
 	var out []*neighbourDrivenStatement
 	var notRun []neighbourNotRun
 	for _, op := range db.Writes.Operations {
@@ -341,9 +363,12 @@ func neighbourWriteStatements(ctx context.Context, conn *pgx.Conn, db neighbourD
 			var text, why string
 			if op.Operation == "INSERT" {
 				w.next = base
-				text, why, err = neighbourWriteInsert(fill, t, w, pool)
+				text, why, err = neighbourWriteInsert(ctx, fill, t, deleted, w, pool)
 			} else {
-				text, why, err = neighbourWriteByKey(op.Operation, tables, t, keys[t.oid], w, pool)
+				text, why, err = neighbourWriteByKey(op.Operation, tables, t, inserted, keys[t.oid], w, pool)
+				if op.Operation == "UPDATE" {
+					w.key.skewed(db.Distribution.DrawSkew)
+				}
 			}
 			if err != nil {
 				return nil, nil, err
@@ -366,9 +391,10 @@ func neighbourWriteStatements(ctx context.Context, conn *pgx.Conn, db neighbourD
 	return out, notRun, nil
 }
 
-func neighbourWriteInsert(fill *neighbourFill, t *fillTable, w *neighbourWrite, pool func(*fillTable, []string) (neighbourPool, error)) (string, string, error) {
+func neighbourWriteInsert(ctx context.Context, fill *neighbourFill, t *fillTable, deleted map[*fillTable]bool, w *neighbourWrite,
+	pool func(*fillTable, []string) (neighbourPool, error)) (string, string, error) {
 	var parents []fillFK
-	param := 3
+	param, once := 4, false
 	text, _, why := fill.rowsSQL(t, func(_ int, fk fillFK, alias string, pcols []string) string {
 		parents = append(parents, fk)
 		params := make([]string, len(pcols))
@@ -376,13 +402,29 @@ func neighbourWriteInsert(fill *neighbourFill, t *fillTable, w *neighbourWrite, 
 			params[j] = fmt.Sprintf("$%d", param)
 			param++
 		}
-		cols := strings.Join(pcols, ", ")
-		return fmt.Sprintf("cross join (select %s from %s where (%s) >= (%s) and %s = 0 order by %s limit 1) as %s",
-			cols, fk.parent.ident, cols, strings.Join(params, ", "), neighbourKeyHalf(pcols), cols, alias)
+		cols, half := strings.Join(pcols, ", "), ""
+		if deleted[fk.parent] {
+			half = " and " + neighbourKeyHalf(pcols) + " = 0"
+		}
+		if !once && slices.ContainsFunc(t.keys, func(key []string) bool {
+			return !slices.ContainsFunc(key, func(name string) bool { return !slices.Contains(fk.cols, strings.Trim(name, `"`)) })
+		}) {
+			once = true
+			var taken []string
+			for j, c := range fk.cols {
+				taken = append(taken, fmt.Sprintf("r.%s = p.%s", pgx.Identifier{c}.Sanitize(), pcols[j]))
+			}
+			return fmt.Sprintf(`join (select row_number() over () as j, %[1]s from (select %[1]s from %[2]s as p where (%[1]s) >= (%[3]s)%[4]s
+				and not exists (select 1 from %[5]s as r where %[6]s) order by %[1]s limit $2::int8 - $1::int8 + 1) as free) as %[7]s on %[7]s.j = g - $1::int8 + 1`,
+				cols, fk.parent.ident, strings.Join(params, ", "), half, t.ident, strings.Join(taken, " and "), alias)
+		}
+		return fmt.Sprintf("cross join (select %s from %s where (%s) >= (%s)%s order by %s limit 1) as %s",
+			cols, fk.parent.ident, cols, strings.Join(params, ", "), half, cols, alias)
 	})
 	if why != "" {
 		return text, why, nil
 	}
+	text += " limit $3::int8"
 	for _, fk := range parents {
 		p, err := pool(fk.parent, fk.parentCols)
 		if err != nil {
@@ -393,6 +435,27 @@ func neighbourWriteInsert(fill *neighbourFill, t *fillTable, w *neighbourWrite, 
 		}
 		w.parents = append(w.parents, neighbourWriteParent{pool: p, cols: fk.parentCols})
 	}
+	w.kept = 1
+	_, made, ok := strings.Cut(text, " overriding system value ")
+	if !ok || len(t.checks) == 0 {
+		return text, "", nil
+	}
+	args := []any{w.next, w.next + neighbourKeptProbe - 1, int64(neighbourKeptProbe)}
+	for _, p := range w.parents {
+		for _, c := range p.cols {
+			args = append(args, p.pool.rows[0][slices.Index(p.pool.columns, c)])
+		}
+	}
+	var kept int64
+	if err := fill.conn.QueryRow(ctx, "select count(*) from ("+made+") as made", args...).Scan(&kept); err != nil {
+		return text, err.Error(), nil
+	}
+	if kept == 0 {
+		return text, fmt.Sprintf("none of %d rows made for it meets its checks", neighbourKeptProbe), nil
+	}
+	if !once {
+		w.kept = float64(kept) / neighbourKeptProbe
+	}
 	return text, "", nil
 }
 
@@ -400,7 +463,14 @@ func neighbourKeyHalf(cols []string) string {
 	return fmt.Sprintf("(hashtext(row(%s)::text) & 1)", strings.Join(cols, ", "))
 }
 
-func neighbourWriteByKey(op string, tables []*fillTable, t *fillTable, key string, w *neighbourWrite, pool func(*fillTable, []string) (neighbourPool, error)) (string, string, error) {
+// neighbourRowsFrom picks $2 rows of a table along its key from $1 on, and on from its first row
+// where the last comes before them.
+func neighbourRowsFrom(ident, key, free string) string {
+	return fmt.Sprintf(`ctid = any(array(select found.ctid from ((select w.ctid from %[1]s as w where w.%[2]s >= $1%[3]s order by w.%[2]s limit $2)
+		union all (select w.ctid from %[1]s as w where w.%[2]s < $1%[3]s order by w.%[2]s limit $2)) as found limit $2))`, ident, key, free)
+}
+
+func neighbourWriteByKey(op string, tables []*fillTable, t *fillTable, inserted map[*fillTable]bool, key string, w *neighbourWrite, pool func(*fillTable, []string) (neighbourPool, error)) (string, string, error) {
 	if key == "" {
 		return "", "it has no primary key to read its rows by", nil
 	}
@@ -421,8 +491,7 @@ func neighbourWriteByKey(op string, tables []*fillTable, t *fillTable, key strin
 				break
 			}
 		}
-		return fmt.Sprintf("update %s set %s = %s where ctid = any(array(select ctid from %s where %s >= $1 order by %s limit $2))",
-			t.ident, set, set, t.ident, k, k), "", nil
+		return fmt.Sprintf("update %s set %s = %s where %s", t.ident, set, set, neighbourRowsFrom(t.ident, k, "")), "", nil
 	}
 	var free []string
 	for _, c := range tables {
@@ -430,7 +499,7 @@ func neighbourWriteByKey(op string, tables []*fillTable, t *fillTable, key strin
 			if fk.parent != t {
 				continue
 			}
-			if c != t {
+			if c != t && inserted[c] {
 				referred := make([]string, len(fk.parentCols))
 				for j, col := range fk.parentCols {
 					referred[j] = "w." + pgx.Identifier{col}.Sanitize()
@@ -450,6 +519,5 @@ func neighbourWriteByKey(op string, tables []*fillTable, t *fillTable, key strin
 			free = append(free, fmt.Sprintf(" and not exists (select 1 from %s as r where %s)", c.ident, strings.Join(on, " and ")))
 		}
 	}
-	return fmt.Sprintf("delete from %s where ctid = any(array(select w.ctid from %s as w where w.%s >= $1%s order by w.%s limit $2))",
-		t.ident, t.ident, k, strings.Join(free, ""), k), "", nil
+	return fmt.Sprintf("delete from %s where %s", t.ident, neighbourRowsFrom(t.ident, k, strings.Join(free, ""))), "", nil
 }
