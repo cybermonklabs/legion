@@ -9,7 +9,7 @@ import (
 func (d decorator) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	cut, ok := CutFrom(ctx)
 	if !ok || batch.Len() == 0 {
-		return d.inner.SendBatchInOneTrip(ctx, batch)
+		return d.inner.SendBatch(ctx, batch)
 	}
 	bound, err := bindOneTrip(batch, cut)
 	if err != nil {
@@ -28,7 +28,7 @@ func (d decorator) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *p
 		if cut, past := CutFrom(ctx); past {
 			return errBatchResults{err: &RefusedAtCutError{Method: "SendTxBatchInOneTrip on a transaction opened with no cut", Cut: cut}}
 		}
-		return d.inner.SendTxBatchInOneTrip(ctx, tx, batch)
+		return tx.SendBatch(ctx, batch)
 	}
 	bound, err := bindOneTrip(batch, t.cut)
 	if err != nil {
