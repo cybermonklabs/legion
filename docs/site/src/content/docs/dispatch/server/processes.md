@@ -606,7 +606,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
   - This build reads and creates `check`'s `subject` and `program`, which manifest version 6 reads and version 7 creates.
     This build reads and creates `plan_task`'s `parent` (read from version 7, created from 8), `owner` (read from 8, created from 9) and `merges` (read from 11, created from 12).
-    This build serves manifest version 24 and creates `plan_task`'s `fixes_defect`, readable from version 23.
+    This build serves manifest version 24 and reads `plan_task`'s `fixes_defect` from version 24; its creation is staged for version 25, so this build creates nothing whose `since` is above 18 and presents `schema_creatable` 18.
+    The field's `since` is 24 because released version 23 (`legion-envoy-v49.2.2`) does not know it: a `since` of 23 would let a build of 23 admit a document holding it as one it knows whole, serve the page writable and drop the field on a write.
 
   - Task attributes.
     Block schema version 16 reads three optional `plan_task` values: `skills` and `docs`, each a list of strings, which it creates, and `size`, the task's estimate, a whole number of minutes from 1 to 10000.
