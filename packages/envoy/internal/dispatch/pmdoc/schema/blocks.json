@@ -227,7 +227,7 @@
         "fixes_defect": {
           "kind": "string",
           "since": 23,
-          "creatable_since": 24
+          "creatable_since": 25
         }
       },
       "since": 3,
