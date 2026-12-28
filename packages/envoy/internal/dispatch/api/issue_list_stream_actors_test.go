@@ -8,11 +8,7 @@ import (
 )
 
 // A stream keeps the actors of its current block alone: each block decodes its rows' actors into a
-// cache it empties first, so a stream of a whole project holds one block's actors at a time. The
-// test reads the stream's own type, which only a tree with the stream holds, so it stands in a file
-// of its own: c-stream's run compiles the stream's tests against the base with a shim of
-// issue_list_stream_seams_test.go and every file of the tests it runs, and none of those may name
-// it.
+// cache it empties first, so a stream of a whole project holds one block's actors at a time.
 func TestAStreamRetainsOnlyItsCurrentBlocksActors(t *testing.T) {
 	t.Parallel()
 	trace := &speedTrace{}
