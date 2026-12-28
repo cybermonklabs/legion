@@ -352,7 +352,8 @@ class CaseTimes(unittest.TestCase):
         status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(104, ("TestSlow", 104))},
                                     bep=[result("//pkg:go_test")], last=False)
         self.assertEqual(status, 2)
-        self.assertIn("TestSlow took 104.0 s", output)
+        self.assertIn("slow test case: //pkg:go_test TestSlow took 104.0 s, over 60 s", output)  # the refusal is named
+        self.assertIn("ends before Bazel's last event", output)  # and so is the cut
 
     def test_only_bazels_own_report_shape_goes_untimed(self):
         bazels = ('<testsuites><testsuite name="pkg/e2e_test" tests="1"><testcase name="pkg/e2e_test" status="run" '
