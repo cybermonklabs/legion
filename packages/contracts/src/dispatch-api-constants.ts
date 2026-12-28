@@ -477,7 +477,10 @@ export const REFERENCE_TARGETS_MAX = 256;
  * `409 IDEMPOTENCY_KEY_COMMITTED`. `POST /api/v1/issues/{key}/status-change` keeps a recovery
  * point too: a repeat of a finished call answers its `200` from what its steps stored, each issue
  * as its step's write answered it, and a repeat that takes the key of a call that stopped runs
- * only the steps the point does not hold. Where a first answer was a comment or an issue message,
+ * only the steps the point does not hold.
+ * A repeat of a failed `PUT /api/v2/going-runs/{id}/reversal` reverses the rows that still stand,
+ * and is never `409 IDEMPOTENCY_KEY_COMMITTED`.
+ * Where a first answer was a comment or an issue message,
  * eight routes answer its repeat with that post read afresh, under the first answer's status: a
  * comment's edit, resolve, reopen, accept and reject, an issue message's edit, and a session's
  * reply to a comment or a message. Any other stored success is not replayed once it holds a
