@@ -81,7 +81,7 @@ var (
 	patternsWord  = regexp.MustCompile(`\n +patterns=(.*)\n`)
 	ciCommands    = map[string]*regexp.Regexp{
 		"build": regexp.MustCompile(`\n +bazel build ((?:.*\\\n)*.*)\n`),
-		"test":  regexp.MustCompile(`(?s)\n +bazel test (.*?)\|\| status=\$\?`),
+		"test":  regexp.MustCompile(`\n +bazel test ([^|]*)\|\| status=\$\?`),
 	}
 	sandboxLine    = regexp.MustCompile(`\n +sandbox_line=\$\(grep -F LEGION_TEST_SANDBOX "\$HOME/\.bazelrc" \|\| true\)\n +if \[\[ ! "\$sandbox_line" =~ .+ \]\]; then\n +echo "::error::.+"\n +exit 1\n +fi\n`)
 	leavesAnalysis = regexp.MustCompile(`^(config|sandbox_base|test_output|test_timeout|test_size_filters|(build|test)_tag_filters|build_tests_only|` +
@@ -354,7 +354,7 @@ func TestAnOptionThatCITakesIsFoundHoweverItIsWritten(t *testing.T) {
 		}
 	}
 	after := func(planted string) func(string) string { return func(text string) string { return text + planted } }
-	const flags, command = "            --jobs=64)\n", "--build_tests_only \\\n"
+	const flags, command = "            --jobs=64)\n", "\"$patterns\" --build_tests_only \\\n"
 	for name, c := range map[string]struct {
 		file, want string
 		plant      func(string) string

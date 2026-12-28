@@ -170,6 +170,7 @@ class MainCacheWorkflowTest(unittest.TestCase):
             HOME=str(temp),
             PATH=f"{self.bin}:{os.environ['PATH']}",
             RUNNER_TEMP=str(temp),
+            GITHUB_EVENT_NAME="push",
             GITHUB_ENV=str(temp / "env"),
             GITHUB_OUTPUT=str(temp / "output"),
             GITHUB_WORKSPACE=str(self.tree),
