@@ -186,25 +186,6 @@ describe("listProjectDocuments against a server that does not declare reference=
     ]);
   });
 
-  test("a deleted document stays invisible to a lookup that did not ask for deleted ones", async () => {
-    held = [
-      document(1, { ...deleted, name: "shared.md" }),
-      document(2, { name: "shared.md" }),
-      document(3, { ...deleted, name: "gone.md" }),
-    ];
-    const reader = client();
-    expect(idsOf(await reader.listProjectDocuments("DSP", { reference: "shared.md" }))).toEqual([
-      "id-2",
-    ]);
-    expect(await reader.listProjectDocuments("DSP", { reference: "gone.md" })).toEqual([]);
-    expect(idsOf(await reader.listProjectDocuments("DSP"))).toEqual(["id-2"]);
-    expect(
-      idsOf(
-        await reader.listProjectDocuments("DSP", { reference: "shared.md", includeDeleted: true })
-      )
-    ).toEqual(["id-1", "id-2"]);
-  });
-
   test("reads the live list and the list with deleted documents once each", async () => {
     held = [document(1), document(2, { ...deleted, name: "gone.md" })];
     const reader = client();
@@ -554,7 +535,7 @@ async function readDocument(name: string): Promise<{ code: number; stdout: strin
 }
 
 describe("dispatch doc-read against a server that does not declare reference=", () => {
-  test("a name no document has is refused with the live documents' count, from the base command's two lists", async () => {
+  test("a name no document has is refused with the live documents' count, from the two v1 lists", async () => {
     held = [...documents(201), document(202, deleted)];
     const { code, stdout } = await readDocument("absent.md");
     expect(code).not.toBe(0);

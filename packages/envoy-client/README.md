@@ -2558,6 +2558,7 @@ Live project-list reads use every page of `GET /api/v2/projects/{key}/artifacts?
 The `total` of the first page plans the others, which the client reads together, at most four at a time.
 Each page after the first starts at the last row of the page before it, and only a page of fewer than 200 rows ends the read.
 The list changed when a page does not start with that row, when two pages give different totals, or when a page before the last is short.
+The repeated row shows a change because Dispatch answers the pages in one fixed order, by creation time and then by id.
 The client then reads the list again from its first row.
 When three readings each meet a change, the command fails with that reason: it reports no document as absent and uploads nothing.
 Resolution adds `reference=<reference>`, and its deleted-document lookup also adds `include_deleted=true`.
@@ -2568,7 +2569,7 @@ A not-found refusal takes its count and nearest-name hints from the first of the
 On a Dispatch that takes `reference=`, a not-found refusal reads every ordinary page for them, and no lookup scans the full inclusive list.
 The upload name check filters by the stored name and preserves slug-before-name matching.
 A named read prints `version_count` from a summary.
-Only a matched file or image read, a document's explicit-version read that must distinguish saved bytes from text, or a held-name refusal obtains version detail by id when the route has not already supplied it.
+Only a matched file or image read, a document's explicit-version read that must distinguish saved bytes from text, or a held-name refusal obtains version detail by id, when neither the route nor the v1 list of an older Dispatch has already supplied it.
 A project-list read of `read` or `doc-read` at a cut stays on `/api/v1`.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
