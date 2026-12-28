@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -81,7 +82,7 @@ func TestATaskIdentityReadsOnlyTheHistoryItWalks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list the blocks of version 40: %v", err)
 	}
-	returned := &rowsReturned{in: "artifact_versions"}
+	returned := &rowsReturned{in: "artifact_version_text("}
 	traced := storetest.Traced(t, database.Pool, returned, nil)
 	const refKey = "DOC-1/plan"
 	for _, test := range []struct {
@@ -113,15 +114,7 @@ func TestATaskIdentityReadsOnlyTheHistoryItWalks(t *testing.T) {
 	}
 }
 
-// A task identity of a document whose block index holds every version reads the index and no
-// stored version's text: the index records a block at each version that changed its text, and
-// records it with no text at the version that dropped it, so one statement over a task's own rows
-// answers a run that began at the first version. An id the renderer writes as a quoted attribute
-// rather than a shortcut reads back the same way. The identities are the ones the walk over the
-// stored versions answers: one control takes a version out of the index and another takes a task's
-// rows out of it, each of which sends the same read back to that walk, and the identities do not
-// move.
-func TestATaskIdentityOfAnIndexedDocumentReadsNoStoredVersion(t *testing.T) {
+func TestTaskIdentitiesUseQualifiedIndexOrSavedStarts(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -138,13 +131,32 @@ func TestATaskIdentityOfAnIndexedDocumentReadsNoStoredVersion(t *testing.T) {
 		return markdown
 	}
 	artifactID := createDocument(t, database, markdownOf(1))
-	for number := 2; number <= versionCount; number++ {
-		if _, err := database.Pool.Exec(ctx, `
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			values ($1, $2, $3, '[{"kind":"user","id":"alice"}]')
-		`, artifactID, number, markdownOf(number)); err != nil {
-			t.Fatalf("seed version %d: %v", number, err)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, versions.DeleteVersionsOf, artifactID); err != nil {
+		t.Fatal(err)
+	}
+	author := []model.Actor{{Kind: "user", ID: "alice"}}
+	for number := 1; number <= versionCount; number++ {
+		source := markdownOf(number)
+		tree, err := pmdoc.ParseRendering(source)
+		if err != nil {
+			t.Fatalf("parse version %d: %v", number, err)
 		}
+		_, save, err := versionInsert(artifactID, source, author, number, time.Now(), false, nil, 0,
+			renderStampOf(nil, artifactID, tree), pmdoc.DocumentSince(tree), nil)
+		if err != nil {
+			t.Fatalf("prepare version %d: %v", number, err)
+		}
+		if err := write(ctx, tx, save); err != nil {
+			t.Fatalf("store version %d: %v", number, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 	for number := 1; number <= versionCount; number++ {
 		indexTaskVersion(t, database, artifactID, number, markdownOf(number))
@@ -153,10 +165,10 @@ func TestATaskIdentityOfAnIndexedDocumentReadsNoStoredVersion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list the blocks of version %d: %v", versionCount, err)
 	}
-	returned := &rowsReturned{in: "artifact_versions"}
+	returned := &rowsReturned{in: "artifact_version_text("}
 	traced := storetest.Traced(t, database.Pool, returned, nil)
 	const refKey = "DOC-1/plan"
-	identify := func(t *testing.T, what string) map[string]string {
+	check := func(what string, want map[string]string, wantBodies int64) {
 		t.Helper()
 		blocks := slices.Clone(listed)
 		before := returned.rows.Load()
@@ -167,32 +179,33 @@ func TestATaskIdentityOfAnIndexedDocumentReadsNoStoredVersion(t *testing.T) {
 		for _, block := range blocks {
 			identities[block.ID] = block.BlockID
 		}
-		t.Logf("%s returned %d stored versions", what, returned.rows.Load()-before)
-		return identities
+		if !maps.Equal(identities, want) {
+			t.Errorf("%s: identities %v, want %v", what, identities, want)
+		}
+		if bodies := returned.rows.Load() - before; bodies != wantBodies {
+			t.Errorf("%s returned %d earlier version bodies, want %d", what, bodies, wantBodies)
+		}
 	}
 	want := map[string]string{
 		"steady":   refs.BlockAddress(refKey, "steady") + "@1",
 		"step.one": refs.BlockAddress(refKey, "step.one") + "@1",
 		"dropped":  refs.BlockAddress(refKey, "dropped") + "@8",
 	}
-	before := returned.rows.Load()
-	if identities := identify(t, "from the whole index"); !maps.Equal(identities, want) {
-		t.Errorf("the index answers %v, want %v", identities, want)
+	check("from the whole qualified index, with one restart boundary", want, 1)
+	if _, err := database.Pool.Exec(ctx, `update artifact_versions set renderer_version=null
+		where artifact_id=$1 and number=20`, artifactID); err != nil {
+		t.Fatal(err)
 	}
-	if rows := returned.rows.Load() - before; rows != 0 {
-		t.Errorf("the read of a wholly indexed document returned %d stored versions, want none", rows)
+	check("from a whole index with an unqualified version", want, 39)
+	if _, err := database.Pool.Exec(ctx, `update artifact_versions set renderer_version=$2
+		where artifact_id=$1 and number=20`, artifactID, pmdoc.RendererVersion); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(ctx,
 		`delete from document_indexed_versions where artifact_id = $1 and version = $2`, artifactID, 20); err != nil {
 		t.Fatalf("take version 20 out of the index: %v", err)
 	}
-	before = returned.rows.Load()
-	if identities := identify(t, "with version 20 out of the index"); !maps.Equal(identities, want) {
-		t.Errorf("the walk answers %v, want %v, as the index does", identities, want)
-	}
-	if rows := returned.rows.Load() - before; rows == 0 {
-		t.Error("the read of a document the index misses a version of returned no stored version, so it did not walk them")
-	}
+	check("with version 20 out of the index", want, 39)
 	if _, err := database.Pool.Exec(ctx,
 		`insert into document_indexed_versions (artifact_id, version) values ($1, $2)`, artifactID, 20); err != nil {
 		t.Fatalf("put version 20 back in the index: %v", err)
@@ -201,13 +214,25 @@ func TestATaskIdentityOfAnIndexedDocumentReadsNoStoredVersion(t *testing.T) {
 		`delete from document_block_texts where artifact_id = $1 and block_id = $2`, artifactID, "dropped"); err != nil {
 		t.Fatalf("take the rows of dropped out of the index: %v", err)
 	}
-	before = returned.rows.Load()
-	if identities := identify(t, "with the rows of dropped out of the index"); !maps.Equal(identities, want) {
-		t.Errorf("the walk answers %v, want %v: a read that gives up leaves every run for the walk", identities, want)
+	check("with the rows of dropped out of the index", want, 39)
+	if filled, err := store.FillTaskRunStarts(ctx, database.Pool); err != nil || filled < versionCount {
+		t.Fatalf("fill task run starts: filled %d: %v", filled, err)
 	}
-	if rows := returned.rows.Load() - before; rows == 0 {
-		t.Error("the read of a document whose index holds no row of a task returned no stored version, so it did not walk them")
+	saved, _, err := versions.ReadTaskRunStarts(ctx, database.Pool, artifactID, versionCount)
+	if err != nil || !maps.Equal(saved, map[string]int{"steady": 1, "step.one": 1, "dropped": 8}) {
+		t.Fatalf("the writer stored %v at version %d: %v", saved, versionCount, err)
 	}
+	if _, err := database.Pool.Exec(ctx, `delete from document_indexed_versions
+		where artifact_id=$1 and version < $2`, artifactID, versionCount); err != nil {
+		t.Fatal(err)
+	}
+	check("with saved starts and only the latest version indexed", want, 1)
+	if _, err := database.Pool.Exec(ctx, `update artifact_version_forms f
+		set task_run_starts=jsonb_set(f.task_run_starts, '{steady}', '2')
+		from artifact_versions v where f.version_id=v.id and v.artifact_id=$1 and v.number=20`, artifactID); err != nil {
+		t.Fatal(err)
+	}
+	check("with one conflicting saved start", want, 39)
 }
 
 func indexTaskVersion(t *testing.T, database *store.Store, artifactID string, number int, markdown string) {
