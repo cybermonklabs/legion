@@ -935,6 +935,58 @@ func TestTheReadLoginJudgesEachColumnByItself(t *testing.T) {
 	}
 }
 
+// TestTheReadLoginReadsNoRowUnderAMarker: a stored key can be a marker that stands for what is not known, and no project
+// has it as its key.
+func TestTheReadLoginReadsNoRowUnderAMarker(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedReaderRows(t, database)
+	tx := readerTx(t, database)
+	login := readerLogin(t, tx)
+	readerExec(t, tx, `set local session_replication_role = replica`)
+	publishReaderRows(t, tx, plantedAgent{project: "PUB"}, readerColumns(t, tx))
+	readerExec(t, tx, readerRules(t)+readerNames(t))
+	for _, held := range []struct{ marker, table string }{
+		{EveryProjectTarget, "refs"},
+		{EveryProjectTarget, "priority_tuples"},
+		{EveryProjectTarget, "graph_tuples"},
+	} {
+		relation := "public." + pgx.Identifier{held.table}.Sanitize()
+		table := RowSecurityClasses[held.table]
+		reads := func() (rows int) {
+			t.Helper()
+			readerExec(t, tx, `savepoint reading; set local role `+login)
+			if err := tx.QueryRow(t.Context(), `select count(*) from `+relation).Scan(&rows); err != nil {
+				t.Errorf("read %s: %v", held.table, err)
+			}
+			readerExec(t, tx, `rollback to savepoint reading; release savepoint reading`)
+			return rows
+		}
+		all := reads()
+		if all < 2 {
+			t.Errorf("the login reads %d public rows of %s, want one to mark and one beside it", all, held.table)
+			continue
+		}
+		value := "'" + held.marker + "'"
+		if table.EachTarget {
+			value = "array[" + value + "]"
+		}
+		readerExec(t, tx, `update `+relation+` set `+table.TargetColumn()+` = `+value+` where ctid = (select min(ctid) from `+relation+`)`)
+		if rows := reads(); rows != all-1 {
+			t.Errorf("with %s in one row of %s the login reads %d of the %d, want all but that one", held.marker, held.table, rows, all)
+		}
+		rule, err := readerPredicate(RowSecurityClasses, held.table, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		readerExec(t, tx, `alter policy `+readLoginPolicy+` on `+relation+` using (`+
+			strings.ReplaceAll(rule, "reader_project.visibility = 'public')", "reader_project.visibility = 'public' union all select '"+held.marker+"')")+`)`)
+		if rows := reads(); rows != all {
+			t.Errorf("control: with %s taken for a public project the login reads %d rows of %s, want %d", held.marker, rows, held.table, all)
+		}
+	}
+}
+
 // TestTheReadLoginReadsNoHiddenNameInATextOfDispatch writes texts that Dispatch itself writes on a public issue, and lets
 // every row that keeps words of a post keep them. A text that names something hidden goes with each of its copies.
 func TestTheReadLoginReadsNoHiddenNameInATextOfDispatch(t *testing.T) {
