@@ -182,6 +182,56 @@ func TestAScanOfTheWritesSinceARevisionEndsWhereNoWatchDeliversAWrite(t *testing
 	}
 }
 
+// TestAScanOfTheWritesSinceARevisionEndsWhereTheNewestWriteIsNotRead: the leader finds no message under
+// the keys where it cannot open the block of the newest one, the answer it also gives for a bucket that
+// holds none of them.
+func TestAScanOfTheWritesSinceARevisionEndsWhereTheNewestWriteIsNotRead(t *testing.T) {
+	t.Parallel()
+	const keys = "asked.*"
+	for _, row := range []struct {
+		name    string
+		written []string
+		missed  int
+		want    []string
+		wantErr error
+	}{
+		{name: "never read", written: []string{"asked.a", "other"}, missed: -1, wantErr: bus.ErrUnreadableSubject},
+		{name: "read at the second try", written: []string{"asked.a", "other"}, missed: 1, want: []string{"asked.a"}},
+		{name: "no such key", written: []string{"other"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			_, held := bucket(t, url)
+			ctx := testwait.Context(t)
+			for _, key := range row.written {
+				if _, err := held.WatchHandle().Put(ctx, key, []byte("written")); err != nil {
+					t.Fatalf("put %s: %v", key, err)
+				}
+			}
+			unread := kvwatchtest.StartUnreadKeys(t, url, testBucketName)
+			relayed := testnats.Connect(t, unread.URL())
+			kv, err := bus.OpenKeyValue(ctx, relayed, jetStream(t, relayed), testBucketName)
+			if err != nil {
+				t.Fatalf("open the bucket through the relay: %v", err)
+			}
+			unread.Miss(keys, row.missed)
+			watches := &kvwatchtest.EarlyWatches{KeyValue: kv.WatchHandle()}
+			if len(row.written) > 1 {
+				watches.End(0)
+			}
+			var got []string
+			_, err = kvwatch.ScanWritesSince(ctx, bus.NewKeyValue(kv.Legacy(), watches, kv.Streams()), keys, "read writes", 1, kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
+				got = append(got, entry.Key)
+				return nil
+			})
+			if !errors.Is(err, row.wantErr) || !slices.Equal(got, row.want) {
+				t.Fatalf("the scan handed over %v (%v), want %v and %v", got, err, row.want, row.wantErr)
+			}
+		})
+	}
+}
+
 type watchesFromTheFirstRevision struct{ jetstream.KeyValue }
 
 func (w watchesFromTheFirstRevision) Watch(ctx context.Context, keys string, _ ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {

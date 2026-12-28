@@ -58,9 +58,9 @@ func ScanFilteredKeys(kv bus.KeyValue, keys []string, what string, idle time.Dur
 // ScanWritesSince hands visitLive each put of keys that the bucket holds from revision from on, in
 // stream order. A watch made while a write replaces a message can end its first delivery before
 // that write, so the scan watches again from the last revision delivered until the stream's leader
-// holds no newer one. Two watches in a row that deliver nothing while the leader's newest revision
-// stays the same end the scan with bus.ErrUnreadableSubject: no watch delivers what the leader cannot
-// read.
+// holds no newer one. The scan ends with bus.ErrUnreadableSubject where the leader lists a write that it
+// cannot read: where it finds no newest revision of listed keys, or where two watches in a row deliver
+// nothing while the newest revision stays the same.
 func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, from uint64, idle time.Duration, log *slog.Logger, visitLive func(Entry) error) (KeyScan, error) {
 	if from == 0 {
 		return KeyScan{}, fmt.Errorf("%s: the starting revision must be at least 1", what)
@@ -88,7 +88,7 @@ func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, fr
 		whole.Puts += scan.Puts
 		whole.Markers += scan.Markers
 		from = max(from, last+1)
-		newest, err := kv.LastRevisionFromLeader(ctx, keys)
+		newest, err := newestRevision(ctx, kv, keys)
 		if err != nil {
 			return KeyScan{}, fmt.Errorf("%s: read the bucket's newest revision: %w", what, err)
 		}

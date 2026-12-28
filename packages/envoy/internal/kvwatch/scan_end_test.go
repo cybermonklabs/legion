@@ -443,4 +443,4 @@ type bucketNameOnly struct {
 
 func (bucketNameOnly) Bucket() string { return testBucketName }
 
-func (bucketNameOnly) LastRevisionFromLeader(context.Context, string) (uint64, error) { return 0, nil }
+func (bucketNameOnly) LastRevisionFromLeader(context.Context, string) (uint64, error) { return 1, nil }

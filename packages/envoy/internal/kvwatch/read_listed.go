@@ -15,19 +15,7 @@ import (
 // still lists its key and finds no message there, so a key that it lists again after a second read
 // found none answers bus.ErrUnreadableSubject.
 func ReadListed(ctx context.Context, kv bus.KeyValue, key string) (nats.KeyValueEntry, error) {
-	entry, err := kv.NewestFromLeader(ctx, key)
-	for reread := false; errors.Is(err, nats.ErrKeyNotFound); reread = true {
-		listed, listErr := kv.StoredKeys(ctx, key, 0)
-		switch {
-		case listErr != nil:
-			return nil, listErr
-		case len(listed) == 0:
-			return nil, nats.ErrKeyNotFound
-		case reread:
-			return nil, unreadable(kv, key)
-		}
-		entry, err = kv.NewestFromLeader(ctx, key)
-	}
+	entry, err := pastMiss(ctx, kv, key, func() (nats.KeyValueEntry, error) { return kv.NewestFromLeader(ctx, key) })
 	if err != nil {
 		return nil, err
 	}
@@ -35,6 +23,38 @@ func ReadListed(ctx context.Context, kv bus.KeyValue, key string) (nats.KeyValue
 		return nil, nats.ErrKeyNotFound
 	}
 	return entry, nil
+}
+
+func newestRevision(ctx context.Context, kv bus.KeyValue, keys string) (uint64, error) {
+	newest, err := pastMiss(ctx, kv, keys, func() (uint64, error) {
+		newest, err := kv.LastRevisionFromLeader(ctx, keys)
+		if err == nil && newest == 0 {
+			return 0, nats.ErrKeyNotFound
+		}
+		return newest, err
+	})
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return 0, nil
+	}
+	return newest, err
+}
+
+func pastMiss[T any](ctx context.Context, kv bus.KeyValue, keys string, read func() (T, error)) (T, error) {
+	var none T
+	got, err := read()
+	for reread := false; errors.Is(err, nats.ErrKeyNotFound); reread = true {
+		listed, listErr := kv.StoredKeys(ctx, keys, 0)
+		switch {
+		case listErr != nil:
+			return none, listErr
+		case len(listed) == 0:
+			return none, err
+		case reread:
+			return none, unreadable(kv, keys)
+		}
+		got, err = read()
+	}
+	return got, err
 }
 
 func unreadable(kv bus.KeyValue, keys string) error {
