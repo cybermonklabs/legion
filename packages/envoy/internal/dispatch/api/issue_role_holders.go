@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -429,13 +428,14 @@ func putIssueRoleHoldersFrom[A any](
 	var issue, project string
 	var provenSessions bool
 	var now time.Time
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.IssueOwner(key), `
+	err = lockFoundIssueAndRead(r.Context(), tx, key, `
 		select i.key, i.project_key, p.proven_sessions, clock_timestamp() from issues i join projects p on p.key = i.project_key where i.key = $1
-	`, []any{key}, &issue, &project, &provenSessions, &now); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeRoleHoldersIssueNotFound(w, r, key)
-			return
-		}
+	`, &issue, &project, &provenSessions, &now)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeRoleHoldersIssueNotFound(w, r, key)
+		return
+	}
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
