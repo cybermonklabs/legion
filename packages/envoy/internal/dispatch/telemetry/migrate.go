@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,17 +51,37 @@ func Migrate(ctx context.Context, client *Client, lock Lock) ([]int, error) {
 // before that migration holds them, with no key held: a test then stores rows as that release would
 // and applies the rest with Migrate (timeline_stored_test.go, repository_ci_test.go).
 func MigrateBefore(ctx context.Context, client *Client, version int) ([]int, error) {
+	return migrateRelease(ctx, client, func(migration pgmigrate.Migration) bool { return migration.Version < version })
+}
+
+// MigrateBase applies the embedded migrations whose versions the schema files named in base have, with
+// no key held: the store that the change's own migrations meet (telemetrytest/cmd/storestate). A file
+// renamed since then keeps its version, and a store that recorded the version skips it. Where the base
+// has every version, or names no file, the newest stays out, so that a later one always remains.
+func MigrateBase(ctx context.Context, client *Client, base []string) ([]int, error) {
 	migrations, err := embeddedSchema()
 	if err != nil {
 		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
 	}
-	var before []pgmigrate.Migration
-	for _, migration := range migrations {
-		if migration.Version < version {
-			before = append(before, migration)
-		}
+	held := func(migration pgmigrate.Migration) bool {
+		return slices.ContainsFunc(base, func(name string) bool {
+			return strings.HasPrefix(name, strconv.Itoa(migration.Version)+"_")
+		})
 	}
-	applied, err := migrate(ctx, client, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }, before)
+	if len(base) == 0 || !slices.ContainsFunc(migrations, func(migration pgmigrate.Migration) bool { return !held(migration) }) {
+		newest := migrations[len(migrations)-1].Version
+		held = func(migration pgmigrate.Migration) bool { return migration.Version != newest }
+	}
+	return migrateRelease(ctx, client, held)
+}
+
+func migrateRelease(ctx context.Context, client *Client, holds func(pgmigrate.Migration) bool) ([]int, error) {
+	migrations, err := embeddedSchema()
+	if err != nil {
+		return nil, fmt.Errorf("load the clickhouse migrations: %w", err)
+	}
+	release := slices.DeleteFunc(slices.Clone(migrations), func(migration pgmigrate.Migration) bool { return !holds(migration) })
+	applied, err := migrate(ctx, client, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }, release)
 	if err != nil {
 		return applied, err
 	}
@@ -69,8 +90,8 @@ func MigrateBefore(ctx context.Context, client *Client, version int) ([]int, err
 		return applied, err
 	}
 	for _, row := range recorded {
-		if row.Version >= version {
-			return applied, fmt.Errorf("the store records clickhouse migration %d, so it holds a later schema than the release before %d", row.Version, version)
+		if !slices.ContainsFunc(release, func(migration pgmigrate.Migration) bool { return migration.Version == row.Version }) {
+			return applied, fmt.Errorf("the store records clickhouse migration %d, which the release asked for does not hold", row.Version)
 		}
 	}
 	return applied, nil

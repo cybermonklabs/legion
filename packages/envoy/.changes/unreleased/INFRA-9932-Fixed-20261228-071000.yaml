@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Two telemetry tests start on a ClickHouse test service that restores a prepared store: the test of the claims memory, and the test that legion_reader reads no CI copy of a private repository.
+  Each applied every migration itself, which took it past its 60 seconds on a busy machine.
+time: 2026-12-28T07:10:00Z
+custom:
+  Issue: INFRA-9932

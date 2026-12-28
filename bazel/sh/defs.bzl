@@ -261,7 +261,7 @@ def _deadline_service_test(name, src, deadline, data, args, tags, timeout, size,
         testonly = True,
         **kwargs
     )
-    public_tags = service_test_tags(test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable))
+    public_tags = service_test_tags(test_tags([tag for tag in tags or [] if not tag.startswith(_DEADLINE_TAG)], cacheable = cacheable), services)
     service_name = name + "_service" if deadline != None else name
     service_rule = service_test if deadline == None else service_test_binary
     service_attrs = dict(run_attrs, timeout = timeout, size = size) if deadline == None else dict(
@@ -440,7 +440,7 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
         testonly = True,
         **runner_attrs
     )
-    public_tags = service_test_tags(test_tags(tags, cacheable = cacheable))
+    public_tags = service_test_tags(test_tags(tags, cacheable = cacheable), services)
     service_name = name + "_service" if deadline != None else name
     service_rule = service_test if deadline == None else service_test_binary
     service_attrs = run_attrs if deadline == None else dict(

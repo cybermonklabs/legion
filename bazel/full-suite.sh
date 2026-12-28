@@ -18,8 +18,8 @@ full_suite_resource_args() {
     printf 'full-suite: cgroup limits are too small for Bazel\n' >&2
     return 1
   fi
-  printf -- '--local_resources=cpu=%d.%03d\n--local_resources=memory=%d\n' \
-    "$((milli_cpu / 1000))" "$((milli_cpu % 1000))" "$memory_mb"
+  printf -- '--local_resources=cpu=%d.%03d\n--local_resources=memory=%d\n--local_resources=clickhouse_test=%d.%03d\n' \
+    "$((milli_cpu / 1000))" "$((milli_cpu % 1000))" "$memory_mb" "$((milli_cpu / 2000))" "$((milli_cpu / 2 % 1000))"
 }
 
 full_suite() {

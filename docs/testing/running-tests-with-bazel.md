@@ -39,19 +39,19 @@ The daemon's PostgreSQL gate census and its tree-barrier census also run as per-
 Each receipt names its analyzer and the packages whose validations it requires (`bazel/go/nogo_receipt.bzl`).
 An uncached test run does not recompile Go packages to read their type information.
 The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:code_rules_vet`, fail on findings from the package builds for their platform and build tags.
-`//packages/envoy:code_rules_vet_tag_sets` checks that the configured tag sets cover the Linux builds reported by `bazel/go/go_build_tags.py`.
+`//packages/envoy:code_rules_vet_tag_sets` checks, with `bazel/go/go_build_tags.py` and `go list`, that the tag sets read off the module's declarations and build constraints (`bazel/go/vet_tags_repository.bzl`) build every file some choice of its tags builds for Linux.
 On shared development boxes, use the [Envoy development recipe](../../packages/envoy/README.md#development) for a direct code-rule vet that reuses Go's build cache without hiding changes in build-excluded files.
 Each Bazel package that holds Go files or a `go_sleeps.txt` has a small `:go_sleep_test` target (`packages/envoy/internal/lint/testsleep/defs.bzl`).
 It checks the package's test files, regardless of build tags or module, against the allowed sleeps in `go_sleeps.txt` beside `BUILD.bazel`.
 After removing a listed sleep, run `sleeplist prune -root <checkout>` (`packages/envoy/internal/lint/testsleep/sleeplist`) and commit the updated lists.
 `//packages/envoy/internal/lint/testsleep:testsleep_test` checks the lists (`//:go_sleeps_tree`) and `seed.txt` against the change base and reports the counts for each category at the base and the head.
-To compare locally, pass `--repo_env=LEGION_BASE_SHA=<commit>`; pull-request CI passes the merge base.
+To compare locally, pass `--repo_env=LEGION_BASE_SHA=<commit>`; pull-request CI passes the first parent of the tested merge commit, which is `main`'s side of it.
 To inspect the base's files, use `bash bazel/change-base.sh <checkout> <commit> <out> <path>...`.
 Without a base, the test checks against the seed alone unless the configuration requires a base.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
-Every package calls `all_files()` in `bazel/go/defs.bzl` to declare its own files.
+Every package calls `all_files()` in `bazel/go/all_files.bzl` to declare its own files.
 Gazelle's Go rules call it; hand-written BUILD files call it directly.
 A target that reads a directory tree uses a flat group declared with `workspace_sources()` at the tree's root.
 The group joins only the per-package filegroups for the files it reads.

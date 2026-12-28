@@ -30,6 +30,8 @@ test --config=test-env
 test --run_under=//bazel/sh:test_path
 test --test_output=errors
 
+build --local_resources=clickhouse_test=HOST_CPUS*0.5
+
 build:ci --incompatible_strict_action_env
 build:ci --verbose_failures
 build:ci --lockfile_mode=error
