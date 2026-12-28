@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -86,7 +87,7 @@ func actionsRun(pull fakePull, id int64, name string) object {
 }
 
 var ciFacts = cistore.SuiteFacts{
-	Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: "5001",
+	Name: "CI", Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: "5001",
 	Attempts: []cistore.Attempt{{Number: 1, StartedAt: "2026-11-05T03:00:00Z"}},
 }
 
@@ -95,8 +96,8 @@ func ciRun() object {
 }
 
 // A read of a head whose record lacks the facts of a GitHub Actions suite of its runs, as one with
-// no record lacks them, lists the head's workflow runs once and writes the suite's workflow file,
-// event, run id and attempt into the record. A head whose record holds them lists nothing, and a
+// no record lacks them, lists the head's workflow runs once and writes the suite's workflow name,
+// file, event, run id and attempt into the record. A head whose record holds them lists nothing, and a
 // listing GitHub fails writes nothing of the suite while the head's runs are still recorded. A
 // listing that runs past ten pages, a thousand runs, is asked for its first ten pages alone and
 // then fails as GitHub's failure does: it writes nothing of the suite and is named at WARN with the
@@ -132,7 +133,7 @@ func TestAReadListsTheWorkflowRunsOfASuiteTheRecordLacks(t *testing.T) {
 	if record == nil {
 		t.Fatal("the read left the head no record")
 	}
-	if facts := record.SuiteFacts["900"]; !slices.Equal(facts.Attempts, ciFacts.Attempts) || facts.Path != ciFacts.Path ||
+	if facts := record.SuiteFacts["900"]; !slices.Equal(facts.Attempts, ciFacts.Attempts) || facts.Name != ciFacts.Name || facts.Path != ciFacts.Path ||
 		facts.Event != ciFacts.Event || facts.RunID != ciFacts.RunID || facts.Listed {
 		t.Fatalf("the record holds suite 900 as %+v, want the listing's facts %+v", facts, ciFacts)
 	}
@@ -701,5 +702,42 @@ func TestAFailedWorkflowListingAdvancesTheRecordsExpiry(t *testing.T) {
 	}
 	if record := h.recordOf(pull, pull.number); record == nil || !record.SuiteFacts["900"].Known() {
 		t.Fatalf("the successful retry did not record workflow facts: %+v", record)
+	}
+}
+
+func TestARerunWithNoJobWhoseStartWasLostSettlesAfterOneRead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.listHead()
+	settlements := h.subscribe()
+	const path = ".github/workflows/tests.yaml"
+	run := checkRun(1, "test", "completed", "failure", githubActionsApp, "2026-11-05T03:01:00Z")
+	again := checkSuite(900, "completed", "cancelled", githubActionsApp, "2026-11-05T03:10:05Z")
+	again["latest_check_runs_count"] = 0
+	h.github.setCheckRuns(gitHubRepository, headSHA, run)
+	h.github.setCheckSuites(gitHubRepository, headSHA, again)
+	h.github.setWorkflowRuns(gitHubRepository, headSHA, workflowRun(700, 900, "pull_request", path, 2, "2026-11-05T03:10:00Z"))
+	h.post("workflow_run", webhookBody("workflow_run", object{
+		"id": 700, "name": "tests", "path": path, "event": "pull_request", "check_suite_id": 900, "head_sha": headSHA,
+		"status": "completed", "run_attempt": 1, "run_started_at": "2026-11-05T03:00:00Z", "updated_at": "2026-11-05T03:01:05Z",
+	}), "first-attempt")
+	h.post("check_run", webhookBody("check_run", run), "first-attempt-run")
+	h.post("check_suite", webhookBody("check_suite", checkSuite(900, "completed", "failure", githubActionsApp, "2026-11-05T03:01:05Z")), "first-attempt-suite")
+	if first := h.settlement(settlements, "on the first attempt"); !reflect.DeepEqual(first.RunCounts, &cistore.RunCounts{Failed: 1}) {
+		t.Fatalf("the first attempt settled with %+v, want its failure", first.RunCounts)
+	}
+	h.post("check_suite", webhookBody("check_suite", again), "rerun-suite")
+	h.noSettlement(settlements, "while the record holds a count of zero beside a run of the only attempt it knows")
+	held, _, _ := h.record()
+	h.advanceSummaryTo(time.UnixMilli(held.LastEventAt).Add(10*time.Minute + listenerTick))
+	if reads := h.readRequests(); len(reads) != 1 {
+		t.Fatalf("at the ten-minute hold the head asked for %+v, want one read", reads)
+	}
+
+	h.verifyPass()
+
+	settled := h.settlement(settlements, "once the read listed the rerun")
+	if !reflect.DeepEqual(settled.RunCounts, &cistore.RunCounts{Unresolved: 1}) {
+		t.Fatalf("the rerun settled with %+v, want the earlier failure unresolved, since a rerun with no job says nothing of it", settled.RunCounts)
 	}
 }
