@@ -30,11 +30,13 @@ go_library(
 go_test(
     name = "presence_test",
     srcs = [
+        "absence_known_test.go",
         "list_test.go",
         "read_test.go",
         "refused_test.go",
         "rig_test.go",
         "service_record_test.go",
+        "service_write_test.go",
         "session_account_test.go",
         "sessions_test.go",
         "state_test.go",

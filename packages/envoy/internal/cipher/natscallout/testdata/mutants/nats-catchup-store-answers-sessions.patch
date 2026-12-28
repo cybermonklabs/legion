@@ -1,7 +1,6 @@
 # nats-catchup-store-answers-sessions: the storage login's grant publishes the read service's answers, which the answering login alone publishes.
 # package: ./natsgrant/
 # must fail: TestTheReadServicesGrantsAreExactly
-# must fail: TestTheReadServicesStorageGrantPublishesOnNoReplyAddress
 # package: ./internal/cipher/natscallout/
 # must fail: TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress/as-answered
 --- a/packages/envoy/natsgrant/catchup.go

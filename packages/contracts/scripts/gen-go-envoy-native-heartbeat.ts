@@ -1,6 +1,8 @@
 import {
   ENVOY_READ_SERVICE_KEY,
   ENVOY_READ_SERVICE_PROTOCOL,
+  HEARTBEAT_ANSWER_WAIT_MS,
+  HEARTBEAT_PAUSE_MAX_MS,
   HEARTBEAT_PRESENCES,
   HEARTBEAT_REFUSAL_CODE_PATTERN,
   HEARTBEAT_REFUSAL_CODES,
@@ -28,6 +30,15 @@ const ReadServiceKey = ${JSON.stringify(ENVOY_READ_SERVICE_KEY)}
 // ReadServiceProtocol is the version that the record carries. Generated from
 // ENVOY_READ_SERVICE_PROTOCOL.
 const ReadServiceProtocol = ${ENVOY_READ_SERVICE_PROTOCOL}
+
+// HeartbeatAnswerWaitMs is how long a session waits for the answer to a heartbeat before it counts as lost.
+// Generated from HEARTBEAT_ANSWER_WAIT_MS.
+const HeartbeatAnswerWaitMs = ${HEARTBEAT_ANSWER_WAIT_MS}
+
+// HeartbeatPauseMaxMs bounds each pause of a session before its next try, also the one that an answer
+// names: a session takes a RetryAfterMs above it as HeartbeatPauseMaxMs. Generated from
+// HEARTBEAT_PAUSE_MAX_MS.
+const HeartbeatPauseMaxMs = ${HEARTBEAT_PAUSE_MAX_MS}
 
 // HeartbeatPresence is what a heartbeat did: the presence stands as it was sent, or the process's
 // presence is ended. Generated from HEARTBEAT_PRESENCES.

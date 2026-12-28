@@ -33,15 +33,15 @@ func heartbeatSender(t *testing.T, account string) *rigStatic {
 	}}
 }
 
-func takesAHeartbeat(t *testing.T, sender *natsgo.Conn, answering *rigClient) {
+func takesAHeartbeat(t *testing.T, sender *natsgo.Conn, answering *rigClient, reply string) *natsgo.Msg {
 	t.Helper()
 	ctx := rigContext(t)
 	heartbeats, err := answering.QueueSubscribeSync(natsgrant.CatchupHeartbeats, natsgrant.CatchupQueue)
 	require.NoError(t, err)
 	require.NoError(t, answering.FlushWithContext(ctx))
 
-	heartbeat, replies := heartbeatAddresses(t)
-	require.NoError(t, sender.PublishRequest(heartbeat, replies+"1", []byte("a heartbeat")))
+	heartbeat, _ := heartbeatAddresses(t)
+	require.NoError(t, sender.PublishMsg(&natsgo.Msg{Subject: heartbeat, Reply: reply, Data: []byte("a heartbeat")}))
 	require.NoError(t, sender.FlushWithContext(ctx))
 	require.NoError(t, sender.LastError(), "the server refused the sender")
 	taken, err := heartbeats.NextMsgWithContext(ctx)
@@ -49,6 +49,8 @@ func takesAHeartbeat(t *testing.T, sender *natsgo.Conn, answering *rigClient) {
 	require.NoError(t, err, "the answering login took no heartbeat")
 	require.Equal(t, heartbeat, taken.Subject)
 	require.Equal(t, "a heartbeat", string(taken.Data))
+	require.NoError(t, heartbeats.Unsubscribe())
+	return taken
 }
 
 func answersAHeartbeat(t *testing.T, sender *natsgo.Conn, answering *rigClient) {
@@ -57,7 +59,7 @@ func answersAHeartbeat(t *testing.T, sender *natsgo.Conn, answering *rigClient) 
 	_, replies := heartbeatAddresses(t)
 	answers, err := sender.SubscribeSync(replies + ">")
 	require.NoError(t, err)
-	takesAHeartbeat(t, sender, answering)
+	takesAHeartbeat(t, sender, answering, "")
 	require.NoError(t, answering.Publish(replies+"1", []byte("an answer")))
 	require.NoError(t, answering.FlushWithContext(ctx))
 	require.NoError(t, answering.LastError(), "the server refused the answer")
@@ -91,7 +93,15 @@ func TestAHeartbeatCrossesToTheReadServicesAnsweringLoginOnThePlacedLayout(t *te
 			require.NoError(t, err)
 			occupant := natslayout.Occupant{Kind: natsgrant.KindCatchupAnswer, User: natscred.CatchupAnswerUser}
 			require.Equal(t, r.l.Place(occupant), r.s.account(t, answering.Conn))
-			takesAHeartbeat(t, static(t, r.s.url, sender.name, sender.seed).Conn, answering)
+
+			session := static(t, r.s.url, sender.name, sender.seed).Conn
+			require.Empty(t, takesAHeartbeat(t, session, answering, "").Reply)
+			_, replies := heartbeatAddresses(t)
+			crossed := takesAHeartbeat(t, session, answering, replies+"1").Reply
+			require.True(t, strings.HasPrefix(crossed, "_R_."), "the server put no address of its own in place of the session's: %s", crossed)
+			require.NoError(t, answering.Publish(crossed, []byte("an answer")))
+			require.NoError(t, answering.FlushWithContext(rigContext(t)))
+			require.ErrorContains(t, answering.LastError(), `Permissions Violation for Publish to "`+crossed+`"`)
 		})
 	}
 }

@@ -23,7 +23,8 @@ const (
 // keys of the presence bucket, and the direct get of the one key at which the service keeps a record of
 // itself; a stream message get would name its key in the body, where no grant can hold it to that key.
 // Subscribe: its own inbox. It publishes on no reply address itself, but the server sends the answer to
-// its write or get to whatever reply address the request names.
+// its write or get to the reply address that the request names, unless that is one that the server
+// reserves for itself, such as those under _R_. and $JS.
 func CatchupStore() Permissions {
 	return built(Permissions{
 		Publish: []string{
