@@ -12,6 +12,7 @@ import (
 )
 
 func TestRecordHeldNamesEachRecordPastItsBounds(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
