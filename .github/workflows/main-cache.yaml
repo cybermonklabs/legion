@@ -421,6 +421,7 @@ jobs:
         working-directory: .
         run: |
           df -h /
+          df -i / || true
           # No step or test of this job reads these, and LEGION_PLATFORM hashes nothing in them.
           # /usr/lib/jvm stays: JAVA_HOME names a JDK in it, and Bazel can read that while this step runs.
           sudo rm -rf -- \
@@ -448,6 +449,7 @@ jobs:
             echo '::warning::Could not reserve disk space for CI reports.'
           fi
           df -h /
+          df -i / || true
 
       - *checkout
 
@@ -523,7 +525,9 @@ jobs:
       - wait: free-disk
 
       - name: Report free space before build
-        run: df -h /
+        run: |
+          df -h /
+          df -i / || true
 
       - name: Build and test
         # Reserve 40 minutes for setup, cancellation, cache save and Build Event Protocol upload.
@@ -588,6 +592,7 @@ jobs:
         run: |
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
           df -B1 /
+          df -i / || true
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
