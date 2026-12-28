@@ -1,0 +1,3347 @@
+diff --git a/packages/contracts/.changes/unreleased/pr6854-Added-20261203-020228.yaml b/packages/contracts/.changes/unreleased/pr6854-Added-20261203-020228.yaml
+new file mode 100644
+index 0000000000000000000000000000000000000000..c340691618b163b0144e607b3dfcd17e1f84362b
+--- /dev/null
++++ b/packages/contracts/.changes/unreleased/pr6854-Added-20261203-020228.yaml
+@@ -0,0 +1,22 @@
++kind: Added
++body: |-
++  `src/dispatch-api-fence.ts` (re-exported by `src/dispatch-api.ts` and generated into Go in
++  `packages/envoy/internal/contracts/generated.go`) adds `LEGION_EPOCH_HEADER` (`Legion-Epoch`),
++  `STALE_EPOCH_CODE` (`STALE_EPOCH`), `EPOCH_NOT_RAISED_CODE` (`EPOCH_NOT_RAISED`),
++  `FENCE_BUSY_CODE` (`FENCE_BUSY`), `FENCE_NOT_CHECKED_CODE` (`FENCE_NOT_CHECKED`) and
++  `ROLE_HOLDERS_CHANGED_CODE` (`ROLE_HOLDERS_CHANGED`).
++
++  Both OpenAPI documents add the Legion fence's `GET` and `PUT`, `schemas/dispatch-openapi.json`
++  at `/api/v1/projects/{key}/legion/fence` and `schemas/dispatch-openapi-v2.json` at
++  `/api/v2/projects/{key}/legion/fence`, with `LegionFenceAnswer` (`project`, `epoch`,
++  `raised_at`, `raised_by`) and `PutLegionFenceInput` (`epoch`), and add required `revision` to
++  `IssueRoleHolders` and optional nullable `expected_revision` to `IssueRoleHoldersInput`. Only the
++  `/api/v2` document lists refusal codes (`x-refusal-codes`): there `EPOCH_INPUT`,
++  `EPOCH_NOT_RAISED` and `STALE_EPOCH` are among the codes of every write operation that lists
++  refusal codes, but the fence's `PUT`, which lists `FENCE_WRITER`, `FENCE_INPUT`, `FENCE_BUSY` and
++  `FENCE_NOT_CHECKED` instead, and `ROLE_HOLDERS_CHANGED` is among the role-holder-set `PUT`'s. The
++  `/api/v1` document names these codes only in the descriptions of the fence's `GET` and `PUT` and
++  of the role-holder `PUT`.
++time: 2026-12-03T02:02:28Z
++custom:
++  Issue: pr6854
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHolders.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHolders.json
+index 4fa9d37f1218327612431ddffac9193b2f792790..4936486181aef7e4fc0d9ca8450c7b9b46a2bce1 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHolders.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHolders.json
+@@ -13,13 +13,19 @@
+     "issue": {
+       "type": "string"
+     },
++    "revision": {
++      "format": "int64",
++      "minimum": 0,
++      "type": "integer"
++    },
+     "write_recipients": {
+       "$ref": "#/components/schemas/WriteRecipients"
+     }
+   },
+   "required": [
+     "issue",
+-    "holders"
++    "holders",
++    "revision"
+   ],
+   "type": "object"
+ }
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHoldersInput.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHoldersInput.json
+index 6758c5c513cbd931259f5354edc4f558f028966f..9efb849a8b42127a0e087e12192f3bb2c6fad05f 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHoldersInput.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHoldersInput.json
+@@ -10,6 +10,13 @@
+         }
+       ]
+     },
++    "expected_revision": {
++      "minimum": 0,
++      "type": [
++        "null",
++        "integer"
++      ]
++    },
+     "holders": {
+       "items": {
+         "$ref": "#/components/schemas/IssueRoleHolder"
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/LegionFenceAnswer.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/LegionFenceAnswer.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..71b27aa6801efc3c14cf5d9dd95d1ec46aa28f16
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/LegionFenceAnswer.json
+@@ -0,0 +1,35 @@
++{
++  "additionalProperties": false,
++  "properties": {
++    "epoch": {
++      "format": "int64",
++      "type": "integer"
++    },
++    "project": {
++      "type": "string"
++    },
++    "raised_at": {
++      "format": "date-time",
++      "type": [
++        "null",
++        "string"
++      ]
++    },
++    "raised_by": {
++      "type": [
++        "null",
++        "string"
++      ]
++    },
++    "write_recipients": {
++      "$ref": "#/components/schemas/WriteRecipients"
++    }
++  },
++  "required": [
++    "project",
++    "epoch",
++    "raised_at",
++    "raised_by"
++  ],
++  "type": "object"
++}
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/PutLegionFenceInput.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/PutLegionFenceInput.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..13d89f1e74eb8e9a510b488f03aec421f412d71e
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/PutLegionFenceInput.json
+@@ -0,0 +1,12 @@
++{
++  "properties": {
++    "epoch": {
++      "minimum": 1,
++      "type": "integer"
++    }
++  },
++  "required": [
++    "epoch"
++  ],
++  "type": "object"
++}
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/EPOCH_INPUT.json b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/EPOCH_INPUT.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..d411bb7c1acabe5edc652eb910b74ab77be9dd3d
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/EPOCH_INPUT.json
+@@ -0,0 +1 @@
++400
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/EPOCH_NOT_RAISED.json b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/EPOCH_NOT_RAISED.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..102c15d5377b028b0035810587cc4d209cb98a0f
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/EPOCH_NOT_RAISED.json
+@@ -0,0 +1 @@
++409
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/FENCE_BUSY.json b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/FENCE_BUSY.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..a712e764002d6dd78decb1e953f9c6683128f139
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/FENCE_BUSY.json
+@@ -0,0 +1 @@
++503
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/FENCE_INPUT.json b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/FENCE_INPUT.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..d411bb7c1acabe5edc652eb910b74ab77be9dd3d
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/FENCE_INPUT.json
+@@ -0,0 +1 @@
++400
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/FENCE_NOT_CHECKED.json b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/FENCE_NOT_CHECKED.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..a712e764002d6dd78decb1e953f9c6683128f139
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/FENCE_NOT_CHECKED.json
+@@ -0,0 +1 @@
++503
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/FENCE_WRITER.json b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/FENCE_WRITER.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..e1a29c1fe41b80667636878ddbde6531dcb3e6d3
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/FENCE_WRITER.json
+@@ -0,0 +1 @@
++403
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ROLE_HOLDERS_CHANGED.json b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ROLE_HOLDERS_CHANGED.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..102c15d5377b028b0035810587cc4d209cb98a0f
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ROLE_HOLDERS_CHANGED.json
+@@ -0,0 +1 @@
++409
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/STALE_EPOCH.json b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/STALE_EPOCH.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..102c15d5377b028b0035810587cc4d209cb98a0f
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/STALE_EPOCH.json
+@@ -0,0 +1 @@
++409
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Fartifacts.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Fartifacts.json
+index 55cc245385e1d99dcbf3e9ce69bca64a69ccd4d8..e35ed2e76f7526a489ebb5219e9ed95b6ed7d944 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Fartifacts.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Fartifacts.json
+@@ -275,6 +275,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "FILE_STORE_UNAVAILABLE": 502,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+@@ -307,6 +309,7 @@
+       "SESSION_SCOPE": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Finterrupts.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Finterrupts.json
+index 6b23e5d2d9c9d94f11221dc87738913a8f4451d4..71e297e7f204a8cb470413c69858fee5f2afbf49 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Finterrupts.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Finterrupts.json
+@@ -103,6 +103,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -132,6 +134,7 @@
+       "SESSION_SCOPE": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STREAM_UNAVAILABLE": 503,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Fmessages.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Fmessages.json
+index 9a3616be868d5e8dd43636d1149a1229c37eb310..48c80cda8d4017eeb0f04e7046e8f8e6f13203ad 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Fmessages.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fagents%2F%7Bsession_id%7D%2Fmessages.json
+@@ -218,6 +218,8 @@
+       "DECISION_BLOCK_IN_BODY": 400,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -248,6 +250,7 @@
+       "SESSION_SCOPE": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TARGET_AMBIGUOUS": 409,
+       "TARGET_NOT_FOUND": 404,
+       "TOKEN_EXPIRED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fapproval-requests.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fapproval-requests.json
+index 40c6125864791dc4085f20625ccb1e42a0a78f57..0666eb7370b7af7e396622418aeee021b8913816 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fapproval-requests.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fapproval-requests.json
+@@ -116,6 +116,8 @@
+       "CAP_EXCEEDED": 400,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -149,6 +151,7 @@
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
+       "SPEC_FORM": 409,
++      "STALE_EPOCH": 409,
+       "SUMMARY_INPUT": 400,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fasks.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fasks.json
+index 220c05e63c24d02b0961b414d4526c17ab6a4eb4..f2165ce704352f4fb4dd1ae6d1a6bbbda5b27d22 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fasks.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fasks.json
+@@ -295,6 +295,8 @@
+       "DOC_NEWER_CONTENT": 409,
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -324,6 +326,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TARGET_AMBIGUOUS": 409,
+       "TARGET_NOT_FOUND": 404,
+       "TOKEN_EXPIRED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fcomments.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fcomments.json
+index 596f2091386c45ccfba5801d0e62c491590d80ab..49beca031a0233da6ec3f2c82a27c02dfbd2f9c3 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fcomments.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fcomments.json
+@@ -254,6 +254,8 @@
+       "DOC_NEWER_CONTENT": 409,
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -286,6 +288,7 @@
+       "ROUTE_CHANGED": 409,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TARGET_AMBIGUOUS": 409,
+       "TARGET_NOT_FOUND": 404,
+       "TOKEN_EXPIRED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fedits.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fedits.json
+index 9afc868e4ca6ebc00209450fb0d7781b2a3d070d..0918c26a25c75110f3a4a80a1d52336614cd12c0 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fedits.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fedits.json
+@@ -119,6 +119,8 @@
+       "EARLIER_PAGE_REFUSED": 409,
+       "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
+       "EDIT_QUEUE_FULL": 429,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "FIND_CROSSES_SPAN": 400,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+@@ -156,6 +158,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TABLE_WIDTH": 400,
+       "TARGET_AMBIGUOUS": 409,
+       "TARGET_NOT_FOUND": 404,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fplan-reviews.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fplan-reviews.json
+index 0d51e3ca231732dd5a29cc31c355ee05ecbdfbf5..b6aa481eeab65e5abc16d7be6f7a5a0c2a43f8a0 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fplan-reviews.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fplan-reviews.json
+@@ -102,6 +102,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -132,6 +134,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Frebuilds.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Frebuilds.json
+index e92aed502e300ffd7331b2f2e2d996669b63bff6..cc4344c8453ea507527b1e6ddb47e698f642da11 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Frebuilds.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Frebuilds.json
+@@ -110,6 +110,8 @@
+       "DOC_NEWER_CONTENT": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
+       "EARLIER_PAGE_REFUSED": 409,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -143,6 +145,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Frestores.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Frestores.json
+index c379d66e9ce4bbe557a2110fa73ba32a228d611a..61d69dfd2048742d8bfeb8d69c6b8d84c01ccf8f 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Frestores.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Frestores.json
+@@ -101,6 +101,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -128,6 +130,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Freviews.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Freviews.json
+index c81797b10cdd4f9cd496ac04f9013bb63986785a..f066de7f2c1f45ddeb1c64c2b107e45d57a08cae 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Freviews.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Freviews.json
+@@ -244,6 +244,8 @@
+       "CAP_EXCEEDED": 400,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -278,6 +280,7 @@
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
+       "SPEC_FORM": 409,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fsubscribers%2F%7Bsession_id%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fsubscribers%2F%7Bsession_id%7D.json
+index edf58a38d999826d368f8f4f27c4b19147dc4229..e044e68a61cc28690f282e744f1026cf34418800 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fsubscribers%2F%7Bsession_id%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fsubscribers%2F%7Bsession_id%7D.json
+@@ -117,6 +117,8 @@
+       "ENVOY_REFILLING": 503,
+       "ENVOY_UNAVAILABLE": 503,
+       "ENVOY_UNSUBSCRIBE_FAILED": 502,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -145,6 +147,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "SUBSCRIBER_NOT_FOUND": 404,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fversions.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fversions.json
+index 8121eb347b5ccc8339c3180390fc0af967a2f0fd..107a6806c8ed09f443e01868ddc799750a0768c8 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fversions.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D%2Fversions.json
+@@ -255,6 +255,8 @@
+       "DOC_NEWER_CONTENT": 409,
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -284,6 +286,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D.json
+index 42c00a7ad0e46ad486555c06e6fc0477bd48ee44..3c77f02bbf4ae621d74fb46987d6c2ce22099ca4 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fartifacts%2F%7Bid%7D.json
+@@ -237,6 +237,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -265,6 +267,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "TRANSACTION_OUTCOME_UNKNOWN": 503,
+@@ -380,6 +383,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -408,6 +413,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Ffollowers%2F%7Bsession_id%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Ffollowers%2F%7Bsession_id%7D.json
+index cadac7ccad6fc3a73836ab9fff90732d3636f106..ac2300d81ce6e6f742c666d8d65ec6cad6a92854 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Ffollowers%2F%7Bsession_id%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Ffollowers%2F%7Bsession_id%7D.json
+@@ -108,6 +108,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "FOLLOWER_FORBIDDEN": 403,
+       "FOLLOWER_INPUT": 400,
+       "GOING_REQUEST_NOT_FOUND": 404,
+@@ -136,6 +138,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+@@ -254,6 +257,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "FOLLOWER_FORBIDDEN": 403,
+       "FOLLOWER_INPUT": 400,
+       "FOLLOWER_NOT_FOUND": 404,
+@@ -283,6 +288,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Finstructed-rewrites.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Finstructed-rewrites.json
+index 1912084b066a5732c2bb39af9407452ebb8d09eb..4e67676a0a10e70166a083e25eb13fc16bb6f5af 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Finstructed-rewrites.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Finstructed-rewrites.json
+@@ -104,6 +104,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -134,6 +136,7 @@
+       "REWRITE_NO_MODEL": 503,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TEST_MODEL_REFUSED": 400,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Frewrites.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Frewrites.json
+index be1df9656f85139bb5b47119ec3e1fd5d22fc2cb..86088d8572f1e9d441ee77efcefde38d738de1cc 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Frewrites.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Frewrites.json
+@@ -95,6 +95,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -123,6 +125,7 @@
+       "REWRITE_NO_MODEL": 503,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TEST_MODEL_REFUSED": 400,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Fstate.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Fstate.json
+index e362361c15b1cf27cc3fbba48a128f9a50f2a1d3..aaf0972d5a76b9346f7cebf00d9181b43f1bd76b 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Fstate.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D%2Fstate.json
+@@ -206,6 +206,8 @@
+       "DOC_NEWER_CONTENT": 409,
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -241,6 +243,7 @@
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
+       "SPEC_FORM": 409,
++      "STALE_EPOCH": 409,
+       "STATE_INVALID": 400,
+       "TARGET_NOT_FOUND": 404,
+       "TOKEN_EXPIRED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D.json
+index 97107b5bc16beb70e69b25d2d042d8ebc3873fbe..66da042c7556ba21b5d3338bcc49b97e06a321fc 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fasks%2F%7Bid%7D.json
+@@ -259,6 +259,8 @@
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
+       "EARLIER_PAGE_REFUSED": 409,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -290,6 +292,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TARGET_NOT_FOUND": 404,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fbroadcasts.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fbroadcasts.json
+index 32921c0842081b665d74018aa353d1ab8156f59d..37f89302a39fad6ffc8a3e950ca530835d6cbfa3 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fbroadcasts.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fbroadcasts.json
+@@ -197,6 +197,8 @@
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
+       "ENVOY_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -225,6 +227,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Fbody.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Fbody.json
+index 9fe077454d5a1f426b6db8c7a6a81244e14e55b8..d2881254aa3bdd41f126b2d288ff1e24a78cefe1 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Fbody.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Fbody.json
+@@ -217,6 +217,8 @@
+       "DOC_NEWER_CONTENT": 409,
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -248,6 +250,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Fdeliveries.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Fdeliveries.json
+index bf09fbebea2f500e2aa706cb012c62e121099103..c4e673f54171b9a6c9749305bb73e106f6a00ca3 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Fdeliveries.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Fdeliveries.json
+@@ -101,6 +101,8 @@
+       "COMMENT_NOT_FOUND": 404,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -129,6 +131,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Freplies.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Freplies.json
+index da9c0c4909b57ab175abf8bcca4bbaf9542c50d4..37dcf0c952daaad30c5db9e46cf6ac521e18a327 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Freplies.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Freplies.json
+@@ -121,6 +121,8 @@
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
+       "ENVOY_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -151,6 +153,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TARGET_AMBIGUOUS": 409,
+       "TARGET_NOT_FOUND": 404,
+       "TOKEN_EXPIRED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Fstate.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Fstate.json
+index 35058ca0e279f3914c5f5d99331ff5011881f9af..e5c965736116887813ff345d94e7b27601d94455 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Fstate.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D%2Fstate.json
+@@ -171,6 +171,8 @@
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
+       "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -206,6 +208,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STATE_INVALID": 400,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D.json
+index a0f6b3f1a456e2516051ffcd0dfd901a83401010..c16e8239769afa02b843a75018bf9fe05cd703f6 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcomments%2F%7Bid%7D.json
+@@ -233,6 +233,8 @@
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
+       "EDIT_LOST_TO_CONCURRENT_CHANGE": 409,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -261,6 +263,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+@@ -375,6 +378,8 @@
+       "DOC_NEWER_CONTENT": 409,
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -404,6 +409,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcredential-grants%2F%7Bid%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcredential-grants%2F%7Bid%7D.json
+index 358e5bf6906a3ab7420ea887c719ba7c15770a62..be1a4ac3afdff9309d3a5c25da88f05f1f8e1b8e 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcredential-grants%2F%7Bid%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcredential-grants%2F%7Bid%7D.json
+@@ -195,6 +195,8 @@
+       "CREDENTIAL_GRANT_NOT_FOUND": 404,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "FEATURE_OFF": 404,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "GRANT_ID_INPUT": 400,
+@@ -230,6 +232,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcredential-requests%2F%7Bid%7D%2Fstate.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcredential-requests%2F%7Bid%7D%2Fstate.json
+index 46e8af3ccb1457d1d724f5567f3e417c676d4bff..472d64c3eb2201b8745d0fd67647d21b41998d66 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcredential-requests%2F%7Bid%7D%2Fstate.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fcredential-requests%2F%7Bid%7D%2Fstate.json
+@@ -295,6 +295,8 @@
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
+       "DISPATCH_SIGNIN_OFF": 400,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "FEATURE_OFF": 404,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+@@ -342,6 +344,7 @@
+       "SERVICE_LOGS_IN_WITH_TOKEN": 400,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STATE_INVALID": 400,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fdefinitions.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fdefinitions.json
+index e92cec9de37a2b0d987f8e22a5e501af82f61fbc..2f41355dff75225bcc61fc0acb372d4c42a2652c 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fdefinitions.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fdefinitions.json
+@@ -82,6 +82,8 @@
+       "DEFINITION_NOT_FOUND": 404,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -109,6 +111,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TEST_MODEL_REFUSED": 400,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fdelivery-rank.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fdelivery-rank.json
+index 7a6209c55be9360a855188624c5bee6b00d9ec0c..ae36f381c683575058bc6669554e6188f7023562 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fdelivery-rank.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fdelivery-rank.json
+@@ -79,6 +79,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "CAP_EXCEEDED": 400,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -100,6 +102,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fdeploys.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fdeploys.json
+index 189fbbe5546e502647d52b73c90adbbe8db8969b..2360f5b7a9cdf9fea911fef1540be04ed12ac050 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fdeploys.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fdeploys.json
+@@ -204,6 +204,8 @@
+       "DEPLOY_COMMIT_UNKNOWN": 400,
+       "DEPLOY_INPUT": 400,
+       "DEPLOY_NOT_NEWEST": 409,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -230,6 +232,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-requests%2F%7Bid%7D%2Fcancellation.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-requests%2F%7Bid%7D%2Fcancellation.json
+index 5661d48b9e42318f8efebd0811c19ebc12f56ef0..ac7467acaac873f250bda9a8ae5cdee483efa086 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-requests%2F%7Bid%7D%2Fcancellation.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-requests%2F%7Bid%7D%2Fcancellation.json
+@@ -80,6 +80,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -104,6 +106,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-requests.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-requests.json
+index 8aa371a6bb47b91ed2035d8d2a6246ae8972a75d..771d68c10f3498c1621c719ecf36053d02f5f5a9 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-requests.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-requests.json
+@@ -74,6 +74,8 @@
+       "CAP_EXCEEDED": 400,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_ASKER_NAMES_NOBODY": 403,
+       "GOING_INPUT": 400,
+       "GOING_REQUEST_NOT_FOUND": 404,
+@@ -102,6 +104,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs%2F%7Bid%7D%2Fplan-review.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs%2F%7Bid%7D%2Fplan-review.json
+index 3bb2f22a004e0036b62daea19108cf658479b7c8..3275eaeeb486514784de9d8901d74a7263eacf33 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs%2F%7Bid%7D%2Fplan-review.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs%2F%7Bid%7D%2Fplan-review.json
+@@ -96,6 +96,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_PLAN_CHANGED": 409,
+       "GOING_PLAN_NOT_FOUND": 404,
+       "GOING_PLAN_REVIEW_INPUT": 400,
+@@ -126,6 +128,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs%2F%7Bid%7D%2Freversal.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs%2F%7Bid%7D%2Freversal.json
+index 155005e8a2e030a417d06ace0acf683c86e23a03..38e0a800d8116c9e0a138dd1fd25cbca21904cf0 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs%2F%7Bid%7D%2Freversal.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs%2F%7Bid%7D%2Freversal.json
+@@ -85,6 +85,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_PLAN_CHANGED": 409,
+       "GOING_PLAN_REVIEW_INPUT": 400,
+       "GOING_REQUEST_NOT_FOUND": 404,
+@@ -113,6 +115,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs%2F%7Bid%7D%2Fstate.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs%2F%7Bid%7D%2Fstate.json
+index d38990b65170c2484210f2342646d8c9210e87e3..a7f9aa80d428a91ab15c168f6267b26e10350b8d 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs%2F%7Bid%7D%2Fstate.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs%2F%7Bid%7D%2Fstate.json
+@@ -112,6 +112,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "GOING_RUN_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+@@ -139,6 +141,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STATE_INVALID": 400,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs.json
+index ed0816338150f376acd3cd1fffdb8e539462548e..8cfa1c4d03aa04d5546712f40f516689f9215b19 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fgoing-runs.json
+@@ -74,6 +74,8 @@
+       "CAP_EXCEEDED": 400,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_INPUT": 400,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "GOING_RUN_NOT_ENDED": 409,
+@@ -107,6 +109,7 @@
+       "RUN_NEEDS_PERSON_CREDENTIAL": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fartifacts.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fartifacts.json
+index 9e60d1182eaaa74f246e56fd73a71cd8ea62527e..21606bcebf360ac0ecb112ef2f8b5658bd38669f 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fartifacts.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fartifacts.json
+@@ -302,6 +302,8 @@
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
+       "EARLIER_PAGE_REFUSED": 409,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "FILE_STORE_UNAVAILABLE": 502,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+@@ -338,6 +340,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fasks.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fasks.json
+index 6496996c4f3971a595993665a5a8daddb5e321f2..3b5466f03dbe1a1e03de8cc05cac1bd6c46aab59 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fasks.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fasks.json
+@@ -269,6 +269,8 @@
+       "DOC_NEWER_CONTENT": 409,
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -300,6 +302,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TARGET_AMBIGUOUS": 409,
+       "TARGET_NOT_FOUND": 404,
+       "TOKEN_EXPIRED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fattestations%2F%7Bgeneration%7D%2F%7Btask%7D%2F%7Battester%7D%2F%7Bplace%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fattestations%2F%7Bgeneration%7D%2F%7Btask%7D%2F%7Battester%7D%2F%7Bplace%7D.json
+index 5f23d7581d133b2b266250568b024196e2d21ba1..d27559cf9e431f04fb6b0011f3e8817265386caa 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fattestations%2F%7Bgeneration%7D%2F%7Btask%7D%2F%7Battester%7D%2F%7Bplace%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fattestations%2F%7Bgeneration%7D%2F%7Btask%7D%2F%7Battester%7D%2F%7Bplace%7D.json
+@@ -115,6 +115,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -141,6 +143,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STEP_INPUT": 400,
+       "STEP_WRITER": 403,
+       "TOKEN_EXPIRED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fclaim.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fclaim.json
+index aa7775bf6b98c5612c624dd83f54cd0d0a94939f..609cd78dacef987413c2ed8d9d678855e26955b6 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fclaim.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fclaim.json
+@@ -102,6 +102,8 @@
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
+       "ENVOY_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -131,6 +133,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+@@ -239,6 +242,8 @@
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
+       "ENVOY_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -266,6 +271,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fcomments.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fcomments.json
+index e8aa1ab97b35b655150249d09c417fddb989f86d..46a6f8515fd90713e8ccbbd1e726018b7ff539f7 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fcomments.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fcomments.json
+@@ -235,6 +235,8 @@
+       "DOC_NEWER_CONTENT": 409,
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -269,6 +271,7 @@
+       "ROUTE_CHANGED": 409,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TARGET_AMBIGUOUS": 409,
+       "TARGET_NOT_FOUND": 404,
+       "TOKEN_EXPIRED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fdecisions%2F%7Bblock_id%7D%2Fstate.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fdecisions%2F%7Bblock_id%7D%2Fstate.json
+index ec4c35825195821f16164fa1f55e797d352c1520..19e31a63c0586b1c4aca6da5fdd0698ae46e7324 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fdecisions%2F%7Bblock_id%7D%2Fstate.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fdecisions%2F%7Bblock_id%7D%2Fstate.json
+@@ -128,6 +128,8 @@
+       "DOC_NEWER_CONTENT": 409,
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -156,6 +158,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STATE_INVALID": 400,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fhandoffs.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fhandoffs.json
+index 6a1b7415c97d849ec1991de7e9f6cf91cb386c3b..0b40b1ddca5bdf082225416613cc76f18eeded6c 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fhandoffs.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fhandoffs.json
+@@ -238,6 +238,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "HANDOFF_FORBIDDEN": 403,
+       "HANDOFF_INPUT": 400,
+@@ -267,6 +269,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Flenses.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Flenses.json
+index 5a6ceb3db5fb6149446fb3d5fb0703ffa971fef6..0d198c9089e0497935667f133274842afa3054bd 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Flenses.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Flenses.json
+@@ -86,6 +86,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -119,6 +121,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fmessages.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fmessages.json
+index 6be5ee679b39950e6335c787f129e9cce5d7aa8f..d8dbe03b21dc23b0674c1f803e4d8ee47441681f 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fmessages.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fmessages.json
+@@ -203,6 +203,8 @@
+       "DECISION_BLOCK_IN_BODY": 400,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -232,6 +234,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TARGET_AMBIGUOUS": 409,
+       "TARGET_NOT_FOUND": 404,
+       "TOKEN_EXPIRED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fparent-approvals.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fparent-approvals.json
+index 917dbb6f201cc0b600c3e49595bb0a15b6fa0c18..43f1c1f150c12be789affeece4a086a5884b6f56 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fparent-approvals.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fparent-approvals.json
+@@ -108,6 +108,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -138,6 +140,7 @@
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
+       "SPEC_FORM": 409,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fplans%2F%7Bid%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fplans%2F%7Bid%7D.json
+index a47ec6c9b9ae447eaeddcf38ec2f0e7424476789..b0dfe9c99c9d466333ab14735303c1d18e7b510b 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fplans%2F%7Bid%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fplans%2F%7Bid%7D.json
+@@ -91,6 +91,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -119,6 +121,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STEP_WRITER": 403,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fpull-request-attestations%2F%7Bgeneration%7D%2F%7Btask%7D%2F%7Battester%7D%2F%7Bplace%7D%2F%7Bowner%7D%2F%7Brepo%7D%2F%7Bnumber%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fpull-request-attestations%2F%7Bgeneration%7D%2F%7Btask%7D%2F%7Battester%7D%2F%7Bplace%7D%2F%7Bowner%7D%2F%7Brepo%7D%2F%7Bnumber%7D.json
+index bb3912940ba8f98ee33dd8e47209d7e189310213..8d4254580f4cc993248fe15181f0a580544c6714 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fpull-request-attestations%2F%7Bgeneration%7D%2F%7Btask%7D%2F%7Battester%7D%2F%7Bplace%7D%2F%7Bowner%7D%2F%7Brepo%7D%2F%7Bnumber%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fpull-request-attestations%2F%7Bgeneration%7D%2F%7Btask%7D%2F%7Battester%7D%2F%7Bplace%7D%2F%7Bowner%7D%2F%7Brepo%7D%2F%7Bnumber%7D.json
+@@ -139,6 +139,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -165,6 +167,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STEP_INPUT": 400,
+       "STEP_WRITER": 403,
+       "TOKEN_EXPIRED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresult-carries%2Fdry-run.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresult-carries%2Fdry-run.json
+index 19f0579c9f826467a072464aa3b26b2e7fa07e7c..df81b32e5ace4fb3bd80d9362d6b7fd7068adb49 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresult-carries%2Fdry-run.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresult-carries%2Fdry-run.json
+@@ -93,6 +93,8 @@
+       "DOC_NEWER_CONTENT": 409,
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -121,6 +123,7 @@
+       "RESULT_INPUT": 400,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresult-carries.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresult-carries.json
+index 9bf03cdc6a4aac1073df2f8e2e70b29ed1d84d15..0279e67ccd96413182f0268e4c7e63faf029b22f 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresult-carries.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresult-carries.json
+@@ -94,6 +94,8 @@
+       "DOC_NEWER_CONTENT": 409,
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -123,6 +125,7 @@
+       "RESULT_INPUT": 400,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresults%2Fdry-run.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresults%2Fdry-run.json
+index 3a6c5beefbe30b677cce44878d27b1117ff0ccdd..fa9ed0f9d4cd5d8399cc91e33ca6f5fca111c87a 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresults%2Fdry-run.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresults%2Fdry-run.json
+@@ -89,6 +89,8 @@
+       "DOC_NEWER_CONTENT": 409,
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GITHUB_UNREADABLE": 502,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+@@ -120,6 +122,7 @@
+       "RESULT_INPUT": 400,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresults.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresults.json
+index 9314b56b7f6e4e8c3fb1f77b3c10b3896e8625bf..87ba5b4a772ea3a6a182dcea249c5aa5ff700c52 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresults.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fresults.json
+@@ -91,6 +91,8 @@
+       "DOC_NEWER_CONTENT": 409,
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GITHUB_UNREADABLE": 502,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+@@ -123,6 +125,7 @@
+       "RESULT_INPUT": 400,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-session-set.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-session-set.json
+index 878878400de87657fca5fb9a9ec561c054b583a1..fa93fcadf8a7c58a8f502fca4a78347e40b45814 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-session-set.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-session-set.json
+@@ -175,6 +175,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -204,6 +206,7 @@
+       "ROLE_HOLDER_NOT_PROVEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-set.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-set.json
+index 647d0635d5e55e72c421509f342d9ef2a57d9b38..8523fe2fa0ede3c2edfd28e86af7d63a7c90ba24 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-set.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-set.json
+@@ -1,6 +1,6 @@
+ {
+   "get": {
+-    "description": "The fold of the set the Legion daemon last published, one session per role: holders, Legion's six roles in workflow order and then each other role, a role the issue's plan defines, by name, [] when no session holds a role. A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
++    "description": "The fold of the set the Legion daemon last published, one session per role: holders, Legion's six roles in workflow order and then each other role, a role the issue's plan defines, by name, [] when no session holds a role, and revision, the fold's revision: 0 for a fold that no write changed, and one more for each write that changed its pairs since, through any route and from any build; while a build of Dispatch that rewrites every pair on each write serves beside this one, its write of the stored pairs raises the revision by one too. A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+     "operationId": "getApiV2IssuesByKeyRoleHolderSet",
+     "parameters": [
+       {
+@@ -92,7 +92,7 @@
+     }
+   },
+   "put": {
+-    "description": "Publish the session that holds each role of this issue, a bearer naming its session in actor: role one of architect, planner, implementer, tester, reviewer and merger or a role the issue's plan defines (a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most 256 bytes, or [] for an issue where no session holds a role. legion-daemon:\u003cproject\u003e is the session the Legion daemon of the issue's project writes as, \u003cproject\u003e the key up to its first -. Only a Legion daemon publishes: the actor must be session legion-daemon:\u003cproject\u003e, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon, and so can the daemon's own broker token, which holds legion-status and proves that session, and a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PATCH /api/v2/projects/{key}), the route takes a write only on a credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does not name holds no role of the issue, two writes at once store the set of the one that finishes last, and a pair that did not change keeps its recorded_at. A write that changes the fold appends one issue event, issue.role_holders_changed, whose payload is the fold it stored and the fold it replaced, each in the order the answer names them, as the write's actor and at the write's time; GET /api/v2/issues/{key}/events serves it, so the log says which session held each role at a past time, from the release that writes the event on. A write that keeps the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. Answers 200 the fold of its stored by-session set, one session per role, holders, Legion's six roles in workflow order and then each other role, a role the issue's plan defines, by name, [] when no session holds a role. Its unchanged-set check compares the body, mapped to the by-session entries the write stores (no claim, works_step false), with the whole stored by-session set it replaces, not the one-per-role set it answers, and the stored fold with the fold of that set; so a body equal to GET /api/v2/issues/{key}/role-holder-set writes when the set by session holds a claim, works_step true, a session the fold hides, or a fold that drifted during a mixed roll. It writes nothing only when the whole set, its fold and the publisher proof match. A proved publication of the same set records the daemon's proof. A body without holders, a session that is not a session id or is over 256 bytes, a role or a session named twice and an empty session are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
++    "description": "Publish the session that holds each role of this issue, a bearer naming its session in actor: role one of architect, planner, implementer, tester, reviewer and merger or a role the issue's plan defines (a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most 256 bytes, or [] for an issue where no session holds a role. legion-daemon:\u003cproject\u003e is the session the Legion daemon of the issue's project writes as, \u003cproject\u003e the key up to its first -. Only a Legion daemon publishes: the actor must be session legion-daemon:\u003cproject\u003e, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon, and so can the daemon's own broker token, which holds legion-status and proves that session, and a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PATCH /api/v2/projects/{key}), the route takes a write only on a credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does not name holds no role of the issue, two writes at once that name no expected_revision store the set of the one that finishes last, and a pair that did not change keeps its recorded_at. expected_revision, optional, is the revision of the fold the write replaces, as a read answered it: a whole number from 0, or 400 INVALID_ROLE_HOLDER. Where the stored fold is at another revision the write is 409 ROLE_HOLDERS_CHANGED and stores nothing, also where the body names the stored pairs, so of two writes at once that name one revision and each change the pairs, one is stored and the other refused. A write that names none replaces the set whatever its revision. A write that changes the fold appends one issue event, issue.role_holders_changed, whose payload is the fold it stored and the fold it replaced, each in the order the answer names them, as the write's actor and at the write's time; GET /api/v2/issues/{key}/events serves it, so the log says which session held each role at a past time, from the release that writes the event on. A write that keeps the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. Answers 200 the fold of its stored by-session set, one session per role, holders, Legion's six roles in workflow order and then each other role, a role the issue's plan defines, by name, [] when no session holds a role, and revision, the fold's revision: 0 for a fold that no write changed, and one more for each write that changed its pairs since, through any route and from any build; while a build of Dispatch that rewrites every pair on each write serves beside this one, its write of the stored pairs raises the revision by one too. A body that names expected_revision is always a write. Its unchanged-set check compares the body, mapped to the by-session entries the write stores (no claim, works_step false), with the whole stored by-session set it replaces, not the one-per-role set it answers, and the stored fold with the fold of that set; so a body equal to GET /api/v2/issues/{key}/role-holder-set writes when the set by session holds a claim, works_step true, a session the fold hides, or a fold that drifted during a mixed roll. It writes nothing only when the whole set, its fold and the publisher proof match. A proved publication of the same set records the daemon's proof. A body without holders, a session that is not a session id or is over 256 bytes, a role or a session named twice and an empty session are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
+     "operationId": "putApiV2IssuesByKeyRoleHolderSet",
+     "parameters": [
+       {
+@@ -175,6 +175,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -200,10 +202,12 @@
+       "REQUEST_BODY_UNREADABLE": 400,
+       "REQUEST_TOO_LARGE": 413,
+       "RESULTS_ONLY_TOKEN": 403,
++      "ROLE_HOLDERS_CHANGED": 409,
+       "ROLE_HOLDER_FORBIDDEN": 403,
+       "ROLE_HOLDER_NOT_PROVEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Flaunches%2F%7Bnumber%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Flaunches%2F%7Bnumber%7D.json
+index afc24950d546156dd7b7e7817232415256640041..2802ed3943fcc4f6248cd641bba4b7645f81cd5b 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Flaunches%2F%7Bnumber%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Flaunches%2F%7Bnumber%7D.json
+@@ -105,6 +105,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -132,6 +134,7 @@
+       "RUN_REPORT_NOT_FOUND": 404,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+@@ -249,6 +252,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -272,6 +277,7 @@
+       "RUN_REPORT_NOT_FOUND": 404,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Freport-applications%2F%7Breceipt%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Freport-applications%2F%7Breceipt%7D.json
+index e2d8df7e32ba92ba65d4b671fcd4e43c0b7eb2c0..d429f059603429929cc51fd417b108b137445894 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Freport-applications%2F%7Breceipt%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Freport-applications%2F%7Breceipt%7D.json
+@@ -89,6 +89,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -112,6 +114,7 @@
+       "RUN_REPORT_NOT_FOUND": 404,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Freport-returns%2F%7Breceipt%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Freport-returns%2F%7Breceipt%7D.json
+index e7f5952ceaae2bf2dd4151f772f8a8a8fef9e506..87909dc40a0226c06795a5a273377b864e44f24b 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Freport-returns%2F%7Breceipt%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Freport-returns%2F%7Breceipt%7D.json
+@@ -99,6 +99,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -125,6 +127,7 @@
+       "RUN_REPORT_NOT_FOUND": 404,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Freport.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Freport.json
+index 0ec2a132ee59e1cf09a799095ad76a81ae25d006..a634d4a459b0b624d62bc0580aaf129ec73bad7c 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Freport.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fruns%2F%7Brun%7D%2Freport.json
+@@ -200,6 +200,8 @@
+       "DECISION_BLOCK_IN_BODY": 400,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -231,6 +233,7 @@
+       "RUN_REPORT_NOT_FOUND": 404,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fstatus-writes.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fstatus-writes.json
+index 351d8e7dc48fc6b522ed2b1318b66c1bee3a51c7..c52e0e0d6580fec44481af621320d67dca9c11ca 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fstatus-writes.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fstatus-writes.json
+@@ -114,6 +114,8 @@
+       "DOC_NEWER_CONTENT": 409,
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -150,6 +152,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STATUS_WRITE_INPUT": 400,
+       "STATUS_WRITE_NOT_PERMITTED": 403,
+       "TOKEN_EXPIRED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D%2Fcommit-set.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D%2Fcommit-set.json
+index 4048361bc25684790b50c78af5075e6c185feb00..14f862a4a8036f6cfcbd64d24cd09a54ddc7725a 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D%2Fcommit-set.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D%2Fcommit-set.json
+@@ -91,6 +91,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -117,6 +119,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STEP_INPUT": 400,
+       "STEP_NOT_FOUND": 404,
+       "STEP_OTHER_ISSUE": 409,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D%2Fexperiment.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D%2Fexperiment.json
+index 7d0b8a8a3f841ecbcae951f3e969d1d089378db1..185725e53d0b6b709fe464d3aa7667d858750a15 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D%2Fexperiment.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D%2Fexperiment.json
+@@ -91,6 +91,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -117,6 +119,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STEP_INPUT": 400,
+       "STEP_NOT_FOUND": 404,
+       "STEP_OTHER_ISSUE": 409,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D%2Frating.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D%2Frating.json
+index 8f1c5b424888dabead4e3ef19ceaeb52320ba8f1..596efbe026fc3180b3a6fc1eb885548cb536ba50 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D%2Frating.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D%2Frating.json
+@@ -91,6 +91,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -117,6 +119,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STEP_INPUT": 400,
+       "STEP_NOT_FOUND": 404,
+       "STEP_OTHER_ISSUE": 409,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D.json
+index 6496015808fe929582a420be3d2f623c4b42d79e..37fc5981d570faabb4c1cc8e99d87843a55a103d 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsteps%2F%7Bid%7D.json
+@@ -91,6 +91,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -117,6 +119,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STEP_INPUT": 400,
+       "STEP_NOT_FOUND": 404,
+       "STEP_OTHER_ISSUE": 409,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsubscribers%2F%7Bsession_id%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsubscribers%2F%7Bsession_id%7D.json
+index cae82699e51ccfbb8cd763ee3f4213b07c5f43e0..2619ca31309f6b2a68a2e9378ebf42260f24a94b 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsubscribers%2F%7Bsession_id%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fsubscribers%2F%7Bsession_id%7D.json
+@@ -96,6 +96,8 @@
+       "ENVOY_REFILLING": 503,
+       "ENVOY_UNAVAILABLE": 503,
+       "ENVOY_UNSUBSCRIBE_FAILED": 502,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -124,6 +126,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "SUBSCRIBER_NOT_FOUND": 404,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D.json
+index 41a1356b5e33c03977f5fbfb471f788c8f66bf73..cc8bba9d3abc243e8d44f30121ea2ff0f555fa7f 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D.json
+@@ -378,6 +378,8 @@
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
+       "DUE_DATE_INPUT": 400,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "EXTERNAL_LINK_TAKEN": 409,
+       "FOREIGN_CHILD_OPEN": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+@@ -428,6 +430,7 @@
+       "ROUTE_INVALID": 400,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STATUS_CHANGE_INPUT": 400,
+       "STATUS_WRITE_NOT_PERMITTED": 403,
+       "TOKEN_EXPIRED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues.json
+index c48ee5ee95fb0a62aed9183d4b145abc8fb0d63e..79b3b3f3dafaf06df6a9716eb68f2e1c2a315e5e 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues.json
+@@ -482,6 +482,8 @@
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
+       "DUE_DATE_INPUT": 400,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "EXTERNAL_PROJECT_MISMATCH": 400,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+@@ -525,6 +527,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmachine-login-lookups.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmachine-login-lookups.json
+index a47bee3283b9d3f421e46893c903e4bcd5fe0ae3..bb02c6979d8374f7ae822be52c3d1666809d765d 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmachine-login-lookups.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmachine-login-lookups.json
+@@ -176,6 +176,8 @@
+       "CODE_REQUIRED": 400,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "FEATURE_OFF": 404,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+@@ -208,6 +210,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmachine-logins%2F%7Bid%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmachine-logins%2F%7Bid%7D.json
+index 27396ee5d1c180e97ff6cac5adbf57a29e25d324..5471ed031317d541da71379c5c24f85c3a447e5c 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmachine-logins%2F%7Bid%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmachine-logins%2F%7Bid%7D.json
+@@ -178,6 +178,8 @@
+       "CREDENTIAL_ID_INPUT": 400,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "FEATURE_OFF": 404,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+@@ -208,6 +210,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmarkdown-file-round-trips.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmarkdown-file-round-trips.json
+index 159c53c9dff13fc5a340a20a9db9b7d6563f1b18..3bc794a6ca82e883408263f2e691a2a7df656b80 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmarkdown-file-round-trips.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmarkdown-file-round-trips.json
+@@ -72,6 +72,8 @@
+       "BROKER_TOKEN_RATE_LIMITED": 429,
+       "BROKER_UNAVAILABLE": 503,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -100,6 +102,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmarkdown-round-trips.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmarkdown-round-trips.json
+index 7479ef965a2a3ee124d87d23feb1300f5f7faa2e..0e1887c1d60fe2f80cd6a1733e9f5bbf826977f6 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmarkdown-round-trips.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmarkdown-round-trips.json
+@@ -72,6 +72,8 @@
+       "BROKER_TOKEN_RATE_LIMITED": 429,
+       "BROKER_UNAVAILABLE": 503,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -100,6 +102,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fagent-tokens%2F%7Bid%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fagent-tokens%2F%7Bid%7D.json
+index 1e12714e2c4251ee5aada3ca252219dac07e456e..d260df8d52dcd360b778d5e399b0b0c96f5d0e2d 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fagent-tokens%2F%7Bid%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fagent-tokens%2F%7Bid%7D.json
+@@ -79,6 +79,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -102,6 +104,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+@@ -197,6 +200,8 @@
+       "BROWSER_SIGN_IN_REQUIRED": 403,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -222,6 +227,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "TOKEN_SCOPES_INPUT": 400,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fagent-tokens.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fagent-tokens.json
+index fcbac6ee4ffad51bf855fdfc3e8e055f719a3dd7..9a924b7f45f775662e1c62c5bcf0ec78f75983f4 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fagent-tokens.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fagent-tokens.json
+@@ -194,6 +194,8 @@
+       "BROWSER_SIGN_IN_REQUIRED": 403,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -220,6 +222,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_PROJECTS_INPUT": 400,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fgithub-account.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fgithub-account.json
+index 7f2c6bb204ac472647ac525ee9e9a66d4b6dbdd9..31c931c53cd23e39db58d303bb014fa9e8ba0979 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fgithub-account.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fgithub-account.json
+@@ -148,6 +148,8 @@
+       "BROWSER_SIGN_IN_REQUIRED": 403,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -170,6 +172,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fmarks%2F%7Bkind%7D%2F%7Bid%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fmarks%2F%7Bkind%7D%2F%7Bid%7D.json
+index 75fd670b552f9b8d2bccb97bbe6ec418106f9d64..6ce2f0ef46a415bef32372b16af7cc7d8d56d755 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fmarks%2F%7Bkind%7D%2F%7Bid%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fmarks%2F%7Bkind%7D%2F%7Bid%7D.json
+@@ -256,6 +256,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -288,6 +290,7 @@
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
+       "SNOOZE_INPUT": 400,
++      "STALE_EPOCH": 409,
+       "STATE_STALE": 409,
+       "THREAD_NOT_FOUND": 404,
+       "TOKEN_EXPIRED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fmarks.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fmarks.json
+index 9051fda79d2e6d39999ea8ff00179127c3cb9068..dc50d651017cdb849eabc32444d0929ee2b91cb0 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fmarks.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fmarks.json
+@@ -237,6 +237,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -269,6 +271,7 @@
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
+       "SNOOZE_INPUT": 400,
++      "STALE_EPOCH": 409,
+       "STATE_STALE": 409,
+       "THREAD_NOT_FOUND": 404,
+       "TOKEN_EXPIRED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fpush-subscriptions%2F%7Bid%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fpush-subscriptions%2F%7Bid%7D.json
+index 69703523c2f4cff28e6ad8a3e6fc7cd2fdeb8b56..fa50c5cb39e6d43f886f1b535ff5a1c98263b8e2 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fpush-subscriptions%2F%7Bid%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fpush-subscriptions%2F%7Bid%7D.json
+@@ -75,6 +75,8 @@
+       "BROWSER_SIGN_IN_REQUIRED": 403,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -98,6 +100,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fpush-subscriptions.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fpush-subscriptions.json
+index eea7f44868141446a9fe0f379a0e6060ce7adb8f..76d42196dedd5dbad3b8c06dbde71b23f81c1f5e 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fpush-subscriptions.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fpush-subscriptions.json
+@@ -74,6 +74,8 @@
+       "BROWSER_SIGN_IN_REQUIRED": 403,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -102,6 +104,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fsignins%2F%7Bid%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fsignins%2F%7Bid%7D.json
+index 8393c95cf8b7881cb613f84413ab7f1e1a5fc651..6a7a7165ecc881796e1acdd51b35796dede46b3b 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fsignins%2F%7Bid%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fme%2Fsignins%2F%7Bid%7D.json
+@@ -155,6 +155,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "FEATURE_OFF": 404,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+@@ -186,6 +188,7 @@
+       "SIGNIN_NOT_FOUND": 404,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmembers%2F%7Bemail%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmembers%2F%7Bemail%7D.json
+index 1c2d06e1d8250a7f3c3cae23d3cac35cf84a51a5..2c0a3dd29aa1bc27ec10daeb6704f33d07e45886 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmembers%2F%7Bemail%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmembers%2F%7Bemail%7D.json
+@@ -87,6 +87,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -118,6 +120,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Fdeliveries%2F%7Battempt%7D%2Fstate.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Fdeliveries%2F%7Battempt%7D%2Fstate.json
+index 4311de09ce5bde8d9f16c0c4e431f82c9f78b75e..ba67cd76d5a76b252e5423c70c2221afe72ef450 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Fdeliveries%2F%7Battempt%7D%2Fstate.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Fdeliveries%2F%7Battempt%7D%2Fstate.json
+@@ -147,6 +147,8 @@
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DELIVERY_NOT_FOUND": 404,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -173,6 +175,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STATE_INVALID": 400,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Fdeliveries.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Fdeliveries.json
+index b1333e92ead12de3740430e28fae1935e335bd8e..5c638b071a6e35d4ede0ca1564b77563497c251f 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Fdeliveries.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Fdeliveries.json
+@@ -100,6 +100,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -129,6 +131,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Freplies.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Freplies.json
+index 94f9a6ac42c271ac949308986bff80e213780128..e446bf7b1791d12b7e626b55ed9648fbcc72d432 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Freplies.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D%2Freplies.json
+@@ -127,6 +127,8 @@
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
+       "ENVOY_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -157,6 +159,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TARGET_AMBIGUOUS": 409,
+       "TARGET_NOT_FOUND": 404,
+       "TOKEN_EXPIRED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D.json
+index 27fea69492d601de9e83ddee619a86f443ced8c3..706478676cac1760f0325b916d5c822c80129e72 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fmessages%2F%7Bid%7D.json
+@@ -226,6 +226,8 @@
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DELETE_CONTENDED": 409,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -256,6 +258,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+@@ -365,6 +368,8 @@
+       "DECISION_BLOCK_IN_BODY": 400,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "ID_AMBIGUOUS": 409,
+@@ -396,6 +401,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fpriorities%2F%7Bid%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fpriorities%2F%7Bid%7D.json
+index aab7cca692fb7eedc4235b258c4c5fb6261cdcd0..cac34c5d0a3e02fe2e8c9428311d7c325addc756 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fpriorities%2F%7Bid%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fpriorities%2F%7Bid%7D.json
+@@ -85,6 +85,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -112,6 +114,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+@@ -202,6 +205,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -232,6 +237,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fpriorities.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fpriorities.json
+index 5108c37210880a83f56076e2902d8e0a6eedfe40..a652bf837903bec7c27e4900f69b54926e8961e7 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fpriorities.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fpriorities.json
+@@ -209,6 +209,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -237,6 +239,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Faccess%2Fpersons%2F%7Bemail%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Faccess%2Fpersons%2F%7Bemail%7D.json
+index c61df5eeac044cae6895c37002ca0d3a5427f1be..cc8472f82ac4d0ded8d2ff20bac27f29fb23bf59 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Faccess%2Fpersons%2F%7Bemail%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Faccess%2Fpersons%2F%7Bemail%7D.json
+@@ -85,6 +85,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -112,6 +114,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+@@ -203,6 +206,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -231,6 +236,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Faccess.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Faccess.json
+index bf1b09d320c0444d81edeb876260945b74cd9dbe..f292870eb1aacd3e4645acab619afed5e1254fd7 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Faccess.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Faccess.json
+@@ -183,6 +183,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -214,6 +216,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Farchitecture-sources%2F%7Bowner%7D%2F%7Brepo%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Farchitecture-sources%2F%7Bowner%7D%2F%7Brepo%7D.json
+index 306750b87cee004717e89e3082fbab6e0c824c76..eb9430b1fea4fbeacf0293e4a4b5c7409857283d 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Farchitecture-sources%2F%7Bowner%7D%2F%7Brepo%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Farchitecture-sources%2F%7Bowner%7D%2F%7Brepo%7D.json
+@@ -103,6 +103,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -133,6 +135,7 @@
+       "SIGN_IN_REQUIRED": 403,
+       "SOURCE_ACCESS": 409,
+       "SOURCE_INPUT": 400,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+@@ -245,6 +248,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -275,6 +280,7 @@
+       "SIGN_IN_REQUIRED": 403,
+       "SOURCE_INPUT": 400,
+       "SOURCE_NOT_FOUND": 404,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Farchitecture-syncs.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Farchitecture-syncs.json
+index 094589989f24c28e40f87b23142b84759fbd99d0..fce8ddf78b695511c155ad032e0c633e84e4c4a4 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Farchitecture-syncs.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Farchitecture-syncs.json
+@@ -80,6 +80,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -108,6 +110,7 @@
+       "SIGN_IN_REQUIRED": 403,
+       "SOURCE_INPUT": 400,
+       "SOURCE_NOT_FOUND": 404,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fartifacts.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fartifacts.json
+index 88331c0ba132c9edc49f258cf1b4657a401d8d38..121b491f1313c240a2359c3e4c75275bf22f2519 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fartifacts.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fartifacts.json
+@@ -322,6 +322,8 @@
+       "DOC_SCHEMA": 409,
+       "DOC_SERVICE_UNAVAILABLE": 503,
+       "EARLIER_PAGE_REFUSED": 409,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "FILE_STORE_UNAVAILABLE": 502,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+@@ -357,6 +359,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fcontroller.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fcontroller.json
+index e334f54d989b94a48d6df909988fbdf67c413c59..03c1c53eb145d4cef6a66016a6139ab1990b1813 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fcontroller.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fcontroller.json
+@@ -175,6 +175,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -204,6 +206,7 @@
+       "ROLE_HOLDER_FORBIDDEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fdelivery-rank.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fdelivery-rank.json
+index 07b3e3221ebb51320a36c7743fda5c5d2c51ff04..00e7130b0e487eaad17e9cc53587669eef2d558e 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fdelivery-rank.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fdelivery-rank.json
+@@ -87,6 +87,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "CAP_EXCEEDED": 400,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -110,6 +112,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion%2Ffence.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion%2Ffence.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..2e13635ad43df87a7df9e019712193a865b88e10
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion%2Ffence.json
+@@ -0,0 +1,212 @@
++{
++  "get": {
++    "description": "The Legion fence of the project its path names, {project, epoch, raised_at, raised_by}: the highest epoch a leader of the project's Legion daemon raised it to (PUT /projects/{key}/legion/fence), when that raise wrote it, holding the gate, just before its commit, and the session that made it; epoch 0 with raised_at and raised_by null where no raise set it. A write of the daemon whose Legion-Epoch is below it, or that names none once it is above 0, is refused 409 STALE_EPOCH. 404 PROJECT_NOT_FOUND for a project that does not exist and, one answer for both, for a private project the caller does not see: its person neither owns it nor is on its access list, or it is an agent's credential that does not list it.",
++    "operationId": "getApiV2ProjectsByKeyLegionFence",
++    "parameters": [
++      {
++        "name": "key",
++        "in": "path",
++        "required": true,
++        "schema": {
++          "type": "string"
++        }
++      },
++      {
++        "name": "session",
++        "in": "query",
++        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
++        "schema": {
++          "type": "string"
++        }
++      }
++    ],
++    "responses": {
++      "default": {
++        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
++        "content": {
++          "application/json": {
++            "schema": {
++              "$ref": "#/components/schemas/ErrorBody"
++            }
++          }
++        }
++      },
++      "200": {
++        "description": "OK",
++        "content": {
++          "application/json": {
++            "schema": {
++              "$ref": "#/components/schemas/LegionFenceAnswer"
++            }
++          }
++        }
++      },
++      "304": {
++        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
++      },
++      "400": {
++        "description": "Bad Request",
++        "content": {
++          "application/json": {
++            "schema": {
++              "anyOf": [
++                {
++                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
++                },
++                {
++                  "$ref": "#/components/schemas/ErrorBody"
++                }
++              ]
++            }
++          }
++        }
++      }
++    },
++    "x-auth": "any",
++    "x-refusal-codes": {
++      "APPROVE_ONLY_TOKEN": 403,
++      "AS_OF_TOKEN_NOT_SERVED": 403,
++      "BROKER_TOKEN_KEY_MISMATCH": 401,
++      "BROKER_TOKEN_NOT_ACTIVE": 401,
++      "BROKER_TOKEN_NOT_A_SESSION": 401,
++      "BROKER_TOKEN_PROOF_INVALID": 401,
++      "BROKER_TOKEN_RATE_LIMITED": 429,
++      "BROKER_UNAVAILABLE": 503,
++      "DEPLOYS_ONLY_TOKEN": 403,
++      "IDENTITY_ERROR": 500,
++      "INTERNAL": 500,
++      "INVALID_QUERY": 400,
++      "INVALID_UTF8": 400,
++      "NO_IDENTITY": 401,
++      "NUL_CHARACTER": 400,
++      "OIDC_ISSUER_UNAVAILABLE": 503,
++      "OIDC_TOKEN_INVALID": 401,
++      "PROJECT_NOT_FOUND": 404,
++      "PROOF_STORE_UNAVAILABLE": 503,
++      "QUERY_KEY_UNKNOWN": 400,
++      "RESULTS_ONLY_TOKEN": 403,
++      "SIGNIN_UNAVAILABLE": 503,
++      "TOKEN_EXPIRED": 401,
++      "TOKEN_REVOKED": 401,
++      "UNAUTHORIZED": 401
++    }
++  },
++  "put": {
++    "description": "Raise the Legion fence of the project its path names to the body's {epoch}, a whole number from 1 (400 FENCE_INPUT otherwise): a new leader of the project's Legion daemon raises it to its own epoch before its first write. Only that daemon raises it, with a credential that proves the session legion-daemon:{key}, holds the legion-status scope and does not hold person; any other caller that the outer layers let through is 403 FENCE_WRITER before its Idempotency-Key is looked up, and the fence stays. An epoch at or below the fence changes nothing and answers the fence at once. A higher epoch returns once every transaction of the project that passed its check under an older epoch has committed or rolled back, and answers the fence as it leaves it, {project, epoch, raised_at, raised_by}. 503 FENCE_BUSY with Retry-After: 1 where that wait, or its wait for a server process's registration, passed 5 s, and 503 FENCE_NOT_CHECKED with Retry-After: 30, naming each process, while a server process of a build that does not check the fence may still serve: neither changes the fence, and a repeat under the same Idempotency-Key runs again. A raise of one project moves no other project's fence. Every other write of the daemon, to an issue of its own project or of another one, carries Legion-Epoch: \u003cproject\u003e/\u003cepoch\u003e, which Dispatch compares with this fence before the write has any effect and again before each of its transactions that wrote commits: 409 STALE_EPOCH below it, or with none once it is above 0; 409 EPOCH_NOT_RAISED above it; 400 EPOCH_INPUT for one that does not parse or that names another project.",
++    "operationId": "putApiV2ProjectsByKeyLegionFence",
++    "parameters": [
++      {
++        "name": "key",
++        "in": "path",
++        "required": true,
++        "schema": {
++          "type": "string"
++        }
++      },
++      {
++        "name": "session",
++        "in": "query",
++        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
++        "schema": {
++          "type": "string"
++        }
++      }
++    ],
++    "requestBody": {
++      "content": {
++        "application/json": {
++          "schema": {
++            "$ref": "#/components/schemas/PutLegionFenceInput"
++          }
++        }
++      },
++      "required": true
++    },
++    "responses": {
++      "default": {
++        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
++        "content": {
++          "application/json": {
++            "schema": {
++              "$ref": "#/components/schemas/ErrorBody"
++            }
++          }
++        }
++      },
++      "200": {
++        "description": "OK",
++        "content": {
++          "application/json": {
++            "schema": {
++              "$ref": "#/components/schemas/LegionFenceAnswer"
++            }
++          }
++        }
++      },
++      "400": {
++        "description": "Bad Request",
++        "content": {
++          "application/json": {
++            "schema": {
++              "anyOf": [
++                {
++                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
++                },
++                {
++                  "$ref": "#/components/schemas/ErrorBody"
++                }
++              ]
++            }
++          }
++        }
++      }
++    },
++    "x-auth": "any",
++    "x-refusal-codes": {
++      "ANSWER_NOT_KEPT": "*",
++      "APPROVE_ONLY_TOKEN": 403,
++      "BROKER_TOKEN_KEY_MISMATCH": 401,
++      "BROKER_TOKEN_NOT_ACTIVE": 401,
++      "BROKER_TOKEN_NOT_A_SESSION": 401,
++      "BROKER_TOKEN_PROOF_INVALID": 401,
++      "BROKER_TOKEN_RATE_LIMITED": 429,
++      "BROKER_UNAVAILABLE": 503,
++      "DELEGATION_ONLY_TOKEN": 403,
++      "DEPLOYS_ONLY_TOKEN": 403,
++      "FENCE_BUSY": 503,
++      "FENCE_INPUT": 400,
++      "FENCE_NOT_CHECKED": 503,
++      "FENCE_WRITER": 403,
++      "GOING_REQUEST_NOT_FOUND": 404,
++      "IDENTITY_ERROR": 500,
++      "INTERNAL": 500,
++      "INVALID_JSON": 400,
++      "INVALID_QUERY": 400,
++      "INVALID_UTF8": 400,
++      "JSON_CONTENT_TYPE": 415,
++      "KEY_COMMITTED": 409,
++      "KEY_INVALID": 400,
++      "KEY_IN_FLIGHT": 409,
++      "KEY_REUSED": 422,
++      "LOGIN_CHANGED": 409,
++      "NO_IDENTITY": 401,
++      "NUL_CHARACTER": 400,
++      "OIDC_ISSUER_UNAVAILABLE": 503,
++      "OIDC_TOKEN_INVALID": 401,
++      "PROJECT_NOT_FOUND": 404,
++      "PROJECT_SCOPE": 403,
++      "PROOF_STORE_UNAVAILABLE": 503,
++      "QUERY_KEY_UNKNOWN": 400,
++      "READ_ONLY_TOKEN": 403,
++      "REQUEST_BODY_UNREADABLE": 400,
++      "REQUEST_TOO_LARGE": 413,
++      "RESULTS_ONLY_TOKEN": 403,
++      "SIGNIN_UNAVAILABLE": 503,
++      "SIGN_IN_REQUIRED": 403,
++      "TOKEN_EXPIRED": 401,
++      "TOKEN_REVOKED": 401,
++      "UNAUTHORIZED": 401
++    },
++    "x-write-scope": "project"
++  }
++}
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion-outages.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion-outages.json
+index e8f92e738a7fb9711bd96d7bc55ae91d96c598bc..9c0cdda98f5096df617b08396065ea5963980e94 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion-outages.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flegion-outages.json
+@@ -104,6 +104,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -138,6 +140,7 @@
+       "ROLE_HOLDER_FORBIDDEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fprivacy-state%2Facks%2F%7Bstore%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fprivacy-state%2Facks%2F%7Bstore%7D.json
+index 1586bbac26b6610c14a54846ca859a276aee583e..631991f295d9f09911c5bf28e733bbfab5a2c756 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fprivacy-state%2Facks%2F%7Bstore%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fprivacy-state%2Facks%2F%7Bstore%7D.json
+@@ -88,6 +88,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -112,6 +114,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Frelated-searches.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Frelated-searches.json
+index 95d58da5142e0c7af1078f169b7ea1128d289b4b..94d2ba9c6c6d05ff98f228a8523cdcad66c7be19 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Frelated-searches.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Frelated-searches.json
+@@ -95,6 +95,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "CAP_EXCEEDED": 400,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "EXCLUDE_ISSUE_INPUT": 400,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+@@ -122,6 +124,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D.json
+index f4f4fab6cfc8923e576f68f1478b2c8d420fe0ea..b8ab1075902481102dcc315c0501c447c14764d0 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D.json
+@@ -109,6 +109,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -139,6 +141,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects.json
+index ec2a01c36797d5d67d003b2c0e9d60e374da9f71..5eebb278c8ba0c33dd59d1dc853d5e6bad42a188 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects.json
+@@ -212,6 +212,8 @@
+       "CAP_EXCEEDED": 400,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -240,6 +242,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fresults%2F%7Bid%7D%2Fstate.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fresults%2F%7Bid%7D%2Fstate.json
+index 7df63e78683b09a4a39181aa8991e4737e845687..307dd33b354d98a1bd9f46a4a6dcb16cdd434997 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fresults%2F%7Bid%7D%2Fstate.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fresults%2F%7Bid%7D%2Fstate.json
+@@ -110,6 +110,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -139,6 +141,7 @@
+       "RETRACTION_INPUT": 400,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "STATE_INVALID": 400,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsearch-records%2F%7Bid%7D%2Fopened-hits.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsearch-records%2F%7Bid%7D%2Fopened-hits.json
+index 3c0ae4acc45fa5c6416765436e6a37e62f50843d..0804e14e4eea43eb3c0d6db13e24f6453559a285 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsearch-records%2F%7Bid%7D%2Fopened-hits.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsearch-records%2F%7Bid%7D%2Fopened-hits.json
+@@ -81,6 +81,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -108,6 +110,7 @@
+       "SEARCH_RECORD_NOT_YOURS": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsession-moves%2Fassign.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsession-moves%2Fassign.json
+index eb5cf7fb4f1c28916e7e15419824f42affcc1d1a..62a6b827ca7507e6d36a675b86d03e78b04e101d 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsession-moves%2Fassign.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsession-moves%2Fassign.json
+@@ -67,6 +67,8 @@
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
+       "ENVOY_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -92,6 +94,7 @@
+       "SESSION_MOVE_NON_PERSON": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsession-moves%2Fconsume.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsession-moves%2Fconsume.json
+index 23c23ed4dd9536c11540692b63554da5ec96aa32..cf4605e6a88a5a7c7b9174bda5d391b2b1b02cb2 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsession-moves%2Fconsume.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsession-moves%2Fconsume.json
+@@ -66,6 +66,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -91,6 +93,7 @@
+       "SESSION_MOVE_NOT_FOUND": 404,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsession-moves.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsession-moves.json
+index 34b7b176866b47ed09dcf69ef905decb380a0ea1..c500dce4b048473cd12d6b7a0fa14274c1ba971a 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsession-moves.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsession-moves.json
+@@ -66,6 +66,8 @@
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
+       "ENVOY_UNAVAILABLE": 503,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -89,6 +91,7 @@
+       "SESSION_MOVE_NON_PERSON": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsettings%2Fnew-issue.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsettings%2Fnew-issue.json
+index 20d2012164980f66815beeb3aa3f34089badf6db..71095131b9235ac93e181378ab2886aeb51d5580 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsettings%2Fnew-issue.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fsettings%2Fnew-issue.json
+@@ -161,6 +161,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -189,6 +191,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+@@ -276,6 +279,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -303,6 +308,7 @@
+       "RESULTS_ONLY_TOKEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHolders.json b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHolders.json
+index 4f819caeb6c75d0792bfa8fb18a3eee71efd95a6..9a6dddc8fd45e6f16b53a5fb33438a1892fdcb7e 100644
+--- a/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHolders.json
++++ b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHolders.json
+@@ -12,13 +12,19 @@
+     "issue": {
+       "type": "string"
+     },
++    "revision": {
++      "format": "int64",
++      "minimum": 0,
++      "type": "integer"
++    },
+     "write_recipients": {
+       "$ref": "#/components/schemas/WriteRecipients"
+     }
+   },
+   "required": [
+     "issue",
+-    "holders"
++    "holders",
++    "revision"
+   ],
+   "type": "object"
+ }
+diff --git a/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHoldersInput.json b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHoldersInput.json
+index 6758c5c513cbd931259f5354edc4f558f028966f..9efb849a8b42127a0e087e12192f3bb2c6fad05f 100644
+--- a/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHoldersInput.json
++++ b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHoldersInput.json
+@@ -10,6 +10,13 @@
+         }
+       ]
+     },
++    "expected_revision": {
++      "minimum": 0,
++      "type": [
++        "null",
++        "integer"
++      ]
++    },
+     "holders": {
+       "items": {
+         "$ref": "#/components/schemas/IssueRoleHolder"
+diff --git a/packages/contracts/schemas/dispatch-openapi/components/schemas/LegionFenceAnswer.json b/packages/contracts/schemas/dispatch-openapi/components/schemas/LegionFenceAnswer.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..a63f6501c13ab743328fba8ef31637938cae09dd
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi/components/schemas/LegionFenceAnswer.json
+@@ -0,0 +1,34 @@
++{
++  "properties": {
++    "epoch": {
++      "format": "int64",
++      "type": "integer"
++    },
++    "project": {
++      "type": "string"
++    },
++    "raised_at": {
++      "format": "date-time",
++      "type": [
++        "null",
++        "string"
++      ]
++    },
++    "raised_by": {
++      "type": [
++        "null",
++        "string"
++      ]
++    },
++    "write_recipients": {
++      "$ref": "#/components/schemas/WriteRecipients"
++    }
++  },
++  "required": [
++    "project",
++    "epoch",
++    "raised_at",
++    "raised_by"
++  ],
++  "type": "object"
++}
+diff --git a/packages/contracts/schemas/dispatch-openapi/components/schemas/PutLegionFenceInput.json b/packages/contracts/schemas/dispatch-openapi/components/schemas/PutLegionFenceInput.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..13d89f1e74eb8e9a510b488f03aec421f412d71e
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi/components/schemas/PutLegionFenceInput.json
+@@ -0,0 +1,12 @@
++{
++  "properties": {
++    "epoch": {
++      "minimum": 1,
++      "type": "integer"
++    }
++  },
++  "required": [
++    "epoch"
++  ],
++  "type": "object"
++}
+diff --git a/packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Frole-holders.json b/packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Frole-holders.json
+index c6992df3bb0b20ec5c6971764cbf239ec68f1939..b9deb715e83a7d4bfe0fdc745a283b54b171cfc4 100644
+--- a/packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Frole-holders.json
++++ b/packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Frole-holders.json
+@@ -1,6 +1,6 @@
+ {
+   "get": {
+-    "description": "The fold of the set the Legion daemon last published, one session per role: {issue, holders}, each {role, session, recorded_at}, Legion's six roles in workflow order and then each other role, a role the issue's plan defines, by name, [] when no session holds a role. A closed issue's read too. An issue Dispatch does not know is 404 ISSUE_NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
++    "description": "The fold of the set the Legion daemon last published, one session per role: {issue, holders, revision}, each holder {role, session, recorded_at}, Legion's six roles in workflow order and then each other role, a role the issue's plan defines, by name, [] when no session holds a role, and revision, the fold's revision: 0 for a fold that no write changed, and one more for each write that changed its pairs since, through any route and from any build; while a build of Dispatch that rewrites every pair on each write serves beside this one, its write of the stored pairs raises the revision by one too; a PUT names it as expected_revision. A closed issue's read too. An issue Dispatch does not know is 404 ISSUE_NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+     "operationId": "getApiV1IssuesByKeyRoleHolders",
+     "parameters": [
+       {
+@@ -45,7 +45,7 @@
+     "x-auth": "any"
+   },
+   "put": {
+-    "description": "Publish the session that holds each role of this issue {holders}: each entry {role, session}, role one of architect, planner, implementer, tester, reviewer and merger or a role the issue's plan defines (a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most 256 bytes, or [] for an issue where no session holds a role. legion-daemon:\u003cproject\u003e is the session the Legion daemon of the issue's project writes as, \u003cproject\u003e the key up to its first -. Only a Legion daemon publishes: the actor must be session legion-daemon:\u003cproject\u003e, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon, and so can the daemon's own broker token, which holds legion-status and proves that session, and a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PUT /api/v1/projects/{key}/proven-sessions), the route takes a write only on a credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 and 404 refusals below. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does not name holds no role of the issue, two writes at once store the set of the one that finishes last, and a pair that did not change keeps its recorded_at. A write that changes the fold appends one issue event, issue.role_holders_changed, whose payload is {key, holders, previous_holders}: the fold it stored and the fold it replaced, each in the order the answer names them, each pair {role, session, recorded_at}, as the write's actor and at the write's time; GET /api/v1/issues/{key}/events serves it, so the log says which session held each role at a past time, from the release that writes the event on. A write that keeps the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. Answers 200 {issue, holders} with the set this write stored, Legion's six roles in workflow order and then each other role by name, each {role, session, recorded_at}. A body without holders, a role that is none of those, a session that is not a session id or is over 256 bytes, a role or a session named twice and an empty session are each 400 INVALID_ROLE_HOLDER, and nothing is stored; an issue Dispatch does not know is 404 ISSUE_NOT_FOUND, once its rule admits the writer. The session of an ended claim keeps its role until the daemon's next publication lands, and its process can still run in that window.\n\nThe request is {holders: [{role, session}], actor}. Every holder must name its role and session.\n\nA session ID is at most 256 bytes. It cannot contain whitespace, a control character, a backtick or any of /?#\u003c\u003e\"'[]|.\n\nThe role-holder change event and the replacement set commit in the same transaction.\n\nA new pair's recorded_at is the clock the write reads once it holds the issue's lock, not its transaction's start, so two writes of one issue record their pairs in the order they stored their sets.\n\nThe event's actor is the writing daemon session. Its created_at is the time of the write.\n\nissue.role_holders_changed is a quiet event. It wakes no one and the daemon's intake takes no action on it.\n\nThe daemon queues one role_holders_publish row per issue. The issue's outbox lane sends its writes in sequence.\n\nIf the claim changes during publication, the outbox marks its leased row for another run. After normal completion, the row can run immediately with the live set. A failed write retries with backoff.\n\nThe daemon queues publication at boot, when a claim becomes ready, and when a claim write changes the session holding a role. This includes registration, replacement or removal of a session, retirement and failure. The claim update and the queued publication commit in one transaction.\n\nIf a claim end fails with a retryable store error, the daemon retries the claim write at the next decision. Publication can follow only once that write commits. Until then the store still holds the live claim.\n\nAn ended claim's session remains a holder until the next publication succeeds. If the process did not stop, it can still use its Dispatch bearer in that interval.\n\nIf the store permanently refuses an end, it does not take effect. This includes stop, failure and retirement of the round's ask on stop. The daemon reloads the claim from the store and rebuilds its in-memory state from that row. The session stays listed while that claim remains live. The daemon logs supervise: a claim write the store refused at Error and waits one probe interval before writing the claim again. It tells the issue's architect and project controller once per refusal.\n\nAt boot the daemon queues publication for each issue with a role-holding claim or a claim updated within the past seven days. This also repairs recent changes left unpublished by older releases.\n\nA coded 400 refusal ends the publication and the daemon logs the issue and code at Error. A later ready, end or holder change can queue a new complete set. A holder with an invalid session ID can keep causing these refusals until it leaves the set.",
++    "description": "Publish the session that holds each role of this issue {holders, expected_revision?}: each entry {role, session}, role one of architect, planner, implementer, tester, reviewer and merger or a role the issue's plan defines (a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most 256 bytes, or [] for an issue where no session holds a role. legion-daemon:\u003cproject\u003e is the session the Legion daemon of the issue's project writes as, \u003cproject\u003e the key up to its first -. Only a Legion daemon publishes: the actor must be session legion-daemon:\u003cproject\u003e, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon, and so can the daemon's own broker token, which holds legion-status and proves that session, and a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PUT /api/v1/projects/{key}/proven-sessions), the route takes a write only on a credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 and 404 refusals below. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does not name holds no role of the issue, two writes at once that name no expected_revision store the set of the one that finishes last, and a pair that did not change keeps its recorded_at. expected_revision, optional, is the revision of the set the write replaces, as a read answered it: where the stored set is at another revision the write is 409 ROLE_HOLDERS_CHANGED and stores nothing, also where the body names the stored pairs, so of two writes at once that name one revision and each change the pairs, one is stored and the other refused; a write that names none replaces the set whatever its revision. A write that changes the fold appends one issue event, issue.role_holders_changed, whose payload is {key, holders, previous_holders}: the fold it stored and the fold it replaced, each in the order the answer names them, each pair {role, session, recorded_at}, as the write's actor and at the write's time; GET /api/v1/issues/{key}/events serves it, so the log says which session held each role at a past time, from the release that writes the event on. A write that keeps the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. Answers 200 {issue, holders, revision} with the set this write stored, Legion's six roles in workflow order and then each other role by name, each {role, session, recorded_at}, and revision, the fold's revision: 0 for a fold that no write changed, and one more for each write that changed its pairs since, through any route and from any build; while a build of Dispatch that rewrites every pair on each write serves beside this one, its write of the stored pairs raises the revision by one too. A body without holders, a role that is none of those, a session that is not a session id or is over 256 bytes, a role or a session named twice, an empty session and an expected_revision below 0 are each 400 INVALID_ROLE_HOLDER, and nothing is stored; an issue Dispatch does not know is 404 ISSUE_NOT_FOUND, once its rule admits the writer. The session of an ended claim keeps its role until the daemon's next publication lands, and its process can still run in that window.\n\nThe request is {holders: [{role, session}], expected_revision?, actor}. Every holder must name its role and session.\n\nA session ID is at most 256 bytes. It cannot contain whitespace, a control character, a backtick or any of /?#\u003c\u003e\"'[]|.\n\nThe role-holder change event and the replacement set commit in the same transaction.\n\nA new pair's recorded_at is the clock the write reads once it holds the issue's lock, not its transaction's start, so two writes of one issue record their pairs in the order they stored their sets.\n\nThe event's actor is the writing daemon session. Its created_at is the time of the write.\n\nissue.role_holders_changed is a quiet event. It wakes no one and the daemon's intake takes no action on it.\n\nThe daemon queues one role_holders_publish row per issue. The issue's outbox lane sends its writes in sequence.\n\nIf the claim changes during publication, the outbox marks its leased row for another run. After normal completion, the row can run immediately with the live set. A failed write retries with backoff.\n\nThe daemon queues publication at boot, when a claim becomes ready, and when a claim write changes the session holding a role. This includes registration, replacement or removal of a session, retirement and failure. The claim update and the queued publication commit in one transaction.\n\nIf a claim end fails with a retryable store error, the daemon retries the claim write at the next decision. Publication can follow only once that write commits. Until then the store still holds the live claim.\n\nAn ended claim's session remains a holder until the next publication succeeds. If the process did not stop, it can still use its Dispatch bearer in that interval.\n\nIf the store permanently refuses an end, it does not take effect. This includes stop, failure and retirement of the round's ask on stop. The daemon reloads the claim from the store and rebuilds its in-memory state from that row. The session stays listed while that claim remains live. The daemon logs supervise: a claim write the store refused at Error and waits one probe interval before writing the claim again. It tells the issue's architect and project controller once per refusal.\n\nAt boot the daemon queues publication for each issue with a role-holding claim or a claim updated within the past seven days. This also repairs recent changes left unpublished by older releases.\n\nA coded 400 refusal ends the publication and the daemon logs the issue and code at Error. A later ready, end or holder change can queue a new complete set. A holder with an invalid session ID can keep causing these refusals until it leaves the set.",
+     "operationId": "putApiV1IssuesByKeyRoleHolders",
+     "parameters": [
+       {
+diff --git a/packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fprojects%2F%7Bkey%7D%2Flegion%2Ffence.json b/packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fprojects%2F%7Bkey%7D%2Flegion%2Ffence.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..5e044faf7f0fc21577dd53e0ffad9e0e2ded31b8
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fprojects%2F%7Bkey%7D%2Flegion%2Ffence.json
+@@ -0,0 +1,137 @@
++{
++  "get": {
++    "description": "The Legion fence of the project its path names, {project, epoch, raised_at, raised_by}: the highest epoch a leader of the project's Legion daemon raised it to (PUT /projects/{key}/legion/fence), when that raise wrote it, holding the gate, just before its commit, and the session that made it; epoch 0 with raised_at and raised_by null where no raise set it. A write of the daemon whose Legion-Epoch is below it, or that names none once it is above 0, is refused 409 STALE_EPOCH. 404 PROJECT_NOT_FOUND for a project that does not exist and, one answer for both, for a private project the caller does not see: its person neither owns it nor is on its access list, or it is an agent's credential that does not list it.",
++    "operationId": "getApiV1ProjectsByKeyLegionFence",
++    "parameters": [
++      {
++        "name": "key",
++        "in": "path",
++        "required": true,
++        "schema": {
++          "type": "string"
++        }
++      },
++      {
++        "name": "session",
++        "in": "query",
++        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
++        "schema": {
++          "type": "string"
++        }
++      }
++    ],
++    "responses": {
++      "default": {
++        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
++        "content": {
++          "application/json": {
++            "schema": {
++              "$ref": "#/components/schemas/ErrorBody"
++            }
++          }
++        }
++      },
++      "200": {
++        "description": "OK",
++        "content": {
++          "application/json": {
++            "schema": {
++              "$ref": "#/components/schemas/LegionFenceAnswer"
++            }
++          }
++        }
++      },
++      "400": {
++        "description": "Bad Request",
++        "content": {
++          "application/json": {
++            "schema": {
++              "anyOf": [
++                {
++                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
++                },
++                {
++                  "$ref": "#/components/schemas/ErrorBody"
++                }
++              ]
++            }
++          }
++        }
++      }
++    },
++    "x-auth": "any"
++  },
++  "put": {
++    "description": "Raise the Legion fence of the project its path names to the body's {epoch}, a whole number from 1 (400 FENCE_INPUT otherwise): a new leader of the project's Legion daemon raises it to its own epoch before its first write. Only that daemon raises it, with a credential that proves the session legion-daemon:{key}, holds the legion-status scope and does not hold person; any other caller that the outer layers let through is 403 FENCE_WRITER before its Idempotency-Key is looked up, and the fence stays. An epoch at or below the fence changes nothing and answers the fence at once. A higher epoch returns once every transaction of the project that passed its check under an older epoch has committed or rolled back, and answers the fence as it leaves it, {project, epoch, raised_at, raised_by}. 503 FENCE_BUSY with Retry-After: 1 where that wait, or its wait for a server process's registration, passed 5 s, and 503 FENCE_NOT_CHECKED with Retry-After: 30, naming each process, while a server process of a build that does not check the fence may still serve: neither changes the fence, and a repeat under the same Idempotency-Key runs again. A raise of one project moves no other project's fence. Every other write of the daemon, to an issue of its own project or of another one, carries Legion-Epoch: \u003cproject\u003e/\u003cepoch\u003e, which Dispatch compares with this fence before the write has any effect and again before each of its transactions that wrote commits: 409 STALE_EPOCH below it, or with none once it is above 0; 409 EPOCH_NOT_RAISED above it; 400 EPOCH_INPUT for one that does not parse or that names another project.",
++    "operationId": "putApiV1ProjectsByKeyLegionFence",
++    "parameters": [
++      {
++        "name": "key",
++        "in": "path",
++        "required": true,
++        "schema": {
++          "type": "string"
++        }
++      },
++      {
++        "name": "session",
++        "in": "query",
++        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
++        "schema": {
++          "type": "string"
++        }
++      }
++    ],
++    "requestBody": {
++      "content": {
++        "application/json": {
++          "schema": {
++            "$ref": "#/components/schemas/PutLegionFenceInput"
++          }
++        }
++      },
++      "required": true
++    },
++    "responses": {
++      "default": {
++        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
++        "content": {
++          "application/json": {
++            "schema": {
++              "$ref": "#/components/schemas/ErrorBody"
++            }
++          }
++        }
++      },
++      "200": {
++        "description": "OK",
++        "content": {
++          "application/json": {
++            "schema": {
++              "$ref": "#/components/schemas/LegionFenceAnswer"
++            }
++          }
++        }
++      },
++      "400": {
++        "description": "Bad Request",
++        "content": {
++          "application/json": {
++            "schema": {
++              "anyOf": [
++                {
++                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
++                },
++                {
++                  "$ref": "#/components/schemas/ErrorBody"
++                }
++              ]
++            }
++          }
++        }
++      }
++    },
++    "x-auth": "any",
++    "x-write-scope": "project"
++  }
++}
+diff --git a/packages/contracts/scripts/gen-go-tools.ts b/packages/contracts/scripts/gen-go-tools.ts
+index 9b2fcb3629dd65f4307ad7ac1a579b0f4ffed04c..6c3b93acf203052338ae95e96813828dcc4e5ec1 100644
+--- a/packages/contracts/scripts/gen-go-tools.ts
++++ b/packages/contracts/scripts/gen-go-tools.ts
+@@ -42,6 +42,9 @@ const recordingApi: SchemaApi<RecordedNode> = {
+   number: (opts = {}) => recordedNode({ kind: "number", min: opts.min, max: opts.max }),
+   boolean: () => recordedNode({ kind: "boolean" }),
+   enum: (values) => recordedNode({ kind: "enum", values }),
++  literal: () => {
++    throw new Error("gen-go cannot record a literal set: no Go ToolField kind holds one");
++  },
+   array: (item, opts = {}) =>
+     recordedNode({ kind: "array", item: item.field, min: opts.min, max: opts.max }),
+   unknown: () => recordedNode({ kind: "any" }),
+diff --git a/packages/contracts/scripts/gen-go.ts b/packages/contracts/scripts/gen-go.ts
+index 3381eeac720fd9ec50aca312277ca0544be730ea..d854a061410cea29361e7b0ecf832b4f38d64498 100644
+--- a/packages/contracts/scripts/gen-go.ts
++++ b/packages/contracts/scripts/gen-go.ts
+@@ -67,6 +67,9 @@ import {
+   DOCUMENT_TOO_TANGLED_CLOSE_REASON,
+   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
++  EPOCH_NOT_RAISED_CODE,
++  FENCE_BUSY_CODE,
++  FENCE_NOT_CHECKED_CODE,
+   GITHUB_SNIPPET_REPOSITORY_ID_HEADER,
+   GITHUB_SNIPPET_VALIDITY_MS_HEADER,
+   HANDOFF_BODIES_MAX_BYTES,
+@@ -101,6 +104,7 @@ import {
+   JSON_REQUEST_MAX_BYTES,
+   KEPT_FORWARD_UNCONFIRMED_CAUSE,
+   KNOWN_SESSIONS_MAX,
++  LEGION_EPOCH_HEADER,
+   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
+   LIVE_SOCKET_MAX_AGE_CLOSE,
+   LIVE_SOCKET_MAX_AGE_MS,
+@@ -125,6 +129,7 @@ import {
+   RECEIPT_TIMEOUT_CAUSE,
+   REFERENCE_TARGETS_MAX,
+   RESULT_CARRY_REASON_MAX,
++  ROLE_HOLDERS_CHANGED_CODE,
+   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+   SEARCH_DEGRADED_INDEXES_BUILDING,
+   SEARCH_DEGRADED_MEANING_TIMEOUT,
+@@ -137,6 +142,7 @@ import {
+   SPEC_CHECK_OBSERVED_MAX,
+   SPEC_CHECK_OBSERVED_START,
+   SPEC_CHECK_RESULT_BOUND_MS,
++  STALE_EPOCH_CODE,
+   STORE_UNCONFIRMED_CAUSE,
+   TEXT_REFUSAL_HEADER,
+ } from "../src/dispatch-api";
+@@ -1348,6 +1354,23 @@ const BusUnansweredPrefix = ${JSON.stringify(BUS_UNANSWERED_PREFIX)}
+ const DispatchLoginHeader = ${JSON.stringify(DISPATCH_LOGIN_HEADER)}
+ const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
+ 
++// LegionEpochHeader is the request header that names a Legion daemon write's project and epoch
++// (<project>/<epoch>), which Dispatch compares with the project's fence; a daemon write without it
++// is at epoch 0. The codes beside it are the fence's refusals a client can act on: StaleEpochCode,
++// a write below the fence or with no header above 0; EpochNotRaisedCode, a write above the fence;
++// FenceBusyCode and FenceNotCheckedCode, a raise of the fence, answered with a Retry-After. Beside
++// them, RoleHoldersChangedCode refuses a write of an issue's role-holder set whose
++// expected_revision is not the stored set's, once its epoch passed the fence's first check. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
++// packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
++const (
++	LegionEpochHeader      = ${JSON.stringify(LEGION_EPOCH_HEADER)}
++	StaleEpochCode         = ${JSON.stringify(STALE_EPOCH_CODE)}
++	EpochNotRaisedCode     = ${JSON.stringify(EPOCH_NOT_RAISED_CODE)}
++	FenceBusyCode          = ${JSON.stringify(FENCE_BUSY_CODE)}
++	FenceNotCheckedCode    = ${JSON.stringify(FENCE_NOT_CHECKED_CODE)}
++	RoleHoldersChangedCode = ${JSON.stringify(ROLE_HOLDERS_CHANGED_CODE)}
++)
++
+ // DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
+ // with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should
+ // be served markdown with none of an ask block's eight server-owned attributes. Generated from
+@@ -1828,6 +1851,11 @@ const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
+ // under the request's key, so it is Dispatch's verdict on the request and no answer to retry
+ // under its key. Generated from CHECK_STATES_UNSETTLED in packages/contracts.
+ const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
++// StaleEpochCode is the code of the 409 a daemon write answers when its epoch is below its project's
++// fence. The keyed layer stores no answer for one refused at its commit, so where no part of the
++// write had marked the key, the same key runs it again. Generated from STALE_EPOCH_CODE in
++// packages/contracts.
++const StaleEpochCode = ${JSON.stringify(STALE_EPOCH_CODE)}
+ // DispatchHandoffBodyMax is the longest handoff body, in UTF-8 bytes, that Dispatch takes: the
+ // most a completion's report may hold. Generated from DISPATCH_HANDOFF_BODY_MAX in
+ // packages/contracts.
+diff --git a/packages/contracts/scripts/openapi-files.ts b/packages/contracts/scripts/openapi-files.ts
+index 8c67e580ac67cb1d33d6dfe7ec6e8ea87c9f1415..4b20e29e26338a544dab948bbaf41781ef09147d 100644
+--- a/packages/contracts/scripts/openapi-files.ts
++++ b/packages/contracts/scripts/openapi-files.ts
+@@ -58,7 +58,7 @@ export async function assembleOpenAPI(
+   path: string,
+   onRead?: (file: string) => void,
+   outputPath = path
+-): Promise<Record<string, unknown>> {
++): Promise<unknown> {
+   const rendered = openAPISource(path, onRead);
+   const output = Bun.file(outputPath);
+   if (!(await output.exists()) || (await output.text()) !== rendered)
+diff --git a/packages/contracts/src/dispatch-api-constants.ts b/packages/contracts/src/dispatch-api-constants.ts
+index bd55d6a71f4c9a302c83bc148f286d4c7471d49f..d1c2cfbcf682f57a701fedfde6b8bda993c06889 100644
+--- a/packages/contracts/src/dispatch-api-constants.ts
++++ b/packages/contracts/src/dispatch-api-constants.ts
+@@ -458,14 +458,14 @@ export const REFERENCE_TARGETS_MAX = 256;
+  * `IDEMPOTENCY_REPLAYED_HEADER`, and runs nothing again; the same key with a different request is
+  * `422 IDEMPOTENCY_KEY_REUSED`; the same key while the first is still running (within
+  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
+- * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
+- * again - unless the first attempt's write committed before its answer was lost, which a repeat
+- * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. A `POST /api/v1/definitions` that has called
+- * its model keeps its 5xx answer, so a repeat receives that answer or the definition it committed,
+- * without another model call. `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's
+- * verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check
+- * states. A repeat under that key receives the refusal again and never writes the handoff after a
+- * later settle.
++ * asks again after. A 5xx, 401, 408, 429, `403 ISSUE_CREATE_SCOPE_REQUIRED` or `409 STALE_EPOCH`
++ * is not stored, so the next attempt runs the request again - unless the first attempt's write
++ * committed before its answer was lost, which a repeat is answered `409 IDEMPOTENCY_KEY_COMMITTED`
++ * for. A `POST /api/v1/definitions` that fails while it stores the definition keeps its 5xx answer,
++ * so a repeat receives that answer or the definition it committed.
++ * `503 CHECK_STATES_UNSETTLED` is also stored: a `test` handoff's verdict that its wait ran out,
++ * from a release whose `test` handoff waits for its issue's check states. A repeat under that key
++ * receives the refusal again and never writes the handoff after a later settle.
+  * Keys belong to the signed-in login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
+  * Five routes answer a repeat from the record they made rather than the stored body: `POST
+  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
+@@ -555,12 +555,12 @@ export const RESULT_CARRY_REASON_MAX = 300;
+  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
+  * Dispatch's keyed-write layer rather than an outage. `503 CHECK_STATES_UNSETTLED` is a stored
+  * verdict, so this rule does not retry it. Any other answer outside those outage statuses is
+- * Dispatch's verdict, and the same key would be answered with it again, except
+- * `403 ISSUE_CREATE_SCOPE_REQUIRED`: Dispatch does not store it, since it wrote nothing and the
+- * grant it lacked can be turned on, so a repeat under the same key runs the create again; this rule
+- * still does not retry it. The page and the `dispatch` command both retry by this rule. The page
+- * first classifies a Define's stored 5xx after its model call as Dispatch's refusal, before
+- * consulting this rule.
++ * Dispatch's verdict, which this rule does not retry, also where the key keeps no answer. Among
++ * those are a 401, `403 ISSUE_CREATE_SCOPE_REQUIRED`, since it wrote nothing and the grant it
++ * lacked can be turned on, and `409 STALE_EPOCH`, since it holds for the refused write's epoch
++ * alone and a later daemon leader sends the write again under its key. The page and the `dispatch`
++ * command both retry by this rule. The page first classifies a Define's stored 5xx as Dispatch's
++ * refusal, before consulting this rule.
+  */
+ export function retriesUnderKey(status: number, code: string | undefined): boolean {
+   if (status === 503 && code === CHECK_STATES_UNSETTLED) return false;
+diff --git a/packages/contracts/src/dispatch-api-fence.ts b/packages/contracts/src/dispatch-api-fence.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b14193100ced19640a6e7e6808b74c9b1fe195fb
+--- /dev/null
++++ b/packages/contracts/src/dispatch-api-fence.ts
+@@ -0,0 +1,11 @@
++export const LEGION_EPOCH_HEADER = "Legion-Epoch";
++
++export const STALE_EPOCH_CODE = "STALE_EPOCH";
++
++export const EPOCH_NOT_RAISED_CODE = "EPOCH_NOT_RAISED";
++
++export const FENCE_BUSY_CODE = "FENCE_BUSY";
++
++export const FENCE_NOT_CHECKED_CODE = "FENCE_NOT_CHECKED";
++
++export const ROLE_HOLDERS_CHANGED_CODE = "ROLE_HOLDERS_CHANGED";
+diff --git a/packages/contracts/src/dispatch-api.ts b/packages/contracts/src/dispatch-api.ts
+index 502b3bbc3bae6c1b08866b501bff48b9b9f6fd83..57861824606d57d8640d551383d4957385379beb 100644
+--- a/packages/contracts/src/dispatch-api.ts
++++ b/packages/contracts/src/dispatch-api.ts
+@@ -6,6 +6,7 @@ export * from "./dispatch-api-core";
+ export * from "./dispatch-api-delivery";
+ export * from "./dispatch-api-documents";
+ export * from "./dispatch-api-events";
++export * from "./dispatch-api-fence";
+ export * from "./dispatch-api-graph";
+ export * from "./dispatch-api-history";
+ export * from "./dispatch-api-history-absent";
+diff --git a/packages/contracts/src/dispatch-settings.test.ts b/packages/contracts/src/dispatch-settings.test.ts
+index 0d2f8057921100bb84c62fc9cd936829da131ddf..717930a844477fa449117a00ffbfd32f8db6dec1 100644
+--- a/packages/contracts/src/dispatch-settings.test.ts
++++ b/packages/contracts/src/dispatch-settings.test.ts
+@@ -18,6 +18,10 @@ const OMITTED: Record<string, string> = {
+     "Operational publication or manual revocation, not a setting; non-null publication requires the project's daemon.",
+   "PUT /api/v1/projects/{key}/gated-steps":
+     "The daemon publishes its configured steps at boot; config only reads them.",
++  "GET /api/v1/projects/{key}/legion/fence":
++    "Reads the daemon's operational writer fence, not configuration.",
++  "PUT /api/v1/projects/{key}/legion/fence":
++    "The daemon raises its writer fence; config does not manage its epoch.",
+   "GET /api/v1/settings/architecture-sources":
+     "Cross-project aggregate; config reads each project's sources through the project route.",
+   "POST /api/v1/settings/new-issue/_test":
+@@ -56,6 +60,8 @@ const OMITTED_V2: Record<string, string> = {
+     "Searches related issues without writing a setting.",
+   "POST /api/v2/projects/{key}/legion-outages":
+     "The daemon's outage report, an operational publication rather than a setting.",
++  "PUT /api/v2/projects/{key}/legion/fence":
++    "The daemon raises its writer fence, an operational publication rather than a setting.",
+   "PUT /api/v2/projects/{key}/access":
+     "Writes who sees the project, the access record its owners and administrators manage; access control, not a setting.",
+   "PUT /api/v2/projects/{key}/access/persons/{email}":
+diff --git a/packages/contracts/src/export-surface.main.json b/packages/contracts/src/export-surface.main.json
+index b3198de4ae7ceebd3d509a0ef9136ce8dbaf680e..b2a52418bbfa6f0ce6a29d9ed36fc3e4aef6d8e0 100644
+--- a/packages/contracts/src/export-surface.main.json
++++ b/packages/contracts/src/export-surface.main.json
+@@ -307,6 +307,7 @@
+     "DocumentRole": "type",
+     "DocumentWriteAdvice": "type",
+     "DuplicateCandidate": "type",
++    "EPOCH_NOT_RAISED_CODE": "constant",
+     "EXPECTS_REPLY_VALUES": "constant",
+     "EditArtifactInput": "type",
+     "EditArtifactResponse": "type",
+@@ -328,6 +329,8 @@
+     "EventsLiveView": "type",
+     "ExpectsReply": "type",
+     "ExternalLink": "type",
++    "FENCE_BUSY_CODE": "constant",
++    "FENCE_NOT_CHECKED_CODE": "constant",
+     "GATED_STEPS": "constant",
+     "GHOSTWISPR_TOPIC_PREFIX": "constant",
+     "GITHUB_TOPIC_PREFIX": "constant",
+@@ -472,6 +475,7 @@
+     "JsonArtifactUpload": "type",
+     "KEPT_FORWARD_UNCONFIRMED_CAUSE": "constant",
+     "KeepDecisionInput": "type",
++    "LEGION_EPOCH_HEADER": "constant",
+     "LEGION_NOTICE_TOPIC_PREFIX": "constant",
+     "LEGION_ROLES": "constant",
+     "LISTENER_CALL_ATTEMPTS": "constant",
+@@ -565,6 +569,7 @@
+     "PublishedDispatchEvent": "type",
+     "PutArchitectureSourceInput": "type",
+     "RECEIPT_TIMEOUT_CAUSE": "constant",
++    "ROLE_HOLDERS_CHANGED_CODE": "constant",
+     "ROLE_TOPIC_PREFIX": "constant",
+     "RebuildArtifactInput": "type",
+     "RecordCheckResultInput": "type",
+@@ -609,6 +614,7 @@
+     "SHELL_COMMAND_REPORT_SEPARATOR": "constant",
+     "SLACK_CHANNEL_ID_PATTERN": "constant",
+     "SLACK_POST_TEXT_MAX": "constant",
++    "STALE_EPOCH_CODE": "constant",
+     "SUBJECT_MAX_BYTES": "constant",
+     "SUBJECT_SEGMENT_REPLACED": "constant",
+     "SchemaApi": "type",
+diff --git a/packages/contracts/tsconfig.json b/packages/contracts/tsconfig.json
+index 39f8909c3d08c8dc3b2779496478a3a7c38677de..a1885c8246dbb13f34c37c2ddf4b505256e26ef0 100644
+--- a/packages/contracts/tsconfig.json
++++ b/packages/contracts/tsconfig.json
+@@ -5,7 +5,9 @@
+     "moduleResolution": "Bundler",
+     "strict": true,
+     "noEmit": true,
+-    "types": ["bun"]
++    "types": ["bun"],
++    "skipLibCheck": true
+   },
+-  "include": ["src/**/*.ts"]
++  "include": ["src/**/*.ts", "scripts/**/*.ts"],
++  "exclude": ["scripts/**/*.test.ts"]
+ }
+diff --git a/packages/daemon/internal/dispatch/keyed_generated.go b/packages/daemon/internal/dispatch/keyed_generated.go
+index c234a58234fd18867c60dfbefbca200a65fdc3ce..7decb070c1110c52be509210756858d6aa509444 100644
+--- a/packages/daemon/internal/dispatch/keyed_generated.go
++++ b/packages/daemon/internal/dispatch/keyed_generated.go
+@@ -27,6 +27,12 @@ const IdempotencyKeyCommitted = "KEY_COMMITTED"
+ // under its key. Generated from CHECK_STATES_UNSETTLED in packages/contracts.
+ const CheckStatesUnsettled = "CHECK_STATES_UNSETTLED"
+ 
++// StaleEpochCode is the code of the 409 a daemon write answers when its epoch is below its project's
++// fence. The keyed layer stores no answer for one refused at its commit, so where no part of the
++// write had marked the key, the same key runs it again. Generated from STALE_EPOCH_CODE in
++// packages/contracts.
++const StaleEpochCode = "STALE_EPOCH"
++
+ // DispatchHandoffBodyMax is the longest handoff body, in UTF-8 bytes, that Dispatch takes: the
+ // most a completion's report may hold. Generated from DISPATCH_HANDOFF_BODY_MAX in
+ // packages/contracts.
+diff --git a/packages/envoy/internal/contracts/generated.go b/packages/envoy/internal/contracts/generated.go
+index fa42252aef732a4a6345b8ed2405669e89517b44..f6bdaba4249f2bdc894a60f32689b4dcd1ad48ec 100644
+--- a/packages/envoy/internal/contracts/generated.go
++++ b/packages/envoy/internal/contracts/generated.go
+@@ -1086,6 +1086,23 @@ const BusUnansweredPrefix = "envoy: the message bus did not answer"
+ const DispatchLoginHeader = "Dispatch-Login"
+ const DispatchLoginChanged = "LOGIN_CHANGED"
+ 
++// LegionEpochHeader is the request header that names a Legion daemon write's project and epoch
++// (<project>/<epoch>), which Dispatch compares with the project's fence; a daemon write without it
++// is at epoch 0. The codes beside it are the fence's refusals a client can act on: StaleEpochCode,
++// a write below the fence or with no header above 0; EpochNotRaisedCode, a write above the fence;
++// FenceBusyCode and FenceNotCheckedCode, a raise of the fence, answered with a Retry-After. Beside
++// them, RoleHoldersChangedCode refuses a write of an issue's role-holder set whose
++// expected_revision is not the stored set's, once its epoch passed the fence's first check. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
++// packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
++const (
++	LegionEpochHeader      = "Legion-Epoch"
++	StaleEpochCode         = "STALE_EPOCH"
++	EpochNotRaisedCode     = "EPOCH_NOT_RAISED"
++	FenceBusyCode          = "FENCE_BUSY"
++	FenceNotCheckedCode    = "FENCE_NOT_CHECKED"
++	RoleHoldersChangedCode = "ROLE_HOLDERS_CHANGED"
++)
++
+ // DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
+ // with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should
+ // be served markdown with none of an ask block's eight server-owned attributes. Generated from

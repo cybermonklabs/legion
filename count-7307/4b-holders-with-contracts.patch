@@ -1,0 +1,1438 @@
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHolders.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHolders.json
+index 4fa9d37f1218327612431ddffac9193b2f792790..4936486181aef7e4fc0d9ca8450c7b9b46a2bce1 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHolders.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHolders.json
+@@ -13,13 +13,19 @@
+     "issue": {
+       "type": "string"
+     },
++    "revision": {
++      "format": "int64",
++      "minimum": 0,
++      "type": "integer"
++    },
+     "write_recipients": {
+       "$ref": "#/components/schemas/WriteRecipients"
+     }
+   },
+   "required": [
+     "issue",
+-    "holders"
++    "holders",
++    "revision"
+   ],
+   "type": "object"
+ }
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHoldersInput.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHoldersInput.json
+index 6758c5c513cbd931259f5354edc4f558f028966f..9efb849a8b42127a0e087e12192f3bb2c6fad05f 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHoldersInput.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/IssueRoleHoldersInput.json
+@@ -10,6 +10,13 @@
+         }
+       ]
+     },
++    "expected_revision": {
++      "minimum": 0,
++      "type": [
++        "null",
++        "integer"
++      ]
++    },
+     "holders": {
+       "items": {
+         "$ref": "#/components/schemas/IssueRoleHolder"
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ROLE_HOLDERS_CHANGED.json b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ROLE_HOLDERS_CHANGED.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..102c15d5377b028b0035810587cc4d209cb98a0f
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/x-refusal-codes/ROLE_HOLDERS_CHANGED.json
+@@ -0,0 +1 @@
++409
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-session-set.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-session-set.json
+index 878878400de87657fca5fb9a9ec561c054b583a1..fa93fcadf8a7c58a8f502fca4a78347e40b45814 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-session-set.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-session-set.json
+@@ -175,6 +175,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -204,6 +206,7 @@
+       "ROLE_HOLDER_NOT_PROVEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-set.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-set.json
+index 647d0635d5e55e72c421509f342d9ef2a57d9b38..8523fe2fa0ede3c2edfd28e86af7d63a7c90ba24 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-set.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Frole-holder-set.json
+@@ -1,6 +1,6 @@
+ {
+   "get": {
+-    "description": "The fold of the set the Legion daemon last published, one session per role: holders, Legion's six roles in workflow order and then each other role, a role the issue's plan defines, by name, [] when no session holds a role. A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
++    "description": "The fold of the set the Legion daemon last published, one session per role: holders, Legion's six roles in workflow order and then each other role, a role the issue's plan defines, by name, [] when no session holds a role, and revision, the fold's revision: 0 for a fold that no write changed, and one more for each write that changed its pairs since, through any route and from any build; while a build of Dispatch that rewrites every pair on each write serves beside this one, its write of the stored pairs raises the revision by one too. A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+     "operationId": "getApiV2IssuesByKeyRoleHolderSet",
+     "parameters": [
+       {
+@@ -92,7 +92,7 @@
+     }
+   },
+   "put": {
+-    "description": "Publish the session that holds each role of this issue, a bearer naming its session in actor: role one of architect, planner, implementer, tester, reviewer and merger or a role the issue's plan defines (a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most 256 bytes, or [] for an issue where no session holds a role. legion-daemon:\u003cproject\u003e is the session the Legion daemon of the issue's project writes as, \u003cproject\u003e the key up to its first -. Only a Legion daemon publishes: the actor must be session legion-daemon:\u003cproject\u003e, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon, and so can the daemon's own broker token, which holds legion-status and proves that session, and a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PATCH /api/v2/projects/{key}), the route takes a write only on a credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does not name holds no role of the issue, two writes at once store the set of the one that finishes last, and a pair that did not change keeps its recorded_at. A write that changes the fold appends one issue event, issue.role_holders_changed, whose payload is the fold it stored and the fold it replaced, each in the order the answer names them, as the write's actor and at the write's time; GET /api/v2/issues/{key}/events serves it, so the log says which session held each role at a past time, from the release that writes the event on. A write that keeps the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. Answers 200 the fold of its stored by-session set, one session per role, holders, Legion's six roles in workflow order and then each other role, a role the issue's plan defines, by name, [] when no session holds a role. Its unchanged-set check compares the body, mapped to the by-session entries the write stores (no claim, works_step false), with the whole stored by-session set it replaces, not the one-per-role set it answers, and the stored fold with the fold of that set; so a body equal to GET /api/v2/issues/{key}/role-holder-set writes when the set by session holds a claim, works_step true, a session the fold hides, or a fold that drifted during a mixed roll. It writes nothing only when the whole set, its fold and the publisher proof match. A proved publication of the same set records the daemon's proof. A body without holders, a session that is not a session id or is over 256 bytes, a role or a session named twice and an empty session are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
++    "description": "Publish the session that holds each role of this issue, a bearer naming its session in actor: role one of architect, planner, implementer, tester, reviewer and merger or a role the issue's plan defines (a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most 256 bytes, or [] for an issue where no session holds a role. legion-daemon:\u003cproject\u003e is the session the Legion daemon of the issue's project writes as, \u003cproject\u003e the key up to its first -. Only a Legion daemon publishes: the actor must be session legion-daemon:\u003cproject\u003e, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon, and so can the daemon's own broker token, which holds legion-status and proves that session, and a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PATCH /api/v2/projects/{key}), the route takes a write only on a credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does not name holds no role of the issue, two writes at once that name no expected_revision store the set of the one that finishes last, and a pair that did not change keeps its recorded_at. expected_revision, optional, is the revision of the fold the write replaces, as a read answered it: a whole number from 0, or 400 INVALID_ROLE_HOLDER. Where the stored fold is at another revision the write is 409 ROLE_HOLDERS_CHANGED and stores nothing, also where the body names the stored pairs, so of two writes at once that name one revision and each change the pairs, one is stored and the other refused. A write that names none replaces the set whatever its revision. A write that changes the fold appends one issue event, issue.role_holders_changed, whose payload is the fold it stored and the fold it replaced, each in the order the answer names them, as the write's actor and at the write's time; GET /api/v2/issues/{key}/events serves it, so the log says which session held each role at a past time, from the release that writes the event on. A write that keeps the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. Answers 200 the fold of its stored by-session set, one session per role, holders, Legion's six roles in workflow order and then each other role, a role the issue's plan defines, by name, [] when no session holds a role, and revision, the fold's revision: 0 for a fold that no write changed, and one more for each write that changed its pairs since, through any route and from any build; while a build of Dispatch that rewrites every pair on each write serves beside this one, its write of the stored pairs raises the revision by one too. A body that names expected_revision is always a write. Its unchanged-set check compares the body, mapped to the by-session entries the write stores (no claim, works_step false), with the whole stored by-session set it replaces, not the one-per-role set it answers, and the stored fold with the fold of that set; so a body equal to GET /api/v2/issues/{key}/role-holder-set writes when the set by session holds a claim, works_step true, a session the fold hides, or a fold that drifted during a mixed roll. It writes nothing only when the whole set, its fold and the publisher proof match. A proved publication of the same set records the daemon's proof. A body without holders, a session that is not a session id or is over 256 bytes, a role or a session named twice and an empty session are each 400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.",
+     "operationId": "putApiV2IssuesByKeyRoleHolderSet",
+     "parameters": [
+       {
+@@ -175,6 +175,8 @@
+       "BROKER_UNAVAILABLE": 503,
+       "DELEGATION_ONLY_TOKEN": 403,
+       "DEPLOYS_ONLY_TOKEN": 403,
++      "EPOCH_INPUT": 400,
++      "EPOCH_NOT_RAISED": 409,
+       "GOING_REQUEST_NOT_FOUND": 404,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
+@@ -200,10 +202,12 @@
+       "REQUEST_BODY_UNREADABLE": 400,
+       "REQUEST_TOO_LARGE": 413,
+       "RESULTS_ONLY_TOKEN": 403,
++      "ROLE_HOLDERS_CHANGED": 409,
+       "ROLE_HOLDER_FORBIDDEN": 403,
+       "ROLE_HOLDER_NOT_PROVEN": 403,
+       "SIGNIN_UNAVAILABLE": 503,
+       "SIGN_IN_REQUIRED": 403,
++      "STALE_EPOCH": 409,
+       "TOKEN_EXPIRED": 401,
+       "TOKEN_REVOKED": 401,
+       "UNAUTHORIZED": 401
+diff --git a/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHolders.json b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHolders.json
+index 4f819caeb6c75d0792bfa8fb18a3eee71efd95a6..9a6dddc8fd45e6f16b53a5fb33438a1892fdcb7e 100644
+--- a/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHolders.json
++++ b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHolders.json
+@@ -12,13 +12,19 @@
+     "issue": {
+       "type": "string"
+     },
++    "revision": {
++      "format": "int64",
++      "minimum": 0,
++      "type": "integer"
++    },
+     "write_recipients": {
+       "$ref": "#/components/schemas/WriteRecipients"
+     }
+   },
+   "required": [
+     "issue",
+-    "holders"
++    "holders",
++    "revision"
+   ],
+   "type": "object"
+ }
+diff --git a/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHoldersInput.json b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHoldersInput.json
+index 6758c5c513cbd931259f5354edc4f558f028966f..9efb849a8b42127a0e087e12192f3bb2c6fad05f 100644
+--- a/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHoldersInput.json
++++ b/packages/contracts/schemas/dispatch-openapi/components/schemas/IssueRoleHoldersInput.json
+@@ -10,6 +10,13 @@
+         }
+       ]
+     },
++    "expected_revision": {
++      "minimum": 0,
++      "type": [
++        "null",
++        "integer"
++      ]
++    },
+     "holders": {
+       "items": {
+         "$ref": "#/components/schemas/IssueRoleHolder"
+diff --git a/packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Frole-holders.json b/packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Frole-holders.json
+index c6992df3bb0b20ec5c6971764cbf239ec68f1939..b9deb715e83a7d4bfe0fdc745a283b54b171cfc4 100644
+--- a/packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Frole-holders.json
++++ b/packages/contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fissues%2F%7Bkey%7D%2Frole-holders.json
+@@ -1,6 +1,6 @@
+ {
+   "get": {
+-    "description": "The fold of the set the Legion daemon last published, one session per role: {issue, holders}, each {role, session, recorded_at}, Legion's six roles in workflow order and then each other role, a role the issue's plan defines, by name, [] when no session holds a role. A closed issue's read too. An issue Dispatch does not know is 404 ISSUE_NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
++    "description": "The fold of the set the Legion daemon last published, one session per role: {issue, holders, revision}, each holder {role, session, recorded_at}, Legion's six roles in workflow order and then each other role, a role the issue's plan defines, by name, [] when no session holds a role, and revision, the fold's revision: 0 for a fold that no write changed, and one more for each write that changed its pairs since, through any route and from any build; while a build of Dispatch that rewrites every pair on each write serves beside this one, its write of the stored pairs raises the revision by one too; a PUT names it as expected_revision. A closed issue's read too. An issue Dispatch does not know is 404 ISSUE_NOT_FOUND. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+     "operationId": "getApiV1IssuesByKeyRoleHolders",
+     "parameters": [
+       {
+@@ -45,7 +45,7 @@
+     "x-auth": "any"
+   },
+   "put": {
+-    "description": "Publish the session that holds each role of this issue {holders}: each entry {role, session}, role one of architect, planner, implementer, tester, reviewer and merger or a role the issue's plan defines (a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most 256 bytes, or [] for an issue where no session holds a role. legion-daemon:\u003cproject\u003e is the session the Legion daemon of the issue's project writes as, \u003cproject\u003e the key up to its first -. Only a Legion daemon publishes: the actor must be session legion-daemon:\u003cproject\u003e, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon, and so can the daemon's own broker token, which holds legion-status and proves that session, and a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PUT /api/v1/projects/{key}/proven-sessions), the route takes a write only on a credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 and 404 refusals below. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does not name holds no role of the issue, two writes at once store the set of the one that finishes last, and a pair that did not change keeps its recorded_at. A write that changes the fold appends one issue event, issue.role_holders_changed, whose payload is {key, holders, previous_holders}: the fold it stored and the fold it replaced, each in the order the answer names them, each pair {role, session, recorded_at}, as the write's actor and at the write's time; GET /api/v1/issues/{key}/events serves it, so the log says which session held each role at a past time, from the release that writes the event on. A write that keeps the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. Answers 200 {issue, holders} with the set this write stored, Legion's six roles in workflow order and then each other role by name, each {role, session, recorded_at}. A body without holders, a role that is none of those, a session that is not a session id or is over 256 bytes, a role or a session named twice and an empty session are each 400 INVALID_ROLE_HOLDER, and nothing is stored; an issue Dispatch does not know is 404 ISSUE_NOT_FOUND, once its rule admits the writer. The session of an ended claim keeps its role until the daemon's next publication lands, and its process can still run in that window.\n\nThe request is {holders: [{role, session}], actor}. Every holder must name its role and session.\n\nA session ID is at most 256 bytes. It cannot contain whitespace, a control character, a backtick or any of /?#\u003c\u003e\"'[]|.\n\nThe role-holder change event and the replacement set commit in the same transaction.\n\nA new pair's recorded_at is the clock the write reads once it holds the issue's lock, not its transaction's start, so two writes of one issue record their pairs in the order they stored their sets.\n\nThe event's actor is the writing daemon session. Its created_at is the time of the write.\n\nissue.role_holders_changed is a quiet event. It wakes no one and the daemon's intake takes no action on it.\n\nThe daemon queues one role_holders_publish row per issue. The issue's outbox lane sends its writes in sequence.\n\nIf the claim changes during publication, the outbox marks its leased row for another run. After normal completion, the row can run immediately with the live set. A failed write retries with backoff.\n\nThe daemon queues publication at boot, when a claim becomes ready, and when a claim write changes the session holding a role. This includes registration, replacement or removal of a session, retirement and failure. The claim update and the queued publication commit in one transaction.\n\nIf a claim end fails with a retryable store error, the daemon retries the claim write at the next decision. Publication can follow only once that write commits. Until then the store still holds the live claim.\n\nAn ended claim's session remains a holder until the next publication succeeds. If the process did not stop, it can still use its Dispatch bearer in that interval.\n\nIf the store permanently refuses an end, it does not take effect. This includes stop, failure and retirement of the round's ask on stop. The daemon reloads the claim from the store and rebuilds its in-memory state from that row. The session stays listed while that claim remains live. The daemon logs supervise: a claim write the store refused at Error and waits one probe interval before writing the claim again. It tells the issue's architect and project controller once per refusal.\n\nAt boot the daemon queues publication for each issue with a role-holding claim or a claim updated within the past seven days. This also repairs recent changes left unpublished by older releases.\n\nA coded 400 refusal ends the publication and the daemon logs the issue and code at Error. A later ready, end or holder change can queue a new complete set. A holder with an invalid session ID can keep causing these refusals until it leaves the set.",
++    "description": "Publish the session that holds each role of this issue {holders, expected_revision?}: each entry {role, session}, role one of architect, planner, implementer, tester, reviewer and merger or a role the issue's plan defines (a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most 256 bytes, or [] for an issue where no session holds a role. legion-daemon:\u003cproject\u003e is the session the Legion daemon of the issue's project writes as, \u003cproject\u003e the key up to its first -. Only a Legion daemon publishes: the actor must be session legion-daemon:\u003cproject\u003e, or session legion-daemon:\u003cP\u003e of another project's daemon whose broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon, and so can the daemon's own broker token, which holds legion-status and proves that session, and a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PUT /api/v1/projects/{key}/proven-sessions), the route takes a write only on a credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 and 404 refusals below. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does not name holds no role of the issue, two writes at once that name no expected_revision store the set of the one that finishes last, and a pair that did not change keeps its recorded_at. expected_revision, optional, is the revision of the set the write replaces, as a read answered it: where the stored set is at another revision the write is 409 ROLE_HOLDERS_CHANGED and stores nothing, also where the body names the stored pairs, so of two writes at once that name one revision and each change the pairs, one is stored and the other refused; a write that names none replaces the set whatever its revision. A write that changes the fold appends one issue event, issue.role_holders_changed, whose payload is {key, holders, previous_holders}: the fold it stored and the fold it replaced, each in the order the answer names them, each pair {role, session, recorded_at}, as the write's actor and at the write's time; GET /api/v1/issues/{key}/events serves it, so the log says which session held each role at a past time, from the release that writes the event on. A write that keeps the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. Answers 200 {issue, holders, revision} with the set this write stored, Legion's six roles in workflow order and then each other role by name, each {role, session, recorded_at}, and revision, the fold's revision: 0 for a fold that no write changed, and one more for each write that changed its pairs since, through any route and from any build; while a build of Dispatch that rewrites every pair on each write serves beside this one, its write of the stored pairs raises the revision by one too. A body without holders, a role that is none of those, a session that is not a session id or is over 256 bytes, a role or a session named twice, an empty session and an expected_revision below 0 are each 400 INVALID_ROLE_HOLDER, and nothing is stored; an issue Dispatch does not know is 404 ISSUE_NOT_FOUND, once its rule admits the writer. The session of an ended claim keeps its role until the daemon's next publication lands, and its process can still run in that window.\n\nThe request is {holders: [{role, session}], expected_revision?, actor}. Every holder must name its role and session.\n\nA session ID is at most 256 bytes. It cannot contain whitespace, a control character, a backtick or any of /?#\u003c\u003e\"'[]|.\n\nThe role-holder change event and the replacement set commit in the same transaction.\n\nA new pair's recorded_at is the clock the write reads once it holds the issue's lock, not its transaction's start, so two writes of one issue record their pairs in the order they stored their sets.\n\nThe event's actor is the writing daemon session. Its created_at is the time of the write.\n\nissue.role_holders_changed is a quiet event. It wakes no one and the daemon's intake takes no action on it.\n\nThe daemon queues one role_holders_publish row per issue. The issue's outbox lane sends its writes in sequence.\n\nIf the claim changes during publication, the outbox marks its leased row for another run. After normal completion, the row can run immediately with the live set. A failed write retries with backoff.\n\nThe daemon queues publication at boot, when a claim becomes ready, and when a claim write changes the session holding a role. This includes registration, replacement or removal of a session, retirement and failure. The claim update and the queued publication commit in one transaction.\n\nIf a claim end fails with a retryable store error, the daemon retries the claim write at the next decision. Publication can follow only once that write commits. Until then the store still holds the live claim.\n\nAn ended claim's session remains a holder until the next publication succeeds. If the process did not stop, it can still use its Dispatch bearer in that interval.\n\nIf the store permanently refuses an end, it does not take effect. This includes stop, failure and retirement of the round's ask on stop. The daemon reloads the claim from the store and rebuilds its in-memory state from that row. The session stays listed while that claim remains live. The daemon logs supervise: a claim write the store refused at Error and waits one probe interval before writing the claim again. It tells the issue's architect and project controller once per refusal.\n\nAt boot the daemon queues publication for each issue with a role-holding claim or a claim updated within the past seven days. This also repairs recent changes left unpublished by older releases.\n\nA coded 400 refusal ends the publication and the daemon logs the issue and code at Error. A later ready, end or holder change can queue a new complete set. A holder with an invalid session ID can keep causing these refusals until it leaves the set.",
+     "operationId": "putApiV1IssuesByKeyRoleHolders",
+     "parameters": [
+       {
+diff --git a/packages/contracts/scripts/gen-go.ts b/packages/contracts/scripts/gen-go.ts
+index 3381eeac720fd9ec50aca312277ca0544be730ea..d854a061410cea29361e7b0ecf832b4f38d64498 100644
+--- a/packages/contracts/scripts/gen-go.ts
++++ b/packages/contracts/scripts/gen-go.ts
+@@ -67,6 +67,9 @@ import {
+   DOCUMENT_TOO_TANGLED_CLOSE_REASON,
+   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+   DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX,
++  EPOCH_NOT_RAISED_CODE,
++  FENCE_BUSY_CODE,
++  FENCE_NOT_CHECKED_CODE,
+   GITHUB_SNIPPET_REPOSITORY_ID_HEADER,
+   GITHUB_SNIPPET_VALIDITY_MS_HEADER,
+   HANDOFF_BODIES_MAX_BYTES,
+@@ -101,6 +104,7 @@ import {
+   JSON_REQUEST_MAX_BYTES,
+   KEPT_FORWARD_UNCONFIRMED_CAUSE,
+   KNOWN_SESSIONS_MAX,
++  LEGION_EPOCH_HEADER,
+   LIVE_SOCKET_BUILD_RETIRED_CLOSE,
+   LIVE_SOCKET_MAX_AGE_CLOSE,
+   LIVE_SOCKET_MAX_AGE_MS,
+@@ -125,6 +129,7 @@ import {
+   RECEIPT_TIMEOUT_CAUSE,
+   REFERENCE_TARGETS_MAX,
+   RESULT_CARRY_REASON_MAX,
++  ROLE_HOLDERS_CHANGED_CODE,
+   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+   SEARCH_DEGRADED_INDEXES_BUILDING,
+   SEARCH_DEGRADED_MEANING_TIMEOUT,
+@@ -137,6 +142,7 @@ import {
+   SPEC_CHECK_OBSERVED_MAX,
+   SPEC_CHECK_OBSERVED_START,
+   SPEC_CHECK_RESULT_BOUND_MS,
++  STALE_EPOCH_CODE,
+   STORE_UNCONFIRMED_CAUSE,
+   TEXT_REFUSAL_HEADER,
+ } from "../src/dispatch-api";
+@@ -1348,6 +1354,23 @@ const BusUnansweredPrefix = ${JSON.stringify(BUS_UNANSWERED_PREFIX)}
+ const DispatchLoginHeader = ${JSON.stringify(DISPATCH_LOGIN_HEADER)}
+ const DispatchLoginChanged = ${JSON.stringify(DISPATCH_LOGIN_CHANGED)}
+ 
++// LegionEpochHeader is the request header that names a Legion daemon write's project and epoch
++// (<project>/<epoch>), which Dispatch compares with the project's fence; a daemon write without it
++// is at epoch 0. The codes beside it are the fence's refusals a client can act on: StaleEpochCode,
++// a write below the fence or with no header above 0; EpochNotRaisedCode, a write above the fence;
++// FenceBusyCode and FenceNotCheckedCode, a raise of the fence, answered with a Retry-After. Beside
++// them, RoleHoldersChangedCode refuses a write of an issue's role-holder set whose
++// expected_revision is not the stored set's, once its epoch passed the fence's first check. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
++// packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
++const (
++	LegionEpochHeader      = ${JSON.stringify(LEGION_EPOCH_HEADER)}
++	StaleEpochCode         = ${JSON.stringify(STALE_EPOCH_CODE)}
++	EpochNotRaisedCode     = ${JSON.stringify(EPOCH_NOT_RAISED_CODE)}
++	FenceBusyCode          = ${JSON.stringify(FENCE_BUSY_CODE)}
++	FenceNotCheckedCode    = ${JSON.stringify(FENCE_NOT_CHECKED_CODE)}
++	RoleHoldersChangedCode = ${JSON.stringify(ROLE_HOLDERS_CHANGED_CODE)}
++)
++
+ // DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
+ // with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should
+ // be served markdown with none of an ask block's eight server-owned attributes. Generated from
+@@ -1828,6 +1851,11 @@ const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
+ // under the request's key, so it is Dispatch's verdict on the request and no answer to retry
+ // under its key. Generated from CHECK_STATES_UNSETTLED in packages/contracts.
+ const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
++// StaleEpochCode is the code of the 409 a daemon write answers when its epoch is below its project's
++// fence. The keyed layer stores no answer for one refused at its commit, so where no part of the
++// write had marked the key, the same key runs it again. Generated from STALE_EPOCH_CODE in
++// packages/contracts.
++const StaleEpochCode = ${JSON.stringify(STALE_EPOCH_CODE)}
+ // DispatchHandoffBodyMax is the longest handoff body, in UTF-8 bytes, that Dispatch takes: the
+ // most a completion's report may hold. Generated from DISPATCH_HANDOFF_BODY_MAX in
+ // packages/contracts.
+diff --git a/packages/contracts/src/dispatch-api-fence.ts b/packages/contracts/src/dispatch-api-fence.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b14193100ced19640a6e7e6808b74c9b1fe195fb
+--- /dev/null
++++ b/packages/contracts/src/dispatch-api-fence.ts
+@@ -0,0 +1,11 @@
++export const LEGION_EPOCH_HEADER = "Legion-Epoch";
++
++export const STALE_EPOCH_CODE = "STALE_EPOCH";
++
++export const EPOCH_NOT_RAISED_CODE = "EPOCH_NOT_RAISED";
++
++export const FENCE_BUSY_CODE = "FENCE_BUSY";
++
++export const FENCE_NOT_CHECKED_CODE = "FENCE_NOT_CHECKED";
++
++export const ROLE_HOLDERS_CHANGED_CODE = "ROLE_HOLDERS_CHANGED";
+diff --git a/packages/envoy/internal/contracts/generated.go b/packages/envoy/internal/contracts/generated.go
+index fa42252aef732a4a6345b8ed2405669e89517b44..f6bdaba4249f2bdc894a60f32689b4dcd1ad48ec 100644
+--- a/packages/envoy/internal/contracts/generated.go
++++ b/packages/envoy/internal/contracts/generated.go
+@@ -1086,6 +1086,23 @@ const BusUnansweredPrefix = "envoy: the message bus did not answer"
+ const DispatchLoginHeader = "Dispatch-Login"
+ const DispatchLoginChanged = "LOGIN_CHANGED"
+ 
++// LegionEpochHeader is the request header that names a Legion daemon write's project and epoch
++// (<project>/<epoch>), which Dispatch compares with the project's fence; a daemon write without it
++// is at epoch 0. The codes beside it are the fence's refusals a client can act on: StaleEpochCode,
++// a write below the fence or with no header above 0; EpochNotRaisedCode, a write above the fence;
++// FenceBusyCode and FenceNotCheckedCode, a raise of the fence, answered with a Retry-After. Beside
++// them, RoleHoldersChangedCode refuses a write of an issue's role-holder set whose
++// expected_revision is not the stored set's, once its epoch passed the fence's first check. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
++// packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
++const (
++	LegionEpochHeader      = "Legion-Epoch"
++	StaleEpochCode         = "STALE_EPOCH"
++	EpochNotRaisedCode     = "EPOCH_NOT_RAISED"
++	FenceBusyCode          = "FENCE_BUSY"
++	FenceNotCheckedCode    = "FENCE_NOT_CHECKED"
++	RoleHoldersChangedCode = "ROLE_HOLDERS_CHANGED"
++)
++
+ // DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
+ // with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should
+ // be served markdown with none of an ask block's eight server-owned attributes. Generated from
+diff --git a/packages/envoy/internal/dispatch/api/apicode/codes.go b/packages/envoy/internal/dispatch/api/apicode/codes.go
+index 796b5fd2460c290d769425fd4aea065945293608..24f9b6f18dbbd8a39301630329a33c58f58ae156 100644
+--- a/packages/envoy/internal/dispatch/api/apicode/codes.go
++++ b/packages/envoy/internal/dispatch/api/apicode/codes.go
+@@ -774,6 +774,20 @@ var (
+ 	// Legion daemon reads to end a row on.
+ 	PlanInput      = both(contracts.PlanInputCode, http.StatusBadRequest)
+ 	PlanOtherIssue = both(contracts.PlanOtherIssueCode, http.StatusConflict)
++	// The refusals of the Legion fence that the contracts package names for a client to act on: a
++	// daemon write whose epoch is below its project's fence, or that names none once the fence is
++	// above 0 (the first check, fenceDaemonWrites, and legion.TransactionStep), and one whose epoch
++	// is above it (the first check); a raise of the fence (legion.RaiseFence) whose wait for the
++	// fence's gate or its activation lock outlasted its bound, and one beside a server process of a
++	// build that does not check the fence. StaleEpoch holds for the refused write's epoch alone, so
++	// no request key keeps it (storedAnswer).
++	StaleEpoch      = both(contracts.StaleEpochCode, http.StatusConflict)
++	EpochNotRaised  = both(contracts.EpochNotRaisedCode, http.StatusConflict)
++	FenceBusy       = both(contracts.FenceBusyCode, http.StatusServiceUnavailable)
++	FenceNotChecked = both(contracts.FenceNotCheckedCode, http.StatusServiceUnavailable)
++	// RoleHoldersChanged refuses a write of an issue's role-holder set whose expected_revision is
++	// not the stored set's revision, also where its pairs are the stored ones.
++	RoleHoldersChanged = both(contracts.RoleHoldersChangedCode, http.StatusConflict)
+ 
+ 	// AnswerNotKept answers a repeat of a keyed write whose first answer could not be kept, with
+ 	// the status that first answer had (request_keys.go): its status is the call's, so
+@@ -781,6 +795,21 @@ var (
+ 	AnswerNotKept = statusFromCall(contracts.IdempotencyAnswerNotKept)
+ )
+ 
++// The Legion fence's refusals that name a fault of the caller's own build or credential, which no
++// client can act on, so the contracts package names none of them.
++var (
++	// EpochInput refuses a Legion daemon's write whose Legion-Epoch does not parse, is sent twice,
++	// or names another project than the daemon's own.
++	EpochInput = both("EPOCH_INPUT", http.StatusBadRequest)
++	// FenceInput refuses a raise of a project's Legion fence whose epoch is no integer literal from
++	// 1 to 9223372036854775807.
++	FenceInput = both("FENCE_INPUT", http.StatusBadRequest)
++	// FenceWriter refuses a raise of a project's Legion fence by a caller that is not that
++	// project's daemon: a credential that proves no session legion-daemon:{key}, holds no
++	// legion-status, or holds person.
++	FenceWriter = both("FENCE_WRITER", http.StatusForbidden)
++)
++
+ // The identity layer's codes, which an authenticated route answers a caller that does not
+ // resolve with (identity.Refusal): no person, a sign-in issuer that cannot be reached, and any
+ // other failure of the identity itself.
+diff --git a/packages/envoy/internal/dispatch/api/apicode/conditions.go b/packages/envoy/internal/dispatch/api/apicode/conditions.go
+index 908c2e3788e40c57a7d1ff7bcc78590d09bb6282..892b61c7662457d728a2c73c93fc454a032bd833 100644
+--- a/packages/envoy/internal/dispatch/api/apicode/conditions.go
++++ b/packages/envoy/internal/dispatch/api/apicode/conditions.go
+@@ -625,6 +625,27 @@ var (
+ 	PlanOfAnotherIssue               = Condition{"plan of another issue"}
+ )
+ 
++// The conditions of a raise of a project's Legion fence, and of a write of an issue's role-holder
++// set that names the revision it replaces.
++var (
++	// FenceRaisedByAnother is a raise of a project's fence by a caller that is not the project's
++	// daemon (FenceWriter).
++	FenceRaisedByAnother = Condition{"fence raised by another than the project's daemon"}
++	// FenceEpochInvalid is a raise whose epoch is no integer literal from 1 to 9223372036854775807
++	// (FenceInput).
++	FenceEpochInvalid = Condition{"fence epoch invalid"}
++	// FenceGateHeld is a raise whose wait for a lock outlasted its bound: the gate, held by a
++	// daemon write's transaction or another raise, or the activation lock, held or waited for by a
++	// server process's registration (FenceBusy).
++	FenceGateHeld = Condition{"fence gate held past the raise's bound"}
++	// FenceUncheckedBuildServes is a raise while a server process of a build that does not check
++	// the fence may still serve (FenceNotChecked).
++	FenceUncheckedBuildServes = Condition{"a build that does not check the fence may serve"}
++	// RoleHoldersRevised is a write of an issue's role-holder set whose expected_revision is not
++	// the stored set's revision (RoleHoldersChanged).
++	RoleHoldersRevised = Condition{"role holders revised since the expected revision"}
++)
++
+ // The conditions of an ask's write: its reword, its answer, its decline and resolution, its
+ // followers.
+ var (
+diff --git a/packages/envoy/internal/dispatch/api/issue_role_holder_set_test.go b/packages/envoy/internal/dispatch/api/issue_role_holder_set_test.go
+index cf6a3c13f4d63d3d0bc70eefcc12a93288954f3c..b361f72ac5f98530b0c10b8b33aa42eb900d9343 100644
+--- a/packages/envoy/internal/dispatch/api/issue_role_holder_set_test.go
++++ b/packages/envoy/internal/dispatch/api/issue_role_holder_set_test.go
+@@ -362,7 +362,8 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
+ 
+ // A mixed roll can leave a session in the by-session set with no row in the legacy fold: an older
+ // writer deletes the fold's winner, and the mirror removes only that session from the new table.
+-// Both v2 routes repair the copy when the remaining set is republished. The legacy assertions read
++// Both v2 routes repair the copy when the remaining set is republished, and the repair, which
++// changes no pair of the answered fold, leaves the set's revision. The legacy assertions read
+ // issue_role_holders by SQL, because the v1 GET answers the by-session fold.
+ func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
+ 	t.Parallel()
+@@ -397,6 +398,7 @@ func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
+ 				t.Fatalf("the by-session set holds %+v after the drift, want ses-o alone", set.Holders)
+ 			}
+ 
++			revision, _ := storedRevisionRow(t, database, issue)
+ 			response := bearerRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+tc.route,
+ 				map[string]any{"holders": tc.body, "actor": daemonSessionOf("ACME")})
+ 			if response.Code != http.StatusOK {
+@@ -404,6 +406,9 @@ func TestRoleHolderV2ChecksRepairADriftedFold(t *testing.T) {
+ 			}
+ 			requireStoredRoleHolders(t, readStoredRoleHolders(t, database, issue),
+ 				[]issueRoleHolder{{Role: "architect", Session: "ses-o"}})
++			if repaired, _ := storedRevisionRow(t, database, issue); repaired != revision {
++				t.Errorf("%s's repair of the copy moved the revision from %d to %d, want it kept", tc.name, revision, repaired)
++			}
+ 		})
+ 	}
+ }
+diff --git a/packages/envoy/internal/dispatch/api/issue_role_holders.go b/packages/envoy/internal/dispatch/api/issue_role_holders.go
+index 91e8f989a2c2f66b27a323b1368df1e773acaf9a..b3ebf1fa7d650f88f436e3f0070fb5cc39caed10 100644
+--- a/packages/envoy/internal/dispatch/api/issue_role_holders.go
++++ b/packages/envoy/internal/dispatch/api/issue_role_holders.go
+@@ -42,13 +42,15 @@ type issueRoleHolderRecord struct {
+ }
+ 
+ type issueRoleHolders struct {
+-	Issue   string                  `json:"issue"`
+-	Holders []issueRoleHolderRecord `json:"holders"`
++	Issue    string                  `json:"issue"`
++	Holders  []issueRoleHolderRecord `json:"holders"`
++	Revision int64                   `json:"revision" minimum:"0"`
+ }
+ 
+ type issueRoleHoldersInput struct {
+-	Holders *[]issueRoleHolder `json:"holders" required:"true"`
+-	Actor   *model.Actor       `json:"actor"`
++	Holders          *[]issueRoleHolder `json:"holders" required:"true"`
++	ExpectedRevision *int64             `json:"expected_revision" minimum:"0"`
++	Actor            *model.Actor       `json:"actor"`
+ }
+ 
+ func (in issueRoleHoldersInput) asSetInput() issueRoleHolderSetInput {
+@@ -197,11 +199,11 @@ func readIssueActorRole(ctx context.Context, q queryer, issueKey string, actor m
+ }
+ 
+ func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issueRoleHolders, bool, error) {
+-	set, found, err := readIssueRoleHolderSet(ctx, q, issueKey)
++	set, revision, found, err := readIssueRoleHolderSetRevised(ctx, q, issueKey)
+ 	if err != nil {
+ 		return issueRoleHolders{}, false, err
+ 	}
+-	return issueRoleHolders{Issue: set.Issue, Holders: foldRoleHolders(set.Holders)}, found, nil
++	return issueRoleHolders{Issue: set.Issue, Holders: foldRoleHolders(set.Holders), Revision: revision}, found, nil
+ }
+ 
+ func readLegacyRoleHolders(ctx context.Context, q queryer, issueKey string) ([]issueRoleHolderRecord, error) {
+@@ -218,7 +220,8 @@ func readLegacyRoleHolders(ctx context.Context, q queryer, issueKey string) ([]i
+ }
+ 
+ const issueRoleHolderSetStatement = `
+-	select i.key, h.role, h.session, h.claim, h.works_step, h.recorded_at, coalesce(h.daemon_proven, false)
++	select i.key, coalesce((select r.revision from issue_role_holder_revisions r where r.issue_key = i.key), 0),
++		h.role, h.session, h.claim, h.works_step, h.recorded_at, coalesce(h.daemon_proven, false)
+ 	from issues i
+ 	left join issue_role_session_holders h on h.issue_key = i.key
+ 	where i.key = $1
+@@ -226,20 +229,26 @@ const issueRoleHolderSetStatement = `
+ `
+ 
+ func readIssueRoleHolderSet(ctx context.Context, q queryer, issueKey string) (issueRoleHolderSet, bool, error) {
++	set, _, found, err := readIssueRoleHolderSetRevised(ctx, q, issueKey)
++	return set, found, err
++}
++
++func readIssueRoleHolderSetRevised(ctx context.Context, q queryer, issueKey string) (issueRoleHolderSet, int64, bool, error) {
+ 	rows, err := q.Query(ctx, issueRoleHolderSetStatement, issueKey, legionclaim.Roles)
+ 	if err != nil {
+-		return issueRoleHolderSet{}, false, err
++		return issueRoleHolderSet{}, 0, false, err
+ 	}
+ 	defer rows.Close()
+ 	read := issueRoleHolderSet{Holders: []issueRoleHolderSetRecord{}}
++	var revision int64
+ 	found := false
+ 	for rows.Next() {
+ 		var role, session, claim *string
+ 		var worksStep *bool
+ 		var daemonProven bool
+ 		var recordedAt *time.Time
+-		if err := rows.Scan(&read.Issue, &role, &session, &claim, &worksStep, &recordedAt, &daemonProven); err != nil {
+-			return issueRoleHolderSet{}, false, err
++		if err := rows.Scan(&read.Issue, &revision, &role, &session, &claim, &worksStep, &recordedAt, &daemonProven); err != nil {
++			return issueRoleHolderSet{}, 0, false, err
+ 		}
+ 		found = true
+ 		if role != nil {
+@@ -250,9 +259,9 @@ func readIssueRoleHolderSet(ctx context.Context, q queryer, issueKey string) (is
+ 		}
+ 	}
+ 	if err := rows.Err(); err != nil {
+-		return issueRoleHolderSet{}, false, err
++		return issueRoleHolderSet{}, 0, false, err
+ 	}
+-	return read, found, nil
++	return read, revision, found, nil
+ }
+ 
+ func writeRoleHoldersIssueNotFound(w http.ResponseWriter, r *http.Request, key string) {
+@@ -268,17 +277,17 @@ func writeRoleHoldersNotProven(w http.ResponseWriter, r *http.Request, project,
+ 
+ const maxRoleHolderSessionBytes = 256
+ 
+-func v1RoleHoldersAnswer(issue string, storedV1 []issueRoleHolderRecord, _ []issueRoleHolderSetRecord) issueRoleHolders {
+-	return issueRoleHolders{Issue: issue, Holders: storedV1}
++func v1RoleHoldersAnswer(issue string, revision int64, storedV1 []issueRoleHolderRecord, _ []issueRoleHolderSetRecord) issueRoleHolders {
++	return issueRoleHolders{Issue: issue, Holders: storedV1, Revision: revision}
+ }
+ 
+-func sessionRoleHoldersAnswer(issue string, _ []issueRoleHolderRecord, storedSession []issueRoleHolderSetRecord) issueRoleHolderSet {
++func sessionRoleHoldersAnswer(issue string, _ int64, _ []issueRoleHolderRecord, storedSession []issueRoleHolderSetRecord) issueRoleHolderSet {
+ 	return issueRoleHolderSet{Issue: issue, Holders: storedSession}
+ }
+ 
+ type roleHolderShape[A any] struct {
+ 	oneSessionPerRole bool
+-	answer            func(issue string, storedV1 []issueRoleHolderRecord, storedSession []issueRoleHolderSetRecord) A
++	answer            func(issue string, revision int64, storedV1 []issueRoleHolderRecord, storedSession []issueRoleHolderSetRecord) A
+ }
+ 
+ var v1RoleHolderShape = roleHolderShape[issueRoleHolders]{oneSessionPerRole: true, answer: v1RoleHoldersAnswer}
+@@ -291,7 +300,7 @@ func (s *server) putIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
+-	putIssueRoleHoldersFrom(s, w, r, input.asSetInput(), v1RoleHolderShape, false)
++	putIssueRoleHoldersFrom(s, w, r, input.asSetInput(), input.ExpectedRevision, v1RoleHolderShape, false)
+ }
+ 
+ func compareRoleHolderOrder(aRole, aSession, bRole, bSession string) int {
+@@ -328,6 +337,7 @@ func foldRoleHolders(records []issueRoleHolderSetRecord) []issueRoleHolderRecord
+ func putIssueRoleHoldersFrom[A any](
+ 	s *server, w http.ResponseWriter, r *http.Request,
+ 	input issueRoleHolderSetInput,
++	expectedRevision *int64,
+ 	shape roleHolderShape[A],
+ 	checkUnchanged bool,
+ ) {
+@@ -388,7 +398,13 @@ func putIssueRoleHoldersFrom[A any](
+ 			return
+ 		}
+ 	}
+-	if checkUnchanged {
++	if expectedRevision != nil && *expectedRevision < 0 {
++		writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
++			"expected_revision %d is no revision: a revision is a whole number from 0, as a read of the role holders of %s answers it.",
++			*expectedRevision, key))
++		return
++	}
++	if checkUnchanged && expectedRevision == nil {
+ 		same, stored, err := roleHolderSetUnchanged(r.Context(), s, key, input, writer.actor.Proven, shape)
+ 		if err != nil {
+ 			s.writeHandlerError(w, r, err)
+@@ -421,7 +437,7 @@ func putIssueRoleHoldersFrom[A any](
+ 		return
+ 	}
+ 	defer tx.Rollback(r.Context())
+-	if _, err := tx.Exec(r.Context(), `set local legion.role_holders_by_session = 'on'`); err != nil {
++	if _, err := tx.Exec(r.Context(), `select pg_catalog.set_config('legion.role_holders_by_session', 'on', true), pg_catalog.set_config('legion.role_holder_revision', 'on', true)`); err != nil {
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
+@@ -443,20 +459,40 @@ func putIssueRoleHoldersFrom[A any](
+ 		writeRoleHoldersNotProven(w, r, project, key)
+ 		return
+ 	}
+-	before, _, err := readIssueRoleHolderSet(r.Context(), tx, issue)
++	before, revision, _, err := readIssueRoleHolderSetRevised(r.Context(), tx, issue)
+ 	if err != nil {
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
++	if expectedRevision != nil && *expectedRevision != revision {
++		writeError(w, r, apicode.RoleHoldersChanged, fmt.Sprintf(
++			"the role holders of %s are at revision %d, not at expected_revision %d, and nothing was stored. Read the set again, and send the set that replaces it with the revision that read answers.",
++			issue, revision, *expectedRevision))
++		return
++	}
+ 	previous := foldRoleHolders(before.Holders)
+ 	storedSession, storedV1 := roleHoldersToStore(entries, before.Holders, now)
++	foldRoles := make([]string, len(storedV1))
++	foldSessions := make([]string, len(storedV1))
++	foldAts := make([]time.Time, len(storedV1))
++	for index, record := range storedV1 {
++		foldRoles[index], foldSessions[index], foldAts[index] = record.Role, record.Session, record.RecordedAt
++	}
++	foldChanged := !sameRoleHolders(previous, storedV1)
+ 
+ 	if _, err := tx.Exec(r.Context(), `
+ 		with cleared_sessions as (
+ 			delete from issue_role_session_holders where issue_key = $1
++		), revised as (
++			insert into issue_role_holder_revisions as r (issue_key, revision, xid)
++			select $1::text, 1, pg_current_xact_id() where $4::boolean
++			on conflict (issue_key) do update set revision = r.revision + 1, xid = excluded.xid
++				where r.xid <> excluded.xid
+ 		)
+-		delete from issue_role_holders where issue_key = $1
+-	`, issue); err != nil {
++		delete from issue_role_holders h
++		where h.issue_key = $1
++			and (h.role, h.session) not in (select f.role, f.session from unnest($2::text[], $3::text[]) as f(role, session))
++	`, issue, foldRoles, foldSessions, foldChanged); err != nil {
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
+@@ -470,28 +506,25 @@ func putIssueRoleHoldersFrom[A any](
+ 			sessRoles[index], sessSessions[index], sessClaims[index] = record.Role, record.Session, record.Claim
+ 			sessWorks[index], sessAts[index] = record.WorksStep, record.RecordedAt
+ 		}
+-		foldRoles := make([]string, len(storedV1))
+-		foldSessions := make([]string, len(storedV1))
+-		foldAts := make([]time.Time, len(storedV1))
+-		for index, record := range storedV1 {
+-			foldRoles[index], foldSessions[index], foldAts[index] = record.Role, record.Session, record.RecordedAt
+-		}
+ 		if _, err := tx.Exec(r.Context(), `
+ 			with published as (
+ 				insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at, daemon_proven)
+ 				select $1::text, u.role, u.session, u.claim, u.works_step, u.recorded_at, $10::boolean
+ 				from unnest($2::text[], $3::text[], $4::text[], $5::boolean[], $6::timestamptz[]) as u(role, session, claim, works_step, recorded_at)
+ 			)
+-			insert into issue_role_holders (issue_key, role, session, recorded_at)
++			insert into issue_role_holders as h (issue_key, role, session, recorded_at)
+ 			select $1::text, f.role, f.session, f.recorded_at
+ 			from unnest($7::text[], $8::text[], $9::timestamptz[]) as f(role, session, recorded_at)
++			on conflict (issue_key, role) do update set recorded_at = excluded.recorded_at
++				where h.recorded_at is distinct from excluded.recorded_at
+ 		`, issue, sessRoles, sessSessions, sessClaims, sessWorks, sessAts, foldRoles, foldSessions, foldAts, writer.actor.Proven); err != nil {
+ 			s.writeHandlerError(w, r, err)
+ 			return
+ 		}
+ 	}
+ 	var changed []model.Event
+-	if !sameRoleHolders(previous, storedV1) {
++	if foldChanged {
++		revision++
+ 		event, err := s.appendEvent(r.Context(), tx, issueOwner(issue).event("issue.role_holders_changed", writer.actor,
+ 			issueRoleHoldersChange{Key: issue, Holders: storedV1, PreviousHolders: previous}))
+ 		if err != nil {
+@@ -505,7 +538,7 @@ func putIssueRoleHoldersFrom[A any](
+ 		return
+ 	}
+ 	s.publish(r.Context(), changed...)
+-	WriteJSON(w, http.StatusOK, shape.answer(issue, storedV1, storedSession))
++	WriteJSON(w, http.StatusOK, shape.answer(issue, revision, storedV1, storedSession))
+ }
+ 
+ func roleHoldersToStore(entries []issueRoleHolderSetEntry, before []issueRoleHolderSetRecord, now time.Time) ([]issueRoleHolderSetRecord, []issueRoleHolderRecord) {
+diff --git a/packages/envoy/internal/dispatch/api/issue_role_holders_test.go b/packages/envoy/internal/dispatch/api/issue_role_holders_test.go
+index 09f906fa6ef3fda8f678d01979ebd58eec524b6d..7ea064403d619faeda32ca584c8e6ce199e1a20b 100644
+--- a/packages/envoy/internal/dispatch/api/issue_role_holders_test.go
++++ b/packages/envoy/internal/dispatch/api/issue_role_holders_test.go
+@@ -3,6 +3,8 @@ package api
+ import (
+ 	"context"
+ 	"encoding/json"
++	"errors"
++	"fmt"
+ 	"math/rand/v2"
+ 	"net/http"
+ 	"net/http/httptest"
+@@ -18,6 +20,7 @@ import (
+ 	"github.com/sjawhar/envoy/internal/ciphertoken"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+ 	"github.com/sjawhar/envoy/internal/dispatch/store"
++	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+ 	"github.com/sjawhar/envoy/internal/legionclaim"
+ )
+ 
+@@ -826,3 +829,470 @@ func TestTheRoleHoldersTableChecksTheRoleGrammar(t *testing.T) {
+ 		}
+ 	}
+ }
++
++var roleHolderSetRoutes = []struct {
++	version string
++	path    func(issue string) string
++}{
++	{"v1", func(issue string) string { return "/api/v1/issues/" + issue + "/role-holders" }},
++	{"v2", func(issue string) string { return "/api/v2/issues/" + issue + "/role-holder-set" }},
++}
++
++func answeredRevision(t *testing.T, what string, response *httptest.ResponseRecorder) int64 {
++	t.Helper()
++	if response.Code != http.StatusOK {
++		t.Fatalf("%s: status=%d body=%s, want 200", what, response.Code, response.Body.String())
++	}
++	answer := decodeBody[struct {
++		Revision *int64 `json:"revision"`
++	}](t, response)
++	if answer.Revision == nil {
++		t.Fatalf("%s answered %s, which names no revision", what, response.Body.String())
++	}
++	return *answer.Revision
++}
++
++func storedRevisionRow(t *testing.T, database *store.Store, issue string) (int64, bool) {
++	t.Helper()
++	var revision int64
++	err := database.Pool.QueryRow(context.Background(),
++		`select revision from issue_role_holder_revisions where issue_key = $1`, issue).Scan(&revision)
++	if errors.Is(err, pgx.ErrNoRows) {
++		return 0, false
++	}
++	if err != nil {
++		t.Fatalf("read the revision row of %s: %v", issue, err)
++	}
++	return revision, true
++}
++
++func execInOneTransaction(t *testing.T, database *store.Store, issue string, statements ...string) {
++	t.Helper()
++	ctx := context.Background()
++	tx, err := database.Pool.Begin(ctx)
++	if err != nil {
++		t.Fatalf("begin the transaction of %q: %v", statements, err)
++	}
++	defer func() { _ = tx.Rollback(ctx) }()
++	for _, statement := range statements {
++		if _, err := tx.Exec(ctx, statement, issue); err != nil {
++			t.Fatalf("%s, with $1 %s: %v", strings.TrimSpace(statement), issue, err)
++		}
++	}
++	if err := tx.Commit(ctx); err != nil {
++		t.Fatalf("commit %q on %s: %v", statements, issue, err)
++	}
++}
++
++func publishAsTheReleaseBefore(t *testing.T, database *store.Store, issue string, holders []issueRoleHolder) {
++	t.Helper()
++	ctx := context.Background()
++	roles, sessions := make([]string, len(holders)), make([]string, len(holders))
++	for index, holder := range holders {
++		roles[index], sessions[index] = holder.Role, holder.Session
++	}
++	tx, err := database.Pool.Begin(ctx)
++	if err != nil {
++		t.Fatalf("begin the release before's publication on %s: %v", issue, err)
++	}
++	defer func() { _ = tx.Rollback(ctx) }()
++	for _, statement := range []struct {
++		sql  string
++		args []any
++	}{
++		{`set local legion.role_holders_by_session = 'on'`, nil},
++		{`with cleared_sessions as (
++			delete from issue_role_session_holders where issue_key = $1
++		)
++		delete from issue_role_holders where issue_key = $1`, []any{issue}},
++		{`with published as (
++			insert into issue_role_session_holders (issue_key, role, session, recorded_at)
++			select $1::text, u.role, u.session, clock_timestamp() from unnest($2::text[], $3::text[]) as u(role, session)
++		)
++		insert into issue_role_holders (issue_key, role, session, recorded_at)
++		select $1::text, f.role, f.session, clock_timestamp() from unnest($2::text[], $3::text[]) as f(role, session)`, []any{issue, roles, sessions}},
++	} {
++		if _, err := tx.Exec(ctx, statement.sql, statement.args...); err != nil {
++			t.Fatalf("the release before's publication on %s: %s: %v", issue, strings.TrimSpace(statement.sql), err)
++		}
++	}
++	if err := tx.Commit(ctx); err != nil {
++		t.Fatalf("commit the release before's publication on %s: %v", issue, err)
++	}
++}
++
++func seedRoleHoldersBeforeTheTriggers(t *testing.T, database *store.Store, issue string, holders []issueRoleHolder) {
++	t.Helper()
++	ctx := context.Background()
++	tx, err := database.Pool.Begin(ctx)
++	if err != nil {
++		t.Fatalf("begin the seed of %s: %v", issue, err)
++	}
++	defer func() { _ = tx.Rollback(ctx) }()
++	if _, err := tx.Exec(ctx, `set local legion.role_holder_revision = 'on'`); err != nil {
++		t.Fatalf("mark the seed of %s for the revision triggers: %v", issue, err)
++	}
++	for _, holder := range holders {
++		if _, err := tx.Exec(ctx, `insert into issue_role_holders (issue_key, role, session) values ($1, $2, $3)`,
++			issue, holder.Role, holder.Session); err != nil {
++			t.Fatalf("seed %s %s on %s: %v", holder.Role, holder.Session, issue, err)
++		}
++	}
++	if err := tx.Commit(ctx); err != nil {
++		t.Fatalf("commit the seed of %s: %v", issue, err)
++	}
++}
++
++func inRoleOrder(holders []issueRoleHolder) []issueRoleHolder {
++	return slices.SortedFunc(slices.Values(holders), func(a, b issueRoleHolder) int { return strings.Compare(a.Role, b.Role) })
++}
++
++// TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet: the read and the PUT of an issue's
++// role-holder set answer the set's revision, at /api/v1 and at /api/v2 (issue_role_holder_revisions).
++// This release's write raises it by one where it changes a pair of the fold it answers, and
++// nothing else; the triggers on issue_role_holders and issue_role_session_holders raise it by one
++// for every other transaction that changes a pair of either table. A set that no write changed
++// reads 0, a set stored before the migration among them. Each other transaction that inserts or
++// deletes a pair, or changes a pair's role or session, raises it by one, an update in place, which no
++// build writes, included; a change of a by-session pair's claim, works_step or daemon_proven alone
++// leaves it. Each /api/v1 publication of the release before this one, which knows no revision,
++// deletes and inserts the whole set, so one that moves a row raises the revision by one, also with
++// the stored pairs, and the read answers the pairs it stored; its publication of no holder over a
++// fold whose copy in issue_role_holders is gone raises it by one too. A republication of the stored
++// pairs by this release, a change of daemon_proven and an update that writes each pair as it was
++// leave it. A role-holder publication that changes the answered fold where issue_role_holders does
++// not move, as after a roll left a session in the by-session set alone, raises it by one too; a
++// write of this release that repairs a copy left behind and keeps the answered fold leaves it,
++// where the statement that left the copy behind, which changed a pair of issue_role_holders, raised
++// it by one. A cleared set keeps its row, and an issue's delete takes the row with it and fails
++// nothing. A PUT that names expected_revision stores only at the stored revision: at another it
++// answers 409 ROLE_HOLDERS_CHANGED and stores nothing, also with the stored pairs, and of two PUTs
++// at once that name one revision and each change the pairs, one stores and the other is refused.
++func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
++	t.Parallel()
++	rig := newLegionStatusRig(t)
++	shared, daemon := rig.credential(t, legionSharedToken), rig.credential(t, legionDaemonToken)
++	first := []issueRoleHolder{{Role: "implementer", Session: "ses-implementer-1"}, {Role: "tester", Session: "ses-tester-1"}}
++	second := []issueRoleHolder{{Role: "implementer", Session: "ses-implementer-2"}, {Role: "tester", Session: "ses-tester-1"}}
++	third := []issueRoleHolder{{Role: "reviewer", Session: "ses-reviewer-3"}}
++	swapped := []issueRoleHolder{{Role: "implementer", Session: "ses-tester-1"}, {Role: "tester", Session: "ses-implementer-2"}}
++
++	t.Run("an issue's delete takes its row with it and fails nothing", func(t *testing.T) {
++		const issue = brokerTestProject + "-9001"
++		execInOneTransaction(t, rig.database, issue,
++			`insert into issues (key, project_key, number, title, created_by, rank)
++			 values ($1, split_part($1, '-', 1), 9001, 'An issue to delete', '{"kind":"user","id":"alice"}', 'U9001')`)
++		execInOneTransaction(t, rig.database, issue, `insert into issue_role_holders (issue_key, role, session) values ($1, 'tester', 'ses-deleted')`)
++		if revision, held := storedRevisionRow(t, rig.database, issue); !held || revision != 1 {
++			t.Fatalf("%s's revision row reads %d (held %t) after the insert of its first pair, want 1", issue, revision, held)
++		}
++		execInOneTransaction(t, rig.database, issue, `delete from issues where key = $1`)
++		if revision, held := storedRevisionRow(t, rig.database, issue); held {
++			t.Errorf("the deleted issue %s keeps its revision row at %d", issue, revision)
++		}
++		if stored := readStoredRoleHolders(t, rig.database, issue); len(stored) != 0 {
++			t.Errorf("the deleted issue %s keeps the pairs %+v", issue, stored)
++		}
++	})
++
++	for _, route := range roleHolderSetRoutes {
++		t.Run(route.version, func(t *testing.T) {
++			put := func(t *testing.T, credential legionCredential, issue string, holders []issueRoleHolder, expected ...int64) *httptest.ResponseRecorder {
++				t.Helper()
++				body := map[string]any{"holders": holders}
++				if credential.name == legionSharedToken {
++					body["actor"] = daemonSessionOf(brokerTestProject)
++				}
++				if len(expected) > 0 {
++					body["expected_revision"] = expected[0]
++				}
++				return credential.send(t, http.MethodPut, route.path(issue), body)
++			}
++			read := func(t *testing.T, issue string) (int64, []issueRoleHolder) {
++				t.Helper()
++				response := rig.asPerson(t, http.MethodGet, route.path(issue), nil)
++				revision := answeredRevision(t, "the read of "+issue, response)
++				return revision, sortedPairs(decodeBody[issueRoleHolders](t, response).Holders)
++			}
++			stores := func(t *testing.T, credential legionCredential, issue string, holders []issueRoleHolder, expected ...int64) int64 {
++				t.Helper()
++				what := fmt.Sprintf("the PUT of %v on %s", holders, issue)
++				if len(expected) > 0 {
++					what += fmt.Sprintf(" at expected_revision %d", expected[0])
++				}
++				revision := answeredRevision(t, what, put(t, credential, issue, holders, expected...))
++				read, pairs := read(t, issue)
++				if read != revision {
++					t.Errorf("%s answered revision %d, and a read of the set answers %d", what, revision, read)
++				}
++				if want := inRoleOrder(holders); !slices.Equal(pairs, want) {
++					t.Errorf("%s answered 200, and the issue stores %v, want %v", what, pairs, want)
++				}
++				return revision
++			}
++			requireRevision := func(t *testing.T, issue string, want int64, after string) {
++				t.Helper()
++				if got, _ := read(t, issue); got != want {
++					t.Errorf("after %s, %s reads revision %d, want %d", after, issue, got, want)
++				}
++			}
++
++			t.Run("a set never written reads 0", func(t *testing.T) {
++				issue := rig.issue(t, nil, "", "")
++				if revision, pairs := read(t, issue); revision != 0 || len(pairs) != 0 {
++					t.Errorf("a new issue reads revision %d with %v, want 0 with no pair", revision, pairs)
++				}
++				if revision, held := storedRevisionRow(t, rig.database, issue); held {
++					t.Errorf("a new issue holds a revision row at %d, want none before a write changes its set", revision)
++				}
++			})
++
++			t.Run("each replacement moves it by one and answers the revision a read gives", func(t *testing.T) {
++				issue := rig.issue(t, nil, "", "")
++				for want, holders := range [][]issueRoleHolder{first, second, swapped} {
++					if revision := stores(t, shared, issue, holders); revision != int64(want+1) {
++						t.Errorf("replacement %d, of %v, answered revision %d, want %d", want+1, holders, revision, want+1)
++					}
++				}
++			})
++
++			t.Run("a republication of the stored pairs and a change of daemon_proven leave it", func(t *testing.T) {
++				issue := rig.issue(t, nil, "", "")
++				revision := stores(t, shared, issue, first)
++				if again := stores(t, shared, issue, reversedTour(first)); again != revision {
++					t.Errorf("the stored pairs again, in another order, answered revision %d, want %d", again, revision)
++				}
++				if republished := stores(t, daemon, issue, first); republished != revision {
++					t.Errorf("the stored pairs again on the daemon's own token answered revision %d, want %d", republished, revision)
++				}
++				requireStoredRoleHolders(t, readStoredRoleHolders(t, rig.database, issue), first)
++				execInOneTransaction(t, rig.database, issue, `update issue_role_holders set daemon_proven = true where issue_key = $1`)
++				requireRevision(t, issue, revision, "an update of daemon_proven alone")
++			})
++
++			t.Run("an update that writes each pair as it was leaves it, and a PUT naming the revision read before it stores", func(t *testing.T) {
++				issue := rig.issue(t, nil, "", "")
++				revision := stores(t, shared, issue, first)
++				execInOneTransaction(t, rig.database, issue, `update issue_role_holders set session = session, role = role where issue_key = $1`)
++				requireRevision(t, issue, revision, "an update that sets each pair to itself")
++				if next := stores(t, shared, issue, second, revision); next != revision+1 {
++					t.Errorf("the PUT naming revision %d answered revision %d, want %d", revision, next, revision+1)
++				}
++			})
++
++			t.Run("each /api/v1 publication of the release before this one, which names no revision, moves it by one and is read back", func(t *testing.T) {
++				issue := rig.issue(t, nil, "", "")
++				revision := stores(t, shared, issue, first)
++				for step, publication := range []struct {
++					what    string
++					holders []issueRoleHolder
++				}{
++					{"a change of the implementer's session", second},
++					{"a republication of the same pairs, which it deletes and inserts again", second},
++				} {
++					publishAsTheReleaseBefore(t, rig.database, issue, publication.holders)
++					want := revision + int64(step) + 1
++					if got, pairs := read(t, issue); got != want || !slices.Equal(pairs, inRoleOrder(publication.holders)) {
++						t.Errorf("after the release before's %s, %s reads revision %d with %v, want %d with %v",
++							publication.what, issue, got, pairs, want, inRoleOrder(publication.holders))
++					}
++				}
++			})
++
++			t.Run("an update in place of a pair's session or role, which no build writes, raises the stored revision by one", func(t *testing.T) {
++				issue := rig.issue(t, nil, "", "")
++				revision := stores(t, shared, issue, first)
++				for step, statement := range []string{
++					`update issue_role_holders set session = 'ses-raw' where issue_key = $1 and role = 'tester'`,
++					`update issue_role_holders set role = 'reviewer' where issue_key = $1 and role = 'tester'`,
++				} {
++					execInOneTransaction(t, rig.database, issue, statement)
++					if row, held := storedRevisionRow(t, rig.database, issue); !held || row != revision+int64(step)+1 {
++						t.Errorf("after %s, %s's revision row reads %d (held %t), want %d", statement, issue, row, held, revision+int64(step)+1)
++					}
++				}
++			})
++
++			t.Run("a clear and a repopulation of a surviving issue move it twice, and the issue keeps its row", func(t *testing.T) {
++				issue := rig.issue(t, nil, "", "")
++				revision := stores(t, shared, issue, first)
++				cleared := stores(t, shared, issue, []issueRoleHolder{})
++				if cleared != revision+1 {
++					t.Errorf("the clear answered revision %d, want %d", cleared, revision+1)
++				}
++				if row, held := storedRevisionRow(t, rig.database, issue); !held || row != cleared {
++					t.Errorf("the cleared issue's revision row reads %d (held %t), want %d", row, held, cleared)
++				}
++				if again := stores(t, shared, issue, first); again != revision+2 {
++					t.Errorf("the repopulation answered revision %d, want %d", again, revision+2)
++				}
++			})
++
++			t.Run("a write that changes the answered fold where its stored copy does not move raises it by one", func(t *testing.T) {
++				issue := rig.issue(t, nil, "", "")
++				execInOneTransaction(t, rig.database, issue, `
++					insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at)
++					values ($1, 'tester', 'ses-o', '', false, now())`)
++				revision, pairs := read(t, issue)
++				if want := []issueRoleHolder{{Role: "tester", Session: "ses-o"}}; !slices.Equal(pairs, want) {
++					t.Fatalf("the drifted set reads %v, want %v", pairs, want)
++				}
++				if cleared := stores(t, shared, issue, []issueRoleHolder{}, revision); cleared != revision+1 {
++					t.Errorf("the PUT of no holder over the drifted fold answered revision %d, want %d", cleared, revision+1)
++				}
++				requireRefused(t, put(t, shared, issue, first, revision), http.StatusConflict, "ROLE_HOLDERS_CHANGED")
++				requireRevision(t, issue, revision+1, "the refused PUT at the drifted fold's revision")
++			})
++
++			t.Run("an unmarked write of the stored copy raises it by one, and a repair of that copy that keeps the answered fold leaves it", func(t *testing.T) {
++				issue := rig.issue(t, nil, "", "")
++				revision := stores(t, shared, issue, first)
++				execInOneTransaction(t, rig.database, issue,
++					`select pg_catalog.set_config('legion.role_holders_by_session', 'on', true), $1::text`,
++					`delete from issue_role_holders where issue_key = $1 and role = 'tester'`)
++				requireRevision(t, issue, revision+1, "the unmarked delete of the copy's tester")
++				if _, pairs := read(t, issue); !slices.Equal(pairs, inRoleOrder(first)) {
++					t.Fatalf("the answered fold after the copy's drift reads %v, want %v", pairs, first)
++				}
++				if repaired := stores(t, shared, issue, first, revision+1); repaired != revision+1 {
++					t.Errorf("the PUT of the answered fold over the drifted copy answered revision %d, want %d", repaired, revision+1)
++				}
++				requireStoredRoleHolders(t, readStoredRoleHolders(t, rig.database, issue), first)
++				requireRevision(t, issue, revision+1, "the repair of the copy")
++				if next := stores(t, shared, issue, second, revision+1); next != revision+2 {
++					t.Errorf("the PUT that changes a pair after the repair answered revision %d, want %d", next, revision+2)
++				}
++			})
++
++			t.Run("the release before's publication of no holder over a fold whose copy is gone raises it by one", func(t *testing.T) {
++				issue := rig.issue(t, nil, "", "")
++				execInOneTransaction(t, rig.database, issue, `
++					insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at)
++					values ($1, 'tester', 'ses-o', '', false, now())`)
++				revision, _ := read(t, issue)
++				publishAsTheReleaseBefore(t, rig.database, issue, []issueRoleHolder{})
++				if cleared, pairs := read(t, issue); cleared != revision+1 || len(pairs) != 0 {
++					t.Errorf("after the release before's publication of no holder, %s reads revision %d with %v, want %d with none", issue, cleared, pairs, revision+1)
++				}
++				requireRefused(t, put(t, shared, issue, first, revision), http.StatusConflict, "ROLE_HOLDERS_CHANGED")
++			})
++
++			t.Run("a change of a claim, of works_step or of daemon_proven alone in the by-session set leaves it", func(t *testing.T) {
++				issue := rig.issue(t, nil, "", "")
++				revision := stores(t, shared, issue, first)
++				for _, statement := range []string{
++					`update issue_role_session_holders set claim = 'claim-of-another', works_step = true where issue_key = $1`,
++					`update issue_role_session_holders set claim = '', works_step = false where issue_key = $1`,
++					`update issue_role_session_holders set daemon_proven = not daemon_proven where issue_key = $1`,
++					`update issue_role_session_holders set role = role, session = session where issue_key = $1`,
++				} {
++					execInOneTransaction(t, rig.database, issue, statement)
++					requireRevision(t, issue, revision, statement)
++				}
++			})
++
++			t.Run("a set stored before the migration reads 0", func(t *testing.T) {
++				issue := rig.issue(t, nil, "", "")
++				seedRoleHoldersBeforeTheTriggers(t, rig.database, issue, first)
++				if revision, pairs := read(t, issue); revision != 0 || !slices.Equal(pairs, inRoleOrder(first)) {
++					t.Errorf("a set stored before the migration reads revision %d with %v, want 0 with %v", revision, pairs, first)
++				}
++				if again := stores(t, shared, issue, first); again != 0 {
++					t.Errorf("the set stored before the migration, published again, answered revision %d, want 0", again)
++				}
++				if next := stores(t, shared, issue, second, 0); next != 1 {
++					t.Errorf("the PUT naming revision 0 answered revision %d, want 1", next)
++				}
++			})
++
++			t.Run("a PUT naming another revision than the stored one answers 409 ROLE_HOLDERS_CHANGED and stores nothing", func(t *testing.T) {
++				issue := rig.issue(t, nil, "", "")
++				stores(t, shared, issue, first)
++				revision := stores(t, shared, issue, second, 1)
++				if revision != 2 {
++					t.Fatalf("the PUT naming the stored revision 1 answered revision %d, want 2", revision)
++				}
++				before := readStoredRoleHolders(t, rig.database, issue)
++				sequence := issueLastSeq(t, rig.database, issue)
++				for _, attempt := range []struct {
++					name     string
++					holders  []issueRoleHolder
++					expected int64
++				}{
++					{"other pairs at an older revision", first, revision - 1},
++					{"the stored pairs at an older revision", second, revision - 1},
++					{"the stored pairs in another order at an older revision", reversedTour(second), revision - 1},
++					{"the stored pairs at a revision the set never had", second, revision + 1},
++					{"other pairs at revision 0", third, 0},
++				} {
++					t.Run(attempt.name, func(t *testing.T) {
++						requireRefused(t, put(t, shared, issue, attempt.holders, attempt.expected), http.StatusConflict, "ROLE_HOLDERS_CHANGED")
++					})
++				}
++				if after := readStoredRoleHolders(t, rig.database, issue); !sameStoredRoleHolders(after, before) {
++					t.Errorf("the refused PUTs left %+v, want the set as it was: %+v", after, before)
++				}
++				requireRevision(t, issue, revision, "the refused PUTs")
++				if after := issueLastSeq(t, rig.database, issue); after != sequence {
++					t.Errorf("the refused PUTs moved %s's sequence from %d to %d, want no event", issue, sequence, after)
++				}
++			})
++
++			t.Run("a negative expected_revision is 400 INVALID_ROLE_HOLDER", func(t *testing.T) {
++				issue := rig.issue(t, nil, "", "")
++				revision := stores(t, shared, issue, first)
++				requireRefused(t, put(t, shared, issue, second, -1), http.StatusBadRequest, "INVALID_ROLE_HOLDER")
++				if stored, pairs := read(t, issue); stored != revision || !slices.Equal(pairs, inRoleOrder(first)) {
++					t.Errorf("after the refusal %s reads revision %d with %v, want %d with %v", issue, stored, pairs, revision, first)
++				}
++			})
++
++			t.Run("of two PUTs at once that name one revision and each change the pairs, one stores and the other answers 409 ROLE_HOLDERS_CHANGED", func(t *testing.T) {
++				issue := rig.issue(t, nil, "", "")
++				revision := stores(t, shared, issue, first)
++				ctx := context.Background()
++				holding, err := rig.database.Pool.Begin(ctx)
++				if err != nil {
++					t.Fatalf("begin the transaction that holds the issue's owner lock: %v", err)
++				}
++				defer func() { _ = holding.Rollback(ctx) }()
++				if err := store.LockOwner(ctx, holding, store.IssueOwner(issue)); err != nil {
++					t.Fatalf("take the issue's owner lock: %v", err)
++				}
++				sets := [][]issueRoleHolder{second, third}
++				answers := make([]*httptest.ResponseRecorder, len(sets))
++				var done sync.WaitGroup
++				for index, set := range sets {
++					done.Add(1)
++					go func() {
++						defer done.Done()
++						answers[index] = put(t, shared, issue, set, revision)
++					}()
++				}
++				storetest.WaitForLockWaiters(t, holding, len(sets))
++				if err := holding.Rollback(ctx); err != nil {
++					t.Fatalf("let the issue's owner lock go: %v", err)
++				}
++				done.Wait()
++				stored := -1
++				for index, answer := range answers {
++					if answer.Code == http.StatusOK {
++						if stored >= 0 {
++							t.Fatalf("both PUTs naming revision %d stored: %s and %s", revision, answers[stored].Body.String(), answer.Body.String())
++						}
++						stored = index
++						continue
++					}
++					requireRefused(t, answer, http.StatusConflict, "ROLE_HOLDERS_CHANGED")
++				}
++				if stored < 0 {
++					t.Fatalf("neither PUT naming revision %d stored: %s and %s", revision, answers[0].Body.String(), answers[1].Body.String())
++				}
++				if read, pairs := read(t, issue); read != revision+1 || !slices.Equal(pairs, inRoleOrder(sets[stored])) {
++					t.Errorf("after the two PUTs %s reads revision %d with %v, want %d with %v, the set of the one that stored",
++						issue, read, pairs, revision+1, sets[stored])
++				}
++			})
++		})
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_role-holders+get.go b/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_role-holders+get.go
+index f7eb63b8254abac54a919bdeba2ba03627eda11c..4e55dd3714fb04f58ec31f48d0e518663b6f3eba 100644
+--- a/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_role-holders+get.go
++++ b/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_role-holders+get.go
+@@ -9,7 +9,7 @@ var _ = declareRoute(routeDecl{
+ 	Pattern:     "/api/v1/issues/{key}/role-holders",
+ 	Caller:      callerRule{Kind: callerSignedIn},
+ 	Sight:       sightPath,
+-	Description: "The fold of the set the Legion daemon last published, one session per role: {issue, holders}, each {role, session, recorded_at}, Legion's six roles in workflow order and then each other role, a role the issue's plan defines, by name, [] when no session holds a role. A closed issue's read too. An issue Dispatch does not know is 404 ISSUE_NOT_FOUND.",
++	Description: "The fold of the set the Legion daemon last published, one session per role: {issue, holders, revision}, each holder {role, session, recorded_at}, Legion's six roles in workflow order and then each other role, a role the issue's plan defines, by name, [] when no session holds a role, and " + issueRoleHolderRevisionText + "; a PUT names it as expected_revision. A closed issue's read too. An issue Dispatch does not know is 404 ISSUE_NOT_FOUND.",
+ 	Handler:     (*server).getIssueRoleHolders,
+ 	Successor:   successorIs(http.MethodGet, "/issues/{key}/role-holder-set"),
+ 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
+diff --git a/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_role-holders+put.go b/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_role-holders+put.go
+index 1d139da411604c9092666e2d0bccdc04b1b149f4..0e1b1b2ed54fda357fe370adf4f6e8841794cc8a 100644
+--- a/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_role-holders+put.go
++++ b/packages/envoy/internal/dispatch/api/route_api_v1_issues_{key}_role-holders+put.go
+@@ -10,9 +10,9 @@ var _ = declareRoute(routeDecl{
+ 	Pattern: "/api/v1/issues/{key}/role-holders",
+ 	Caller:  callerRule{Kind: callerRoleHolderDaemon},
+ 	Sight:   sightPath,
+-	Description: fmt.Sprintf("Publish the session that holds each role of this issue {holders}: each entry {role, session}, role one of architect, planner, implementer, tester, reviewer and merger or a role the issue's plan defines (a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most %d bytes, or [] for an issue where no session holds a role. legion-daemon:<project> is the session the Legion daemon of the issue's project writes as, <project> the key up to its first -. Only a Legion daemon publishes: the actor must be session legion-daemon:<project>, or session legion-daemon:<P> of another project's daemon whose broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon, and so can the daemon's own broker token, which holds legion-status and proves that session, and a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PUT /api/v1/projects/{key}/proven-sessions), the route takes a write only on a credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 and 404 refusals below. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does not name holds no role of the issue, two writes at once store the set of the one that finishes last, and a pair that did not change keeps its recorded_at. A write that changes the fold appends one issue event, issue.role_holders_changed, whose payload is {key, holders, previous_holders}: the fold it stored and the fold it replaced, each in the order the answer names them, each pair {role, session, recorded_at}, as the write's actor and at the write's time; GET /api/v1/issues/{key}/events serves it, so the log says which session held each role at a past time, from the release that writes the event on. A write that keeps the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. Answers 200 {issue, holders} with the set this write stored, Legion's six roles in workflow order and then each other role by name, each {role, session, recorded_at}. A body without holders, a role that is none of those, a session that is not a session id or is over %d bytes, a role or a session named twice and an empty session are each 400 INVALID_ROLE_HOLDER, and nothing is stored; an issue Dispatch does not know is 404 ISSUE_NOT_FOUND, once its rule admits the writer. The session of an ended claim keeps its role until the daemon's next publication lands, and its process can still run in that window."+
++	Description: fmt.Sprintf("Publish the session that holds each role of this issue {holders, expected_revision?}: each entry {role, session}, role one of architect, planner, implementer, tester, reviewer and merger or a role the issue's plan defines (a name of the role grammar, ^[a-z][a-z0-9-]{0,31}$, other than controller) and session a session id of at most %d bytes, or [] for an issue where no session holds a role. legion-daemon:<project> is the session the Legion daemon of the issue's project writes as, <project> the key up to its first -. Only a Legion daemon publishes: the actor must be session legion-daemon:<project>, or session legion-daemon:<P> of another project's daemon whose broker token holds legion-status, names P and proves that session, and any other actor is 403 ROLE_HOLDER_FORBIDDEN; a bearer caller names its own session, so a caller whose credential proves no session and acts for no person, such as the shared token, can name the session of the issue's project's daemon, and so can the daemon's own broker token, which holds legion-status and proves that session, and a credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever session it names, as is a broker token that proves the session of the issue's project's daemon and holds no legion-status. While the project's proven_sessions is on (PUT /api/v1/projects/{key}/proven-sessions), the route takes a write only on a credential that proves that session, a broker token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 and 404 refusals below. The body is the issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does not name holds no role of the issue, two writes at once that name no expected_revision store the set of the one that finishes last, and a pair that did not change keeps its recorded_at. expected_revision, optional, is the revision of the set the write replaces, as a read answered it: where the stored set is at another revision the write is 409 ROLE_HOLDERS_CHANGED and stores nothing, also where the body names the stored pairs, so of two writes at once that name one revision and each change the pairs, one is stored and the other refused; a write that names none replaces the set whatever its revision. A write that changes the fold appends one issue event, issue.role_holders_changed, whose payload is {key, holders, previous_holders}: the fold it stored and the fold it replaced, each in the order the answer names them, each pair {role, session, recorded_at}, as the write's actor and at the write's time; GET /api/v1/issues/{key}/events serves it, so the log says which session held each role at a past time, from the release that writes the event on. A write that keeps the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. Answers 200 {issue, holders, revision} with the set this write stored, Legion's six roles in workflow order and then each other role by name, each {role, session, recorded_at}, and "+issueRoleHolderRevisionText+". A body without holders, a role that is none of those, a session that is not a session id or is over %d bytes, a role or a session named twice, an empty session and an expected_revision below 0 are each 400 INVALID_ROLE_HOLDER, and nothing is stored; an issue Dispatch does not know is 404 ISSUE_NOT_FOUND, once its rule admits the writer. The session of an ended claim keeps its role until the daemon's next publication lands, and its process can still run in that window."+
+ 		"\n\n"+
+-		"The request is {holders: [{role, session}], actor}. Every holder must name its role and session.\n\n"+
++		"The request is {holders: [{role, session}], expected_revision?, actor}. Every holder must name its role and session.\n\n"+
+ 		"A session ID is at most %[1]d bytes. It cannot contain whitespace, a control character, a backtick or "+
+ 		"any of /?#<>\"'[]|.\n\n"+
+ 		"The role-holder change event and the replacement set commit in the same transaction.\n\n"+
+diff --git a/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+get.go b/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+get.go
+index 1bef013e49216d2bd489d689e8debff6599571db..21fea5462f5ad53a40a3088d95d43ceafde81234 100644
+--- a/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+get.go
++++ b/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+get.go
+@@ -12,7 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
+ 		Sight: sightPath,
+ 		Read:  declaredRead("GET /api/v1/issues/{key}/role-holders"),
+ 		Description: "The fold of the set the Legion daemon last published, one session per role: " +
+-			issueRoleHoldersText + ". A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does " +
++			issueRoleHoldersText + ", and " + issueRoleHolderRevisionText + ". A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does " +
+ 			"not exist.",
+ 		Handler:  s.getIssueRoleHolders,
+ 		Resource: "role-holder-set", Kind: kindSingleton,
+diff --git a/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+put.go b/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+put.go
+index 3e570e6ac444ebb8eeee7f37160a6113b696c80d..52620a1767e4dfe534cd2727e35a1ca4be55f3d8 100644
+--- a/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+put.go
++++ b/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_role-holder-set+put.go
+@@ -29,14 +29,20 @@ var _ = declareRow(func(s *server) routeRow {
+ 			"/api/v2/projects/{key}), the route takes a write only on a credential that proves that session, a broker "+
+ 			"token of it, and any other is 403 ROLE_HOLDER_NOT_PROVEN, after the 400 refusals below. The body is the "+
+ 			"issue's whole set and replaces the stored set under the issue's owner lock, so a session that it does "+
+-			"not name holds no role of the issue, two writes at once store the set of the one that finishes last, "+
+-			"and a pair that did not change keeps its recorded_at. A write that changes the fold appends one "+
++			"not name holds no role of the issue, two writes at once that name no expected_revision store the set "+
++			"of the one that finishes last, and a pair that did not change keeps its recorded_at. expected_revision, "+
++			"optional, is the revision of the fold the write replaces, as a read answered it: a whole number from 0, "+
++			"or 400 INVALID_ROLE_HOLDER. Where the stored fold is at another revision the write is 409 "+
++			"ROLE_HOLDERS_CHANGED and stores nothing, also where the body names the stored pairs, so of two writes "+
++			"at once that name one revision and each change the pairs, one is stored and the other refused. A write that names none replaces "+
++			"the set whatever its revision. A write that changes the fold appends one "+
+ 			"issue event, issue.role_holders_changed, whose payload is the fold it "+
+ 			"stored and the fold it replaced, each in the order the answer names them, as the "+
+ 			"write's actor and at the write's time; GET /api/v2/issues/{key}/events serves it, so the log says which "+
+ 			"session held each role at a past time, from the release that writes the event on. A write that keeps "+
+ 			"the fold appends nothing. The event is quiet and notifies nobody, and the write takes a closed issue. "+
+-			"Answers 200 the fold of its stored by-session set, one session per role, %s. Its unchanged-set "+
++			"Answers 200 the fold of its stored by-session set, one session per role, %s, and %s. A body that "+
++			"names expected_revision is always a write. Its unchanged-set "+
+ 			"check compares the body, mapped to the by-session entries the write stores (no claim, works_step "+
+ 			"false), with the whole stored by-session set it replaces, not the one-per-role set it answers, and "+
+ 			"the stored fold with the fold of that set; so a body equal to GET /api/v2/issues/{key}/role-holder-set "+
+@@ -48,7 +54,7 @@ var _ = declareRow(func(s *server) routeRow {
+ 			"is not a session id or is over %d bytes, a role or a session named twice and an empty session are each "+
+ 			"400 INVALID_ROLE_HOLDER, and nothing is stored. The session of an ended claim keeps its role until the "+
+ 			"daemon's next publication lands, and its process can still run in that window. 404 ISSUE_NOT_FOUND for "+
+-			"an issue that does not exist, once its rule admits the writer.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
++			"an issue that does not exist, once its rule admits the writer.", maxRoleHolderSessionBytes, issueRoleHoldersText, issueRoleHolderRevisionText, maxRoleHolderSessionBytes),
+ 		Handler:  s.putIssueRoleHoldersV2,
+ 		Resource: "role-holder-set", Kind: kindSingleton,
+ 		Body:  requestBody{Kind: bodyJSON, Type: issueRoleHoldersInput{}},
+@@ -59,6 +65,7 @@ var _ = declareRow(func(s *server) routeRow {
+ 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
+ 			{Condition: apicode.RoleHoldersInvalid, Code: apicode.InvalidRoleHolder},
+ 			{Condition: apicode.RoleHolderSessionUnproven, Code: apicode.RoleHolderNotProven},
++			{Condition: apicode.RoleHoldersRevised, Code: apicode.RoleHoldersChanged},
+ 		},
+ 	}
+ })
+diff --git a/packages/envoy/internal/dispatch/api/testdata/issue_key_census.txt b/packages/envoy/internal/dispatch/api/testdata/issue_key_census.txt
+index ac3690bf27cab1dc4675ed5d67404f9cd41d9ae0..0a090395e883f3dedb9b24c3206de59d2e85abef 100644
+--- a/packages/envoy/internal/dispatch/api/testdata/issue_key_census.txt
++++ b/packages/envoy/internal/dispatch/api/testdata/issue_key_census.txt
+@@ -1101,6 +1101,7 @@ api.issueRoleHoldersInput actor.owner none
+ api.issueRoleHoldersInput actor.project none
+ api.issueRoleHoldersInput actor.proven none
+ api.issueRoleHoldersInput actor.service none
++api.issueRoleHoldersInput expected_revision none
+ api.issueRoleHoldersInput holders[].role none
+ api.issueRoleHoldersInput holders[].session none
+ api.issueStatusWriteInput actor.act.agent none
+@@ -1565,6 +1566,7 @@ api.putArchitectureSourceInput actor.project none
+ api.putArchitectureSourceInput actor.proven none
+ api.putArchitectureSourceInput actor.service none
+ api.putArchitectureSourceInput branch none
++api.putLegionFenceInput epoch none
+ api.putLegionSettingInput actor.act.agent none
+ api.putLegionSettingInput actor.act.run none
+ api.putLegionSettingInput actor.act.scopes[] none
+diff --git a/packages/envoy/internal/dispatch/api/v2_role_holders.go b/packages/envoy/internal/dispatch/api/v2_role_holders.go
+index 58431e52c8834c3b2f75788ed758713bca77253e..6eb9b9928641f1681e85dd4c3e1b0949a25427a6 100644
+--- a/packages/envoy/internal/dispatch/api/v2_role_holders.go
++++ b/packages/envoy/internal/dispatch/api/v2_role_holders.go
+@@ -11,12 +11,17 @@ import (
+ const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each other role, a " +
+ 	"role the issue's plan defines, by name, [] when no session holds a role"
+ 
++const issueRoleHolderRevisionText = "revision, the fold's revision: 0 for a fold that no write changed, and " +
++	"one more for each write that changed its pairs since, through any route and from any build; while a " +
++	"build of Dispatch that rewrites every pair on each write serves beside this one, its write of the " +
++	"stored pairs raises the revision by one too"
++
+ func (s *server) putIssueRoleHoldersV2(w http.ResponseWriter, r *http.Request) {
+ 	if !s.requireIssueV2(w, r, r.PathValue("key")) {
+ 		return
+ 	}
+ 	body := v2Body[issueRoleHoldersInput](r)
+-	putIssueRoleHoldersFrom(s, w, r, body.asSetInput(), v1RoleHolderShape, true)
++	putIssueRoleHoldersFrom(s, w, r, body.asSetInput(), body.ExpectedRevision, v1RoleHolderShape, true)
+ }
+ 
+ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
+@@ -24,7 +29,7 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
+ 		return
+ 	}
+ 	body := v2Body[issueRoleHolderSetInput](r)
+-	putIssueRoleHoldersFrom(s, w, r, body, sessionRoleHolderShape, true)
++	putIssueRoleHoldersFrom(s, w, r, body, nil, sessionRoleHolderShape, true)
+ }
+ 
+ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, sent issueRoleHolderSetInput, daemonProven bool, shape roleHolderShape[A]) (bool, A, error) {
+@@ -34,7 +39,7 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
+ 		return false, zero, err
+ 	}
+ 	defer tx.Rollback(ctx)
+-	storedSession, found, err := readIssueRoleHolderSet(ctx, tx, key)
++	storedSession, revision, found, err := readIssueRoleHolderSetRevised(ctx, tx, key)
+ 	if err != nil || !found {
+ 		return false, zero, err
+ 	}
+@@ -54,5 +59,5 @@ func roleHolderSetUnchanged[A any](ctx context.Context, s *server, key string, s
+ 	if !sameRoleHolders(copied, fold) {
+ 		return false, zero, nil
+ 	}
+-	return true, shape.answer(storedSession.Issue, fold, storedSession.Holders), nil
++	return true, shape.answer(storedSession.Issue, revision, fold, storedSession.Holders), nil
+ }
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261202231036_issue_role_holder_revisions.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261202231036_issue_role_holder_revisions.up.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..31b307b3be0c1c8db53aa9b9c76a2c675d720e5a
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20261202231036_issue_role_holder_revisions.up.sql
+@@ -0,0 +1,96 @@
++-- 20261202231036_issue_role_holder_revisions.up.sql — the revision of each issue's role-holder
++-- set, and the triggers on issue_role_holders that keep it.
++--
++-- The read and the PUT of an issue's role-holder set answer the set's revision, and a PUT may name
++-- expected_revision, the revision of the set it replaces: a stored set at another revision answers
++-- 409 ROLE_HOLDERS_CHANGED and changes nothing (api/issue_role_holders.go). The revision is 0 for a
++-- set that no write changed. It rises by one with each role-holder write of this build that changes
++-- a pair of the per-role fold of the set, and with each other transaction that inserts, deletes or
++-- changes a pair of issue_role_holders, from any build: a write that deletes and inserts every pair
++-- of the set it publishes, as the release before this one's /api/v1 route does, raises it also
++-- where the pairs end as they were.
++--
++-- issue_role_holder_revisions is one row for each issue whose set a transaction changed since this
++-- migration: the revision, and xid, the transaction that last raised it. No row is revision 0, so
++-- there is no backfill: a set stored before the migration reads 0 until a write changes it. A
++-- cleared set keeps its row, and the row goes with its issue (on delete cascade).
++--
++-- The triggers keep the table for every write of issue_role_holders but this build's role-holder
++-- write, so a write of a build before this one, which knows no revision, raises it while both
++-- builds serve. This build's write sets legion.role_holder_revision for its transaction (set
++-- local), which no earlier build sets: issue_role_holders_revise reads it first and then raises
++-- nothing, and the write raises the revision itself, once, where the per-role fold changes a pair
++-- (api/issue_role_holders.go). So its repair of a copy in issue_role_holders that a roll left
++-- behind the by-session set (migration 20261203183106_issue_role_holders_by_session) leaves the
++-- revision. The setting is not legion.role_holders_by_session, which the builds since that
++-- migration set too. Migration 20261222211500_issue_role_session_holder_revisions runs the same
++-- function from the same triggers on issue_role_session_holders, the table the routes fold the set
++-- from. issue_role_holders_revise runs after each row that a statement inserts or
++-- deletes, and after each update whose old and new pair differ in role or session: Postgres fires
++-- an `update of role, session` trigger for `set session = session` too, so the when clause is what
++-- keeps an update that leaves each pair as it was from raising it. An update of daemon_proven
++-- alone names neither column and fires nothing. A row-level trigger fires for each row a
++-- statement changed and for no row an `insert ... on conflict do nothing` skipped.
++--
++-- One transaction raises the revision once, however many rows and statements it changes: the
++-- function writes revision + 1 only where the row's xid is not the current transaction's
++-- (pg_current_xact_id(), the top-level transaction's id with its epoch, which never wraps), and
++-- the first change of an issue with no row inserts revision 1. So one publication's delete and
++-- insert are one step. The function reads the issue's row of issues before it writes, and writes
++-- nothing for an issue whose row is gone: a cascade from an issue's delete neither fails on the
++-- foreign key nor makes the row again, and the table's own cascade takes the row.
++--
++-- Every table in the function is written with its schema, and every function it calls with
++-- pg_catalog: it runs under the caller's search_path, and a login that can create objects in schema
++-- public must not be able to put a table or function of its own ahead of these. Its one type name
++-- (text) and its operators are not qualified.
++--
++-- The release before this one never reads the table and writes issue_role_holders as before, so
++-- the two run against this schema at once (docs/site/src/content/docs/dispatch/server/processes.md,
++-- "Two builds at once").
++--
++-- Locks: the migration takes issue_role_holders SHARE ROW EXCLUSIVE first, then the new table's
++-- foreign key takes issues SHARE ROW EXCLUSIVE, and each CREATE TRIGGER keeps issue_role_holders,
++-- until the commit, so a write of either waits for the migration's short transaction while a read
++-- does not. That is the order a role-holder write of a serving build takes them (its delete and
++-- insert, then its event's update of issues), so the two cannot deadlock. Nothing existing is read
++-- or rewritten. Each wait runs under a 500 ms lock_timeout: while a lock request waits for a writer
++-- already in flight, every later writer of its table queues behind it, and each event of an issue
++-- writes the issue's row of issues. The bound keeps that queue to half a second; then the runner
++-- rolls the attempt back, which gives up issue_role_holders too, and applies the migration again.
++set local lock_timeout = '500ms';
++
++lock table public.issue_role_holders in share row exclusive mode;
++
++create table public.issue_role_holder_revisions (
++  issue_key text primary key references public.issues(key) on delete cascade,
++  revision bigint not null check (revision >= 1),
++  xid xid8 not null
++);
++
++create function public.issue_role_holders_revise() returns trigger language plpgsql as $$
++declare
++  changed_issue text;
++begin
++  if pg_catalog.current_setting('legion.role_holder_revision', true) = 'on' then
++    return null;
++  end if;
++  if tg_op = 'DELETE' then
++    changed_issue := old.issue_key;
++  else
++    changed_issue := new.issue_key;
++  end if;
++  insert into public.issue_role_holder_revisions as r (issue_key, revision, xid)
++  select i.key, 1, pg_catalog.pg_current_xact_id() from public.issues i where i.key = changed_issue
++  on conflict (issue_key) do update set revision = r.revision + 1, xid = excluded.xid
++  where r.xid <> excluded.xid;
++  return null;
++end $$;
++
++create trigger issue_role_holders_revise_insert after insert on public.issue_role_holders
++  for each row execute function public.issue_role_holders_revise();
++create trigger issue_role_holders_revise_delete after delete on public.issue_role_holders
++  for each row execute function public.issue_role_holders_revise();
++create trigger issue_role_holders_revise_update after update of role, session on public.issue_role_holders
++  for each row when (old.role is distinct from new.role or old.session is distinct from new.session)
++  execute function public.issue_role_holders_revise();
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20261222211500_issue_role_session_holder_revisions.up.sql b/packages/envoy/internal/dispatch/store/migrations/20261222211500_issue_role_session_holder_revisions.up.sql
+new file mode 100644
+index 0000000000000000000000000000000000000000..66e57f1b28165eaad290362ce5c6d6c42395334f
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20261222211500_issue_role_session_holder_revisions.up.sql
+@@ -0,0 +1,35 @@
++-- 20261222211500_issue_role_session_holder_revisions.up.sql — the revision triggers on
++-- issue_role_session_holders, beside the ones on issue_role_holders (migration
++-- 20261202231036_issue_role_holder_revisions).
++--
++-- The role-holder set's revision follows the pairs of its per-role fold, whichever build writes
++-- them. The routes answer the set folded from issue_role_session_holders (migration
++-- 20261203183106_issue_role_holders_by_session), so a write that changes its pairs and moves no row
++-- of issue_role_holders raised nothing: a publication of the release before this one that names
++-- no holder, over an issue whose copy in issue_role_holders a roll left empty, clears the answered
++-- set and deletes no row there. These triggers run issue_role_holders_revise, the function of
++-- migration 20261202231036_issue_role_holder_revisions, after each row a statement inserts into or
++-- deletes from issue_role_session_holders, and after each update whose old and new pair differ in role or session, so a change of a claim,
++-- of works_step, of daemon_proven or of recorded_at alone raises nothing. The function raises the
++-- revision once per transaction, whichever table's rows it changes, and nothing for a
++-- transaction that set legion.role_holder_revision: a role-holder write of this build, which
++-- raises it itself where the per-role fold changes a pair (api/issue_role_holders.go). A write
++-- of another build that adds or removes a session the fold leaves out raises it too.
++--
++-- Locks: the migration takes issue_role_session_holders SHARE ROW EXCLUSIVE, the lock each CREATE
++-- TRIGGER takes, before the first one, and no other table. It takes one lock, so no order of a
++-- serving role-holder write's locks can deadlock with it: the write waits for the migration's
++-- short transaction, or the migration for the write's. A read does not wait. The migration waits
++-- under a 500 ms lock_timeout, so the writes that queue behind its request wait half a second at
++-- most; then the runner rolls the attempt back and applies the migration again.
++set local lock_timeout = '500ms';
++
++lock table public.issue_role_session_holders in share row exclusive mode;
++
++create trigger issue_role_session_holders_revise_insert after insert on public.issue_role_session_holders
++  for each row execute function public.issue_role_holders_revise();
++create trigger issue_role_session_holders_revise_delete after delete on public.issue_role_session_holders
++  for each row execute function public.issue_role_holders_revise();
++create trigger issue_role_session_holders_revise_update after update of role, session on public.issue_role_session_holders
++  for each row when (old.role is distinct from new.role or old.session is distinct from new.session)
++  execute function public.issue_role_holders_revise();
