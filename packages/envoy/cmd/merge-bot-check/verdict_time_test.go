@@ -89,6 +89,7 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"label-read-closer-decided-before-limit", 1, "#12 stayed held at 2026-12-07T17:10:02Z while merge-window:held did not match it, and no merge-window:held labeled by App 5341240 follows it in its timeline before its free decision at 2026-12-08T23:59:59.9Z"},
 		{"label-write-at-read-limit", 3, "#12's held decision at 2026-12-07T17:10:02Z cannot tell whether App 5341240's merge-window:held labeled at 2026-12-09T00:00:00Z came before the decisions from 2026-12-09T00:00:00Z on, which it does not read"},
 		{"label-write-second-before-read-limit", 0, "PASS: verdict-time"},
+		{"label-closer-next-day-journalled-add", 0, "PASS: verdict-time"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1196,6 +1197,31 @@ func TestVerdictTimeReadsGitHubBeforeDispatch(t *testing.T) {
 				t.Fatalf("exit %d after %d GitHub event reads, want %d: %s%s", code, done, want, &stdout, &stderr)
 			}
 		})
+	}
+}
+
+// TestVerdictTimeReadsTheNextDaysLabelWrites runs the live command on a day whose App add after
+// midnight is put before the next day's closing decision, in its second, only by the write that
+// Dispatch journalled the next day.
+func TestVerdictTimeReadsTheNextDaysLabelWrites(t *testing.T) {
+	fixture := readFixture[map[string]any](t, "verdict-time", "label-closer-next-day-journalled-add")
+	manifest := verdictSourceManifest{Repo: fixture["repo"].(string), Day: fixture["day"].(string)}
+	data, err := json.Marshal(fixture["source_manifest"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &manifest.Events); err != nil {
+		t.Fatal(err)
+	}
+	var byEnded atomic.Int64
+	standIn := verdictTimeStandIn(t, fixture, standInShape{}, &byEnded)
+	defer standIn.Close()
+	t.Setenv("DISPATCH_URL", standIn.URL)
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"verdict-time", "--repo", manifest.Repo, "--day", manifest.Day, "--github-api", standIn.URL,
+		"--source-manifest", writeTestVerdictManifest(t, manifest)}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit %d, want 0: %s%s", code, &stdout, &stderr)
 	}
 }
 
