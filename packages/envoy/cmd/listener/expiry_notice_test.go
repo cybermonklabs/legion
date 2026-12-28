@@ -239,18 +239,20 @@ func TestAFrontGapWhoseNoticeCouldNotBeKeptIsToldByTheNextAnswer(t *testing.T) {
 				rig.deps.consumers.heldStream.Store(&heldStreamFront{streamID: rig.streamID(t), firstSeq: gone + 1})
 			}
 			writes := 0
-			probe.beforeSend = func(_, key string) error {
-				if key != rig.sessionID {
+			probe.set(func() {
+				probe.beforeSend = func(_, key string) error {
+					if key != rig.sessionID {
+						return nil
+					}
+					if writes++; writes == refused {
+						return errWalkEnded
+					}
 					return nil
 				}
-				if writes++; writes == refused {
-					return errWalkEnded
-				}
-				return nil
-			}
+			})
 			back.confirms = true
 			answer := rig.comeBack(t, back)
-			probe.beforeSend = nil
+			probe.set(func() { probe.beforeSend = nil })
 			if writes != refused {
 				t.Fatalf("UNKNOWN: the registration wrote the session's record %d times, want the notice's write to be number %d", writes, refused)
 			}

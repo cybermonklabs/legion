@@ -84,16 +84,18 @@ func TestASearchFindsAMessageThatARunningCycleHasPassed(t *testing.T) {
 	rig.requireOwed(t, "after the first cycle", first)
 	second := rig.store(t, rig.inbox())
 	settled := false
-	probe.beforeSend = func(_, key string) error {
-		if !isWalkPlace(key) || settled {
-			return nil
+	probe.set(func() {
+		probe.beforeSend = func(_, key string) error {
+			if !isWalkPlace(key) || settled {
+				return nil
+			}
+			settled = true
+			rig.answered(t, first)
+			return callbackStep(t, rig.awaitSearches)
 		}
-		settled = true
-		rig.answered(t, first)
-		return callbackStep(t, rig.awaitSearches)
-	}
+	})
 	rig.pass(t, walkedAge+expiryWalkLease)
-	probe.beforeSend = nil
+	probe.set(func() { probe.beforeSend = nil })
 	if place := rig.readPlace(t); !settled || place.Through < second {
 		t.Fatalf("UNKNOWN: the first message was answered before the cycle saved its place: %t, and the place is %+v, want it through %d", settled, place, second)
 	}

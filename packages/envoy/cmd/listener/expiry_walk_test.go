@@ -691,17 +691,19 @@ func TestNoFaultOfTheWalkLosesALoss(t *testing.T) {
 	const topic = "notifications.team.expiry-raced"
 	endAt := func(probe *bucketWriteProbe, ends func(key string) bool) *atomic.Bool {
 		reached := &atomic.Bool{}
-		probe.beforeSend = func(_, key string) error {
-			if ends(key) && reached.CompareAndSwap(false, true) {
-				return errWalkEnded
+		probe.set(func() {
+			probe.beforeSend = func(_, key string) error {
+				if ends(key) && reached.CompareAndSwap(false, true) {
+					return errWalkEnded
+				}
+				return nil
 			}
-			return nil
-		}
+		})
 		return reached
 	}
 	restart := func(t *testing.T, rig *expiryRig, probe *bucketWriteProbe) {
 		t.Helper()
-		probe.beforeSend = nil
+		probe.set(func() { probe.beforeSend = nil })
 		rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now))
 		rig.pass(t, walkedAge)
 	}
@@ -724,16 +726,18 @@ func TestNoFaultOfTheWalkLosesALoss(t *testing.T) {
 		{"a registration between the walk's read of the record and its write", func(t *testing.T, rig *expiryRig, probe *bucketWriteProbe) bool {
 			var reached atomic.Bool
 			body := rig.registration(t, expiryReturn{topics: []string{topic}})
-			probe.beforeUpdate = func(key string) {
-				if key != rig.sessionID || !reached.CompareAndSwap(false, true) {
-					return
+			probe.set(func() {
+				probe.beforeUpdate = func(key string) {
+					if key != rig.sessionID || !reached.CompareAndSwap(false, true) {
+						return
+					}
+					if recorder := rig.send(t, body); recorder.Code != http.StatusOK {
+						t.Errorf("the registration under the walk's write was answered %d: %s", recorder.Code, recorder.Body.String())
+					}
 				}
-				if recorder := rig.send(t, body); recorder.Code != http.StatusOK {
-					t.Errorf("the registration under the walk's write was answered %d: %s", recorder.Code, recorder.Body.String())
-				}
-			}
+			})
 			rig.pass(t, walkedAge)
-			probe.beforeUpdate = nil
+			probe.set(func() { probe.beforeUpdate = nil })
 			record, found, err := rig.deps.known.Read(testwait.Context(t), rig.sessionID)
 			if err != nil || !found || (reached.Load() && !slices.Contains(record.Topics, topic)) {
 				t.Fatalf("after the walk's write the record holds the topics %v (found %t, %v), want the registration's %s kept", record.Topics, found, err, topic)
@@ -821,7 +825,7 @@ func TestTheWalksPlaceMovesEachCycleWhereABatchOutlastsTheBudget(t *testing.T) {
 		messages[i] = rig.store(t, topic(i))
 	}
 
-	probe.after = func(observedBucketWrite) { fake.Advance(recordCost) }
+	probe.set(func() { probe.after = func(observedBucketWrite) { fake.Advance(recordCost) } })
 	place := rig.readPlace(t).Through
 	for cycle := 1; cycle <= cycles; cycle++ {
 		written, began := probe.writes.Load(), time.Now()
@@ -877,7 +881,7 @@ func TestAWalkStoppedInsideAMessageReadsNoRecipientOfItAgain(t *testing.T) {
 	broad := rig.store(t, topic)
 	rig.storeRaw(t, bus.SessionResumeSubject(reader), mustJSON(t, bus.SessionResumeRecord{Floor: broad, StreamID: rig.streamID(t)}))
 	wire := watchCauseWire(t, rig.url, "$JS.API.CONSUMER.INFO.>", "$JS.API.STREAM.MSG.GET.>")
-	probe.after = func(observedBucketWrite) { fake.Advance(expiryWalkBudget / 4) }
+	probe.set(func() { probe.after = func(observedBucketWrite) { fake.Advance(expiryWalkBudget / 4) } })
 	start := time.Now().Add(walkedAge)
 	walk := func(cycle int) session.ExpiryWalk {
 		t.Helper()
@@ -991,12 +995,14 @@ func TestASettledMessageLeavesTheNextOfItsSetOwed(t *testing.T) {
 		rig.pass(t, walkedAge)
 		lost := rig.store(t, rig.inbox())
 		var reached atomic.Bool
-		probe.beforeSend = func(_, key string) error {
-			if isWalkPlace(key) && reached.CompareAndSwap(false, true) {
-				rig.relays.settleAnswered(rig.sessionID, settled)
+		probe.set(func() {
+			probe.beforeSend = func(_, key string) error {
+				if isWalkPlace(key) && reached.CompareAndSwap(false, true) {
+					rig.relays.settleAnswered(rig.sessionID, settled)
+				}
+				return nil
 			}
-			return nil
-		}
+		})
 		rig.pass(t, walkedAge)
 		if !reached.Load() {
 			t.Fatal("UNKNOWN: the walk saved no place past the second message")
@@ -1024,18 +1030,20 @@ func TestASettledMessageLeavesTheNextOfItsSetOwed(t *testing.T) {
 				return err == nil && found && record.Expiry.Settles(streamID, settled, settled)
 			}
 			var unsettled, unrecorded atomic.Bool
-			probe.beforeSend = func(_, key string) error {
-				if key != rig.sessionID {
+			probe.set(func() {
+				probe.beforeSend = func(_, key string) error {
+					if key != rig.sessionID {
+						return nil
+					}
+					if unsettled.CompareAndSwap(false, true) {
+						return errWalkEnded
+					}
+					if row.refuses && positioned() && unrecorded.CompareAndSwap(false, true) {
+						return errWalkEnded
+					}
 					return nil
 				}
-				if unsettled.CompareAndSwap(false, true) {
-					return errWalkEnded
-				}
-				if row.refuses && positioned() && unrecorded.CompareAndSwap(false, true) {
-					return errWalkEnded
-				}
-				return nil
-			}
+			})
 			standIn := rig.attach(t, func(frame relayedFrame) []string {
 				if frame.seq == settled {
 					return answerDone(frame)
@@ -1130,12 +1138,14 @@ func TestOneListenerWalksUntilItsPlaceStopsMoving(t *testing.T) {
 	requirePlace("under the new lease", second, expiryWalkLease)
 
 	stuck := owner.store(t, contracts.LegacyAgentSubject(other))
-	probe.beforeSend = func(_, key string) error {
-		if key == other {
-			return errWalkEnded
+	probe.set(func() {
+		probe.beforeSend = func(_, key string) error {
+			if key == other {
+				return errWalkEnded
+			}
+			return nil
 		}
-		return nil
-	}
+	})
 	for cycle := range 2 {
 		if walk(owner, 2*expiryWalkLease+time.Duration(cycle)*presenceInterval) == nil {
 			t.Fatalf("UNKNOWN: walk %d of the owner that cannot write a record met no refusal", cycle+1)
@@ -1173,14 +1183,16 @@ func TestAListenerThatLosesItsClaimFollowsTheWinner(t *testing.T) {
 			}
 			owed, now := winner.store(t, winner.inbox()), time.Now().Add(walkedAge)
 			var raced atomic.Bool
-			probe.beforeSend = func(_, key string) error {
-				if isWalkPlace(key) && raced.CompareAndSwap(false, true) {
-					if err := winner.relays.walkExpiry(ctx, now); err != nil {
-						t.Errorf("the walk of the listener that claims first: %v", err)
+			probe.set(func() {
+				probe.beforeSend = func(_, key string) error {
+					if isWalkPlace(key) && raced.CompareAndSwap(false, true) {
+						if err := winner.relays.walkExpiry(ctx, now); err != nil {
+							t.Errorf("the walk of the listener that claims first: %v", err)
+						}
 					}
+					return nil
 				}
-				return nil
-			}
+			})
 			if err := loser.relays.walkExpiry(ctx, now); err != nil {
 				t.Fatalf("the walk of the listener that claims second: %v", err)
 			}
@@ -1214,12 +1226,14 @@ func TestAWalkThatStopsEarlyStillReconcilesTheSessionsItRuns(t *testing.T) {
 			rig.pass(t, walkedAge)
 			rig.ageOut(t, lost)
 			rig.store(t, contracts.LegacyAgentSubject(other))
-			probe.beforeSend = func(_, key string) error {
-				if row.refuses(key) {
-					return errWalkEnded
+			probe.set(func() {
+				probe.beforeSend = func(_, key string) error {
+					if row.refuses(key) {
+						return errWalkEnded
+					}
+					return nil
 				}
-				return nil
-			}
+			})
 			if rig.relays.walkExpiry(testwait.Context(t), time.Now().Add(walkedAge+time.Minute)) == nil {
 				t.Fatal("UNKNOWN: the walk met no refused write")
 			}
@@ -1243,17 +1257,19 @@ func TestASessionThatCannotBeReconciledHoldsBackNoOther(t *testing.T) {
 	rig.pass(t, walkedAge)
 	rig.ageOut(t, lost[sessions[2]])
 	refused := ""
-	probe.beforeSend = func(_, key string) error {
-		if _, owed := lost[key]; owed && (refused == "" || refused == key) {
-			refused = key
-			return errWalkEnded
+	probe.set(func() {
+		probe.beforeSend = func(_, key string) error {
+			if _, owed := lost[key]; owed && (refused == "" || refused == key) {
+				refused = key
+				return errWalkEnded
+			}
+			return nil
 		}
-		return nil
-	}
+	})
 	if err := rig.relays.walkExpiry(testwait.Context(t), time.Now().Add(walkedAge+time.Minute)); !errors.Is(err, errWalkEnded) {
 		t.Fatalf("the cycle whose first session could not be written ended %v, want that refusal named", err)
 	}
-	probe.beforeSend = nil
+	probe.set(func() { probe.beforeSend = nil })
 	for _, sessionID := range sessions {
 		recorded := expirySequences(rig.readExpiry(t, sessionID).Lost)
 		if want := []uint64{lost[sessionID]}; sessionID != refused && !slices.Equal(recorded, want) {
@@ -1283,12 +1299,14 @@ func TestTheWalksAgeIsThatOfTheOldestMessageItHasNotPassed(t *testing.T) {
 		return stored.Time
 	}
 	stored := storeAt()
-	probe.beforeSend = func(_, key string) error {
-		if key == rig.sessionID {
-			return errWalkEnded
+	probe.set(func() {
+		probe.beforeSend = func(_, key string) error {
+			if key == rig.sessionID {
+				return errWalkEnded
+			}
+			return nil
 		}
-		return nil
-	}
+	})
 	for _, row := range []struct {
 		age    time.Duration
 		warned int
@@ -1305,7 +1323,7 @@ func TestTheWalksAgeIsThatOfTheOldestMessageItHasNotPassed(t *testing.T) {
 	fake.Advance(time.Hour)
 	requireCounts(t, met, outcomeCounts{expiryPlaceAgeMetric: (62 * time.Hour).Seconds()})
 
-	probe.beforeSend = nil
+	probe.set(func() { probe.beforeSend = nil })
 	if err := rig.relays.walkExpiry(ctx, fake.Now()); err != nil {
 		t.Fatalf("the walk once the record can be written: %v", err)
 	}

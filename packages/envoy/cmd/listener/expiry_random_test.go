@@ -239,16 +239,18 @@ func (s *randomSchedule) expireSome() {
 func (s *randomSchedule) cycle(listener *randomListener, early bool) session.ExpiryWalk {
 	s.now = s.now.Add(expiryWalkLease + time.Second)
 	if early {
-		listener.probe.after = func(write observedBucketWrite) {
-			if !isWalkPlace(write.key) {
-				listener.clock.Advance(expiryWalkBudget / 4)
+		listener.probe.set(func() {
+			listener.probe.after = func(write observedBucketWrite) {
+				if !isWalkPlace(write.key) {
+					listener.clock.Advance(expiryWalkBudget / 4)
+				}
 			}
-		}
+		})
 	}
 	before := s.place()
 	first, _ := s.stream()
 	err := listener.rig.relays.walkExpiry(testwait.Context(s.t), s.now)
-	listener.probe.after = nil
+	listener.probe.set(func() { listener.probe.after = nil })
 	place := listener.rig.readPlace(s.t)
 	s.logf("cycle at listener %d, early end %t: known from %d, through %d (%v)", slices.Index(s.listeners, listener), early, place.KnownFrom, place.Through, err)
 	if before.StreamID != "" && place.KnownFrom != before.KnownFrom && (first <= before.Through+1 || place.KnownFrom != first) {

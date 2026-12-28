@@ -81,7 +81,7 @@ func TestAWalkThatFallsBehindTheFrontWarnsNoSessionThatLostNothing(t *testing.T)
 	for i := range topics {
 		messages = append(messages, rig.store(t, topic(i)))
 	}
-	probe.after = func(observedBucketWrite) { fake.Advance(recordCostBehind) }
+	probe.set(func() { probe.after = func(observedBucketWrite) { fake.Advance(recordCostBehind) } })
 	behind := 0
 	for cycle, message := range messages {
 		budget, cancel := fake.WithTimeout(ctx, expiryWalkBudget)
@@ -115,15 +115,17 @@ func TestAMessageThatLeavesTheFrontInsideACycleIsTold(t *testing.T) {
 	lost := rig.store(t, rig.inbox())
 	rig.storeBeside(t)
 	expire := sync.OnceFunc(func() { rig.ageOut(t, lost) })
-	probe.beforeUpdate = func(key string) {
-		if key == other {
-			expire()
+	probe.set(func() {
+		probe.beforeUpdate = func(key string) {
+			if key == other {
+				expire()
+			}
 		}
-	}
+	})
 	if err := rig.relays.walkExpiry(testwait.Context(t), time.Now().Add(walkedAge)); err != nil {
 		t.Fatalf("the walk whose next message expires inside its cycle: %v", err)
 	}
-	probe.beforeUpdate = nil
+	probe.set(func() { probe.beforeUpdate = nil })
 	rig.pass(t, walkedAge+time.Hour)
 	if answer := rig.comeBack(t, expiryReturn{resume: &rig.resume}); !answer.gap {
 		t.Errorf("the message at %d expired unread between two reads of one cycle, and the session is told nothing: %s", lost, answer.raw)

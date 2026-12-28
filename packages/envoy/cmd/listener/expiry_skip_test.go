@@ -504,18 +504,20 @@ func TestAMessageAnsweredBesideASettlingWriteIsNoLoss(t *testing.T) {
 			}
 			if late {
 				var reached atomic.Bool
-				probe.beforeSend = func(_, key string) error {
-					if key == rig.sessionID && reached.CompareAndSwap(false, true) {
-						return callbackStep(t, answerSecond)
+				probe.set(func() {
+					probe.beforeSend = func(_, key string) error {
+						if key == rig.sessionID && reached.CompareAndSwap(false, true) {
+							return callbackStep(t, answerSecond)
+						}
+						return nil
 					}
-					return nil
-				}
+				})
 			} else {
 				answerSecond(t)
 			}
 			standIn.reply(frames[0], bus.RelayReplyDone)
 			awaitAcked(t, rig.consumers, rig.sessionID, second)
-			probe.beforeSend = nil
+			probe.set(func() { probe.beforeSend = nil })
 			rig.ageOut(t, second)
 			rig.requireNoLoss(t, "after both messages were answered and expired", expiryReturn{})
 		})
