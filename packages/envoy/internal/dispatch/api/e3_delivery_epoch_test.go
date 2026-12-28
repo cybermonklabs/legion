@@ -177,12 +177,14 @@ func TestADeliveryViewHidesTheTitleOfAHiddenIssue(t *testing.T) {
 	patchHubIssue(t, rig.handler, hidden, map[string]any{"title": hiddenTitle})
 	seedMember(t, database, rig.served.deps, carol, "full", "VAULT")
 	makeMessageProjectPrivate(t, rig.served.deps)
+	// VAULT's pull request names the repository, which closes it to bob unless a project he sees opens it.
+	seedExec(t, database, "let OPEN open the repository", `update projects set default_repo = 'acme/widgets' where key = 'OPEN'`)
 	seedHubSettings(t, database)
 	now := time.Now().UTC()
 	for n, issue := range []string{public, hidden} {
 		pr := hubPR(n+1, now.Add(-time.Duration(n+1)*time.Hour))
 		pr.IssueKey = &issue
-		upsertPR(t, database, pr)
+		upsertReadPR(t, database, pr)
 	}
 
 	for _, reader := range []struct {
@@ -720,8 +722,10 @@ func TestADeliveryViewReadWhileItsReaderLosesAndRegainsAProjectIsMadeAgain(t *te
 	rig.atNote.Store(&lose)
 	due := rig.hub.mark()
 	rig.hub.clock.Advance(viewQuiet)
-	rig.hub.waitFor(t, due, "bob's views read while he was off VAULT", func(note deliveryHubNote) bool {
-		return note.what == "recompute end" && rig.recomputes(due, epochBobView) == 2
+	waitUntil(t, "both of bob's views read while he was off VAULT", func() bool {
+		return rig.hub.count(due, func(note deliveryHubNote) bool {
+			return note.what == "recompute end" && strings.Contains(note.view, epochBobView)
+		}) >= 2
 	})
 	rig.hub.settle(t)
 	rig.atNote.Store(nil)

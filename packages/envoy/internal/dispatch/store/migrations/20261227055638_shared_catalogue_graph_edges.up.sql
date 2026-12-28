@@ -1,6 +1,7 @@
 -- A reader from whom no project is hidden loses nothing to a missing endpoint, so an edge to something that does not
 -- exist stays listed to them. Every login reads the view, and PostgreSQL checks EXECUTE on each function that its plan
 -- names, so the view asks through a function that every login may call.
+set local lock_timeout = '3s';
 create function public.dispatch_viewer_reads_every_project() returns boolean
 language plpgsql stable parallel safe security invoker
 set search_path = pg_catalog, public, pg_temp

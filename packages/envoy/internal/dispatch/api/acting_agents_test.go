@@ -41,3 +41,41 @@ func TestAnAnswerKeepsTheAgentThatItsRequestNamesAndTheOneItsPersonSees(t *testi
 		}
 	}
 }
+
+// TestAnActThatNamesNoHiddenAgentKeepsItsText: no stored session is called "dispatch", so for a limited member that name is one
+// more agent to hide.
+func TestAnActThatNamesNoHiddenAgentKeepsItsText(t *testing.T) {
+	t.Parallel()
+	rig := newHiddenAgentRig(t)
+	rig.makePrivate(t)
+	through := func(session string) string {
+		return `{"author":{"kind":"user","id":"alice","act":{"session":"` + session + `","session_proven":true,"token_name":"laptop"}},"body":"b"}`
+	}
+	const hidden = `{"author":{"kind":"user","id":"alice","act":{"session":"dispatch","token_name":"laptop"}},"body":"b"}`
+	for reader, viewer := range map[string]model.Viewer{
+		"a full member":    {Person: "bob", Open: true, AnyPrivate: true, Sees: []string{brokerTestProject}},
+		"a limited member": {Person: "carol", Restricted: true, AnyPrivate: true, Sees: []string{brokerTestProject}},
+	} {
+		shown := func(text string) string {
+			t.Helper()
+			answer, _, err := rig.served.redactHiddenActors(withHeldViewer(t.Context(), viewer), []byte(text))
+			if err != nil {
+				t.Fatalf("%s reads %s: %v", reader, text, err)
+			}
+			return string(answer)
+		}
+		visible := through(legionDaemonSessionPrefix + brokerTestProject)
+		if got := shown(visible); got != visible {
+			t.Errorf("%s reads the act of a visible project's daemon as %s, want %s", reader, got, visible)
+		}
+		for _, agent := range []string{privateHomeAgent.session, legionDaemonSessionPrefix + privateTestProject} {
+			once := shown(through(agent))
+			if once != hidden {
+				t.Errorf("%s reads the act of %s as %s, want %s", reader, agent, once, hidden)
+			}
+			if again := shown(once); again != once {
+				t.Errorf("%s reads an act that says dispatch already as %s, want %s", reader, again, once)
+			}
+		}
+	}
+}

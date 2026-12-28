@@ -39,6 +39,8 @@ type deliverySubscription struct {
 
 const restrictedDeliveryViewMessage = "this live view holds deployment-wide delivery rows, so it answers no restricted member"
 
+const unreadLiveViewMessage = "this live view could not be read; it is read again until it can be"
+
 func callerIsRestricted(caller model.Actor) bool {
 	return caller.Viewer != nil && caller.Viewer.Restricted
 }
@@ -68,7 +70,7 @@ func (h *deliveryHub) Subscribe(conn deliveryLiveConn, frame deliverySubscriptio
 		switch {
 		case err != nil:
 			slog.Warn("dispatch: delivery live resume answers a snapshot: read the oldest kept change", "error", err)
-		case oldest > 0 && seq < oldest-1:
+		case oldest > 0 && seq < oldest-1, spec.classes().reads == viewReadsLegion:
 		default:
 			held = &frame.Resume.Revs
 		}
@@ -253,6 +255,7 @@ type deliverySub struct {
 	needsSnapshot bool
 	needsVerdict  bool
 	told          bool
+	toldUnread    bool
 	readerEpoch   <-chan struct{}
 	rereadAt      time.Time
 	snapshotEpoch <-chan struct{}

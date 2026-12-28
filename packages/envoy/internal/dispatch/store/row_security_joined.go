@@ -1,13 +1,19 @@
 package store
 
 import (
+	"fmt"
 	"io/fs"
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 )
 
-const joinedRowSecurity = "20261227123702_joined_row_security"
+const (
+	joinedFunctions   = "20261227123701_joined_row_security_functions"
+	joinedRowSecurity = "20261227123702_joined_row_security"
+)
 
 const joinedRowSecurityHeader = `-- The stamps, the propagation and the owner-run readers of every surface, from one registry. The stage of each surface
 -- installed the functions that its own registry knew, and a later stage left some of them without a source of an earlier
@@ -155,6 +161,90 @@ func changedObjects(names []string, texts map[string]string, installed map[strin
 	return changed.String(), strings.Join(restored, "")
 }
 
+// changedStamps leaves out of stamps each function and trigger that already stands as stamps gives it before the migration
+// version, so that a stage locks no table for a trigger that it does not change.
+func changedStamps(files fs.FS, version, stamps string) (string, error) {
+	installed, _, err := installedObjects(files, version)
+	if err != nil {
+		return "", err
+	}
+	around, names, texts := createdObjects(stamps)
+	changed, _ := changedObjects(names, texts, installed)
+	return strings.TrimLeft(around, "\n") + changed, nil
+}
+
+var droppedTrigger = regexp.MustCompile(`(?m)^drop trigger [^;]*;\n`)
+
+// stampMigrations renders up in two files: ahead makes the functions, which lock no table, and stage the triggers, behind
+// one lock on their tables. A refused try of that lock then makes no function again. down is the reverse of up, or empty.
+// A part that has nothing leaves the other in stage alone.
+func stampMigrations(ahead, stage, header, up, down string) []RowSecurityMigration {
+	apart := func(sql string) (functions, dropped, triggers string) {
+		functions = installedTrigger.ReplaceAllStringFunc(sql, func(trigger string) string {
+			triggers += trigger
+			return ""
+		})
+		functions = droppedTrigger.ReplaceAllStringFunc(functions, func(trigger string) string {
+			dropped += trigger
+			return ""
+		})
+		return functions, dropped, triggers
+	}
+	functions, _, triggers := apart(up)
+	held, dropped, restored := apart(down)
+	reverse := func(sql string) string {
+		if down == "" {
+			return ""
+		}
+		return "set local lock_timeout = '500ms';\n" + sql
+	}
+	if strings.TrimSpace(functions) == "" || triggers == "" {
+		return []RowSecurityMigration{{Name: stage, Up: header + triggersAtOnce(functions+triggers), Down: reverse(dropped + held + restored)}}
+	}
+	return []RowSecurityMigration{
+		{Name: ahead, Up: "-- The functions of the next file's triggers. They lock no table, so a refused try of its locks makes none of them again.\n" + functions, Down: reverse(held)},
+		{Name: stage, Up: triggersAtOnce(header + triggers), Down: reverse(dropped + restored)},
+	}
+}
+
+// reversedTableMigrations renders the files of stage with their reverse, which takes the same locks. up and down hold the
+// same tables.
+func (l RowSecurityList) reversedTableMigrations(stage tableStage, up, down map[string]string) ([]RowSecurityMigration, error) {
+	migrations, err := l.tableMigrations(stage, up)
+	if err != nil {
+		return nil, err
+	}
+	reversed, err := l.tableMigrations(stage, down)
+	if err != nil {
+		return nil, err
+	}
+	for index := range migrations {
+		if reversed[index].Name != migrations[index].Name {
+			return nil, fmt.Errorf("row security: %s has the reverse of %s", migrations[index].Name, reversed[index].Name)
+		}
+		_, migrations[index].Down, _ = strings.Cut(reversed[index].Up, "\n")
+	}
+	return migrations, nil
+}
+
+// closedPolicies is the SQL that takes the policies of name away and ends its row security.
+func closedPolicies(classes RowSecurityList, name string) (string, error) {
+	policies, err := rowSecurityPolicies(classes, name)
+	if err != nil {
+		return "", err
+	}
+	relation := pgx.Identifier{"public", name}.Sanitize()
+	var sql strings.Builder
+	for _, policy := range slices.Backward(policies) {
+		fmt.Fprintf(&sql, "drop policy %s on %s;\n", policy.Name, relation)
+	}
+	fmt.Fprintf(&sql, "alter table only %s disable row level security;\n", relation)
+	if classes[name].Class == RowSecurityServer {
+		fmt.Fprintf(&sql, "grant select, insert, update, delete on %s to %s;\n", relation, RequestRole)
+	}
+	return sql.String(), nil
+}
+
 // RowSecurityJoinedMigrations renders what the joined registry installs above every migration before it, and nothing that
 // those already hold. Each Down restores the text that its Up replaced.
 func RowSecurityJoinedMigrations() ([]RowSecurityMigration, error) {
@@ -162,7 +252,7 @@ func RowSecurityJoinedMigrations() ([]RowSecurityMigration, error) {
 }
 
 func rowSecurityJoinedMigrations(files fs.FS) ([]RowSecurityMigration, error) {
-	installed, _, err := installedObjects(files, joinedRowSecurity)
+	installed, _, err := installedObjects(files, joinedFunctions)
 	if err != nil {
 		return nil, err
 	}
@@ -171,9 +261,7 @@ func rowSecurityJoinedMigrations(files fs.FS) ([]RowSecurityMigration, error) {
 		return nil, err
 	}
 	changed, restored := changedObjects(names, texts, installed)
-	return []RowSecurityMigration{{
-		Name: joinedRowSecurity,
-		Up:   joinedRowSecurityHeader + changed + "insert into public.backlink_pending (kind, key) values ('everything', '');\n",
-		Down: "set local lock_timeout = '500ms';\n" + restored,
-	}}, nil
+	migrations := stampMigrations(joinedFunctions, joinedRowSecurity, joinedRowSecurityHeader, changed, restored)
+	migrations[len(migrations)-1].Up += "insert into public.backlink_pending (kind, key) values ('everything', '');\n"
+	return migrations, nil
 }

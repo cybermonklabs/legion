@@ -11,7 +11,7 @@ import (
 const (
 	itemClaimHeadInputs = `repo, number, head_sha, head_ref, base_ref, read_via, issue_key, attribution_source, title,
                 commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version, read_inputs_digest`
-	itemClaimDeliveryInputs = `repo, number, url, issue_key, attribution_title_keys, attribution_cited_issues, attribution_branch_keys,
+	itemClaimDeliveryInputs = `repo, number, title, url, issue_key, attribution_title_keys, attribution_cited_issues, attribution_branch_keys,
                 attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys,
                 attribution_head_repo, attribution_inputs_stale`
 	itemClaimHeadWrite = `jsonb_build_object('repo', h.repo, 'number', h.number, 'head_sha', h.head_sha, 'head_ref', h.head_ref, 'read_via', h.read_via)`
@@ -147,7 +147,9 @@ begin
         from public.pull_request_former_heads f
         where regexp_replace(lower(f.repo), '\.git$', '') = new.repo and f.number = new.number
     ) stored
-    where stored.head_sha <> ''
+    where stored.head_sha <> '' and (stored.head_ref is not null or not exists (
+        select from public.pull_request_heads h
+        where regexp_replace(lower(h.repo), '\.git$', '') = new.repo and h.number = new.number and lower(h.head_sha) = lower(stored.head_sha)))
     on conflict do nothing;
     return null;
 end $$;
@@ -287,14 +289,9 @@ begin
         select item.repo, item.number from public.pull_request_items item
         where item.own_issue_keys && (select array_agg(key) from subtree)
             or item.item_claim_issue_keys && (select array_agg(key) from subtree)
-            or exists (
-                select from jsonb_each(item.own_inputs->'inputs') field
-                cross join lateral jsonb_array_elements_text(
-                    case when jsonb_typeof(field.value) = 'array' then field.value else '[]'::jsonb end
-                ) value(key)
-                where value.key in (select key from subtree)
-                    or lower(value.key) in (select url from direct_urls)
-            )
+            or item.unfound_issue_keys && (select array_agg(key) from subtree)
+            or exists (select from jsonb_array_elements_text(item.own_inputs->'inputs'->'CitedIssues') c(url)
+                join direct_urls du on du.url = lower(c.url))
     )
     select jsonb_agg(jsonb_build_object('repo', repo, 'number', number)) into v_writes from affected;
     perform public.maintain_pull_request_item_claims(v_writes);
@@ -360,7 +357,10 @@ func itemClaimMarksTriggerDDL() string {
 			b.WriteString("\n    for each statement execute function public." + trigger.function + "();\n")
 		}
 	}
-	b.WriteString(store.ValueLockTriggerSQL("pull_request_item_heads", "head_sha", "repo", "number", "head_sha", "head_ref", "read_via"))
+	b.WriteString(store.ValueLockTriggerSQL("pull_request_items", "new.repo || '#' || new.number", "repo", "number"))
+	b.WriteString(store.ValueLockTriggerSQL("pull_request_item_heads", "new.head_sha", "repo", "number", "head_sha", "head_ref", "read_via"))
+	b.WriteString(store.ValueLockTriggerSQL("issues", "new.key", "key"))
+	b.WriteString(store.ValueLockTriggerSQL("issue_external_links", "lower(new.url)", "url"))
 	b.WriteString("create trigger pull_request_items_first_unread_at\n" +
 		"    before insert or update of item_claims_unread, item_words_unread, own_words_owed_head on public.pull_request_items\n" +
 		"    for each row execute function public.pull_request_items_first_unread_at();\n")
@@ -373,7 +373,10 @@ func itemClaimMarksTriggerDownSQL() string {
 	var b strings.Builder
 	b.WriteString("drop trigger if exists pull_request_items_item_heads on public.pull_request_items;\n" +
 		"drop trigger if exists pull_request_items_first_unread_at on public.pull_request_items;\n" +
-		"drop function if exists public.pull_request_item_heads_value_lock() cascade;\n")
+		"drop function if exists public.issue_external_links_value_lock() cascade;\n" +
+		"drop function if exists public.issues_value_lock() cascade;\n" +
+		"drop function if exists public.pull_request_item_heads_value_lock() cascade;\n" +
+		"drop function if exists public.pull_request_items_value_lock() cascade;\n")
 	for _, trigger := range slices.Backward(itemClaimTriggers) {
 		for _, operation := range trigger.operations {
 			b.WriteString("drop trigger if exists " + trigger.function + "_" + operation + " on public." + trigger.table + ";\n")

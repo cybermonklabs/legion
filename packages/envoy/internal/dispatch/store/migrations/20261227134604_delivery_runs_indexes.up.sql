@@ -1,6 +1,11 @@
 -- The table holds less than 16 MB in production, so this build holds up its writers for a moment only. A concurrent
 -- build waits for every older transaction of the database.
 set local lock_timeout = '500ms';
+-- A window reads the runs created in it. delivery_runs_kind_created holds the same times by COALESCE, which a policy
+-- keeps out of a request's search.
+-- squawk-ignore require-concurrent-index-creation
+create index delivery_runs_kind_created_or_started
+    on public.delivery_runs (repo, kind, (case when created_at is not null then created_at else started_at end));
 -- A changed pull request must find its rows of delivery_runs without reading the rest.
 -- squawk-ignore require-concurrent-index-creation
 create index delivery_runs_head

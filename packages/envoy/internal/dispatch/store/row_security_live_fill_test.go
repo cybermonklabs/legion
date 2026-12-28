@@ -223,3 +223,77 @@ func TestUndeliveredIdentityFillTakesOwnerBeforeMessage(t *testing.T) {
 		t.Fatalf("identity fill progress %+v, want one committed repair and done", record)
 	}
 }
+
+func TestALaterStatementOfAFillGetsWhatTheEarlierOnesLeft(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	const keep = `select set_config('fill.limit', current_setting('statement_timeout'), true)`
+	for name, send := range map[string]func(context.Context, pgx.Tx) error{
+		"Exec": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, keep)
+			return err
+		},
+		"Query": func(ctx context.Context, tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, keep)
+			if err != nil {
+				return err
+			}
+			rows.Close()
+			return rows.Err()
+		},
+		"QueryRow": func(ctx context.Context, tx pgx.Tx) error { return tx.QueryRow(ctx, keep).Scan(nil) },
+		"SendBatch": func(ctx context.Context, tx pgx.Tx) error {
+			batch := &pgx.Batch{}
+			batch.Queue(keep)
+			return tx.SendBatch(ctx, batch).Close()
+		},
+	} {
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `set local transaction_timeout = '20s'`); err != nil {
+				return err
+			}
+			var limits [2]float64
+			for index := range limits {
+				if err := send(t.Context(), limitedTx{tx}); err != nil {
+					return err
+				}
+				if err := tx.QueryRow(t.Context(), `select extract(epoch from current_setting('fill.limit')::interval)::float8 from pg_sleep(0.2)`).Scan(&limits[index]); err != nil {
+					return err
+				}
+			}
+			if limits[0] <= 0 || limits[0] > 18 || limits[1] <= 0 || limits[1] > limits[0]-0.1 {
+				t.Errorf("%s: two statements 0.2s apart get %v seconds of 20, want at most 18 and then less", name, limits)
+			}
+			return nil
+		}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestEachFillOfSeveralStatementsSendsNoneAfterItsTime(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	// PostgreSQL starts the timer at the first value and keeps it at the second, so the time is over and the connection stays.
+	if _, err := tx.Exec(t.Context(), `set local transaction_timeout = '1h'; set local transaction_timeout = '1ms'`); err != nil {
+		t.Fatal(err)
+	}
+	var several int
+	for _, fill := range rowSecurityKeyFills() {
+		if fill.run == nil {
+			continue
+		}
+		several++
+		if _, err := fill.run(t.Context(), tx, "(0,0)", "(1,0)"); !errors.Is(err, errKeyFillOutOfTime) {
+			t.Errorf("%s answers %v when its transaction has no time left, want no statement sent", fill.progress, err)
+		}
+	}
+	if several == 0 {
+		t.Fatal("no fill sends several statements")
+	}
+}

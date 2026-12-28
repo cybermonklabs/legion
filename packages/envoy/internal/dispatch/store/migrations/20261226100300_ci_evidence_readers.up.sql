@@ -1,4 +1,5 @@
 -- Request freshness reads need hidden invalidations, not owner access to CI or file content.
+set local lock_timeout = '3s';
 create function public.dispatch_ci_head_generation(p_repo text, p_head text, p_repository_id bigint)
 returns bigint language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp

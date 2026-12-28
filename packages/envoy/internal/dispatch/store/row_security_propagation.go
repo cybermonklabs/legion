@@ -354,6 +354,9 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	const readStarted = "started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n"
 	changed := changedColumns(passed)
 	var inserted, updated strings.Builder
+	if parent == "artifact_versions" {
+		inserted.WriteString(conversationFileLockSQL())
+	}
 	if l[parent].LeavesUnfilled {
 		inserted.WriteString("  " + readStarted)
 	}

@@ -70,8 +70,9 @@ func asRequest(ctx context.Context, q Queryer) (request bool, err error) {
 	case ownerReads, ownerStatements:
 		return false, nil
 	}
-	err = q.QueryRow(ctx, `select public.dispatch_request_role()`).Scan(&request)
-	return request, err
+	var role string
+	err = q.QueryRow(ctx, `select current_user::text`).Scan(&role)
+	return IsRequestRole(role), err
 }
 
 // ReadPullRequestSight reads, in the snapshot of q, which pull requests of repo the viewer of q may read. A row that

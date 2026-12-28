@@ -593,7 +593,7 @@ func listPullRequests(ctx context.Context, pool *store.Pool, query string, args 
 
 const RunColumns = `repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, created_at, completed_at, conclusion, url, head_branch, event, run_attempt`
 
-const runCreatedAt = `coalesce(r.created_at, r.started_at)`
+var runCreatedAt = store.FallbackKey("r.created_at", "r.started_at")
 
 func ScanRun(row pgx.Row) (DeliveryRun, error) {
 	return scanRun(row)
@@ -1006,10 +1006,12 @@ func listRuns(ctx context.Context, q store.Queryer, repo string, kind DeliveryRu
 
 var windowApplyRunsCreated = applyRunsCreated("$2", "$3")
 
+// applyRunsCreated takes the end from a select of its own, since a policy keeps a comparison with COALESCE out of the index,
+// whatever it is over.
 func applyRunsCreated(start, end string) string {
-	return runCreatedAt + ` >= ` + start + ` and ` + runCreatedAt + ` <= coalesce((
+	return runCreatedAt + ` >= ` + start + ` and ` + runCreatedAt + ` <= (select coalesce((
 			` + firstShipCompletion("$1", "$4", "$5", ">= "+end) + `
-		), 'infinity')`
+		), 'infinity'))`
 }
 
 var windowApplyRunsWhere = `r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main' and ` + windowApplyRunsCreated

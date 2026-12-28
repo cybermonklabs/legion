@@ -48,7 +48,7 @@ var (
 // all read once. After that a changed head keeps what the read words claim until its own words are read, and only what
 // its row names itself comes and goes at once. A read that GitHub refuses makes the words unread again.
 func pullRequestItemClaimsQuery(source itemClaimSources) string {
-	words, claimWords, wordSource := "", "", "words"
+	words, incomplete := "", ""
 	if source.words != "" {
 		words = `
     union all
@@ -56,15 +56,12 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
         w.body_trailer_keys, w.commit_trailer_keys, w.title_only_keys, w.head_repo
     from ` + source.words + ` w cross join norm n
     where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and w.complete`
-		claimWords = `, claim_words as materialized (
-    select * from words
+		incomplete = `
     union all
     select false, w.url, w.title_keys, w.cited_issues, w.branch_keys, w.commit_keys,
         w.body_trailer_keys, w.commit_trailer_keys, w.title_only_keys, w.head_repo
     from ` + source.words + ` w cross join norm n
-    where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and not w.complete
-)`
-		wordSource = "claim_words"
+    where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and not w.complete`
 	}
 	return `with norm as (
     select regexp_replace(lower(` + source.repo + `), '\.git$', '') as repo
@@ -73,7 +70,7 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     from ` + source.heads + ` h cross join norm n
     where regexp_replace(lower(h.repo), '\.git$', '') = n.repo and h.number = ` + source.number + `
 ), deliveries as materialized (
-    select d.issue_key, d.url, d.attribution_title_keys, d.attribution_cited_issues, d.attribution_branch_keys,
+    select n.repo, d.title, d.issue_key, d.url, d.attribution_title_keys, d.attribution_cited_issues, d.attribution_branch_keys,
         d.attribution_commit_keys, d.attribution_body_trailer_keys, d.attribution_commit_trailer_keys,
         d.attribution_title_only_keys, d.attribution_head_repo,
         ` + itemClaimDeliveryUnread + ` as unread
@@ -148,9 +145,20 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
             or (not exists (select from heads) and exists (select from deliveries where issue_key is not null))
             or exists (select from linked)
         ) as is_linked
-)` + claimWords + `, raw_own (issue_key) as (
+), claim_words as materialized (
+    select * from words
+    union all
+    -- A merged pull request without a head row has its title here alone. It adds a claim, and leaves the words unread.
+    select false, d.url, coalesce(ak.title_keys, '{}'::text[]) || coalesce(d.attribution_title_keys, '{}'::text[]),
+        d.attribution_cited_issues, d.attribution_branch_keys, d.attribution_commit_keys, d.attribution_body_trailer_keys,
+        d.attribution_commit_trailer_keys, d.attribution_title_only_keys, d.attribution_head_repo
+    from deliveries d
+    cross join decision dec
+    cross join lateral public.attribution_keys(d.repo, '', d.title, '', array[]::text[]) ak
+    where d.unread and not dec.has_heads` + incomplete + `
+), raw_own (issue_key) as (
     select k.key
-    from ` + wordSource + ` w
+    from claim_words w
     cross join lateral unnest(
         coalesce(w.title_keys, '{}'::text[]) || coalesce(w.branch_keys, '{}'::text[])
         || coalesce(w.commit_keys, '{}'::text[]) || coalesce(w.body_trailer_keys, '{}'::text[])
@@ -184,7 +192,7 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     select lk.issue_key from linked lk
     union
     select k.issue_key
-    from ` + wordSource + ` w
+    from claim_words w
     cross join norm n
     cross join decision dec
     cross join lateral unnest(public.pull_request_item_cited_keys(n.repo, w.cited_issues)) k(issue_key)
@@ -199,6 +207,10 @@ select
     dec.own_decided or exists (select from own_named) as own_claimed,
     case when dec.words_read then not dec.has_heads and dec.kept_words_unread
         else dec.observed and (dec.has_heads or dec.has_deliveries or dec.kept_words_unread or not dec.kept_words_read)
-    end as words_unread
+    end as words_unread,
+    array(select r.issue_key from raw_own r
+        where not exists (select from public.issues i where i.key = r.issue_key) order by r.issue_key) as unfound_issue_keys,
+    array(select distinct lower(c.url) from claim_words w cross join lateral unnest(w.cited_issues) c(url)
+        where not exists (select from public.issue_external_links known where lower(known.url) = lower(c.url))) as unlinked_addresses
 from decision dec`
 }

@@ -811,13 +811,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: cataloguePullRequestCalls(`select a.* from (select array_agg(repo) as repos, array_agg(number) as numbers from listed) l
 			cross join lateral public.pull_request_items_admission(l.repos, l.numbers) a`),
 	},
-	"request_pull_request_item_claim_marks": {
-		Rows: []string{`insert into public.pull_request_item_claim_marks (repo, number) values ('acme/catalogue', 1)`},
-		Calls: []OwnerFunctionCall{
-			{SQL: `select public.request_pull_request_item_claim_marks()`},
-			{Setup: []string{cataloguePublicProjects, catalogueNothingPrepared}, SQL: `select public.request_pull_request_item_claim_marks()`},
-		},
-	},
 	"session_clause_visible": {
 		Rows: []string{
 			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,

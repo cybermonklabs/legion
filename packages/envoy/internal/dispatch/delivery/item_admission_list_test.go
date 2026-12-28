@@ -58,7 +58,8 @@ func TestAListReadDecidesByStoredClaims(t *testing.T) {
 	}
 
 	claimMarkExec(t, rig.pool, `create or replace function public.pull_request_item_claims(p_repo text, p_number integer)
-		returns table (issue_keys text[], unread boolean, own_claimed boolean, words_unread boolean)
+		returns table (issue_keys text[], unread boolean, own_claimed boolean, words_unread boolean, unfound_issue_keys text[],
+			unlinked_addresses text[])
 		language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 		begin raise exception 'the claims of #% are worked out', p_number; end $$`)
 	for index, reader := range readers {

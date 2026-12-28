@@ -347,7 +347,7 @@ func TestAFilingsChangeNeedsItsFilingProjectBesideItsIssue(t *testing.T) {
 		{"the issue's target alone", issueOnly, `["HOME"]`},
 	} {
 		classes["delivery_changes"] = targets.table
-		expression, err := classes.targetOfRow("delivery_changes", false, false, nil)
+		expression, err := classes.targetOfRow("delivery_changes", false, nil, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", targets.name, err)
 		}

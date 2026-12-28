@@ -15,7 +15,7 @@ type tableIndex struct{ table, name, on, why string }
 var smallTableIndexFiles = map[string]string{
 	"branch_commits":            "20261227134601_branch_commits_sha",
 	"commit_holds":              "20261227134602_commit_holds_commits",
-	"delivery_pull_requests":    "20261225192535_delivery_pull_requests_indexes",
+	"delivery_pull_requests":    "20261225191830_delivery_pull_requests_indexes",
 	"delivery_runs":             "20261227134604_delivery_runs_indexes",
 	"deploys":                   "20261227134606_deploys_commit",
 	"merge_bot_merges":          "20261227134608_merge_bot_merges_pull_requests",
@@ -34,6 +34,12 @@ func smallTableIndexes() []tableIndex {
 		{
 			"delivery_pull_requests", "delivery_pull_requests_deploy", "(deploy_id)\n    where deploy_id is not null",
 			"The delivery measures read the pull requests that one deploy shipped, and so does the delete of a deploy.",
+		},
+		{
+			"delivery_runs", "delivery_runs_kind_created_or_started",
+			"(repo, kind, " + FallbackKey("created_at", "started_at") + ")",
+			"A window reads the runs created in it. delivery_runs_kind_created holds the same times by COALESCE, which a policy\n" +
+				"-- keeps out of a request's search.",
 		},
 		{
 			"merge_bot_stagings", "merge_bot_stagings_member_prefixes",

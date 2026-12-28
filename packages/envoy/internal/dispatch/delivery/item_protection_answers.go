@@ -268,7 +268,7 @@ func itemAnswerRelations() string {
     select h.* from item_final_answers a
     cross join lateral jsonb_populate_record(null::public.pull_request_heads, a.held) h
 ), item_effective_deliveries as materialized (
-    select d.repo, d.number,
+    select d.repo, d.number, d.title,
         case when jsonb_array_length(a.followed) > 0 then a.followed ->> -1 else d.issue_key end as issue_key,
         d.url, d.attribution_title_keys, d.attribution_cited_issues, d.attribution_branch_keys,
         d.attribution_commit_keys, d.attribution_body_trailer_keys, d.attribution_commit_trailer_keys,

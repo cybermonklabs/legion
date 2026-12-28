@@ -151,13 +151,13 @@ func TestAnIssuesLastEventCountsTheEventsThatItsWriterMayNotRead(t *testing.T) {
 func TestTheIssueListMaintenanceKeepsItsOtherSettings(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	migrations, err := RowSecurityMainTableMigrations()
+	maintenance := []string{
+		"events_issue_last_event_delete", "events_issue_last_event_insert", "events_issue_last_event_truncate",
+		"issue_folds_truncate", "issue_folds_write", "issues_never_appended_truncate", "issues_never_appended_write",
+	}
+	down, err := migrationFiles.ReadFile("migrations/20261227153001_issue_list_maintenance.down.sql")
 	if err != nil {
 		t.Fatal(err)
-	}
-	at := slices.IndexFunc(migrations, func(migration RowSecurityMigration) bool { return migration.Name == mainTableMaintenance })
-	if at < 0 {
-		t.Fatalf("no migration is named %s", mainTableMaintenance)
 	}
 	type function struct {
 		Name          string
@@ -168,7 +168,7 @@ func TestTheIssueListMaintenanceKeepsItsOtherSettings(t *testing.T) {
 		t.Helper()
 		rows, err := q.Query(t.Context(), `select p.proname::text, p.prosecdef, has_function_privilege('public'::name, p.oid, 'EXECUTE'),
 			coalesce((select array_agg(setting order by setting) from unnest(p.proconfig) setting), '{}')
-			from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any($1) order by 1`, issueListMaintenance)
+			from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any($1) order by 1`, maintenance)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -180,8 +180,8 @@ func TestTheIssueListMaintenanceKeepsItsOtherSettings(t *testing.T) {
 	}
 	require := func(state string, held []function, owner bool, shared ...string) {
 		t.Helper()
-		if len(held) != len(issueListMaintenance) {
-			t.Fatalf("%s: the catalog holds %d of the %d functions", state, len(held), len(issueListMaintenance))
+		if len(held) != len(maintenance) {
+			t.Fatalf("%s: the catalog holds %d of the %d functions", state, len(held), len(maintenance))
 		}
 		for _, function := range held {
 			want := slices.Clone(shared)
@@ -199,7 +199,7 @@ func TestTheIssueListMaintenanceKeepsItsOtherSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-	graphRelationshipExec(t, tx, migrations[at].Down)
+	graphRelationshipExec(t, tx, string(down))
 	require("rolled back", read(tx), false)
 }
 

@@ -108,8 +108,8 @@ func relationshipDeclaredOwnerReads(t *testing.T, database *store.Store) relatio
 	if err := database.Pool.QueryRow(t.Context(), `select current_user::text`).Scan(&reads.role); err != nil {
 		t.Fatal(err)
 	}
-	if reads.role == "" || reads.role == store.RequestRole {
-		t.Fatalf("the owner-read fixture runs as %q, want the actual table owner rather than %s", reads.role, store.RequestRole)
+	if reads.role == "" || store.IsRequestRole(reads.role) {
+		t.Fatalf("the owner-read fixture runs as %q, want the actual table owner rather than a request's role", reads.role)
 	}
 	t.Logf("independently measured fixture owner: %q", reads.role)
 	ctx := store.WithOwnerRules(t.Context(), "relationship owner-read statements", []store.OwnerRule{
@@ -177,7 +177,7 @@ func (o *relationshipSQLObservation) declaredError(route apiRoute, reads relatio
 	if len(o.baselines) != len(o.states) {
 		return fmt.Errorf("%s has %d actual SQL states but %d authoritative viewer baselines", name, len(o.states), len(o.baselines))
 	}
-	if reads.role == "" || reads.role == store.RequestRole || slices.Contains(reads.statements(), "") {
+	if reads.role == "" || store.IsRequestRole(reads.role) || slices.Contains(reads.statements(), "") {
 		return fmt.Errorf("%s has no bounded owner-read fixture", name)
 	}
 	effectiveRules := append(slices.Clone(everyRouteOwnerRules), route.OwnerRules...)

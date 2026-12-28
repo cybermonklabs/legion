@@ -3,6 +3,7 @@ package store
 import (
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -11,30 +12,28 @@ import (
 
 func TestDeliveryRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	t.Parallel()
-	for _, stage := range []struct {
-		name   string
-		path   string
-		render func() (string, error)
-	}{
-		{
-			name:   "delivery-operational",
-			path:   "migrations/20261226065701_delivery_operational_row_security.up.sql",
-			render: func() (string, error) { return RowSecuritySettledDeliverySQL(deliveryMigrationRegistry) },
-		},
-		{
-			name:   "repository-mapping",
-			path:   "migrations/20261226065702_retained_repository_mapping_row_security.up.sql",
-			render: func() (string, error) { return RowSecurityRepositoryMappingSQL(repositoryMappingMigrationRegistry) },
-		},
-	} {
-		t.Run(stage.name, func(t *testing.T) {
-			rendered, err := stage.render()
-			if err != nil {
-				t.Fatal(err)
-			}
-			matchContentMigration(t, stage.path, rendered)
+	migrations, err := RowSecuritySettledDeliveryMigrations(deliveryMigrationRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapping, err := RowSecurityRepositoryMappingSQL(repositoryMappingMigrationRegistry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range append(migrations, RowSecurityMigration{Name: repositoryMappingRowSecurity, Up: mapping}) {
+		t.Run(migration.Name, func(t *testing.T) {
+			matchContentMigration(t, "migrations/"+migration.Name+".up.sql", migration.Up)
 		})
 	}
+}
+
+func settledDeliverySQL() (string, error) {
+	migrations, err := RowSecuritySettledDeliveryMigrations(deliveryMigrationRegistry)
+	var sql strings.Builder
+	for _, migration := range migrations {
+		sql.WriteString(migration.Up)
+	}
+	return sql.String(), err
 }
 
 func TestDeliveryRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
@@ -50,7 +49,7 @@ func TestDeliveryRowSecurityRenderingIgnoresLaterActivation(t *testing.T) {
 		{"content", RowSecurityContentSQL},
 		{"graph", RowSecurityGraphSQL},
 		{"live", RowSecurityLiveSQL},
-		{"delivery", func() (string, error) { return RowSecuritySettledDeliverySQL(deliveryMigrationRegistry) }},
+		{"delivery", settledDeliverySQL},
 		{"repository-mapping", func() (string, error) { return RowSecurityRepositoryMappingSQL(repositoryMappingMigrationRegistry) }},
 	}
 	render := func() []string {

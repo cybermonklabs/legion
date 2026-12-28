@@ -143,11 +143,12 @@ func (s *server) authorizeStoredGraphAddresses(w http.ResponseWriter, r *http.Re
 	if !s.callerMissesRows(r) {
 		return true
 	}
-	actor, _, ok := s.admittedCaller(w, r)
-	if !ok {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
 		return false
 	}
-	r, _, _, err := s.requestViewerOf(r)
+	r, _, _, err = s.requestViewerOf(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return false

@@ -1,8 +1,12 @@
 package delivery
 
-import "strings"
+import (
+	"strings"
 
-// ItemClaimSQL returns the additive SQL body for migration 20261226234600_pull_request_item_claims.up.sql.
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// ItemClaimSQL is the SQL of the claims in the stage that store.RowSecurityRepositoryItemMigrations renders.
 // It composes directly from the canonical attribution candidate/citation builders and shared GitHub
 // item-link matcher so database triggers, old-build writers, and raw writes apply the same claim
 // ranking and repository resolution as Go attribution.
@@ -19,34 +23,19 @@ func ItemClaimSQL() string {
 -- close, reopen and raw head deletion without changing pull_request_former_heads semantics.
 set local lock_timeout = '500ms';
 
-alter table public.pull_request_heads
-    add column item_claim_issue_keys text[],
-    add column item_claims_unread boolean,
-    add column item_own_claimed boolean,
-    add column item_words_unread boolean;
-
-alter table public.delivery_pull_requests
-    add column item_claim_issue_keys text[],
-    add column item_claims_unread boolean,
-    add column item_own_claimed boolean,
-    add column item_words_unread boolean;
-
-do $$
-begin
-    if exists (select from pg_roles where rolname = 'dispatch_reader') then
-        grant select (item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread) on public.pull_request_heads to dispatch_reader;
-        grant select (item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread) on public.delivery_pull_requests to dispatch_reader;
-    end if;
-end $$;
-
 create table public.pull_request_items (
     repo text not null,
+    -- GitHub PullRequest.number is a signed 32-bit GraphQL Int.
+    -- https://docs.github.com/en/graphql/reference/other#int
+    -- squawk-ignore prefer-bigint-over-int
     number integer not null,
     item_claim_issue_keys text[] not null default '{}',
     -- A row that is inserted without its claims must not read as one that nothing claims.
     item_claims_unread boolean not null default true,
     item_own_claimed boolean not null default false,
     item_words_unread boolean not null default false,
+    -- The keys that the words name and no issue has. An issue that is created later finds the pull request by them.
+    unfound_issue_keys text[] not null default '{}',
     own_issue_keys text[] not null default '{}',
     own_claims_unread boolean not null default false,
     own_words_unread boolean,
@@ -62,11 +51,14 @@ create table public.pull_request_items (
 );
 alter table only public.pull_request_items enable row level security;
 create policy dispatch_row_security on public.pull_request_items to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.pull_request_items using (not (select public.dispatch_request_role()));
+create policy dispatch_other_roles on public.pull_request_items using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke select, insert, update, delete on public.pull_request_items from dispatch_app;
 
 create table public.pull_request_item_heads (
     repo text not null,
+    -- GitHub PullRequest.number is a signed 32-bit GraphQL Int.
+    -- https://docs.github.com/en/graphql/reference/other#int
+    -- squawk-ignore prefer-bigint-over-int
     number integer not null,
     head_sha text not null,
     head_ref text not null default '',
@@ -79,7 +71,7 @@ create index pull_request_item_heads_repo_ref on public.pull_request_item_heads 
 create index pull_request_item_heads_read_via_ref on public.pull_request_item_heads (read_via, head_ref) where read_via <> '' and head_ref <> '';
 alter table only public.pull_request_item_heads enable row level security;
 create policy dispatch_row_security on public.pull_request_item_heads to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.pull_request_item_heads using (not (select public.dispatch_request_role()));
+create policy dispatch_other_roles on public.pull_request_item_heads using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke select, insert, update, delete on public.pull_request_item_heads from dispatch_app;
 
 ` + itemClaimMarksSQL() + `
@@ -108,10 +100,37 @@ from cited_held h
 $$;
 
 create or replace function public.pull_request_item_claims(p_repo text, p_number integer)
-returns table (issue_keys text[], unread boolean, own_claimed boolean, words_unread boolean)
+returns table (issue_keys text[], unread boolean, own_claimed boolean, words_unread boolean, unfound_issue_keys text[],
+    unlinked_addresses text[])
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 ` + pullRequestItemClaimsQuery(storedItemClaimSources("p_repo", "p_number")) + `
 $$;
+
+create or replace function public.settled_pull_request_item_claims(p_repo text, p_number integer)
+returns table (issue_keys text[], unread boolean, own_claimed boolean, words_unread boolean, unfound_issue_keys text[])
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+    v_unstored text[];
+    c record;
+begin
+    select * into c from public.pull_request_item_claims(p_repo, p_number);
+    v_unstored := array(
+        select unnest(c.unfound_issue_keys)
+        except
+        select unnest(i.unfound_issue_keys) from public.pull_request_items i where i.repo = p_repo and i.number = p_number
+    );
+    -- An issue that is being created finds a key that the item stores. It cannot find one that this transaction is about to
+    -- store, and a new link cannot find a cited address that it is about to store.
+    if v_unstored <> '{}' or c.unlinked_addresses <> '{}' then
+        ` + store.SharedValueLocksSQL("issues", "v_unstored") + `
+        ` + store.SharedValueLocksSQL("issue_external_links", "c.unlinked_addresses") + `
+        if exists (select from public.issues i where i.key = any(v_unstored))
+                or exists (select from public.issue_external_links l where lower(l.url) = any(c.unlinked_addresses)) then
+            select * into c from public.pull_request_item_claims(p_repo, p_number);
+        end if;
+    end if;
+    return query select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys;
+end $$;
 
 create or replace function public.refresh_pull_request_item_claims(p_repo text, p_number integer) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -121,12 +140,14 @@ declare
     v_unread boolean;
     v_own_claimed boolean;
     v_words_unread boolean;
+    v_unfound text[];
 begin
     if v_repo is null or v_repo = '' or p_number is null or p_number < 1 then
         return;
     end if;
-    select c.issue_keys, c.unread, c.own_claimed, c.words_unread into v_keys, v_unread, v_own_claimed, v_words_unread
-    from public.pull_request_item_claims(v_repo, p_number) c;
+    select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys
+    into v_keys, v_unread, v_own_claimed, v_words_unread, v_unfound
+    from public.settled_pull_request_item_claims(v_repo, p_number) c;
 
     update public.pull_request_heads h
     set item_claim_issue_keys = v_keys, item_claims_unread = v_unread,
@@ -134,6 +155,10 @@ begin
     where regexp_replace(lower(h.repo), '\.git$', '') = v_repo and h.number = p_number
         and (h.item_claim_issue_keys is distinct from v_keys or h.item_claims_unread is distinct from v_unread
             or h.item_own_claimed is distinct from v_own_claimed or h.item_words_unread is distinct from v_words_unread);
+
+    update public.pull_request_items i
+    set unfound_issue_keys = v_unfound
+    where i.repo = v_repo and i.number = p_number and i.unfound_issue_keys is distinct from v_unfound;
 
     update public.pull_request_items i
     set item_claim_issue_keys = v_keys, item_claims_unread = v_unread,
@@ -152,7 +177,10 @@ end $$;
 
 create or replace function public.fill_pull_request_item_claims(p_repo text, p_number integer) returns void
 language sql security definer set search_path = pg_catalog, public, pg_temp as $$
-select public.settle_pull_request_item_claim_marks(p_repo, p_number, '[{"head_sha": ""}]')
+-- The words of a stored head have been unread since its last event, however late the fill reaches it.
+select public.settle_pull_request_item_claim_marks(p_repo, p_number, jsonb_build_array(jsonb_build_object('head_sha', '',
+    'first_unread_at', coalesce((select min(h.event_at) from public.pull_request_heads h
+        where regexp_replace(lower(h.repo), '\.git$', '') = regexp_replace(lower(p_repo), '\.git$', '') and h.number = p_number), now()))))
 $$;
 
 ` + itemClaimMarksTriggersSQL() + `
@@ -163,7 +191,7 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 declare
     ignored constant text[] := array['updated_at', 'attribution_checked_at', 'facts_refused_at', 'attribution_tried_at',
         'attribution_gone_since', 'attribution_retry_after', 'deploy_id', 'deploy_merge_sha', 'deploy_attributed_at',
-        'project_key', 'owner', 'parties', 'target_project_key', 'target_project_keys', 'target_owner_required', 'target_parties',
+        'project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
         'copied_project_keys', 'copied_owner_required', 'copied_parties',
         'item_claim_issue_keys', 'item_claims_unread', 'item_own_claimed', 'item_words_unread', 'source_rule_required', 'words_unread'];
 begin
@@ -183,6 +211,7 @@ revoke all on function
     public.pull_request_item_pick(text, text[], text[], text[], text[], text, text[], text[], text[]),
     public.pull_request_item_cited_keys(text, text[]),
     public.pull_request_item_claims(text, integer),
+    public.settled_pull_request_item_claims(text, integer),
     public.refresh_pull_request_item_claims(text, integer),
     public.fill_pull_request_item_claims(text, integer),
     public.pull_request_heads_item_claims(),
@@ -201,7 +230,7 @@ from public, dispatch_app, dispatch_row_limited;
 	return b.String()
 }
 
-// ItemClaimDownSQL returns the rollback SQL body for migration 20261226234600_pull_request_item_claims.down.sql.
+// ItemClaimDownSQL is the reverse of ItemClaimSQL.
 func ItemClaimDownSQL() string {
 	return `set local lock_timeout = '500ms';
 
@@ -221,6 +250,7 @@ drop function if exists public.pull_request_items_admission(text[], integer[]);
 drop function if exists public.pull_request_item_current_claims(text, integer);
 drop function if exists public.pull_request_repository_named_unseen(text, text[]);
 drop function if exists public.refresh_pull_request_item_claims(text, integer);
+drop function if exists public.settled_pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_cited_keys(text, text[]);
 drop function if exists public.pull_request_item_pick(text, text[], text[], text[], text[], text, text[], text[], text[]);
@@ -230,7 +260,7 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 declare
     ignored constant text[] := array['updated_at', 'attribution_checked_at', 'facts_refused_at', 'attribution_tried_at',
         'attribution_gone_since', 'attribution_retry_after', 'deploy_id', 'deploy_merge_sha', 'deploy_attributed_at',
-        'project_key', 'owner', 'parties', 'target_project_key', 'target_project_keys', 'target_owner_required', 'target_parties',
+        'project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',
         'copied_project_keys', 'copied_owner_required', 'copied_parties'];
 begin
     if tg_op = 'INSERT' then
@@ -246,17 +276,32 @@ revoke all on function public.delivery_pull_requests_changed() from public;
 
 drop table if exists public.pull_request_item_heads;
 drop table if exists public.pull_request_items;
+`
+}
 
-alter table public.delivery_pull_requests
-    drop column if exists item_words_unread,
-    drop column if exists item_own_claimed,
-    drop column if exists item_claims_unread,
-    drop column if exists item_claim_issue_keys;
-
-alter table public.pull_request_heads
+// ItemClaimColumns is, for each table that keeps the claims of a pull request, the SQL that adds their columns and the SQL
+// that drops them.
+func ItemClaimColumns() (up, down map[string]string) {
+	up, down = map[string]string{}, map[string]string{}
+	for _, table := range []string{"delivery_pull_requests", "pull_request_heads"} {
+		up[table] = `alter table public.` + table + `
+    add column item_claim_issue_keys text[],
+    add column item_claims_unread boolean,
+    add column item_own_claimed boolean,
+    add column item_words_unread boolean;
+do $$
+begin
+    if exists (select from pg_roles where rolname = 'dispatch_reader') then
+        grant select (item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread) on public.` + table + ` to dispatch_reader;
+    end if;
+end $$;
+`
+		down[table] = `alter table public.` + table + `
     drop column if exists item_words_unread,
     drop column if exists item_own_claimed,
     drop column if exists item_claims_unread,
     drop column if exists item_claim_issue_keys;
 `
+	}
+	return up, down
 }

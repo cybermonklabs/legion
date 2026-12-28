@@ -4,7 +4,8 @@
 -- builds serve one database.
 --
 --   delivery_pull_requests.deploy_id, deploy_merge_sha, deploy_attributed_at
---                      the deploy that shipped the pull request, as pull_request_deploys holds it.
+--                      the deploy that shipped the pull request, as pull_request_deploys holds it, in the
+--                      columns of 20261225190403_delivery_pull_request_deploys.
 --                      delivery_fill_deploys copies the rows stored before this migration, in
 --                      batches that its caller commits, before a build that reads the columns serves.
 --   merge_bot_marks    one row for each repository and kind of marker: the last accepted judgement
@@ -34,14 +35,11 @@
 --
 -- The release before this one names its columns in every write and reads only the old tables, so it
 -- serves beside this one. The old tables stay; rolling back is an image rollback alone.
-lock table only delivery_pull_requests in access exclusive mode nowait;
-lock table only deploys, only pull_request_deploys, only merge_bot_judgements, only merge_bot_outcome_claims,
-    only merge_bot_staging_claims, only merge_bot_tree_claims, only merge_window_queues, only merge_bot_queue_reads
+lock table only delivery_pull_requests, only deploys, only pull_request_deploys, only merge_bot_judgements,
+    only merge_bot_outcome_claims, only merge_bot_staging_claims, only merge_bot_tree_claims, only merge_window_queues,
+    only merge_bot_queue_reads
 in share row exclusive mode nowait;
 alter table delivery_pull_requests
-    add column deploy_id bigint,
-    add column deploy_merge_sha text,
-    add column deploy_attributed_at timestamptz,
     add constraint delivery_pull_requests_deploy_id_fkey foreign key (deploy_id) references deploys (id) not valid;
 
 create table merge_bot_marks (
@@ -336,8 +334,6 @@ from public;
 do $$
 begin
     if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-        grant select (deploy_id, deploy_merge_sha, deploy_attributed_at)
-            on public.delivery_pull_requests to dispatch_reader;
         grant select (repo, kind, judgement, claimed_at, half_cursor_at, half_cursor_id, half_cursor_ordinal)
             on public.merge_bot_marks to dispatch_reader;
     end if;

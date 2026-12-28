@@ -1,6 +1,7 @@
 -- PostgreSQL checks EXECUTE on every function a plan names; a short circuit cannot hide private helpers.
 -- Endpoint policies now cover the source and stored copy, so the view needs no private viewer helper.
 -- Computing lookup keys behind OFFSET 0 leaves only plain-column comparisons below each row-security barrier.
+set local lock_timeout = '3s';
 create function public.dispatch_viewer_graph_node_recorded(p_kind text, p_id text) returns boolean
 language plpgsql stable parallel safe security invoker
 set search_path = pg_catalog, public, pg_temp

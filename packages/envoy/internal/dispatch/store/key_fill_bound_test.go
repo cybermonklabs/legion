@@ -141,8 +141,9 @@ func TestAKeyFillPlansItsStatementBeforeItsBound(t *testing.T) {
 	if err := walk(statement, keyFillStatement); err != nil {
 		t.Errorf("a walk whose plan takes longer than its bound: %v", err)
 	}
-	if err := walk("", statement); !ReadSQLState(err).Is("25P04") {
-		t.Errorf("a walk that plans inside its bound returned %v, want it to stop at the bound, or this case would not find the loss", err)
+	// 25P04 here would mean that no statement has a limit of its own, so that each overrun closes the connection.
+	if err := walk("", statement); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Errorf("a walk that plans inside its bound returned %v, want its statement cancelled at the bound, or this case would not find the loss", err)
 	}
 }
 
@@ -163,7 +164,7 @@ func TestAKeyFillLeavesItsConnectionAsItWas(t *testing.T) {
 				_, err := batch()
 				return false, errors.Join(err, stopped)
 			},
-			func(err error) bool { return errors.Is(err, stopped) && !ReadSQLState(err).Is("25P04") }},
+			func(err error) bool { return errors.Is(err, stopped) && !ReadSQLState(err).Is(keyFillRanOut...) }},
 		{"refused", `select 1 / (1 - least(count(*), 1)) from planned_fill where ctid >= $1::text::tid and ctid < $2::text::tid`, nil,
 			func(err error) bool { return ReadSQLState(err).Is(pgerrcode.DivisionByZero) }},
 	} {

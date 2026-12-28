@@ -9,9 +9,10 @@ import (
 )
 
 const (
-	repositoryEventColumns  = "20261227143600_repository_event_columns"
-	repositoryEventSecurity = "20261227143700_repository_event_security"
-	repositoryEventPolicy   = "20261227143701_repository_event_policy"
+	repositoryEventColumns   = "20261227143600_repository_event_columns"
+	repositoryEventFunctions = "20261227143659_repository_event_security_functions"
+	repositoryEventSecurity  = "20261227143700_repository_event_security"
+	repositoryEventPolicy    = "20261227143701_repository_event_policy"
 )
 
 // repositoryRowRegistry is the registry that the stage of the repositories' rows installs, before the events that copy
@@ -73,7 +74,7 @@ func configureRepositoryEvents(classes RowSecurityList) {
 	events.Targets = append(slices.Clone(events.Targets), written, recorded, pullRequest, lent)
 	events.SourceRule, events.Repository = true, eventRepository
 	events.SourceRuleFor = eventOfType(append([]string{"merge_window.stack_lending_changed"}, repositoryCopyKinds...)...)
-	events.EveryProjectWhen = groupRecorded
+	events.EveryProjectWhen = "(" + events.EveryProjectWhen + ") or " + groupRecorded
 	events.PullRequests = "case when " + eventOfType(pullRequestEventTypes...) + " then jsonb_build_array(t.payload -> 'number') when " +
 		lendingChanged + " then " + lendingPullRequests + " else '[]'::jsonb end"
 	events.EveryProjectStops = "the expiry of a role's copy takes its targets from its event alone, and the note of an undelivered event has " +
@@ -97,7 +98,7 @@ func repositoryEventIndexes() []repositoryEventIndex {
 
 const repositoryEventColumnsHeader = `-- An event that copies a row about a GitHub repository stores the source rule of that row, and every other event holds
 -- null in both columns. They have no default: the statement rewrites no event, and an earlier build writes without them.
-set local lock_timeout = '500ms';
+set local lock_timeout = '3s';
 `
 
 const repositoryEventSecurityHeader = `-- The stamp of an event that copies a row about a GitHub repository takes that row's targets and source rule, and the
@@ -107,7 +108,7 @@ set local lock_timeout = '500ms';
 
 const repositoryEventPolicyHeader = `-- A request reads an event that copies a row about a GitHub repository where it sees the event's own project and may read
 -- that row. The rule of every other event is what it was, and runs neither of the two repository functions.
-set local lock_timeout = '500ms';
+set local lock_timeout = '3s';
 `
 
 // RowSecurityRepositoryEventMigrations renders, above the stage of the repositories' rows and in installation order, how
@@ -117,7 +118,6 @@ func RowSecurityRepositoryEventMigrations() ([]RowSecurityMigration, error) {
 }
 
 func rowSecurityRepositoryEventMigrations(files fs.FS) ([]RowSecurityMigration, error) {
-	const locked = "lock table only public.events in access exclusive mode nowait;\n"
 	installed, _, err := installedObjects(files, repositoryEventColumns)
 	if err != nil {
 		return nil, err
@@ -129,7 +129,7 @@ func rowSecurityRepositoryEventMigrations(files fs.FS) ([]RowSecurityMigration, 
 	changed, restored := changedObjects(names, texts, installed)
 	policy := func(classes RowSecurityList) (string, error) {
 		predicate, err := RowSecurityPredicate(classes, "events", "", requestRowViewer)
-		return locked + "alter policy " + RowSecurityPolicyName + " on public.events using (" + predicate + ") with check (" + predicate + ");\n", err
+		return "alter policy " + RowSecurityPolicyName + " on public.events using (" + predicate + ") with check (" + predicate + ");\n", err
 	}
 	before, err := policy(repositoryRowRegistry)
 	if err != nil {
@@ -152,9 +152,9 @@ func rowSecurityRepositoryEventMigrations(files fs.FS) ([]RowSecurityMigration, 
 	}
 	migrations := []RowSecurityMigration{{
 		Name: repositoryEventColumns,
-		Up: repositoryEventColumnsHeader + locked + "alter table public.events " + strings.Join(added, ", ") + ";\n" +
+		Up: repositoryEventColumnsHeader + "alter table public.events " + strings.Join(added, ", ") + ";\n" +
 			readerColumnGrantsSQL("    grant select ("+strings.Join(readable, ", ")+") on public.events to dispatch_reader;\n"),
-		Down: "set local lock_timeout = '500ms';\n" + locked + "alter table public.events " + strings.Join(dropped, ", ") + ";\n",
+		Down: "set local lock_timeout = '3s';\n" + "alter table public.events " + strings.Join(dropped, ", ") + ";\n",
 	}}
 	for _, index := range repositoryEventIndexes() {
 		migrations = append(migrations, RowSecurityMigration{
@@ -164,13 +164,10 @@ func rowSecurityRepositoryEventMigrations(files fs.FS) ([]RowSecurityMigration, 
 			Down: "drop index concurrently if exists public." + index.name + ";\n",
 		})
 	}
+	migrations = append(migrations, stampMigrations(repositoryEventFunctions, repositoryEventSecurity, repositoryEventSecurityHeader, changed, restored)...)
 	return append(migrations, RowSecurityMigration{
-		Name: repositoryEventSecurity,
-		Up:   repositoryEventSecurityHeader + changed,
-		Down: "set local lock_timeout = '500ms';\n" + restored,
-	}, RowSecurityMigration{
 		Name: repositoryEventPolicy,
 		Up:   repositoryEventPolicyHeader + after,
-		Down: "set local lock_timeout = '500ms';\n" + before,
+		Down: "set local lock_timeout = '3s';\n" + before,
 	}), nil
 }
