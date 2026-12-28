@@ -1541,17 +1541,24 @@ func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
 	}
 }
 
+// state reads the daemon's state. The state route answers 503 "state changed while reading" when a write lands
+// during each of its reads (api/state_route.go readSnapshot); that answer asks for another read, so state reads again.
 func (d *daemon) state() api.State {
 	d.t.Helper()
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		d.t.Fatalf("GET the state = %d; body %s", status, body)
-	}
-	var state api.State
-	if err := json.Unmarshal(body, &state); err != nil {
-		d.t.Fatalf("decode the state %s: %v", body, err)
-	}
-	return state
+	return testwait.Until(d.t, "a read of the state that no change cut short", func() (api.State, bool) {
+		status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
+		if status == http.StatusServiceUnavailable && strings.TrimSpace(string(body)) == stateChangedWhileReading {
+			return api.State{}, false
+		}
+		if status != http.StatusOK {
+			d.t.Fatalf("GET the state = %d; body %s", status, body)
+		}
+		var state api.State
+		if err := json.Unmarshal(body, &state); err != nil {
+			d.t.Fatalf("decode the state %s: %v", body, err)
+		}
+		return state, true
+	})
 }
 
 func (d *daemon) claims() []api.OperatorClaim {
@@ -2044,6 +2051,7 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 	var once sync.Once
 	var readsMu sync.Mutex
 	var reads []string
+	var workflowReads int
 	const viewTitle = "The title Dispatch shows now"
 	// Dispatch's view of the moved issue: the move left it at todo at revision 2. The grant fence's admission check
 	// (dispatch.HTTPClient.CheckIssueAdmission) moves it to in_progress at the next revision, as envoy's issue PATCH
@@ -2095,6 +2103,9 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 				return
 			}
 			if r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+key+"/workflow" {
+				readsMu.Lock()
+				workflowReads++
+				readsMu.Unlock()
 				status, seq := view()
 				w.Header().Set("Content-Type", "application/json")
 				if err := json.NewEncoder(w).Encode(map[string]any{"issue": key, "project": project, "revision": seq,
@@ -2179,10 +2190,16 @@ func TestAnIssueMovedWhileBootListsIsStillAdmitted(t *testing.T) {
 		return state.Admission.Active, slices.Contains(state.Admission.Active, key)
 	})
 	readsMu.Lock()
-	read := slices.Clone(reads)
+	read, readWorkflow := slices.Clone(reads), workflowReads
 	readsMu.Unlock()
-	if !slices.Equal(read, []string{"9015"}) {
-		t.Fatalf("the reads of %s's events by id = %v, want one, of the delivered event 9015, and none for the issue view", key, read)
+	// Native task admission (00e95d382e8, edcb94e6) admits from Dispatch's workflow of the issue. It reads a delivered
+	// event back by its id only for a priority hint, so the admission must read the workflow, and an event read may
+	// name only the delivered event 9015: the issue view's revision is no event id.
+	if readWorkflow == 0 {
+		t.Fatalf("admission held %s without a read of Dispatch's workflow of it", key)
+	}
+	if slices.ContainsFunc(read, func(id string) bool { return id != "9015" }) {
+		t.Fatalf("the reads of %s's events by id = %v, want none but of the delivered event 9015, and none for the issue view", key, read)
 	}
 	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {

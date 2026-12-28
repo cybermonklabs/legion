@@ -114,21 +114,26 @@ type stateAnswer struct {
 func (r *p0StartLive) fetchState() *stateAnswer {
 	t := r.t
 	t.Helper()
-	status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET the state = %d %s, want 200", status, body)
-	}
-	var served struct {
-		Admission json.RawMessage `json:"admission"`
-	}
-	if err := json.Unmarshal(body, &served); err != nil {
-		t.Fatalf("decode the state %s: %v", body, err)
-	}
-	answer := &stateAnswer{admission: served.Admission}
-	if err := json.Unmarshal(body, &answer.state); err != nil {
-		t.Fatalf("decode the state %s: %v", body, err)
-	}
-	return answer
+	return testwait.Until(t, "a read of the state that no change cut short", func() (*stateAnswer, bool) {
+		status, body := r.d.request(http.MethodGet, "/legion/v1/state", nil, true)
+		if status == http.StatusServiceUnavailable && strings.TrimSpace(string(body)) == stateChangedWhileReading {
+			return nil, false
+		}
+		if status != http.StatusOK {
+			t.Fatalf("GET the state = %d %s, want 200", status, body)
+		}
+		var served struct {
+			Admission json.RawMessage `json:"admission"`
+		}
+		if err := json.Unmarshal(body, &served); err != nil {
+			t.Fatalf("decode the state %s: %v", body, err)
+		}
+		answer := &stateAnswer{admission: served.Admission}
+		if err := json.Unmarshal(body, &answer.state); err != nil {
+			t.Fatalf("decode the state %s: %v", body, err)
+		}
+		return answer, true
+	})
 }
 
 func (r *p0StartLive) quote(what string, answer *stateAnswer) {
