@@ -146,7 +146,7 @@ func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 		const kept = "Continue. Reason: the launch that failed was working this."
 		rig := newOneStartRig(t)
 		machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
-			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
+			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued})
 		if err != nil {
 			t.Fatalf("create the implementer claim: %v", err)
 		}
@@ -180,7 +180,7 @@ func TestOneStartRowDoesTheWholeStart(t *testing.T) {
 		rig := newOneStartRig(t)
 		machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
-			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, "")
+			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"})
 		if err != nil {
 			t.Fatalf("create the implementer claim: %v", err)
 		}

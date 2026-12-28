@@ -19,7 +19,7 @@ Run it on a Linux host rather than a GKE Autopilot Job, whose policy disallows p
 The pods run the worker image of the checkout's own commit, since the image's `legion` runs each
 pod's `workspace-init`:
 Set `LEGION_E2E_IMAGE` to the image by digest or leave it unset to use [the registry lookup](./lib/kind-sandbox.md#libkind-sandboxsh).
-If the image is absent, dispatch `worker-image-build.yaml` on a ref at that commit.
+If the image is absent, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
 The driver's `legion.yaml` reserves little for the pods (`sharedCloneLiveResources`,
 `internal/daemon/shared_clone_kind_test.go`), so two issue pods and the repository cache fit on one
 node of a hosted runner.
@@ -33,7 +33,7 @@ node of a hosted runner.
 |`provision`|each pod has one `workspace-init=0` init-container status|
 |`no-feed`|each pod lacks `/legion/feed`, and no container mounts that path|
 |`refs`|outside `refs/jj/`, each pod's clone has its issue's `refs/heads/legion/CLONE-<n>`, `refs/heads/master`, `refs/remotes/origin/HEAD` and `refs/remotes/origin/master` alone, so no tag|
-|`clone-config`|the clone has narrow default-and-issue refspecs, `--no-tags`, `gc.auto=0`, `maintenance.auto=false` and jj's `remotes.origin.fetch-tags=~*`|
+|`clone-config`|the clone has narrow default-and-issue refspecs, `--no-tags` and jj's `remotes.origin.fetch-tags=~*`. Neither fresh clone has direct local overrides for `gc.auto` or `maintenance.auto`.|
 |`gvisor-kernel`|the `roles` container's kernel is gVisor's|
 |`fsck`|`git fsck --connectivity-only --no-dangling` of the clone passes|
 |`keep-refs-packed`|in the first pod, no ref under the clone's `refs/jj` is loose after the launcher's first pass, whose `launcher: packed the refs under refs/jj` line the log holds (a loose ref is a regular file whose name neither begins with a dot nor ends in `.lock`, as the launcher counts them, so the `refs/jj/keep/.keep` it writes before each pack is not one); 500 refs written loose under `refs/jj/check-e2e/` (as uid 1000, the launcher's and the roles' uid) are fewer than 64 loose within 150 s, with a new such line, and `for-each-ref` lists them at their commit; three timed `git for-each-ref --format='%(refname)'` runs and the `/legion` mount are noted, then the refs are deleted|

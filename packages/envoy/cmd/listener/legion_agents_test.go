@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/pace"
 )
 
 type legionListener struct {
@@ -178,6 +180,91 @@ func TestLegionAgentBatchRouteRecordsEveryEntry(t *testing.T) {
 	if got := legionIDs(t, l.want(t, http.StatusOK, http.MethodGet, "/v1/legion/agents/roles/legion-infra-infra-449-reviewer", "")); !slices.Equal(got, []string{"ses-other"}) {
 		t.Fatalf("INFRA-449's reviewers = %v", got)
 	}
+
+	const mixed = `{"entries":[
+		{
+			"session_id":"ses-history",
+			"legion_project":"sjawharlegion",
+			"issue":"LEGION-7",
+			"role":"tester",
+			"role_token":"legion-sjawharlegion-legion-7-tester",
+			"title":"Legion tester · LEGION-7",
+			"harness":"omp",
+			"started_at":"2026-10-20T09:00:00.000Z"
+		},
+		{
+			"session_id":"ses-claude",
+			"legion_project":"sjawharlegion",
+			"issue":"LEGION-7",
+			"role":"reviewer",
+			"role_token":"legion-sjawharlegion-legion-7-reviewer",
+			"title":"Legion reviewer · LEGION-7",
+			"harness":"claude",
+			"started_at":"2026-10-20T09:05:00.000Z"
+		},
+		{
+			"session_id":"019a2e51-f158-78d3-8cce-c93ee37ddc8e",
+			"legion_project":"sjawharlegion",
+			"issue":"LEGION-7",
+			"role":"implementer",
+			"role_token":"legion-sjawharlegion-legion-7-implementer-2",
+			"title":"Legion implementer · LEGION-7",
+			"harness":"codex",
+			"started_at":"2026-10-26T12:00:00.000Z"
+		}
+	]}`
+
+	t.Run("refuses_unsupported_harness_without_writes", func(t *testing.T) {
+		lastSequence := func() uint64 {
+			t.Helper()
+			info, err := l.deps.client.JS().StreamInfo("KV_"+bus.LegionAgentBucket, natsgo.Context(testwait.Context(t)))
+			if err != nil {
+				t.Fatalf("read the legion agent registry stream: %v", err)
+			}
+			return info.State.LastSeq
+		}
+		before := lastSequence()
+		if before == 0 {
+			t.Fatal("the registry stream has no sequence after the accepted batch")
+		}
+		bad := strings.Replace(mixed, `"harness":"codex"`, `"harness":"unsupported-harness"`, 1)
+		body := l.want(t, http.StatusBadRequest, http.MethodPut, "/v1/legion/agents", bad)
+		refusal := decodeLegion[struct{ Error string }](t, body)
+		if !strings.Contains(refusal.Error, "entries[2]:") || !strings.Contains(refusal.Error, `harness "unsupported-harness"`) {
+			t.Errorf("batch refusal = %s, want it to identify entries[2] and its unsupported harness", body)
+		}
+		if after := lastSequence(); after != before {
+			t.Fatalf("the refused batch advanced the registry stream from %d to %d", before, after)
+		}
+	})
+
+	t.Run("preserves_mixed_harness_entries", func(t *testing.T) {
+		type batch struct{ Entries []legionAnswer }
+		want := decodeLegion[batch](t, mixed)
+		stored := decodeLegion[batch](t, l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents", mixed))
+		if len(stored.Entries) != len(want.Entries) {
+			t.Fatalf("batch answer = %#v, want %d entries", stored.Entries, len(want.Entries))
+		}
+
+		listed := decodeLegion[batch](t, l.want(t, http.StatusOK, http.MethodGet, "/v1/legion/agents?issue=LEGION-7", ""))
+		if len(listed.Entries) != len(want.Entries) {
+			t.Fatalf("LEGION-7 registry = %#v, want %d entries", listed.Entries, len(want.Entries))
+		}
+		bySession := make(map[string]legionAnswer, len(listed.Entries))
+		for _, entry := range listed.Entries {
+			bySession[entry.SessionID] = entry
+		}
+		for i, expected := range want.Entries {
+			entry := stored.Entries[i]
+			expected.RecordedAt = entry.RecordedAt
+			if entry.RecordedAt == "" || entry != expected {
+				t.Fatalf("batch entry %d = %#v, want %#v with a recording time", i, entry, expected)
+			}
+			if got := bySession[entry.SessionID]; got != entry {
+				t.Fatalf("registry entry for %s = %#v, want the batch answer %#v", entry.SessionID, got, entry)
+			}
+		}
+	})
 }
 
 // If this test fails because it is brittle, delete it.
@@ -613,6 +700,55 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 	})
 	l.want(t, http.StatusOK, http.MethodGet, "/v1/legion/agents?issue=INFRA-448", "")
 	l.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/ses-tester", legionEntry("ses-tester", "INFRA-448", "tester", "2026-10-26T03:15:00Z"))
+}
+
+func TestTheAgentRegistryNamesAMissingBucketAgainEachMinute(t *testing.T) {
+	t.Parallel()
+	const watched = 5 * time.Minute
+	for _, row := range []struct {
+		name    string
+		cause   error
+		repeats bool
+	}{
+		{"a missing bucket", natsgo.ErrBucketNotFound, true},
+		{"a refused open, which is no missing bucket", natsgo.ErrPermissionViolation, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				logs := &lockedBuffer{}
+				start := time.Now()
+				var named []time.Duration
+				lines := func() int { return strings.Count(logs.String(), "legion agent registry unavailable") }
+				registry := startLegionAgentRegistry(nil, logging.NewWithWriter("test", logs), func(context.Context, *natsgo.Conn) (*legionagents.Store, error) {
+					return nil, row.cause
+				}, legionAgentRetryFirstWait, legionAgentRetryMaxWait)
+				defer registry.stop()
+				for written := 0; time.Since(start) <= watched; synctest.Sleep(time.Second) {
+					if got := lines(); got > written {
+						written = got
+						named = append(named, time.Since(start))
+					}
+				}
+				if !row.repeats {
+					if !slices.Equal(named, []time.Duration{0}) {
+						t.Fatalf("the registry named the refusal at %v, want once, at its first open", named)
+					}
+					return
+				}
+				last := time.Duration(0)
+				for _, at := range append(named, watched) {
+					if at-last > pace.MissingStoreLine {
+						t.Fatalf("the registry named the missing bucket at %v over %s, want no two lines further apart than %s", named, watched, pace.MissingStoreLine)
+					}
+					last = at
+				}
+				if most := int(2*watched/pace.MissingStoreLine) + 1; len(named) == 0 || named[0] != 0 || len(named) > most {
+					t.Fatalf("the registry named the missing bucket at %v, want its first line at its first open and at most %d lines", named, most)
+				}
+			})
+		})
+	}
 }
 
 func TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay(t *testing.T) {

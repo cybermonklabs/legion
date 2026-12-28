@@ -1,6 +1,7 @@
 package oauthwire
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -25,6 +26,7 @@ const (
 	ScopeApprove                   = "approve"
 	ScopePerson                    = "person"
 	ScopeResults                   = "results"
+	ScopeDeploys                   = "deploys"
 	ScopeP0                        = "p0"
 	ScopeSettings                  = "settings"
 	ScopeIssueCreate               = "issue-create"
@@ -39,6 +41,7 @@ const (
 	ApproveRequestRefused          = "refused"
 	ApproveRequestExpired          = "expired"
 	ExtraDispatchScopes            = "dispatch_scopes"
+	ExtraAuthority                 = "authority"
 	ExchangeClientID               = "dispatch-token-exchange"
 	FormSession                    = "session"
 	FormLauncherCredential         = "launcher_credential"
@@ -117,6 +120,7 @@ const (
 	ProjectScopeNone       = "none"
 	ProjectScopeResults    = "results"
 	ProjectScopePublic     = "public"
+	ProjectScopeDeploys    = "deploys"
 	ProjectScopeReadNamed  = "read-named"
 	ProjectScopeReadPerson = "read-person"
 	ProjectScopeReadNone   = "read-none"
@@ -127,10 +131,6 @@ var ConsentableScopes = contracts.DispatchSignInScopes
 
 func Consentable(word string) bool {
 	return slices.Contains(ConsentableScopes, word)
-}
-
-func ConsentedPrincipal(person, signIn string) string {
-	return "consented:" + person + ":" + signIn
 }
 
 func DeviceScope(raw string) (string, bool) {
@@ -329,6 +329,10 @@ const NotHeldUntilPassed int64 = 1
 
 const MaxValidFor = 8 * time.Second
 
+// ValidForSkew is how long before a token's expiry the broker stops counting an introspection
+// answer's validity (Introspection.ValidFor): an answer holds no later than exp less ValidForSkew.
+const ValidForSkew = time.Second
+
 // Introspection is what the broker knows about one of its access tokens: the RFC 7662 answer the
 // broker's introspection route serialises and a resource server reads a presented token back
 // through (internal/ciphertoken). The broker's tokens are opaque, so everything here comes from
@@ -351,6 +355,12 @@ type Introspection struct {
 	Act *Actor `json:"act,omitempty"`
 	// Session is the session the token's writes are recorded as.
 	Session string `json:"session,omitempty"`
+	// ActorUID identifies the actor that holds the binding, absent for other credentials.
+	ActorUID string `json:"actor_uid,omitempty"`
+	// Owner is the configured name of the service that registered the actor's key.
+	Owner string `json:"owner,omitempty"`
+	// BindingGeneration identifies which key registration for the session minted the token.
+	BindingGeneration int64 `json:"binding_generation,omitempty"`
 	// Person is the person the session acts for.
 	Person string `json:"person,omitempty"`
 	// PersonPod marks a token exchanged from a person's pod.
@@ -494,6 +504,11 @@ type Introspection struct {
 	// It is what makes a stolen token useless: whoever reads this answer checks the caller's
 	// proof against it.
 	Thumbprint string `json:"jkt,omitempty"`
+	// Authority is the token's authority, with the values that the answer of the token's trade
+	// carried. The writer of the answer may escape a character of it, so a reader takes its values
+	// and not the one text of native.EncodeTokenAnswer. It is absent for a machine login's own token,
+	// which no exchange decided, and in every answer of a broker built before the member.
+	Authority json.RawMessage `json:"authority,omitempty"`
 }
 
 // MaxIntrospectionBatchTokens is the most tokens one batch introspection (POST

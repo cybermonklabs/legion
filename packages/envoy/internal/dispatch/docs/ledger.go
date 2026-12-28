@@ -38,6 +38,7 @@ type Ledger struct {
 	wholeTexts      map[string]wholeText
 	owedSettlements []string
 	announced       []ledgerAnnouncement
+	roomSyncSends   map[string]int
 	flushes         []*RoomFlush
 	removals        map[string]map[string]heldRemoval
 	// kept for one release: decisions-step
@@ -61,6 +62,7 @@ type Ledger struct {
 	askParts     map[string]refs.ItemIndex
 	askBlocks    map[string]map[string]model.Ask
 	owedAuthors  map[string]map[string]model.Actor
+	owedRows     map[string]queuedOwedRow
 	askAuthors   map[string]map[string]model.Actor
 	restored     []string
 	settledAsks  map[string]asks.Settled
@@ -291,6 +293,22 @@ func (l *Ledger) queuedAuthors(artifactID string, authors []pendingAuthor) {
 	}
 	for _, author := range authors {
 		mergeAuthor(owed, author.actor)
+	}
+}
+
+func (l *Ledger) queuedOwedRows(rooms []string, lastActor *model.Actor, setLastActor bool, person *model.Actor, setPerson bool) {
+	if l.owedRows == nil {
+		l.owedRows = make(map[string]queuedOwedRow, len(rooms))
+	}
+	for _, room := range rooms {
+		row := l.owedRows[room]
+		if setLastActor {
+			row.sourceSet, row.source = true, lastActor
+		}
+		if setPerson {
+			row.personSet, row.person = true, person
+		}
+		l.owedRows[room] = row
 	}
 }
 
@@ -661,6 +679,8 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 		heads = append(heads, int64(announced.head))
 	}
 	l.announced = nil
+	l.noteRoomSyncSends(documentHeadChannel, len(rooms))
+	l.noteRoomSyncSends(documentChangedChannel, len(rooms))
 	return writeExec(ctx, l.tx, "announce the documents the transaction appended to", `
 		select `+announceDocumentHead("announced.room", "announced.head", "$3::text")+`
 		from unnest($1::text[], $2::bigint[]) with ordinality as announced(room, head, position)
@@ -800,6 +820,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 		}
 	}
 	l.noteAppended()
+	l.countRoomSyncSends()
 	l.flushes = nil
 	l.creditRooms()
 	return nil
@@ -827,6 +848,13 @@ func (l *Ledger) noteAppended() {
 			l.service.noteStoredUpdates(flush.room, int64(appended[len(appended)-1]))
 		}
 	}
+}
+
+func (l *Ledger) countRoomSyncSends() {
+	for channel, sent := range l.roomSyncSends {
+		countRoomSyncSends(l.service.metered.syncSends, channel, sent)
+	}
+	l.roomSyncSends = nil
 }
 
 func (l *Ledger) takeRoomCursors() {
@@ -923,6 +951,7 @@ func (l *Ledger) Discard() {
 	l.askParts = nil
 	l.askBlocks = nil
 	l.owedAuthors = nil
+	l.owedRows = nil
 	l.askAuthors = nil
 	l.anchors = nil
 	l.approvals = nil

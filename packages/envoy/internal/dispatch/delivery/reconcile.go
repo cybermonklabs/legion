@@ -59,6 +59,7 @@ type Reconcile struct {
 	clock             reconcileClock
 	parentReadEvery   time.Duration
 	buildCommit       string
+	warnedRuns        map[warnedProductionRun]struct{}
 	log               *slog.Logger
 }
 
@@ -117,7 +118,7 @@ func (r *Reconcile) FirstPassAtStart() *Reconcile {
 // TickEvery makes Run tick on interval rather than ReconcileInterval, for an end-to-end test
 // whose window is seconds rather than minutes (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL, under
 // the test hooks). A non-positive interval leaves the default in place. A deployment never sets
-// it: five minutes is what the Delivery page's freshness row promises.
+// it.
 func (r *Reconcile) TickEvery(interval time.Duration) *Reconcile {
 	r.interval = interval
 	return r
@@ -190,7 +191,7 @@ func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 }
 
 func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time.Time) {
-	duty.Exclusive(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
+	duty.ExclusiveFenced(ctx, nil, leases, deliveryReconcileLease, due, duty.LeasePeriod(r.tickInterval()), r.runOnce)
 }
 
 func (r *Reconcile) runOnce(ctx context.Context) {
@@ -293,6 +294,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)
 	}
+	record("warn of deploy runs that count as no deploy", r.warnOfRunsThatCountAsNoDeploy(ctx, settings, now))
 	recordRead("attribute merged pull requests to deploys", r.reconcileDeployAttribution(ctx))
 	if written, err := RecordDeployedEvents(ctx, r.pool, settings, r.events); err != nil {
 		record("record issue.deployed events", err)
@@ -624,7 +626,7 @@ func (r *Reconcile) reconcileChecksWorkflow(ctx context.Context, owner, repo str
 		return nil
 	}
 
-	if listErr := ListWorkflowRuns(ctx, r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, nil, visit); listErr != nil {
+	if listErr := ListWorkflowRuns(githubapp.Unconditional(ctx), r.clock, r.github, owner, repo, workflowPath, since, until, runsWindow, githubapp.WorkflowRunsPageSize, nil, visit); listErr != nil {
 		return fmt.Errorf("list PR-checks workflow runs: %w", listErr)
 	}
 	if len(failures) > 0 {
@@ -645,6 +647,9 @@ func (r *Reconcile) storeListedCheckRun(ctx context.Context, owner, repo, repoFu
 			reads.skipped++
 		}
 		return nil
+	}
+	if superseded, err := runSuperseded(ctx, r.pool, repoFull, run.RunID, run.RunAttempt); err != nil || superseded {
+		return err
 	}
 	if reads != nil {
 		reads.read++

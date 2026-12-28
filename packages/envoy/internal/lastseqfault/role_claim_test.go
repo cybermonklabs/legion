@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// faultRole is the role both sessions claim. A role names its claim's key in the role bucket
-// (store.Registry.SetRoleWithPrevious writes the claim at the role itself).
 const faultRole = "lastseq-fault-role"
 
 // Row A4: two sessions claim one role the way POST /v1/roles/set claims it when it read the role
@@ -49,7 +47,6 @@ func TestLastSeqFaultTheRoleClaimBeforeLanding(t *testing.T) {
 	lastseqfault.Run(t, roleClaimCase(lastseqfault.BeforeLanding))
 }
 
-// roleClaimCase is row A4's case in shape.
 func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 	noRead := ""
 	if shape == lastseqfault.BeforeLanding {
@@ -97,8 +94,6 @@ func roleClaimCase(shape lastseqfault.Shape) lastseqfault.Case {
 	}
 }
 
-// roleClaimExpect is what A4's planted controls show where it is not the default, by shape. A4's
-// harm of Envoy's code, the first claim lost under the second's write, is in asks.Declared.
 var roleClaimExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault.Expectation{
 	lastseqfault.AfterLanding: {
 		{Fault: lastseqfault.Transient, Variant: lastseqfault.PlantedNoGate}: {
@@ -107,8 +102,6 @@ var roleClaimExpect = map[lastseqfault.Shape]map[lastseqfault.Trial]lastseqfault
 	},
 }
 
-// readClaims reads faultRole's claim through each contender's registry, and answers each reading,
-// naming the contender whose session the claim names.
 func readClaims(ctx context.Context, registries map[string]*store.Registry, contenders ...*lastseqfault.Contender) []lastseqfault.Reading {
 	sessions := map[string]string{}
 	for _, who := range contenders {
@@ -130,11 +123,8 @@ func readClaims(ctx context.Context, registries map[string]*store.Registry, cont
 	return readings
 }
 
-// sessionOf is the session a contender's connection name names.
 func sessionOf(name string) string { return name[len("lastseqfault-"):] }
 
-// claimant is session's claim of faultRole, through a registry of its own on a connection to the
-// rig's member for contender n, and that registry.
 func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*lastseqfault.Contender, *store.Registry) {
 	t.Helper()
 	name := "lastseqfault-" + session
@@ -145,26 +135,32 @@ func claimant(t *testing.T, rig *lastseqfault.Rig, n int, session string) (*last
 	}
 	t.Cleanup(reg.StopWatch)
 	machine := "machine-" + session
+	instance := "instance-" + session
 	unclaimed := uint64(0)
 	return &lastseqfault.Contender{
 		Name: name,
-		Write: func(ctx context.Context) error {
+		SendDeadline: func(start, deadline time.Time) time.Time {
+			return store.ClaimTriesDeadline(deadline, start).Add(-bus.NoStreamMargin)
+		},
+		MayDecline: true,
+		Write: func(ctx context.Context, _ func()) error {
 			_, _, err := reg.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
-				SessionID:       session,
-				MachineID:       machine,
-				Role:            faultRole,
-				Soft:            true,
-				IfClaimRevision: &unclaimed,
+				SessionID:        session,
+				MachineID:        machine,
+				ClientInstanceID: instance,
+				Role:             faultRole,
+				Soft:             true,
+				IfClaimRevision:  &unclaimed,
 			})
 			return err
 		},
 		Owns: func(data []byte) bool {
 			claim, err := store.DecodeRoleClaim(data)
-			return err == nil && claim.HolderSessionID == session
+			return err == nil && claim.HeldByClaimant(session, instance)
 		},
 		Gate: func(ctx context.Context) (bool, string) {
 			record := store.Interest{SessionID: session, MachineID: machine, Topics: []string{contracts.RoleTopicPrefix + faultRole}}
-			renewal, err := reg.RenewRoleClaims(ctx, session, "", record, time.Now().UnixMilli(), nil, nil, nil)
+			renewal, err := reg.RenewRoleClaims(ctx, session, instance, record, time.Now().UnixMilli(), nil, store.HolderStatement{})
 			switch {
 			case err != nil:
 				return false, "its renewal failed: " + err.Error()

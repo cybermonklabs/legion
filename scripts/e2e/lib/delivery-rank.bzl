@@ -7,7 +7,7 @@ _DISPATCH = "//packages/envoy/cmd/dispatch:dispatch_test_plain"
 _LEGION = "//packages/daemon/cmd/legion:legion"
 _CODEX = "//packages/claude-envoy:built"
 _CLIENT_DRIVER = "//packages/claude-envoy:delivery_rank_clients_bundle"
-_CLIENT_CLI = "//packages/envoy-client:dispatch_cli_bundle"
+_CLIENT_CLI = "//plugins/pi-dispatch:dispatch_cli_bundle"
 
 _STEPS = {
     "admission": "c-one-order-admission",
@@ -48,7 +48,7 @@ def delivery_rank_tests():
             env = env,
             services = ["postgres", "nats_jetstream"],
             test = ":e2e/delivery-rank.sh",
-            tools = tools,
+            tools = tools + ["loopback_libpq"],
         )
 
     native.test_suite(

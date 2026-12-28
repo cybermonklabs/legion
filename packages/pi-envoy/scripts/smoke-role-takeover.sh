@@ -122,15 +122,17 @@ required=(bun curl jq)
 for tool in "${required[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || refuse "${tool} is required"
 done
-for driver in listener-proxy.ts omp-client.ts host-stub.ts claude-client.ts kv-watch.ts; do
+for driver in listener-proxy.ts omp-client.ts claude-client.ts kv-watch.ts; do
   [[ -r "${drivers}/${driver}" ]] || refuse "${drivers}/${driver} is not readable"
 done
+[[ -r "${repo_root}/packages/pi-shared/test/host-stub.ts" ]] ||
+  refuse "${repo_root}/packages/pi-shared/test/host-stub.ts is not readable"
 [[ -r "${repo_root}/packages/pi-envoy/extensions/envoy.ts" ]] ||
   refuse "the Oh My Pi extension under test is not readable"
 [[ -r "$channel_server" ]] ||
   refuse "the Claude Code channel server (${channel_server}) is not readable"
-[[ -f "${repo_root}/packages/pi-envoy/node_modules/nats/package.json" ]] ||
-  refuse "${repo_root}/packages/pi-envoy/node_modules has no nats package: run bun install in the checkout"
+[[ -f "${repo_root}/packages/pi-envoy/node_modules/@nats-io/transport-node/package.json" ]] ||
+  refuse "${repo_root}/packages/pi-envoy/node_modules has no @nats-io/transport-node package: run bun install in the checkout"
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/smoke-role-takeover.XXXXXX")"
 readonly work

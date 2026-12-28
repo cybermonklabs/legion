@@ -1,29 +1,54 @@
 """pmdoc's test binary at the head and at the change base, built by cached actions for
 gen/differential.sh, which compares pmdoc's reading at the two (//:differential of this package).
 
-The script's own build of a revision (build() in differential.sh) runs the host go, `go test -c` of
-the pmdoc package with GOWORK=off, in a checkout. Here each side is that build made by an action:
-the rules_go SDK's go, offline, from declared files alone (differential-build.sh), so the test runs
-no go and reads no checkout, and Bazel keeps each binary until its own inputs change.
+The script's own build of a revision (build() in differential.sh) runs the host go, `go test -tags
+testhooks -c` of the pmdoc package with GOWORK=off, in a checkout. Here each side is that build
+made by an action: the rules_go SDK's go, offline, from declared files alone
+(differential-build.sh), so the test runs no go and reads no checkout, and Bazel keeps each binary
+until its own inputs change.
 
 pmdoc_differential_head builds the head: srcs, the go_srcs of pmdoc's test (its sources and those of
-every package of the envoy module it imports) and the module's go.mod and go.sum, with proxy, a
-go_module_proxy of that go.mod and go.sum. The build fails where one of those packages lies below no
-path of base (the change_base repository pmdoc_base of MODULE.bazel): the next change base, this
-head once it lands, must hold every package its test imports.
+every package of the Envoy module it imports) and the module's go.mod and go.sum, with the
+repository-loading proxy of that go.mod and go.sum. The build fails if a source package lies
+outside the paths declared by pmdoc_base in MODULE.bazel. The next change base must hold every
+package the test imports.
 
 pmdoc_differential_base builds the base, as differential.sh builds one: the files pmdoc_base holds
 (bazel/change_base.bzl, archive = True: the packages pmdoc's test imports, and go.mod and go.sum,
 at LEGION_BASE_SHA, as files.tar), with the head's reading (differential_test.go) in place of the
-base's and no judgment (differential_gate_test.go), and the modules of the base's go.mod and go.sum
-(proxy, a go_module_proxy of pmdoc_base_module_files, which takes them from pmdoc_base_modules). Its
-output is a directory: `state`, pmdoc_base's state (base, none or unset), and under base
-`pmdoc.test`. Under none or unset the repositories hold no files, so nothing is built and the proxy
-is not read. The key of each holds the bytes it builds from and no commit id, so a base whose files
-are the same reuses the build.
+base's and no judgment (differential_gate_test.go).
+It reads the head's proxy when both pin files match byte for byte.
+When either file differs, it reads the proxy acquired from pmdoc_base_modules.
+The output directory holds the comparison state and, under base, `pmdoc.test`.
+Under none or unset, the action writes only `state`.
 """
 
 _MODULE = "packages/envoy/"
+
+def _pmdoc_comparison_proxy_impl(rctx):
+    state = rctx.path(rctx.attr.base_state)
+    proxy = "@pmdoc_base_proxy//:proxy"
+    if rctx.read(state).strip() == "base":
+        base_module = state.dirname.get_child("files").get_child(_MODULE.rstrip("/"))
+        if all([rctx.read(base_module.get_child(pin.name)) == rctx.read(pin) for pin in rctx.attr.head_pins]):
+            proxy = "@pmdoc_head_proxy//:proxy"
+
+    rctx.file("BUILD.bazel", """\
+alias(
+    name = "proxy",
+    actual = {proxy},
+    visibility = ["//visibility:public"],
+)
+""".format(proxy = repr(str(Label(proxy)))), executable = False)
+    return rctx.repo_metadata(reproducible = True)
+
+pmdoc_comparison_proxy = repository_rule(
+    implementation = _pmdoc_comparison_proxy_impl,
+    attrs = {
+        "base_state": attr.label(mandatory = True, allow_single_file = True),
+        "head_pins": attr.label_list(mandatory = True, allow_empty = False, allow_files = True),
+    },
+)
 
 def _repository_path(file):
     """file's path from the root of its own repository."""
@@ -94,37 +119,12 @@ pmdoc_differential_head = rule(
     implementation = _pmdoc_differential_head_impl,
     attrs = {
         "base": attr.label(mandatory = True, doc = "The change_base :base the next base is read from, whose paths each package of srcs must lie below."),
-        "proxy": attr.label(mandatory = True, allow_single_file = True, doc = "A go_module_proxy that holds the modules of srcs' go.mod and go.sum."),
+        "proxy": attr.label(mandatory = True, allow_single_file = True, doc = "The verified proxy for the head's go.mod and go.sum."),
         "srcs": attr.label_list(mandatory = True, allow_files = True, doc = "The envoy module's go.mod and go.sum and the go_srcs of pmdoc's test."),
         "_build": _BUILD_SCRIPT,
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "pmdoc's test binary built from the head's declared files, offline (differential-build.sh).",
-)
-
-def _pmdoc_base_module_files_impl(ctx):
-    _, files = _base_parts(ctx.attr.base)
-    outputs = []
-    for name in ("go.mod", "go.sum"):
-        src = files.get("files/" + _MODULE + name)
-        if src == None:
-            continue
-
-        out = ctx.actions.declare_file(ctx.label.name + "/" + name)
-        ctx.actions.run_shell(
-            inputs = [src],
-            outputs = [out],
-            arguments = [src.path, out.path],
-            command = "cp -- \"$1\" \"$2\"",
-            mnemonic = "PmdocBaseModuleFile",
-        )
-        outputs.append(out)
-    return [DefaultInfo(files = depset(outputs))]
-
-pmdoc_base_module_files = rule(
-    implementation = _pmdoc_base_module_files_impl,
-    attrs = {"base": attr.label(mandatory = True, doc = "A change_base :base whose paths are packages/envoy/go.mod and go.sum.")},
-    doc = "Stages the base's Envoy go.mod and go.sum as workspace-owned inputs to the module proxy; no files when there is no base.",
 )
 
 def _pmdoc_differential_base_impl(ctx):
@@ -145,7 +145,7 @@ pmdoc_differential_base = rule(
     implementation = _pmdoc_differential_base_impl,
     attrs = {
         "base": attr.label(mandatory = True, doc = "The change_base :base, with archive = True, of the base's packages, go.mod and go.sum."),
-        "proxy": attr.label(mandatory = True, allow_single_file = True, doc = "The go_module_proxy of the base's go.mod and go.sum (pmdoc_base_module_files)."),
+        "proxy": attr.label(mandatory = True, allow_single_file = True, doc = "The proxy of the base's go.mod and go.sum."),
         "reading": attr.label(mandatory = True, allow_single_file = True, doc = "The head's differential_test.go, which the base builds in place of its own."),
         "_build": _BUILD_SCRIPT,
     },

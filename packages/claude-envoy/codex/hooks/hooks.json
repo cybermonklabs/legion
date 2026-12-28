@@ -6,17 +6,17 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bun \"${PLUGIN_ROOT}/dist/codex-hook.js\" session-start",
+            "command": "bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/codex-hook.js\" session-start",
             "timeout": 20
           },
           {
             "type": "command",
-            "command": "bun \"${PLUGIN_ROOT}/dist/session-hook.js\" dispatch-first --host codex",
+            "command": "bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/session-hook.js\" dispatch-first --host codex",
             "timeout": 20
           },
           {
             "type": "command",
-            "command": "bun \"${PLUGIN_ROOT}/dist/session-hook.js\" answers --host codex",
+            "command": "bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/session-hook.js\" answers --host codex",
             "timeout": 20
           }
         ]
@@ -27,7 +27,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bun \"${PLUGIN_ROOT}/dist/codex-hook.js\" session-end",
+            "command": "bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/codex-hook.js\" session-end",
             "timeout": 3
           }
         ]
@@ -38,7 +38,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bun \"${PLUGIN_ROOT}/dist/codex-tool-hook.js\"",
+            "command": "bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/codex-tool-hook.js\"",
             "timeout": 10
           }
         ]
@@ -49,7 +49,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bun \"${PLUGIN_ROOT}/dist/session-hook.js\" stop-open-asks --host codex",
+            "command": "bun --no-env-file --config=/dev/null \"${PLUGIN_ROOT}/dist/session-hook.js\" stop-open-asks --host codex",
             "timeout": 20
           }
         ]
