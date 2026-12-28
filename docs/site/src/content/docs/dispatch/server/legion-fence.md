@@ -17,7 +17,7 @@ That leaves every daemon unfenced until it raises its fence again.
 
 A raise to a higher epoch answers `503 FENCE_NOT_CHECKED`, and names the processes, while a process of a build that does not check the fence is registered, because that process would still commit a deposed daemon's writes.
 A process stopped as a deploy stops it deletes its registration.
-One that ends without that holds the raise back until a `worker` process prunes it, 10 to about 11 minutes after its last heartbeat.
+A process of such a build that ends without that holds the raise back until a `worker` process prunes it, 10 to about 11 minutes after its last heartbeat.
 
 One gap is accepted: a process of an earlier build whose registry connection alone fails for 10 minutes is pruned while it still serves, so after a raise it commits unfenced writes until it stops.
 
@@ -27,7 +27,8 @@ Take the lock of the process's own `server_processes` row before both, so that a
 ## A daemon's write
 
 A write whose token proves the session `legion-daemon:<PROJECT>` is decided by that project's fence, also where it writes another project's issue, so a daemon that lost its lead is refused wherever it writes.
-The daemon names its epoch in the request header `Legion-Epoch: <PROJECT>/<epoch>`.
+Such a write can name its epoch in the request header `Legion-Epoch: <PROJECT>/<epoch>`, and a new leader raises the fence with `PUT /api/v1/projects/{key}/legion/fence`.
+The Legion daemon does neither yet, so the fence of its project stays 0.
 While the fence is 0, a write with no header passes, so that a daemon from before the fence keeps working until a leader raises it.
 Dispatch ignores the header on a write of any other credential, and only counts it, because nothing but the daemon's own token proves whose epoch it is.
 
