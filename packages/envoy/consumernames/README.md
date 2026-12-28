@@ -138,11 +138,9 @@ revision:
   `Config.Metadata` and `Config.CheckKey` from it.
   `FamilyNaming(family, logical)` takes only the family's own keys: Dispatch's store only
   `delivery-events` and `delivery-jobs` (`DispatchDeliveryDurable`, `DispatchJobDurable`), a
-  daemon's store only `legion-go-<project>-<kind>` of its own project for the kinds `dispatch`,
-  `github`, `wake`, `ready` and `wake-project` and its `legion-go-<token>-answers`, and the
-  session store a key `CheckKey` passes or the `DurableKey` of a listener's durable
-  (`ListenerDurablePrefix`, the prefix `bus.ListenerDurable` names it by). Any other key is
-  `ErrInvalidKey`, naming it, and the `Naming` it gives carries the family's rule
+  daemon's store only the names `DaemonDurables` gives for its own project, and the session store a key `CheckKey` passes or the `DurableKey` of
+  a listener's durable (`ListenerDurablePrefix`, the prefix `bus.ListenerDurable` names it by). Any
+  other key is `ErrInvalidKey`, naming it, and the `Naming` it gives carries the family's rule
   (`Naming.CheckKey`), so a `Names` built from it refuses another family's key before it reads the
   record. The fence judges a record's names by its key's own prefix, so without the key rule a
   record of a daemon's store keyed by the listener's durable, or a session-store record keyed by
@@ -199,9 +197,8 @@ revision:
   batch, headers only, ack wait and the others; `bus.CorrectedConfig`), in place, before anything is
   delivered. A read of the candidate that fails is returned as itself, not as a refusal.
 - **Create** (no current): the start is the record's `start`, or the caller's own start
-  (`CreateRequest.Lower`) when that is lower. With no saved start it uses an authorized
-  `InitialSequence`, then `replay_from`, then the family's first-create rule. For a session
-  key that rule starts no later than the cutover boundary B. The call reserves the
+  (`CreateRequest.Lower`) when that is lower, else the family's first-create rule, and for a
+  session key with no record no later than the cutover boundary B. The call reserves the
   operation and the start in one conditional write, creates the candidate once, then
   publishes it. `Config.NativeFirstCreate` keeps a family's native first create (the daemon's
   deliver policy new, and the listener's own durable's, as its fixed-mode create) for a logical

@@ -142,7 +142,7 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 			return g.failed(ctx, replayed, errors.New("recorded project wake has no verified sequence above the committed boundary"))
 		}
 		read, cancel := context.WithTimeout(ctx, g.spec.AckWait)
-		stream, err := g.js.Stream(read, notificationStream)
+		stream, err := readNotificationStream(read, g.js)
 		cancel()
 		if err == nil {
 			err = p.trust.validate(g.spec.Project, stream.CachedInfo())

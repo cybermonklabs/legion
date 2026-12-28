@@ -152,15 +152,16 @@ func (c *Consumers) openProjectWake(ctx context.Context, info *jetstream.StreamI
 	if err != nil {
 		return nil, err
 	}
-	name := consumernames.ProjectWakeDurable(trust.Project)
+	name := projectWakeConsumerName(trust.Project)
 	consumer, err := c.open(ctx, jetstream.ConsumerConfig{Durable: name, FilterSubject: subject,
 		AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait, DeliverPolicy: jetstream.DeliverByStartSequencePolicy,
 		OptStartSeq: trust.Sequence + 1})
 	if err != nil {
 		return nil, fmt.Errorf("open the project wake durable: %w", err)
 	}
-	p := &projectWake{trust: trust, subject: subject, consumer: consumer,
-		progress: newConsumerProgress(name, c.spec.Clock.Now())}
+	progress := newConsumerProgress(name)
+	progress.opened = c.spec.Clock.Now()
+	p := &projectWake{trust: trust, subject: subject, consumer: consumer, progress: progress}
 	c.projectWake.Store(p)
 	c.spec.Logger.Info("intake: project wake durable opened", "consumer", name, "stream_id", trust.StreamID, "boundary", trust.Sequence)
 	return p, nil
@@ -201,7 +202,7 @@ func (c *Consumers) retryProjectWake(ctx context.Context) (*projectWake, error) 
 	}
 	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), projectWakeRetryBound)
 	defer cancel()
-	stream, err := c.js.Stream(work, notificationStream)
+	stream, err := readNotificationStream(work, c.js)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +246,7 @@ func (c *Consumers) projectWakeEvidence(ctx context.Context, p *projectWake, met
 	}
 	ctx, cancel := context.WithTimeout(ctx, c.spec.AckWait)
 	defer cancel()
-	stream, err := c.js.Stream(ctx, notificationStream)
+	stream, err := readNotificationStream(ctx, c.js)
 	if err != nil {
 		return "", err
 	}
@@ -283,7 +284,7 @@ func (c *Consumers) saveWakeFloors(ctx context.Context, seen map[string]uint64) 
 	if p == nil {
 		return
 	}
-	stream, err := c.js.Stream(ctx, notificationStream)
+	stream, err := readNotificationStream(ctx, c.js)
 	if err != nil {
 		c.spec.Logger.Warn("intake: cannot read stream for the project wake acknowledgement floor", "error", err)
 		return

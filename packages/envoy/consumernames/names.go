@@ -131,10 +131,10 @@ func (s Selection) with(record Record, revision uint64) Selection {
 }
 
 type CreateRequest struct {
-	Create          CreateFunc
-	First           func(ctx context.Context) (Start, error)
-	InitialSequence uint64
-	Lower           uint64
+	Create     CreateFunc
+	First      func(ctx context.Context) (Start, error)
+	Lower      uint64
+	ExactFirst bool
 }
 
 const MaxConflicts = 16
@@ -374,9 +374,6 @@ func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) 
 		}
 		return Start{Seq: start}, nil
 	}
-	if req.InitialSequence > 0 {
-		return Start{Seq: req.InitialSequence}, nil
-	}
 	if sel.State.ReplayFrom > 0 {
 		return Start{Seq: sel.State.ReplayFrom}, nil
 	}
@@ -384,7 +381,7 @@ func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) 
 	if err != nil {
 		return Start{}, err
 	}
-	if n.cfg.NativeFirstCreate && start.Native != "" {
+	if req.ExactFirst || n.cfg.NativeFirstCreate && start.Native != "" {
 		return start, nil
 	}
 	if b := sel.State.Boundary; b > 0 {
