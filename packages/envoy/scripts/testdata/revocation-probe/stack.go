@@ -23,7 +23,6 @@ const (
 	registrarAccount    = "system:serviceaccount:revocation:daemon"
 	registrarService    = "revocation-daemon"
 	adaPodAccount       = "system:serviceaccount:revocation:ada-worker"
-	leePodAccount       = "system:serviceaccount:revocation:lee-worker"
 	jobAccount          = "system:serviceaccount:revocation:job"
 	serviceLoginAccount = "system:serviceaccount:revocation:service-login"
 	servicePodAccount   = "system:serviceaccount:revocation:service-worker"
@@ -32,7 +31,6 @@ const (
 	serviceName         = "revocation-svc"
 	personService       = "person-ada"
 	ada                 = "ada@example.com"
-	lee                 = "lee@example.com"
 	project             = "REVOCATION"
 	jobSession          = "revocation-job-session"
 	signInClientID      = "revocation-check"
@@ -110,17 +108,12 @@ func standUp(dir string) (*issuer, string, error) {
 // dispatchStand answers the broker's project-access client as Dispatch's access routes answer it
 // (internal/cipher/projectaccess), as an IAP deployment's Dispatch does: every person a full
 // member who sees every project and is not held until an hour after the answer's as_of
-// (not_held_until). A person marked undeadlined is answered not held with no deadline, which a
-// broker under BROKER_HOLD_REQUIRES_DEADLINE holds uncheckable (internal/cipher/hold, notHeld,
-// errNoDeadline), as the in-process batch test sets its uncheckable person up
-// (internal/cipher/api, newBatchBroker with requireDeadline). It holds every caller to its one
-// bearer.
+// (not_held_until). It holds every caller to its one bearer.
 type dispatchStand struct {
 	url, token string
 
-	mu          sync.Mutex
-	undeadlined map[string]bool
-	asOf        time.Time
+	mu   sync.Mutex
+	asOf time.Time
 }
 
 // notHeldFor is how long after its as_of the stand's not-held answer is served.
@@ -131,18 +124,11 @@ func newDispatchStand() (*dispatchStand, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bind the Dispatch stand-in: %w", err)
 	}
-	s := &dispatchStand{url: "http://" + listener.Addr().String(), token: "dispatch-access-" + randomText(16), undeadlined: map[string]bool{}}
+	s := &dispatchStand{url: "http://" + listener.Addr().String(), token: "dispatch-access-" + randomText(16)}
 	server := &http.Server{Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = server.Serve(listener) }()
 	standTB{}.Cleanup(func() { _ = server.Close() })
 	return s, nil
-}
-
-// setNoDeadline makes the person route answer person not held with no deadline.
-func (s *dispatchStand) setNoDeadline(person string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.undeadlined[person] = true
 }
 
 func (s *dispatchStand) serve(w http.ResponseWriter, r *http.Request) {
@@ -172,12 +158,9 @@ func (s *dispatchStand) serve(w http.ResponseWriter, r *http.Request) {
 			asOf = s.asOf.Add(time.Microsecond)
 		}
 		s.asOf = asOf
-		undeadlined := s.undeadlined[person]
 		s.mu.Unlock()
-		answer := map[string]any{"person": person, "member_kind": "full", "held": false, "as_of": asOf.Format(time.RFC3339Nano)}
-		if !undeadlined {
-			answer["not_held_until"] = asOf.Add(notHeldFor).Format(time.RFC3339Nano)
-		}
+		answer := map[string]any{"person": person, "member_kind": "full", "held": false, "as_of": asOf.Format(time.RFC3339Nano),
+			"not_held_until": asOf.Add(notHeldFor).Format(time.RFC3339Nano)}
 		write(http.StatusOK, answer)
 	case isProject && strings.HasSuffix(key, "/repositories"):
 		write(http.StatusOK, map[string]any{"project": strings.TrimSuffix(key, "/repositories"), "repositories": []string{}})
