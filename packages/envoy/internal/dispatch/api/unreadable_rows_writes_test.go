@@ -355,17 +355,21 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 	for index, write := range sharedWrites {
 		t.Run(write.route, func(t *testing.T) {
 			row := sharedRows[index]
-			refused := sender.send(t, sharedAgent, write, write.body, row.id, row.ifMatch)
 			want := write.codeName(apicode.RetractionForbidden)
-			if code, _ := unreadableRowRefusal(refused); refused.Code != http.StatusForbidden || code != want {
-				t.Errorf("%s, of the result %s it reads: %d %s, want 403 %s", sharedAgent.name, row.id, refused.Code, strings.TrimSpace(refused.Body.String()), want)
+			for _, caller := range []unreadableRowCaller{sharedAgent, by.serviceAgent} {
+				refused := sender.send(t, caller, write, write.body, row.id, row.ifMatch)
+				if code, _ := unreadableRowRefusal(refused); refused.Code != http.StatusForbidden || code != want {
+					t.Errorf("%s, of the result %s it reads: %d %s, want 403 %s", caller.name, row.id, refused.Code, strings.TrimSpace(refused.Body.String()), want)
+				}
 			}
 		})
 	}
 	for index, write := range sharedHiddenWrites {
 		t.Run(write.route, func(t *testing.T) {
-			sender.pair(t, sharedAgent, write, "a valid request", write.body, sharedHiddenRows[index])
-			sender.checkPair(t, sharedAgent, write, sharedHiddenRows[index])
+			for _, caller := range []unreadableRowCaller{sharedAgent, by.serviceAgent} {
+				sender.pair(t, caller, write, "a valid request", write.body, sharedHiddenRows[index])
+				sender.checkPair(t, caller, write, sharedHiddenRows[index])
+			}
 		})
 	}
 
