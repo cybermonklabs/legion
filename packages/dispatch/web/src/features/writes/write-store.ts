@@ -35,6 +35,7 @@ import {
   WriteDiscardedError,
   writeUnderKey,
 } from "./keyed-write";
+import { clearCopies } from "./restart-copies";
 import type { Shape } from "./tab-storage";
 import { type GroupPick, together, WriteGroups, type WritePick } from "./write-groups";
 import {
@@ -777,11 +778,13 @@ export class Writes {
   }
 
   signedOut(login: string): void {
+    clearCopies(login);
     this.clear();
     for (const listener of this.#signedOut) listener(login);
   }
 
   dropLogin(login: string): void {
+    clearCopies(login);
     this.#signingOut.delete(login);
     this.#signingOutElsewhere.delete(login);
     this.#drop([...this.#entries.values()].filter((entry) => entry.write.login === login));
