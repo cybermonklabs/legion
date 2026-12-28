@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,13 +15,11 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 )
 
-const (
-	lossReceiptScanLimit = 128
-	lossRangesPerPass    = 8
-)
+const lossRangesPerPass = 8
 
 // CIIntakeGapAlertMessage is the ERROR message matched by dispatch-ci-intake-gap.
 const CIIntakeGapAlertMessage = "dispatch ci intake: messages left the stream before Dispatch read them"
@@ -146,11 +145,13 @@ func (s *RepairStep) captureRecordedPurges(ctx context.Context, stream bus.Notif
 	return err
 }
 
-const rangeReceipts = `with page as materialized (
+const rangeReceiptsPage = `with page as materialized (
 	select r.* from ci_receipt_debts r
 	where r.stream_epoch = $1 and r.raw_seq between $2 and $3 and r.raw_stream = $8
 		and r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked
-		and (r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid) > ($4, $5, $6)
+		and (r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid) > ($4, $5, $6)`
+
+const rangeReceiptsRest = `
 	order by r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid limit $7
 )
 select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_epoch, p.raw_seq, p.delivery_guid,
@@ -165,14 +166,36 @@ select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_e
 			and prior.claimed_through > 0 and prior.claimed_through >= p.raw_seq)
 from page p order by p.raw_seq, coalesce(p.receipt_seq,0), p.delivery_guid`
 
+const rangeReceipts = rangeReceiptsPage + rangeReceiptsRest
+
+// rangeReceiptsWithout is rangeReceipts without the receipts of the owners $9 names (lower case),
+// whose installation a refusal stopped for the rest of the pass.
+const rangeReceiptsWithout = rangeReceiptsPage + `
+		and lower(split_part(r.repo,'/',1)) <> all($9::text[])` + rangeReceiptsRest
+
 func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, after lossPosition, limit int) ([]lossReceipt, error) {
-	return collect(ctx, s.Pool, rangeReceipts, func(r *lossReceipt) []any {
-		return []any{&r.object.Repo, &r.object.HeadSHA, &r.object.Kind, &r.object.ID, &r.object.Name, &r.object.Attempt,
-			&r.epoch, &r.rawSeq, &r.delivery, &r.receiptSeq, &r.skippable}
-	}, epoch, first, last, after.raw, after.receipt, after.guid, limit, s.Publisher.CopyStream())
+	return collect(ctx, s.Pool, rangeReceipts, scanLossReceipt,
+		epoch, first, last, after.raw, after.receipt, after.guid, limit, s.Publisher.CopyStream())
 }
 
-func (s *RepairStep) recoverLoss(ctx context.Context) error {
+// receiptPageWithout is receiptPage without the receipts of repositories owned by an account of
+// without, lower case.
+func (s *RepairStep) receiptPageWithout(ctx context.Context, epoch, first, last int64, after lossPosition, limit int,
+	without []string) ([]lossReceipt, error) {
+	return collect(ctx, s.Pool, rangeReceiptsWithout, scanLossReceipt,
+		epoch, first, last, after.raw, after.receipt, after.guid, limit, s.Publisher.CopyStream(), append([]string{}, without...))
+}
+
+func scanLossReceipt(r *lossReceipt) []any {
+	return []any{&r.object.Repo, &r.object.HeadSHA, &r.object.Kind, &r.object.ID, &r.object.Name, &r.object.Attempt,
+		&r.epoch, &r.rawSeq, &r.delivery, &r.receiptSeq, &r.skippable}
+}
+
+func (r lossReceipt) position() lossPosition {
+	return lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
+}
+
+func (s *RepairStep) recoverLoss(ctx context.Context, p *lossPass) error {
 	copyStream := s.Publisher.CopyStream()
 	legacy := copyStream == bus.Stream
 	var stream bus.NotificationStreamState
@@ -216,7 +239,7 @@ func (s *RepairStep) recoverLoss(ctx context.Context) error {
 			return err
 		}
 	}
-	scanLeft, requestsLeft := lossReceiptScanLimit, s.readsPerPass()
+	scanLeft, requestsLeft := s.scanPerPass(), s.readsPerPass()
 	seen := make(map[lanerepair.Object]bool)
 	var probeErr error
 	if len(interior) != 0 && interior[0].epoch == stream.Epoch && stream.FirstSeq > 0 &&
@@ -226,18 +249,21 @@ func (s *RepairStep) recoverLoss(ctx context.Context) error {
 			scan, requests = scan/2, max(1, requests/2)
 		}
 		var scanned, started int
-		scanned, started, probeErr = s.recoverInterior(ctx, interior[0], stream, scan, requests, seen)
+		scanned, started, probeErr = s.recoverInterior(ctx, p, interior[0], stream, scan, requests, seen)
 		scanLeft, requestsLeft = scanLeft-scanned, requestsLeft-started
 	}
-	return errors.Join(probeErr, s.recoverPrefixes(ctx, cursors, stream, scanLeft, requestsLeft, seen, legacy))
+	if p.stop != nil {
+		return probeErr
+	}
+	return errors.Join(probeErr, s.recoverPrefixes(ctx, p, cursors, stream, scanLeft, requestsLeft, seen, legacy))
 }
 
-func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, stream bus.NotificationStreamState,
+func (s *RepairStep) recoverPrefixes(ctx context.Context, p *lossPass, cursors []lossCursor, stream bus.NotificationStreamState,
 	scanLeft, requestsLeft int, seen map[lanerepair.Object]bool, legacy bool) error {
 	var receipts receiptCoverage
 	var readCoverage bool
 	for _, c := range cursors {
-		if ctx.Err() != nil || scanLeft == 0 || requestsLeft == 0 {
+		if ctx.Err() != nil || scanLeft <= 0 || requestsLeft <= 0 || p.stop != nil {
 			break
 		}
 		if stream.Epoch != c.epoch {
@@ -274,30 +300,21 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 				continue
 			}
 		}
-		page, err := s.receiptPage(ctx, c.epoch, c.first, c.last, c.after, scanLeft)
+		scan, err := s.scanRange(ctx, p, c.epoch, c.first, c.last, c.after, scanLeft, requestsLeft, seen, 0)
+		scanLeft, requestsLeft = scanLeft-scan.scanned, requestsLeft-scan.started
 		if err != nil {
 			return err
 		}
-		end := len(page) < scanLeft
-		scanLeft -= len(page)
-		processed, started, err := s.processLossReceipts(ctx, page, requestsLeft, seen, 0)
-		if err != nil {
-			return err
-		}
-		requestsLeft -= started
-		next := c.after
+		next := scan.next
 		finished := false
-		if end && processed == len(page) {
+		if scan.end {
 			next = lossPosition{}
 			coveredAt := stream.Now
 			if !legacy {
 				coveredAt = receipts.coveredAt
 			}
-			finished = len(page) == 0 && c.after == (lossPosition{}) &&
+			finished = scan.scanned == 0 && c.after == (lossPosition{}) &&
 				!coveredAt.Before(c.observed.Add(contracts.GitHubCIReceiptTTL))
-		} else if processed != 0 {
-			r := page[processed-1]
-			next = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
 		}
 		if _, err := s.Pool.Exec(ctx, `update ci_loss_recovery set after_raw=$2, after_receipt=$3, after_guid=$4,
 			checked_at=now(), phase=case when $5 then 'finished' else 'ready' end
@@ -306,31 +323,24 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			return err
 		}
 		s.log().Info("dispatch ci loss recovery: scan", "first_seq", c.first, "last_seq", c.last,
-			"scanned", len(page), "processed", processed, "finished", finished)
+			"scanned", scan.scanned, "processed", scan.processed, "pinned", scan.pinned, "finished", finished)
 	}
 	return ctx.Err()
 }
 
-func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stream bus.NotificationStreamState,
+func (s *RepairStep) recoverInterior(ctx context.Context, p *lossPass, c interiorCursor, stream bus.NotificationStreamState,
 	scan, requests int, seen map[lanerepair.Object]bool) (scanned, started int, err error) {
 	through := c.through
 	if through == 0 {
 		through = int64(stream.LastSeq)
 	}
-	page, err := s.receiptPage(ctx, c.epoch, int64(stream.FirstSeq), through, c.after, scan)
+	out, err := s.scanRange(ctx, p, c.epoch, int64(stream.FirstSeq), through, c.after, scan, requests, seen, int64(stream.LastSeq))
 	if err != nil {
-		return 0, 0, err
+		return out.scanned, out.started, err
 	}
-	processed, started, err := s.processLossReceipts(ctx, page, requests, seen, int64(stream.LastSeq))
-	if err != nil {
-		return len(page), started, err
-	}
-	next := c.after
-	if len(page) < scan && processed == len(page) {
+	next := out.next
+	if out.end {
 		through, next = 0, lossPosition{}
-	} else if processed > 0 {
-		r := page[processed-1]
-		next = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
 	}
 	if next != c.after || through != c.through {
 		_, err = s.Pool.Exec(ctx, `insert into ci_loss_interior_scan
@@ -339,41 +349,129 @@ func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stre
 			after_raw=excluded.after_raw,after_receipt=excluded.after_receipt,after_guid=excluded.after_guid`,
 			c.epoch, through, next.raw, next.receipt, next.guid)
 	}
-	return len(page), started, err
+	return out.scanned, out.started, err
 }
 
-func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt, requests int,
-	seen map[lanerepair.Object]bool, interiorThrough int64) (processed, started int, err error) {
-	for _, r := range page {
-		if ctx.Err() != nil || started == requests {
+// rangeScan is what one scan of a range's receipts from its cursor did: where the cursor goes,
+// whether every receipt of the range after the cursor was processed (end), the receipts charged
+// to the pass's scan bound, those processed, the reads started, and whether an installation's
+// stop pinned the cursor.
+type rangeScan struct {
+	next      lossPosition
+	end       bool
+	scanned   int
+	processed int
+	started   int
+	pinned    bool
+}
+
+// scanRange reads the owed receipts of raw sequences first to last after the cursor after, up to
+// scan receipts and requests reads. A refusal that stops an installation pins the cursor before
+// the receipt it stopped, the first such pin only, charges the receipts before it and that
+// receipt to the scan bound and gives the rest of the page back, and the scan goes on from the
+// pin without the receipts of the stopped installation's owners. A refusal that stops the pass
+// keeps the cursor at the last receipt processed, so the next pass reads the refused receipt
+// first.
+func (s *RepairStep) scanRange(ctx context.Context, p *lossPass, epoch, first, last int64, after lossPosition,
+	scan, requests int, seen map[lanerepair.Object]bool, interiorThrough int64) (rangeScan, error) {
+	out := rangeScan{next: after}
+	from, limit := after, scan
+	for limit > 0 {
+		filtered := len(p.without) != 0
+		var page []lossReceipt
+		var err error
+		if filtered {
+			page, err = s.receiptPageWithout(ctx, epoch, first, last, from, limit, p.without)
+		} else {
+			page, err = s.receiptPage(ctx, epoch, first, last, from, limit)
+		}
+		if err != nil {
+			return out, err
+		}
+		batch, err := s.processLossReceipts(ctx, p, page, requests-out.started, seen, interiorThrough)
+		out.started += batch.started
+		out.processed += batch.processed
+		if !out.pinned && batch.processed > 0 {
+			out.next = page[batch.processed-1].position()
+		}
+		if err != nil || batch.stop == nil {
+			out.scanned += len(page)
+			out.end = err == nil && !out.pinned && !filtered && len(page) < limit && batch.processed == len(page)
+			return out, err
+		}
+		stop := *batch.stop
+		before := from
+		if stop.index > 0 {
+			before = page[stop.index-1].position()
+		}
+		out.scanned += stop.index + 1
+		limit -= stop.index + 1
+		installation := stop.refusal.Installation()
+		if installation && !out.pinned {
+			out.pinned, out.next = true, before
+		}
+		p.stopAt(stop, page[stop.index].receiptDebt, out.next.raw)
+		if !installation || out.started >= requests || ctx.Err() != nil {
+			return out, nil
+		}
+		from = before
+	}
+	return out, nil
+}
+
+// lossBatch is what processLossReceipts did with one page: the receipts processed, in order from
+// the page's first, the reads started, and the stop that ended it, if any.
+type lossBatch struct {
+	processed, started int
+	stop               *receiptStop
+}
+
+func (s *RepairStep) processLossReceipts(ctx context.Context, p *lossPass, page []lossReceipt, requests int,
+	seen map[lanerepair.Object]bool, interiorThrough int64) (lossBatch, error) {
+	var b lossBatch
+	for i, r := range page {
+		if ctx.Err() != nil || b.started >= requests {
 			break
 		}
 		if r.skippable {
 			if err := s.skipLossReceipt(ctx, r.receiptDebt); err != nil {
-				return processed, started, err
+				return b, err
 			}
-		} else if key := receiptObjectKey(r.object); !seen[key] {
-			if interiorThrough != 0 {
-				proven, err := s.proveInteriorReceipt(ctx, r.receiptDebt, interiorThrough)
-				if err != nil {
-					return processed, started, err
-				}
-				if !proven {
-					processed++
-					continue
-				}
+			b.processed++
+			continue
+		}
+		key := receiptObjectKey(r.object)
+		if seen[key] {
+			b.processed++
+			continue
+		}
+		if interiorThrough != 0 {
+			proven, err := s.proveInteriorReceipt(ctx, r.receiptDebt, interiorThrough)
+			if err != nil {
+				return b, err
 			}
-			seen[key] = true
-			started++
-			if err := s.readExpiredReceipt(ctx, r.receiptDebt, interiorThrough != 0); err != nil {
-				s.log().Warn("dispatch ci loss recovery: receipt remains unread", "kind", r.object.Kind,
-					"repo", r.object.Repo, "sha", r.object.HeadSHA, "object_id", r.object.ID,
-					"attempt", r.object.Attempt, "context", r.object.Name, "error", err)
+			if !proven {
+				b.processed++
+				continue
 			}
 		}
-		processed++
+		seen[key] = true
+		b.started++
+		mark := p.stops.Len()
+		owned := githubreads.WithOwner(ctx, strings.ToLower(repositoryOwner(r.object.Repo)))
+		read, err := s.readExpiredReceipt(owned, r.receiptDebt, interiorThrough != 0)
+		if err != nil {
+			s.log().Warn("dispatch ci loss recovery: receipt remains unread", "kind", r.object.Kind,
+				"repo", r.object.Repo, "sha", r.object.HeadSHA, "object_id", r.object.ID,
+				"attempt", r.object.Attempt, "context", r.object.Name, "error", err)
+		}
+		if refusal, stopped := p.stopOf(p.stops.Since(mark)); stopped {
+			b.stop = &receiptStop{index: i, refusal: refusal, claim: s.claimAtStop(ctx, r.receiptDebt, read, refusal)}
+			return b, nil
+		}
+		b.processed++
 	}
-	return processed, started, ctx.Err()
+	return b, ctx.Err()
 }
 
 func (s *RepairStep) proveInteriorReceipt(ctx context.Context, d receiptDebt, through int64) (bool, error) {
