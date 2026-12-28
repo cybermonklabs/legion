@@ -53,8 +53,13 @@ func DispatchApprovalAskEvent(kind string) bool {
 	}
 }
 
-func dispatchAskFollowerEvent(kind string) bool {
-	return kind == "ask.follower_added" || kind == "ask.follower_removed"
+func dispatchFollowerEvent(kind string) bool {
+	switch kind {
+	case "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
+		return true
+	default:
+		return false
+	}
 }
 
 // DispatchWorkflowActorScoped reports whether an event can name a foreign project actor.
@@ -63,7 +68,7 @@ func DispatchWorkflowActorScoped(kind string) bool {
 	case "workflow.task.changed", "workflow.report.accepted", "handoff.recorded", "step.recorded", dispatchPlanRecorded:
 		return true
 	default:
-		return dispatchArtifactAttributionEvent(kind) || dispatchAskFollowerEvent(kind)
+		return dispatchArtifactAttributionEvent(kind) || dispatchFollowerEvent(kind)
 	}
 }
 
@@ -133,7 +138,7 @@ func (projection DispatchEventProjection) NeedsPayload() bool { return projectio
 
 func (projection DispatchEventProjection) namesDetails() bool {
 	return projection == dispatchPlanRecorded || dispatchArtifactAttributionEvent(string(projection)) ||
-		dispatchAskFollowerEvent(string(projection)) ||
+		dispatchFollowerEvent(string(projection)) ||
 		projection.Needed() && !DispatchWorkflowActorScoped(string(projection))
 }
 
@@ -221,8 +226,8 @@ func (projection DispatchEventProjection) redactDetails(payload map[string]json.
 	if projection == dispatchPlanRecorded {
 		return projectDispatchPlanEvent(payload, sees)
 	}
-	if dispatchAskFollowerEvent(string(projection)) {
-		return projectDispatchAskFollowerEvent(payload, hides)
+	if dispatchFollowerEvent(string(projection)) {
+		return projectDispatchFollowerEvent(payload, hides)
 	}
 	if DispatchApprovalAskEvent(string(projection)) {
 		return projection.redactApprovalAsk(payload, hides)
@@ -230,12 +235,7 @@ func (projection DispatchEventProjection) redactDetails(payload map[string]json.
 	if dispatchArtifactAttributionEvent(string(projection)) {
 		return projectDispatchArtifactEvent(projection, payload, hides, sees)
 	}
-	followersChanged, err := projectDispatchApprovalFollowers(payload, hides)
-	if err != nil {
-		return false, err
-	}
-	changed, err := projectDispatchCommentEvent(payload, sees, seesUnknownReplySource)
-	return changed || followersChanged, err
+	return projectDispatchCommentEvent(payload, sees, seesUnknownReplySource)
 }
 
 func (projection DispatchEventProjection) redactApprovalAsk(payload map[string]json.RawMessage, hides func(DispatchWorkflowActor) bool) (bool, error) {
@@ -292,7 +292,7 @@ func hideDispatchArtifactActors(fields map[string]json.RawMessage, hides func(Di
 	return changed, nil
 }
 
-func projectDispatchAskFollowerEvent(payload map[string]json.RawMessage, hides func(DispatchWorkflowActor) bool) (bool, error) {
+func projectDispatchFollowerEvent(payload map[string]json.RawMessage, hides func(DispatchWorkflowActor) bool) (bool, error) {
 	var follower string
 	_ = json.Unmarshal(payload["session_id"], &follower)
 	byHidden, err := dispatchArtifactActorHidden(payload["by"], hides)
@@ -319,42 +319,6 @@ func projectDispatchAskFollowerEvent(payload map[string]json.RawMessage, hides f
 		changed = true
 	}
 	return changed, nil
-}
-
-func projectDispatchApprovalFollowers(payload map[string]json.RawMessage, hides func(DispatchWorkflowActor) bool) (bool, error) {
-	raw, held := payload["approval_followers"]
-	if !held {
-		return false, nil
-	}
-	var followers map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &followers); err != nil {
-		return false, err
-	}
-	hidden := make(map[string]bool)
-	for session, rawActor := range followers {
-		concealed, err := dispatchArtifactActorHidden(rawActor, hides)
-		if err != nil {
-			return false, err
-		}
-		if !concealed {
-			continue
-		}
-		var actor struct {
-			Kind string `json:"kind"`
-			ID   string `json:"id"`
-		}
-		if json.Unmarshal(rawActor, &actor) == nil && actor.Kind == "session" && actor.ID == session {
-			hidden[session] = true
-		}
-	}
-	var sessions []string
-	if err := json.Unmarshal(payload["ask_sessions"], &sessions); err != nil {
-		return false, err
-	}
-	sessions = slices.DeleteFunc(sessions, func(session string) bool { return hidden[session] })
-	payload["ask_sessions"], _ = json.Marshal(sessions)
-	delete(payload, "approval_followers")
-	return true, nil
 }
 
 func projectDispatchArtifactEvent(projection DispatchEventProjection, payload map[string]json.RawMessage, hides func(DispatchWorkflowActor) bool, sees func(string) bool) (bool, error) {
