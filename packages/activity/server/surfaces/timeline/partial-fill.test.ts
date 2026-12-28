@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { pageSize } from "../../../shared/contract";
 import { timelinePageSchema, timelineSchema } from "../../../shared/timeline";
@@ -12,7 +13,9 @@ import { routes } from "./index";
 import { migrations, planTimelinePart, refresh, timelineSurface } from "./storage";
 import { preparedTargets } from "./target-work";
 
-const directories = temporaryDirectories("activity-timeline-parts");
+const directories = temporaryDirectories("activity-timeline-parts", {
+  root: memoryRoot({ need: 8 * 1024 * 1024 }),
+});
 const hour = 3_600_000;
 const day = 24 * hour;
 const start = Date.UTC(2026, 11, 20);
@@ -26,6 +29,8 @@ const tables = [
   "timeline_target_hours",
   "timeline_target_ranks",
   "timeline_rank_windows",
+  "timeline_role_ranks",
+  "timeline_role_rank_windows",
   "timeline_issue_density",
   "timeline_density_windows",
 ];

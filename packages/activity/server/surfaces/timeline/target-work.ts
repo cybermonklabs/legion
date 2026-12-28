@@ -3,10 +3,14 @@ import { workTimeParts } from "../../../shared/timeline";
 import { belongingPeriods } from "../../model/session-spans";
 import {
   workHourMs as H,
+  readWork,
   verifiedWorkCoverage,
   type Work,
   workWithin,
 } from "../../model/work-sums";
+
+/** The role of a member row that records none. */
+export const unrecordedRole = "(not recorded)";
 
 /** `issue`, `project` and `experiment` name one target each; `all` has the empty target. */
 export type TargetKind = "issue" | "project" | "all" | "experiment";
@@ -369,10 +373,10 @@ export function effortByKey(work: readonly Work[]): Map<string, number> {
 }
 
 /**
- * Stores each issue's and experiment's active effort in each rolling window that ends at `to`,
- * clipped to the generation's start as a rolling selection is, and stamped with the generation.
- * It stores a window once the prepared rows cover it (`stampTargets`) and only if this
- * generation has no ranking of it yet, so each part of a fill stores the windows it completes.
+ * Stores the active effort of each issue, experiment and experiment role in the rolling windows
+ * that end at `to`. It clips their start to the generation's start, like a rolling selection,
+ * and stamps each window with the generation. A part of a fill stores only the windows it
+ * completes and leaves rankings that this generation already published in place.
  */
 export function publishTargetRanks(db: Database, generation: string, start: number, to: number) {
   const insert = db.query("INSERT INTO timeline_target_ranks VALUES (?, ?, ?, ?, ?)");
@@ -395,8 +399,60 @@ export function publishTargetRanks(db: Database, generation: string, start: numb
       for (const [target, ms] of effortByKey(work))
         if (ms > 0) insert.run(from, to, kind, target, ms);
     }
+    publishRoleRanks(db, generation, from, to);
     db.run("INSERT INTO timeline_rank_windows VALUES (?, ?, ?)", [from, to, generation]);
   }
+}
+
+function publishRoleRanks(db: Database, generation: string, from: number, to: number) {
+  const insert = db.query("INSERT INTO timeline_role_ranks VALUES (?, ?, ?, ?, ?)");
+  const members = belongingPeriods(
+    db,
+    generation,
+    "SELECT * FROM experiment_memberships",
+    "experiment"
+  );
+  const work = readWork(
+    db,
+    `WITH population AS (
+      SELECT json_array(experiment_id, coalesce(role, $unknown)) AS rowKey,
+        host, session_id, from_at, to_at
+      FROM (${members})
+    )`,
+    { from, to, unknown: unrecordedRole },
+    { oneSpan: true }
+  );
+  for (const [key, ms] of effortByKey(work)) {
+    if (ms <= 0) continue;
+    const [experiment, role] = JSON.parse(key) as [string, string];
+    insert.run(from, to, experiment, role, ms);
+  }
+  db.run("INSERT INTO timeline_role_rank_windows VALUES (?, ?, ?)", [from, to, generation]);
+}
+
+/**
+ * The stored effort of each role of `experiment` in [from, to) with any, or undefined when no
+ * role ranking of this generation covers exactly that window. A role not in the map has none.
+ */
+export function storedRoleEffort(
+  db: Database,
+  generation: string,
+  experiment: string,
+  from: number,
+  to: number
+): Map<string, number> | undefined {
+  const covered = db
+    .query<{ n: number }, [number, number, string]>(
+      "SELECT count(*) AS n FROM timeline_role_rank_windows WHERE from_at = ? AND to_at = ? AND generation_id = ?"
+    )
+    .get(from, to, generation);
+  if (!covered?.n) return undefined;
+  const rows = db
+    .query<{ role: string; work_ms: number }, [number, number, string]>(
+      "SELECT role, work_ms FROM timeline_role_ranks WHERE from_at = ? AND to_at = ? AND experiment_id = ?"
+    )
+    .all(from, to, experiment);
+  return new Map(rows.map(({ role, work_ms }) => [role, work_ms]));
 }
 
 /**

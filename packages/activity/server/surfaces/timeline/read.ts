@@ -35,8 +35,10 @@ import {
   effortByKey,
   preparedTargets,
   storedEffort,
+  storedRoleEffort,
   type TargetKind,
   targetWork,
+  unrecordedRole,
 } from "./target-work";
 
 /** The rule that every Timeline count, density and work sum follows, for a person to read. */
@@ -55,7 +57,7 @@ type Population = {
   target?: { kind: TargetKind; targets: readonly string[]; rowKey?: string };
 };
 
-export const unrecordedRole = "(not recorded)";
+export { unrecordedRole };
 /** A session row: `startedAt` and `endedAt` bound the session's recorded time in the generation. */
 export type Membership = {
   host: string;
@@ -560,9 +562,10 @@ export class TimelineRead {
 
   checkIssue(issue: string): void {
     if (
-      this.all(`WITH ${this.scoped} SELECT 1 FROM scoped WHERE ${this.memberKey} = $issue`, {
-        issue,
-      }).length === 0
+      this.all(
+        `WITH ${this.scoped} SELECT 1 FROM scoped WHERE ${this.memberKey} = $issue LIMIT 1`,
+        { issue }
+      ).length === 0
     ) {
       if (this.memberKey === "experiment_id")
         throw new HttpError(
@@ -666,20 +669,37 @@ export class TimelineRead {
   }
 
   /**
-   * The roles of `issue` by active effort in the window, highest first, then by name: at most
-   * `limit` after `after`, each measured over all its sessions, with the number of roles. Only the
-   * listed roles' measures are read; their order needs the work of every role.
+   * The roles of `issue` or an experiment by active effort in the window, highest first, then
+   * by name: at most `limit` after `after`, each measured over all its sessions, with the total
+   * number of roles. For an experiment, ranks published for this generation and exact window
+   * let the reader measure work only for the listed roles. Otherwise the rank uses every
+   * role's work. Each experiment member belongs for its session's whole span.
    */
   roles(issue: string, after: readonly [number, string] | null, limit: number) {
     const issueWork = this.memberKey === "issue_key" ? this.issueRoleWork(issue) : undefined;
     const population = this.rolePopulation(issue);
-    const work =
-      issueWork?.work ??
-      readWork(this.db, `WITH RECURSIVE ${this.scoped}, population AS (${population.sql})`, {
-        ...this.bindings,
-        ...population.values,
-      });
-    const effort = effortByKey(work);
+    const oneSpan = this.memberKey === "experiment_id";
+    const roleWork = (roles?: readonly string[]) => {
+      const rows = roles === undefined ? population : this.rolePopulation(issue, roles);
+      return readWork(
+        this.db,
+        `WITH RECURSIVE ${this.scoped}, population AS (${rows.sql})`,
+        { ...this.bindings, ...rows.values },
+        { oneSpan }
+      );
+    };
+    const stored =
+      this.memberKey === "experiment_id" && this.prepared
+        ? storedRoleEffort(
+            this.db,
+            this.receipt.generation,
+            issue,
+            this.selection.from,
+            this.selection.to
+          )
+        : undefined;
+    const work = stored ? undefined : (issueWork?.work ?? roleWork());
+    const effort = stored ?? effortByKey(work ?? []);
     const all = this.all<{ key: string }>(
       `WITH ${this.scoped}, population AS (${population.sql})
       SELECT DISTINCT rowKey AS key FROM population WHERE ${inWindow}`,
@@ -692,7 +712,7 @@ export class TimelineRead {
     const measures = this.metrics(
       this.rolePopulation(issue, [...keys]),
       true,
-      work.filter(({ rowKey }) => keys.has(rowKey))
+      work?.filter(({ rowKey }) => keys.has(rowKey)) ?? roleWork([...keys])
     );
     const roles = listed.map(({ key, effort }) => {
       const measured = measures.get(key);

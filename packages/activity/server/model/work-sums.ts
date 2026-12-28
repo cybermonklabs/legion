@@ -10,11 +10,11 @@ type HourRow = {
   state: string;
   tag: string;
   ms: number;
-  hour: number | null;
-  slope: number | null;
+  hour: number;
+  slope: number;
   edges: Uint8Array | null;
-  lo: number | null;
-  hi: number | null;
+  lo: number;
+  hi: number;
 };
 
 export const workHourMs = 3_600_000;
@@ -481,52 +481,75 @@ export const measuredWorkPeriods = `${verifiedWorkCoverage},
     FROM work_islands GROUP BY rowKey, host, session_id, island
   )`;
 
-export const workHourRows = `, ${measuredWorkPeriods}
-  SELECT p.rowKey, w.state, w.classifier_tag AS tag, sum(w.ms) AS ms,
-    NULL AS hour, NULL AS slope, NULL AS edges, NULL AS lo, NULL AS hi
-  FROM work_measured p CROSS JOIN work_hours w ON w.host = p.host AND w.session_id = p.session_id
-    AND w.hour >= (p.lo + ${workHourMs - 1}) / ${workHourMs} * ${workHourMs}
-    AND w.hour <= p.hi - ${workHourMs}
-  GROUP BY p.rowKey, w.state, w.classifier_tag
-  UNION ALL
-  SELECT p.rowKey, w.state, w.classifier_tag, w.ms, w.hour, w.slope, w.edges,
-    max(p.lo, w.hour), min(p.hi, w.hour + ${workHourMs})
+/** Work periods when each row key and session has one span, as for experiment membership. */
+export const measuredSpanPeriods = `work_measured AS MATERIALIZED (
+    SELECT * FROM (
+      SELECT p.rowKey, p.host, p.session_id,
+        max($from, coalesce(p.from_at, $from), coalesce(h.from_at, $from)) AS lo,
+        min($to, c.complete_through, coalesce(p.to_at, $to), coalesce(h.to_at, $to)) AS hi
+      FROM (SELECT DISTINCT rowKey, host, session_id, from_at, to_at FROM population) p
+      JOIN session_work_coverage c USING (host, session_id)
+      LEFT JOIN session_work_history h ON h.host = p.host AND h.session_id = p.session_id
+        AND h.generation_id = (SELECT id FROM generation)
+      WHERE EXISTS (SELECT 1 FROM generation WHERE work_sums_generation_id = id)
+    ) WHERE hi > lo
+  )`;
+
+const hourRowsOf = (periods: string) => `, ${periods}
+  SELECT p.rowKey, w.state, w.classifier_tag AS tag, w.ms, w.hour, w.slope, w.edges, p.lo, p.hi
   FROM work_measured p CROSS JOIN work_hours w ON w.host = p.host AND w.session_id = p.session_id
     AND w.hour > p.lo - ${workHourMs} AND w.hour < p.hi
-    AND (w.hour < p.lo OR w.hour > p.hi - ${workHourMs})
 `;
 
-export function readWork(db: Database, base: string, bindings: Bindings): Work[] {
+export const workHourRows = hourRowsOf(measuredWorkPeriods);
+const spanHourRows = hourRowsOf(measuredSpanPeriods);
+
+/**
+ * The work of each row key in the `population` CTE that `base` defines, in [$from, $to).
+ * It sums whole hours and decodes partial hours at the period edges. Use `oneSpan` only when
+ * each row key and session has one span. Classified totals come first, then unclassified totals,
+ * each in row key, state and classifier order.
+ */
+export function readWork(
+  db: Database,
+  base: string,
+  bindings: Bindings,
+  { oneSpan = false }: { oneSpan?: boolean } = {}
+): Work[] {
   if (typeof bindings.from !== "number" || typeof bindings.to !== "number")
     throw new Error("A work read needs a numeric window.");
-  const totals = new Map<string, Work>();
-  for (const row of db.query<HourRow, Bindings>(base + workHourRows).all(bindings)) {
-    let ms = row.ms;
-    if (row.hour !== null) {
-      const slope = row.slope ?? 0;
-      ms =
-        workWithin(slope, row.edges, (row.hi ?? row.hour) - row.hour) -
-        workWithin(slope, row.edges, (row.lo ?? row.hour) - row.hour);
+  const byRow = new Map<string, Map<string, Work>>();
+  const sql = base + (oneSpan ? spanHourRows : workHourRows);
+  for (const row of db.query<HourRow, Bindings>(sql).all(bindings)) {
+    const whole =
+      row.hour >= Math.trunc((row.lo + workHourMs - 1) / workHourMs) * workHourMs &&
+      row.hour <= row.hi - workHourMs;
+    if (!whole && row.hour >= row.lo && row.hour <= row.hi - workHourMs) continue;
+    let totals = byRow.get(row.rowKey);
+    if (totals === undefined) {
+      totals = new Map();
+      byRow.set(row.rowKey, totals);
     }
-    const key = `${row.rowKey}\u0000${row.state}\u0000${row.tag}`;
-    const total = totals.get(key);
-    if (total) total.ms += ms;
-    else
-      totals.set(key, {
-        rowKey: row.rowKey,
-        state: row.state,
-        classifier: row.tag === "" ? null : row.tag,
-        ms,
-      });
+    const key = `${row.state}\u0000${row.tag}`;
+    let total = totals.get(key);
+    if (total === undefined) {
+      const classifier = row.tag === "" ? null : row.tag;
+      total = { rowKey: row.rowKey, state: row.state, classifier, ms: 0 };
+      totals.set(key, total);
+    }
+    total.ms += whole
+      ? row.ms
+      : workWithin(row.slope, row.edges, Math.min(row.hi, row.hour + workHourMs) - row.hour) -
+        workWithin(row.slope, row.edges, Math.max(row.lo, row.hour) - row.hour);
   }
   const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-  return [...totals.values()]
-    .filter(({ ms }) => ms > 0)
-    .sort(
-      (a, b) =>
-        Number(a.classifier === null) - Number(b.classifier === null) ||
-        compare(a.rowKey, b.rowKey) ||
-        compare(a.state, b.state) ||
-        compare(a.classifier ?? "", b.classifier ?? "")
-    );
+  const classified: Work[] = [];
+  const unclassified: Work[] = [];
+  for (const rowKey of [...byRow.keys()].sort(compare)) {
+    const works = [...(byRow.get(rowKey)?.values() ?? [])]
+      .filter(({ ms }) => ms > 0)
+      .sort((a, b) => compare(a.state, b.state) || compare(a.classifier ?? "", b.classifier ?? ""));
+    for (const work of works) (work.classifier === null ? unclassified : classified).push(work);
+  }
+  return classified.concat(unclassified);
 }
