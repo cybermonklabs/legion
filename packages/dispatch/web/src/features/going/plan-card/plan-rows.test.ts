@@ -180,6 +180,10 @@ test("a new issue row names its project, keeps its title to edit, and lists what
   expect(shown({ ...filed, created: "DEMO-41", state: "done" }).sentence).toBe(
     "Filed “Parse footnotes” DEMO-41 in DEMO, under “Footnotes in documents” DEMO-1"
   );
+  const refused = shown({ ...filed, reason: "possible duplicate of DEMO-42", state: "failed" });
+  expect(refused.sentence).toBe("File “Parse footnotes” in DEMO");
+  expect(refused.view.newTitle).toBeUndefined();
+  expect(shown({ ...filed, state: "done" }).sentence).toBe("Filed “Parse footnotes” in DEMO");
 });
 
 test("a claim row claims or releases, with the holder by name", () => {
