@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Five test cleanups no longer fail a test that passed when a child process or a loop takes some
+  seconds to end. They wait until the test gives up, as the other cleanups do.
+time: 2026-12-28T14:50:00Z
+custom:
+  Issue: INFRA-8088

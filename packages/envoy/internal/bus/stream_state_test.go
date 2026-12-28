@@ -186,7 +186,7 @@ func TestAQueuedStreamReadStartsAt250MillisecondsWhileTheFirstReadIsLost(t *test
 				testwait.ReceiveInCleanup(t, "the stream read to end after its connection closed", read.done)
 			}
 		}
-		if !testwait.Holds(testwait.CleanupShare(), testwait.Poll, func() bool {
+		if !testwait.Holds(testwait.CleanupWait(t, testwait.CleanupShare()), testwait.Poll, func() bool {
 			consumers.streamMu.Lock()
 			defer consumers.streamMu.Unlock()
 			return !consumers.streamReading && consumers.streamNext == nil

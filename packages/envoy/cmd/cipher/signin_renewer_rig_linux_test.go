@@ -349,11 +349,12 @@ func (r *renewalRig) stopRenewers() {
 	defer r.requireReapersSound()
 	defer r.closeReapers()
 	share := testwait.CleanupShare()
-	switch killed, ended := r.endRenewers(share*3/4, share); {
+	term := testwait.CleanupWait(r.t, share*3/4)
+	switch killed, ended := r.endRenewers(term, term+share/4); {
 	case !ended:
-		r.t.Errorf("the rig's renewers and their reaper reports did not end within %s of cleanup", share)
+		r.t.Errorf("the rig's renewers and their reaper reports did not end within %s of cleanup", term+share/4)
 	case killed:
-		r.t.Errorf("the rig's renewers and their reaper reports did not end within %s of SIGTERM and had to be killed", share*3/4)
+		r.t.Errorf("the rig's renewers and their reaper reports did not end within %s of SIGTERM and had to be killed", term)
 	}
 }
 

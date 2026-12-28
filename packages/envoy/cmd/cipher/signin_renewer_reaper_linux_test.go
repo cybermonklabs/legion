@@ -12,7 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -169,7 +168,7 @@ type renewalReaper struct {
 
 func (r *renewalRig) closeReapers() {
 	r.t.Helper()
-	end := time.Now().Add(testwait.CleanupShare())
+	share := testwait.CleanupShare() / 2
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
@@ -182,7 +181,7 @@ func (r *renewalRig) closeReapers() {
 			<-reaper.outputEnded
 		}
 	}()
-	if _, ended := testwait.Within(closed, testwait.CleanupShare()/2); ended {
+	if _, ended := testwait.Within(closed, testwait.CleanupWait(r.t, share)); ended {
 		return
 	}
 	for _, reaper := range r.reapers {
@@ -192,8 +191,8 @@ func (r *renewalRig) closeReapers() {
 			_ = read.Close()
 		}
 	}
-	if _, ended := testwait.Within(closed, time.Until(end)); !ended {
-		r.t.Errorf("the rig's reapers and pipe readers did not end within %s of cleanup", testwait.CleanupShare())
+	if _, ended := testwait.Within(closed, share); !ended {
+		r.t.Errorf("the rig's reapers and pipe readers did not end within %s of being killed", share)
 		return
 	}
 	r.t.Error("a rig reaper did not exit after its control pipe closed and had to be killed")

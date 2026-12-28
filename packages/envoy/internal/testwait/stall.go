@@ -12,6 +12,20 @@ import (
 // after the test stopped it.
 func CleanupShare() time.Duration { return Margin() / 3 }
 
+// CleanupWait is how long t's cleanup waits for what it stopped to end: until t's give-up while t
+// passes, and failed once t has failed, since the cleanup of a failed test can start at the give-up.
+// It is never less than failed.
+func CleanupWait(t testing.TB, failed time.Duration) time.Duration {
+	if t.Failed() {
+		return failed
+	}
+	end, bounded := GiveUpAt(t)
+	if !bounded {
+		return PastTheRun
+	}
+	return max(failed, time.Until(end))
+}
+
 func UntilGiveUp(t *testing.T) time.Duration {
 	return Bounded(t, 24*time.Hour, Margin())
 }

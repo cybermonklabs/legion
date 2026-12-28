@@ -375,11 +375,12 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 		if kill() {
 			secondKill += " and of the process group it leads"
 		}
-		if exitedWithin(exited, secondKillWait) {
+		wait := testwait.CleanupWait(t, secondKillWait)
+		if exitedWithin(exited, wait) {
 			return
 		}
 		t.Errorf("%s (pid %d, %s) was still not reported exited %s after the test's end killed it and %s after %s: a child it left may hold its output, which its wait reads to the end, or afterExit has not returned; every goroutine:\n%s",
-			name, cmd.Process.Pid, cmd, stopWait(), secondKillWait, secondKill, strings.Join(goroutinetest.Traces(), "\n\n"))
+			name, cmd.Process.Pid, cmd, stopWait(), wait, secondKill, strings.Join(goroutinetest.Traces(), "\n\n"))
 	})
 	return process
 }

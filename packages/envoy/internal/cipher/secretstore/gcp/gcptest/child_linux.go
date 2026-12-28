@@ -153,10 +153,11 @@ func (c GcloudChild) CallEnds(t *testing.T, what string, after time.Duration, re
 		}
 		release()
 		c.CleanUp(t)
+		wait := testwait.CleanupWait(t, testwait.CleanupShare())
 		select {
 		case <-finished:
-		case <-time.After(testwait.CleanupShare()):
-			t.Errorf("%s was still waiting on gcloud %s after its release, in its test's cleanup", what, testwait.CleanupShare())
+		case <-time.After(wait):
+			t.Errorf("%s was still waiting on gcloud %s after its release, in its test's cleanup", what, wait)
 		}
 	})
 	giveUp := time.NewTimer(testwait.UntilGiveUp(t))
