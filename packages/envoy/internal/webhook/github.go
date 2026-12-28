@@ -394,7 +394,6 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			held := original
 			held.Topic = bodyCopy.Topic
 			if held.GithubBody != "" {
-				held.GithubBody = bodyCopy.GithubBody
 				held = carried.prepare(answer, publisher, held)
 			}
 			stored := false
