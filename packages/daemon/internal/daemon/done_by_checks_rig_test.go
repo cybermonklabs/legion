@@ -409,6 +409,10 @@ func (r *doneByChecksRig) reviewOf(issue string, number int, head string, next p
 	r.t.Helper()
 	c := r.workerOf(issue, claim.RoleReviewer)
 	r.taskOf(c)
+	if c.reportsTask() {
+		r.finishOf(issue, c, "review", reviewCompletion("APPROVED", head), next)
+		return
+	}
 	c.endTurn()
 	r.approveAt(c, number, head)
 	r.waitPhaseOf(issue, next)
