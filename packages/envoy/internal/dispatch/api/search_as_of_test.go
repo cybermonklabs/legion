@@ -666,10 +666,9 @@ func TestAPastTimeSearchANDsItsWords(t *testing.T) {
 	}
 }
 
-// TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone holds the answer the
-// architect accepted for one shape of ask (dispatch://INFRA-7302, "Rulings on the implementer's
-// report of 20:36Z"): an ask whose issue is of project A and did not exist at the cut, with its
-// typed block in a document of project B. No route writes that shape; cmd/dispatch-seed does (its
+// TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone holds the answer for one
+// shape of ask: an ask whose issue is of project A and did not exist at the cut, with its typed
+// block in a document of project B. No route writes that shape; cmd/dispatch-seed does (its
 // planAsks and planDocuments). At the cut the ask is of B, its document's project, since its issue
 // did not exist then (searchAsOfAskProject), but its copy in meaning_vectors lies in A's partition,
 // its present issue's (meaning_vectors_owner), so a search of B at the cut, which reads B's
