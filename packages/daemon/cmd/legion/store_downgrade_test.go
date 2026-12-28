@@ -195,9 +195,10 @@ func TestStoreDowngradeNamesTheProjectTheCensusCannotRead(t *testing.T) {
 }
 
 // --to 6ca8f1c4 on a converted store that holds a pending admission slot reservation is refused,
-// exit 2, with the one finding the guard of 20261226171259's way back raises: that version and the
-// guard's message. Its control, the same store with the reservation cleared, is taken back.
-func TestStoreDowngradeRefusesWhereAWayBackGuardRaises(t *testing.T) {
+// exit 2, by the downgrade's read-only check before any write, so the way back of 20261226171259 and
+// its guard never run: one finding, that version, the condition naming the guard it stands for, one
+// row and the reservation's issue. Its control, the same store with the reservation cleared, is taken back.
+func TestStoreDowngradeRefusesAPendingAdmissionSlotReservationNamingItsVersion(t *testing.T) {
 	t.Parallel()
 	const project = "PROOF"
 	for _, row := range []struct {
@@ -238,9 +239,13 @@ func TestStoreDowngradeRefusesWhereAWayBackGuardRaises(t *testing.T) {
 				}
 				return
 			}
-			if result.Status != store.UpgradeRefused || len(result.Findings) != 1 || result.Findings[0].Migration != 20261226171259 ||
-				result.Findings[0].Condition != "admission slot reservations are still pending" {
-				t.Fatalf("--to 6ca8f1c4 with a pending reservation = %+v, want refused with the one finding of 20261226171259's guard", result)
+			const condition = "admission slot reservations are still pending, which the way back of 20261226171259 refuses"
+			if result.Status != store.UpgradeRefused || len(result.Findings) != 1 {
+				t.Fatalf("--to 6ca8f1c4 with a pending reservation = %+v, want refused with one finding", result)
+			}
+			if got := result.Findings[0]; got.Migration != 20261226171259 || got.Condition != condition || got.Rows != 1 ||
+				len(got.Issues) != 1 || got.Issues[0] != "PROOF-1" {
+				t.Fatalf("the finding = %+v, want migration 20261226171259, condition %q, 1 row and issue PROOF-1", got, condition)
 			}
 		})
 	}
