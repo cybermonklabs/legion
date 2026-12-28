@@ -4,9 +4,8 @@
 -- GET /api/v1/priorities dates each live priority by the newest event under it. Every event of an
 -- issue moves last_seq, last_event_at and last_event_at_seq on each of its rows, so an index that
 -- names one of the three, as a key, an included column or in its predicate, takes an entry at every
--- event, and no such update of the row is heap-only: it writes an entry too into each other index of
--- the table whose predicate the new row meets. The hour changes only where the newest time falls in
--- another hour, so an index on it
+-- event, and no such update of the row is heap-only: it writes an entry into each other index of the
+-- table too. The hour changes only where the newest time falls in another hour, so an index on it
 -- (20261218171514) lets the update of another event in the same hour be heap-only, where the new
 -- version of the row fits on its page, and the read takes the newest time from the rows of the
 -- newest hour alone (priorityReadQuery in internal/dispatch/api/priority_queries.go).
