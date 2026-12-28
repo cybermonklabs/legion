@@ -397,16 +397,23 @@ pub fn process(pid: i32) -> Option<(i32, u64)> {
 
 /// When a process began, and a number that is another one after each start of a program in it: where its stack begins. gVisor
 /// says 0 for that, and there it is where the kernel put the random bytes that each program gets.
+///
+/// Once the first thread of a process has ended, the kernel says that of another one only.
 pub fn program(pid: i32) -> Option<(u64, u64)> {
-    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(19);
-    let (began, stack) = (words.next()?.parse().ok()?, words.nth(5)?.parse().ok()?);
-    Some((began, if stack == 0 { random_bytes(pid).unwrap_or(0) } else { stack }))
+    let of = |thread: &str| {
+        let text = std::fs::read_to_string(format!("/proc/{thread}/stat")).ok()?;
+        let mut words = text[text.rfind(')')? + 1..].split_ascii_whitespace().skip(19);
+        let (began, stack): (u64, u64) = (words.next()?.parse().ok()?, words.nth(5)?.parse().ok()?);
+        Some((began, if stack == 0 { random_bytes(thread) } else { Some(stack) }))
+    };
+    let (began, place) = of(&pid.to_string())?;
+    let of_another = || threads(pid).find_map(|tid| of(&format!("{pid}/task/{tid}"))?.1);
+    Some((began, place.or_else(of_another).unwrap_or(0)))
 }
 
 /// Where the random bytes are that the kernel gave a program at its start.
-fn random_bytes(pid: i32) -> Option<u64> {
-    let words = std::fs::read(format!("/proc/{pid}/auxv")).ok()?;
+fn random_bytes(thread: &str) -> Option<u64> {
+    let words = std::fs::read(format!("/proc/{thread}/auxv")).ok()?;
     let mut words = words.as_chunks().0.iter().map(|word| u64::from_ne_bytes(*word));
     std::iter::from_fn(|| Some((words.next()?, words.next()?))).find(|(key, _)| *key == AT_RANDOM).map(|(_, at)| at)
 }
@@ -477,10 +484,8 @@ pub fn below_or_orphan(by: i32, first: i32, is_adopted: &dyn Fn(i32, u64) -> boo
 
 /// One of these that began at this time or later and still runs.
 pub fn started_below(by: i32, first: i32, at: u64, is_adopted: &dyn Fn(i32, u64) -> bool) -> Option<i32> {
-    // A process that has ended and that its parent did not bury yet can answer nobody.
-    let runs = |pid: i32| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|text| !text.contains(") Z "));
     let all = below_or_orphan(by, first, is_adopted);
-    all.into_iter().find(|(pid, began)| began + 1 >= at && runs(*pid)).map(|(pid, _)| pid)
+    all.into_iter().find(|(pid, began)| began + 1 >= at && !has_ended(*pid)).map(|(pid, _)| pid)
 }
 
 /// Whether a process of some work whose first process has ended can still run. It is below this one and has more filters than
@@ -541,6 +546,24 @@ pub fn parents(tid: i32) -> Vec<i32> {
         }
     }
     chain
+}
+
+/// The threads of a process. None where it has ended.
+fn threads(pid: i32) -> impl Iterator<Item = i32> {
+    let all = std::fs::read_dir(format!("/proc/{pid}/task")).into_iter().flatten();
+    all.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+}
+
+/// Whether a process has ended, also if its parent did not bury it yet. Its first thread can end before the others, and then
+/// `/proc` says that the process is dead.
+pub fn has_ended(pid: i32) -> bool {
+    is_dead(pid) && threads(pid).all(is_dead)
+}
+
+/// Whether the process with this number is still the one that began then, and has not ended. Of one that has ended `/proc` still
+/// says when it began until its parent buries it, but no longer which program it was.
+pub fn lives(pid: i32, began: u64) -> bool {
+    process(pid).is_some_and(|(_, now)| now == began) && !has_ended(pid)
 }
 
 /// Whether a thread has ended, also where nobody has buried it yet.
@@ -710,10 +733,10 @@ mod tests {
     fn a_program_and_its_fork_have_the_same_random_bytes_and_another_program_has_not() {
         let me = std::process::id().cast_signed();
         let mut other = std::process::Command::new("/bin/sleep").arg("5").spawn().unwrap();
-        let of = |pid| random_bytes(pid).unwrap();
+        let of = |pid: i32| random_bytes(&pid.to_string()).unwrap();
         let pid = other.id().cast_signed();
         // Its start takes a moment: first the kernel changes the program, then it writes down the bytes.
-        while link(&format!("/proc/{pid}/exe")) == link("/proc/self/exe") || random_bytes(pid).is_none() {
+        while link(&format!("/proc/{pid}/exe")) == link("/proc/self/exe") || random_bytes(&pid.to_string()).is_none() {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_ne!(of(me), of(pid));

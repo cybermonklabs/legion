@@ -328,7 +328,7 @@ impl Spans {
         // Every call before the mark is known. A process that has ended can lose none after it, and one that lives on can work for
         // another unit now.
         for (who, (began, _)) in std::mem::take(&mut self.callers) {
-            if mem::process(who).is_some_and(|(_, now)| now == began) && !mem::is_dead(who) {
+            if mem::lives(who, began) {
                 let target = self.target(who);
                 self.callers.insert(who, (began, target));
             }
@@ -379,7 +379,7 @@ impl Spans {
         let ended: Vec<i32> = self
             .open
             .iter()
-            .filter(|(who, open)| !open.is_empty() && mem::is_dead(**who))
+            .filter(|(who, open)| !open.is_empty() && mem::has_ended(**who))
             .map(|(who, _)| *who)
             .collect();
         let targets: Vec<usize> = ended.iter().filter_map(|who| self.open.remove(who)).flatten().collect();
@@ -437,7 +437,7 @@ impl Spans {
         }
         // A process that did something for this unit and lives on can hand that to a later one, over a pipe or from its
         // memory. So all that this unit used counts for the later ones as well.
-        if self.targets[target].helpers.iter().any(|pid| !mem::is_dead(*pid)) {
+        if self.targets[target].helpers.iter().any(|pid| !mem::has_ended(*pid)) {
             let shared = match self.targets[target].root {
                 Some(root) => self.family(root, self.targets[target].above.clone()),
                 None => SHARED,
@@ -603,9 +603,9 @@ impl Spans {
         }
     }
 
-    /// Whether a signal can end a call for good in the process at the begin of this chain. A new program has no handler, and a
-    /// fork has all those that the process had which made it.
-    fn is_endable(&self, chain: &[i32]) -> bool {
+    /// Whether a signal can end a call for good in the process at the begin of this chain. `first` says which program that is now. A
+    /// new program has no handler, and a fork has all those that the process had which made it.
+    fn is_endable(&self, chain: &[i32], first: Option<(u64, u64)>) -> bool {
         if !self.can_lose() {
             return false;
         }
@@ -616,7 +616,7 @@ impl Spans {
                 return self.has_endable_forks;
             }
             let set = self.endable.get(who);
-            let now = mem::program(*who);
+            let now = if child.is_none() { first } else { mem::program(*who) };
             if set.is_some_and(|one| now == Some((one.began, one.stack))) {
                 return true;
             }
@@ -637,16 +637,15 @@ impl Spans {
 
     /// Whose use it is what the processes do in which a signal can end a call for good. Those that have ended are named once.
     pub fn where_a_signal_ends_calls(&mut self) -> Vec<usize> {
-        let is_there = |who: i32, began: u64| mem::process(who).is_some_and(|(_, now)| now == began);
         let mut found = Vec::new();
         self.callers.retain(|who, (began, target)| {
-            let is_there = is_there(*who, *began);
-            if !is_there {
+            let lives = mem::lives(*who, *began);
+            if !lives {
                 found.push(*target);
             }
-            is_there
+            lives
         });
-        self.endable.retain(|who, one| is_there(*who, one.began));
+        self.endable.retain(|who, one| mem::lives(*who, one.began));
         let all = mem::below_or_orphan(self.first, self.first, &|_, _| false);
         for pid in all.into_iter().map(|(pid, _)| pid).chain([self.first]) {
             if mem::process(pid).is_some() && self.line(pid).is_endable {
@@ -716,7 +715,15 @@ impl Spans {
 
     fn new_line(&self, tid: i32) -> Line {
         let chain = mem::parents(tid);
-        let mut line = Line { is_endable: self.is_endable(&chain), chain, ..Line::default() };
+        // Both from one look: where it becomes another program in between, a second look can say of the new program what was so
+        // for the old one.
+        let now = chain.first().and_then(|who| mem::program(*who));
+        let is_endable = self.is_endable(&chain, now);
+        // It asked for a program, and that has not started or nobody can tell. So the next call has to look again.
+        let is_open = chain.first().and_then(|who| self.programs.get(who)).is_some_and(|one| {
+            self.can_lose() && now.is_none_or(|(began, stack)| stack == 0 || (began, stack) == (one.began, one.stack))
+        });
+        let mut line = Line { is_endable, is_open, chain, ..Line::default() };
         // An orphan has lost its parents, and with them whose memory it has or who reads from it.
         if self.by_family && line.chain.last() == Some(&self.first) {
             // The recorder sees a call before the kernel answers, and the kernel can refuse the program. Then the process
@@ -731,14 +738,7 @@ impl Spans {
             line.above = roots.collect();
             let of_root = line.root.into_iter().chain(line.above.iter().copied());
             let started: Vec<i32> = of_root.map(|(who, _)| who).collect();
-            line.is_open = line.chain.iter().any(|who| self.programs.contains_key(who) && !started.contains(who));
-        }
-        if line.is_endable {
-            // The same: it can be another program at its next call.
-            let is_asked = |who: &i32| {
-                self.programs.get(who).is_some_and(|one| mem::program(*who) == Some((one.began, one.stack)))
-            };
-            line.is_open |= line.chain.first().is_some_and(is_asked);
+            line.is_open |= line.chain.iter().any(|who| self.programs.contains_key(who) && !started.contains(who));
         }
         line
     }

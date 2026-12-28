@@ -224,6 +224,13 @@ fn main() {
                     started.args(["-c", line]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
                 helper = Some(started.spawn().expect("a helper"));
             }
+            // A program that answers at each `ask`.
+            "starts" => {
+                let mut started = std::process::Command::new(&what);
+                let started =
+                    started.args(words).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+                helper = Some(started.spawn().expect("a helper"));
+            }
             // A program that forks a process and ends. That one answers at the next `ask`.
             "leaves" => {
                 let mut started = std::process::Command::new(&what);
@@ -236,11 +243,24 @@ fn main() {
             }
             "ask" => {
                 let one = helper.as_mut().expect("a helper");
-                writeln!(one.stdin.as_mut().expect("its input"), "{what}").expect("the helper takes it");
+                // At once, since the helper takes what it reads for a whole line.
+                let line = format!("{what}\n");
+                one.stdin.as_mut().expect("its input").write_all(line.as_bytes()).expect("the helper takes it");
                 let mut said = [0u8; 1];
                 while said != *b"\n" {
                     std::io::Read::read_exact(one.stdout.as_mut().expect("its output"), &mut said).expect("an answer");
                 }
+            }
+            // Asks the helper, which ends without an answer. No call of this stops.
+            "ask-the-last" => {
+                let one = helper.as_mut().expect("a helper");
+                // At once, since the helper takes what it reads for a whole line.
+                let line = format!("{what}\n");
+                one.stdin.as_mut().expect("its input").write_all(line.as_bytes()).expect("the helper takes it");
+                let left = std::io::Read::read_to_end(one.stdout.as_mut().expect("its output"), &mut Vec::new());
+                assert_eq!(left.expect("its end"), 0);
+                // It closes its output a moment before it has ended.
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
             "lock" => drop(std::fs::File::open(&what).expect("a file").try_lock()),
             "serve" => {

@@ -338,7 +338,7 @@ impl Watched {
         self.process.kill();
         // Those that lost their parent before this. The recorder is the one that they were given to.
         for _ in 0..100 {
-            let is_left = |pid: &i32| mem::whose(*pid) == mem::Whose::Work && !mem::is_dead(*pid);
+            let is_left = |pid: &i32| mem::whose(*pid) == mem::Whose::Work && !mem::has_ended(*pid);
             let left: Vec<i32> = self.world.known().into_iter().filter(is_left).collect();
             if left.is_empty() {
                 return;

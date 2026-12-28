@@ -233,11 +233,102 @@ fn probe(what: &str, pid: i32) -> i64 {
 }
 
 fn main() {
-    let a: Vec<String> = std::env::args().skip(1).collect();
-    let s = |i: usize| a.get(i).map(|s| s.as_str()).unwrap_or("");
+    let mut a: Vec<String> = std::env::args().skip(1).collect();
     let own = std::env::current_exe().unwrap();
+    if a.first().is_some_and(|first| first == "alone") {
+        a.remove(0);
+        alone(a, own);
+    }
+    does(&a, &own);
+}
+
+/// Has a second thread do it once the first one, which calls this, has ended. Then `/proc` says of the process that it is dead.
+fn alone(a: Vec<String>, own: std::path::PathBuf) -> ! {
+    static FIRST: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+    std::thread::spawn(move || {
+        while FIRST.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // The kernel wrote that a moment before the end.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        does(&a, &own);
+        std::process::exit(0);
+    });
+    unsafe {
+        syscall(SYS_set_tid_address, FIRST.as_ptr());
+        syscall(SYS_exit, 0);
+    }
+    unreachable!("the thread has ended");
+}
+
+fn does(a: &[String], own: &std::path::Path) {
+    let s = |i: usize| a.get(i).map(|s| s.as_str()).unwrap_or("");
     match s(0) {
         "read" => show(s(1)),
+        // Has a handler after which the kernel does not make an ended call again, and answers a line. At the next line it makes
+        // one call, which a signal can end, says in a file whether that was so, and ends. `alone`: a second thread does that, and
+        // the first one has ended. `left`: a fork does it that made no call before, and the process that made it has ended.
+        // `refused`: it asked for a program, and the kernel refused that.
+        "loses-its-first" => unsafe {
+            extern "C" fn nothing(_: c_int) {}
+            // The signal waits until the last line.
+            let mut only: sigset_t = std::mem::zeroed();
+            sigaddset(&raw mut only, SIGUSR1);
+            must(sigprocmask(SIG_BLOCK, &raw const only, std::ptr::null_mut()) as _, "sigprocmask");
+            if s(1) != "goes on" {
+                let mut action: sigaction = std::mem::zeroed();
+                action.sa_sigaction = nothing as extern "C" fn(c_int) as usize;
+                must(sigaction(SIGUSR1, &raw const action, std::ptr::null_mut()) as _, "sigaction");
+            }
+            let said = std::fs::OpenOptions::new().create(true).append(true).open(s(2)).unwrap();
+            if s(1) == "alone" {
+                alone(["loses-its-first", "goes on", s(2)].map(str::to_owned).to_vec(), own.to_owned());
+            }
+            if s(1) == "refused" {
+                // Its arguments are not in its memory.
+                execve(c(own.to_str().unwrap()).as_ptr(), std::ptr::dangling(), std::ptr::null());
+            }
+            if s(1) == "left" {
+                let does = fork();
+                if does != 0 {
+                    let mut does = pollfd { fd: syscall(SYS_pidfd_open, does, 0) as i32, events: POLLIN, revents: 0 };
+                    // To send the signals is a call that does not stop, but to set a timer is one that does.
+                    if fork() == 0 {
+                        while poll(&raw mut does, 1, 0) == 0 {
+                            syscall(SYS_pidfd_send_signal, does.fd, SIGUSR1, std::ptr::null::<siginfo_t>(), 0);
+                        }
+                    }
+                    _exit(0);
+                }
+            } else {
+                let mut event: sigevent = std::mem::zeroed();
+                (event.sigev_notify, event.sigev_signo) = (SIGEV_SIGNAL, SIGUSR1);
+                let mut timer = 0i32;
+                must(syscall(SYS_timer_create, CLOCK_MONOTONIC, &raw mut event, &raw mut timer), "timer_create");
+                let every = [0i64, 20_000, 0, 20_000];
+                must(syscall(SYS_timer_settime, timer, 0, every.as_ptr(), 0), "timer_settime");
+            }
+            let mut line = [0u8; 16];
+            if read(0, line.as_mut_ptr().cast(), 16) > 0 {
+                write(1, c"\n".as_ptr().cast(), 1);
+            }
+            if read(0, line.as_mut_ptr().cast(), 16) > 0 {
+                sigprocmask(SIG_UNBLOCK, &raw const only, std::ptr::null_mut());
+                let is_ended = access(c"/none/first".as_ptr(), F_OK) != 0 && errno() == EINTR;
+                sigprocmask(SIG_BLOCK, &raw const only, std::ptr::null_mut());
+                if is_ended {
+                    write(said.as_raw_fd(), c"ended".as_ptr().cast(), 5);
+                }
+            }
+            _exit(0);
+        },
+        // Reads each file that it is asked for, and answers with an empty line.
+        "answers" => {
+            for path in std::io::stdin().lines() {
+                drop(std::fs::read(path.unwrap()));
+                println!();
+            }
+        }
         // A new process with the number of this one, which only some may choose, and which is taken.
         "chooses" => unsafe {
             let number = getpid();
@@ -531,9 +622,10 @@ fn main() {
                 access(c"/".as_ptr(), F_OK);
             }
         },
-        // The same with any signal, with a path of its own for each look. It says which looks were ended. `orphan`: by a process that
-        // has the handler from one that ended long ago. `left`: the same, once it is asked for that by a line. `last`: and then it makes
-        // no other call that stops.
+        // The same with any signal, with a path of its own for each look. It says which looks were ended. `orphan`: by a process
+        // that has the handler from one that ended long ago. `left`: the same, once a second line asks for it. `alone`: once that asks
+        // for it, by a second thread, and the one that set the handler has ended. `last`: and then it makes no other call that
+        // stops.
         "lose" => unsafe {
             extern "C" fn nothing(_: c_int) {}
             let signal = match s(1) {
@@ -558,15 +650,27 @@ fn main() {
             let mut action: sigaction = std::mem::zeroed();
             action.sa_sigaction = nothing as extern "C" fn(c_int) as usize;
             action.sa_flags = if s(2) == "again" { SA_RESTART } else { 0 };
-            must(sigaction(signal, &raw const action, std::ptr::null_mut()) as _, "sigaction");
+            let is_asked = ["left", "alone", "goes on"].contains(&s(3));
+            if s(3) != "goes on" {
+                must(sigaction(signal, &raw const action, std::ptr::null_mut()) as _, "sigaction");
+            }
+            if s(3) == "alone" {
+                alone(["lose", s(1), s(2), "goes on", s(4)].map(str::to_owned).to_vec(), own.to_owned());
+            }
             if s(3) == "orphan" {
                 if fork() != 0 {
                     _exit(0);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(1300));
             }
-            let mut byte = 0u8;
-            if s(3) == "left" && (fork() != 0 || read(0, (&raw mut byte).cast(), 1) != 1) {
+            let mut line = [0u8; 16];
+            let mut is_asked_again = || read(0, line.as_mut_ptr().cast(), 16) > 0;
+            let answers = || write(1, c"\n".as_ptr().cast(), 1);
+            if s(3) == "left" && fork() != 0 {
+                _exit(0);
+            }
+            // The first line only asks whether it is there.
+            if is_asked && !(is_asked_again() && answers() == 1 && is_asked_again()) {
                 _exit(0);
             }
             let said = std::fs::File::create(s(4)).unwrap();
@@ -596,10 +700,10 @@ fn main() {
             }
             must(syscall(SYS_timer_delete, timer), "timer_delete");
             write(said.as_raw_fd(), ended.as_ptr().cast(), ended.len());
-            if s(3) == "left" {
-                write(1, c"\n".as_ptr().cast(), 1);
+            if is_asked {
+                answers();
                 // Until nobody can ask any more.
-                while read(0, (&raw mut byte).cast(), 1) == 1 {}
+                while is_asked_again() {}
             }
             _exit(0);
         },
@@ -863,7 +967,7 @@ fn main() {
         // Many processes and threads at once, each with files of its own.
         "many" => {
             let kids: Vec<_> =
-                (0..8).map(|k| Command::new(&own).args(["many-one", s(1), &k.to_string()]).spawn().unwrap()).collect();
+                (0..8).map(|k| Command::new(own).args(["many-one", s(1), &k.to_string()]).spawn().unwrap()).collect();
             for mut k in kids {
                 k.wait().unwrap();
             }

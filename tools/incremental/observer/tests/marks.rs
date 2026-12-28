@@ -104,8 +104,15 @@ fn a_process_that_outlives_its_unit_is_named_and_its_unit_has_no_record() {
     for order in ["begin one", "child c.txt", "end one", "wait"] {
         worker.ask(order);
     }
-    let one = worker.watched.seen("one", &[], &[], &[]);
-    assert!(one.gaps.iter().any(|gap| gap.contains("left the process")), "{:?}", one.gaps);
+    // The first thread of this one has ended, and another one goes on.
+    let starts = format!("starts {} alone answers", env!("CARGO_BIN_EXE_odd"));
+    for order in ["begin two", &starts, "ask a.txt", "end two"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    for unit in ["one", "two"] {
+        let gaps = worker.watched.seen(unit, &[], &[], &[]).gaps;
+        assert!(gaps.iter().any(|gap| gap.contains("left the process")), "{unit}: {gaps:?}");
+    }
     worker.end();
 }
 
@@ -463,6 +470,12 @@ fn what_a_helper_read_for_one_unit_counts_for_the_next() {
         &["begin one", "begin two", "helper", "ask a.txt", "end one", "ask b.txt", "end two"],
         "helper-while-two",
     );
+    // The first thread of this one has ended, and another one goes on.
+    let starts = format!("starts {} alone answers", env!("CARGO_BIN_EXE_odd"));
+    asks_a_helper(
+        &[&starts, "begin one", "ask a.txt", "end one", "begin two", "ask b.txt", "end two"],
+        "helper-without-its-first-thread",
+    );
 }
 
 #[test]
@@ -788,17 +801,20 @@ fn what_a_helper_does_in_the_next_unit_counts_for_that_one() {
     }
 }
 
-/// A process has a handler after which the kernel does not make an ended call again, forks another one and ends. That one has the
-/// handler too, but nothing tells any more from whom. It was left by the first unit and loses a call while the second one runs.
+/// A process has a handler after which the kernel does not make an ended call again. `left`: it forks another one and ends. That
+/// one has the handler too, but nothing tells any more from whom. `alone`: its first thread ends, so `/proc` says that it is dead,
+/// and a second one goes on. The first unit left it, and it loses a call while the second one runs.
 #[test]
-fn a_call_that_an_orphan_loses_is_a_gap_of_the_unit_that_runs_then() {
-    for accepted in [vec![], vec![observer::PLUG_IN.to_owned()]] {
+fn a_call_that_is_lost_by_what_an_earlier_unit_left_is_a_gap_of_the_unit_that_runs_then() {
+    for (order, shape, accepted) in [("leaves", "left"), ("starts", "alone")].iter().flat_map(|(order, shape)| {
+        [vec![], vec![observer::PLUG_IN.to_owned()]].map(|accepted| (order, shape, accepted))
+    }) {
         let try_it = || {
-            let (scratch, mut settings) = ready("orphan-loses");
+            let (scratch, mut settings) = ready("left-loses");
             settings.accepted = accepted.clone();
             let mut worker = start(&settings, &scratch.at);
-            let leaves = format!("leaves {} lose usr1 no left said", env!("CARGO_BIN_EXE_odd"));
-            for order in ["begin one", &leaves, "end one", "begin two", "ask it", "end two"] {
+            let starts = format!("{order} {} lose usr1 no {shape} said", env!("CARGO_BIN_EXE_odd"));
+            for order in ["begin one", &starts, "ask it", "end one", "begin two", "ask it", "end two"] {
                 assert_eq!(worker.ask(order), "ok", "{order}");
             }
             let mut lists = Lists::default();
@@ -812,10 +828,42 @@ fn a_call_that_an_orphan_loses_is_a_gap_of_the_unit_that_runs_then() {
         };
         let (was_ended, _, gaps) =
             std::iter::repeat_with(try_it).take(5).find(|(_, is_question, _)| !is_question).expect("a call was lost");
-        assert_eq!(was_ended, observer::can_notify(), "{accepted:?}");
+        assert_eq!(was_ended, observer::can_notify(), "{shape}, {accepted:?}");
         let is_named = gaps.iter().any(|gap| gap.starts_with("signal: one ended a call"));
-        assert_eq!(is_named, was_ended, "{accepted:?}: {gaps:?}");
+        assert_eq!(is_named, was_ended, "{shape}, {accepted:?}: {gaps:?}");
     }
+}
+
+/// The first call that a process makes after a mark is lost, and then it ends. So when the recorder looks into that, it has seen no
+/// call of this process in the unit, and `/proc` has little or nothing of it any more.
+#[test]
+fn a_call_that_is_lost_as_the_only_one_of_a_process_in_a_unit_is_a_gap_of_that_unit() {
+    let mut silent = Vec::new();
+    for (order, shape) in [("starts", "stays"), ("starts", "alone"), ("starts", "refused"), ("leaves", "left")] {
+        let try_it = || {
+            let (scratch, settings) = ready("first-lost");
+            let mut worker = start(&settings, &scratch.at);
+            let starts = format!("{order} {} loses-its-first {shape} said", env!("CARGO_BIN_EXE_odd"));
+            for order in ["begin one", &starts, "ask it", "end one", "begin two", "ask-the-last it", "end two"] {
+                assert_eq!(worker.ask(order), "ok", "{shape}: {order}");
+            }
+            let two = worker.watched.seen("two", &[], &[], &[]);
+            let files = files(&Lists::default().all(&two));
+            worker.end();
+            let was_ended = std::fs::read_to_string(scratch.at.join("said")).expect("it says that") == "ended";
+            was_ended.then_some((files, two.gaps))
+        };
+        let Some((files, gaps)) = std::iter::repeat_with(try_it).take(100).flatten().next() else {
+            assert!(!observer::can_notify(), "{shape}: no call was lost");
+            continue;
+        };
+        // The kernel can also have ended it after the recorder took it (`cce436aafc2`). Then it is a question of the record.
+        let is_question = files.iter().any(|path| path.contains("/none"));
+        if !is_question && !gaps.iter().any(|gap| gap.starts_with("signal: one ended a call")) {
+            silent.push((shape, gaps));
+        }
+    }
+    assert!(silent.is_empty(), "nothing says that a call was lost: {silent:?}");
 }
 
 /// A process that marked the begin of a unit ends without its end mark, and leaves another one running.

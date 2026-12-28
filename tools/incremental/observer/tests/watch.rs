@@ -244,6 +244,7 @@ fn a_call_that_a_signal_ended_is_always_named() {
     let lose = |signal: &str, again: &str, shape: &str| {
         // The shell has a handler of its own, so it does not stay.
         let line = format!("exec {} lose {signal} {again} '{shape}' said", env!("CARGO_BIN_EXE_odd"));
+        drop(std::fs::remove_file(scratch.at.join("said")));
         let (_, seen) = run(&scratch.at, &settings, &line);
         let ended = std::fs::read_to_string(scratch.at.join("said")).expect("the program says how it went");
         let gap = seen.gaps.iter().find(|gap| gap.starts_with("signal: one ended a call"));
