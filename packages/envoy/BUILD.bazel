@@ -6,6 +6,7 @@ load("@rules_pkg//pkg:tar.bzl", "pkg_tar")  # keep
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")  # keep
 load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
+load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages", "vet_tag_sources")  # keep
@@ -50,7 +51,9 @@ workspace_sources(
 # keep
 exports_files(
     [
+        "docker/Dockerfile",
         "docker/rds-global-bundle.pem",
+        "image_targets.bzl",
     ],
     visibility = ["//packages/envoy:__subpackages__"],
 )
@@ -549,7 +552,7 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 # keep
@@ -604,6 +607,24 @@ go_srcs(
 # keep
 go_srcs(
     name = "pi_legion_parser_go_srcs",
+    visibility = ["//packages/pi-legion:__pkg__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/routes",
+    ],
+)
+
+# keep
+go_module_seed(
+    name = "pi_legion_parser_seed",
+    flags = [
+        "-trimpath",
+        "-vet=off",
+    ],
+    module = "packages/envoy",
     visibility = ["//packages/pi-legion:__pkg__"],
     deps = [
         "//packages/envoy/internal/dispatch/api",

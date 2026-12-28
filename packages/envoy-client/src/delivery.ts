@@ -29,6 +29,7 @@ import {
   MessageEventPayloadSchema as MessagePayloadSchema,
   type MessageRead,
   type MessageReplyInput,
+  perSessionForm,
   ROLE_TOPIC_PREFIX,
   readDispatchPayload,
   type SessionAnswerRelation,
@@ -1128,15 +1129,21 @@ export function topicNamesReader(topic: string | undefined, sessionID: string): 
 }
 
 /** Whether the session drops a Dispatch event frame, neither shown nor recorded: a frame that
- *  carries nothing to read on an owner topic (`topic`, the one the card reads), or an event the
- *  session wrote itself. */
+ *  carries nothing to read on an owner topic (`topic`, the one the card reads) that is no
+ *  per-session form of the session's own, or an event the session wrote itself. */
 export function dispatchFrameDropped(
   frame: DispatchEventFrame,
   sessionID: string,
   topic: string | undefined
 ): boolean {
   const quiet = frame.quiet === undefined ? frame.notify === false : frame.quiet === true;
-  if (quiet && topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true) return true;
+  if (
+    quiet &&
+    topic?.startsWith(DISPATCH_TOPIC_PREFIX) === true &&
+    perSessionForm(topic)?.session !== sessionID
+  ) {
+    return true;
+  }
   return frame.event.actor.kind === "session" && frame.event.actor.id === sessionID;
 }
 

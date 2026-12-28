@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  `envoy-infra roles generation` with `advance` and `show`, the package `rolegeneration` behind it and
+  `infra/scripts/generation-release-check.sh` are removed. They kept a role's holder generation in a
+  Cloud Storage object outside NATS, and nothing reads that object: a role's holder is known by its
+  epoch alone. An object that the command made stays in its bucket until someone deletes it.
+time: 2026-12-27T16:36:00Z
+custom:
+  Issue: INFRA-9913

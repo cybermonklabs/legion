@@ -63,11 +63,11 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 	var err error
 	switch kind {
 	case natsgrant.KindDispatch:
-		grant = natsgrant.Dispatch(rigDispatch)
+		grant = natsgrant.FamilyDeny(natsgrant.Dispatch(rigDispatch), natsgrant.FamilyGrantListener)
 	case natsgrant.KindListener:
-		grant = natsgrant.Listener(rigListener)
+		grant = natsgrant.FamilyDeny(natsgrant.Listener(rigListener), natsgrant.FamilyGrantListener)
 	case natsgrant.KindWebhookListener:
-		grant = natsgrant.WebhookListener(rigWebhook)
+		grant = natsgrant.FamilyDeny(natsgrant.WebhookListener(rigWebhook), natsgrant.FamilyGrantListener)
 	case natsgrant.KindDaemon:
 		grant = natsgrant.Daemon()
 	case natsgrant.KindMeasure:
@@ -96,6 +96,8 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 		grant = natsgrant.ConsumerDrill()
 	case natsgrant.KindCaptureRead:
 		grant = natsgrant.CaptureRead()
+	case natsgrant.KindRoleService:
+		grant = natsgrant.RoleService()
 	default:
 		t.Fatalf("the test builds no grant of the kind %s", kind)
 	}

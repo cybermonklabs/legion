@@ -9,9 +9,35 @@ Each is a `core.Permissions`, a publish and a subscribe `Rules` that a user take
 and `Subscribe`, each an allow list and a deny list. The grants themselves are `natsgrant`'s
 (`packages/envoy/natsgrant`), built from Envoy's own names (`packages/envoy/internal/bus`,
 `packages/envoy/internal/contracts` and `packages/envoy/topology`), and `core` wraps each.
-The [NATS authorization service](nats-hub.md#the-auth-service) uses the same permission sets as
-static users of the same kind, including deny lists. It adds the private-projects bucket grants
-described below.
+The [NATS authorization service](nats-hub.md#the-auth-service) uses the same grant builders as
+static users of the same kind.
+It adds the private-projects bucket grants described below.
+The auth service and the GCP hubs add the stack's protected-consumer denies where they issue or render each grant.
+A hub user with `permissions` is the exception: the hub adds none of these denies to its rules ([The hub's users](nats-hub.md#the-hubs-users)).
+The inventory uses the stack's project keys and listener machine ids and denies create, delete, pause, reset, pull and acknowledgement forms reached by an allow unless the owner list keeps the call.
+It protects both names of each alternating pair and retention generations `keep-to-max-age-g1` through `keep-to-max-age-g32`.
+The held operator keeps the delete of `dispatch-ci` on `ENVOY_NOTIFICATIONS` and of each retention generation below the current one, and of no other protected consumer.
+No grant owns catch-up's durables, `catchup-retirements` on `ENVOY_NOTIFICATIONS` and `envoy-catchup` on `ENVOY_CATCHUP_REQUESTS`, so every grant that reaches one is denied it.
+The builders' lists alone are not an issued grant.
+The auth service requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS`; the hubs take the same lists in `protectedConsumers`.
+The machine-id list also accepts `json=` followed by a JSON string array to preserve static ids with interior spaces.
+Inventory ids follow the hub's machine-id rule, and two ids that spell one durable are refused.
+An id whose durable is the reserved `listener-ci-repairs` is refused by the hub, the auth service and listener startup.
+
+At the same two places, the six grants built on the listener grant take a publish deny of each subject family that only its named writers publish (`natsgrant.ProtectedFamilies`), with or without the two lists.
+A deny that Dispatch's grant gains goes there and not in `natsgrant.Dispatch`, whose output a deployment's pin rule can compare across releases.
+`Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost`, `Dispatch` and `Host` take these, each under `notifications.envoy.`:
+
+- `mailbox.>`, `agentinput.cut`, `context.>`, `retire.>`, `fanout.>` and `authority.>`;
+
+- `deadletter.*.*`, `deadletter.r.*.*`, `catchup.witness`, `catchup.visibility`, `control.>` and `hold.barrier`;
+
+- `brokerwake.>`, `mark.*.*`, `mark.owner.>`, `ownerwake.>`, `kept.session.>` and `kept.daemon.>`.
+
+`Host` also takes `kept.fence.>` and `notice.>`, which the other five publish.
+No other grant takes any of them: the edge listener, session, daemon, operator, proof-frontier, topology and reader grants keep their own lists.
+Every subject of the kept lane that a listener or Dispatch writes, `kept.role.>`, `kept.cursor.>`, `kept.for.>` and `kept.expired.>`, stays allowed.
+
 Below, `<m>` is the machine id as `bus.ListenerDurable` spells it: each space as `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 ### Listener grant
@@ -203,17 +229,17 @@ other set built on these entries:
   publishes it: that listener's webhook route publishes each `workflow_job` and `workflow_run` delivery there, and
   the `ENVOY_CI_EVENTS` stream stores it. `WebhookListenerHostPermissions` and the
   `webhook-listener` kind take this lane off their deny. `DispatchPermissions` and the `dispatch`
-  kind keep it open too, though Dispatch publishes nothing there: the deployment repository's pin
-  mover moves the broker only to a release whose Dispatch grant still contains the grant of every
-  Dispatch build that may serve, and the Dispatch release in production holds a grant with no deny
-  of the CI lane, so Dispatch's grant keeps the lane open until Dispatch's server pin passes this
-  release. No session connects as Dispatch's user. `HostPermissions` also denies a subscription to
+  kind keep it open too, though Dispatch publishes nothing there: a deployment's pin rule can
+  compare that set across releases, and a deny added to it would fail the rule. No session connects
+  as Dispatch's user. `HostPermissions` also denies a subscription to
   the lane (below).
 - `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier`, the stream
   barriers, which the writer hold stores on `ENVOY_NOTIFICATIONS` and on `ENVOY_MAILBOXES` to mark
-  where the hold began. Only the held operator publishes them (`held`, below). No set built on
-  these entries takes either off its deny, and every other grant `natsgrant` builds either cannot
-  publish them or denies both. A hub refuses to render a static user whose publish rules admit
+  where the hold began. Only the held operator publishes them (`held`, below). `DispatchPermissions`
+  alone takes both off its own deny, since a pin rule can compare that set; the
+  [protected families](#permission-sets) deny both to Dispatch's user where a hub renders it or the
+  auth service issues it. Every other grant `natsgrant` builds either cannot publish them or denies
+  both. A hub refuses to render a static user whose publish rules admit
   either unless it denies it explicitly ([The hub's users](nats-hub.md#the-hubs-users)).
 
 The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
@@ -265,8 +291,8 @@ a listener of an earlier release subscribes in and a listener refused the shared
 to. It denies a subscription to the CI lane, `notifications.ci.>`, in every set built on it, the
 `notifications.>` subscribe of `ListenerHostPermissions` and `WebhookListenerHostPermissions`
 included, but `EdgePermissions` and `DispatchPermissions`, whose subscribe names no lane subject
-(`DispatchPermissions` takes no new deny, since the pin mover moves the broker only to a release
-whose Dispatch grant contains every serving Dispatch build's): no program reads the
+(`DispatchPermissions` takes no new deny, since a deployment's pin rule can compare that set across
+releases): no program reads the
 lane but through JetStream (the webhook listener publishes it, and its readers pull a durable of
 `ENVOY_CI_EVENTS`). nats-server delivers a push consumer's messages on its deliver subject only
 while a client holds a subscription to that very subject. No set here and no grant `natsgrant`
@@ -316,8 +342,9 @@ without a filter subject in its subject), `INFO`, `DELETE`, `MSG.NEXT`, `PAUSE` 
 consumer list `$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS`, which a listener that starts relaying
 every session at once reads instead of one info per session (a grant without it costs that
 listener one info per session). A NATS wildcard is a whole token, so these entries reach every
-consumer of the stream, other listeners' durables and Dispatch's included, and let the listener
-create a push consumer that delivers the stream's messages to any subject. That reach is why only
+consumer of the stream, and let the listener create a push consumer that delivers the stream's
+messages to any subject. The auth service and the GCP hubs deny it each of those calls, the info
+apart, on a protected consumer unless the owner list keeps the call. That reach is why only
 a user no session shares holds them: `HostPermissions` and `DispatchPermissions` keep the
 per-durable scope of the base entries above. A listener connecting as one of those users keeps its
 own durable alone; the server refuses its consumer calls, so it refuses every registration that
@@ -427,6 +454,9 @@ trust domain: any process that reaches the server as it, a listener's own proces
 the host, holds the whole grant above, host sessions included, since sessions run as the Unix user
 that already reads the host's seed. See the [host and listener grant tests](../core/permissions_live_test.go)
 and [integration test instructions](development.md).
+
+Its publish deny also covers public and private project wake lanes,
+`notifications.legion.*.wake` and `private.*.notifications.legion.*.wake`, but keeps the shared lane `notifications.legion.wake`.
 
 ### Dedicated listener user
 
@@ -583,11 +613,11 @@ What the lists do not hold back:
 
 - The session consumers' calls name the consumer by `*`, since each session's consumer is named
   for its session. A NATS wildcard matches a whole token and a consumer name is one token, so no
-  permission can hold these calls to the edge's own consumers. The edge can create, update,
-  delete, read, pull, pause and reset any consumer of the stream, every other listener's durable, Dispatch's
-  and every session's consumer among them. By updating another listener's durable it can take
-  that listener's push deliveries, and a consumer it creates on any filter reads any stored
-  message, another project's Dispatch event among them.
+  permission can hold these calls to the edge's own consumers. The auth service denies the edge the
+  [protected consumers](#permission-sets) it does not own, every other listener's durable and
+  Dispatch's among them. It can create, update, delete, read, pull, pause and reset every session's
+  consumer and each other consumer the inventory does not name, and a consumer it creates on any
+  filter reads any stored message, another project's Dispatch event among them.
 - nats-server checks a push consumer's deliver subject against no permission, only that it is not
   reserved, a `$JS.API.` subject among them, and that the stream does not carry it, and delivers
   only where a client subscribes. A delivery is sent under
@@ -639,7 +669,8 @@ consumer calls are as wide until something other than the edge creates its consu
 service answers an `edge-listener` entry of `BROKER_NATS_SERVICES` with the same set for the
 projects the entry lists, and the deployment repository's hub user for an edge listener copies it
 entry for entry from `packages/envoy/natsgrant/testdata/edge.golden.json`, rendered for machine `m`
-and project `PRIV`.
+and project `PRIV`. The auth service adds the protected-consumer denies to that set. The file holds
+none of them and a hub adds none, so a hub user copied from it needs the deployment's own.
 
 See the [edge grant tests](../../natsgrant/natsgrant_live_test.go),
 [JetStream API boundary tests](../../natsgrant/natsgrant_jsapi_live_test.go), and
@@ -655,11 +686,11 @@ at a time and can create, change or delete nothing), the info, create and next-m
 any consumer of that stream, and their acknowledgements. The daemon also publishes its GitHub API
 use to `notifications.envoy.github_rate.>`, and to no other notification subject. The notification
 stream stores each message and acknowledges it on a reply inbox. The daemon subscribes to its
-role-lane delivery exceptions and to reply inboxes. The consumer subjects are not narrowed to its
-own three,
-so its seed can read, recreate and drain every consumer of the stream, each host's listener
-consumer included, and create a push consumer that delivers the stream's messages to any subject,
-one it may not publish to included. Its `_INBOX.>` subscription receives every reply any client
+role-lane delivery exceptions and to reply inboxes. The set's consumer subjects are not narrowed to
+its own durables, and where the set is issued or rendered it takes the denies of the
+[protected consumers](#permission-sets) no daemon owns. So its seed can read, recreate and drain
+every project's daemon consumers and each consumer the inventory does not name, and create a push
+consumer that delivers the stream's messages to any subject, one it may not publish to included. Its `_INBOX.>` subscription receives every reply any client
 on the server gets, key-value reads and watch updates included, such as the listener's
 `envoy_roles` and `envoy_sessions` watchers. A `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with
 `daemon: true` receives this set; its seed belongs to the daemon, not to a host or session. The
@@ -672,7 +703,9 @@ which an `aws:NatsService`'s `auth-error` filter counts into `AuthErrors`, and t
 `NATS refused the daemon a permission` at error and
 `intake: an earlier release's durable consumer's delete was not answered in time` at warn, and
 starts. A daemon user that should delete that consumer takes `permissions` in place of
-`daemon: true`: this set's entries and that delete, for its project.
+`daemon: true`: this set's entries, that delete for its project, and a copy of the publish denies
+that the hub renders for `daemon: true`, since the hub adds no protected-consumer deny to a
+`permissions` user.
 
 This set holds no subject of the task bucket `legion_tasks` (`packages/envoy/legiontasks`).
 
@@ -720,7 +753,8 @@ and `merge-bot-runner-events`.
 No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny removes Dispatch's lane, `notifications.dispatch.>`, GitHub's lane,
-`notifications.github.>`, and the CI lane, `notifications.ci.>`, from the base entries' deny.
+`notifications.github.>`, the CI lane, `notifications.ci.>`, and both stream barriers from the base
+entries' deny; the protected families deny the barriers where the grant leaves Envoy.
 Dispatch publishes events on its own lane and CI repair and replay messages on GitHub's lane.
 It also denies the listener's resume lane, `notifications.envoy.resume.>`, which holds each session's
 resume record: the floor its consumer starts again at. Only a listener that holds the session consumers' calls writes a record
@@ -749,8 +783,8 @@ client on the server gets, other listeners' durable push deliveries included. Se
 ## Broker service identities
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read` and
-`proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
+`ossv-find-consumers`, `topology`, `consumer-age`, `consumer-drill`, `capture-read`, `role-service`
+and `proof-frontier` entries of `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those
 entries configures a static user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
@@ -784,8 +818,8 @@ answered with `natsgrant.ClickHouse`. A hub with static users admits the reader 
 service instead: a `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `clickHouse: true`
 ([The hub's users](nats-hub.md#the-hubs-users)) holds the same grant, and the reader connects
 by that user's seed. The CONNECT user selects the grant for the account's
-verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry, and
-`service` for the other service entries.
+verified token: `stepdown` for a step-down entry, `capture-read` for a capture entry,
+`role-service` for a role service entry, and `service` for the other service entries.
 
 ### Operator grant
 
@@ -828,7 +862,7 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   captures the pull's reply subject. OSSVFind can do the same with a notification its durable
   admits, and ClickHouse with a notification or CI event either of its durables admits.
   Edge, which writes buckets but holds no direct get of them, can publish a notification
-  and have it stored elsewhere through its pull of any consumer, as Daemon can; OSSVFindConsumers,
+  and have it stored elsewhere through its pull of a consumer it is not denied, as Daemon can; OSSVFindConsumers,
   while its durable is absent, can create it as a push consumer whose deliver subject it chooses.
   ConsumerDrill can do the same on the notification stream at any time by deleting and recreating
   its own durable. Edge can create such consumers on a bucket's stream or the notification stream.
@@ -881,7 +915,9 @@ of the streams its account stores: every `held` entry that names one of those st
 going with the stream that captures it (the notification stream's barrier and the agent-input cut
 with `ENVOY_NOTIFICATIONS`, the mailbox barrier with `ENVOY_MAILBOXES`), and the entries that name
 no stream, `$JS.API.INFO`, `STREAM.LIST`, `STREAM.NAMES`, `CONSUMER.LIST.*`, `STREAM.DELETE.*` and
-`CONSUMER.DELETE.*.*`, which reach that account's own store alone. Each also holds its side of each
+`CONSUMER.DELETE.*.*`, which reach that account's own store alone. Of the
+[protected consumers](#permission-sets), each keeps the delete of the ones the held `service` user
+does and is denied the rest. Each also holds its side of each
 of the step's moves, so a store's move rows sit only with the two accounts of its move: in the
 account a move takes a store out of, the store's snapshot `$JS.API.STREAM.SNAPSHOT.<store>`, the
 acknowledgements of its chunks `$JS.SNAPSHOT.ACK.<store>.>` and its delete
@@ -926,16 +962,39 @@ The `proof-frontier` service can read Dispatch issue events for the start page. 
 `BROKER_NATS_SERVICES`. The first `-` means no machine ID. List 1–16 distinct uppercase project
 keys. The scope cannot be `*`, `-`, or empty.
 
-The grant allows consumer info, pull, and acknowledgement only for `proof-frontier-dispatch-<PROJECT>`
-on `ENVOY_NOTIFICATIONS`. Before adding the entry, verify that every listed durable exists on
-that stream, uses explicit acknowledgements, and has exactly the filter
-`notifications.dispatch.issue.<PROJECT>.>` with the same uppercase key as its name.
-The broker authorizes by durable name. It does not create consumers or check their filters.
+The grant allows consumer info, pull and acknowledgement only for `proof-frontier-dispatch-<PROJECT>`
+on `ENVOY_NOTIFICATIONS`, and creates that durable only with the filter
+`notifications.dispatch.issue.<PROJECT>.>` in the request subject.
+It includes neither the unfiltered create nor `CONSUMER.DURABLE.CREATE`.
+The broker authorizes the create subject; it creates no consumer itself.
 
 Connect as `service` with a projected token for `BROKER_NATS_K8S_AUDIENCE` from the configured
 non-default Kubernetes ServiceAccount. Set the reply prefix to `_INBOX_proof_frontier`
 (`natsgrant.ProofFrontierInbox`). The grant subscribes only to `_INBOX_proof_frontier.>` and
 does not allow direct publishes to notification topics.
+
+Set the service up in this order, which also serves a project that you add later.
+The entry comes first because no other grant that the auth service issues creates these durables.
+
+1. Name each project in `BROKER_NATS_LEGION_PROJECTS` and in the entry of `BROKER_NATS_SERVICES`.
+   The broker refuses to start while the first list omits a project of the entry.
+2. Create each missing durable with the proof-frontier credential and a filtered request, not
+   `nats consumer add`, whose stream lookup the grant does not allow:
+
+   ```sh
+   nats req --inbox-prefix _INBOX_proof_frontier '$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-<PROJECT>.notifications.dispatch.issue.<PROJECT>.>' '{"stream_name":"ENVOY_NOTIFICATIONS","config":{"durable_name":"proof-frontier-dispatch-<PROJECT>","ack_policy":"explicit","filter_subject":"notifications.dispatch.issue.<PROJECT>.>"}}'
+   ```
+
+3. Read each listed durable with the same credential.
+   Its `ack_policy` must be `explicit`, and its `filter_subject` exactly
+   `notifications.dispatch.issue.<PROJECT>.>`, with the same uppercase key as its name.
+   The answer for a missing durable is `consumer not found`:
+
+   ```sh
+   nats req --inbox-prefix _INBOX_proof_frontier '$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-<PROJECT>' ''
+   ```
+
+4. Start the reader.
 
 Use the grant only on a patched NATS hub. A broker built before this grant does not know the
 `proof-frontier` kind and refuses to start while `BROKER_NATS_SERVICES` lists an entry of it,
@@ -975,12 +1034,12 @@ events from the one durable consumer `ossv-find-builder` of `ENVOY_NOTIFICATIONS
 `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder` and
 `$JS.ACK.ENVOY_NOTIFICATIONS.ossv-find-builder.>`, and it subscribes its own inbox prefix alone,
 `_INBOX_ossv_find.>` (`natsgrant.OSSVFindInbox`), so the runner connects with the inbox prefix
-`_INBOX_ossv_find`, never `_INBOX.>`; it has no deny list. It reads no other consumer, every
-other kind that reads consumers of the stream reaching all of them (`Daemon()` and the listener
-kinds' session consumer calls), and it holds no consumer create, so the runner cannot change the
-filters it reads through, and no stored-message get and no direct get. nats-server checks the
-reply subject of a pull against no permission, and 2.15.4, which the clustered hub runs, refuses
-only one under `$JS.` (`EdgePermissions`, above), so, as `Daemon()` can, a holder can have each
+`_INBOX_ossv_find`, never `_INBOX.>`; it has no deny list. It reads no other consumer, where
+`Daemon()` and the listener kinds' session consumer calls reach each one that no deny protects, and
+it holds no consumer create, so the runner cannot change the filters it reads through, and no
+stored-message get and no direct get. nats-server checks the reply subject of a pull against no
+permission, and 2.15.4, which the clustered hub runs, refuses only one under `$JS.`
+(`EdgePermissions`, above), so, as `Daemon()` can, a holder can have each
 notification its durable admits delivered to a subject of its choosing and stored by any stream
 that captures that subject (`released`, above). So only the runner, which runs reviewed code,
 holds this kind; the deployment's test Jobs hold no NATS credential, and no second durable is
@@ -1039,6 +1098,40 @@ its choosing (`released`, above). The table includes CI events from all projects
 be held to projects: a `topology` entry takes no machine id and `*` alone, and the broker refuses
 one with a machine id or with `-` at its start, naming the entry. A broker older than this release
 refuses to start on a `topology` entry, as an entry of an unknown kind.
+
+### Role service grant
+
+`natsgrant.RoleService()` is the grant of [`envoy-role-service`](../../cmd/role-service/README.md), whose entry is `role-service/-/*=<account>`.
+It subscribes `envoy.roles.v1.send.>` in the queue `envoy-roles` alone, the monitoring subjects of that micro service (`$SRV.PING`, `$SRV.INFO` and `$SRV.STATS`), and its own inbox `_INBOX_envoy.role-service.>`.
+It publishes `envoy.roles.v1.pass.send`, by which it hands a send to a listener, and the role replies of each caller kind: `_INBOX_envoy.session.*.*.roles.>`, `_INBOX_envoy.dispatch.*.roles.>`, `_INBOX_envoy.daemon.*.roles.>` and `_INBOX_envoy.operator.*.roles.>`.
+It publishes on no other inbox of a caller, because Dispatch's outbox takes a message on its inbox for the stream's confirmation.
+It holds no JetStream request and no notification topic.
+
+Three other grants of the auth service name its subjects, and no static user that Envoy itself makes holds any of them.
+A deployment can write the rules of a static user itself.
+One whose rules admit these subjects can send, and hand a send over, in any caller's name, so keep `envoy.roles.v1.>` and `_INBOX_envoy.role-service.>` out of such rules.
+The three grants:
+
+- `natsgrant.RoleSession` adds to a session's grant the publish of its own send subject, `envoy.roles.v1.send.session.<session>.<context id>`, and the subscribe of its own role replies, `_INBOX_envoy.session.<session>.<context id>.roles.>`.
+  A session whose id holds a character outside `-/_=A-Za-z0-9`, such as `ses:a`, gets neither, and neither does a session about which the broker's answer names no authority.
+  Where the answer names one that the auth service cannot read, the session connects without them too, and the auth service logs a WARN with the session and the reason, at most one line a minute with the count.
+
+- `natsgrant.RoleDispatch` adds to a `dispatch` entry the publish of `envoy.roles.v1.send.dispatch.<machine id>`, and the subscribe of its role replies, `_INBOX_envoy.dispatch.<machine id>.roles.>`.
+  A machine id that is not one subject token, such as `a.b`, adds neither, so that Dispatch cannot send to a role.
+
+- `natsgrant.RolePassListener()` adds to a `listener` or `webhook-listener` entry of every project the subscribe of `envoy.roles.v1.pass.send`, in the queue `envoy-role-pass` alone, and the publish of `_INBOX_envoy.role-service.>`, where it answers.
+
+A `daemon` entry gets none of these grants, so a Legion daemon cannot send to the role service.
+Two `dispatch` entries may name one machine id, for example while Dispatch moves to another account: both accounts are that Dispatch, and each sends as it.
+
+To go back to a release from before the role service, go in this order:
+
+1. The callers, so that none sends to the role service.
+2. The role service.
+3. The listeners.
+4. `BROKER_NATS_SERVICES`: take the `role-service` entry out.
+5. The auth service.
+   An earlier release does not know the kind `role-service`, and refuses to start on it.
 
 ## Release and stream compatibility
 

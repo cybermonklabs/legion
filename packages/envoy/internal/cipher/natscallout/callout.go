@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -53,6 +54,7 @@ type Settings struct {
 	URLs                                   []string
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	Services                               []config.NATSService
+	Protected                              *natsgrant.ProtectedConsumers
 	Account                                string
 	replica                                *replicaSettings
 }
@@ -139,6 +141,9 @@ func StartDeciding(ctx context.Context, settings Settings, deps Deps, decide Dec
 }
 
 func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (*Service, error) {
+	if settings.Protected == nil {
+		return nil, errors.New("natscallout: BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS must build the protected-consumer inventory before the auth service starts")
+	}
 	rs := deployed()
 	if settings.replica != nil {
 		rs = *settings.replica
@@ -197,9 +202,9 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	s := &Service{
 		conn:  conn,
 		clock: clk,
-		answer: &answerer{issuer: issuer, xkey: xkey, account: account, deps: deps, services: settings.Services, decide: decide,
+		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
-			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}},
+			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, unread: &tally{clock: clk}},
 		slots:      make(chan struct{}, rs.slots),
 		delivered:  make(chan struct{}),
 		done:       make(chan struct{}),
@@ -327,6 +332,7 @@ func (s *Service) Ready(ctx context.Context) error {
 type answerer struct {
 	issuer, xkey                nkeys.KeyPair
 	account                     string
+	protected                   *natsgrant.ProtectedConsumers
 	deps                        Deps
 	services                    []config.NATSService
 	decide                      DecideFunc
@@ -334,6 +340,7 @@ type answerer struct {
 	refusalWork                 func()
 	drops                       *drops
 	dropped, refusals, failures *tally
+	unread                      *tally
 	hub                         *hubClock
 }
 
@@ -413,7 +420,7 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 		anchor = a.deps.now()
 		decision, refused = settle(req)
 	}
-	user, refused := admit(a.account, req, anchor, decision, refused)
+	user, refused := admit(a.account, a.protected, req, anchor, decision, refused)
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
@@ -427,6 +434,9 @@ func (a *answerer) answer(msg *nats.Msg, received time.Time, settle settle) {
 			}
 			return detail
 		})
+	}
+	if decision.UnreadAuthority != nil {
+		a.unread.add("unread_authority", func() string { return decision.Name + ": " + decision.UnreadAuthority.Error() })
 	}
 }
 
@@ -467,10 +477,15 @@ func asRefusal(err error) *Refusal {
 
 const userLife = 900 * time.Second
 
-func admit(account string, req Request, anchor time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
+func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {
+	return natsgrant.FamilyDeny(protected.Deny(decision.Grant, decision.Owner), decision.Families)
+}
+
+func admit(account string, protected *natsgrant.ProtectedConsumers, req Request, anchor time.Time, decision Decision, refused *Refusal) (*jwt.UserClaims, *Refusal) {
 	if refused != nil {
 		return nil, refused
 	}
+	decision.Grant = issued(protected, decision)
 	if decision.Account != "" {
 		account = decision.Account
 	}
