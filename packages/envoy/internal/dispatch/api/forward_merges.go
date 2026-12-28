@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -31,9 +32,9 @@ type forwardMergesResponse struct {
 }
 
 func (s *server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
-	owner, repo, err := githubRepoPath(r)
+	owner, repo, err := reponame.Path(r.PathValue("owner"), r.PathValue("repo"))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, errorf(apicode.InvalidRepository, "%v", err))
 		return
 	}
 	query := v2Query[forwardMergesQuery](r)

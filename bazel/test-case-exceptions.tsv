@@ -25037,7 +25037,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestScopeSourcesSeedArmsAnswerTheOneSeed"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestScopeSourcesSeedReadsCommentsThroughItsIndexes"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestSharedRepositoryNameTable"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestSplitGitHubRepoBoundsTheNameAsTheGitHubPathCarriesIt"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTargetOfStoresRecordsAndNeitherURLsNorParties"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheClosureAnswersADocumentReservedForItsAuthorTwoHopsAwayToThatAuthorAlone"]	900	-
@@ -25101,6 +25100,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestUniqueBlocksKeepsTheFirstHolderOfEachID"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestWindowingAnItemThatIsGoneWritesNothing"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestWithNoMomentTheFormsJudgeABackoffOnTheDatabasesClock"]	900	-
+//packages/envoy/internal/dispatch/reponame:reponame_test	go	["TestSplitGitHubRepoBoundsTheNameAsTheGitHubPathCarriesIt"]	900	["//packages/envoy/internal/dispatch/refs:refs_test","go",["TestSplitGitHubRepoBoundsTheNameAsTheGitHubPathCarriesIt"]]
 //packages/envoy/internal/dispatch/rerank:rerank_test	go	["TestAzureIdentityAndRoute"]	300	-
 //packages/envoy/internal/dispatch/rerank:rerank_test	go	["TestAzureRerankPrintsNoTokenOfTheEndpointOnAFailedCall"]	300	-
 //packages/envoy/internal/dispatch/rerank:rerank_test	go	["TestDocumentHead"]	300	-

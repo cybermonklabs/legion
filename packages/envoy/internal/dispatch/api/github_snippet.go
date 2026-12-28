@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -75,9 +76,9 @@ func (s *server) getGitHubSnippet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	owner, name, err := githubRepoPath(r)
+	owner, name, err := reponame.Path(r.PathValue("owner"), r.PathValue("repo"))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, errorf(apicode.InvalidRepository, "%v", err))
 		return
 	}
 	query := v2Query[gitHubSnippetQuery](r)
