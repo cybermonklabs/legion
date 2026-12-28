@@ -71,7 +71,17 @@ type rosterFetch struct {
 	ahead  time.Time
 }
 
+type storedRosterRead func(context.Context) (roster routeRoster, left time.Duration, now, sent time.Time, err error)
+
 func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
+	return s.readStoredRoster(ctx, s.storedRouteRoster)
+}
+
+func (s *server) readRouteRosterState(ctx context.Context) (routeRoster, error) {
+	return s.readStoredRoster(ctx, s.storedRouteRosterState)
+}
+
+func (s *server) readStoredRoster(ctx context.Context, stored storedRosterRead) (routeRoster, error) {
 	if s.deps.Envoy == nil {
 		return routeRoster{reason: model.RouteReasonUnreachable}, nil
 	}
@@ -83,7 +93,7 @@ func (s *server) readRouteRoster(ctx context.Context) (routeRoster, error) {
 	cache := &s.rosters
 	var rechecked time.Time
 	for {
-		roster, left, now, seen, err := s.storedRouteRoster(ctx)
+		roster, left, now, seen, err := stored(ctx)
 		if err != nil {
 			return routeRoster{}, fmt.Errorf("read the stored listener answer: %w", err)
 		}
@@ -148,13 +158,19 @@ func (s *server) routeRosterOrUnknown(ctx context.Context) routeRoster {
 	return roster
 }
 
-const routeRosterQuery = `
+const (
+	routeRosterStateColumns = `
 	select now(), coalesce(r.answered, false), r.sent_at, r.expires_at,
 	       coalesce(case when r.reason_sent_at = r.sent_at then r.reason end, ''),
-	       coalesce(case when r.reason_sent_at = r.sent_at then r.retry_after end, ''),
-	       case when r.sent_at is distinct from $1::timestamptz then r.sessions end
+	       coalesce(case when r.reason_sent_at = r.sent_at then r.retry_after end, '')`
+	routeRosterRow = `
 	from (values (true)) as one (present)
 	left join route_roster r on true`
+
+	routeRosterQuery = routeRosterStateColumns + `,
+	       case when r.sent_at is distinct from $1::timestamptz then r.sessions end` + routeRosterRow
+	routeRosterStateQuery = routeRosterStateColumns + routeRosterRow
+)
 
 func (s *server) storedRouteRoster(ctx context.Context) (roster routeRoster, left time.Duration, now, sent time.Time, err error) {
 	cache := &s.rosters
@@ -185,15 +201,33 @@ func (s *server) storedRouteRoster(ctx context.Context) (roster routeRoster, lef
 	return roster, expiresAt.Sub(now), now, *sentAt, nil
 }
 
+func (s *server) storedRouteRosterState(ctx context.Context) (roster routeRoster, left time.Duration, now, sent time.Time, err error) {
+	var answered bool
+	var reason, retryAfter string
+	var sentAt, expiresAt *time.Time
+	if err := s.deps.Store.Pool.QueryRow(ctx, routeRosterStateQuery).
+		Scan(&now, &answered, &sentAt, &expiresAt, &reason, &retryAfter); err != nil {
+		return routeRoster{}, 0, time.Time{}, time.Time{}, err
+	}
+	if sentAt == nil {
+		return routeRoster{}, 0, now, time.Time{}, nil
+	}
+	cache := &s.rosters
+	cache.mu.Lock()
+	roster = cache.built
+	cache.mu.Unlock()
+	if !roster.sent.Equal(*sentAt) {
+		roster = routeRoster{answered: true}
+		if !answered {
+			roster = storedRosterFailure(reason, retryAfter)
+		}
+		roster.sent = *sentAt
+	}
+	return roster, expiresAt.Sub(now), now, *sentAt, nil
+}
+
 func (c *rosterCache) remember(sent time.Time, answered bool, reason, retryAfter string, sessions []byte) (routeRoster, error) {
-	roster := routeRoster{
-		reason:     cmp.Or(reason, model.RouteReasonUnreachable),
-		retryAfter: retryAfter,
-		err:        errListenerSilence,
-	}
-	if roster.reason == model.RouteReasonRefilling {
-		roster.err = errListenerRefill
-	}
+	roster := storedRosterFailure(reason, retryAfter)
 	if answered {
 		var listed []envoy.Session
 		if err := json.Unmarshal(sessions, &listed); err != nil {
@@ -206,6 +240,18 @@ func (c *rosterCache) remember(sent time.Time, answered bool, reason, retryAfter
 	}
 	roster.sent = sent
 	return c.keep(roster), nil
+}
+
+func storedRosterFailure(reason, retryAfter string) routeRoster {
+	failure := routeRoster{
+		reason:     cmp.Or(reason, model.RouteReasonUnreachable),
+		retryAfter: retryAfter,
+		err:        errListenerSilence,
+	}
+	if failure.reason == model.RouteReasonRefilling {
+		failure.err = errListenerRefill
+	}
+	return failure
 }
 
 func (c *rosterCache) keep(roster routeRoster) routeRoster {

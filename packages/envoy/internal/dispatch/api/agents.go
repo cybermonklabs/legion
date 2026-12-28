@@ -97,11 +97,14 @@ func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request, keep bool)
 	}
 	var roster routeRoster
 	var err error
-	if s.deps.ListenerRosterUncached {
+	switch {
+	case s.deps.ListenerRosterUncached:
 		started := time.Now()
 		roster, err = ownFetch()
 		accesslog.TimingOf(r.Context()).AddRosterWait(time.Since(started))
-	} else {
+	case keep:
+		roster, err = s.readRouteRosterState(r.Context())
+	default:
 		roster, err = s.readRouteRoster(r.Context())
 	}
 	if err == nil && !roster.answered && s.lifetime.Err() != nil {

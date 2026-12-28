@@ -14,7 +14,8 @@ body: |-
   `user_agent_unread` (`20261223201206` through `20261223201210`, `store.FillUserAgentUnread`).
   Two indexes are built concurrently: `user_agent_thread_dismissed_login_message`
   (`20261223201211`) and `comments_artifact_created` (`20261223201212`). `GET /api/v2/agents`
-  answers `503 DATABASE_UNAVAILABLE` with `Retry-After` if the listener answer accepted by the
+  reads the time and the state of the listener's stored answer without its sessions, and answers
+  `503 DATABASE_UNAVAILABLE` with `Retry-After` if the listener answer accepted by the
   request could not be stored rather than paging an older roster. It pages by position,
   `after=<last_seen>,<session_id>` and `before`, a row's `last_seen` as an RFC3339 time and its
   session id, in its own order (newest heartbeat first, then session id), and refuses an

@@ -182,6 +182,7 @@ What the two processes share, and what each keeps to itself:
 
 - Route status and the agents list come from one stored listener answer.
   Every issue read judges its `route_status` against the `route_roster` row (migration `0159`), the listener's last live-session list; `GET /api/v1/agents` lists that row's sessions, and `GET /api/v2/agents` pages `agent_roster`, which a trigger on `route_roster` keeps equal to the newest answered roster (`20261223201205`), so both processes read a route the same way, list the same agents, and a `route_status` or agents page read on either is cut from the same answer.
+  The `GET /api/v2/agents` page takes only the time and the state of the `route_roster` row and none of its sessions, so what it read never becomes the process's copy of the row, which the other lists read.
   A process that finds the row older than five seconds by the database's clock asks the listener once, however many of its reads wait, and stores the answer, unless the other process stored one from a later call;
   a listener that did not answer is stored too, so every process reads `unknown` and answers the agents list `503 ENVOY_UNAVAILABLE` for the next five seconds together (`api/issue_route_status.go`).
   Where the listener answered and the database refused to store that answer, `GET /api/v1/agents` still lists the accepted roster, while `GET /api/v2/agents` answers `503 DATABASE_UNAVAILABLE` with `Retry-After` rather than paging an older `agent_roster`.

@@ -41,7 +41,7 @@ For a separate release step with `DISPATCH_MIGRATE_STEP=on`, follow [Migrations]
 The login of `DATABASE_URL` needs PostgreSQL's `TEMP` right on its database, because the triggers that keep the agent and mark lists make temporary tables.
 PostgreSQL gives that right to every login by default, and the owner of a database has it.
 Where an administrator took it away, run `GRANT TEMPORARY ON DATABASE <database> TO <login>` before the migrations.
-Without it, PostgreSQL refuses these writes with SQLSTATE `42501`: each comment, ask and other event of an agent session, each answer to such an ask, each reply to a message, a person's read marks and "Clear now", and the close or reopening of an issue that holds a session's open ask.
+Without it, PostgreSQL refuses these writes with SQLSTATE `42501`: each comment, ask and other event of an agent session, each answer to such an ask, each reply to a message, a person's read marks on an agent or on its replies and "Clear now", and the close or reopening of an issue that holds a session's open ask.
 
 To rotate the shared agent token without locking agents out, set `DISPATCH_AGENT_TOKEN` to the
 new value followed by the old one, separated by a space, until every agent has moved, then set
