@@ -22,6 +22,7 @@ type connectionState struct {
 	issue     issueRead
 	added     bool
 	admission *schemaAdmission
+	received  time.Time
 }
 
 type connectionContextKey struct{}
@@ -514,6 +515,10 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 }
 
 func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error) error {
+	applied := false
+	if received := socketReceipt(info.Context); !received.IsZero() {
+		defer func() { s.metered.observeRoundTrip(received, applied) }()
+	}
 	if refusal := refuseClosedSocket(info.Context); refusal != nil {
 		return refusal
 	}
@@ -536,6 +541,7 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	}
 	err := apply()
 	stood = err == nil || errors.Is(err, crdt.ErrApplyCheckDrain)
+	applied = stood
 	s.handOffParked(info.Room)
 	return s.refusePageUpdate(info, err)
 }
