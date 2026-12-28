@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -112,7 +113,7 @@ func newCallerRig(t *testing.T) *callerRig {
 		t.Fatalf("build context: %v", err)
 	}
 	mux := &routing.RecordingMux{}
-	_, background := mount(ctx, mux)
+	_, background := mount(ctx, mux, roles.All)
 	cleanupRouterBackground(t, background)
 	for _, login := range []string{callerAlice, callerBob, callerCarol} {
 		if err := people.Record(t.Context(), login); err != nil {
