@@ -340,9 +340,11 @@ The library names it in each claim until the role is held, and never after that.
 `holder` asks the service each time, and says `not-known` when 5 seconds bring no answer.
 `release` lets a role go once the host has answered its open calls and the service their receipts, or after 10 seconds.
 These 10 seconds start again where a late claim gives the session the role anew, since its receipts must go first.
+It answers `taken` once that release is through and the session cannot have the role by it any more, also where the host has asked for the role again meanwhile, and `going-on` where 11 seconds do not bring that.
 Of two calls of `release` the last one's mode counts, also for a release that goes again and for a role that a late claim gives.
 A `want` or a `take` before the release can have reached the service keeps the role, so none of its messages comes again.
 `close(withinMs)` ends the program's part within that time, 10 seconds where the host names none, and releases nothing.
+A role that is named after it is not claimed.
 The host's open calls have most of it, then their receipts.
 The end of the session's presence always keeps a share, since a start that comes while the last program still counts as live hears `pending` for its own roles.
 A `want` for a role that the session holds already gives no word, so the host keeps the last word itself.
@@ -359,7 +361,7 @@ The host answers each one through `answer`, once:
 | `{ never: reason }` | No session can ever take the message, and its record says so | Refuses it, so that its sender hears of it |
 | `not-now` | It has not shown the item and will not | Gives it again after 5 seconds, and each later one after it |
 
-A `give` that throws, or whose promise fails before an answer, counts as `not-now`, and the library logs the error with the role.
+A `give` that throws, or whose promise fails before an answer, counts as `not-now`, and the library logs the error with the role, once until that item is through.
 
 A gap cannot be refused, so the type of its `answer` has no `never`.
 One that comes all the same counts as `not-now`: the gap comes again until the host has saved it, the role's later items wait behind it, and one error in the log says so.

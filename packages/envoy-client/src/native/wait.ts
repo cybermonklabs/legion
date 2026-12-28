@@ -1,4 +1,4 @@
-const REPEAT_FIRST_MS = 5_000;
+export const REPEAT_FIRST_MS = 5_000;
 const REPEAT_MAX_MS = 5 * 60_000;
 const CLAIM_MAX_MS = 60_000;
 const NAMED_MIN_MS = 1_000;

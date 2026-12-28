@@ -185,6 +185,39 @@ describe("a host", () => {
     expect(rig.given.map((given) => given.kind === "copy" && given.mail.copy)).toEqual(["m1"]);
   });
 
+  test("R19: that puts off two from inside a call gets nothing later before they come again", async () => {
+    for (const words of [
+      ["handled", "not-now", "not-now"],
+      ["not-now", "handled", "not-now"],
+      ["not-now", "not-now", "handled"],
+    ] as const) {
+      const rig = new Rig();
+      rig.onGive = () => {
+        if (rig.given.length !== 3) return;
+        for (const [at, word] of words.entries()) rig.given[at]?.answer(word);
+      };
+      rig.holds(1, 2, 3, 4);
+      const putOff = ["m1", "m2", "m3"].filter((_, at) => words[at] === "not-now");
+      await rig.wait(4_999);
+      expect(rig.since().filter((what) => what.startsWith("give"))).toEqual([]);
+      await rig.wait(1);
+      const gives = rig.since().filter((what) => what.startsWith("give"));
+      expect(gives.slice(0, 2)).toEqual(putOff.map((name) => `give ${name}`));
+    }
+  });
+
+  test("that answers several calls inside one give is heard whole before the next item starts", () => {
+    const rig = new Rig();
+    rig.onGive = ({ answer }) => {
+      if (rig.given.length === 17) for (const at of [0, 1]) rig.given[at]?.answer("handled");
+      if (rig.given.length === 18) answer("not-now");
+    };
+    rig.holds(...Array.from({ length: 20 }, (_, i) => i + 1));
+    expect(rig.given).toHaveLength(16);
+    rig.given[2]?.answer("handled");
+    expect(rig.given).toHaveLength(18);
+  });
+
   test("whose give throws has not got the item, and gets it again", async () => {
     const rig = new Rig();
     rig.onGive = () => {
@@ -197,6 +230,23 @@ describe("a host", () => {
     ]);
     await rig.wait(5 * SECOND);
     expect(rig.since()).toEqual(["give m1", "give m2"]);
+  });
+
+  test("whose rights end beside a connection that stands gets nothing more, and no role is claimed", async () => {
+    const rig = new Rig().holds(...Array.from({ length: 17 }, (_, i) => i + 1));
+    rig.mail.noRights();
+    rig.given[0]?.answer("handled");
+    rig.mail.want(TESTER);
+    await rig.wait(5 * MINUTE);
+    expect(rig.since()).toEqual(["no-rights"]);
+    rig.mail.rights();
+    expect(rig.since()).toEqual([
+      "beat",
+      "read reviewer",
+      "catchup reviewer",
+      "receipt reviewer",
+      "claim tester",
+    ]);
   });
 
   test("whose promise fails before its answer has not got the item, and gets it again", async () => {
@@ -288,6 +338,41 @@ describe("a release", () => {
 
   test("of a role that the session never had is taken at once", async () => {
     expect(await new Rig().mail.release(REVIEWER, "release")).toBe("taken");
+  });
+
+  test("is taken though the host asks for the role again before the answer", async () => {
+    const rig = new Rig().holds();
+    const taken = rig.mail.release(REVIEWER, "release");
+    rig.mail.want(REVIEWER);
+    rig.answer("release", DONE);
+    expect(rig.since()).toEqual(["release reviewer", "claim reviewer"]);
+    expect(await taken).toBe("taken");
+  });
+
+  test("of a claim without an answer is not taken while a read can still say that it won", async () => {
+    const rig = new Rig();
+    rig.mail.want(REVIEWER);
+    rig.mail.up();
+    rig.beats.at(-1)?.answer({ result: "stands" });
+    let said = "";
+    void rig.mail.release(REVIEWER, "release").then((word) => {
+      said = word;
+    });
+    await rig.wait(5 * SECOND);
+    expect([rig.since(), said]).toEqual([["beat", "claim reviewer", "read reviewer"], ""]);
+    const holder = {
+      session: "s1",
+      client_instance_id: "p1",
+      holder_state: "live" as const,
+      last_seen: 0,
+      handed_back: false,
+    };
+    rig.answer("read", { result: "lease", holder, holder_epoch: 7n });
+    await rig.wait(1);
+    expect([rig.since().slice(-1), said]).toEqual([["release reviewer"], ""]);
+    rig.answer("release", DONE);
+    await rig.wait(1);
+    expect(said).toBe("taken");
   });
 
   test("goes on after 11 seconds without an answer", async () => {
@@ -385,6 +470,38 @@ describe("the end of the program", () => {
     gone.mail.noRights();
     await gone.mail.close();
     expect(gone.since()).toEqual(["no-rights"]);
+  });
+
+  test("E1: a role that is named during it is not claimed, and the end is said in time", async () => {
+    const rig = new Rig().holds(1);
+    void rig.mail.close(SECOND);
+    rig.mail.want(TESTER);
+    await rig.wait(400);
+    await rig.wait(MINUTE);
+    expect(rig.since()).toEqual(["end", "end", "end"]);
+  });
+
+  test("E1: an end that is answered after the next one went out ends it", async () => {
+    const rig = new Rig().holds();
+    let ended = false;
+    void rig.mail.close().then(() => {
+      ended = true;
+    });
+    await rig.wait(300);
+    rig.beats.at(-2)?.answer({ result: "ended" });
+    await rig.wait(1);
+    expect([rig.since(), ended]).toEqual([["end", "end"], true]);
+  });
+
+  test("E4: an end that is refused is told in the log, and ends it", async () => {
+    const rig = new Rig().holds();
+    void rig.mail.close();
+    await rig.wait(300);
+    rig.beats.at(-2)?.answer({ result: "refused", code: "no_session" });
+    await rig.wait(MINUTE);
+    expect(rig.since()).toEqual(["end", "end"]);
+    expect(rig.logged).toHaveLength(1);
+    expect(rig.logged[0]).toContain("no_session");
   });
 
   test("E1: a connection that comes back within the bound still says the end", async () => {

@@ -108,10 +108,7 @@ export class RoleActor {
       case "give": {
         const { call, item } = act;
         const answer = (word: RoleWord) => this.on({ kind: "word", call, word });
-        const failed = (error: unknown) => {
-          this.#options.failed("give", error);
-          answer("not-now");
-        };
+        const failed = (error: unknown) => this.on({ kind: "failure", call, error });
         try {
           host.give({ role: name, ...item, answer })?.catch(failed);
         } catch (error) {
@@ -119,6 +116,9 @@ export class RoleActor {
         }
         break;
       }
+      case "failed":
+        this.#options.failed("give", act.error);
+        break;
       case "tell":
         this.#attempt("tell", () => host.tell(name, act.notice));
         break;
