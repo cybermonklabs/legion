@@ -16,7 +16,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -65,7 +64,7 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 //
 //nolint:paralleltest // its pairs of reads already run side by side (referencesAccessConcurrentReads) to end within a case's 60-second cap, and a test beside it would share their processors.
 func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead(t *testing.T) {
-	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, seedReferencesAccessWithout)
+	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, apitest.SeedReferencesAccessWithout)
 	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool {
 		return read.Readable && !read.Backlinks
 	})
@@ -80,7 +79,7 @@ func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotR
 //
 //nolint:paralleltest // its pairs of reads already run side by side (referencesAccessConcurrentReads) to end within a case's 60-second cap, and a test beside it would share their processors.
 func TestEachBacklinksAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead(t *testing.T) {
-	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, seedReferencesAccessWithout)
+	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, apitest.SeedReferencesAccessWithout)
 	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool { return read.Backlinks })
 	requireReadableRows(t, full)
 }
@@ -120,7 +119,7 @@ func requireReadableRows(t *testing.T, full referencesAccessArm) {
 //
 //nolint:paralleltest // its pairs of reads already run side by side (referencesAccessConcurrentReads) to end within a case's 60-second cap, and a test beside it would share their processors.
 func TestAReferencesReadOfANodeTheReaderMayNotReadAnswersAsOneNoNodeHolds(t *testing.T) {
-	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, seedReferencesAccessWithout)
+	full, without := referencesAccessArms(t, apitest.SeedReferencesAccess, apitest.SeedReferencesAccessWithout)
 	compareReferencesAccess(t, full, without, func(read apitest.ReferencesAccessRead) bool { return !read.Readable })
 }
 
@@ -198,13 +197,6 @@ func referencesAccessTimestampSwap(t *testing.T, world *apitest.ReferencesAccess
 		return
 	}
 	t.Fatal("the X read has no spec attachment for the timestamp substitution")
-}
-
-func seedReferencesAccessWithout(
-	t testing.TB, client apitest.Client, database apitest.ReferencesAccessDatabase, full *apitest.ReferencesAccessWorld,
-) *apitest.ReferencesAccessWorld {
-	t.Helper()
-	return apitest.SeedReferencesAccessWithout(t, client, database, full, graphstore.Write)
 }
 
 type referencesAccessArm struct {

@@ -178,16 +178,11 @@ func SeedReferencesAccess(t testing.TB, client Client, database ReferencesAccess
 // SeedReferencesAccessWithout writes c-access's seed without the rows the second reader may not
 // read: the same writes in the same order less each write of such a row, P a private project with
 // no rows, a readable text word for word, a parent in P left unset, and a readable lens that stands
-// on a result of P stored with no place, by store, which its test passes as graphstore.Write. full
-// is the full seed's world, which a read of a node this database does not hold takes its address
-// from.
-func SeedReferencesAccessWithout(
-	t testing.TB, client Client, database ReferencesAccessDatabase, full *ReferencesAccessWorld,
-	store func(context.Context, pgx.Tx, []graphstore.Node, []graphstore.Tuple) error,
-) *ReferencesAccessWorld {
+// on a result of P stored with no place. full is the full seed's world, which a read of a node this
+// database does not hold takes its address from.
+func SeedReferencesAccessWithout(t testing.TB, client Client, database ReferencesAccessDatabase, full *ReferencesAccessWorld) *ReferencesAccessWorld {
 	t.Helper()
 	s := newReferencesAccessSeeder(t, client, database, referencesAccessSeed, full)
-	s.store = store
 	s.seedAccess()
 	return s.finish()
 }
@@ -217,7 +212,6 @@ type referencesAccessSeeder struct {
 	database ReferencesAccessDatabase
 	world    *ReferencesAccessWorld
 	without  bool
-	store    func(context.Context, pgx.Tx, []graphstore.Node, []graphstore.Tuple) error
 }
 
 func newReferencesAccessSeeder(t testing.TB, client Client, database ReferencesAccessDatabase, seed string, full *ReferencesAccessWorld) *referencesAccessSeeder {
@@ -428,7 +422,7 @@ func (s *referencesAccessSeeder) lensOnHiddenResult() {
 		}
 		tx := s.begin("store the lens with no place")
 		defer tx.Rollback(s.t.Context())
-		if err := s.store(s.t.Context(), tx, nodes, tuples); err != nil {
+		if err := graphstore.Write(s.t.Context(), tx, nodes, tuples); err != nil {
 			s.t.Fatalf("store the lens with no place: %v", err)
 		}
 		s.commit(tx, "store the lens with no place")
