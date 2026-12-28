@@ -205,6 +205,24 @@ func TestAReadingThatAnotherProcessSharesKeepsWhatCameAndProvesNothingMissing(t 
 	require.False(t, own.IsShared)
 }
 
+func TestAReadingWhoseLastValuesAnotherProcessTookIsShared(t *testing.T) {
+	r := startOwners(t)
+	side, former := r.open(t), r.open(t)
+	set(t, side, "ses_a", first)
+	readAll(t, former)
+	side.BeforeFetch(func(number int) {
+		if number == 0 {
+			_, err := former.Next(5 * time.Second)
+			require.NoError(t, err)
+		}
+	})
+	own, err := side.ReadAll(testwait.Context(t))
+	require.NoError(t, err)
+	require.True(t, own.IsShared, "nothing came and nothing waits, but the store is not empty")
+	_, isKnown := own.Of("ses_a")
+	require.False(t, isKnown)
+}
+
 func TestAnOwnerWritesACompleteKeyAgainThatItCannotDecode(t *testing.T) {
 	r := startOwners(t)
 	key, err := native.CompleteKey(owner)
