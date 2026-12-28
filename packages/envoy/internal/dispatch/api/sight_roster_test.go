@@ -136,6 +136,9 @@ func (f *sightFixture) hiddenWalkCalls(route apiRoute, of projectFixture) []sigh
 		query = strings.NewReplacer("{issue}", of.issue, "{key}", of.key).Replace(query)
 		calls = append(calls, sightCall{target: calls[0].target + "?" + query, sent: append(slices.Clone(calls[0].sent), query)})
 	}
+	if id := f.alsoRead[route.Pattern]; id != "" {
+		calls = append(calls, sightCall{target: strings.Replace(route.Pattern, "{id}", id, 1), sent: []string{id}})
+	}
 	return calls
 }
 
