@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -2860,9 +2862,210 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
+// searchAtACutStatement is one statement the at-a-cut case reads.
+type searchAtACutStatement struct {
+	name                                string
+	meaning, ranksFirst, scoped, inline bool
+}
+
+var searchAtACutStatements = []searchAtACutStatement{
+	{"searchAsOfQuery ranking first", false, true, false, false},
+	{"searchAsOfQuery reading whole", false, false, false, false},
+	{"searchAsOfKeywordQuery inlined ranking first", false, true, false, true},
+	{"searchAsOfKeywordQuery inlined reading whole", false, false, false, true},
+	{"searchAsOfMeaningQuery ranking first", true, true, false, false},
+	{"searchAsOfMeaningQuery reading whole", true, false, false, false},
+	{"searchAsOfMeaningScopedQuery ranking first", true, true, true, false},
+	{"searchAsOfMeaningScopedQuery reading whole", true, false, true, false},
+}
+
+// searchAtACutShape is one read of the at-a-cut case: a statement, with the parameters a filter and a
+// page give it. Its name is its subtest's.
+type searchAtACutShape struct {
+	name       string
+	statement  searchAtACutStatement
+	parameters searchParameters
+	unfiltered bool
+}
+
+// searchAtACutShapes are the at-a-cut case's reads in the order the case read them when it was one
+// case: each statement under each filter that fits it, on each page. since is an hour before the cut.
+func searchAtACutShapes(word, project string, since time.Time) []searchAtACutShape {
+	type cutFilter struct {
+		name                             string
+		narrow                           func(*searchParameters)
+		filtered, wordsAlone, scopedOnly bool
+	}
+	filters := []cutFilter{
+		{"no filter", nil, false, false, false},
+		{"project " + project, func(p *searchParameters) { p.project = project }, false, false, false},
+		{"status todo", func(p *searchParameters) { p.status = "todo" }, true, false, false},
+		{"project " + project + ", status triage", func(p *searchParameters) { p.project, p.status = project, "triage" }, true, false, false},
+		{"author alice", func(p *searchParameters) { p.author = "alice" }, true, false, false},
+		{"updated since an hour before the cut", func(p *searchParameters) { p.since = &since }, true, false, false},
+	}
+	for set := searchKinds(1); set < searchNoKind; set++ {
+		named := searchKindsAsked(set)
+		wordsAlone := true
+		for _, kind := range named {
+			if kind != "document" && kind != "comment" {
+				wordsAlone = false
+				break
+			}
+		}
+		filters = append(filters, cutFilter{"kinds " + strings.Join(named, " and "),
+			func(p *searchParameters) { p.kinds = set }, false, wordsAlone, false})
+		if !wordsAlone {
+			filters = append(filters, cutFilter{"project " + project + ", kinds " + strings.Join(named, " and "),
+				func(p *searchParameters) { p.project, p.kinds = project, set }, false, false, true})
+		}
+	}
+	pages := []struct{ limit, offset int }{{searchDefaultLimit, 0}, {2, 1}}
+	var shapes []searchAtACutShape
+	for _, statement := range searchAtACutStatements {
+		for _, filter := range filters {
+			if statement.ranksFirst && filter.filtered || statement.meaning && filter.wordsAlone || statement.inline && !filter.wordsAlone ||
+				filter.scopedOnly && !statement.scoped {
+				continue
+			}
+			for _, page := range pages {
+				parameters := searchParameters{text: word, limit: page.limit, offset: page.offset, viewer: everyProjectViewer}
+				if filter.narrow != nil {
+					filter.narrow(&parameters)
+				}
+				if statement.scoped && parameters.project == "" {
+					continue
+				}
+				shapes = append(shapes, searchAtACutShape{
+					name:      fmt.Sprintf("%s, %s, limit %d offset %d", statement.name, filter.name, page.limit, page.offset),
+					statement: statement, parameters: parameters, unfiltered: filter.narrow == nil && page.offset == 0,
+				})
+			}
+		}
+	}
+	return shapes
+}
+
+// searchAtACutPart is one top-level case of the at-a-cut reads, named searchAtACutCase and the part's
+// name. Planning each read held most of the one case's time (INFRA-9347), so the parts deal the shapes
+// out: each builds the same world and reads, sweeps and checks as the one case did, for the shapes it
+// holds, on its own shard.
+type searchAtACutPart struct {
+	name  string
+	holds func(searchAtACutShape) bool
+}
+
+const searchAtACutCase = "TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable"
+
+func searchAtACutStatementsNamed(names ...string) func(searchAtACutShape) bool {
+	return func(shape searchAtACutShape) bool { return slices.Contains(names, shape.statement.name) }
+}
+
+var searchAtACutParts = []searchAtACutPart{
+	{"KeywordRanking", searchAtACutStatementsNamed("searchAsOfQuery ranking first", "searchAsOfKeywordQuery inlined ranking first")},
+	{"KeywordReadingWhole", searchAtACutStatementsNamed("searchAsOfQuery reading whole", "searchAsOfKeywordQuery inlined reading whole")},
+	{"Meaning", searchAtACutStatementsNamed("searchAsOfMeaningQuery ranking first", "searchAsOfMeaningQuery reading whole")},
+	{"MeaningScoped", searchAtACutStatementsNamed("searchAsOfMeaningScopedQuery ranking first", "searchAsOfMeaningScopedQuery reading whole")},
+}
+
+// searchAtACutPartCases are the parts' cases, in searchAtACutParts' order.
+var searchAtACutPartCases = []func(*testing.T){
+	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableKeywordRanking,
+	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableKeywordReadingWhole,
+	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaning,
+	TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaningScoped,
+}
+
+// searchAtACutPartProblems names each shape that not exactly one part holds and each part that holds
+// no shape.
+func searchAtACutPartProblems(parts []searchAtACutPart, shapes []searchAtACutShape) []string {
+	var problems []string
+	held := make([]int, len(parts))
+	for _, shape := range shapes {
+		var holders []string
+		for at, part := range parts {
+			if part.holds(shape) {
+				holders = append(holders, part.name)
+				held[at]++
+			}
+		}
+		if len(holders) != 1 {
+			problems = append(problems, fmt.Sprintf("%q is held by %d parts %v, want 1", shape.name, len(holders), holders))
+		}
+	}
+	for at, part := range parts {
+		if held[at] == 0 {
+			problems = append(problems, fmt.Sprintf("part %s holds no shape", part.name))
+		}
+	}
+	return problems
+}
+
+func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachablePartsHoldEachShapeOnce(t *testing.T) {
 	t.Parallel()
+	shapes := searchAtACutShapes("wombat", "ORACUT", time.Now())
+	names := map[string]bool{}
+	for _, shape := range shapes {
+		if names[shape.name] {
+			t.Fatalf("two shapes are named %q, so their subtests would not be told apart", shape.name)
+		}
+		names[shape.name] = true
+	}
+	if problems := searchAtACutPartProblems(searchAtACutParts, shapes); len(problems) > 0 {
+		t.Fatalf("the parts of %s do not read each of its %d shapes once:\n%s", searchAtACutCase, len(shapes), strings.Join(problems, "\n"))
+	}
+	for at, part := range searchAtACutParts {
+		dropped := shapes[slices.IndexFunc(shapes, part.holds)]
+		parts := slices.Clone(searchAtACutParts)
+		parts[at].holds = func(shape searchAtACutShape) bool { return shape.name != dropped.name && part.holds(shape) }
+		want := fmt.Sprintf("%q is held by 0 parts [], want 1", dropped.name)
+		if problems := searchAtACutPartProblems(parts, shapes); !slices.Contains(problems, want) {
+			t.Fatalf("with %q dropped from part %s, the check found %q, want %q among them: it could not find a shape no part reads",
+				dropped.name, part.name, problems, want)
+		}
+	}
+	if len(searchAtACutPartCases) != len(searchAtACutParts) {
+		t.Fatalf("%d part cases for %d parts", len(searchAtACutPartCases), len(searchAtACutParts))
+	}
+	for at, run := range searchAtACutPartCases {
+		name := runtime.FuncForPC(reflect.ValueOf(run).Pointer()).Name()
+		if want := searchAtACutCase + searchAtACutParts[at].name; name[strings.LastIndex(name, ".")+1:] != want {
+			t.Errorf("part %s's case is %s, want %s", searchAtACutParts[at].name, name, want)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableKeywordRanking(t *testing.T) {
+	t.Parallel()
+	searchAtACutAnswersMains(t)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableKeywordReadingWhole(t *testing.T) {
+	t.Parallel()
+	searchAtACutAnswersMains(t)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaning(t *testing.T) {
+	t.Parallel()
+	searchAtACutAnswersMains(t)
+}
+
+// If this test fails because it is brittle, delete it.
+func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachableMeaningScoped(t *testing.T) {
+	t.Parallel()
+	searchAtACutAnswersMains(t)
+}
+
+// searchAtACutAnswersMains is the at-a-cut case for the part its case's name ends with.
+func searchAtACutAnswersMains(t *testing.T) {
+	at := slices.IndexFunc(searchAtACutParts, func(part searchAtACutPart) bool { return searchAtACutCase+part.name == t.Name() })
+	if at < 0 {
+		t.Fatalf("%s is no part of %s", t.Name(), searchAtACutCase)
+	}
+	part := searchAtACutParts[at]
 	const word, project, otherProject = "wombat", "ORACUT", "ORAOTH"
 	w := newSearchAtCutWorld(t, project, "Wombat census", "The wombat count for the season.")
 	w.embedder.vectors[word] = queryVector()
@@ -2897,56 +3100,14 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("embed %q: %v", word, err)
 	}
-	statements := []struct {
-		name                                string
-		meaning, ranksFirst, scoped, inline bool
-	}{
-		{"searchAsOfQuery ranking first", false, true, false, false},
-		{"searchAsOfQuery reading whole", false, false, false, false},
-		{"searchAsOfKeywordQuery inlined ranking first", false, true, false, true},
-		{"searchAsOfKeywordQuery inlined reading whole", false, false, false, true},
-		{"searchAsOfMeaningQuery ranking first", true, true, false, false},
-		{"searchAsOfMeaningQuery reading whole", true, false, false, false},
-		{"searchAsOfMeaningScopedQuery ranking first", true, true, true, false},
-		{"searchAsOfMeaningScopedQuery reading whole", true, false, true, false},
-	}
 	since := cut.Time().Add(-time.Hour)
-	type cutFilter struct {
-		name                             string
-		narrow                           func(*searchParameters)
-		filtered, wordsAlone, scopedOnly bool
-	}
-	filters := []cutFilter{
-		{"no filter", nil, false, false, false},
-		{"project " + project, func(p *searchParameters) { p.project = project }, false, false, false},
-		{"status todo", func(p *searchParameters) { p.status = "todo" }, true, false, false},
-		{"project " + project + ", status triage", func(p *searchParameters) { p.project, p.status = project, "triage" }, true, false, false},
-		{"author alice", func(p *searchParameters) { p.author = "alice" }, true, false, false},
-		{"updated since an hour before the cut", func(p *searchParameters) { p.since = &since }, true, false, false},
-	}
-	for set := searchKinds(1); set < searchNoKind; set++ {
-		named := searchKindsAsked(set)
-		wordsAlone := true
-		for _, kind := range named {
-			if kind != "document" && kind != "comment" {
-				wordsAlone = false
-				break
-			}
-		}
-		filters = append(filters, cutFilter{"kinds " + strings.Join(named, " and "),
-			func(p *searchParameters) { p.kinds = set }, false, wordsAlone, false})
-		if !wordsAlone {
-			filters = append(filters, cutFilter{"project " + project + ", kinds " + strings.Join(named, " and "),
-				func(p *searchParameters) { p.project, p.kinds = project, set }, false, false, true})
-		}
-	}
-	pages := []struct{ limit, offset int }{{searchDefaultLimit, 0}, {2, 1}}
 
 	// The cut's decorator sends each read as an unnamed statement, planned afresh, and planning about
-	// 770 statements one after another held most of the case's time. So readAtACut plans each text of
-	// main's statement once (an oracle: its answer counts, not its plan), sends this build's statement
-	// as production does, and spreads each phase's reads over the store's connections; the checks
-	// below read the answers in the order the one reader made them.
+	// 770 statements one after another held most of the one case's time. So each part reads its share
+	// of the shapes, and readAtACut plans each text of main's statement once (an oracle: its answer
+	// counts, not its plan), sends this build's statement as production does, and spreads each phase's
+	// reads over the store's connections; the checks below read the answers in the order the one
+	// reader made them.
 
 	type cutCase struct {
 		name, statement    string
@@ -2960,53 +3121,40 @@ func TestASearchAtACutAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	}
 	var cases []cutCase
 	var oracle []searchAtACutRead
-	for _, statement := range statements {
-		for _, filter := range filters {
-			if statement.ranksFirst && filter.filtered || statement.meaning && filter.wordsAlone || statement.inline && !filter.wordsAlone ||
-				filter.scopedOnly && !statement.scoped {
-				continue
-			}
-			for _, page := range pages {
-				parameters := searchParameters{text: word, limit: page.limit, offset: page.offset, viewer: everyProjectViewer}
-				if filter.narrow != nil {
-					filter.narrow(&parameters)
-				}
-				if statement.scoped && parameters.project == "" {
-					continue
-				}
-				arguments, settings := searchQueryArguments(ctx, parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
-				live := searchAsOfKeywordQuery(versions, statement.ranksFirst, parameters.kinds, statement.inline)
-				if statement.meaning {
-					arguments = searchMeaningQueryArguments(ctx, parameters, vectors[0], w.embedder.Identity())
-					settings = searchScanSettings(searchMeaningScan, searchStatementBound)
-					live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
-				}
-				if statement.scoped {
-					live = searchAsOfMeaningScopedQuery(versions, statement.ranksFirst, parameters.kinds)
-				}
-				set := uint8(parameters.kinds)
-				text := mainAt8853AsOfText(statement.meaning, statement.ranksFirst, statement.scoped, set)
-				base := text
-				if statement.meaning {
-					base = mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(text, statement.scoped, set)
-				}
-				unfiltered := filter.narrow == nil && page.offset == 0
-				c := cutCase{
-					name:      fmt.Sprintf("%s, %s, limit %d offset %d", statement.name, filter.name, page.limit, page.offset),
-					statement: statement.name, unfiltered: unfiltered, meaning: statement.meaning,
-					live: live, arguments: arguments, settings: settings,
-					mainRead: len(oracle), bothRead: -1,
-				}
-				oracle = append(oracle, searchAtACutRead{statement: mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set),
-					arguments: arguments, settings: settings, prepared: true})
-				if statement.meaning && unfiltered {
-					c.bothRead = len(oracle)
-					oracle = append(oracle, searchAtACutRead{statement: mainAt8853AsOfStatement(text, true, cut.Time(), set),
-						arguments: arguments, settings: settings, prepared: true})
-				}
-				cases = append(cases, c)
-			}
+	for _, shape := range searchAtACutShapes(word, project, since) {
+		if !part.holds(shape) {
+			continue
 		}
+		statement, parameters := shape.statement, shape.parameters
+		arguments, settings := searchQueryArguments(ctx, parameters), searchScanSettings(searchKeywordScan, searchStatementBound)
+		live := searchAsOfKeywordQuery(versions, statement.ranksFirst, parameters.kinds, statement.inline)
+		if statement.meaning {
+			arguments = searchMeaningQueryArguments(ctx, parameters, vectors[0], w.embedder.Identity())
+			settings = searchScanSettings(searchMeaningScan, searchStatementBound)
+			live = searchAsOfMeaningQuery(versions, statement.ranksFirst, parameters.kinds)
+		}
+		if statement.scoped {
+			live = searchAsOfMeaningScopedQuery(versions, statement.ranksFirst, parameters.kinds)
+		}
+		set := uint8(parameters.kinds)
+		text := mainAt8853AsOfText(statement.meaning, statement.ranksFirst, statement.scoped, set)
+		base := text
+		if statement.meaning {
+			base = mainAt8853AsOfMeaningWithoutDocumentAndCommentArms(text, statement.scoped, set)
+		}
+		c := cutCase{
+			name: shape.name, statement: statement.name, unfiltered: shape.unfiltered, meaning: statement.meaning,
+			live: live, arguments: arguments, settings: settings,
+			mainRead: len(oracle), bothRead: -1,
+		}
+		oracle = append(oracle, searchAtACutRead{statement: mainAt8853AsOfStatement(base, statement.meaning, cut.Time(), set),
+			arguments: arguments, settings: settings, prepared: true})
+		if statement.meaning && shape.unfiltered {
+			c.bothRead = len(oracle)
+			oracle = append(oracle, searchAtACutRead{statement: mainAt8853AsOfStatement(text, true, cut.Time(), set),
+				arguments: arguments, settings: settings, prepared: true})
+		}
+		cases = append(cases, c)
 	}
 	answered, finished := readAtACut(ctx, w.database, oracle)
 	if finished != nil {
