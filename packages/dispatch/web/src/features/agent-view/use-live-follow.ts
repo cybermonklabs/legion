@@ -59,9 +59,11 @@ function replaceScrollLanding(landing: Landing, current: ScrollLanding): Landing
   return landing.kind === "captured" ? { ...landing, current } : current;
 }
 
+export type LineHold = () => () => void;
+
 export interface LiveFollowControl {
   atEnd: boolean;
-  holdLine: () => () => void;
+  holdLine: LineHold;
   jumpToEnd: () => void;
   keepPlaceForPrepend: () => void;
   newCount: number;

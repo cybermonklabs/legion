@@ -8,8 +8,8 @@ import type {
 import { agentStreamSubagentEnded } from "@legion/contracts/agent-stream";
 
 export interface Activity {
-  readonly plan: AgentStreamPlanFrame | undefined;
-  readonly subagents: AgentStreamSubagentsFrame | undefined;
+  readonly plan?: AgentStreamPlanFrame | undefined;
+  readonly subagents?: AgentStreamSubagentsFrame | undefined;
 }
 
 export function hasPlan(plan: Activity["plan"]): plan is AgentStreamPlanFrame {
@@ -64,16 +64,21 @@ export function splitSubagents(subagents: readonly AgentStreamSubagent[]): {
 } {
   return {
     finished: subagents.filter(agentStreamSubagentEnded),
-    unfinished: subagents.filter((subagent) => !agentStreamSubagentEnded(subagent)),
+    unfinished: [
+      ...subagents.filter(({ state }) => state === "running"),
+      ...subagents.filter(({ state }) => state === "pending"),
+    ],
   };
 }
 
 export function ranWords(
-  { endedAt, startedAt }: Pick<AgentStreamSubagent, "endedAt" | "startedAt">,
+  subagent: Pick<AgentStreamSubagent, "endedAt" | "startedAt" | "state">,
   now: number
 ): string | undefined {
-  if (startedAt === undefined) return undefined;
-  const seconds = Math.max(0, Math.floor(((endedAt ?? now) - startedAt) / 1_000));
+  const { startedAt } = subagent;
+  const until = subagent.endedAt ?? (agentStreamSubagentEnded(subagent) ? undefined : now);
+  if (startedAt === undefined || until === undefined) return undefined;
+  const seconds = Math.max(0, Math.floor((until - startedAt) / 1_000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
   return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;

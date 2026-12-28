@@ -5,13 +5,16 @@ import type {
   AgentStreamSubagent,
   AgentStreamSubagentsFrame,
 } from "@legion/contracts";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ComponentProps, ReactNode } from "react";
+import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { ActivityPane } from "./ActivityPane";
 import { ActivityPills } from "./ActivityPills";
 import { ranWords } from "./activity";
+import { HIDDEN_WITH_KEYBOARD } from "./use-keyboard-overlay";
 
 afterEach(cleanup);
 
@@ -68,28 +71,41 @@ describe("the to-do list", () => {
   });
 });
 
+test("a phase named like its first entry leaves with the list that held it", () => {
+  const named = (phase: string) => planOf([{ content: phase, phase, status: "pending" }]);
+  const view = render(<ActivityPane id="pane" plan={named("Build")} />);
+  view.rerender(<ActivityPane id="pane" plan={named("Ship")} />);
+  expect(texts("agent-todo-phase")).toEqual(["Ship"]);
+  expect(texts("agent-todo")).toEqual(["ShipPending"]);
+});
+
 describe("the subagents", () => {
-  test("those that ended are folded under their count until the reader opens it", async () => {
+  test("those running come first, and those that ended are folded under their count until the reader opens it", async () => {
     render(
       <ActivityPane
         id="pane"
         plan={undefined}
         subagents={subagentsOf([
           child("A", { state: "completed" }),
+          child("D", { state: "pending" }),
           child("B", { activity: "grep", agent: "scout", toolCount: 1 }),
           child("C", { state: "failed" }),
+          child("E", { state: "incomplete" }),
         ])}
       />
     );
     const rows = screen.getAllByTestId("agent-subagent");
     expect(rows.map((row) => row.textContent)).toEqual([
       "Task Brunning · 1 tool call · scoutgrep",
+      "Task Dpending",
       "Task Adone",
       "Task Cfailed",
+      "Task Eincomplete",
     ]);
-    expect(rows[1]).not.toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: "Finished 2" }));
-    expect(rows[1]).toBeVisible();
+    const finished = rows.slice(2);
+    for (const row of finished) expect(row).not.toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Finished 3" }));
+    for (const row of finished) expect(row).toBeVisible();
   });
 
   test("the running time moves each second, and its clock stops once every subagent ended", async () => {
@@ -117,21 +133,24 @@ describe("the subagents", () => {
       );
       expect(texts("agent-subagent")).toEqual(["Task Adone · 6s", "Task Bdone · 6s"]);
       expect(jest.getTimerCount()).toBe(0);
+      view.rerender(<ActivityPane id="pane" subagents={subagentsOf([child("C")])} />);
+      expect(jest.getTimerCount()).toBe(0);
     } finally {
       realClock();
     }
   });
 
   test("a running time reads in the largest units that say it", () => {
-    const after = (endedAt: number) => ranWords({ endedAt, startedAt: 0 }, 0);
+    const after = (endedAt: number) => ranWords({ endedAt, startedAt: 0, state: "completed" }, 0);
     expect([59_999, 60_000, 3_599_000, 3_900_000].map(after)).toEqual([
       "59s",
       "1m",
       "59m",
       "1h 5m",
     ]);
-    expect(ranWords({ startedAt: 5_000 }, 1_000)).toBe("0s");
-    expect(ranWords({}, 1_000)).toBeUndefined();
+    expect(ranWords({ startedAt: 5_000, state: "running" }, 1_000)).toBe("0s");
+    expect(ranWords({ state: "running" }, 1_000)).toBeUndefined();
+    expect(ranWords({ startedAt: 0, state: "incomplete" }, 9_000)).toBeUndefined();
   });
 });
 
@@ -149,25 +168,96 @@ test("what a frame left out is counted under its list", () => {
   );
 });
 
-test("a session whose work was cleared says so in the pane, and shows no pill", () => {
-  const cleared = { plan: planOf([]), subagents: subagentsOf([]) };
-  render(<ActivityPane id="pane" {...cleared} />);
+test("a session whose work was cleared says so in the pane", () => {
+  render(<ActivityPane id="pane" plan={planOf([])} subagents={subagentsOf([])} />);
   expect(screen.getByTestId("agent-activity-pane")).toHaveTextContent(
     "No to-do list and no subagents."
   );
-  render(<ActivityPills {...cleared} />);
-  expect(screen.queryByTestId("agent-activity-pills")).not.toBeInTheDocument();
 });
 
-test("each pill says where the work stands and opens its whole list", async () => {
-  render(<ActivityPills plan={PLAN} subagents={subagentsOf([child("A")], 2)} />);
-  const pills = within(screen.getByTestId("agent-activity-pills"));
-  expect(pills.getAllByRole("button").map((pill) => pill.textContent)).toEqual([
-    "1/4 done · Write the parser",
-    "3 subagents · 1 running",
-  ]);
-  await userEvent.click(pills.getByRole("button", { name: /1\/4 done/u }));
-  expect(
-    within(await screen.findByRole("dialog", { name: "To-do" })).getAllByTestId("agent-todo")
-  ).toHaveLength(5);
+describe("the pills", () => {
+  let navigate: NavigateFunction | undefined;
+
+  function Navigation(): ReactNode {
+    navigate = useNavigate();
+    return null;
+  }
+
+  function pillsPage(props: Partial<ComponentProps<typeof ActivityPills>>): ReactNode {
+    return (
+      <MemoryRouter initialEntries={["/agents", "/agents/one/live"]}>
+        <Navigation />
+        <ActivityPills paneShown={false} {...props} />
+      </MemoryRouter>
+    );
+  }
+
+  function pills(): (string | null)[] {
+    const drawn = screen.queryByTestId("agent-activity-pills");
+    if (drawn === null) return [];
+    return [...drawn.querySelectorAll("button")].map((pill) => pill.textContent);
+  }
+
+  async function openPill(name: RegExp, list: string): Promise<HTMLElement> {
+    await userEvent.click(screen.getByRole("button", { name }));
+    return screen.findByRole("dialog", { name: list });
+  }
+
+  test("each says where the work stands and opens its whole list, from the top", async () => {
+    render(
+      pillsPage({
+        plan: PLAN,
+        subagents: subagentsOf([child("A"), child("B", { state: "completed" })], 2),
+      })
+    );
+    expect(pills()).toEqual(["1/4 done · Write the parser", "4 subagents · 1 running"]);
+    const todo = await openPill(/1\/4 done/u, "To-do");
+    expect(within(todo).getAllByTestId("agent-todo")).toHaveLength(5);
+    await waitFor(() => expect(todo).toHaveFocus());
+    await userEvent.keyboard("{Escape}");
+    const subagents = await openPill(/4 subagents/u, "Subagents");
+    for (const row of within(subagents).getAllByTestId("agent-subagent")) {
+      expect(row).toBeVisible();
+    }
+    await waitFor(() => expect(subagents).toHaveFocus());
+  });
+
+  test("a list that is open when the work is cleared keeps its rows until the reader closes it", async () => {
+    const view = render(pillsPage({ plan: PLAN }));
+    await openPill(/1\/4 done/u, "To-do");
+    view.rerender(pillsPage({ plan: planOf([]) }));
+    const todo = screen.getByRole("dialog", { name: "To-do" });
+    expect(within(todo).getAllByTestId("agent-todo")).toHaveLength(5);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(pills()).toEqual([]);
+  });
+
+  test("a list that is open when the pane takes its place stays, and follows the work, until the reader closes it", async () => {
+    const view = render(pillsPage({ plan: PLAN, subagents: subagentsOf([child("A")]) }));
+    const todo = await openPill(/1\/4 done/u, "To-do");
+    view.rerender(
+      pillsPage({
+        paneShown: true,
+        plan: planOf([{ content: "Ship it", status: "in_progress" }]),
+        subagents: subagentsOf([child("A")]),
+      })
+    );
+    expect(within(todo).getByTestId("agent-todo")).toHaveTextContent("Ship it");
+    expect(pills()).toEqual(["0/1 done · Ship it"]);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(pills()).toEqual([]));
+  });
+
+  test("going back closes an open list", async () => {
+    render(pillsPage({ plan: PLAN }));
+    await openPill(/1\/4 done/u, "To-do");
+    act(() => navigate?.(-1));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  test("they give their room to the phone's keyboard", () => {
+    render(pillsPage({ plan: PLAN }));
+    expect(screen.getByTestId("agent-activity-pills")).toHaveClass(HIDDEN_WITH_KEYBOARD);
+  });
 });

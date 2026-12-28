@@ -547,7 +547,7 @@ describe("the activity pane", () => {
   });
 
   test("a wide page shows the work beside the conversation, and keeps the pane once the work is cleared", async () => {
-    setPageWidth(1_000);
+    setPageWidth(768);
     const view = openStopView();
     view.frame(PLAN);
     const pane = await screen.findByTestId("agent-activity-pane");
@@ -560,10 +560,12 @@ describe("the activity pane", () => {
   test("closing the pane leaves the pills above the message box, and the next view opens as the reader left it", async () => {
     setPageWidth(1_000);
     openStopView().frame(PLAN);
-    await screen.findByTestId("agent-activity-pane");
+    const pane = await screen.findByTestId("agent-activity-pane");
     expect(toggle()).toHaveAttribute("aria-expanded", "true");
+    expect(toggle()).toHaveAttribute("aria-controls", pane.id);
     await userEvent.click(toggle());
     expect(toggle()).toHaveAttribute("aria-expanded", "false");
+    expect(toggle()).not.toHaveAttribute("aria-controls");
     expect(toggle()).toHaveFocus();
     expect(screen.queryByTestId("agent-activity-pane")).not.toBeInTheDocument();
     const pills = screen.getByTestId("agent-activity-pills");

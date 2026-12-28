@@ -72,7 +72,7 @@ function TodoRow({ entry }: { entry: AgentStreamPlanEntry }): ReactNode {
           <p className={`text-xs ${textMutedOnCanvas}`}>{entry.blocker}</p>
         )}
       </div>
-      <span className={`shrink-0 text-xs leading-5 ${look.tone ?? textMutedOnCanvas}`}>
+      <span className={`flex h-5 shrink-0 items-center text-xs ${look.tone ?? textMutedOnCanvas}`}>
         {look.word}
       </span>
     </li>
@@ -91,13 +91,13 @@ export function TodoList({ plan }: { plan: AgentStreamPlanFrame }): ReactNode {
             heading ? (
               <li
                 className={`text-xs font-medium ${textMutedOnCanvas}`}
-                key={`${index} ${phase}`}
+                key={`phase ${index}`}
                 data-testid="agent-todo-phase"
               >
                 {phase}
               </li>
             ) : null,
-            <TodoRow entry={entry} key={`${index} ${entry.content}`} />,
+            <TodoRow entry={entry} key={`entry ${index}`} />,
           ];
         })}
       </ul>
@@ -150,8 +150,14 @@ function SubagentRow({ now, subagent }: { now: number; subagent: AgentStreamSuba
   );
 }
 
-export function SubagentList({ frame }: { frame: AgentStreamSubagentsFrame }): ReactNode {
-  const [finishedOpen, setFinishedOpen] = useState(false);
+export function SubagentList({
+  finishedShown = false,
+  frame,
+}: {
+  finishedShown?: boolean;
+  frame: AgentStreamSubagentsFrame;
+}): ReactNode {
+  const [finishedOpen, setFinishedOpen] = useState(finishedShown);
   const finishedId = useId();
   const { finished, unfinished } = splitSubagents(frame.subagents);
   const now = useNow(unfinished.some(({ startedAt }) => startedAt !== undefined));
