@@ -35,6 +35,7 @@ case $case_name in
   stopped-claim) commit=$predecessor package=internal/daemon test=TestFixtureStoppedClaim project=PROOF cli=true ;;
   reported-only) commit=$predecessor package=internal/daemon test=TestFixtureReportedOnly project=PROOF ;;
   idle-release-sessions) commit=$predecessor package=internal/daemon test=TestFixtureIdleReleaseSessions project=PROOF ;;
+  kept-phase-task) commit=$predecessor package=internal/daemon test=TestFixtureKeptPhaseTask project=PROOF cli=true ;;
   obsolete-holds) commit=$predecessor package=internal/workflow test=TestFixtureObsoleteHolds project=LEGION ;;
   legacy-wait)
     commit=dd5508d202dce3d0782e839fb890034344a4cb1e package=internal/workflow test=TestFixtureLegacyWait project=LEGION
@@ -255,6 +256,22 @@ case $case_name in
            'waits', o.last_error <> '') order by o.id), '[]'::json)
            from outbox o where o.issue = m.issue and o.id between m.first_row and m.last_row) as queued
       from issue_releases m order by m.issue"
+    query guarded_present "select version from schema_version where version in ($guarded) order by version"
+    ;;
+  kept-phase-task)
+    query schema_version 'select count(*) as count, max(version) as newest from schema_version'
+    query daemon_boot "$boots"
+    query claims 'select token, issue, role, state, suspended_by from claims order by token'
+    query suspended_deliveries "select c.token, c.issue, c.role, c.suspended_by, d.delivery_id, d.phase, d.generation, d.task,
+        d.delivered_at is not null as delivered, d.confirmed_at is not null as confirmed
+      from claims c join pending_task_deliveries d on d.claim_token = c.token where c.state = 'suspended' order by c.token"
+    query kept_phase_task "select c.issue, c.suspended_by from claims c join pending_task_deliveries d on d.claim_token = c.token
+      where c.state = 'suspended' and d.phase <> '' and c.suspended_by in ('operator', 'controller', 'released', 'project_release') order by c.issue"
+    query project_releases "select id, project, finished_at is not null as finished, ended_by,
+        (select coalesce(json_agg(json_build_object('token', l ->> 'token', 'ended', l ->> 'ended', 'bootStarts', l -> 'bootStarts') order by l ->> 'token'), '[]'::json)
+           from jsonb_array_elements(coalesce(r.result -> 'claims', '[]'::jsonb)) l) as claims
+      from project_releases r order by id"
+    query outbox "select kind, count(*) as queued, count(*) filter (where last_error <> '') as failed from outbox group by kind order by kind"
     query guarded_present "select version from schema_version where version in ($guarded) order by version"
     ;;
   obsolete-holds)

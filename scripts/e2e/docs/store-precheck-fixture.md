@@ -59,12 +59,16 @@ It reads rows only to check the state it made before the dump.
 | `stopped-claim` | `6ca8f1c4` | `internal/daemon` | `PROOF` | boots the daemon in process, readies the architect and the implementer of `PROOF-1`, stops the implementer with the release's `legion claims stop --wait`, then stops the daemon |
 | `reported-only` | `6ca8f1c4` | `internal/daemon` | `PROOF` | boots the daemon in process, readies the architect of `PROOF-1`, and has it report its own exit (`POST /legion/v1/claims/exit`), so the supervisor suspends it by `exit` |
 | `idle-release-sessions` | `6ca8f1c4` | `internal/daemon` | `PROOF` | releases the idle pods of `PROOF-1` and `PROOF-2` through the daemon's idle release and outbox, with worker events published, so each released claim's session is kept in `issue_release_worker_sessions`; the runtime fails `PROOF-1`'s teardown before it commits and `PROOF-2`'s after it commits |
+| `kept-phase-task` | `6ca8f1c4` | `internal/daemon` | `PROOF` | boots the daemon in process with a notice listener for Envoy, queues an implementing start for `PROOF-1`, `PROOF-2` and `PROOF-3` through the release's outbox, then suspends each implementer while it is ready and keeps its phase task: `PROOF-1` with the release's `legion claims suspend`, `PROOF-2` through the controller's grant (`POST /legion/v1/agents/suspend`), and `PROOF-3` with the release's `legion project release`; it waits until the outbox is empty before it stops the daemon |
 | `obsolete-holds` | `6ca8f1c4` | `internal/workflow` | `LEGION` | records `LEGION-208` and its child `LEGION-209` at implementing and holds the child through the engine's failure hold |
 | `legacy-wait` | `legion-v26.111.1` (`dd5508d2`) | `internal/workflow` | `LEGION` | releases a held retro whose agent is busy, so the engine writes an agent wait at the retro place, then gives the plan a second version |
 
 `idle-release-sessions` leaves one uncommitted idle release with no pod release (`PROOF-1`) and one committed idle release with no pod release (`PROOF-2`).
 Each release's teardown row stays queued with the runtime's error, as a release in flight does.
 The candidate's `20261225235258` deletes the first mark and the session it kept; the second mark and its session go when `20261225235356` drops the tables.
+
+`kept-phase-task` leaves one suspended claim for each of `operator`, `controller` and `project_release`, each with a pending delivery of its `implementing` task.
+The cold check counts the `operator` and `controller` claims as `claim.suspended.kept_phase_task` at `20261225235259`, and the `project_release` claim at `20261225235301`.
 
 ## The run
 

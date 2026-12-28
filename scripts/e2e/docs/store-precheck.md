@@ -48,7 +48,7 @@ The run exits 0 only when every case passed.
 
   a directory of `<case>.dump` files (`pg_dump -Fc`) of stores that old daemons left through their own workflow, supervisor or CLI paths, as `store-precheck-fixture.sh` writes them.
   Without it, the `workflow-stores` case reports UNKNOWN.
-  Without `idle-release-sessions.dump` in it, `effect-map` reports UNKNOWN and names no migration, so every case that reads a store of the old commit fails the cold check's migration point below.
+  Without `idle-release-sessions.dump` and `kept-phase-task.dump` in it, `effect-map` reports UNKNOWN and names no migration, so every case that reads a store of the old commit fails the cold check's migration point below.
 
 - `--cases` — optional
 
@@ -162,9 +162,9 @@ After each migration it reads each predicate again, and counts a row that leaves
 Any other error, or a migration that does not apply, stops the case as UNKNOWN.
 It measures the classes with rows on the store, and drops the copy.
 
-`effect-map` restores `idle-release-sessions.dump`, which must hold a session snapshot under an idle release that neither committed nor recorded its teardown and one under a committed release, runs the oracle over its classes with rows, and writes `effect-classes.json` to the evidence directory: the measurement, and the map of each class to the migrations that take its rows there.
+`effect-map` restores `idle-release-sessions.dump` and then `kept-phase-task.dump`, checks that each holds what its driver made, runs the oracle over each store's classes with rows, and writes `effect-classes.json` to the evidence directory: each store's measurement, and the map of each class to the migrations that take its rows in either store.
 Each case that reads a store of the old commit admits an entry by that map.
-Without the dump the map is empty.
+Without both dumps the case stops as UNKNOWN and the map is empty.
 
 ## A candidate that converts the store
 
@@ -185,9 +185,12 @@ Where the candidate converts the store:
 
 Each item below names a case, then what it runs and what must hold.
 
-- `effect-map` — `idle-release-sessions.dump` restored
+- `effect-map` — `idle-release-sessions.dump` and `kept-phase-task.dump` restored, one after the other
 
-  the store must hold a session snapshot under an idle release that neither committed nor recorded its teardown and one under a committed release; the effect oracle runs over its classes with rows, applies at least one migration, and writes `effect-classes.json` with at least one class and a migration that takes its rows
+  `idle-release-sessions` must hold a session snapshot under an idle release that neither committed nor recorded its teardown and one under a committed release; `kept-phase-task` must hold a suspended claim that keeps a phase task for each of `operator`, `controller` and `project_release`.
+  On each store the effect oracle runs over its classes with rows and applies at least one migration.
+  On `kept-phase-task` it must measure `claim.suspended.kept_phase_task` taken at `20261225235259` (2 rows) and `20261225235301` (1 row), and nowhere else.
+  `effect-classes.json` must name at least one class and a migration that takes its rows
 
 - `clean` — an old daemon of `PROOF` boots on an empty database and serves
 
@@ -280,7 +283,7 @@ Each item below names a case, then what it runs and what must hold.
   On a store of the old commit: the cold check's refusing classes with rows in the workflow, and the issues of the nonzero rows of the candidate's `obsolete_holds_precheck.sql`, which the command must name; and the classes that only report.
   On a store without `20261218200127_legacy_agent_waits`, the oracle is that migration itself: the run copies the store (`create database … template`), applies to the copy, each in its own transaction, every earlier migration of the candidate tree that the store does not record, and then runs the candidate's `20261218200127_legacy_agent_waits.up.sql` in a transaction it rolls back.
   Where the migration raises, the run takes the issue, task and generation its error names, clears that row's wait in the copy, and runs it again, until it raises no more; the command's `legacy_agent_waits` check must then refuse with one finding of that version whose rows are the number of rows the migration stopped at and whose issues are theirs, or, where it stopped at none, must not refuse.
-  On `idle-release-sessions.dump`, the effect oracle runs on the restored store after the command stopped, and each finding and `reported` entry of a class with rows, its rows and issues summed over the workflow split, must equal what the oracle measured that migration takes of the class (0 rows where it took none); each migration the oracle saw take rows of a class must have an entry of that class.
+  On `idle-release-sessions.dump` and `kept-phase-task.dump`, the effect oracle runs on the restored store after the command stopped, and each finding and `reported` entry of a class with rows, its rows and issues summed over the workflow split, must equal what the oracle measured that migration takes of the class (0 rows where it took none); each migration the oracle saw take rows of a class must have an entry of that class.
   On such a store the run also reads the candidate's `obsolete_holds_precheck.sql`; where it cannot be read there and the legacy check refuses, the command must print `legacy_agent_waits` `refused` and `obsolete_holds` `unknown`, status `refused`, exit 2 and error `null`: a refusal before a check that cannot be read.
   A store with a refusing condition must make the command exit 2 and the candidate's boot refuse before any schema change and log why, with the refusal's rollback above: `legacy-wait`, which lacks migrations of `6ca8f1c4`, names no target, and each store of `6ca8f1c4` names it with an empty `rollback`.
   A store with only classes that report must make the command exit 0, with those classes in `reported`, and the candidate's boot pass the backstop and migrate.

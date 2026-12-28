@@ -1,0 +1,180 @@
+package daemon
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func fixtureLegion(t *testing.T) string {
+	t.Helper()
+	path := os.Getenv("STORE_PRECHECK_FIXTURE_LEGION")
+	if path == "" {
+		t.Fatal("STORE_PRECHECK_FIXTURE_LEGION names the release's own legion binary the driver runs")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("stat %s: %v", path, err)
+	}
+	return path
+}
+
+func fixtureOperator(t *testing.T, cfg config.Config, args ...string) {
+	t.Helper()
+	args = append(args, "--operator-token-file", cfg.OperatorTokenFile, "--port", strconv.Itoa(cfg.Port))
+	out, err := exec.Command(fixtureLegion(t), args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("legion %v: %v\n%s", args, err, out)
+	}
+	t.Logf("legion %v: %s", args, out)
+}
+
+func TestFixtureKeptPhaseTask(t *testing.T) {
+	ctx := context.Background()
+	natsURL := testnats.InProcessURL(t)
+	testnats.CreateStream(t, workflowJetStream(t, natsURL), jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
+	cfg := testConfig(t)
+	cfg.Project = "PROOF"
+	cfg.PostgresDSN = testdb.PlainDatabase(t, "fixture_kept_phase_task")
+	cfg.DispatchURL, cfg.DispatchTokenBroker = workflowDispatch(t, cfg.Project), true
+	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
+	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(workflowDispatchToken+"\n"), 0o600); err != nil {
+		t.Fatalf("write the Dispatch token: %v", err)
+	}
+	cfg.Projects = map[string]config.Project{cfg.Project: {}}
+	cfg.NatsURLs = []string{natsURL}
+	envoy := httptest.NewServer(newNoticeListener())
+	t.Cleanup(envoy.Close)
+	cfg.EnvoyURL = envoy.URL
+
+	st, err := store.Open(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate the store: %v", err)
+	}
+	if err := st.BuildClaimIndexes(ctx); err != nil {
+		t.Fatalf("build the claim indexes: %v", err)
+	}
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stops := []struct {
+		issue string
+		by    supervise.SuspendSource
+	}{
+		{"PROOF-1", supervise.SuspendedByOperator},
+		{"PROOF-2", supervise.SuspendedByController},
+		{"PROOF-3", supervise.SuspendedByProjectRelease},
+	}
+	implementers := map[string]claim.Token{}
+	for _, stop := range stops {
+		seedWorkflowTree(t, cfg.PostgresDSN, project, record.Issue{Key: stop.issue, Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets", Project: cfg.Project, Tree: stop.issue, Title: "Proof", Phase: phase.Implementing, Generation: 1,
+			Status: "in_progress", DispatchStatus: "in_progress", HandedOver: true, Rank: "U"})
+		if implementers[stop.issue], err = claim.NewToken(project, stop.issue, claim.RoleImplementer); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rt := fake.NewRuntime()
+	// The pods provision each workspace, so the outbox's start provisions none on this host.
+	rt.InPod = true
+	// A project release moves pods: the runtime lists the project's Sandboxes, here none, so the release stops each claim as one with no pod.
+	o := fakeRuntime(releasePodRuntime{Runtime: rt, releasePods: &releasePods{}}, &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.outboxSweep = time.Second
+	d := startDaemon(t, cfg, o)
+
+	records := record.NewStore()
+	for _, stop := range stops {
+		row, err := record.NewOutboxRow(stop.issue, record.SuperviseRequest{Op: "start", Tree: stop.issue, Role: claim.RoleImplementer,
+			Generation: 1, Phase: phase.Implementing, Task: "Implement " + stop.issue + "."}, time.Now())
+		if err != nil {
+			t.Fatalf("the start of %s's implementer: %v", stop.issue, err)
+		}
+		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return records.Enqueue(ctx, tx, row) }); err != nil {
+			t.Fatalf("queue the start of %s's implementer: %v", stop.issue, err)
+		}
+	}
+	for _, stop := range stops {
+		token := implementers[stop.issue]
+		testwait.Eventually(t, "the outbox's start of "+string(token)+" launched", func() bool { return len(launchesOf(rt, token)) > 0 })
+		readyClaim(t, d, rt, token)
+		testwait.Eventually(t, string(token)+" ready, holding its implementing task", func() bool {
+			held := d.claim(token)
+			return held.State == string(supervise.StateReady) && held.Pending != nil && held.Pending.Phase == phase.Implementing
+		})
+	}
+
+	fixtureOperator(t, cfg, "claims", "suspend", "--claim", string(implementers["PROOF-1"]))
+	grant := (&handoffRow{t: t, d: d}).controllerGrant()
+	if status, body := d.request(http.MethodPost, "/legion/v1/agents/suspend", api.ClaimRequest{
+		GrantID: grant, Issue: "PROOF-2", Role: string(claim.RoleImplementer),
+	}, false); status != http.StatusOK {
+		t.Fatalf("the controller's suspend of %s = %d %s", implementers["PROOF-2"], status, body)
+	}
+	for _, stop := range stops[:2] {
+		token := implementers[stop.issue]
+		testwait.Eventually(t, string(token)+" suspended by "+string(stop.by), func() bool {
+			held := d.claim(token)
+			return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(stop.by)
+		})
+	}
+	fixtureOperator(t, cfg, "project", "release", "--bound", "1s", "--wait", "5m", "--json")
+
+	for _, stop := range stops {
+		held := d.claim(implementers[stop.issue])
+		if held.State != string(supervise.StateSuspended) || held.SuspendedBy != string(stop.by) || held.Pending == nil || held.Pending.Phase != phase.Implementing {
+			t.Fatalf("%s is %s by %q holding %+v, want suspended by %s holding its implementing task", held.Token, held.State, held.SuspendedBy, held.Pending, stop.by)
+		}
+	}
+	testwait.Eventually(t, "the outbox published every notice", func() bool {
+		var queued int
+		return st.Pool().QueryRow(ctx, `select count(*) from outbox`).Scan(&queued) == nil && queued == 0
+	})
+	d.stop()
+
+	rows, err := st.Pool().Query(ctx, `select c.issue, c.suspended_by from claims c join pending_task_deliveries d on d.claim_token = c.token
+		where c.state = 'suspended' and d.phase <> '' and c.suspended_by in ('operator', 'controller', 'released', 'project_release') order by c.issue`)
+	if err != nil {
+		t.Fatalf("read the suspended claims that keep a phase task: %v", err)
+	}
+	kept, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		var issue, by string
+		err := row.Scan(&issue, &by)
+		return issue + " " + by, err
+	})
+	if err != nil {
+		t.Fatalf("read the suspended claims that keep a phase task: %v", err)
+	}
+	want := []string{"PROOF-1 operator", "PROOF-2 controller", "PROOF-3 project_release"}
+	if !slices.Equal(kept, want) {
+		t.Fatalf("the suspended claims that keep a phase task are %v, want %v", kept, want)
+	}
+	fixtureDump(t, cfg.PostgresDSN)
+}
