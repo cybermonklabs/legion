@@ -1044,6 +1044,56 @@ test("an incremental publish rechecks changed sessions and keeps their previous 
   }
 });
 
+test("a retreated classifier revision cannot extend retained work coverage", async () => {
+  const key = { host: "h", sessionId: "retained" };
+  const data: Sources = {
+    ...source(),
+    async *memberships() {
+      yield {
+        ...key,
+        issueKey: "DEMO-1",
+        title: null,
+        role: null,
+        startedAt: 30,
+        endedAt: null,
+        evidence: ["title"],
+      };
+    },
+    async *changedSessions() {},
+    async *intervalRevisions(cut) {
+      yield { ...key, revision: cut.to === first.to ? "10" : "9", certified: true };
+    },
+    async *intervals() {
+      yield {
+        ...key,
+        classified: { from: 30, to: 90 },
+        intervals: [{ from: 30, to: 90, state: "model", classifier: "v1", revision: "10" }],
+      };
+    },
+    async *recoverableWork() {},
+    async *recoverableWorkProofs() {},
+    async coverage(cut) {
+      return [
+        { source: "transcripts", host: key.host, through: cut.to, state: "complete", detail: null },
+      ];
+    },
+  };
+  const model = openModel(":memory:");
+  try {
+    const coverage = model.db.query("SELECT complete_through FROM session_work_coverage");
+    await model.refresh(data, first, signal());
+    expect(coverage.get()).toEqual({ complete_through: first.to });
+
+    await model.refresh(data, second, signal());
+    expect(model.db.query("SELECT revision FROM revision_answers").get()).toEqual({
+      revision: "9",
+    });
+    expect(coverage.get()).toEqual({ complete_through: first.to });
+  } finally {
+    model.close();
+  }
+});
+
 // Fails if a span ignores the transcript span, activity or counted intervals, counts intervals of
 // an uncertified session or of a session whose read intervals belong to another revision than the
 // certified one, reads the stored membership span, or an incremental publish keeps a span that a

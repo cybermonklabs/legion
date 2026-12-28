@@ -569,9 +569,10 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
         WHERE (s.experiment_id, s.host, s.session_id) = (e.experiment_id, e.host, e.session_id))
     )
     SELECT host, session_id AS sessionId FROM missing m
-    WHERE EXISTS (SELECT 1 FROM activity a WHERE (a.host, a.session_id) = (m.host, m.session_id) AND a.at >= ?1)
-      OR EXISTS (SELECT 1 FROM session_spans s
-        WHERE (s.host, s.session_id) = (m.host, m.session_id) AND s.to_at > ?1)
+    WHERE EXISTS (SELECT 1 FROM session_spans s
+      WHERE (s.host, s.session_id) = (m.host, m.session_id) AND s.to_at > ?1)
+      OR EXISTS (SELECT 1 FROM activity a
+        WHERE (a.host, a.session_id) = (m.host, m.session_id) AND a.at >= ?1)
     ORDER BY host, sessionId`);
   const heldBefore = db.query<
     { firstHeldAt: number; refreshes: number; dataAt: number },
@@ -603,19 +604,19 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   // The sessions that are members in this refresh's reads and were no members of the last
   // generation, after the first `?2` of them by their newest work: an open link counts as working
   // at the observation `?1`, then the latest end, then the latest start.
-  const waitNewMembers = db.query(`INSERT INTO stage_waiting_members
-    SELECT host, session_id FROM (
-      SELECT host, session_id, max(coalesce(ended_at, ?1)) AS end_at, max(started_at) AS start_at
-      FROM (
-        SELECT host, session_id, started_at, ended_at FROM stage_memberships
-        UNION ALL SELECT host, session_id, started_at, ended_at FROM stage_experiment_memberships
-      )
-      WHERE (host, session_id) NOT IN (
-        SELECT host, session_id FROM memberships
-        UNION SELECT host, session_id FROM experiment_memberships
-      )
-      GROUP BY host, session_id
-    ) ORDER BY end_at DESC, start_at DESC, host, session_id LIMIT -1 OFFSET ?2`);
+  const waitNewMembers = db.query(`WITH previous_members AS (
+      SELECT host, session_id FROM memberships
+      UNION SELECT host, session_id FROM experiment_memberships
+    )
+    INSERT INTO stage_waiting_members
+    SELECT m.host, m.session_id FROM (
+      SELECT host, session_id, started_at, ended_at FROM stage_memberships
+      UNION ALL SELECT host, session_id, started_at, ended_at FROM stage_experiment_memberships
+    ) m LEFT JOIN previous_members p USING (host, session_id)
+    WHERE p.host IS NULL
+    GROUP BY m.host, m.session_id
+    ORDER BY max(coalesce(m.ended_at, ?1)) DESC, max(m.started_at) DESC, m.host, m.session_id
+    LIMIT -1 OFFSET ?2`);
   const waitingKeys = "SELECT host, session_id FROM stage_waiting_members";
   const waitingCount = db.query<{ n: number }, []>(
     "SELECT count(*) AS n FROM stage_waiting_members"
@@ -820,8 +821,11 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     [number]
   >(`SELECT m.host, m.session_id AS sessionId, r.revision
     FROM (${memberSessions}) m LEFT JOIN stage_interval_revisions r USING (host, session_id)
-    WHERE (?1 = 0 OR (m.host, m.session_id) IN (SELECT host, session_id FROM changed_sessions))
-      AND (m.host, m.session_id) NOT IN (SELECT host, session_id FROM stage_session_work_coverage)
+    WHERE (?1 = 0 OR EXISTS (
+      SELECT 1 FROM changed_sessions d WHERE d.host = m.host AND d.session_id = m.session_id
+    )) AND NOT EXISTS (
+      SELECT 1 FROM stage_session_work_coverage c WHERE c.host = m.host AND c.session_id = m.session_id
+    )
     ORDER BY m.host, m.session_id`);
   const issue = db.query("INSERT INTO stage_issues VALUES (?, ?, ?, ?)");
   const issueOrder = db.query("INSERT INTO stage_issue_events VALUES (?, ?, ?)");
@@ -892,18 +896,21 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   // To the sessions a classifier run moved, add the changed members and those with no kept answer,
   // and keep only members.
   const pickRevisionKeys = () => {
-    db.run(`INSERT OR IGNORE INTO stage_revision_keys SELECT host, session_id FROM (${memberSessions})
-      WHERE (host, session_id) IN (SELECT host, session_id FROM changed_sessions)
-        OR (host, session_id) NOT IN (SELECT host, session_id FROM revision_answers)`);
-    db.run(`DELETE FROM stage_revision_keys
-      WHERE (host, session_id) NOT IN (SELECT host, session_id FROM (${memberSessions}))`);
+    db.run(`INSERT OR IGNORE INTO stage_revision_keys SELECT m.host, m.session_id FROM (${memberSessions}) m
+      WHERE EXISTS (SELECT 1 FROM changed_sessions c WHERE c.host = m.host AND c.session_id = m.session_id)
+        OR NOT EXISTS (SELECT 1 FROM revision_answers a WHERE a.host = m.host AND a.session_id = m.session_id)`);
+    db.run(`DELETE FROM stage_revision_keys AS k
+      WHERE NOT EXISTS (SELECT 1 FROM stage_memberships m WHERE m.host = k.host AND m.session_id = k.session_id)
+        AND NOT EXISTS (SELECT 1 FROM stage_experiment_memberships e WHERE e.host = k.host AND e.session_id = k.session_id)`);
   };
   const revisionKeys = db.query<SessionKey, []>(
     "SELECT host, session_id AS sessionId FROM stage_revision_keys ORDER BY host, sessionId"
   );
   const keepRevisionAnswers = () => {
-    const kept = `FROM revision_answers WHERE (host, session_id) IN (SELECT host, session_id FROM (${memberSessions}))
-      AND (host, session_id) NOT IN (SELECT host, session_id FROM stage_revision_keys)`;
+    const kept = `FROM revision_answers a
+      WHERE (EXISTS (SELECT 1 FROM stage_memberships m WHERE m.host = a.host AND m.session_id = a.session_id)
+        OR EXISTS (SELECT 1 FROM stage_experiment_memberships e WHERE e.host = a.host AND e.session_id = a.session_id))
+        AND NOT EXISTS (SELECT 1 FROM stage_revision_keys k WHERE k.host = a.host AND k.session_id = a.session_id)`;
     db.run(`INSERT INTO stage_revision_answers SELECT ${tableColumns.revision_answers} ${kept}`);
     db.run(`INSERT INTO stage_interval_revisions
       SELECT certified, refused, host, session_id, revision ${kept}`);
@@ -915,7 +922,9 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
     SELECT r.host, r.session_id, max(c.through) FROM stage_interval_revisions r
     JOIN stage_coverage c ON c.host = r.host AND c.source = 'transcripts' AND c.through IS NOT NULL
     WHERE r.certified = 1
-      AND (r.host, r.session_id) NOT IN (SELECT host, session_id FROM stage_retained_work)
+      AND NOT EXISTS (
+        SELECT 1 FROM stage_retained_work w WHERE w.host = r.host AND w.session_id = r.session_id
+      )
       AND NOT EXISTS (
         SELECT 1 FROM generation g CROSS JOIN session_work_coverage saved
         WHERE ${workGenerationMatches} AND (saved.host, saved.session_id) = (r.host, r.session_id)
@@ -1018,7 +1027,7 @@ export function openModel(path: string, migrations: readonly Migration[] = []): 
   const marker = db.query("INSERT INTO stage_markers VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
   const keepDispatchMarks = db.query(`INSERT INTO stage_markers SELECT ${tableColumns.markers}
     FROM markers m WHERE m.id LIKE '${dispatchMarkerId}%' AND m.at >= ?1 AND m.at < ?2
-      AND NOT EXISTS (SELECT 1 FROM stage_markers s WHERE (s.issue_key, s.id) = (m.issue_key, m.id))`);
+    ON CONFLICT (issue_key, id) DO NOTHING`);
   const coverage = db.query("INSERT INTO stage_coverage VALUES (?, ?, ?, ?, ?, ?)");
   // The projects the generation knows, whose stage marks the writer reads one at a time.
   const knownProjects = db.query<{ project: string }, []>(
