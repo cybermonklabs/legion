@@ -734,9 +734,20 @@ func TestADeliveryWhoseStateNoEventDatesIsNamedAbsent(t *testing.T) {
 // and its message kept, so each one's receipt names no agent, and the holder's reply writes the
 // agent on the attempt with no receipt of its own. Every read at a cut gives the agent the present
 // read gave at that time, none before the reply and the holder after it, and the holder's answers
-// list both posts only after it.
+// list both posts only after it. A person's Retry opens a second attempt, kept as the first is: the
+// reply to it names the holder on that attempt alone.
 func TestAPostKeptForARoleNamesTheAgentThatAnsweredItAtACut(t *testing.T) {
 	t.Parallel()
+	for name, answered := range map[string]int{"answered on its first attempt": 1, "answered on the attempt of a retry": 2} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			requireKeptPostsNameTheirAgentAtACut(t, answered)
+		})
+	}
+}
+
+func requireKeptPostsNameTheirAgentAtACut(t *testing.T, answeredAttempt int) {
+	t.Helper()
 	const holder, role = "asof-role-holder", "role:" + unstartedRole
 	listener := newStoppedAgentListener(t)
 	world, takeCut := newAsOfThreadWorldOn(t, "ASOK", listener.URL)
@@ -744,6 +755,11 @@ func TestAPostKeptForARoleNamesTheAgentThatAnsweredItAtACut(t *testing.T) {
 		map[string]any{"question": "Who reviews this?"})).ID
 	comment := world.comment(t, map[string]any{"body": "The reviewer decides.", "ask_id": ask, "mentions": []map[string]any{{"target": role}}})
 	message := world.message(t, map[string]any{"body": "Please review this.", "target": role, "delivery": "aside"}, "alice").ID
+	for range answeredAttempt - 1 {
+		for _, post := range []string{"comments/" + comment, "messages/" + message} {
+			asOfWrite(t, world.handler, http.MethodPost, "/api/v1/"+post+"/deliveries", map[string]any{"delivery": "aside"}, "alice")
+		}
+	}
 
 	issue := "/api/v1/issues/" + world.issue
 	reads := []struct{ name, target, post string }{
@@ -762,14 +778,19 @@ func TestAPostKeptForARoleNamesTheAgentThatAnsweredItAtACut(t *testing.T) {
 			t.Fatalf("the answer holds post %s %d times, want once: %s", post, len(posts), abbreviateValue(doc))
 		}
 		attempts, _ := posts[0].object["deliveries"].([]any)
-		if len(attempts) != 1 {
-			t.Fatalf("post %s has the attempts %s, want one", post, abbreviateValue(attempts))
+		if len(attempts) != answeredAttempt {
+			t.Fatalf("post %s has the attempts %s, want %d", post, abbreviateValue(attempts), answeredAttempt)
 		}
-		agent, given := attempts[0].(map[string]any)["session_id"]
-		if !given {
-			t.Fatalf("the attempt of post %s leaves out its agent: %s", post, abbreviateValue(attempts))
+		named := ""
+		for index, attempt := range attempts {
+			agent, given := attempt.(map[string]any)["session_id"]
+			if !given {
+				t.Fatalf("attempt %d of post %s leaves out its agent: %s", index+1, post, abbreviateValue(attempts))
+			}
+			if named, _ = agent.(string); named != "" && index+1 < answeredAttempt {
+				t.Fatalf("attempt %d of post %s names the agent %q, which answered attempt %d", index+1, post, named, answeredAttempt)
+			}
 		}
-		named, _ := agent.(string)
 		return named
 	}
 	answers := "/api/v1/agents/" + holder + "/answers"
@@ -808,7 +829,7 @@ func TestAPostKeptForARoleNamesTheAgentThatAnsweredItAtACut(t *testing.T) {
 	listener.roleHolder.Store(new(holder))
 	for _, post := range []string{"comments/" + comment, "messages/" + message} {
 		if reply := bearerRequest(t, world.handler, http.MethodPost, "/api/v1/"+post+"/reply", map[string]any{
-			"actor": map[string]any{"kind": "session", "id": holder}, "attempt": 1, "body": "Reviewed.",
+			"actor": map[string]any{"kind": "session", "id": holder}, "attempt": answeredAttempt, "body": "Reviewed.",
 		}); reply.Code != http.StatusCreated {
 			t.Fatalf("the holder's reply to %s: status=%d body=%s", post, reply.Code, reply.Body.String())
 		}
@@ -836,7 +857,8 @@ func TestAPostKeptForARoleNamesTheAgentThatAnsweredItAtACut(t *testing.T) {
 // TestTheOpenAsksAtACutAreTheOnesOpenThen: an ask closed after the cut is open at it, whatever its
 // row says now, and one closed before it is not. Two rows are written as no write today leaves
 // them: one closed half an hour before the cut, as a server whose clock runs behind the database's
-// would stamp it, and one closed with no time.
+// would stamp it, and one closed with no time. A third is dated half an hour after the cut, and its
+// event before it. since takes an ask that opened at its very time.
 func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	t.Parallel()
 	world, takeCut := newAsOfThreadWorld(t, "ASOO")
@@ -873,6 +895,7 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	resolved := open(world.issue, "resolved after the cut")
 	stampedEarly := open(world.issue, "its row closed before the cut, its event after it")
 	unstamped := open(world.issue, "closed after the cut with no time on its row")
+	datedLate := open(world.issue, "its row dated after the cut, its event before it")
 	answer(open(world.issue, "answered before the cut"))
 	twice, late := issue("ASOO", "Closed and reopened before the cut"), issue("ASOO", "Reopened after the cut")
 	closedTwice := open(twice, "closed and reopened before the cut, closed again after it")
@@ -907,6 +930,7 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	setAuthor(open(late, "opened after the cut"), "asks-after-the-cut")
 	exec(`update asks set answer = jsonb_set(answer, '{at}', to_jsonb($2::timestamptz)) where id = $1`, stampedEarly, cut.Time().Add(-30*time.Minute))
 	exec(`update asks set resolution = resolution - 'at' where id = $1`, unstamped)
+	exec(`update asks set created_at = $2 where id = $1`, datedLate, cut.Time().Add(30*time.Minute))
 	world.settle(t)
 
 	listed := func(doc any) []string {
@@ -921,9 +945,9 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	atTheCut := []string{
 		"answered after the cut", "closed after the cut with no time on its row",
 		"closed and reopened before the cut, closed again after it", "its row closed before the cut, its event after it",
-		"never closed", "resolved after the cut",
+		"its row dated after the cut, its event before it", "never closed", "resolved after the cut",
 	}
-	now := []string{"closed before the cut, reopened after it", "never closed"}
+	now := []string{"closed before the cut, reopened after it", "its row dated after the cut, its event before it", "never closed"}
 	nowInTheProject := append(slices.Clone(now), "opened after the cut")
 	session := sessionActor()["id"].(string)
 	for target, now := range map[string][]string{"/api/v1/asks/open?project=ASOO": nowInTheProject, "/api/v1/asks/open?author_session=" + session: now} {
@@ -949,6 +973,23 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 			t.Errorf("at the cut, %s answers opened_since %v and lists %q, want %v and none", scope.what, answer["opened_since"], listed(doc), scope.opened)
 		}
 	}
+	var opened time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select created_at from asks where id = $1`, alone).Scan(&opened); err != nil {
+		t.Fatal(err)
+	}
+	for _, from := range []struct {
+		what   string
+		since  time.Time
+		opened bool
+	}{{"the time its one ask opened", opened, true}, {"a microsecond after it", opened.Add(time.Microsecond), false}} {
+		target := "/api/v1/asks/open?project=ASOP&since=" + url.QueryEscape(from.since.UTC().Format(time.RFC3339Nano))
+		then, _ := world.readAt(t, target, cut)
+		for when, doc := range map[string]any{"at the cut": then, "at the present": world.readNow(t, target)} {
+			if given := doc.(map[string]any)["opened_since"]; given != from.opened {
+				t.Errorf("%s, a project read since %s answers opened_since %v, want %v", when, from.what, given, from.opened)
+			}
+		}
+	}
 	for login, sees := range map[string]bool{"alice": false, "bob": true} {
 		response := dispatchRequest(t, world.handler, http.MethodGet, withAsOf(t, "/api/v1/asks/open?author_session=asks-out-of-sight&since="+since, cut), nil, login)
 		if answer := decodeBody[openAsksResponse](t, response); answer.OpenedSince != sees || (answer.Count == 1) != sees {
@@ -970,46 +1011,57 @@ func (r *eventReads) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQ
 
 func (r *eventReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-type eventRowsRead struct {
-	answer string
-	rows   float64
-	scans  []string
+type rowsRead struct {
+	answer    string
+	rows      float64
+	scans     []string
+	temporary float64
 }
 
-func (r *eventReads) readAtTheCut(t *testing.T, handler http.Handler, database *store.Store, target string, cut asof.Cut) eventRowsRead {
+const everyTable = ""
+
+func (r *eventReads) readAtTheCut(t *testing.T, handler http.Handler, database *store.Store, target string, cut asof.Cut, table string) rowsRead {
 	t.Helper()
 	r.take()
 	response := countedGet(t, handler, withAsOf(t, target, cut))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as of the cut: status=%d body=%s", target, response.Code, abbreviateAnswer(response.Body.Bytes()))
 	}
-	took := eventRowsRead{answer: response.Body.String()}
+	took := rowsRead{answer: response.Body.String()}
 	for _, statement := range r.take() {
 		head := strings.ToLower(strings.TrimSpace(statement.sql))
 		if !strings.HasPrefix(head, "select") && !strings.HasPrefix(head, "with") {
 			continue
 		}
-		var plan []byte
-		if err := database.Pool.QueryRow(t.Context(), "explain (analyze, format json) "+statement.sql, statement.args...).Scan(&plan); err != nil {
+		var explained []byte
+		if err := database.Pool.QueryRow(t.Context(), "explain (analyze, buffers, format json) "+statement.sql, statement.args...).Scan(&explained); err != nil {
 			t.Fatalf("explain %s: %v", statement.sql, err)
 		}
-		for _, scan := range explaintest.ScanReads(t, explaintest.OnePlan(t, plan)) {
-			if scan.Relation == "events" && scan.RowsRead > 0 {
+		plan := explaintest.OnePlan(t, explained)
+		var whole struct {
+			TempWrittenBlocks float64 `json:"Temp Written Blocks"`
+		}
+		if err := json.Unmarshal(plan, &whole); err != nil {
+			t.Fatalf("read the plan of %s: %v", statement.sql, err)
+		}
+		took.temporary += whole.TempWrittenBlocks
+		for _, scan := range explaintest.ScanReads(t, plan) {
+			if (table == everyTable || scan.Relation == table) && scan.RowsRead > 0 {
 				took.rows += scan.RowsRead
 				took.scans = append(took.scans, scan.String())
 			}
 		}
 	}
 	if took.rows == 0 {
-		t.Fatalf("GET %s as of the cut read no row of events, so nothing of it was counted", target)
+		t.Fatalf("GET %s as of the cut read no row of the table %q, so nothing of it was counted", target, table)
 	}
 	return took
 }
 
-func requireNoMoreWork(t *testing.T, targets []string, spare float64, read func(target string) eventRowsRead, lengthen func()) {
+func requireNoMoreWork(t *testing.T, targets []string, spare float64, read func(target string) rowsRead, lengthen func()) {
 	t.Helper()
 	lengthen()
-	before := map[string]eventRowsRead{}
+	before := map[string]rowsRead{}
 	for _, target := range targets {
 		before[target] = read(target)
 	}
@@ -1017,11 +1069,11 @@ func requireNoMoreWork(t *testing.T, targets []string, spare float64, read func(
 	for _, target := range targets {
 		after := read(target)
 		if after.rows > before[target].rows+spare {
-			t.Errorf("GET %s as of the cut read %.0f rows of events, and %.0f once the log had thousands more that it is not built from:\n%s\nbefore:\n%s",
+			t.Errorf("GET %s as of the cut read %.0f rows, and %.0f once the database had thousands more that it is not built from:\n%s\nbefore:\n%s",
 				target, before[target].rows, after.rows, strings.Join(after.scans, "\n"), strings.Join(before[target].scans, "\n"))
 		}
 		if after.answer != before[target].answer {
-			t.Errorf("GET %s as of the cut answered other bytes once the log had more events", target)
+			t.Errorf("GET %s as of the cut answered other bytes once the database had rows that it is not built from", target)
 		}
 	}
 }
@@ -1079,9 +1131,9 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	cut := databaseCut(t, database)
 	awaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	targets := []string{commentListOf(world.issue), "/api/v1/agents/" + asOfListenerSession + "/answers"}
-	read := func(target string) eventRowsRead {
+	read := func(target string) rowsRead {
 		t.Helper()
-		took := recorder.readAtTheCut(t, handler, database, target, cut)
+		took := recorder.readAtTheCut(t, handler, database, target, cut, "events")
 		if strings.Count(took.answer, "A mention.") != 40 {
 			t.Fatalf("GET %s as of the cut lists other than the 40 mentions: %s", target, abbreviateAnswer([]byte(took.answer)))
 		}
@@ -1128,9 +1180,11 @@ const askedQuestions = `
 // cut build none of the thousand more asks of another agent that are open at the cut in another
 // project, nor of the thousand more, there and in the project read, that opened after since and
 // closed hours before the cut. Of those the read asks only if there is one. A read that builds an
-// ask reads a row of events for it, so one that builds a group of them reads a thousand more. The
-// planner can read the 40 asks of the scope once more on a longer log, so the count may rise by
-// less than half a group. The first count is of a log that already holds as many of each.
+// ask reads a row of events for it, so one that builds a group of them reads a thousand more. Nor
+// does either read a row, of any table, of the documents and issues that another project has with no
+// ask on them, or write a temporary file. On a longer log the planner can take the 40 asks of the
+// scope through a few more scans, so a count may rise by less than half a group. The first count is
+// of a database that already holds as many of each.
 func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 	t.Parallel()
 	recorder := &eventReads{}
@@ -1162,9 +1216,9 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		agent + "asks-here" + sinceThen:   {Count: 40, OpenedSince: true},
 		agent + "asks-rarely" + sinceThen: {Count: 5},
 	}
-	read := func(target string) eventRowsRead {
+	read := func(target, table string) rowsRead {
 		t.Helper()
-		took := recorder.readAtTheCut(t, handler, database, target, cut)
+		took := recorder.readAtTheCut(t, handler, database, target, cut, table)
 		var answer openAsksResponse
 		if err := json.Unmarshal([]byte(took.answer), &answer); err != nil {
 			t.Fatalf("decode GET %s: %v", target, err)
@@ -1176,16 +1230,45 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		return took
 	}
 	const group = 1000
-	requireNoMoreWork(t, slices.Sorted(maps.Keys(want)), group/2, read, func() {
+	analyze := func() {
+		t.Helper()
+		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	targets := slices.Sorted(maps.Keys(want))
+	requireNoMoreWork(t, targets, group/2, func(target string) rowsRead { return read(target, "events") }, func() {
 		t.Helper()
 		ask("BUSY", group, since.Add(time.Hour), "another-agent", true)
 		ask("OTHER", group, since.Add(time.Hour), "another-agent", true)
 		ask("OTHER", group, since.Add(time.Hour), "another-agent", false)
-		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
-			t.Fatal(err)
+		analyze()
+	})
+	requireNoMoreWork(t, targets, group/2, func(target string) rowsRead {
+		t.Helper()
+		took := read(target, everyTable)
+		if took.temporary > 0 {
+			t.Errorf("GET %s as of the cut wrote %.0f blocks to temporary files, want none", target, took.temporary)
 		}
+		return took
+	}, func() {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), unaskedOwners, "OTHER", 2*group, since.Add(-time.Hour)); err != nil {
+			t.Fatalf("write %d issues and as many documents: %v", 2*group, err)
+		}
+		analyze()
 	})
 }
+
+const unaskedOwners = `
+	with written as (
+		insert into issues (key, project_key, number, title, created_by, rank, created_at, updated_at)
+		select $1 || '-' || n, $1, n, 'No ask is on it', '{"kind":"user","id":"alice"}', 'U' || n, $3, $3
+		from (select (select max(number) from issues where project_key = $1) + g as n from generate_series(1, $2::int) g) numbered
+		returning number
+	)
+	insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+	select $1, 'unasked-' || number, 'No ask is on it', 'doc', '{"kind":"user","id":"alice"}', $3 from written`
 
 // TestAnAnswersPollWithASinceAfterTheCutAnswersNothing: an agent's answers poll whose since is
 // later than the cut answers no items as of the cut (decision 12), since nothing after the cut

@@ -356,6 +356,20 @@ func TestEachAttemptHasTheStateOfItsOwnNewestReceiptAtTheCut(t *testing.T) {
 		receive(one, want[one], made.Add(2*time.Second))
 	}
 	for _, one := range attempts {
+		if one.post == commentID {
+			continue
+		}
+		to := issueOwned(key)
+		if one.post == directID {
+			to = owner{}
+		}
+		session := strings.TrimPrefix(one.target, "session:")
+		w.event(to, "message.accepted", alice, model.MessageAcceptedEventPayload{MessageID: one.post, Attempt: one.number,
+			SessionID: session, AcceptedAs: "user_turn", Target: one.target}, made.Add(2300*time.Millisecond))
+		w.event(to, "message.withdrawn", alice, model.MessageWithdrawnEventPayload{MessageID: one.post, Attempt: one.number,
+			SessionID: session, Target: one.target, TurnID: "turn-1"}, made.Add(2600*time.Millisecond))
+	}
+	for _, one := range attempts {
 		receive(one, at(one, "the receipt after the cut", "sent"), made.Add(4*time.Second))
 	}
 
