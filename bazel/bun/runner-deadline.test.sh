@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+unset LEGION_DEADLINE_END LEGION_DEADLINE_BUDGET
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+runner=$TEST_SRCDIR/_main/bazel/bun/runner.sh
+export TEST_SRCDIR=$scratch/runfiles
+mkdir -p "$TEST_SRCDIR/_main/pkg"
+cat > "$TEST_SRCDIR/env-bun" <<'EOF'
+#!/usr/bin/env bash
+echo "${LEGION_DEADLINE_END-unset} ${LEGION_DEADLINE_BUDGET-unset}"
+EOF
+chmod +x "$TEST_SRCDIR/env-bun"
+
+run() {
+  local name=$1
+  shift
+  mkdir "$scratch/$name"
+  TEST_TMPDIR=$scratch/$name "$@"
+}
+
+fail() {
+  echo "runner-deadline.test.sh: $*" >&2
+  exit 1
+}
+
+got=$(run zero env TEST_TIMEOUT=0 bash "$runner" env-bun - pkg -- bun) ||
+  fail "the runner refused TEST_TIMEOUT 0, which rules_itest passes once service startup took the whole budget"
+read -r end budget <<<"$got"
+if [ "$end" != unset ]; then
+  if ! [[ $end =~ ^[0-9]+$ ]] || ((end > $(date +%s) + 1)); then
+    fail "with TEST_TIMEOUT 0 the runner exported LEGION_DEADLINE_END $end, later than 1 s from now"
+  fi
+  [ "$budget" = 0 ] || fail "with TEST_TIMEOUT 0 the runner exported LEGION_DEADLINE_BUDGET $budget, not 0"
+fi
+echo "runner-deadline.test.sh: ok, TEST_TIMEOUT 0 runs the command"
+
+read -r start end budget <<<"$(run setup env TEST_TIMEOUT=60 bash -c '
+  printf "%s " "$(date +%s)"
+  sleep 2
+  exec bash "$1" env-bun - pkg -- bun' - "$runner")"
+[[ $end =~ ^[0-9]+$ ]] || fail "a wrapper that ran the runner in its own process got LEGION_DEADLINE_END $end"
+((start + 52 <= end && end <= start + 55)) ||
+  fail "a wrapper that spent 2 s and then ran the runner in its own process, started at $start, got LEGION_DEADLINE_END $end, not 55 s after its start"
+[ "$budget" = 60 ] || fail "LEGION_DEADLINE_BUDGET is $budget, not TEST_TIMEOUT's 60"
+echo "runner-deadline.test.sh: ok, a wrapper's setup before exec counts"
+
+read -r start end budget <<<"$(run child env TEST_TIMEOUT=60 bash -c '
+  printf "%s " "$(date +%s)"
+  sleep 2
+  out=$(bash "$1" env-bun - pkg -- bun)
+  echo "$out"' - "$runner")"
+done=$(date +%s)
+[[ $end =~ ^[0-9]+$ ]] || fail "a runner that its parent started got LEGION_DEADLINE_END $end"
+((start + 56 <= end && end <= done + 55)) ||
+  fail "a runner that its parent started 2 s after the parent's start at $start got LEGION_DEADLINE_END $end, not 55 s after the runner's own start"
+echo "runner-deadline.test.sh: ok, a child counts from its own start"
+
+[ "$(run preset env TEST_TIMEOUT=60 LEGION_DEADLINE_END=123 bash "$runner" env-bun - pkg -- bun)" = "123 unset" ] ||
+  fail "the runner replaced a LEGION_DEADLINE_END that deadline.sh had exported"
+[ "$(run outside env -u TEST_TIMEOUT bash "$runner" env-bun - pkg -- bun)" = "unset unset" ] ||
+  fail "the runner exported a deadline with no TEST_TIMEOUT"
+if run bad env TEST_TIMEOUT=6.5 bash "$runner" env-bun - pkg -- bun 2>"$scratch/bad.log"; then
+  fail "the runner ran with a TEST_TIMEOUT of 6.5"
+fi
+grep -qF 'TEST_TIMEOUT is 6.5, not whole seconds' "$scratch/bad.log" ||
+  fail "the runner refused TEST_TIMEOUT 6.5 without saying why: $(<"$scratch/bad.log")"
