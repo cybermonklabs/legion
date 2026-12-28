@@ -477,20 +477,19 @@ func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 	})
 }
 
-// TestRegisterRefusesARouteThatStatesATargetTheServerDerives: a route that states the ask, thread
-// or mark target the server derives from its path or IDs (seenTarget) is refused at start, naming
-// the route, and so is one that states the ask's target with no IDs to answer a missing ask by.
-func TestRegisterRefusesARouteThatStatesATargetTheServerDerives(t *testing.T) {
+// TestRegisterRefusesTargetsPathIssueOnARouteThatCreatesNothingUnderAnIssue: a route that states
+// TargetsPathIssue is refused at start, by name, where its path or IDs name an ask or a thread,
+// where it is no POST, and where its path names no issue, a project's {key} among them: the lookup
+// of an issue finds none there, and the sight gate leaves the row its path names to that lookup.
+func TestRegisterRefusesTargetsPathIssueOnARouteThatCreatesNothingUnderAnIssue(t *testing.T) {
 	t.Parallel()
-	for _, change := range []routeChange{
-		{"GET /api/v1/asks/{id}", func(route *routeDecl) { route.SeenTarget = SeenAsk }},
-		{"PUT /api/v1/me/threads/{id}/read", func(route *routeDecl) { route.SeenTarget = SeenThread }},
-		{"GET /api/v1/limits", func(route *routeDecl) { route.SeenTarget = SeenAsk }},
-		{"GET /api/v1/limits", func(route *routeDecl) { route.SeenTarget = SeenMarkedAsk }},
+	for _, route := range []string{
+		"GET /api/v1/asks/{id}", "POST /api/v1/asks/{id}/answer", "PUT /api/v1/me/threads/{id}/read",
+		"GET /api/v1/issues/{key}", "POST /api/v1/priorities", "POST /api/v1/projects/{key}/artifacts",
 	} {
-		refusal := plantedRefusal(t, change)
-		if !strings.Contains(refusal, "states a SeenTarget the server derives") || !strings.Contains(refusal, change.route) {
-			t.Errorf("api.Register refused %q, want a refusal of a stated SeenTarget naming %s", refusal, change.route)
+		refusal := plantedRefusal(t, routeChange{route, func(declaration *routeDecl) { declaration.TargetsPathIssue = true }})
+		if !strings.Contains(refusal, "states TargetsPathIssue") || !strings.Contains(refusal, route) {
+			t.Errorf("api.Register refused %q, want a refusal of a stated TargetsPathIssue naming %s", refusal, route)
 		}
 	}
 }

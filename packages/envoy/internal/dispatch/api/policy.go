@@ -39,7 +39,7 @@ type Policy struct {
 	DeploysScope            bool
 	Judge                   *JudgeAdmission
 	PublisherReads          bool
-	SeenTarget              SeenTarget
+	TargetsPathIssue        bool
 	CallerIntrospection     bool
 	CreatesCredential       bool
 	CreatesCredentialStates []string
@@ -79,29 +79,6 @@ type Freshness int
 // Deadline is how long a route's request may run. Its zero value is every route's today.
 type Deadline int
 
-// SeenTarget is what a route's path names that withinSeenTarget holds to what its caller sees, so
-// that one its caller does not see answers as one that does not exist. Only a comment create
-// states one; the others follow from the route's path or IDs (seenTarget), and the server refuses
-// at start a route that states one of those.
-type SeenTarget int
-
-const (
-	// SeenNothing is a route withinSeenTarget does not hold.
-	SeenNothing SeenTarget = iota
-	// SeenCommentIssue is the issue a comment's create names by its {key}.
-	SeenCommentIssue
-	// SeenAsk is the ask its {id} names, on a route whose IDs name an ask; a missing one gets the
-	// route's IDs answer.
-	SeenAsk
-	// SeenThread is the thread its {id} names by its root, an ask's id where it names an ask, on a
-	// path that holds /me/threads/{id}; a missing one gets 204, since the route writes nothing for a
-	// thread its caller holds no row of.
-	SeenThread
-	// SeenMarkedAsk is the ask, or its thread, that a mark names by its {kind} and {id}, on a path
-	// that holds /marks/{kind}/{id}; a missing one gets the 404 of its kind.
-	SeenMarkedAsk
-)
-
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
 // project-free credential calls only the GET routes that state one, and the limited-token gate
 // answers it 401 on every other route.
@@ -125,7 +102,7 @@ var operationOnlyFields = []string{
 	"Caller", "Sight", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"DeploysScope", "Judge", "PublisherReads",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey",
-	"Delegation", "DelegationState", "DelegationRead", "SeenTarget",
+	"Delegation", "DelegationState", "DelegationRead", "TargetsPathIssue",
 }
 
 func defaultRefusals(module string, defaults Policy) []string {
@@ -156,8 +133,7 @@ func (row routeRow) policy() Policy {
 		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
 		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
 		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
-		SeenTarget:     row.SeenTarget,
-		OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
+		TargetsPathIssue: row.TargetsPathIssue, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 	}
 }
 
@@ -182,8 +158,7 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
 		Judge: p.Judge, PublisherReads: p.PublisherReads, DeploysScope: p.DeploysScope,
-		SeenTarget:     p.SeenTarget,
-		OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
+		TargetsPathIssue: p.TargetsPathIssue, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
 	}
 	if out != nil {
 		row.Shape.Response = reflect.New(out).Elem().Interface()

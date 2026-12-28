@@ -142,8 +142,8 @@ type routeDecl struct {
 
 	DeploysScope bool
 
-	ProjectOf  projectPath
-	SeenTarget SeenTarget
+	ProjectOf        projectPath
+	TargetsPathIssue bool
 
 	CreatesCredential bool
 
