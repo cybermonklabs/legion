@@ -347,6 +347,94 @@ func TestMergeStateResolutionWritesNoInterest(t *testing.T) {
 	}
 }
 
+// A session that drops its topic for one scan and takes it back within main's 90-second lease
+// costs no new read: main kept the resolved topic record until its lease lapsed, so it resolved
+// nothing again and owed the canonical record nothing.
+func TestMergeStateTopicDroppedForAScanCausesNoNewRead(t *testing.T) {
+	w := newInterestWorld(t, 0, 0)
+	w.github.mergeable = true
+	delete(w.subs, testPR)
+	w.listener.Subscribers = oneTopic{subject: testPR, sessions: []string{"s1"}}
+	w.reader.NewResolver = func() RepositoryResolver {
+		return func(context.Context, PullRequest) ([]PullRequest, error) { return []PullRequest{testPR}, nil }
+	}
+	w.subscribe()
+	if calls := w.run(2*time.Minute, true); len(calls) == 0 {
+		t.Fatal("Dispatch never read the pull request its subscribed topic resolves to")
+	}
+	w.listener.Subscribers = oneTopic{subject: testPR}
+	w.run(ScanInterval, true)
+	w.listener.Subscribers = oneTopic{subject: testPR, sessions: []string{"s1"}}
+	if calls := w.run(5*time.Minute, true); len(calls) != 0 {
+		t.Fatalf("after its session dropped the topic for one scan and took it back, Dispatch read the pull request again at %v, want never", calls)
+	}
+}
+
+// A scan whose write of a new session loses its compare-and-set to a webhook does not write the
+// sessions it read before that webhook: here they left, the webhook read none and held the read,
+// and the scan's retry keeps the hold and ends the interest.
+func TestMergeStateScanRetryReadsTheSessionsAgain(t *testing.T) {
+	w := newInterestWorld(t, 0, 0)
+	w.subscribe()
+	w.subs[testPR] = []string{"s1", "s2"}
+	w.bucket.beforeUpdate = func() {
+		delete(w.subs, testPR)
+		if err := w.listener.headPushed(testPR, "main"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.scan()
+	r, _ := readRecord(t, w.bucket.memBucket, testPR)
+	if r.Interest == Subscribed && !r.AwaitsScan {
+		t.Fatalf("the scan's retry wrote subscribed with no hold from sessions read before a webhook that found none: %+v", r)
+	}
+}
+
+// slowHeartbeat is a bucket whose heartbeat read takes two seconds of the reader's clock.
+type slowHeartbeat struct {
+	*memBucket
+	now *time.Time
+}
+
+func (b slowHeartbeat) Get(key string) ([]byte, uint64, error) {
+	if key == HeartbeatKey {
+		*b.now = b.now.Add(2 * time.Second)
+	}
+	return b.memBucket.Get(key)
+}
+
+// D3's bound holds after a slow heartbeat read: a look that starts 64 seconds after the change it
+// dated and returns two seconds later admits no read.
+func TestMergeStateSlowHeartbeatReadDoesNotStretchN(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	b := newMemBucket()
+	revision, err := b.Create(HeartbeatKey, []byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Reader{Now: func() time.Time { return now }, Log: slog.New(slog.DiscardHandler)}
+	r.beat = look{at: now.Add(-5 * time.Second), revision: revision, seen: true, change: now.Add(-64 * time.Second), changed: true}
+	if r.look(slowHeartbeat{memBucket: b, now: &now}) {
+		t.Fatalf("a look that returned %s after the change it dated judged the listeners live, want stopped from %s", now.Sub(r.beat.change), StopAfter)
+	}
+}
+
+// A heartbeat revision lower than one the reader saw is a stale read, not a scan: revisions only
+// rise.
+func TestMergeStateHeartbeatRevisionThatFellIsNoChange(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	b := newMemBucket()
+	revision, err := b.Create(HeartbeatKey, []byte(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Reader{Now: func() time.Time { return now }, Log: slog.New(slog.DiscardHandler)}
+	r.beat = look{at: now.Add(-5 * time.Second), revision: revision + 5, seen: true}
+	if r.look(b) {
+		t.Fatal("a heartbeat revision lower than the one seen before made the reader judge the listeners live")
+	}
+}
+
 // D3: once the listeners stop, Dispatch's reads stop within StopAfter of the last scan, measured on
 // Dispatch's clock alone; that holds also between two queries of one pass.
 func TestMergeStateReaderStopsAfterN(t *testing.T) {
