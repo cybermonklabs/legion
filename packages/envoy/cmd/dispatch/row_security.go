@@ -110,7 +110,7 @@ func printUnsourcedRows(ctx context.Context, database *store.Store, stdout io.Wr
 	if err != nil || len(counted) == 0 {
 		return err
 	}
-	printReasons(stdout, "row-security: nobody reads these rows once something is hidden, because a row that they name is not there:", counted)
+	printReasons(stdout, "row-security: the source of these rows is not there, so once something is hidden only a person who sees every project reads the links among them, and nobody reads the rest:", counted)
 	return nil
 }
 

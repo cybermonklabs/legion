@@ -265,21 +265,14 @@ func keyFillsLeft(ctx context.Context, q Queryer) ([]string, error) {
 	return left, nil
 }
 
-// unsourcedRow is the condition that row t holds NobodyTarget, as its project or among its targets. It is empty for a
-// table whose rows take no key from another row.
+// unsourcedRow is the condition that row t holds a marker of its own because its source is not there. A marker that it
+// took over from its source is counted where that source stands. It is empty for a table without markers of its own.
 func (l RowSecurityList) unsourcedRow(name string) string {
 	table := l[name]
-	if len(table.edges()) == 0 {
+	if len(table.ownMarkers()) == 0 {
 		return ""
 	}
-	var held []string
-	if !table.TargetOnly {
-		held = append(held, "t."+table.KeyColumn()+" = '"+NobodyTarget+"'")
-	}
-	if table.HasTargets() {
-		held = append(held, table.holdsMarker("t."+table.TargetColumn(), []string{NobodyTarget}))
-	}
-	return strings.Join(held, " or ")
+	return table.keepsOwnMarker()
 }
 
 // UnsourcedRows names each table in which the ended key fill counted rows whose source is not there, with their number.

@@ -1111,6 +1111,7 @@ An empty `watched_until`, the default, asks for no watch.
 `first_started_at` and `size_at_first_start` (bytes) are for that program alone: the server neither reads nor writes them.
 A full member who sees every project reads and writes a row without keys as before, so a paused fill hides nothing while every project is public.
 `store.KeyFillsDone` answers false while `paused` is true, even where every table has its `done_at`; it does not look at `watched_until`, because the watch ends with the fill.
+It says that the walks have ended, not that every row has its keys: a row that a walk cannot give a key stays without one, and nothing counts it. The validated checks of the stored keys are the proof (`keyChecksMissing`).
 If the row is missing, the job logs an error and stops until the process restarts, and `store.KeyFillsDone` answers false.
 The pause, the watch and the pace also hold the worker of the session tuple marks, below, while everything is public; a direct call of `Store.FillKeys` reads none of them.
 A batch may take half of the server's `deadlock_timeout`, 500 ms by default, and one row of `search_items` that needs longer may take 5 seconds (`FillRowLimit` in `row_security_classes.go`, which says when a table may have one).
@@ -1191,8 +1192,8 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
 1. Read how it stands with `envoy-dispatch row-security status`.
    It says since when row security is on, or that it is off, names each point in the way of the first private project that Dispatch can find by itself, and lists the rest for a person to check.
-   It also names each table with rows that name a row that is not there, with the number that the key fill counted (`key_fills.unsourced`).
-   Nobody reads such a row once something is hidden, so read the numbers before you turn row security on; `on` prints them too, and refuses nothing for them.
+   It also names each table with rows whose source is not there, with the number that the key fill counted (`key_fills.unsourced`).
+   Once something is hidden, only a person who sees every project reads the links among them, and nobody reads the rest, so read the numbers before you turn row security on; `on` prints them too, and refuses nothing for them.
 
 2. Turn it on with `envoy-dispatch row-security on`.
    It refuses, changes nothing and exits 1 while a [key fill](#key-fill) has not ended or is paused, while a partition lacks the policies of its table, or while the checks of the stored keys are not validated, and names each.
