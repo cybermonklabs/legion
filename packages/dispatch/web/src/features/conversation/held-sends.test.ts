@@ -887,49 +887,6 @@ test("a send whose key has run out says so on its turn, with Retry and Discard",
   });
 });
 
-// If this test fails because it is brittle, delete it.
-test("a composer's Retry of a comment whose key has run out sends it under a new key and leaves no row of the old one", async () => {
-  await onFakeClock(async () => {
-    const createComment = spyOn(api, "createComment").mockImplementation(
-      (issueKey, input, bounds) => {
-        bounds.sent?.({
-          body: input,
-          method: "POST",
-          path: `/api/v1/issues/${issueKey}/comments`,
-        });
-        return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
-      }
-    );
-    const tab = keptTab();
-    const { held, writes } = heldOf(tab);
-    const name: MutationKey = ["conversation-composer", "CORE-1"];
-    const spent = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS);
-    try {
-      held.send(name, { ...request, sendKey: spent });
-      await settle();
-      jest.advanceTimersByTime(FIRST_BACKOFF_MS);
-      await settle();
-      expect(writes.rows()).toMatchObject([{ key: spent, status: "refused" }]);
-
-      const landing = Promise.withResolvers<CommentWithTrees>();
-      createComment.mockImplementation(() => landing.promise);
-      retryHeld(held, name);
-      await settle();
-      expect(writes.rows()).toMatchObject([{ status: "sending" }]);
-      expect(writes.rows()[0]?.key).not.toBe(spent);
-      expect(tab.kept(spent)).toBeUndefined();
-
-      landing.resolve(sentPost);
-      await settle();
-      expect(createComment).toHaveBeenCalledTimes(2);
-      expect(writes.rows()).toEqual([]);
-    } finally {
-      createComment.mockRestore();
-      tab.close();
-    }
-  });
-});
-
 test("a send re-pressed under its key sends nothing under it after a reload", async () => {
   const waitingOutTheKey = async (reload: boolean) => {
     const tab = keptTab();

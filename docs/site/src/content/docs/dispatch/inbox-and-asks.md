@@ -476,9 +476,6 @@ appear in **Pending changes**. After a reload, it also shows stopped or refused 
 You can copy the text, retry or discard there.
 For a direct message that stops or is refused, use **Retry** or **Discard** in the recipient's
 session. Opening **New message** again does not reopen that draft.
-If the first try got no answer for 24 hours and you then sent the same text again from the dialog,
-the first try stays in the same place without **Retry**. It says that you sent the text again and
-that it may have arrived twice. **Discard** removes it.
 
 ## Answering an ask
 
