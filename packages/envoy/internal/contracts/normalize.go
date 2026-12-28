@@ -629,6 +629,16 @@ func GithubStatusEventObservation(body map[string]any) (StatusObservation, bool)
 	return observation, true
 }
 
+// GithubStatusFieldsObservation maps the fields of a status delivery that a reader decoded itself
+// as GithubStatusEventObservation maps its body: obs holds the status's own fields, and the
+// repository is named by fullName, or by ownerLogin and name where fullName names none. It reads no
+// branch, sender or repository id, so those facts are left empty.
+func GithubStatusFieldsObservation(fullName, ownerLogin, name string, obs StatusObservation) (StatusObservation, bool) {
+	obs.Owner, obs.Repo = githubRepoNamed(fullName, ownerLogin, name)
+	obs.Webhook = true
+	return normalizeStatus(obs)
+}
+
 const githubStatusBranchesMax = 10
 
 func atNoBranchHead(body map[string]any, sha string) bool {
@@ -706,10 +716,16 @@ func GithubIsBotSender(body map[string]any) bool {
 }
 
 func githubRepo(body map[string]any) (string, string) {
-	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
+	return githubRepoNamed(nestedString(body, "repository", "full_name"), nestedString(body, "repository", "owner", "login"),
+		nestedString(body, "repository", "name"))
+}
+
+// githubRepoNamed is the owner and name of a repository a body names by fullName, or by its
+// owner's login and its name where fullName names none.
+func githubRepoNamed(fullName, ownerLogin, name string) (string, string) {
+	owner, repo, _ := strings.Cut(fullName, "/")
 	if owner == "" || repo == "" {
-		owner = nestedString(body, "repository", "owner", "login")
-		repo = nestedString(body, "repository", "name")
+		owner, repo = ownerLogin, name
 	}
 	if owner == "" {
 		owner = "unknown"

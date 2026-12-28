@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 // Project returns the JSON fields the decoder for event reads, or an empty string for an
@@ -18,9 +20,13 @@ func Project(event string, raw []byte) (string, error) {
 	if !ok {
 		return "", nil
 	}
+	return shape.project(raw)
+}
+
+func (p projection) project(raw []byte) (string, error) {
 	dec := jsontext.NewDecoder(bytes.NewBuffer(raw), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
 	var out strings.Builder
-	if err := shape.write(&out, dec); err != nil {
+	if err := p.write(&out, dec); err != nil {
 		return "", err
 	}
 	return out.String(), nil
@@ -47,6 +53,7 @@ type projection struct {
 	fields map[string]projectionField
 	item   *projection
 	raw    bool
+	runes  int
 }
 
 type projectionField struct {
@@ -58,8 +65,14 @@ func projectionOf(t reflect.Type) projection {
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
+	if member, ok := reflect.Zero(t).Interface().(interface{ memberOf() reflect.Type }); ok {
+		return projectionOf(member.memberOf())
+	}
 	if t == reflect.TypeFor[json.RawMessage]() {
 		return projection{raw: true}
+	}
+	if t == reflect.TypeFor[OutputText]() {
+		return projection{runes: cievidence.OutputRunes}
 	}
 	if t == reflect.TypeFor[time.Time]() {
 		return projection{}
@@ -120,6 +133,9 @@ func (p projection) write(out *strings.Builder, dec *jsontext.Decoder) error {
 	object := kind == '{' && p.fields != nil
 	array := kind == '[' && p.item != nil
 	if !object && !array {
+		if p.runes > 0 && kind == '"' {
+			return p.writeText(out, dec)
+		}
 		if !p.raw && (kind == '{' || kind == '[') {
 			if kind == '{' {
 				out.WriteString("{}")
@@ -171,4 +187,35 @@ func (p projection) write(out *strings.Builder, dec *jsontext.Decoder) error {
 	out.WriteByte(byte(end))
 	_, err := dec.ReadToken()
 	return err
+}
+
+// writeText writes the string value dec holds next, cut to its shortest head that holds p.runes
+// characters other than U+0000: a reader that drops U+0000 and keeps p.runes characters reads the
+// same text from it as from the whole value. A value that needs no cut is written as sent.
+func (p projection) writeText(out *strings.Builder, dec *jsontext.Decoder) error {
+	value, err := dec.ReadValue()
+	if err != nil {
+		return err
+	}
+	var text string
+	if json.Unmarshal(value, &text) != nil {
+		out.Write(value)
+		return nil
+	}
+	kept := 0
+	for i, r := range text {
+		if kept == p.runes {
+			cut, err := json.Marshal(text[:i])
+			if err != nil {
+				return err
+			}
+			out.Write(cut)
+			return nil
+		}
+		if r != 0 {
+			kept++
+		}
+	}
+	out.Write(value)
+	return nil
 }
