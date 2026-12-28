@@ -4,13 +4,16 @@ import (
 	"context"
 	"fmt"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const (
-	beforeIssuesSearchSpec  = 20261103070013
-	issuesSearchSpec        = 20261105145242
-	issuesSearchLatest      = 20261124034909
-	embeddingsEnqueueLatest = 20261128062654
+	beforeIssuesSearchSpec     = 20261103070013
+	issuesSearchSpec           = 20261105145242
+	issuesSearchLatest         = 20261124034909
+	embeddingsEnqueueLatest    = 20261128062654
+	issuesSearchSpecTriggerOff = 20261228201200
 )
 
 func seedIssueWithSpec(t *testing.T, ctx context.Context, store *Store, number int, title, spec string) string {
@@ -99,29 +102,106 @@ func TestIssuesSearchSpecMigrationReindexesTheIssuesStoredBeforeIt(t *testing.T)
 	}
 }
 
-func TestTheIssuesSearchTriggerIndexesAVersionWrittenAfterIt(t *testing.T) {
+func writeSpecVersion(t *testing.T, ctx context.Context, store *Store, key string, number int, markdown string) {
+	t.Helper()
+	if _, err := store.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		select a.id, $2, $3, '[]' from artifacts a where a.issue_key = $1 and a.is_primary
+	`, key, number, markdown); err != nil {
+		t.Fatalf("write version %d of the spec of %s: %v", number, key, err)
+	}
+}
+
+func TestANewSpecVersionDoesNotBuildItsIssuesSearchWords(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
 	seedCoreWithADefaultAssignee(t, store)
 	key := seedIssueWithSpec(t, ctx, store, 1, "Tide tables for the equinox", "Nothing of note.\n")
-	if matchesIssue(t, ctx, store, key, "Tyrrhenian") {
-		t.Fatal("the issue matched a word no version of its document holds")
+	words := func() (vector string, queued int) {
+		t.Helper()
+		if err := store.Pool.QueryRow(ctx, `
+			select search::text, (select count(*) from search_term_queue where kind = 'issue' and issue_key = $1)
+			from issues where key = $1`, key).Scan(&vector, &queued); err != nil {
+			t.Fatalf("read the issue's words: %v", err)
+		}
+		return vector, queued
 	}
 
-	if _, err := store.Pool.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown, authors)
-		select a.id, 2, 'The rhumb lines of the Tyrrhenian portolan cross at Capo Testa.', '[]'
-		from artifacts a where a.issue_key = $1 and a.is_primary
-	`, key); err != nil {
-		t.Fatalf("write a second version: %v", err)
+	vector, queued := words()
+	writeSpecVersion(t, ctx, store, key, 2, "The rhumb lines of the Tyrrhenian portolan cross at Capo Testa.")
+	if after, afterQueued := words(); after != vector || afterQueued != queued {
+		t.Errorf("the version changed the issue's words from %s to %s and queued them %d times, want neither", vector, after, afterQueued-queued)
 	}
 
-	if !matchesIssue(t, ctx, store, key, "Tyrrhenian") {
-		t.Error("the version's words did not reach the issue's vector")
+	if _, err := store.Pool.Exec(ctx, `update issues set title = 'Tide tables for the solstice' where key = $1`, key); err != nil {
+		t.Fatalf("retitle the issue: %v", err)
 	}
-	if matchesIssue(t, ctx, store, key, "Nothing of note") {
-		t.Error("the issue's vector still holds the version the new one replaced")
+	for _, word := range []string{"solstice", "Tyrrhenian"} {
+		if !matchesIssue(t, ctx, store, key, word) {
+			t.Errorf("a new title did not build the issue's words from the title and its newest version: %q is not there", word)
+		}
+	}
+}
+
+func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff-1)
+	seedCoreWithADefaultAssignee(t, store)
+	unedited := seedIssueWithSpec(t, ctx, store, 1, "Sailing directions", "The lee shore of Gallura.\n")
+	edited := seedIssueWithSpec(t, ctx, store, 2, "Tide tables for the equinox", "Nothing of note.\n")
+	execFixture(t, ctx, store, "date the versions before the migration",
+		`update artifact_versions set created_at = now() - interval '2 hours'`)
+	function := func() (definition string) {
+		t.Helper()
+		if err := store.Pool.QueryRow(ctx, `select pg_get_functiondef('artifact_versions_issues_search()'::regprocedure)`).Scan(&definition); err != nil {
+			t.Fatalf("read the trigger's function: %v", err)
+		}
+		return definition
+	}
+	working := function()
+	migrateThrough(t, store, issuesSearchSpecTriggerOff)
+
+	writeSpecVersion(t, ctx, store, edited, 2, "The rhumb lines of the Tyrrhenian portolan cross at Capo Testa.")
+	if matchesIssue(t, ctx, store, edited, "Tyrrhenian") {
+		t.Fatal("the issue has the version's words before the down file ran")
+	}
+	rowOf := func(key string) (row string) {
+		t.Helper()
+		if err := store.Pool.QueryRow(ctx, `select ctid::text || ' ' || xmin::text from issues where key = $1`, key).Scan(&row); err != nil {
+			t.Fatalf("read the row version of %s: %v", key, err)
+		}
+		return row
+	}
+	uneditedRow := rowOf(unedited)
+
+	name := fmt.Sprintf("%d_issues_search_spec_trigger_off.down.sql", issuesSearchSpecTriggerOff)
+	text, err := migrationFiles.ReadFile("migrations/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect to run %s: %v", name, err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if err := runDownFile(ctx, conn, name, string(text)); err != nil {
+		t.Fatalf("run %s: %v", name, err)
+	}
+
+	if restored := function(); restored != working {
+		t.Errorf("the down file left the trigger's function as\n%s\nwant the one the migration replaced:\n%s", restored, working)
+	}
+	if !matchesIssue(t, ctx, store, edited, "Tyrrhenian") {
+		t.Error("the down file did not build the words of the version written while the trigger was off")
+	}
+	if row := rowOf(unedited); row != uneditedRow {
+		t.Errorf("the down file wrote an issue with no version since the migration: its row was %s and is %s", uneditedRow, row)
+	}
+	writeSpecVersion(t, ctx, store, edited, 3, "Soundings off the Dalmatian coast.")
+	if !matchesIssue(t, ctx, store, edited, "Dalmatian") || matchesIssue(t, ctx, store, edited, "Tyrrhenian") {
+		t.Error("a version written after the down file did not replace the issue's words")
 	}
 }
 
@@ -179,7 +259,7 @@ func TestAMultiVersionInsertReVectorsItsIssueOnce(t *testing.T) {
 				return vector, after - queued
 			}
 			before, beforeCount := insert(t, issuesSearchLatest-1)
-			after, afterCount := insert(t, latestVersion)
+			after, afterCount := insert(t, issuesSearchSpecTriggerOff-1)
 			if beforeCount != test.want {
 				t.Errorf("before 20261124034909 the insert re-vectored the issue %d times, want %d, one for each version with markdown: the count this test reads does not count what it means to", beforeCount, test.want)
 			}

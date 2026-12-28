@@ -33,11 +33,10 @@ const versionFormsTable = "artifact_version_forms"
 
 // versionTextAccessorFunctions are the accessor's SQL functions, each by the md5 of its prosrc.
 var versionTextAccessorFunctions = map[string]string{
-	"artifact_version_text":           "0b965a52b67fd892934e17c30fd464c1",
-	"artifact_version_search":         "1a84c8088adc1535a3c8f5b19fab39e5",
-	"artifact_version_text_sha256":    "0dc6268b8e15037eebe453a20d488d57",
-	"artifact_versions_search":        "6c4473abb0a915466d1f2ce360999da8",
-	"artifact_versions_issues_search": "e0a724bd713da695e88fbc5ef1820b8b",
+	"artifact_version_text":        "0b965a52b67fd892934e17c30fd464c1",
+	"artifact_version_search":      "1a84c8088adc1535a3c8f5b19fab39e5",
+	"artifact_version_text_sha256": "0dc6268b8e15037eebe453a20d488d57",
+	"artifact_versions_search":     "6c4473abb0a915466d1f2ce360999da8",
 }
 
 // versionTextPinnedReaders are the SQL functions that read version text and stay as they are, each

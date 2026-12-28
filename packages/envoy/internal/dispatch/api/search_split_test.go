@@ -16,15 +16,15 @@ func searchColumnKeywordLegs(rank func(searchColumn string) string) string {
          null::text as window_id, null::text[] as covers,
          i.title as issue_title, i.status as issue_status,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name, i.updated_at,
-         false as own, ` + rank("i.search") + ` as r
+         false as own, ` + rank(issueSearchVector) + ` as r
     from issues i, q
-   where i.search @@ q.tsq and not (i.key = any(q.own_keys)) and ` + searchOneProject.ofReadable("i.project_key") +
+   where ` + issueSearchVector + ` @@ q.tsq and not (i.key = any(q.own_keys)) and ` + searchOneProject.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince) + `
   union all
   select 'issue', 'keyword', i.key, null::uuid, null::uuid, i.key, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         true, ` + rank("i.search") + `
+         true, ` + rank(issueSearchVector) + `
     from q, unnest(q.own_keys) as named(key), issues i
    where i.key = named.key and ` + searchOneProject.ofReadable("i.project_key") +
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", searchSince)
