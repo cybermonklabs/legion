@@ -93,7 +93,7 @@ func TestTheEventOfARerunNamesTheJobsItKept(t *testing.T) {
 	}
 }
 
-func (h *harness) wantRerunEvent(settlements *nats.Subscription, first, rerun rerunAttempt, want cistore.RunCounts, failed []string) {
+func (h *harness) wantRerunEvent(settlements *nats.Subscription, first, rerun rerunAttempt, want cistore.RunCounts, failed []string) cistore.Summary {
 	h.t.Helper()
 	sum, _, published := h.rerunSettlement(settlements, rerunSettlesIn)
 	if !published {
@@ -129,4 +129,5 @@ func (h *harness) wantRerunEvent(settlements *nats.Subscription, first, rerun re
 	if !slices.Equal(failing, failed) {
 		h.t.Errorf("the event names the failures %q, want %q", failing, failed)
 	}
+	return sum
 }
