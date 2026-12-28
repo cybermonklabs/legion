@@ -6,6 +6,7 @@ load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load("//scripts/e2e/lib:plugin_pack.bzl", "plugin_pack")
 load(":scripts/skill-scenarios/daemon-pane.bzl", "daemon_pane_programs")
 load(":scripts/skill-scenarios/served-parsers.bzl", "repository_parsers", "served_parsers")
+load(":test_files.bzl", "each_in_one_bun_test")
 
 # gazelle:exclude scripts/skill-scenarios
 
@@ -77,7 +78,15 @@ _IDS_BEFORE = "git update-ref HEAD \"$(git -c user.name=copy -c user.email=copy@
 
 _JUDGE_DOCKER_TESTS = ["scripts/skill-scenarios/rig-judge-omp.test.ts"]
 
-_VISIBLE_WORLD_TESTS = ["scripts/skill-scenarios/visible-world.test.ts"]
+_VISIBLE_WORLD_CHANNELS = [
+    "dispatch",
+    "git",
+    "links",
+    "scan",
+    "view",
+]
+
+_VISIBLE_WORLD_TESTS = ["scripts/skill-scenarios/visible-world-%s.test.ts" % channel for channel in _VISIBLE_WORLD_CHANNELS]
 
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
 
@@ -472,29 +481,35 @@ bun_test(
     ],
 )
 
-bun_test(
-    name = "bun_test_visible_world",
-    size = "small",
-    srcs = _VISIBLE_WORLD_TESTS,
-    # runner.sh puts this directory first on PATH. A link that leads nowhere would be passed over
-    # there, and the tests would take the machine's own bwrap.
-    before = """ln -s "$TEST_SRCDIR/$LEGION_TEST_BWRAP" "$TEST_TMPDIR/bin/bwrap"
+[
+    bun_test(
+        name = "bun_test_visible_world_" + channel,
+        size = "small",
+        srcs = ["scripts/skill-scenarios/visible-world-%s.test.ts" % channel],
+        # runner.sh puts this directory first on PATH. A link that leads nowhere would be passed over
+        # there, and the tests would take the machine's own bwrap.
+        before = """ln -s "$TEST_SRCDIR/$LEGION_TEST_BWRAP" "$TEST_TMPDIR/bin/bwrap"
 [ "$(command -v bwrap)" = "$TEST_TMPDIR/bin/bwrap" ] ||
-  { echo "bun_test_visible_world: the first bwrap on PATH is not the pinned $LEGION_TEST_BWRAP" >&2; exit 1; }
-""",
-    bun_args = _VISIBLE_WORLD_TESTS,
-    data = _RIG_DATA + ["@bubblewrap//:bwrap"],
-    deadline = 60,
-    env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
-    overlay = API_GENERATED,
-    script = None,
-    tags = [
-        "block-network",
-        "requires-userns",
-        "x86_64",
-    ],
-    tools = ["git"],
-)
+  { echo "bun_test_visible_world_%s: the first bwrap on PATH is not the pinned $LEGION_TEST_BWRAP" >&2; exit 1; }
+""" % channel,
+        bun_args = [
+            "--timeout=60000",
+            "scripts/skill-scenarios/visible-world-%s.test.ts" % channel,
+        ],
+        data = _RIG_DATA + ["@bubblewrap//:bwrap"],
+        deadline = 60,
+        env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
+        overlay = API_GENERATED,
+        script = None,
+        tags = [
+            "block-network",
+            "requires-userns",
+            "x86_64",
+        ],
+        tools = ["git"],
+    )
+    for channel in _VISIBLE_WORLD_CHANNELS
+]
 
 bun_test(
     name = "bun_test_judge_docker",
@@ -675,3 +690,5 @@ exports_files(
     ["scripts/forward-count/control-readings.jsonl"],
     visibility = ["//scripts:__pkg__"],
 )
+
+each_in_one_bun_test(glob(["scripts/skill-scenarios/visible-world*.test.ts"]))
