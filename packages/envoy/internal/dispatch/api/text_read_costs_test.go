@@ -6,12 +6,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"hash/fnv"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -44,10 +48,15 @@ type scopedReadCount struct {
 var scopedReadCostsGoldenMu sync.Mutex
 
 // TestScopedReadInventoryAndCostBudgetMatchParts checks without a database that the text-read
-// inventory covers every mounted text-bearing GET route, that every display tree in the committed
-// OpenAPI schemas maps to an inventory case, holder or exclusion, that the route-group parts
-// partition scopedReadInventory() + scopedCostOnlyReads() exhaustively and disjointly, and that
-// scopedReadCostsGolden holds the exact variant key set of their union.
+// inventory covers every mounted text-bearing GET route, that each display tree in the committed
+// OpenAPI GET answers of the inventory's routes maps to an inventory case, holder or exclusion,
+// that the route-group parts partition scopedReadInventory() + scopedCostOnlyReads() exhaustively
+// and disjointly, that, unless -update-text-read-costs is set, scopedReadCostsGolden holds the
+// exact variant key set of their union, that each part of each route group selects reads, and that
+// scopedCostPartTests lists a function under the name scopedCostPartTestName gives each part, and
+// no function of another name. Of the listed functions it checks only the names, not the bodies: a
+// listed function that does not call runScopedReadCostsPart does not by itself make it fail, so it
+// does not show that any part's reads are measured.
 func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 	t.Parallel()
 	inventory := scopedReadInventory()
@@ -85,6 +94,7 @@ func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 	allReads := slices.Concat(inventory, scopedCostOnlyReads())
 	seen := map[string]scopedReadGroup{}
 	counts := map[scopedReadGroup]int{}
+	parts := map[scopedReadGroup]map[int]int{}
 	expectedVariants := make(map[string]bool, 2*len(allReads))
 	for _, read := range allReads {
 		group, ok := scopedReadGroupOf(read)
@@ -101,6 +111,10 @@ func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 		}
 		seen[read.name()] = group
 		counts[group]++
+		if parts[group] == nil {
+			parts[group] = map[int]int{}
+		}
+		parts[group][scopedCostPartOf(read)]++
 		for _, trees := range []bool{false, true} {
 			expectedVariants[scopedReadVariant(read, trees)] = true
 		}
@@ -108,6 +122,35 @@ func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 	for _, group := range scopedReadGroups {
 		if counts[group] == 0 {
 			t.Errorf("route group %q selects no reads", group)
+		}
+	}
+
+	tests := map[string]bool{}
+	for _, test := range scopedCostPartTests {
+		name := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name()
+		tests[name[strings.LastIndex(name, ".")+1:]] = true
+	}
+	wanted := map[string]bool{}
+	for _, group := range scopedReadGroups {
+		for part := 1; part <= scopedCostPartsPerGroup; part++ {
+			name, ok := scopedCostPartTestName(group, part)
+			if !ok {
+				t.Errorf("route group %q has no name in scopedReadGroupTestNames", group)
+				break
+			}
+			wanted[name] = true
+			if !tests[name] {
+				t.Errorf("part %d of route group %q has no test function named %s in scopedCostPartTests",
+					part, group, name)
+			}
+			if counts[group] != 0 && parts[group][part] == 0 {
+				t.Errorf("part %d of route group %q selects no reads", part, group)
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(tests)) {
+		if !wanted[name] {
+			t.Errorf("scopedCostPartTests holds %s, which matches no expected part test name", name)
 		}
 	}
 
@@ -126,8 +169,8 @@ func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 	}
 }
 
-// TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonal, together with its three
-// sibling route-group tests, checks that each read of the inventory (text_read_inventory_test.go)
+// TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart1, together with the other
+// parts of the four route groups, checks that each read of the inventory (text_read_inventory_test.go)
 // and of scopedCostOnlyReads, with and without `Dispatch-Trees: 1`, sends the statements and the
 // wire round trips the budget holds, exactly: on a cold physical connection, on the same
 // connection warm, from the answer the server keeps where it keeps one, and as the 304 of a
@@ -145,34 +188,168 @@ func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 // pool, in whichever pass runs then. The seed's server is another server on the same database,
 // whose rooms are closed before the first count.
 //
+// Each route group's reads are dealt to scopedCostPartsPerGroup parts by FNV-1a of the read's name
+// (scopedCostPartOf), so a read keeps its part while others come and go, and each part is a test of
+// its own, named for its group and part, on a database of its own with its own seed and counted
+// server. One test of a whole group took 25.1 to 39.6 s on a hosted runner (seven of eight times at
+// 35.4 s or more), and with 3 parts a group the slowest part still took 31 to 33 s there; a part pays
+// the setup again (the clone and seedScopedReads, 7.1 to 11.4 s there) and stays far inside the 60 s
+// case cap. The part tests are declared one after another, and api_test's shards deal top-level
+// tests by their place in the binary's list, so each part runs on a shard of its own.
+// TestScopedReadInventoryAndCostBudgetMatchParts requires scopedCostPartTests to list, for each
+// part of each group, a function of the name scopedCostPartTestName gives it.
+//
 // The budget (scopedReadCostsGolden) holds the count of each read, and each part compares its own
 // entries with it exactly: a change that intends to move a count writes it again with
 // -update-text-read-costs and gives the reason in its pull request, and every other change must
 // match it.
-func TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonal(t *testing.T) {
+func TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart1(t *testing.T) {
 	t.Parallel()
-	runScopedReadCostsGroup(t, scopedReadGroupInboxAndPersonal)
+	runScopedReadCostsPart(t)
 }
 
-func TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferences(t *testing.T) {
+func TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart2(t *testing.T) {
 	t.Parallel()
-	runScopedReadCostsGroup(t, scopedReadGroupSearchAndRefs)
+	runScopedReadCostsPart(t)
 }
 
-func TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessages(t *testing.T) {
+func TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart3(t *testing.T) {
 	t.Parallel()
-	runScopedReadCostsGroup(t, scopedReadGroupAsksAndMessages)
+	runScopedReadCostsPart(t)
 }
 
-func TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEvents(t *testing.T) {
+func TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart4(t *testing.T) {
 	t.Parallel()
-	runScopedReadCostsGroup(t, scopedReadGroupCommentsAndEvents)
+	runScopedReadCostsPart(t)
 }
 
-func runScopedReadCostsGroup(t *testing.T, group scopedReadGroup) {
-	t.Helper()
+func TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart1(t *testing.T) {
+	t.Parallel()
+	runScopedReadCostsPart(t)
+}
+
+func TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart2(t *testing.T) {
+	t.Parallel()
+	runScopedReadCostsPart(t)
+}
+
+func TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart3(t *testing.T) {
+	t.Parallel()
+	runScopedReadCostsPart(t)
+}
+
+func TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart4(t *testing.T) {
+	t.Parallel()
+	runScopedReadCostsPart(t)
+}
+
+func TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessagesPart1(t *testing.T) {
+	t.Parallel()
+	runScopedReadCostsPart(t)
+}
+
+func TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessagesPart2(t *testing.T) {
+	t.Parallel()
+	runScopedReadCostsPart(t)
+}
+
+func TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessagesPart3(t *testing.T) {
+	t.Parallel()
+	runScopedReadCostsPart(t)
+}
+
+func TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessagesPart4(t *testing.T) {
+	t.Parallel()
+	runScopedReadCostsPart(t)
+}
+
+func TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart1(t *testing.T) {
+	t.Parallel()
+	runScopedReadCostsPart(t)
+}
+
+func TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart2(t *testing.T) {
+	t.Parallel()
+	runScopedReadCostsPart(t)
+}
+
+func TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart3(t *testing.T) {
+	t.Parallel()
+	runScopedReadCostsPart(t)
+}
+
+func TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart4(t *testing.T) {
+	t.Parallel()
+	runScopedReadCostsPart(t)
+}
+
+// scopedCostPartTests holds every part test, for TestScopedReadInventoryAndCostBudgetMatchParts to
+// read their names from.
+var scopedCostPartTests = []func(*testing.T){
+	TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart1,
+	TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart2,
+	TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart3,
+	TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart4,
+	TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart1,
+	TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart2,
+	TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart3,
+	TestEachTextReadKeepsItsStatementsAndRoundTripsSearchAndReferencesPart4,
+	TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessagesPart1,
+	TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessagesPart2,
+	TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessagesPart3,
+	TestEachTextReadKeepsItsStatementsAndRoundTripsAsksAndMessagesPart4,
+	TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart1,
+	TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart2,
+	TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart3,
+	TestEachTextReadKeepsItsStatementsAndRoundTripsCommentsAndEventsPart4,
+}
+
+// scopedCostPartsPerGroup is the count of parts each route group's reads are dealt to.
+const scopedCostPartsPerGroup = 4
+
+// scopedReadGroupTestNames names each route group in the names of its part tests.
+var scopedReadGroupTestNames = map[scopedReadGroup]string{
+	scopedReadGroupInboxAndPersonal:  "InboxAndPersonal",
+	scopedReadGroupSearchAndRefs:     "SearchAndReferences",
+	scopedReadGroupAsksAndMessages:   "AsksAndMessages",
+	scopedReadGroupCommentsAndEvents: "CommentsAndEvents",
+}
+
+// scopedCostPartTestName is the name of the test of part of group, and whether group has a name
+// for its tests at all.
+func scopedCostPartTestName(group scopedReadGroup, part int) (string, bool) {
+	name, ok := scopedReadGroupTestNames[group]
+	return "TestEachTextReadKeepsItsStatementsAndRoundTrips" + name + "Part" + strconv.Itoa(part), ok
+}
+
+// scopedCostPartOf is the part of read within its route group, from 1 to scopedCostPartsPerGroup.
+func scopedCostPartOf(read scopedRead) int {
+	hash := fnv.New32a()
+	_, _ = hash.Write([]byte(read.name()))
+	return int(hash.Sum32()%scopedCostPartsPerGroup) + 1
+}
+
+// runScopedReadCostsPart measures the reads of the group and part the test's own name names.
+func runScopedReadCostsPart(t *testing.T) {
+	var group scopedReadGroup
+	part := 0
+	for _, candidate := range scopedReadGroups {
+		for index := 1; index <= scopedCostPartsPerGroup; index++ {
+			if name, ok := scopedCostPartTestName(candidate, index); ok && name == t.Name() {
+				group, part = candidate, index
+			}
+		}
+	}
+	if part == 0 {
+		t.Fatalf("%s names no part of a route group: a part test is named by scopedCostPartTestName", t.Name())
+	}
 	allReads := slices.Concat(scopedReadInventory(), scopedCostOnlyReads())
-	reads := scopedReadsInGroups(t, allReads, group)
+	reads := slices.DeleteFunc(scopedReadsInGroups(t, allReads, group), func(read scopedRead) bool {
+		return scopedCostPartOf(read) != part
+	})
+	if len(reads) == 0 {
+		t.Fatalf("part %d of route group %q selects no reads", part, group)
+	}
 	database := storetest.Open(t)
 	seedHandler, _, seedDeps := newTestServer(t, testServerOptions{store: database})
 	f := seedScopedReads(t, seedHandler, database)
@@ -201,7 +378,7 @@ func runScopedReadCostsGroup(t *testing.T, group scopedReadGroup) {
 			})
 		}
 	}
-	t.Logf("statements and round trips of %s text reads:\n%s", group, report.String())
+	t.Logf("statements and round trips of %s text reads, part %d:\n%s", group, part, report.String())
 	compareScopedReadCosts(t, allReads, reads, costs)
 }
 

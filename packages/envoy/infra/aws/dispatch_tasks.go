@@ -35,6 +35,13 @@ func databaseURLSecret(credentials string) []core.Object {
 	return []core.Object{secretFrom("DATABASE_URL", credentials+":database_url::")}
 }
 
+func databaseClientSecrets(credentials string) []core.Object {
+	return []core.Object{
+		secretFrom("DATABASE_URL", credentials+":database_url_without_password::"),
+		secretFrom("PGPASSWORD", credentials+":password::"),
+	}
+}
+
 func databaseClientScript(host, script string) (string, error) {
 	region := rdsHostRegion(host)
 	if region == "" {
@@ -101,7 +108,7 @@ func (b *dispatchBuild) newRestore() error {
 			{Key: "essential", Value: true},
 			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
 			{Key: "command", Value: []string{script}},
-			{Key: "secrets", Value: databaseURLSecret(v[1].(string))},
+			{Key: "secrets", Value: databaseClientSecrets(v[1].(string))},
 			{Key: "logConfiguration", Value: awslogs(v[0].(string), v[2].(string), container)},
 		}}, core.PyJSONOptions{EnsureASCII: true}), nil
 	}).(pulumi.StringOutput)
@@ -109,7 +116,7 @@ func (b *dispatchBuild) newRestore() error {
 	b.restoreTask, err = b.fargateDefinition("restore-task", fargateTask{
 		family: b.s.physical("restore"), cpu: "256", memory: "512", executionRoleArn: b.roles.restore.Arn, taskRoleArn: task.Arn,
 		containerDefinitions: definitions, tags: b.tags("-restore"),
-	}, nil, append(waits, b.bootstrap))
+	}, nil, append(waits, b.credentialsVersion, b.bootstrap))
 	return err
 }
 
@@ -269,7 +276,7 @@ func (b *dispatchBuild) newBackup() error {
 				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
 				{Key: "command", Value: []string{script}},
 				{Key: "environment", Value: []core.Object{environment("DISPATCH_BACKUP_DUMP_DIR", "/dump")}},
-				{Key: "secrets", Value: databaseURLSecret(v[1].(string))},
+				{Key: "secrets", Value: databaseClientSecrets(v[1].(string))},
 				{Key: "mountPoints", Value: []core.Object{mountAt(volume, "/dump", false)}},
 				{Key: "logConfiguration", Value: awslogs(group, region, dump)},
 			},
@@ -296,7 +303,7 @@ func (b *dispatchBuild) newBackup() error {
 	b.backupTask, err = b.fargateDefinition("backup-task", fargateTask{
 		family: s.physical("backup"), cpu: "256", memory: "1024", executionRoleArn: b.roles.backup.Arn, taskRoleArn: task.Arn,
 		containerDefinitions: definitions, tags: b.tags("-backup"),
-	}, scratchVolumes(volume), []pulumi.Resource{attachment, read, write, b.bootstrap})
+	}, scratchVolumes(volume), []pulumi.Resource{attachment, read, write, b.credentialsVersion, b.bootstrap})
 	if err != nil {
 		return err
 	}

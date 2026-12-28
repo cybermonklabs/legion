@@ -27,6 +27,8 @@ func TestCheckMachineID(t *testing.T) {
 		{name: "leading ordinary space", id: " example-host", want: "users[0].machineId has leading or trailing whitespace"},
 		{name: "trailing ordinary space", id: "example-host ", want: "users[0].machineId has leading or trailing whitespace"},
 		{name: "leading non-breaking space", id: "\u00a0example-host", want: "users[0].machineId has leading or trailing whitespace"},
+		{name: "the CI repair reader's durable", id: "ci repairs", want: "users[0].machineId makes the durable name listener-ci-repairs, which the CI repair reader owns"},
+		{name: "the CI repair reader's durable in the fresh mode", mode: "fresh", id: "ci-repairs", want: "users[0].machineId makes the durable name listener-ci-repairs, which the CI repair reader owns"},
 		{name: "the escape character", id: "host%2Eexample%2Einternal", want: "users[0].machineId" + escape},
 		{name: "an interior tab", id: "example\thost", want: "users[0].machineId contains a control character" + carry},
 		{name: "an interior newline", id: "example\nhost", want: "users[0].machineId contains a control character" + carry},

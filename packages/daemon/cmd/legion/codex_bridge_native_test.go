@@ -661,7 +661,7 @@ func startNativeBridge(t *testing.T, ctx context.Context, wrapper string) *nativ
 	r := &nativeBridgeRig{t: t, conn: client, frames: json.NewDecoder(client), done: make(chan error, 1)}
 	go func() {
 		defer bridge.Close()
-		var diagnostic bytes.Buffer
+		var diagnostic syncBuffer
 		cmd := newCodexBridgeCommand(bridge, &diagnostic)
 		cmd.SetIn(bridge)
 		cmd.SetArgs([]string{"--", wrapper, "app-server", "--disable", "plugins", "--disable", "hooks"})
