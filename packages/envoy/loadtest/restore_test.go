@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -707,7 +708,7 @@ func TestTheStagedCopyHoldsEachPartByteForByte(t *testing.T) {
 	}
 	parts := map[string][]byte{"dispatch.pgdump": big, "sql/masked-post-data.sql": []byte("-- a part smaller than one range\n")}
 	m := restoreTestStageManifest(t, mount, parts)
-	copied, err := stageDumpParts(context.Background(), mount, stage, m, 4, newLogger("restore"))
+	copied, err := stageDumpParts(context.Background(), mount, stage, m, 4, openDumpPartFile, newLogger("restore"))
 	if err != nil {
 		t.Fatalf("stageDumpParts: %v", err)
 	}
@@ -740,6 +741,81 @@ func TestTheStagedCopyHoldsEachPartByteForByte(t *testing.T) {
 	}
 }
 
+type restoreTestRead struct{ off, n int64 }
+
+type restoreTestHandle struct {
+	f     *os.File
+	mu    *sync.Mutex
+	reads *[]restoreTestRead
+}
+
+func (h restoreTestHandle) ReadAt(p []byte, off int64) (int, error) {
+	n, err := h.f.ReadAt(p, off)
+	h.mu.Lock()
+	*h.reads = append(*h.reads, restoreTestRead{off, int64(n)})
+	h.mu.Unlock()
+	return n, err
+}
+
+func (h restoreTestHandle) Close() error { return h.f.Close() }
+
+// TestEachStagedRangeReadsThroughAHandleOfItsOwnFromItsStartToItsEnd stages a part of three
+// ranges, each longer than one read, through an opener that records each handle's reads: every
+// handle reads one range, from the range's start to its end with each read where the last ended,
+// as a FUSE mount such as gcsfuse needs to read each range as one sequential stream.
+func TestEachStagedRangeReadsThroughAHandleOfItsOwnFromItsStartToItsEnd(t *testing.T) {
+	t.Parallel()
+	mount, stage := t.TempDir(), t.TempDir()
+	const readers, span = 3, 5 << 20
+	part := make([]byte, readers*span)
+	for i := range part {
+		part[i] = byte(i*13 + i/509)
+	}
+	m := restoreTestStageManifest(t, mount, map[string][]byte{"dispatch.pgdump": part})
+	var mu sync.Mutex
+	var handles []*[]restoreTestRead
+	open := func(name string) (dumpPartReader, error) {
+		f, err := os.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		reads := &[]restoreTestRead{}
+		mu.Lock()
+		handles = append(handles, reads)
+		mu.Unlock()
+		return restoreTestHandle{f: f, mu: &mu, reads: reads}, nil
+	}
+	if _, err := stageDumpParts(context.Background(), mount, stage, m, readers, open, newLogger("restore")); err != nil {
+		t.Fatalf("stageDumpParts: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(stage, "dispatch.pgdump")); err != nil || !bytes.Equal(got, part) {
+		t.Fatalf("the staged part differs from its source (%d of %d bytes, %v)", len(got), len(part), err)
+	}
+	starts := map[int64]bool{}
+	for i, reads := range handles {
+		if len(*reads) == 0 {
+			t.Errorf("handle %d read nothing", i)
+			continue
+		}
+		start := (*reads)[0].off
+		at := start
+		for _, r := range *reads {
+			if r.off != at {
+				t.Errorf("handle %d read at %d after reading to %d: its reads are not one sequential stream (%v)", i, r.off, at, *reads)
+				break
+			}
+			at += r.n
+		}
+		if start%span != 0 || at != start+span {
+			t.Errorf("handle %d read bytes %d to %d, want exactly one range of %d bytes from a range's start", i, start, at, int64(span))
+		}
+		starts[start] = true
+	}
+	if len(starts) != readers {
+		t.Errorf("%d handles read %d distinct ranges, want each of the %d ranges through a handle of its own", len(handles), len(starts), readers)
+	}
+}
+
 // TestTheStagedCopyRefusesPartsLargerThanTheStagesFreeSpace: parts whose total, as the manifest
 // gives it, is above the stage's free space are refused before any byte is copied, naming both.
 func TestTheStagedCopyRefusesPartsLargerThanTheStagesFreeSpace(t *testing.T) {
@@ -748,7 +824,7 @@ func TestTheStagedCopyRefusesPartsLargerThanTheStagesFreeSpace(t *testing.T) {
 	m := restoreTestStageManifest(t, mount, map[string][]byte{"dispatch.pgdump": []byte("a small part")})
 	huge := int64(1) << 60
 	m.Parts[0].Bytes = &huge
-	_, err := stageDumpParts(context.Background(), mount, stage, m, 4, newLogger("restore"))
+	_, err := stageDumpParts(context.Background(), mount, stage, m, 4, openDumpPartFile, newLogger("restore"))
 	if err == nil || !strings.Contains(err.Error(), "1152921504606846976 bytes") || !strings.Contains(err.Error(), "bytes free in "+stage) {
 		t.Errorf("parts above the stage's free space give %v, want a refusal naming their total and the free space", err)
 	}

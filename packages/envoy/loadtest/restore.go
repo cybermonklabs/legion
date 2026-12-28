@@ -288,7 +288,16 @@ func stageFreeBytes(dir string) (int64, error) {
 	return int64(st.Bavail) * int64(st.Bsize), nil
 }
 
-func stageDumpParts(ctx context.Context, from, to string, m *dumpManifest, readers int, logger *log.Logger) (int64, error) {
+type dumpPartReader interface {
+	io.ReaderAt
+	io.Closer
+}
+
+func openDumpPartFile(name string) (dumpPartReader, error) {
+	return os.Open(name)
+}
+
+func stageDumpParts(ctx context.Context, from, to string, m *dumpManifest, readers int, open func(string) (dumpPartReader, error), logger *log.Logger) (int64, error) {
 	var need int64
 	for _, p := range m.Parts {
 		need += *p.Bytes
@@ -303,7 +312,7 @@ func stageDumpParts(ctx context.Context, from, to string, m *dumpManifest, reade
 	var copied int64
 	for _, p := range m.Parts {
 		started := time.Now()
-		n, err := stageDumpPart(ctx, filepath.Join(from, filepath.FromSlash(p.Name)), filepath.Join(to, filepath.FromSlash(p.Name)), readers)
+		n, err := stageDumpPart(ctx, filepath.Join(from, filepath.FromSlash(p.Name)), filepath.Join(to, filepath.FromSlash(p.Name)), readers, open)
 		if err != nil {
 			return copied, fmt.Errorf("stage part %s: %w", p.Name, err)
 		}
@@ -313,13 +322,8 @@ func stageDumpParts(ctx context.Context, from, to string, m *dumpManifest, reade
 	return copied, nil
 }
 
-func stageDumpPart(ctx context.Context, src, dst string, readers int) (int64, error) {
-	in, err := os.Open(src)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = in.Close() }()
-	info, err := in.Stat()
+func stageDumpPart(ctx context.Context, src, dst string, readers int, open func(string) (dumpPartReader, error)) (int64, error) {
+	info, err := os.Stat(src)
 	if err != nil {
 		return 0, err
 	}
@@ -342,7 +346,7 @@ func stageDumpPart(ctx context.Context, src, dst string, readers int) (int64, er
 		wg.Add(1)
 		go func(off, end int64) {
 			defer wg.Done()
-			errs <- copyDumpRange(ctx, in, out, off, end)
+			errs <- copyDumpRange(ctx, src, open, out, off, end)
 		}(off, min(off+span, size))
 	}
 	wg.Wait()
@@ -356,7 +360,12 @@ func stageDumpPart(ctx context.Context, src, dst string, readers int) (int64, er
 	return size, out.Close()
 }
 
-func copyDumpRange(ctx context.Context, in io.ReaderAt, out io.WriterAt, off, end int64) error {
+func copyDumpRange(ctx context.Context, src string, open func(string) (dumpPartReader, error), out io.WriterAt, off, end int64) error {
+	in, err := open(src)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
 	buf := make([]byte, min(end-off, 4<<20))
 	for at := off; at < end; {
 		if err := ctx.Err(); err != nil {
@@ -491,7 +500,7 @@ func restoreDump(ctx context.Context, dsn string, opts restoreOptions, logger *l
 	partsDir := opts.Dir
 	if opts.Stage != "" {
 		if err := timeRestoreStage(&stages, logger, restoreStageCopy, "copied the dump's parts from "+opts.Dir+" into "+opts.Stage, func() (int64, error) {
-			return stageDumpParts(ctx, opts.Dir, opts.Stage, m, opts.StageReaders, logger)
+			return stageDumpParts(ctx, opts.Dir, opts.Stage, m, opts.StageReaders, openDumpPartFile, logger)
 		}); err != nil {
 			return restoreRecord{}, err
 		}
@@ -795,11 +804,12 @@ the parts in the manifest's load order: pg_restore --section for a custom-format
 ON_ERROR_STOP=1 for a .sql part, and COPY ... FROM STDIN for a .copy part.
 
 With -stage DIR it first copies each part from the dump's directory into DIR, each part in
--stage-readers byte ranges read with ReadAt and written at their offsets at once, refusing before
-it copies anything parts whose total, as the manifest gives it, is above DIR's free space, naming
-both; it then checks each staged part's size and SHA-256 and loads the staged parts. The record's
-stages give each stage, stage-copy, checksum and load, with its start, end and bytes, and the log
-names each as it ends.`)
+-stage-readers byte ranges at once, each range read with ReadAt through its own open of the part,
+so that a FUSE mount such as gcsfuse reads each range as one sequential stream, and written at
+its offsets, refusing before it copies anything parts whose total, as the manifest gives it, is
+above DIR's free space, naming both; it then checks each staged part's size and SHA-256 and loads
+the staged parts. The record's stages give each stage, stage-copy, checksum and load, with its
+start, end and bytes, and the log names each as it ends.`)
 	dir := flags.String("dump", "", "the directory that holds the dump's manifest.json and parts (required)")
 	prefix := flags.String("dump-prefix", "", "the bucket prefix the directory holds, dumps/<snapshot time>/, recorded as the source's dump_prefix (required)")
 	dsnFile := flags.String("dsn-file", "", "file holding the target database's DSN; the database must hold no table in public (required)")
