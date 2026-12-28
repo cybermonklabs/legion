@@ -1,0 +1,38 @@
+{
+  "safe delete: release smoke: page delete and restore": {
+    "phases": [
+      ["before delete", "a", "a", "authenticated"],
+      ["after restore", "a", "a", "authenticated"]
+    ]
+  },
+  "safe delete: release smoke: CLI delete and restore": {
+    "phases": [["before CLI delete", "a", "a", "authenticated"]]
+  },
+  "safe delete: earlier page keeps its rows: a page of": {
+    "prefix": true,
+    "phases": [["earlier input initial", "b", "a", "authenticated"]],
+    "whenWritable": {
+      "phase": "earlier input initial",
+      "require": ["earlier input current reload", "a", "a", "authenticated"]
+    }
+  },
+  "safe delete: three texts:": {
+    "prefix": true,
+    "phases": [
+      ["three texts offline page", "b", "b", "authenticated"],
+      ["three texts first writer", "a", "a", "authenticated"],
+      ["three texts earlier return", "b", "a", "upgrade-refused"],
+      ["three texts restored writer", "a", "a", "authenticated"],
+      ["three texts reloaded room", "a", "a", "authenticated"]
+    ]
+  },
+  "safe delete: flag and capability: returning tab:": {
+    "prefix": true,
+    "phases": [
+      ["returning tab staging", "b", "b", "authenticated"],
+      ["returning tab current staging", "a", "a", "authenticated"],
+      ["returning tab upgrade", "b", "a", "upgrade-refused"],
+      ["returning tab current reconnect", "a", "a", "authenticated"]
+    ]
+  }
+}

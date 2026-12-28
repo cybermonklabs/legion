@@ -265,29 +265,22 @@ play() {
     verdict "$report" "$status" >"$work/rows.d/$number"
     return
   fi
-  verdict "$report" "$status" | jq -c --slurpfile report "$report" '
-    def authenticated($phase; $page; $server):
-      [$phase, $page, $server, "authenticated"];
-    def earlier_refused($phase):
-      [$phase, "b", "a", "upgrade-refused"];
+  local socket_errors=$work/socket-errors-$number
+  verdict "$report" "$status" | jq -c --slurpfile report "$report" \
+    --slurpfile phases "$script_dir/release-smoke-phases.json" '
     def required_phases:
-      if .title == "safe delete: release smoke: page delete and restore"
-      then [authenticated("before delete"; "a"; "a"), authenticated("after restore"; "a"; "a")]
-      elif .title == "safe delete: release smoke: CLI delete and restore"
-      then [authenticated("before CLI delete"; "a"; "a")]
-      elif .title | startswith("safe delete: earlier page keeps its rows: a page of")
-      then [authenticated("earlier input initial"; "b"; "a")] +
-        (if any(.sockets[]; .phase == "earlier input initial" and .expected == "read-write")
-         then [authenticated("earlier input current reload"; "a"; "a")] else [] end)
-      elif .title | startswith("safe delete: three texts:")
-      then [authenticated("three texts offline page"; "b"; "b"),
-        authenticated("three texts first writer"; "a"; "a"), earlier_refused("three texts earlier return"),
-        authenticated("three texts restored writer"; "a"; "a"), authenticated("three texts reloaded room"; "a"; "a")]
-      elif .title | startswith("safe delete: flag and capability: returning tab:")
-      then [authenticated("returning tab staging"; "b"; "b"),
-        authenticated("returning tab current staging"; "a"; "a"), earlier_refused("returning tab upgrade"),
-        authenticated("returning tab current reconnect"; "a"; "a")]
-      else [] end;
+      . as $test
+      | [$phases[0] | to_entries[] | .key as $title | select(
+          if .value.prefix then $test.title | startswith($title)
+          else $test.title == $title end
+        ) | .value] as $matches
+      | if ($matches | length) != 1 then null
+        else $matches[0] as $entry
+        | $entry.phases + (
+          if $entry.whenWritable != null and any(.sockets[];
+            .phase == $entry.whenWritable.phase and .expected == "read-write")
+          then [$entry.whenWritable.require] else [] end
+        ) end;
     def schema_pair($version; $creatable):
       ($version | type == "number" and . == floor)
       and ($creatable | type == "number" and . == floor and . >= 1)
@@ -319,21 +312,26 @@ play() {
         title: $title,
         unknown: [.annotations[]? | select(.type == "socket-schema-unknown") | .description],
         sockets: [.annotations[]? | select(.type == "socket-schema") | .description | try fromjson catch null]
-      }] as $tests
+      } | .required = required_phases] as $tests
     | .socket_schema = [$tests[].sockets[]]
     | [$tests[].unknown[]] as $unknown
-    | [$tests[] | . as $test | required_phases[] as $phase
+    | ([$tests[] | select(.required == null) | .title] | unique) as $unlisted
+    | [$tests[] | . as $test | .required[]? as $phase
       | select(([$test.sockets[] | [.phase, .pageBuild, .server, .observed.kind] | select(. == $phase)] | length) != 1)
       | $phase[0]] as $missing
-    | any($tests[]; (required_phases | length) > 0 and ([.sockets[].document] | unique | length) > 1) as $mixed_documents
-    | if ($unknown | length) > 0
+    | any($tests[]; (.required | length) > 0 and ([.sockets[].document] | unique | length) > 1) as $mixed_documents
+    | if ($unlisted | length) > 0
+      then {result: "UNKNOWN", detail: ("no socket-phase table entry for " + ($unlisted | join(", "))), socket_schema}
+      elif ($unknown | length) > 0
       then {result: "UNKNOWN", detail: ($unknown | join(", ")), socket_schema}
       elif .result == "PASS" and ($missing | length) > 0
       then {result: "UNKNOWN", detail: ("missing socket readings for " + ($missing | join(", "))), socket_schema}
       elif .result == "PASS" and ($mixed_documents or any(.socket_schema[]; valid_socket | not))
       then {result: "UNKNOWN", detail: "the row has an invalid socket reading", socket_schema}
-      else . end' >"$work/rows.d/$number" 2>/dev/null ||
-    jq -cn '{result: "UNKNOWN", detail: "the Playwright socket readings could not be read"}' \
+      else . end' >"$work/rows.d/$number" 2>"$socket_errors" ||
+    jq -cn --rawfile error "$socket_errors" \
+      '{result: "UNKNOWN", detail: ("the Playwright socket readings could not be read" +
+        (if ($error | length) > 0 then ": " + ($error | rtrimstr("\n")) else "" end))}' \
       >"$work/rows.d/$number"
 }
 
