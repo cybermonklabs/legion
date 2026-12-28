@@ -641,8 +641,8 @@ func TestAReplicaThatLosesBothRightsToHeartbeatsEnds(t *testing.T) {
 	require.ErrorContains(t, err, "using queue")
 }
 
+//nolint:paralleltest // it reads every goroutine of the process (awaitInWave), and a heartbeat of another test would count as one of its own.
 func TestAGoodbyeThatTwoReplicasTakeEndsTheSessionWithinItsLiveWindow(t *testing.T) {
-	t.Parallel()
 	s := startTimedStore(t)
 	stored := s.takePresences(t)
 	first, second := runReplicaOn(t, s.url, s.clock), runReplicaOn(t, s.url, s.clock)
@@ -655,6 +655,7 @@ func TestAGoodbyeThatTwoReplicasTakeEndsTheSessionWithinItsLiveWindow(t *testing
 	require.Equal(t, native.HeartbeatPresenceStands, session.beat(t, "a1").Presence)
 	require.Equal(t, native.HeartbeatPresenceEnded, session.ask(t, native.HeartbeatRequest{End: "a1"}).Presence)
 	second.awaitUnderWay(t, 2)
+	awaitInWave(t, 2)
 	require.Equal(t, 2, stored.count())
 	left := s.clock.Now()
 	s.clock.Advance(storeTimeout - time.Second)

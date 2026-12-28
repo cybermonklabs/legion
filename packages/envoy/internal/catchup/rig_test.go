@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/catchup"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -353,6 +354,19 @@ func (r *replica) awaitUnderWay(t *testing.T, writes int) {
 	testwait.Until(t, fmt.Sprintf("%d writes to be under way", writes), func() (float64, bool) {
 		under := r.metric(t, "envoy_catchup_writes_under_way")
 		return under, under == float64(writes)
+	})
+}
+
+func awaitInWave(t *testing.T, heartbeats int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d heartbeats to wait for their wave", heartbeats), func() (waiting int, all bool) {
+		for _, trace := range goroutinetest.Traces() {
+			header, frames, _ := strings.Cut(trace, "\n")
+			if strings.Contains(header, "[select") && strings.HasPrefix(frames, "github.com/sjawhar/envoy/internal/catchup.(*Service).serve(") {
+				waiting++
+			}
+		}
+		return waiting, waiting == heartbeats
 	})
 }
 

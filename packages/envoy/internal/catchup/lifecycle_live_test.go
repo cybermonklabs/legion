@@ -98,8 +98,8 @@ func (c *client) begin(t *testing.T, instance string) <-chan asked {
 	return answered
 }
 
+//nolint:paralleltest // it reads every goroutine of the process (awaitInWave), and a heartbeat of another test would count as one of its own.
 func TestHeartbeatsThatComeTogetherAreWrittenTogether(t *testing.T) {
-	t.Parallel()
 	s := startHeldStore(t)
 	r := startAttending(t, s.url)
 	session := signIn(t, s.url, sessionA)
@@ -111,6 +111,7 @@ func TestHeartbeatsThatComeTogetherAreWrittenTogether(t *testing.T) {
 			answers = append(answers, session.begin(t, instance))
 		}
 		r.awaitUnderWay(t, len(answers))
+		awaitInWave(t, len(instances))
 		leave := testwait.Receive(t, fmt.Sprintf("wave %d to be set", wave), waves)
 		if wave == 0 {
 			r.advance(t, storeTimeout)

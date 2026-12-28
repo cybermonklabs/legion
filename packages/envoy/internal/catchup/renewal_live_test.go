@@ -266,8 +266,8 @@ func TestARenewalEndsWhatTheOldLoginsTookBeforeItClosesThem(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it reads every goroutine of the process (awaitInWave), and a heartbeat of another test would count as one of its own.
 func TestAnOldLoginThatLeavesSendsTheWritesThatWaitForTheirWave(t *testing.T) {
-	t.Parallel()
 	s := startHeldStore(t)
 	r := runReplicaOn(t, s.url, clocktest.New(time.Now()))
 	r.awaitReady(t, http.StatusOK)
@@ -284,6 +284,7 @@ func TestAnOldLoginThatLeavesSendsTheWritesThatWaitForTheirWave(t *testing.T) {
 		answered = append(answered, session.begin(t, fmt.Sprint(i)))
 	}
 	r.awaitUnderWay(t, heartbeats)
+	awaitInWave(t, heartbeats)
 	leave := testwait.Receive(t, "the wave to be set", waves)
 	require.Empty(t, s.writes, "a write left before its wave")
 
