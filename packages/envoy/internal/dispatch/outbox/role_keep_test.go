@@ -377,7 +377,8 @@ func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 	})
 	t.Run("at service", func(t *testing.T) {
 		t.Parallel()
-		served := &toldRoles{}
+		// Stored settles the event, so that only the list of requests tells one from none.
+		served := &toldRoles{rest: rolesend.Answer{Outcome: rolesend.Stored}}
 		requireNothingKeptForNoRole(t, served)
 		if asked := served.requests(); len(asked) != 0 {
 			t.Fatalf("the role service got %+v, want nothing for a role that no session can hold", asked)

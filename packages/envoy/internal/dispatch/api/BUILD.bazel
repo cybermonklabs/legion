@@ -30,6 +30,7 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchwire/live",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",

@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -11,7 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -49,7 +48,7 @@ func (f *roleForward) sendThroughRoleService(ctx context.Context, deps Deps, ite
 		if err != nil {
 			return failedAnswer(err)
 		}
-		publicationID = bus.KeptAttemptMsgID(item.DedupeKey, claim.Key, f.keepAttempt)
+		publicationID = envoybus.KeptAttemptMsgID(item.DedupeKey, claim.Key, f.keepAttempt)
 	}
 	answer := make(chan error, 1)
 	go func() {
@@ -82,7 +81,7 @@ func (f *roleForward) keepAgainInTurn(ctx context.Context, deps Deps, item contr
 			return
 		}
 		err := <-f.sendThroughRoleService(ctx, deps, item)
-		if _, final := endedForGood(err); errors.Is(err, bus.ErrRefused) && !final {
+		if _, final := endedForGood(err); errors.Is(err, errSendRefused) && !final {
 			judgeSend(ctx, deps, err, "expired copy", attrs...)
 			err = <-f.sendThroughRoleService(ctx, deps, standInEnvelope(item))
 			if ended, ok := errors.AsType[roleSendEnded](err); ok {
@@ -90,7 +89,7 @@ func (f *roleForward) keepAgainInTurn(ctx context.Context, deps Deps, item contr
 				err = ended
 			}
 		}
-		pass <- err == nil || errors.Is(err, bus.ErrRefused)
+		pass <- err == nil || errors.Is(err, errSendRefused)
 		answered <- err
 	}()
 	return answered, pass
@@ -107,7 +106,7 @@ func (s *serviceSend) judge(ctx context.Context, answer rolesend.Answer) error {
 	}
 	switch {
 	case answer.Outcome == rolesend.NotSent:
-		return fmt.Errorf("send to role %s: %w", s.role, bus.ErrWindowDeadline)
+		return fmt.Errorf("send to role %s: %w", s.role, errPastHoldDeadline)
 	case ctx.Err() != nil:
 		return ctx.Err()
 	case answer.Reason == rolesend.SessionStopped:
@@ -129,7 +128,7 @@ type roleSendEnded struct {
 
 func (e roleSendEnded) Error() string { return rolesend.Words(e.answer.Reason) }
 
-func (e roleSendEnded) Is(target error) bool { return target == bus.ErrRefused }
+func (e roleSendEnded) Is(target error) bool { return target == errSendRefused }
 
 func endedForGood(err error) (rolesend.Answer, bool) {
 	var ended roleSendEnded

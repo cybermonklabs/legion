@@ -11,6 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
+var (
+	errPastHoldDeadline = bus.ErrWindowDeadline
+	// errSendRefused is not envoybus.ErrRefused, which is a missing right: that send is tried again.
+	errSendRefused = bus.ErrRefused
+)
+
 func awaitAnswer(ctx context.Context, answer <-chan error) error {
 	select {
 	case err := <-answer:
@@ -31,7 +37,7 @@ func awaitAnswer(ctx context.Context, answer <-chan error) error {
 func refusedAtOnce(answer <-chan error) (refusal error, await <-chan error) {
 	select {
 	case err := <-answer:
-		if errors.Is(err, bus.ErrRefused) {
+		if errors.Is(err, errSendRefused) {
 			return err, nil
 		}
 		return nil, failedAnswer(err)
@@ -60,7 +66,7 @@ func judgeSend(ctx context.Context, deps Deps, err error, what string, attrs ...
 	switch {
 	case err == nil:
 		return sendVerdict{outcome: sendReached}
-	case errors.Is(err, bus.ErrWindowDeadline):
+	case errors.Is(err, errPastHoldDeadline):
 		return sendVerdict{outcome: sendReleased}
 	case errors.Is(err, errKeepHeldBack):
 		return sendVerdict{outcome: sendReleased, delay: retry.BaseDelay}
@@ -72,7 +78,7 @@ func judgeSend(ctx context.Context, deps Deps, err error, what string, attrs ...
 		return sendVerdict{outcome: sendFailed}
 	case errors.Is(err, bus.ErrPublishDenied):
 		deps.countPublishFailure("denied")
-	case errors.Is(err, bus.ErrRefused):
+	case errors.Is(err, errSendRefused):
 		deps.countPublishFailure("refused")
 		if _, final := endedForGood(err); final {
 			return sendVerdict{outcome: sendEnded}

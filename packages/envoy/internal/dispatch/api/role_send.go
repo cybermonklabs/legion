@@ -1,10 +1,9 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package api
 
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -32,8 +31,8 @@ func (s *server) sendToRole(ctx context.Context, d resolvedDelivery, role string
 
 func rolePostEnvelope(d resolvedDelivery, role string) contracts.Envelope {
 	message := listenerSendInput("", d.target.Delivery, d.body, "", d.urgency, d.wanted, d.frame, false).EnvelopeMessage()
-	envelope := contracts.MessageEnvelope(message, contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+d.idempotencyKey)
-	envelope.SourceEventID = bus.DispatchPostEventID(d.post)
+	envelope := contracts.MessageEnvelope(message, contracts.RoleTopicPrefix+role, envoybus.PublishDedupePrefix+d.idempotencyKey)
+	envelope.SourceEventID = envoybus.DispatchPostEventID(d.post)
 	return envelope
 }
 

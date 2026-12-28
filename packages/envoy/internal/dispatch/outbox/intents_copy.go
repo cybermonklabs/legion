@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -9,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -138,7 +137,7 @@ const intentOfAttempt = `left join delivery_intents i
 func mentionKey(deps Deps, commentID, target, mode, dedupeID, sessionID string) string {
 	dedupeID = cmp.Or(dedupeID, model.CommentMentionIdempotencyKey(commentID, target, mode))
 	if deps.RoleSender != nil && strings.HasPrefix(target, "role:") {
-		return contracts.RoleForwardDedupeKey(contracts.Envelope{DedupeKey: bus.PublishDedupePrefix + dedupeID}, sessionID)
+		return contracts.RoleForwardDedupeKey(contracts.Envelope{DedupeKey: envoybus.PublishDedupePrefix + dedupeID}, sessionID)
 	}
 	return contracts.AgentSendDedupeKey(sessionID, dedupeID)
 }
