@@ -334,7 +334,7 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	}
 	for _, filter := range []string{"all", "me"} {
 		for _, projects := range [][]string{nil, {"RINB"}} {
-			read := askV2Read{order: askListOrder(querySort{}), conditions: []string{askStateCondition("open", true)}, scopeFor: &model.Actor{}}
+			read := askV2Read{order: askListOrder(QuerySort{}), conditions: []string{askStateCondition("open", true)}, scopeFor: &model.Actor{}}
 			if projects != nil {
 				read.where(inboxsql.AskOwnerProject + " = any(" + read.argument(projects) + "::text[])")
 			}

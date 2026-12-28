@@ -350,7 +350,7 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 		}
 		call.route = v2AsksRoute + "?state=open&include=thread"
 		call.subject = "first page"
-		read := askV2Read{order: askListOrder(querySort{}), scopeFor: &call.who}
+		read := askV2Read{order: askListOrder(QuerySort{}), scopeFor: &call.who}
 		read.where(askStateCondition("open", true))
 		if mode == "me" {
 			call.route += "&waiting_on=me"

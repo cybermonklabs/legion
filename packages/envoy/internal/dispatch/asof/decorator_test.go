@@ -548,6 +548,16 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		if _, err := traced.BeginTx(cancelled, pgx.TxOptions{BeginQuery: "begin"}); !refusedAtCut(err, "BeginTx with BeginQuery") {
 			t.Errorf("a transaction at the cut that names its begin query: %v, want it refused", err)
 		}
+		snapshot, err := traced.ReadSnapshot(atCut, &pgx.Batch{})
+		if !refusedAtCut(err, "ReadSnapshot") {
+			t.Errorf("a snapshot at the cut: %v, want it refused", err)
+		}
+		if held := traced.Stat().AcquiredConns(); held != 0 {
+			t.Errorf("the refused calls hold %d connections, want none", held)
+		}
+		if snapshot != nil {
+			snapshot.Rollback(ctx)
+		}
 		held, release := poolguard.HoldsConnection(cancelled)
 		defer release()
 		for _, asked := range []context.Context{cancelled, held} {
@@ -604,6 +614,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			{"BeginTx", func() error { _, err := traced.BeginTx(held, pgx.TxOptions{BeginQuery: "begin"}); return err }},
 			{"Acquire", func() error { _, err := traced.Acquire(held); return err }},
 			{"AcquireFunc", func() error { return traced.AcquireFunc(held, func(*pgxpool.Conn) error { return nil }) }},
+			{"ReadSnapshot", func() error { _, err := traced.ReadSnapshot(held, &pgx.Batch{}); return err }},
 			{"CopyFrom", func() error {
 				_, err := traced.CopyFrom(held, pgx.Identifier{"asof_copied"}, []string{"n"}, pgx.CopyFromRows(nil))
 				return err
