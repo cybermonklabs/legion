@@ -190,9 +190,7 @@ func (r *outbox) sweep(ctx context.Context) bool {
 	if err != nil && ctx.Err() != nil {
 		return false
 	}
-	if err == nil || work.ageErr != nil {
-		r.wakeLanes(work.lanes)
-	}
+	r.wakeLanes(work.lanes)
 	switch {
 	case work.ageErr != nil:
 		r.ownerMetrics.OutboxAgeReadFailed()
