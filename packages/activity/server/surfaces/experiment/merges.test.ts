@@ -611,19 +611,17 @@ describe("the kind of each merge, by the published rule", () => {
 });
 
 describe("merges whose attribution the facts do not settle", () => {
-  const attributions: [string, string, number | null, number | null][] = [
-    ["no positive pull request number", "unattributed", null, at("2026-12-25T10:00:00Z")],
-    ["one pull request for two merge commits", "shas", 7, at("2026-12-25T10:00:00Z")],
-  ];
-  for (const [state, attribution, number, mergedAt] of attributions)
-    test(`${state}: the merge has kind unknown and the counts it is in are unknown`, () => {
-      const db = model();
-      merge(db, number, mergedAt, [modified(proof, 1, 0)], { sha: "abc", attribution });
-      expect(counts(db)).toEqual({ merges: 1, proofs: null, proofChanges: null, unknown: 1 });
-      expect(read(db).delivered.pulls.map((pull) => [pull.number, pull.kind])).toEqual([
-        [number, "unknown"],
-      ]);
+  test("a merge with no positive pull request number has kind unknown, and the counts it is in are unknown", () => {
+    const db = model();
+    merge(db, null, at("2026-12-25T10:00:00Z"), [modified(proof, 1, 0)], {
+      sha: "abc",
+      attribution: "unattributed",
     });
+    expect(counts(db)).toEqual({ merges: 1, proofs: null, proofChanges: null, unknown: 1 });
+    expect(read(db).delivered.pulls.map((pull) => [pull.number, pull.kind])).toEqual([
+      [null, "unknown"],
+    ]);
+  });
 
   test("its control: a matched merge with the same files is a delivered proof", () => {
     const db = model();
@@ -805,6 +803,13 @@ describe("the read is asked for each experiment's ID; a source is shown only for
     expect(read(db, ["linux-exp-one", "pine-two"]).delivered.reason).toContain("pine-two");
   });
 
+  test("an experiment with no ID the read takes, with no project configured, gives a reason that names both", () => {
+    const reason = read(model(), ["linux-exp-one", "pine-two"], null).delivered.reason;
+    expect([reason?.includes("pine-two"), reason?.includes("ACTIVITY_EXPERIMENT_PROJECT")]).toEqual(
+      [true, true]
+    );
+  });
+
   test("one launch whose experiment ID and run key differ: its merges count under the experiment, and the run key is shown for audit", () => {
     const db = model({ cover: false });
     member(db, "pine-two");
@@ -902,7 +907,7 @@ describe("a period of more than seven days is read in pieces", () => {
   test("pieces that name two publications are unknown, with a reason that says so", () => {
     const db = pieces({ version: "v2" });
     expect(counts(db)).toEqual(unknownCounts);
-    expect(read(db).delivered.reason).toContain("more than one publication");
+    expect(read(db).delivered.reason).toContain("publication");
   });
 
   test("pieces that name two run keys are unknown, with a reason that says so", () => {

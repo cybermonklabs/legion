@@ -60,7 +60,7 @@ const sessionSchema = z.strictObject({
 
 const gradeSchema = z.strictObject({
   commit: z.string().min(1),
-  /** When the graded commit reached `main`, and when its grade ended. */
+  /** When the graded commit was pushed, and when its grade ended. */
   pushedAt: timestampSchema,
   gradedAt: timestampSchema,
   /**
@@ -147,10 +147,11 @@ export const experimentSchema = z.strictObject({
      * its ID does not match the launcher's rule); the merge facts were never read, or their last
      * read failed; the read names no source for an experiment; the rows of one answer do not
      * agree, or the answers of one experiment name two publications or two run keys; the window
-     * is not inside the period the read asked for; a source's coverage is not complete over the
-     * window ("Merge coverage for this repository and period is not verified." where the read
-     * gives no reason of its own); or a merge has no merge time, or two, so it could fall in any
-     * period. A covered window with no merge has 0.
+     * is not inside the period the read asked for; the read recorded no coverage for a source of
+     * a merge or commit; a source's coverage is not complete over the window ("Merge coverage for
+     * this repository and period is not verified." where the read gives no reason of its own); or
+     * a merge has no merge time, or two, so it could fall in any period. A covered window with no
+     * merge has 0.
      */
     merges: count.nullable(),
     /**
@@ -272,7 +273,7 @@ export const experimentSchema = z.strictObject({
       state: z.literal("notRead"),
       /**
        * The hosts of the window's sessions whose calls the calls read does not hold; empty when
-       * the calls were never read or hold none of the window.
+       * the calls were never read, or when they hold a call of every host and none of the window.
        */
       hosts: z.array(z.string().min(1)),
     }),

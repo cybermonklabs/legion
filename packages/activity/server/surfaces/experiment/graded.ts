@@ -6,6 +6,9 @@ import { gradesSurface } from "./grades";
 
 const repositoryExperiment = /^linux-exp-[a-z0-9-]+$/;
 
+/** Whether an experiment names a repository of its own for the grades: `linux-exp-<id>`. */
+export const namesRepository = (experiment: string) => repositoryExperiment.test(experiment);
+
 /**
  * The repositories of the experiments for the grades, the one place that chooses them: a Linux
  * experiment `linux-exp-<id>` names the repository `<owner>/linux-exp-<id>`, with the owner from
@@ -18,8 +21,8 @@ export function experimentRepositories(
   experiments: readonly string[],
   owner: string | undefined
 ): { named: string[]; repositories: string[]; unnamed: string | null } {
-  const named = experiments.filter((id) => repositoryExperiment.test(id));
-  const without = experiments.filter((id) => !repositoryExperiment.test(id));
+  const named = experiments.filter(namesRepository);
+  const without = experiments.filter((id) => !namesRepository(id));
   const one = without.length === 1;
   let unnamed: string | null = null;
   if (owner === undefined)

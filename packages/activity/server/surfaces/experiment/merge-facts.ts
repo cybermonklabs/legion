@@ -13,15 +13,16 @@ import { hourMs } from "./storage";
  *
  * `experiment_merge_reads` holds one row for each answer: the `experiment_id` and the piece
  * `requested_since` to `requested_until` it was asked for; `consistent` (0 when its rows do not
- * agree: a row names another project or experiment ID, the rows name more than one run key,
- * publication or publication time, a publication is empty, a segment has two coverage rows, or a
- * merge or commit row names a segment with no coverage row); and the `run_key` the read resolved,
- * the publication `version` and its `run_at`, null for an inconsistent or empty answer.
+ * agree: a row names another project or experiment ID, or no positive repository ID, the rows name
+ * more than one run key, publication or publication time, a run key or publication is empty, or a
+ * segment has two coverage rows); and the `run_key` the read resolved, the publication `version`
+ * and its `run_at`, null for an inconsistent or empty answer.
  *
  * `experiment_merge_coverage` holds the coverage row of each segment of a consistent answer: the
  * `segment` key (the JSON array of `repository_id`, `repo` and `registration_version`), those
  * three fields, `measure`, the covered period `covered_from` to `covered_until`, `extended_at`,
- * `state` and `reason`. A consistent answer with no coverage row names no source.
+ * `state` and `reason`. A consistent answer with no row at all names no source, and a merge or
+ * commit of a segment with no coverage row has no coverage recorded.
  *
  * `experiment_merge_facts` holds each merge (`kind` `merge`) and each commit pushed outside a
  * known pull request (`kind` `commit`) of a consistent answer, keyed by its answer, segment, exact
@@ -31,9 +32,10 @@ import { hourMs } from "./storage";
  * that changes no proof file, or `disagree` when the rows of one commit give different evidence or
  * files). `attribution` is `matched` when the merge has one positive pull request number and one
  * exact merge time; `unattributed` when its rows give no single positive number (none, two, or
- * one and none) or no merge time; `times` when they give two merge times; and `shas` when its pull
- * request names two merge commits in the segment. `number` is null for `unattributed`, and
- * `merged_at` is null where the rows give no single time.
+ * one and none) or no merge time; and `times` when they give two merge times. The step writes no
+ * `shas`, which the column still admits: the read finds a pull request that two merge commits
+ * name. `number` is null for `unattributed`, and `merged_at` is null where the rows give no single
+ * time.
  *
  * `experiment_merge_files` holds the read's entries of each merge's or commit's files: `old_path`
  * and `new_path` (null for a side that does not exist), `status`, the placeholder counts
@@ -197,7 +199,7 @@ function decode(raw: unknown): FactRow {
   return row;
 }
 
-type Attribution = "matched" | "unattributed" | "times" | "shas";
+type Attribution = "matched" | "unattributed" | "times";
 
 interface Fact {
   row: FactRow;
@@ -251,10 +253,11 @@ function evidenceOf(group: readonly [FactRow, ...FactRow[]]) {
 // One merge for each merge commit of one segment's rows, by the contract's attribution rules: an
 // attributed merge has one positive pull request number and one exact merge time; rows of the
 // commit that name two pull requests, or one and none, or give two non-null merge times leave it
-// unknown; a missing time is filled only from a row of the same pull request and commit; and a
-// pull request that two merge commits name leaves each of them unknown.
+// unknown; and a missing time is filled only from a row of the same pull request and commit. A
+// pull request that two merge commits name is left to the read (`readMerges`), which finds it
+// across every segment, piece and experiment.
 function attribute(segment: string, rows: readonly FactRow[]): Fact[] {
-  const merges = byCommit(rows).map((group): Fact => {
+  return byCommit(rows).map((group): Fact => {
     const [row] = group;
     const pulls = new Set(group.map((fact) => (fact.pr != null && fact.pr > 0 ? fact.pr : null)));
     const number = pulls.size === 1 ? ([...pulls][0] ?? null) : null;
@@ -273,15 +276,6 @@ function attribute(segment: string, rows: readonly FactRow[]): Fact[] {
     if (times.size > 1) return { ...merge, number, mergedAt: null, attribution: "times" };
     return { ...merge, number, mergedAt, attribution: "matched" };
   });
-  const commitsOfPull = new Map<number, number>();
-  for (const merge of merges)
-    if (merge.number !== null)
-      commitsOfPull.set(merge.number, (commitsOfPull.get(merge.number) ?? 0) + 1);
-  return merges.map((merge) =>
-    merge.number !== null && (commitsOfPull.get(merge.number) ?? 0) > 1
-      ? { ...merge, attribution: "shas" }
-      : merge
-  );
 }
 
 // One fact for each commit of one segment pushed outside a known pull request: direct only when
@@ -307,9 +301,10 @@ function commitsOf(segment: string, rows: readonly FactRow[]): Fact[] {
 }
 
 // The model's answer for one experiment ID and piece from the read's rows: consistent when every
-// row names the requested project and experiment ID, the rows name one nonempty run key, one
-// nonempty publication and one publication time, each segment has exactly one coverage row, and
-// each merge or commit row names a segment that has one. An inconsistent answer keeps no fact.
+// row names the requested project and experiment ID and a positive repository ID, the rows name
+// one nonempty run key, one nonempty publication and one publication time, and each segment has
+// at most one coverage row. An inconsistent answer keeps no fact. A merge or commit of a segment
+// with no coverage row is kept; the read finds that no coverage was recorded for it.
 function answerOf(
   project: string,
   experimentId: string,
@@ -323,6 +318,8 @@ function answerOf(
     (row) =>
       row.project === project &&
       row.experimentId === experimentId &&
+      row.repositoryId !== null &&
+      row.repositoryId > 0 &&
       row.runKey !== "" &&
       row.runKey === first?.runKey &&
       row.version !== "" &&
@@ -337,7 +334,6 @@ function answerOf(
   const bySegment = new Map<string, FactRow[]>();
   for (const row of rows) {
     if (row.kind === "coverage") continue;
-    if (!coverage.has(segmentOf(row))) consistent = false;
     bySegment.set(segmentOf(row), [...(bySegment.get(segmentOf(row)) ?? []), row]);
   }
   return {

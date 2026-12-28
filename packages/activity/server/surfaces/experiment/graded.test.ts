@@ -247,12 +247,21 @@ describe("grades whose run the grade registry does not admit", () => {
 describe("a read model that applied an earlier experiment.004", () => {
   const kept = (db: Database) =>
     readGraded(db, ["linux-exp-one"], from, to, "acme").repositories[0]?.grades[0];
-
-  test("a grade kept before experiment.004 reads its admission unknown", () => {
-    const { db } = openModel(
+  const before004 = () =>
+    openModel(
       ":memory:",
       migrations.filter(({ id }) => id !== "experiment.004" && id !== "experiment.006")
-    );
+    ).db;
+  const indexes = (db: Database) =>
+    db
+      .query<{ name: string; sql: string }, []>(
+        `SELECT name, sql FROM sqlite_schema
+         WHERE type = 'index' AND tbl_name = 'experiment_grades' AND sql IS NOT NULL ORDER BY name`
+      )
+      .all();
+
+  test("a grade kept before experiment.004 reads its admission unknown", () => {
+    const db = before004();
     db.run("INSERT INTO surface_preparations VALUES (?, 'g1', ?, NULL, NULL, NULL)", [
       gradesSurface,
       to,
@@ -277,6 +286,13 @@ describe("a read model that applied an earlier experiment.004", () => {
     grades(db, [{ pushed: "2026-12-27T06:00:00Z", functions: 90, points: 2, registered: true }]);
     migrate(db, migrations);
     expect(kept(db)).toMatchObject({ functions: 90, points: 2, reason: null });
+  });
+
+  test("the upgrade keeps each index of the grades table", () => {
+    const db = before004();
+    const before = indexes(db);
+    migrate(db, migrations);
+    expect([before.length, indexes(db)]).toEqual([1, before]);
   });
 });
 

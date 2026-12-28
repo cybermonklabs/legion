@@ -5,8 +5,13 @@ import type { SurfaceDependencies } from "../../surface-modules";
 import { experimentListSchema, experimentSchema } from "./contract";
 import { gradeMigrations } from "./grades";
 import { mergeFactsMigrations, mergeFactsRefresh } from "./merge-facts";
-import type { ExperimentConfiguration } from "./merges";
-import { readExperiment, readExperimentList, refuseBrokenHours, wholeHours } from "./read";
+import {
+  type ExperimentConfiguration,
+  readExperiment,
+  readExperimentList,
+  refuseBrokenHours,
+  wholeHours,
+} from "./read";
 import { refresh as costAndToolsRefresh, migrations as storageMigrations } from "./storage";
 
 export const migrations = [...storageMigrations, ...gradeMigrations, ...mergeFactsMigrations];

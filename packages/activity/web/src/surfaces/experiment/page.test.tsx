@@ -405,7 +405,7 @@ test("merges not read for the whole window show no count, and the Merges panel s
     expect(figures.get("Work per delivered proof")?.value).not.toMatch(/\d/);
     expect(figures.get("Cost per delivered proof")?.text).not.toContain("$");
     expect(mergesText).toContain(mergesNotRead);
-    expect(mergesText).not.toMatch(/\d/);
+    expect(mergesText?.replaceAll(String(repositoryId), "")).not.toMatch(/\d/);
   }
 });
 
@@ -432,6 +432,31 @@ test("with no delivered proof, the work and cost for each are not called unknown
       return { label, shown: text.length > 0, unknown: /unknown/i.test(text) };
     })
   ).toEqual(labels.map((label) => ({ label, shown: true, unknown: false })));
+});
+
+test("an unknown figure for each proof says it is unknown, with its reason", () => {
+  const experiment = fixture({ kindsUnknown: true });
+  const { figures } = page(experiment);
+  const figuresWithReasons: [string, string | null][] = [
+    ["Work per delivered proof", experiment.perProof.workMsReason],
+    ["Cost per delivered proof", experiment.perProof.usdReason],
+  ];
+  expect(
+    figuresWithReasons.map(([label, reason]) =>
+      figures
+        .get(label)
+        ?.lines.some((line) => /^Unknown\b/.test(line) && reason !== null && line.includes(reason))
+    )
+  ).toEqual([true, true]);
+});
+
+test("while the merges are unknown and none is listed, the sources they were read from show with their repository ID and run key", () => {
+  const { mergesText } = page(fixture({ mergesUnknown: true }));
+  expect([repo, String(repositoryId), runKey].map((part) => mergesText?.includes(part))).toEqual([
+    true,
+    true,
+    true,
+  ]);
 });
 
 const divisorOf = (text = "") =>

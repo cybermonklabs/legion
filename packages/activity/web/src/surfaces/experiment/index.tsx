@@ -483,6 +483,17 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
             )}
           </p>
         )}
+        {delivered.repositories.length > 0 && (
+          <p className={`mb-3 text-xs ${textMutedOnSurface}`}>
+            Read from{" "}
+            {delivered.repositories
+              .map(
+                (source) =>
+                  `${source.repo} (repository ${source.repositoryId ?? "not named"} · run ${source.runKey})`
+              )
+              .join("; ")}
+          </p>
+        )}
         {delivered.merges !== null &&
           (delivered.days.length === 0 ? (
             <p className={textSecondaryOnSurface}>
@@ -606,9 +617,9 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
           </p>
         ) : (
           <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
-            Each CI grade of main: the proofs that built, the links that built, the functions whose
-            proof and link both built, and the boot points proved. The push time is when the graded
-            commit reached main; the grade time is when its grade ended.
+            Each CI grade: the proofs that built, the links that built, the functions whose proof
+            and link both built, and the boot points proved. The push time is when the graded commit
+            was pushed; the grade time is when its grade ended.
           </p>
         )}
         {graded.repositories.map((repository) => (
@@ -740,7 +751,7 @@ function ExperimentChooser({
               </button>
               <span className={`text-sm tabular-nums ${textSecondaryOnSurface}`}>
                 {count.format(experiment.sessions)} sessions
-                {experiment.repository ? "" : " · no repository"}
+                {experiment.repository ? "" : " · no grade repository"}
               </span>
             </li>
           ))}

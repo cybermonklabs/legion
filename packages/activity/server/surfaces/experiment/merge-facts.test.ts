@@ -1,11 +1,13 @@
 import type { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
+import { routeRunner } from "../../http";
 import { migrate, openModel, surfaceStepBudgetMs } from "../../model";
 import { prepareSurfaces, writeSurfaces } from "../../model/surface-steps";
 import { createReader, type Params, type StoreReader } from "../../sources/store";
+import type { SurfaceDependencies } from "../../surface-modules";
 import type { Experiment } from "./contract";
 import { readGraded } from "./graded";
-import { migrations } from "./index";
+import { migrations, routes } from "./index";
 import { mergeFactsRefresh } from "./merge-facts";
 import { mergeFactsSurface, readMerges } from "./merges";
 
@@ -199,6 +201,24 @@ describe("the merge facts step, through a recording store", () => {
       [coverage(), mergeRow("m1", 7, "2026-12-25 10:00:00.000", { experimentId: "exp-two" })],
     ],
     [
+      "a row names no repository ID",
+      [
+        coverage({ repositoryId: null }),
+        mergeRow("m1", 7, "2026-12-25 10:00:00.000", { repositoryId: null }),
+      ],
+    ],
+    [
+      "a row names repository ID 0",
+      [
+        coverage({ repositoryId: 0 }),
+        mergeRow("m1", 7, "2026-12-25 10:00:00.000", { repositoryId: 0 }),
+      ],
+    ],
+    [
+      "the rows name an empty run key",
+      [coverage({ runKey: "" }), mergeRow("m1", 7, "2026-12-25 10:00:00.000", { runKey: "" })],
+    ],
+    [
       "the rows name two run keys",
       [coverage(), mergeRow("m1", 7, "2026-12-25 10:00:00.000", { runKey: "one-launch-2" })],
     ],
@@ -225,10 +245,6 @@ describe("the merge facts step, through a recording store", () => {
         mergeRow("m1", 7, "2026-12-25 10:00:00.000"),
       ],
     ],
-    [
-      "a merge row names a segment with no coverage row",
-      [coverage(), mergeRow("m1", 7, "2026-12-25 10:00:00.000", { registrationVersion: "2" })],
-    ],
   ];
   test.each(disagreements)(
     "an answer where %s does not agree: the merges are unknown, with the reason that the rows of one answer do not agree",
@@ -251,6 +267,25 @@ describe("the merge facts step, through a recording store", () => {
       ],
     });
     expect(counts(await refreshed(model(), store))).toEqual({ merges: 2, proofs: 2, unknown: 0 });
+  });
+
+  test("a merge of a source the answer recorded no coverage for leaves the merges unknown, with a reason that no coverage was recorded for that source", async () => {
+    const helper = { repositoryId: 4002, repo: "acme/helper" };
+    const { store } = answering({
+      [experiment]: [
+        coverage(),
+        mergeRow("m1", 7, "2026-12-25 10:00:00.000"),
+        mergeRow("m2", 3, "2026-12-25 11:00:00.000", helper),
+      ],
+    });
+    const delivered = await refreshed(model(), store);
+    expect([
+      counts(delivered),
+      delivered.reason?.includes("no coverage"),
+      delivered.reason?.includes(helper.repo),
+      delivered.reason?.includes("do not agree"),
+      delivered.repositories.map((source) => source.repo),
+    ]).toEqual([unknownCounts, true, true, false, [helper.repo, repo]]);
   });
 
   test("an empty answer names no source for the experiment: the merges are unknown, never 0, and no source is disclosed", async () => {
@@ -406,20 +441,55 @@ describe("the merge facts step, through a recording store", () => {
     ]);
   });
 
-  test("two merge commits for one pull request make both unknown", async () => {
-    const { store } = answering({
-      [experiment]: [
-        coverage(),
-        mergeRow("m1", 7, "2026-12-25 10:00:00.000"),
-        mergeRow("m2", 7, "2026-12-25 11:00:00.000"),
-      ],
-    });
-    expect(counts(await refreshed(model(), store))).toEqual({
-      merges: 2,
-      proofs: null,
-      unknown: 2,
-    });
-  });
+  const renamed = { repositoryId: 4001, repo: "acme/old-name", registrationVersion: "0" };
+  const places: [string, (second: number) => Record<string, Raw[]>][] = [
+    [
+      "one segment",
+      (second) => ({
+        [experiment]: [
+          coverage(),
+          mergeRow("m1", 7, "2026-12-25 10:00:00.000"),
+          mergeRow("m2", second, "2026-12-25 11:00:00.000"),
+        ],
+      }),
+    ],
+    [
+      "two segments of one repository",
+      (second) => ({
+        [experiment]: [
+          coverage(),
+          coverage(renamed),
+          mergeRow("m1", 7, "2026-12-25 10:00:00.000"),
+          mergeRow("m2", second, "2026-12-25 11:00:00.000", renamed),
+        ],
+      }),
+    ],
+    [
+      "two experiments of the scope",
+      (second) => ({
+        [experiment]: [coverage(), mergeRow("m1", 7, "2026-12-25 10:00:00.000")],
+        "exp-two": [
+          coverage({ experimentId: "exp-two", runKey: "two-launch-1" }),
+          mergeRow("m2", second, "2026-12-25 11:00:00.000", {
+            experimentId: "exp-two",
+            runKey: "two-launch-1",
+          }),
+        ],
+      }),
+    ],
+  ];
+  test.each(places)(
+    "two merge commits for one pull request make both unknown, in %s; one commit each for two pull requests counts both",
+    async (_, answers) => {
+      const scope = Object.keys(answers(7));
+      const read = async (second: number) =>
+        counts(await refreshed(model(scope), answering(answers(second)).store, { scope }));
+      expect({ one: await read(7), two: await read(8) }).toEqual({
+        one: { merges: 2, proofs: null, unknown: 2 },
+        two: { merges: 2, proofs: 2, unknown: 0 },
+      });
+    }
+  );
 
   test("two merge times for one merge make every period unknown", async () => {
     const { store } = answering({
@@ -528,7 +598,63 @@ describe("the merge facts step, through a recording store", () => {
     });
   });
 
-  test("a row the step cannot read fails the step, and the section reads unknown with that reason", async () => {
+  test("a commit with no time, in an answer outside the window whose rows name no positive repository ID, is not listed, and the route answers", async () => {
+    const split = "2026-12-26 06:00:00.000";
+    const answer = (repositoryId: number | null) => (params: Params) =>
+      params.since === split
+        ? [coverage({ coveredFrom: split })]
+        : [
+            coverage({ repositoryId, coveredUntil: split }),
+            mergeRow("d1", null, null, {
+              kind: "commit",
+              prState: "direct",
+              committedAt: null,
+              repositoryId,
+            }),
+          ];
+    const route = async (repositoryId: number | null) => {
+      const opened = openModel(":memory:", migrations);
+      opened.db.run(
+        `UPDATE generation SET id = 'g1', start_at = ?1, end_at = ?2, observed_at = ?2,
+          published_at = ?2, session_spans_generation_id = 'g1', work_sums_generation_id = 'g1',
+          uncounted_work_generation_id = 'g1'`,
+        [longCut.from, longCut.to]
+      );
+      await refreshed(model([experiment], opened.db), answering(answer(repositoryId)).store, {
+        over: longCut,
+      });
+      const saved = process.env.ACTIVITY_EXPERIMENT_PROJECT;
+      process.env.ACTIVITY_EXPERIMENT_PROJECT = project;
+      try {
+        const dependencies: Pick<SurfaceDependencies, "model"> = { model: opened };
+        const runner = routeRunner(routes(dependencies as SurfaceDependencies));
+        const result = await runner.run(
+          new Request(
+            `http://activity/api/experiment?experiment=${experiment}&from=2026-12-26T12:00:00.000Z&to=2026-12-27T00:00:00.000Z`
+          ),
+          "test",
+          new AbortController().signal
+        );
+        const body = result.status === 200 ? (JSON.parse(String(result.body)) as Experiment) : null;
+        return [
+          result.status,
+          body?.delivered.merges,
+          body?.delivered.commits.map((change) => [change.sha, change.repositoryId]),
+        ];
+      } finally {
+        if (saved === undefined) delete process.env.ACTIVITY_EXPERIMENT_PROJECT;
+        else process.env.ACTIVITY_EXPERIMENT_PROJECT = saved;
+        opened.close();
+      }
+    };
+    expect({ none: await route(null), zero: await route(0), named: await route(4001) }).toEqual({
+      none: [200, 0, []],
+      zero: [200, 0, []],
+      named: [200, 0, [["d1", 4001]]],
+    });
+  });
+
+  test("a row the step cannot read fails the step, and the section reads unknown with the time of the failure", async () => {
     const { store } = answering({ [experiment]: [coverage({ kind: "merge" })] });
     const delivered = await refreshed(model(), store);
     expect(counts(delivered)).toEqual(unknownCounts);
@@ -537,6 +663,61 @@ describe("the merge facts step, through a recording store", () => {
 });
 
 describe("a read model that applied an earlier experiment.003", () => {
+  const before005 = `
+    CREATE TABLE experiment_merge_reads (
+      experiment_id TEXT NOT NULL, requested_since INTEGER NOT NULL,
+      requested_until INTEGER NOT NULL,
+      consistent INTEGER NOT NULL CHECK (consistent IN (0, 1)),
+      run_key TEXT, version TEXT, run_at INTEGER,
+      PRIMARY KEY (experiment_id, requested_since)
+    ) WITHOUT ROWID, STRICT;
+    CREATE TABLE experiment_merge_coverage (
+      experiment_id TEXT NOT NULL, requested_since INTEGER NOT NULL, segment TEXT NOT NULL,
+      repository_id INTEGER, repo TEXT NOT NULL, registration_version TEXT, measure TEXT,
+      covered_from INTEGER, covered_until INTEGER, extended_at INTEGER, state TEXT, reason TEXT,
+      PRIMARY KEY (experiment_id, requested_since, segment)
+    ) WITHOUT ROWID, STRICT;
+    CREATE TABLE experiment_merge_facts (
+      experiment_id TEXT NOT NULL, requested_since INTEGER NOT NULL, segment TEXT NOT NULL,
+      sha TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('merge', 'commit')),
+      repository_id INTEGER, repo TEXT NOT NULL, number INTEGER, merged_at INTEGER,
+      attribution TEXT
+        CHECK (attribution IN ('matched', 'unattributed', 'times', 'shas')),
+      pr_state TEXT, committed_at INTEGER, evidence TEXT NOT NULL,
+      CHECK ((kind = 'merge') = (attribution IS NOT NULL AND pr_state IS NULL)),
+      PRIMARY KEY (experiment_id, requested_since, segment, sha, kind)
+    ) WITHOUT ROWID, STRICT;
+    CREATE INDEX experiment_merge_facts_merged ON experiment_merge_facts (merged_at);
+    CREATE TABLE experiment_merge_files (
+      experiment_id TEXT NOT NULL, requested_since INTEGER NOT NULL, segment TEXT NOT NULL,
+      sha TEXT NOT NULL, kind TEXT NOT NULL,
+      old_path TEXT, new_path TEXT, status TEXT NOT NULL,
+      sorry_before INTEGER, sorry_after INTEGER,
+      complete INTEGER NOT NULL CHECK (complete IN (0, 1))
+    ) STRICT;
+    CREATE INDEX experiment_merge_files_commit
+      ON experiment_merge_files (experiment_id, requested_since, segment, sha, kind);
+  `;
+  const withBefore005 = () =>
+    openModel(
+      ":memory:",
+      migrations.flatMap((migration) =>
+        migration.id === "experiment.005"
+          ? []
+          : migration.id === "experiment.003"
+            ? [{ ...migration, sql: before005 }]
+            : [migration]
+      )
+    ).db;
+  const indexes = (db: Database) =>
+    db
+      .query<{ name: string; sql: string }, []>(
+        `SELECT name, sql FROM sqlite_schema
+         WHERE type = 'index' AND tbl_name LIKE 'experiment_merge_%' AND sql IS NOT NULL
+         ORDER BY name`
+      )
+      .all()
+      .map(({ name, sql }) => [name, sql.replace(/\s+/g, " ")]);
   const earlier: [string, () => Database][] = [
     [
       "its first text, holding a merge row of that text",
@@ -555,8 +736,7 @@ describe("a read model that applied an earlier experiment.003", () => {
     [
       "the tables a model built before experiment.005 holds, with an answer of that model",
       () => {
-        const { db } = openModel(":memory:", migrations);
-        db.run("DELETE FROM schema_migrations WHERE id = 'experiment.005'");
+        const db = withBefore005();
         db.run(
           `INSERT INTO experiment_merge_reads
              (experiment_id, requested_since, requested_until, consistent, run_key, version, run_at)
@@ -589,6 +769,13 @@ describe("a read model that applied an earlier experiment.003", () => {
       ]).toEqual([unknownCounts, false, { merges: 1, proofs: 1, unknown: 0 }, [7]]);
     }
   );
+
+  test("an upgrade from the tables a model built before experiment.005 keeps each of their indexes", () => {
+    const db = withBefore005();
+    const before = indexes(db);
+    migrate(db, migrations);
+    expect([before.length, indexes(db)]).toEqual([2, before]);
+  });
 });
 
 const clickhouse = process.env.ACTIVITY_TEST_CLICKHOUSE_URL;

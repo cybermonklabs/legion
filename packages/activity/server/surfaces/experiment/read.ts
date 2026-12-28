@@ -16,14 +16,20 @@ import {
   workNotMeasuredSql,
 } from "../../selection";
 import type { Experiment, ExperimentList } from "./contract";
-import { experimentRepositories, readGraded } from "./graded";
+import { namesRepository, readGraded } from "./graded";
 import { gradesSurface } from "./grades";
-import { type ExperimentConfiguration, readMerges, time } from "./merges";
+import { readMerges, time } from "./merges";
 import { experimentSurface, hourMs } from "./storage";
 
-// The sessions of each role that the page lists, most agent work first.
+/** The Experiment surface's settings, each from its own variable; an empty variable is unset. */
+export interface ExperimentConfiguration {
+  /** The owner of the experiments' repositories for the grade read, `ACTIVITY_EXPERIMENT_REPOSITORY_OWNER`. */
+  owner: string | undefined;
+  /** The Dispatch project key that the scoped merge facts read is asked for, `ACTIVITY_EXPERIMENT_PROJECT`. */
+  project: string | undefined;
+}
+
 const topSessions = 8;
-// The classes of tool call each listed session shows.
 const topClasses = 3;
 
 function rounded(parts: TimeParts | null): TimeParts | null {
@@ -39,7 +45,8 @@ function rounded(parts: TimeParts | null): TimeParts | null {
  * window's sessions; `partial` when it holds the hours from `from` only to `through`, because
  * earlier days are still loading or the calls were last read before the window's end; `notRead`
  * while it holds none, or while it holds no call of a host of the window's sessions. `hosts`
- * names those hosts, and is empty when the calls were never read or hold none of the window.
+ * names those hosts, and is empty when the calls were never read, or when they hold a call of
+ * every host and none of the window.
  */
 export type CostedHours =
   | { state: "notRead"; hosts: readonly string[] }
@@ -466,7 +473,7 @@ export function readExperiment(
   const notes: string[] = [];
   if (kept.some((grade) => grade.functions !== null))
     notes.unshift(
-      "Graded functions are the functions whose proof and link both built, counted by the experiment's CI grade of main."
+      "Graded functions are the functions whose proof and link both built, counted by the experiment's CI grade."
     );
   if (graded.reason !== null) notes.push(`Graded output is unknown: ${graded.reason}.`);
   else if (!graded.coversWindow)
@@ -533,7 +540,7 @@ export function readExperiment(
           }
         : costed.state === "partial"
           ? { state: "partial", from: iso(costed.from), through: iso(costed.through) }
-          : { state: "notRead", hosts: costed.state === "notRead" ? [...costed.hosts] : [] },
+          : { state: "notRead", hosts: [...costed.hosts] },
     cost: costed.state === "costed" ? { usd, unpriced, uncosted: uncosted.size } : null,
     others,
     sources: {
@@ -551,7 +558,7 @@ export function readExperiment(
 
 /**
  * The experiments with a member session that overlaps the window, most sessions first, each with
- * whether it names a repository of its own for the grades (`experimentRepositories`).
+ * whether it names a repository of its own for the grades (`namesRepository`).
  */
 export function readExperimentList(db: Database, read: SelectionRead): ExperimentList {
   const rows = db
@@ -562,12 +569,8 @@ export function readExperimentList(db: Database, read: SelectionRead): Experimen
        GROUP BY experiment_id ORDER BY sessions DESC, id LIMIT 100`
     )
     .all({ from: read.from, to: read.to });
-  const { named } = experimentRepositories(
-    rows.map((row) => row.id),
-    undefined
-  );
   return {
     receipt: read.receipt,
-    experiments: rows.map((row) => ({ ...row, repository: named.includes(row.id) })),
+    experiments: rows.map((row) => ({ ...row, repository: namesRepository(row.id) })),
   };
 }

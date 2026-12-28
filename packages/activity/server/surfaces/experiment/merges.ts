@@ -8,14 +8,6 @@ type Delivered = Experiment["delivered"];
 /** The surface whose preparation records the last kept read of the merge facts. */
 export const mergeFactsSurface = "experiment-merges";
 
-/** The Experiment surface's settings, each from its own variable; an empty variable is unset. */
-export interface ExperimentConfiguration {
-  /** The owner of the experiments' repositories for the grade read, `ACTIVITY_EXPERIMENT_REPOSITORY_OWNER`. */
-  owner: string | undefined;
-  /** The Dispatch project key that the scoped merge facts read is asked for, `ACTIVITY_EXPERIMENT_PROJECT`. */
-  project: string | undefined;
-}
-
 /**
  * The text of a repository and period whose merge coverage the scoped merge facts read does not
  * show as complete, where the read gives no reason of its own.
@@ -89,7 +81,7 @@ interface ReadRow {
 
 interface SegmentRow {
   since: number;
-  repositoryId: number | null;
+  repositoryId: number;
   repo: string;
   state: string | null;
   coveredFrom: number | null;
@@ -103,8 +95,9 @@ interface FactRow {
   segment: string;
   sha: string;
   kind: "merge" | "commit";
-  repositoryId: number | null;
+  repositoryId: number;
   repo: string;
+  runKey: string;
   number: number | null;
   mergedAt: number | null;
   attribution: string | null;
@@ -246,14 +239,14 @@ function readGap(db: Database, project: string | undefined): string | null {
 }
 
 // The coverage of the window [from, to) by the read's answers for each experiment ID: why the
-// merges are unknown, where they are, the run key of each answer, and the sources the answers
-// name over the window. An experiment's merges are unknown when it was not read, its answers do
-// not hold the window, an answer over the window does not agree with itself or names no source,
-// its answers name two publications or two run keys, or a source of an answer over the window is
-// not complete over that answer's part of the window.
+// merges are unknown, where they are, and the sources the answers name over the window. An
+// experiment's merges are unknown when it was not read, its answers do not hold the window, an
+// answer over the window does not agree with itself or names no source, its answers name two
+// publications or two run keys, an answer over the window holds a merge or commit of a source it
+// recorded no coverage for, or a source of an answer over the window is not complete over that
+// answer's part of the window.
 function coverageOf(db: Database, ids: readonly string[], from: number, to: number) {
   const reasons: string[] = [];
-  const runKeys = new Map<string, string>();
   const sources = new Map<string, Delivered["repositories"][number]>();
   const readsOf = db.query<ReadRow, [string]>(
     `SELECT requested_since AS since, requested_until AS until, consistent, run_key AS runKey, version
@@ -264,10 +257,16 @@ function coverageOf(db: Database, ids: readonly string[], from: number, to: numb
        covered_from AS coveredFrom, covered_until AS coveredUntil, reason
      FROM experiment_merge_coverage WHERE experiment_id = ? ORDER BY requested_since, segment`
   );
+  const uncoveredOf = db.query<{ since: number; repositoryId: number; repo: string }, [string]>(
+    `SELECT DISTINCT f.requested_since AS since, f.repository_id AS repositoryId, f.repo
+     FROM experiment_merge_facts f
+     WHERE f.experiment_id = ?1 AND NOT EXISTS (
+       SELECT 1 FROM experiment_merge_coverage c WHERE c.experiment_id = f.experiment_id
+         AND c.requested_since = f.requested_since AND c.segment = f.segment)
+     ORDER BY f.requested_since, f.repo, f.repository_id`
+  );
   for (const id of ids) {
     const reads = readsOf.all(id);
-    for (const read of reads)
-      if (read.runKey !== null) runKeys.set(JSON.stringify([id, read.since]), read.runKey);
     const first = reads[0];
     const last = reads.at(-1);
     if (first === undefined || last === undefined) {
@@ -296,24 +295,29 @@ function coverageOf(db: Database, ids: readonly string[], from: number, to: numb
       continue;
     }
     const segments = segmentsOf.all(id);
+    const uncovered = uncoveredOf.all(id);
     for (const read of over) {
       const own = segments.filter((segment) => segment.since === read.since);
-      if (own.length === 0) {
+      const unrecorded = uncovered.filter((source) => source.since === read.since);
+      const { runKey } = read;
+      if ((own.length === 0 && unrecorded.length === 0) || runKey === null) {
         reasons.push(`the merge facts read names no source for ${id}`);
         continue;
       }
-      for (const segment of own) {
-        const runKey = read.runKey ?? "";
-        sources.set(JSON.stringify([segment.repo, segment.repositoryId, runKey]), {
-          repo: segment.repo,
-          repositoryId:
-            segment.repositoryId !== null && segment.repositoryId > 0 ? segment.repositoryId : null,
+      const listed = (source: { repo: string; repositoryId: number }) =>
+        sources.set(JSON.stringify([source.repo, source.repositoryId, runKey]), {
+          repo: source.repo,
+          repositoryId: source.repositoryId,
           runKey,
         });
+      for (const source of unrecorded) {
+        listed(source);
+        reasons.push(`the merge facts read for ${id} recorded no coverage for ${source.repo}`);
+      }
+      for (const segment of own) {
+        listed(segment);
         const covered =
           segment.state === "complete" &&
-          segment.repositoryId !== null &&
-          segment.repositoryId > 0 &&
           segment.coveredFrom !== null &&
           segment.coveredFrom <= Math.max(from, read.since) &&
           segment.coveredUntil !== null &&
@@ -324,7 +328,6 @@ function coverageOf(db: Database, ids: readonly string[], from: number, to: numb
   }
   return {
     reason: reasons.length === 0 ? null : [...new Set(reasons)].join("; "),
-    runKeys,
     repositories: [...sources.values()].sort(
       (a, b) =>
         a.repo.localeCompare(b.repo) ||
@@ -410,16 +413,17 @@ export function readMerges(
     source,
   });
   const noId = chosen.flatMap((choice) => (choice.experimentId === null ? [choice.reason] : []));
-  if (noId.length > 0) return unknownMerges(noId.join("; "));
   const gap = readGap(db, project) ?? coverage.reason;
-  if (gap !== null) return unknownMerges(gap);
+  const reasons = [...noId, ...(gap === null ? [] : [gap])];
+  if (reasons.length > 0) return unknownMerges(reasons.join("; "));
 
   const idList = JSON.stringify(ids);
   const facts = db
     .query<FactRow, Bindings>(
       `SELECT f.experiment_id AS experimentId, f.requested_since AS since, f.segment, f.sha,
-         f.kind, f.repository_id AS repositoryId, f.repo, f.number, f.merged_at AS mergedAt,
-         f.attribution, f.pr_state AS prState, f.committed_at AS committedAt, f.evidence
+         f.kind, f.repository_id AS repositoryId, f.repo, r.run_key AS runKey, f.number,
+         f.merged_at AS mergedAt, f.attribution, f.pr_state AS prState,
+         f.committed_at AS committedAt, f.evidence
        FROM experiment_merge_facts f
        JOIN experiment_merge_reads r USING (experiment_id, requested_since)
        WHERE f.experiment_id IN (SELECT value FROM json_each($ids))
@@ -428,10 +432,8 @@ export function readMerges(
        ORDER BY f.experiment_id, f.requested_since, f.segment, f.sha, f.kind`
     )
     .all({ ids: idList });
-  const files = filesOf(db, idList);
-  const runKeyOf = (fact: FactRow) =>
-    coverage.runKeys.get(JSON.stringify([fact.experimentId, fact.since])) ?? "";
 
+  const files = filesOf(db, idList);
   const revisions = byRevision(facts, "merge").map((group) => {
     const times = new Set(group.map((fact) => fact.mergedAt));
     const numbers = new Set(group.map((fact) => fact.number));
@@ -475,8 +477,8 @@ export function readMerges(
       counted(gap);
       return {
         repo: fact.repo,
-        repositoryId: fact.repositoryId ?? 0,
-        runKey: runKeyOf(fact),
+        repositoryId: fact.repositoryId,
+        runKey: fact.runKey,
         number,
         sha: fact.sha,
         mergedAt: iso(mergedAt ?? 0),
@@ -506,8 +508,8 @@ export function readMerges(
       if (touches)
         direct.push({
           repo: fact.repo,
-          repositoryId: fact.repositoryId ?? 0,
-          runKey: runKeyOf(fact),
+          repositoryId: fact.repositoryId,
+          runKey: fact.runKey,
           sha: fact.sha,
           committedAt: at === null ? null : iso(at),
           kind: agreedKind(group, files).kind,

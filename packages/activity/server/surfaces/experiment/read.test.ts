@@ -8,8 +8,8 @@ import type { SurfaceDependencies } from "../../surface-modules";
 import type { Experiment } from "./contract";
 import { gradesSurface } from "./grades";
 import { migrations, routes } from "./index";
-import { type ExperimentConfiguration, mergeFactsSurface } from "./merges";
-import { costedHours, perProofOf, readExperiment } from "./read";
+import { mergeFactsSurface } from "./merges";
+import { costedHours, type ExperimentConfiguration, perProofOf, readExperiment } from "./read";
 import { experimentSurface } from "./storage";
 
 const hour = 3_600_000;
@@ -657,15 +657,58 @@ describe("the count, the cost and both figures for each proof over a window's wh
     });
   });
 
-  test("a model call with no price leaves the cost, its figure for each proof and its role's cost unknown, with a reason naming unpriced calls", () => {
+  test("a model call with no price leaves the cost, its figure for each proof, its role's cost and its session's cost unknown, with a reason naming unpriced calls", () => {
     using model = edges([costRow(window.from, 10), costRow(window.from + hour, 5, 1)]);
     const experiment = read(model, window);
+    const prover = experiment.roles.find((role) => role.role === "prover");
     expect({
       usd: experiment.cost?.usd,
       perProof: experiment.perProof.usd,
       reason: experiment.perProof.usdReason?.includes("unpriced calls"),
-      prover: experiment.roles.find((role) => role.role === "prover")?.usd,
+      prover: prover?.usd,
+      session: prover?.top.find((session) => session.sessionId === "measured")?.usd,
       work: experiment.perProof.workMs,
-    }).toEqual({ usd: null, perProof: null, reason: true, prover: null, work: hour });
+    }).toEqual({
+      usd: null,
+      perProof: null,
+      reason: true,
+      prover: null,
+      session: null,
+      work: hour,
+    });
+  });
+
+  const toolRow = (session: string, start: number, ms: number) => (model: Model) =>
+    model.db.run("INSERT INTO experiment_tool_hours VALUES ('box-1', ?, ?, 'bash', ?, 1)", [
+      session,
+      start,
+      ms,
+    ]);
+
+  test("tool time counts the window's first and last hours and no hour outside them, in the classes, each listed session's classes and the other sessions' classes", () => {
+    const hours = [window.from - hour, window.from, window.to - hour, window.to];
+    using model = edges([
+      costRow(window.from, 10),
+      ...hours.map((start, index) => toolRow("measured", start, 10 ** index)),
+      ...hours.map((start, index) => toolRow("helper", start, 10 ** index)),
+    ]);
+    const experiment = read(model, window);
+    const bash = (tools: readonly { class: string; ms: number }[] | undefined) =>
+      tools?.find((tool) => tool.class === "bash")?.ms;
+    expect({
+      classes: experiment.tools.state === "costed" ? bash(experiment.tools.classes) : null,
+      listed: bash(
+        experiment.roles
+          .find((role) => role.role === "prover")
+          ?.top.find((session) => session.sessionId === "measured")?.tools
+      ),
+      others: bash(experiment.others?.tools),
+    }).toEqual({ classes: 110, listed: 110, others: 110 });
+  });
+
+  test("a session whose model call falls in the hour before the window, beside its tool calls in the window, is not a session with no model call", () => {
+    using model = edges([costRow(window.from - hour, 5), toolRow("measured", window.from, 1000)]);
+    const experiment = read(model, window);
+    expect([experiment.cost?.uncosted, experiment.cost?.usd]).toEqual([0, 0]);
   });
 });
