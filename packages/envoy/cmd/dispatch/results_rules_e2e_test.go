@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -29,10 +27,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -631,6 +631,45 @@ func (s *rulesServer) reconcileOnce(t *testing.T) string {
 	})
 	t.Logf("the CI reconcile pass: %s", lines[before])
 	return lines[before]
+}
+
+func attemptsRecord(t *testing.T, records natsgo.KeyValue, number int, head string) (cistore.State, bool) {
+	t.Helper()
+	return attemptsRecordOf(t, records, rulesOwner, rulesName, number, head)
+}
+
+func attemptsRecordOf(t *testing.T, records natsgo.KeyValue, owner, name string, number int, head string) (cistore.State, bool) {
+	t.Helper()
+	key := cistore.Key(owner, name, strconv.Itoa(number), head)
+	entry, err := records.Get(key)
+	if errors.Is(err, natsgo.ErrKeyNotFound) {
+		return cistore.State{}, false
+	}
+	if err != nil {
+		t.Fatalf("read the CI record %s: %v", key, err)
+	}
+	var state cistore.State
+	if err := json.Unmarshal(entry.Value(), &state); err != nil {
+		t.Fatalf("decode the CI record %s: %v: %s", key, err, entry.Value())
+	}
+	return state, true
+}
+
+func (s *rulesServer) attemptsSettled(t *testing.T, records natsgo.KeyValue, issue string, number int, head string) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the listener to settle the record of #%d at %s", number, head), func() (string, bool) {
+		state, found := attemptsRecord(t, records, number, head)
+		return fmt.Sprintf("found %t, settled_emitted %t, emitted_count %d", found, state.SettledEmitted, state.EmittedCount), found && state.SettledEmitted
+	})
+	testwait.Eventually(t, "Dispatch's delivery intake to take every envelope", func() bool {
+		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
+		return err == nil && info.NumPending == 0 && info.NumAckPending == 0
+	})
+	testwait.Eventually(t, "no check states mark of "+issue+" to be due", func() bool {
+		var due int
+		err := s.database.Pool.QueryRow(t.Context(), `select count(*) from check_states_owed where issue_key = $1 and due_at <= now()`, issue).Scan(&due)
+		return err == nil && due == 0
+	})
 }
 
 func (s *rulesServer) startAnother(t *testing.T, label string) *dispatchProcess {

@@ -259,6 +259,44 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
 ]
 
 # keep
+_LIVE_TESTS = {
+    "deploys_test": ["TestDeploysByGeneration"],
+    "github_counts_test": [
+        "TestGitHubCountsServerCountsResultsAndProxyCallsApart",
+        "TestGitHubCountsServerListsTheCoveredRepositoriesToAService",
+        "TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson",
+        "TestGitHubQuotaOnRunningDispatch",
+    ],
+    "results_ci_test": [
+        "TestTheResultsCommandReadsCIFromTheEventFedRecord",
+        "TestTheResultsRoutesReadAMissingCheckRunAndStatusNotKnownUntilTheyArrive",
+    ],
+    "results_rules_ambiguous_event_test": ["TestResultsRulesReadTwoRunsOfOneNameAsAmbiguousInEventMode"],
+    "results_rules_ambiguous_test": ["TestResultsRulesReadTwoRunsOfOneNameAsAmbiguous"],
+    "results_rules_attempts_event_test": ["TestResultsRulesRecordEachWorkflowRunAttemptInEventMode"],
+    "results_rules_branch_back_test": [
+        "TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackTo",
+        "TestResultsRulesResolveThroughTheMapOfTheCommitTheBranchMovesBackToInEventMode",
+    ],
+    "results_rules_ci_app_event_test": ["TestResultsRulesCountOnlyTheCIAppsRunInEventMode"],
+    "results_rules_ci_app_test": ["TestResultsRulesCountOnlyTheCIAppsRun"],
+    "results_rules_control_test": [
+        "TestResultsRulesRefuseAPassWithNoNegativeControl",
+        "TestResultsRulesRefuseAPassWithNoNegativeControlInEventMode",
+    ],
+    "results_rules_import_event_test": ["TestResultsRulesImportTheMapInEventMode"],
+    "results_rules_import_test": ["TestResultsRulesImportTheMap"],
+    "results_rules_renamed_job_event_test": ["TestResultsRulesResolveARenamedJobThroughTheMapInEventMode"],
+    "results_rules_renamed_job_test": ["TestResultsRulesResolveARenamedJobThroughTheMap"],
+    "results_rules_repository_test": [
+        "TestResultsRulesNameEachChecksRepository",
+        "TestResultsRulesNameEachChecksRepositoryInEventMode",
+    ],
+    "served_addresses_test": ["TestServedAddressesLive"],
+    "trusted_proxy_test": ["TestTrustedProxyLive"],
+}
+
+# keep
 _DISPATCH_TEST_PARTS = [
     dict(
         args = ["-test.parallel=1"],
@@ -394,7 +432,7 @@ _DISPATCH_TEST_PARTS = [
             deadline = 120,
             env = {
                 "DISPATCH_MERGE_BOT_RUNTIME_BUILDS": "$(rlocationpath :checkout_builds)",
-                "DISPATCH_MERGE_BOT_RUNTIME_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+                "DISPATCH_TEST_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
                 "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
                 "DISPATCH_MERGE_BOT_RUNTIME_WORKER": "$(rlocationpath //packages/envoy/cmd/merge-window)",
             },
@@ -448,6 +486,59 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
+] + [
+    dict(
+        cases = _LIVE_TESTS["deploys_test"],
+        rule = dict(
+            name = "deploys_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = [
+                ":dispatch_test_plain",
+                "//packages/envoy-client:dispatch_cli_bundle",
+                "//packages/envoy/cmd/dev-oidc-issuer",
+                "//packages/envoy/cmd/listener",
+                "//packages/envoy/internal/dispatch/api:recorded_ci",
+            ],
+            deadline = 60,
+            env = {
+                "DISPATCH_TEST_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+                "DISPATCH_TEST_LAZY_TEMPLATES": "filled",
+                "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY] + [
+                    {
+                        "binaries": [{
+                            "flags": [],
+                            "path": "$(rlocationpath %s)" % binary,
+                        }],
+                        "command": command,
+                    }
+                    for command, binary in [
+                        ("dev-oidc-issuer", "//packages/envoy/cmd/dev-oidc-issuer"),
+                        ("envoy-listener", "//packages/envoy/cmd/listener"),
+                    ]
+                ]),
+            },
+            shared_inner = True,
+            tags = [
+                "cpu:2",
+                "resources:memory:2400",
+            ],
+            tools = ["bun"],
+        ),
+    ),
+] + [
+    dict(
+        cases = cases,
+        rule = dict(
+            name = name,
+            of = "deploys_test",
+            shared = True,
+            tools = ["bun"],
+        ),
+    )
+    for name, cases in _LIVE_TESTS.items()
+    if name != "deploys_test"
 ] + [
     dict(
         cases = cases,

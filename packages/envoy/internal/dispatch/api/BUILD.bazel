@@ -12,6 +12,16 @@ exports_files(
     visibility = ["//packages/envoy:__pkg__"],
 )
 
+# keep
+filegroup(
+    name = "recorded_ci",
+    srcs = glob([
+        "testdata/check-runs-*.jsonl",
+        "testdata/workflow-run*.jsonl",
+    ]),
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
+
 # gazelle:build_tags basebuild
 
 go_library(

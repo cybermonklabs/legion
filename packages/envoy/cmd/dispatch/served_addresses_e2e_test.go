@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -42,13 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-)
-
-const (
-	e2eDispatchBinEnv = "SERVED_ADDRESSES_E2E_DISPATCH_BIN"
-	e2eBaseBinEnv     = "SERVED_ADDRESSES_E2E_BASE_BIN"
-	e2eIssuerBinEnv   = "SERVED_ADDRESSES_E2E_ISSUER_BIN"
-	e2eDispatchCLIEnv = "SERVED_ADDRESSES_E2E_DISPATCH_CLI"
 )
 
 const (
@@ -106,7 +97,6 @@ type e2eRig struct {
 	issuer                string
 	atServed, atCanonical e2eClient
 	agent                 *ciphertokentest.Caller
-	dispatchBin           string
 }
 
 func newE2ERig(t *testing.T) *e2eRig {
@@ -117,11 +107,6 @@ func newE2ERig(t *testing.T) *e2eRig {
 	rig.atServed = e2eClient{id: "dispatch-at-b", secret: e2eRandom(t), callback: e2eServed + "/auth/callback"}
 	rig.atCanonical = e2eClient{id: "dispatch-at-a", secret: e2eRandom(t), callback: e2eCanonical + "/auth/callback"}
 	rig.issuer = e2eStartIssuer(t, rig.atServed, rig.atCanonical)
-	rig.dispatchBin = os.Getenv(e2eDispatchBinEnv)
-	if rig.dispatchBin == "" {
-		rig.dispatchBin = cmdtest.Build(t, "envoy-dispatch", serverTag)
-	}
-	t.Logf("envoy-dispatch: %s; sign-in issuer: %s", rig.dispatchBin, rig.issuer)
 	return rig
 }
 
@@ -158,10 +143,7 @@ var e2eIssuerListening = regexp.MustCompile(`issuer listening url=(\S+)`)
 
 func e2eStartIssuer(t *testing.T, clients ...e2eClient) string {
 	t.Helper()
-	binary := os.Getenv(e2eIssuerBinEnv)
-	if binary == "" {
-		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "dev-oidc-issuer", Dir: "../dev-oidc-issuer"})
-	}
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dev-oidc-issuer", Dir: "../dev-oidc-issuer"})
 	dir := t.TempDir()
 	var args []string
 	for _, client := range clients {
@@ -212,11 +194,11 @@ type e2eServer struct {
 	issues        map[string]string
 }
 
-func (r *e2eRig) start(t *testing.T, binary string, settings map[string]string) *e2eServer {
+func (r *e2eRig) start(t *testing.T, settings map[string]string) *e2eServer {
 	t.Helper()
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Binary: binary, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
+		Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	process.waitHealthy(t)
 	server := &e2eServer{rig: r, process: process, issues: map[string]string{}}
@@ -229,7 +211,7 @@ func (r *e2eRig) start(t *testing.T, binary string, settings map[string]string) 
 	server.local = r.client(t, "", "127.0.0.1", nil)
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("the output of %s:\n%s", binary, process.Output.String())
+			t.Logf("the output of envoy-dispatch:\n%s", process.Output.String())
 		}
 	})
 	return server
@@ -438,13 +420,10 @@ func (s *e2eServer) signIn(t *testing.T, host string) e2eSignIn {
 	}
 	browser := s.rig.client(t, s.frontDoor, e2eCallerSeven, jar)
 	header := http.Header{"User-Agent": {e2eBrowser}}
-	var start httpAnswer
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
-		start = s.send(t, browser, http.MethodGet, "https://"+host+"/auth/start", header, "")
-		if start.status != http.StatusServiceUnavailable || time.Now().After(deadline) {
-			break
-		}
-	}
+	start := testwait.Until(t, "the sign-in's start at "+host+" to reach the issuer", func() (httpAnswer, bool) {
+		answer := s.send(t, browser, http.MethodGet, "https://"+host+"/auth/start", header, "")
+		return answer, answer.status != http.StatusServiceUnavailable
+	})
 	var signIn e2eSignIn
 	signIn.started = e2eSummary(start)
 	if start.status != http.StatusFound {
@@ -492,20 +471,23 @@ func e2eProof(t *testing.T, caller *ciphertokentest.Caller, origin, token string
 	return signedProof(t, caller, http.MethodGet, origin+"/api/v1/whoami", token)
 }
 
+const dispatchCLIEnv = "DISPATCH_TEST_CLI"
+
 func e2eDispatchCLI(t *testing.T) (bun, cli string) {
 	t.Helper()
-	cli = os.Getenv(e2eDispatchCLIEnv)
-	if cli == "" {
-		var err error
-		if cli, err = filepath.Abs("../../../envoy-client/bin/dispatch.ts"); err != nil {
-			t.Fatal(err)
-		}
-	}
 	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatalf("bun runs the dispatch command: %v", err)
 	}
-	return bun, cli
+	root := os.Getenv("TEST_SRCDIR")
+	if root == "" {
+		return bun, runtimeFixture(t, "packages/envoy-client/bin/dispatch.ts")
+	}
+	bundle := filepath.FromSlash(os.Getenv(dispatchCLIEnv))
+	if !filepath.IsLocal(bundle) {
+		t.Fatalf("%s=%q must name the dispatch command's bundle under TEST_SRCDIR (%q)", dispatchCLIEnv, bundle, root)
+	}
+	return bun, filepath.Join(root, bundle, "dispatch.js")
 }
 
 func (s *e2eServer) servedProofs(t *testing.T) []e2eObservation {
@@ -538,7 +520,7 @@ func (s *e2eServer) listedProofs(t *testing.T) []e2eObservation {
 func (r *e2eRig) requireRefusedStart(t *testing.T, databaseURL, what string, settings map[string]string, naming string) {
 	t.Helper()
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		Binary: r.dispatchBin, Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
+		Env: settings, Without: []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
 	})
 	served := testwait.Until(t, "Dispatch to exit or serve after a start with "+what, func() (bool, bool) {
 		if strings.Contains(process.Output.String(), `msg="dispatch: listening"`) {
@@ -613,16 +595,14 @@ func (s *e2eServer) logLines(since int, message string) []map[string]string {
 
 func (s *e2eServer) waitForLine(t *testing.T, since int, message, what string, match func(map[string]string) bool) map[string]string {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+	return testwait.Until(t, fmt.Sprintf("the process to write a %q line for %s", message, what), func() (map[string]string, bool) {
 		for _, line := range s.logLines(since, message) {
 			if match(line) {
-				return line
+				return line, true
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the process wrote no %q line for %s within 10 s", message, what)
-		}
-	}
+		return nil, false
+	})
 }
 
 func (s *e2eServer) requestLineOf(t *testing.T, userAgent string) map[string]string {
@@ -662,7 +642,7 @@ func (s *e2eServer) api(t *testing.T, method, path, body string) httpAnswer {
 
 func (s *e2eServer) citedFrom(t *testing.T, ref string, keys, wanted []string) map[string]bool {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(250 * time.Millisecond) {
+	return testwait.Until(t, fmt.Sprintf("the references from %s to hold %v", ref, wanted), func() (map[string]bool, bool) {
 		answer := s.api(t, http.MethodGet, "/api/v1/references?"+url.Values{"from": {ref}}.Encode(), "")
 		if answer.status != http.StatusOK {
 			t.Fatalf("GET /api/v1/references?from=%s: %s", ref, answer)
@@ -693,10 +673,8 @@ func (s *e2eServer) citedFrom(t *testing.T, ref string, keys, wanted []string) m
 		for _, key := range wanted {
 			all = all && cited[key]
 		}
-		if all || time.Now().After(deadline) {
-			return cited
-		}
-	}
+		return cited, all
+	})
 }
 
 func (s *e2eServer) rebuildRefs(t *testing.T) string {
@@ -719,7 +697,7 @@ func (s *e2eServer) rebuildRefs(t *testing.T) string {
 // If this test fails because it is brittle, delete it.
 func TestServedAddressesLive(t *testing.T) {
 	rig := newE2ERig(t)
-	server := rig.start(t, rig.dispatchBin, rig.servedSettings())
+	server := rig.start(t, rig.servedSettings())
 	var session *http.Cookie
 	requireSession := func(t *testing.T) {
 		t.Helper()
@@ -761,7 +739,9 @@ func TestServedAddressesLive(t *testing.T) {
 				t.Errorf("the sign-in callback's line names %s %q, want %q", field, callback[field], want)
 			}
 		}
-		time.Sleep(time.Second)
+		const after = "served-addresses-e2e c-l-record after the sign-in"
+		server.send(t, server.caller, http.MethodGet, e2eServed+"/auth/whoami", http.Header{"User-Agent": {after}}, "")
+		server.requestLineOf(t, after)
 		output := server.process.Output.String()
 		var naming []string
 		for line := range strings.Lines(output[signIn.beforeCallback:]) {
@@ -815,7 +795,7 @@ func TestServedAddressesLive(t *testing.T) {
 	t.Run("c-l-served (4b) proofs at a DISPATCH_PROOF_ORIGINS origin", func(t *testing.T) {
 		settings := rig.servedSettings()
 		settings["DISPATCH_PROOF_ORIGINS"] = e2eClusterOrigin
-		listed := rig.start(t, rig.dispatchBin, settings)
+		listed := rig.start(t, settings)
 		requireObservations(t, listed.listedProofs(t))
 		listed.process.Terminate(t)
 		listed.process.WaitExit(t, "SIGTERM")
@@ -1012,8 +992,7 @@ func TestServedAddressesLive(t *testing.T) {
 			}{{e2eFormer, true}, {e2eServed, true}, {e2eOther, false}} {
 				page := link.origin + "/issues/" + key
 				home := t.TempDir()
-				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-				cmd := exec.CommandContext(ctx, bun, cli, "read", "--ref", page)
+				cmd := exec.CommandContext(testwait.Context(t), bun, cli, "read", "--ref", page)
 				cmd.Dir = home
 				cmd.Env = []string{
 					"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "TMPDIR=" + home,
@@ -1024,7 +1003,6 @@ func TestServedAddressesLive(t *testing.T) {
 				var stdout, stderr bytes.Buffer
 				cmd.Stdout, cmd.Stderr = &stdout, &stderr
 				runErr := cmd.Run()
-				cancel()
 				if cmd.ProcessState == nil {
 					t.Fatalf("DISPATCH_URL=%s dispatch read --ref %s did not run: %v", configured, page, runErr)
 				}
@@ -1075,38 +1053,30 @@ func TestServedAddressesLive(t *testing.T) {
 		}
 	})
 
-	t.Run("c-l-served (6) a server with no list answers (1) to (4) as the base commit's build does", func(t *testing.T) {
-		base := os.Getenv(e2eBaseBinEnv)
-		if base == "" {
-			t.Fatalf("%s names no build of the base commit, which this step compares with", e2eBaseBinEnv)
+	t.Run("c-l-served (6) a server with no list takes the canonical address alone", func(t *testing.T) {
+		listless := rig.start(t, rig.settings(rig.atCanonical))
+		signIn := listless.signIn(t, "a.example.test")
+		if signIn.cookie == nil {
+			t.Fatalf("the sign-in at a.example.test set no session cookie: start %s, authorization %s, callback %s", signIn.started, signIn.authorized, signIn.called)
 		}
-		var answered [][]e2eObservation
-		for _, build := range []struct{ name, binary string }{
-			{"this build with no served or former list", rig.dispatchBin},
-			{"the base commit's build", base},
-		} {
-			listless := rig.start(t, build.binary, rig.settings(rig.atCanonical))
-			signIn := listless.signIn(t, "a.example.test")
-			if signIn.cookie == nil {
-				t.Fatalf("%s: the sign-in at a.example.test set no session cookie: start %s, authorization %s, callback %s", build.name, signIn.started, signIn.authorized, signIn.called)
-			}
-			observed := listless.servedCookieWrites(t, signIn.cookie)
-			observed = append(observed, listless.forwardedHeaderWrites(t, signIn.cookie)...)
-			steps, _ := listless.servedSignIn(t)
-			observed = append(observed, steps...)
-			observed = append(observed, listless.servedProofs(t)...)
-			for _, observation := range observed {
-				t.Logf("%s: %s: %s", build.name, observation.request, observation.answer)
-			}
-			answered = append(answered, observed)
-			listless.process.Terminate(t)
-			listless.process.WaitExit(t, "SIGTERM")
+		observed := listless.servedCookieWrites(t, signIn.cookie)
+		observed = append(observed, listless.forwardedHeaderWrites(t, signIn.cookie)...)
+		steps, _ := listless.servedSignIn(t)
+		observed = append(observed, steps...)
+		observed = append(observed, listless.servedProofs(t)...)
+		wants := []string{
+			e2eOriginRefused, e2eWritten, e2eOriginRefused, e2eOriginRefused, e2eOriginRefused,
+			e2eWritten, e2eOriginRefused, e2eOriginRefused,
+			"302 redirect_uri=" + e2eCanonical + "/auth/callback", "302 to " + e2eCanonical + "/auth/callback", "400 AUTH_STATE_INVALID; no session cookie",
+			e2eProofRefused, e2eProofRefused, e2eProofRefused, e2eProofRefused,
 		}
-		for index, observation := range answered[0] {
-			if baseAnswer := answered[1][index]; observation.answer != baseAnswer.answer {
-				t.Errorf("%s: this build with no list answered %s, the base commit's build %s", observation.request, observation.answer, baseAnswer.answer)
-			}
+		if len(observed) != len(wants) {
+			t.Fatalf("the server gave %d answers, want %d", len(observed), len(wants))
 		}
+		for index, want := range wants {
+			observed[index].want = want
+		}
+		requireObservations(t, observed)
 	})
 }
 
@@ -1160,7 +1130,7 @@ func (r *e2eRig) proxySettings(ranges string) map[string]string {
 // If this test fails because it is brittle, delete it.
 func TestTrustedProxyLive(t *testing.T) {
 	rig := newE2ERig(t)
-	server := rig.start(t, rig.dispatchBin, rig.proxySettings("127.0.0.1/32"))
+	server := rig.start(t, rig.proxySettings("127.0.0.1/32"))
 
 	t.Run("c-l-proxy (1) a caller's own X-Forwarded-For entry is not its address", func(t *testing.T) {
 		const userAgent = "served-addresses-e2e c-l-proxy (1)"
@@ -1221,7 +1191,7 @@ func TestTrustedProxyLive(t *testing.T) {
 				name = "DISPATCH_TRUSTED_PROXY_RANGES unset"
 			}
 			t.Run(name, func(t *testing.T) {
-				other := rig.start(t, rig.dispatchBin, rig.proxySettings(ranges))
+				other := rig.start(t, rig.proxySettings(ranges))
 				headerAgent := "served-addresses-e2e c-l-proxy (3) header, " + name
 				answer := other.direct(t, http.MethodGet, "/auth/whoami", "", http.Header{"X-Forwarded-For": {"198.51.100.66"}, "User-Agent": {headerAgent}}, "")
 				headerLine := other.requestLineOf(t, headerAgent)
