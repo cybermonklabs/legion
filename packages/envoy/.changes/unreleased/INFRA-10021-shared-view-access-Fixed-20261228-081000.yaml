@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An access token no longer gets a private project's issue in a live view that it shares with its person's browser. The Legion board and a Legion issue page are read once for all readers with the same access. When a person was let into a private project, the next change of the page could be read with the new access and sent to each of their tokens, one that does not list the project included. Such a view now holds only what its readers have in common, and leaves out at once what one of them has lost.
+time: 2026-12-28T08:10:00Z
+custom:
+    Issue: INFRA-10021

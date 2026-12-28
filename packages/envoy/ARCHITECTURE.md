@@ -277,6 +277,8 @@ The three share one module, which pins their dependency versions, and one image;
   Jobs are matched and grouped by the raw values, and a viewer's own selection uses the projected text that they are shown.
   Encoded answers and expiry results belong to the cache keyed by viewer; a freshness frame is projected where it is written.
   The frame writer refuses an access epoch that has ended, and the path of an all-public deployment adds no read for projection.
+  Readers with equal access share a view, which is read with the present access of one of them, less what the shared access does not hold.
+  So what that reader has lost counts at once, and what it has gained comes to it alone, once the server has heard of the change and given it another view.
   Each change of access costs a view at most one recompute, beside the one that it falls in: the hub reads its readers again before it takes another view, and answers a frame that a socket refused from the body that it has already made for the present access.
   A refresh of access at which nothing changed costs no recompute: the hub keeps with each body the inputs that it was made from, read before the body, and one read for every view must find them the same before a body serves the present access.
   So an input whose change a view can miss belongs in that read (`deliveryInputsSQL`), as it stood before the projection left anything out.

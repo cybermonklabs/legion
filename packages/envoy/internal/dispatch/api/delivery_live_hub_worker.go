@@ -149,6 +149,7 @@ type deliveryViewRead struct {
 	from, at          time.Time
 	body              deliveryLiveEncoded
 	inputs            deliveryInputs
+	short             bool
 	expiry            time.Time
 	issues, ancestors map[string]struct{}
 	sessions          map[string]string
@@ -194,7 +195,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		for sub := range view.subs {
 			if !sub.told {
 				sub.conn.Send(liveRefusal(sub.id, code, message))
-				sub.told = true
+				sub.told, sub.needsSnapshot = true, true
 				sent++
 			}
 		}
@@ -222,7 +223,7 @@ func (h *deliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		}
 		view.settings, view.pop, view.pipe, view.readFrom = read.settings, read.pop, read.pipe, read.from
 		view.body, view.bodyEpoch, view.seq, view.wireSeq, view.changedAt = body, spec.readerEpoch, read.seq, read.wireSeq, read.changedAt
-		view.inputs = read.inputs
+		view.inputs, view.short = read.inputs, read.short
 		view.from, view.at, view.expiry = read.from, read.at, read.expiry
 		view.issues, view.ancestors, view.sessions = read.issues, read.ancestors, read.sessions
 		view.unfetchable, view.hasUnfetchable = read.unfetchable, classes.reads == viewReadsDelivery
@@ -307,12 +308,11 @@ func (h *deliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 			return read, err
 		}
 	}
-	if spec.reader != nil && spec.reader.Viewer != nil {
-		ctx = h.server.requestContext(socketReaderContext(ctx, *spec.reader))
-	}
+	ctx, shared := h.asReaderOf(ctx, spec)
 	now := h.clock.Now()
 	started = time.Now()
 	body, err := classes.read(h, ctx, spec, now, &read)
+	read.short = shared.isShort()
 	read.times.read += time.Since(started) - read.times.compute
 	if err != nil {
 		return read, err
@@ -428,6 +428,22 @@ func (h *deliveryHub) readDeliveryView(ctx context.Context, spec deliveryLiveSpe
 	read.unfetchable = read.pop.unfetchable
 	read.times.compute = time.Since(computing)
 	return body, nil
+}
+
+// asReaderOf reads a scoped view with its reader's present access, less what the view's key does not hold. The reader
+// shares the view with other credentials: what it has lost counts at once, and what it has gained before the hub hears of
+// it must not come into a body that they get too.
+func (h *deliveryHub) asReaderOf(ctx context.Context, spec deliveryLiveSpec) (context.Context, *sharedAccess) {
+	if spec.reader == nil || spec.reader.Viewer == nil {
+		return ctx, nil
+	}
+	ctx = socketReaderContext(ctx, *spec.reader)
+	var shared *sharedAccess
+	if spec.isScoped() {
+		shared = &sharedAccess{Viewer: *spec.reader.Viewer}
+		ctx = withReadViewer(ctx, &lazyViewer{caller: *spec.reader, viewer: shared.Viewer, shared: shared})
+	}
+	return h.server.requestContext(ctx), shared
 }
 
 func (h *deliveryHub) expire(g *hubGeneration, view *deliveryView) {
