@@ -2142,6 +2142,47 @@ func TestADefinitionStreamSendsTheDraftThenEnds(t *testing.T) {
 	}
 }
 
+func TestAnOpenDefinitionStreamRecoversARunThatStopsLater(t *testing.T) {
+	t.Parallel()
+	rig := newRewriteRig(t, nil)
+	ask := rig.ask("The store keeps the deploy record.")
+	id := rig.define("alice", map[string]any{"ask_id": ask, "words": []string{"store"}}).ID
+	testwait.Returns(t, "the first run to end", rig.served.detached.Wait)
+	const draft = "The first run's draft."
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		update definitions set started_at = now() - $2::interval, heartbeat_at = now() + interval '1 hour',
+			finished_at = null, definitions = '[]', draft = jsonb_build_object('definitions',
+				jsonb_build_array(jsonb_build_object('words', 'store', 'meaning', $3::text)))
+		where id = $1::uuid`, id, intervalOf(runHeartbeatLapse+time.Second), draft); err != nil {
+		t.Fatalf("put the first run back to its draft, with a live heartbeat: %v", err)
+	}
+	attempts := func() int64 {
+		return countRows(t, rig.database, `select attempts from definitions where id = $1::uuid`, id)
+	}
+	stream := &definitionStreamRecorder{ResponseRecorder: httptest.NewRecorder(), onFirstFrame: func() {
+		if taken := attempts(); taken != 1 {
+			t.Fatalf("the stream took attempt %d while the run was live", taken)
+		}
+		if _, err := rig.database.Pool.Exec(t.Context(), `
+			update definitions set heartbeat_at = started_at where id = $1::uuid`, id); err != nil {
+			t.Fatalf("stop the run once the stream has sent its draft: %v", err)
+		}
+	}}
+	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, "/api/v1/definitions/"+id+"/stream", nil)
+	request.Header.Set("X-Dispatch-User", "alice")
+	rig.handler.ServeHTTP(stream, request)
+
+	if body := stream.Body.String(); !strings.Contains(body, draft) || !strings.Contains(body, "event: end") {
+		t.Fatalf("the open stream sent %q, want the first run's draft and then its end", body)
+	}
+	if taken, calls := attempts(), rig.defineCalls(); taken != 2 || calls != 2 {
+		t.Fatalf("%d attempts and %d model calls after the open stream ended, want the first run's and the recovered run's", taken, calls)
+	}
+	if read := rig.completedDefinition("alice", definitionRead{ID: id, State: definitionDefining}); read.State != definitionDefined {
+		t.Fatalf("the definition after the open stream ended = %+v, want defined", read)
+	}
+}
+
 func TestADefineAnswersBeforeItsModelCall(t *testing.T) {
 	t.Parallel()
 	hold, release := heldReply(t)
@@ -2240,15 +2281,14 @@ func (rig *rewriteRig) completedDefinition(login string, read definitionRead) de
 		return read
 	}
 	target := "/api/v1/definitions/" + read.ID
-	pollUntil(rig.t, 20*time.Second, "the completed Define", func() bool {
+	return testwait.Until(rig.t, "the completed Define (as last read)", func() (definitionRead, bool) {
 		response := dispatchRequest(rig.t, rig.handler, http.MethodGet, target, nil, login)
 		if response.Code != http.StatusOK {
 			rig.t.Fatalf("read Define: %d %s", response.Code, response.Body)
 		}
-		read = decodeBody[definitionRead](rig.t, response)
-		return read.State != definitionDefining
+		read := decodeBody[definitionRead](rig.t, response)
+		return read, read.State != definitionDefining
 	})
-	return read
 }
 
 // A Define answers at once with the definition read from the record, records the use as the
