@@ -354,7 +354,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 	}
 	oneByOne := len(pools) > 1
 	var lastErr error
-	for attempt := range tries * len(pools) {
+	for try := range tries * len(pools) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -365,27 +365,18 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			}
 		}
 		if oneByOne {
-			next.Servers = pools[attempt%len(pools)]
+			next.Servers = pools[try%len(pools)]
 			next.Secure = next.Secure || slices.ContainsFunc(urls, natsurl.AsksForTLS)
 		}
-		attemptDialer := dialer
-		if deadline, ok := ctx.Deadline(); ok {
-			remaining := time.Until(deadline)
-			if remaining <= 0 {
-				return nil, context.DeadlineExceeded
-			}
-			if remaining < next.Timeout {
-				next.Timeout = remaining
-			}
-			if dialer != nil {
-				attemptDialer = dialer.bounded(remaining)
-			}
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= 0 {
+			return nil, context.DeadlineExceeded
 		}
 		dial := (&net.Dialer{Timeout: next.Timeout}).DialContext
-		if attemptDialer != nil {
-			dial = attemptDialer.DialContext
+		if dialer != nil {
+			dial = dialer.DialContext
 		}
-		next.CustomDialer = newSeverableDialer(dial)
+		attempt := newSeverableDialer(natsconn.WithHandshakeDeadline(dial, next.Timeout))
+		next.CustomDialer = attempt
 		next.SkipHostLookup = true
 		type connectionResult struct {
 			conn *nats.Conn
@@ -409,6 +400,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 				callbacks.notConnected(lastErr)
 			}
 		case <-ctx.Done():
+			attempt.sever()
 			go func() {
 				connected := <-result
 				if connected.conn != nil {
@@ -417,7 +409,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			}()
 			return nil, ctx.Err()
 		}
-		if wait > 0 && (attempt+1)%len(pools) == 0 {
+		if wait > 0 && (try+1)%len(pools) == 0 {
 			if err := dialClock.Sleep(ctx, wait); err != nil {
 				return nil, err
 			}

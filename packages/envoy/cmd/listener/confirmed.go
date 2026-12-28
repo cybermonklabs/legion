@@ -110,8 +110,12 @@ type roleSend struct {
 	sender         requestSender
 	unanswered     bool
 	unacknowledged error
-	vouched        *vouchedSend
 	missUnread     error
+	vouched        *vouchedSend
+	older          *olderKept
+	searched       bus.KeptSearch
+	handingOver    bool
+	warnedUnread   bool
 }
 
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
@@ -279,7 +283,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		kept, err := s.keepForNextHolder()
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
 		if err == nil {
-			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, s.role) {
+			if s.vouched != nil && !s.settleKeptCopy() {
 				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
 					bus.ErrUnacknowledged, s.role, kept.item.EventID, keptHandOverWait))
 				return
@@ -440,6 +444,7 @@ func (s *roleSend) maybeStored(err error) {
 }
 
 func (s *roleSend) windowEnded(inProcess error) {
+	s.reportOlderKept()
 	switch {
 	case inProcess != nil:
 		s.maybeStored(inProcess)
@@ -554,7 +559,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 		}
 		switch {
 		case err != nil:
-		case resolved.State == roles.Unclaimed || (send.connectedOnly && resolved.State == roles.Lapsed):
+		case resolved.State == roles.Unclaimed || resolved.State == roles.Lapsed && (send.connectedOnly || send.older != nil && !send.record.mayBeStored):
 			send.noHolder(resolved)
 			return
 		case resolved.State == roles.Live:
@@ -564,19 +569,18 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 					return
 				}
 			}
+			if send.behindKept(ctx) {
+				break
+			}
 			window := forwardWindow(ctx, d.client)
 			if window <= 0 {
 				send.windowEnded(inProcess)
 				return
 			}
 			subject := contracts.LegacyAgentSubject(send.holder)
-			attempt, msgID := past.forward(send.forwardedTo(send.holder), send.holder, subject, resolvedAt)
+			attempt, msgID, keep := past.forward(send.forwardedTo(send.holder), send.holder, subject, resolvedAt)
 			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
-			keep := past.keep
 			keep.OriginDropped = originDropped
-			if past.msgID != "" && !keep.Since.IsZero() {
-				keep.Since = resolvedAt
-			}
 			if past.msgID == "" && send.keep {
 				keep.Receipt = owedReceipt(role, msgID, sendersKey(item.DedupeKey), send.item, retention)
 			}

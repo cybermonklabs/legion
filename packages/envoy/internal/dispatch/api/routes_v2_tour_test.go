@@ -159,17 +159,10 @@ func tourSteps() []tourStep {
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
-//
-// Each subtest runs beside the others, on a tour of its own (newRouteTour) with steps of its own
-// (tourSteps): unknown-keys fingerprints the whole database around each write step and replays
-// counts the whole event log, so a write a subtest beside them made on a shared tour would read
-// as the step's own.
-func TestV2RouteTour(t *testing.T) {
-	t.Parallel()
-
+func v2RouteTour(t *testing.T, table []apiRoute) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		contract := newTourContract(t)
 		for _, step := range steps {
@@ -187,7 +180,7 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
@@ -209,7 +202,7 @@ func TestV2RouteTour(t *testing.T) {
 					before, proofsBefore, ownersBefore = databaseFingerprint(t, tour.database), dpopProofRows(t, tour.database), sessionOwnerRows(t, tour.database)
 				}
 				response := tour.serve(sending)
-				refusal := decodeBody[queryKeyUnknownBody](t, response)
+				refusal := decodeBody[QueryKeyUnknownBody](t, response)
 				if want := declaredQueryKeys(route.Query); response.Code != http.StatusBadRequest || refusal.Code != "QUERY_KEY_UNKNOWN" ||
 					refusal.Key != "zz_undeclared" || !slices.Equal(refusal.Declared, want) {
 					t.Fatalf("answered %d %s, want 400 QUERY_KEY_UNKNOWN naming zz_undeclared and %v", response.Code, response.Body.String(), want)
@@ -229,7 +222,7 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
@@ -270,13 +263,13 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("missing-objects", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		for _, step := range steps {
 			for _, missing := range step.Missing {
 				t.Run(step.name()+" "+missing.Param, func(t *testing.T) {
 					route := tour.stepRoute(t, step)
-					if !slices.Contains(patternWildcards(route.Pattern), missing.Param) {
+					if !slices.Contains(PatternWildcards(route.Pattern), missing.Param) {
 						t.Fatalf("names {%s}, which is no wildcard of %s", missing.Param, route.Pattern)
 					}
 					tour, request := step.setup(t, tour)
@@ -334,7 +327,7 @@ func TestV2RouteTour(t *testing.T) {
 		}
 		var daemonWrites []string
 		for _, route := range readOnlyTable() {
-			if strings.HasPrefix(route.Pattern, "/api/v2/") && judgesItsWriterByBody(route.Caller.Kind) && patternNames(route.Pattern, "key") {
+			if strings.HasPrefix(route.Pattern, "/api/v2/") && judgesItsWriterByBody(route.Caller.Kind) && PatternNames(route.Pattern, "key") {
 				daemonWrites = append(daemonWrites, route.Method+" "+route.Pattern)
 			}
 		}
@@ -347,7 +340,7 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("unauthenticated", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		for _, step := range steps {
 			if tour.stepRoute(t, step).Caller.Kind == callerNone {
@@ -368,7 +361,7 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("replays", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		for _, step := range steps {
 			route := tour.stepRoute(t, step)
@@ -411,7 +404,7 @@ func TestV2RouteTour(t *testing.T) {
 	})
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
-		tour := newRouteTour(t)
+		tour := newRouteTour(t).walking(table)
 		steps := tourSteps()
 		held := 0
 		for _, step := range steps {
@@ -443,6 +436,21 @@ func TestV2RouteTour(t *testing.T) {
 	})
 }
 
+func (tour *routeTour) walking(table []apiRoute) *routeTour {
+	tour.routes = v2BoundRoutes(table)
+	return tour
+}
+
+func v2BoundRoutes(table []apiRoute) map[string]apiRoute {
+	routes := map[string]apiRoute{}
+	for _, route := range table {
+		if route.v2Bound() {
+			routes[route.Method+" "+route.Pattern] = route
+		}
+	}
+	return routes
+}
+
 func (tour *routeTour) stepRoute(t *testing.T, step tourStep) apiRoute {
 	t.Helper()
 	return tour.requireMounted(t, step.Method, step.Pattern)
@@ -469,7 +477,7 @@ func (tour *routeTour) send(t *testing.T, route apiRoute, request tourRequest, k
 func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest, key string) *http.Request {
 	t.Helper()
 	target := route.Pattern
-	for _, name := range patternWildcards(route.Pattern) {
+	for _, name := range PatternWildcards(route.Pattern) {
 		value, named := request.Path[name]
 		if !named {
 			t.Fatalf("the request names no {%s} of %s", name, route.Pattern)

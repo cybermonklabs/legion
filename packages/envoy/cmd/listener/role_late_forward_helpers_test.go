@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -82,6 +84,23 @@ func (rig *crashRig) listenerOn(listenerURL, machine string) (*listenerDeps, *ht
 	routes := http.NewServeMux()
 	registerV1Routes(routes, deps, machine, deps.delivery.logger)
 	return deps, routes
+}
+
+func (rig *crashRig) handOvers(deps *listenerDeps, _ *http.ServeMux) *http.ServeMux {
+	useDispatchPrincipal(deps, rigDispatchPrincipal)
+	pass := newRolePass(deps, &atomic.Bool{}, newListenerRequests(metrics.New()), deps.delivery.logger)
+	routes := http.NewServeMux()
+	routes.HandleFunc("POST "+publishRoute, func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			rig.t.Errorf("read the hand-over: %v", err)
+		}
+		answer := &passedAnswer{header: w.Header()}
+		pass.publish(answer, body, rig.clock.Now())
+		w.WriteHeader(answer.status)
+		_, _ = w.Write(answer.body.Bytes())
+	})
+	return routes
 }
 
 func keyedRoleMessage(t *testing.T, role, sender, message string) string {

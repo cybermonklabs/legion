@@ -154,7 +154,7 @@ func (in SendInput) answerHolder(held Held) *AnswerHolder {
 	if held.Holds != Yes {
 		return nil
 	}
-	h := in.tell(held, in.By)
+	h := in.tell(held, in.By.hearsHolders())
 	if h == nil {
 		return nil
 	}

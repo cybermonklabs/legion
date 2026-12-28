@@ -91,7 +91,7 @@ func (m aroundMail) Identity(ctx context.Context) (string, error) {
 }
 
 func (m aroundMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
-	return m.hook(ctx, Call{"Mail.Put", subject}, func() error { return m.Store.Put(ctx, subject, meta, body) })
+	return m.hook(ctx, Call{"Mail.Put", subject}, func() error { return m.Store.Put(context.WithoutCancel(ctx), subject, meta, body) })
 }
 
 func (m aroundMail) Read(ctx context.Context, subject string) (rolemailbox.Copy, error) {
@@ -103,7 +103,7 @@ func (m aroundMail) Subjects(ctx context.Context, of rolemailbox.Name) ([]string
 }
 
 func (m aroundMail) End(ctx context.Context, subject string, sequence uint64) error {
-	return m.hook(ctx, Call{"Mail.End", subject}, func() error { return m.Store.End(ctx, subject, sequence) })
+	return m.hook(ctx, Call{"Mail.End", subject}, func() error { return m.Store.End(context.WithoutCancel(ctx), subject, sequence) })
 }
 
 type aroundGroups struct {
@@ -200,6 +200,7 @@ type Faults struct {
 	mu    sync.Mutex
 	calls []Call
 	late  func() error
+	lost  bool
 	dead  bool
 }
 
@@ -224,6 +225,13 @@ func (f *Faults) Dead() bool {
 	return f.dead
 }
 
+// Lost says whether a write that had to land late has not.
+func (f *Faults) Lost() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.lost
+}
+
 func (f *Faults) hook(_ context.Context, call Call, do func() error) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -234,7 +242,7 @@ func (f *Faults) hook(_ context.Context, call Call, do func() error) error {
 	if len(f.calls)-1 != f.nth {
 		err := do()
 		if f.late != nil && !call.Writes() {
-			_ = f.late()
+			f.lost = errors.Is(f.late(), rolemailbox.ErrTryAgain)
 			f.late = nil
 		}
 		return err
@@ -245,7 +253,7 @@ func (f *Faults) hook(_ context.Context, call Call, do func() error) error {
 	case AnswerLost:
 		_ = do()
 	case LandsLate:
-		f.late = do
+		f.late, f.lost = do, true
 	case Dies:
 		_ = do()
 		f.dead = true

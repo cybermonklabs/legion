@@ -180,16 +180,19 @@ func (r trustedRow) canonicalScope() (native.CanonicalScope, error) {
 	return scope, err
 }
 
-func checkDaemonName(identity string, projects []string) error {
-	if len(projects) != 1 {
+func checkDaemon(identity string, scope native.CanonicalScope) error {
+	if len(scope.Projects) != 1 {
 		return errors.New("a daemon's scope names its one project")
 	}
-	token, err := listenerwire.LegionProjectToken(projects[0])
+	if scope.Scope != native.RoleScopeNamed {
+		return fmt.Errorf("a daemon's scope is %s, not %s", native.RoleScopeNamed, scope.Scope)
+	}
+	token, err := listenerwire.LegionProjectToken(scope.Projects[0])
 	if err != nil {
 		return err
 	}
 	if identity != token {
-		return fmt.Errorf("the daemon of project %s is named %q, its project's token", projects[0], token)
+		return fmt.Errorf("the daemon of project %s is named %q, its project's token", scope.Projects[0], token)
 	}
 	return nil
 }
@@ -214,7 +217,7 @@ func readTrustedScopes(table []byte) (TrustedScopes, error) {
 		}
 		scope, err := row.canonicalScope()
 		if err == nil && row.Kind == native.RoleCallerDaemon {
-			err = checkDaemonName(row.Identity, scope.Projects)
+			err = checkDaemon(row.Identity, scope)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("row %d: %w", i+1, err)
