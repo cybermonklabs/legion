@@ -105,11 +105,11 @@ func (r *conversationRules) moved(id, state string, who model.Actor, tuples ...T
 	return r.write([]Node{node}, tuples)
 }
 
-func ownedSession(session, owner string) model.Actor {
+func agentOfPerson(person, session string) model.Actor {
 	return model.Actor{
-		Kind: "session", ID: session, Owner: &owner, Proven: true,
+		Kind: "user", ID: person, Proven: true,
 		Act:        &model.ActorAct{Session: session, SessionProven: true, Scopes: []string{model.ScopePerson}},
-		Credential: &model.Credential{Scopes: []string{model.ScopePerson}},
+		Credential: &model.Credential{Session: session, Scopes: []string{model.ScopePerson}},
 	}
 }
 
@@ -117,7 +117,7 @@ func ownedSession(session, owner string) model.Actor {
 func TestAnAgentDeletesOnlyAProposalItWroteThatWasNeverSettled(t *testing.T) {
 	t.Parallel()
 	r := newConversationRules(t)
-	person, a, b := model.BrowserActor("alice"), ownedSession("ses_a1b2c3d4e5f6", "alice"), ownedSession("ses_f6e5d4c3b2a1", "alice")
+	person, a, b := model.BrowserActor("alice"), agentOfPerson("alice", "ses_a1b2c3d4e5f6"), agentOfPerson("alice", "ses_f6e5d4c3b2a1")
 	refused := func(name string, err error) {
 		t.Helper()
 		var permission *ConversationPermissionError

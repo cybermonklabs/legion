@@ -483,12 +483,12 @@ var conversationLinksSQL = conversationLinksFrom(`unnest($1::text[], $2::text[],
 var conversationRestoredSQL = conversationLinksFrom(`(
 		select key.kind, key.id, '` + TuplePartOf + `' as link, placed.to_kind, placed.to_id, '' as issue, key.position
 		from unnest($1::text[], $2::text[]) with ordinality as key(kind, id, position)
-		join graph_nodes held on held.kind = key.kind and held.id = key.id and held.state = '` + StateGone + `'
 		cross join lateral (
 			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
 	`t.from_kind = key.kind and t.from_id = key.id and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
 		) placed
-		where placed.asserted and placed.to_kind <> '` + KindRequirement + `'
+		where (select held.state from graph_nodes held where held.kind = key.kind and held.id = key.id) = '` + StateGone + `'
+		  and placed.asserted and placed.to_kind <> '` + KindRequirement + `'
 	) linked`)
 
 func conversationLinkArgs(links []conversationLink) []any {

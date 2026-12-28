@@ -217,6 +217,8 @@ func TestANodeStandsOnlyUnderASourceOfItsIssue(t *testing.T) {
 		needs("an ask no one answered", "dispatch://"+rig.issue+"/ask/"+ask)
 		path, body := "/api/v1/asks/"+ask+"/answer", map[string]any{"selected": []string{"Yes"}}
 		if strings.HasPrefix(login, "dsp_") {
+			body["expected_edited_at"] = nil
+			body["actor"] = map[string]any{"kind": "session", "id": actingSession}
 			wantStatus(t, name, agentRequest(t, rig.handler, http.MethodPost, path+"?session="+actingSession, body, login), http.StatusOK)
 		} else {
 			wantStatus(t, name, dispatchRequest(t, rig.handler, http.MethodPost, path, body, login), http.StatusOK)
@@ -720,9 +722,9 @@ func TestAnAgentOfAPersonDeletesOnlyAProposalItWroteThatWasNeverSettled(t *testi
 	if err := json.Unmarshal(stored, &author); err != nil {
 		t.Fatalf("decode the proposal's author %s: %v", stored, err)
 	}
-	if author.Kind != "session" || author.ID != a.session || author.Owner == nil || *author.Owner != brokerTestPerson || !author.Proven ||
+	if author.Kind != "user" || author.ID != brokerTestPerson || !author.Proven ||
 		author.Act == nil || author.Act.Session != a.session || !author.Act.SessionProven {
-		t.Fatalf("the agent's proposal is stored as written by %s, want a proven session owned by %s acting as itself", stored, brokerTestPerson)
+		t.Fatalf("the agent's proposal is stored as written by %s, want %s acting through the proven session %s", stored, brokerTestPerson, a.session)
 	}
 	refused("another agent of alice deletes it", send(b, nodeOp("delete", own)))
 	gone := write("the agent that wrote it deletes it", a, nodeOp("delete", own))
