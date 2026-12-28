@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import { chmod, copyFile, mkdir, rename, rm, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { holdLock, nativesCache, parseCachePath, requireOmpCacheTime } from "./omp-natives";
@@ -18,14 +19,12 @@ export async function seedParseCache(kept: string, home: string): Promise<void> 
   await chmod(into, 0o644);
 }
 
-export async function preparePrewarmParseCache(home: string): Promise<void> {
-  requireOmpCacheTime("fresh plugin parse cache validation");
+export function orderParseCache(home: string): void {
   const from = path.join(home, PARSE_CACHE);
-  if (!(await exists(from))) {
+  if (statSync(from, { throwIfNoEntry: false }) === undefined) {
     throw new Error(`Oh My Pi's start kept no parse of the plugins under ${from}`);
   }
-  requireOmpCacheTime("fresh plugin parse cache ordering");
-  const database = new Database(from);
+  const database = new Database(from, { readwrite: true, create: false });
   try {
     if (answers(database) === 0) {
       throw new Error(`Oh My Pi's start kept no parse of the plugins under ${from}`);
@@ -37,6 +36,11 @@ export async function preparePrewarmParseCache(home: string): Promise<void> {
   } finally {
     database.close();
   }
+}
+
+export async function preparePrewarmParseCache(home: string): Promise<void> {
+  requireOmpCacheTime("fresh plugin parse cache ordering");
+  orderParseCache(home);
   requireOmpCacheTime("fresh plugin parse cache ordering completion");
 }
 
