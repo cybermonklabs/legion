@@ -206,6 +206,7 @@
 ["TestAHeldMergedChildItsArchitectsDoneStoodInVerifyingWaitsForACheckWithNoPass"]	300
 ["TestAHeldMoveCountsAsTodayAndFiresNoHook"]	300
 ["TestAHeldProductionChangeWithPredecessorMergedRowStaysOpen"]	300
+["TestAHeldStartEndsTheLookItHolds"]	300
 ["TestAHeldStartIsReleasedOnlyByTheCoresSettle"]	300
 ["TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine"]	300
 ["TestAHeldStartWhoseAgentAReadyTaskHeldIsStartedWhenTheAgentIsFree"]	300
@@ -622,7 +623,6 @@
 ["TestARetainedEventIsAppliedWithTheRecordsRepositoryAndNeverRecordsAnUnreadOne"]	300
 ["TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep"]	300
 ["TestARetroAfterACloseKeepsThePodWhileTheOlderOfTwoChecksIsOpen"]	300
-["TestARetroAfterACloseThatNobodyReportsEndsAtItsBound"]	300
 ["TestARetroBesideTheMergeIsRunByTheWorkerOnItsRolesStep"]	300
 ["TestARetroBesideTheMergeKeepsItsTaskWhileTheIssueVerifies"]	300
 ["TestARetroDefectReportRefusesTheWrongAgentAStaleRunAndAClosedIssue"]	300
@@ -691,7 +691,7 @@
 ["TestARunIsStartedByItsOwnFirstPhaseOrOneBeneathIt"]	300
 ["TestARunNamesItsStepsCommits"]	300
 ["TestARunOfATaskAnEarlierReleaseRemovedIsNoWorkOfTheTaskGivenAgain"]	300
-["TestARunStillOpenAnHourAfterTheMergeHoldsTheNextChange"]	300
+["TestARunStillOpenAfterTheMergeHoldsTheNextChange"]	300
 ["TestARunThatLeftWithNoMergeClosesEachCheckOfItsEarlierRun"]	300
 ["TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn"]	300
 ["TestARunWithNoPlanRowsWalksTodaysDefaultSteps"]	300
@@ -739,7 +739,6 @@
 ["TestASharedReportFollowsTheOfferOfTheTasksWorkingCopy"]	300
 ["TestASignOffBeforeAnotherStepAcceptsNothing"]	300
 ["TestASignOffNamesItsTask"]	300
-["TestASilentPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskWhoseLastStepPassedTheBound"]	300
 ["TestAStackRebasePastTheReviewSendsNothingBack"]	300
 ["TestAStaleCountRecoversAfterItsCountTransactionRollsBack"]	300
 ["TestAStaleLateCountIsDroppedWithALine"]	300
@@ -995,6 +994,7 @@
 ["TestAnUnknownChecksReadAgainKeepsSinceAcrossAFailedRead"]	300
 ["TestAnUnmergedCloseEndsAMergeWhoseFenceIsAnEarlierLingers"]	300
 ["TestAnUnplaceableChangesRequestIsNeitherToldNorRecorded"]	300
+["TestAnUnpromptedPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskOfItsPhase"]	300
 ["TestAnUnregisteredGatedStepLeavesTheMessageAndTheHoldAgreed"]	300
 ["TestAnUnreportedLastLookClosesTheCheckAsNotRun"]	300
 ["TestAnUnreportedLookNamesTheNextLookALookBoundOutAndItStarts"]	300
@@ -1020,7 +1020,6 @@
 ["TestCapturedApprovedReviewFlowsThroughConsumeToAccepting"]	300
 ["TestCapturedArtifactVersionAndApprovalFlowThroughConsume"]	300
 ["TestChangedStepListTakesHoldAtTheNextBoot"]	300
-["TestCheckLookEndedEndsASilentLook"]	300
 ["TestClearGenerationClearsTheEntryTaskAndLeavesTheEntry"]	300
 ["TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed"]	300
 ["TestClearGenerationClearsTheWaitTheArchitectsEntryKept"]	300
