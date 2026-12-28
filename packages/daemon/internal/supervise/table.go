@@ -254,6 +254,8 @@ type RequestReady struct {
 	Claim      claim.Token
 	Generation uint64
 	Session    string
+	Publish    func(context.Context, Claim) error
+	Accepted   func(context.Context, Claim)
 }
 
 type RequestEnd struct {
@@ -344,6 +346,7 @@ type RequestDeliver struct {
 	Branch               string
 	Phase                phase.Phase
 	Generation           uint64
+	ClaimGeneration      uint64
 	Entry                int64
 	Role                 claim.Role
 	PhaseAssignment      bool
