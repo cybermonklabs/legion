@@ -163,7 +163,7 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `Shift+P` | Pin or unpin the issue |
 | `t s` | Spec tab |
 | `t k` | Verification tab |
-| `t p` | Plan tab |
+| `t p` or `t e` | Plan tab |
 | `t c` | Conversation tab |
 | `t h` | Children tab |
 | `t a` | Artifacts tab |
