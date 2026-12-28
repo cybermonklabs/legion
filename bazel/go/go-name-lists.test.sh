@@ -327,6 +327,36 @@ print(package + ":daemon_test" in targets, package + ":daemon_shards_test" in ta
 PY
 ) || status=$?
 check "the ordinary target is present but the shard inventory target is not" "$(is "$status:$out" '0:True False')"
+
+echo "case: a wrapper's --test names the one test its inner runs, unless the inner's own -test.run replaces it"
+inner='$(rootpath :daemon_test_inner)'
+named_rules() {
+  local name=$1
+  shift
+  rule "$pkg:daemon_${name}_test" sh_test - - "$pkg:daemon_test_inner" "$@"
+  RULE_TEST="$pkg:daemon_${name}_service_run" rule "$pkg:daemon_${name}_service_test" service_test - - \
+    "$pkg:daemon_test_inner" "$@"
+  rule "$pkg:daemon_${name}_service_run" sh_test - manual "$pkg:daemon_test_inner"
+}
+extra="$(named_rules named --test TestA "$inner")
+$(named_rules both --test TestA "$inner" -test.run '^TestB$$')
+$(named_rules inners "$inner" --test TestC)
+$(named_rules twice --test TestA "$inner" --test TestC)"$'\n'
+graph "$work/named.jsonl"
+status=0
+out=$(cd "$root" && PYTHONPATH=bazel/go python3 - "$work/named.jsonl" "$pkg" <<'PY'
+import sys
+
+from go_name_lists import flag_value, go_tests
+
+graph, package = sys.argv[1:]
+targets = go_tests(graph)
+print(*(f"{name}{kind}={flag_value(targets[f'{package}:daemon_{name}{kind}_test'].args, '-test.run')}"
+        for name in ("named", "both", "inners", "twice") for kind in ("", "_service")))
+PY
+) || status=$?
+check "each reading of --test is the runner's" "$(is "$status:$out" \
+  '0:named=^TestA$ named_service=^TestA$ both=^TestB$ both_service=^TestB$ inners=None inners_service=None twice=^TestA$ twice_service=^TestA$')"
 extra=
 
 echo "case: the problems a run writes come back as they were written, whatever bytes they hold"

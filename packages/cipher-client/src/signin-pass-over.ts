@@ -3,7 +3,8 @@ import { errorClass } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { answerText } from "./answer-text";
 import { sessionProof } from "./dpop";
-import type { SignInFlow, SignInRecord } from "./signins";
+import { SettingError } from "./error-text";
+import { personNamed, type SignInFlow, type SignInRecord, signInNamed } from "./signins";
 import { BrokerTradeFailedError } from "./token-errors";
 
 export const ENROLLMENT_SELF_PATH = "/v1/enrollments/self";
@@ -32,13 +33,14 @@ export async function enrollmentEnded(
 ): Promise<boolean> {
   if (record.enrollment_id === "") return true;
   const url = withoutTrailingSlashes(holdUrlUserinfo(brokerUrl)) + ENROLLMENT_SELF_PATH;
-  const check = `ask the broker whether ${record.person}'s sign-in holds a live enrollment, since this machine cannot renew it (GET ${ENROLLMENT_SELF_PATH})`;
+  const check = `ask the broker whether ${signInNamed(record.person)} holds a live enrollment, since this machine cannot renew it (GET ${ENROLLMENT_SELF_PATH})`;
   const proof = sessionProof(
     record.box_key,
-    `${record.person}'s box key`,
+    `${personNamed(record.person)}'s box key`,
     record.enrollment_id,
     "GET",
-    url
+    url,
+    SettingError
   );
   const signals = [AbortSignal.timeout(ENROLLMENT_CHECK_MS), signal].filter(
     (one) => one !== undefined
