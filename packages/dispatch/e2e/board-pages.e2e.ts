@@ -220,6 +220,9 @@ for (const returnByChoice of [false, true]) {
     const chosen = returnByChoice ? last : next;
     await expect(chosen, "the held page lost the reader's keyboard choice").toBeFocused();
     await expect(chosen).toBeInViewport();
+    const row = triage.locator('li[data-window-row="WAIT-51"]');
+    await expect(row).toHaveAttribute("aria-posinset", "51");
+    await expect(row).toHaveAttribute("aria-setsize", "55");
     expect(further).toBe(1);
   });
 }

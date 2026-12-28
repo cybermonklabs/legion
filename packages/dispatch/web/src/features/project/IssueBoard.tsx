@@ -346,6 +346,8 @@ const BoardColumnView = memo(function BoardColumnView({
               if (issue === undefined) return null;
               return (
                 <li
+                  aria-posinset={index + 1}
+                  aria-setsize={column.total ?? -1}
                   data-index={index}
                   data-window-row={key}
                   inert={!inWindow}
@@ -945,11 +947,17 @@ export function IssueBoard({
       return handedOffTo(own.held, own.cell, own.from);
     };
     const claimFocus = (held: Element, scrolled: boolean) => {
+      const destination = boardCellKey(target.status, lane === undefined ? null : laneKey(lane));
+      // When a moved card unmounts, its old list can take focus before the new cell
+      // draws it. During rollback the old list is the one the move had reached.
+      const origin = cellOfCard(key);
+      const source = origin === null ? destination : boardCellKey(origin.status, origin.laneId);
+      const from = claim()?.cell ?? source;
       moveFocus.current = {
         asked: false,
         at: where(),
-        cell: boardCellKey(target.status, lane === undefined ? null : laneKey(lane)),
-        from: boardCellKey(target.status, lane === undefined ? null : laneKey(lane)),
+        cell: destination,
+        from,
         column: laneColumnSelector(target.status, lane === undefined ? null : laneKey(lane)),
         ended: false,
         held,
