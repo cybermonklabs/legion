@@ -553,7 +553,7 @@ func TestAReapersProjectReadNamesItsKnownSession(t *testing.T) {
 			}
 			if len(lines) == 1 {
 				line := lines[0]
-				unread, read := subject, "since"
+				unread, read := subject, "next"
 				if row.unreadEnd {
 					unread, read = query, "end"
 				}
