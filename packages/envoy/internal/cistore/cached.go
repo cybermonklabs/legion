@@ -54,7 +54,7 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 	switch {
 	case row.waiting:
 		row.readDues = readPlan(st)
-	case !row.ready && st.Webhook && readyButSuites(st):
+	case !row.ready && st.Webhook && readyButSuites(st) && st.Overflowed:
 		if dues := suiteEndPlan(st, verdictApp); dues != nil {
 			row.waiting, row.readDues = true, dues
 		}
