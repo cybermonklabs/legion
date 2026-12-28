@@ -265,14 +265,23 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
 ]
 
 # keep
+_HOLD_BOUNDS_PARTS = {
+    "dispatch_hold_bounds_requests_test": "TestAHoldIsAppliedWithinTheBound",
+    "dispatch_hold_bounds_pass_test": "TestAHoldIsAppliedWithinTheBoundByThePass",
+}
+
+# keep
+test_suite(
+    name = "dispatch_hold_bounds_test",
+    tests = [":" + name for name in _HOLD_BOUNDS_PARTS],
+)
+
+# keep
 _DISPATCH_TEST_PARTS = [
     dict(
-        cases = [
-            "TestAHoldIsAppliedWithinTheBound",
-            "TestAHoldIsAppliedWithinTheBoundByThePass",
-        ],
+        cases = [case],
         rule = dict(
-            name = "dispatch_hold_bounds_test",
+            name = name,
             size = "small",
             timeout = "short",
             of = "dispatch_test",
@@ -280,6 +289,7 @@ _DISPATCH_TEST_PARTS = [
             deadline = 60,
             env = {
                 "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
+                "GO_TEST_HOLD_BOUND_CASE": case,
             },
             services = ["postgres"],
             tags = [
@@ -289,6 +299,8 @@ _DISPATCH_TEST_PARTS = [
             x_defs = {"github.com/sjawhar/envoy/cmd/dispatch.holdBoundDivisorBuild": "16"},
         ),
     ),
+    for name, case in _HOLD_BOUNDS_PARTS.items()
+] + [
     dict(
         args = ["-test.parallel=1"],
         cases = [

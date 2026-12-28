@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const holdBoundDivisorEnv = "DISPATCH_TEST_HOLD_BOUND_DIVISOR"
@@ -108,6 +109,7 @@ func TestAHoldIsAppliedWithinTheBound(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := newBoundRow(t, scale)
+			defer reportBoundCleanup(t)
 			r := newBoundRig(t, scale)
 			p := boundCredentials(r, tc.email)
 			reads := boundReads(r, p)
@@ -167,6 +169,7 @@ func TestAHoldIsAppliedWithinTheBoundByThePass(t *testing.T) {
 
 func testHoldBoundCompiledDefaultSweep(t *testing.T, scale clock.DurationScale) {
 	newBoundRow(t, scale)
+	defer reportBoundCleanup(t)
 	google := newProcessGoogle(t)
 	broker := newBrokerStandIn(t)
 	database := storetest.Open(t)
@@ -203,6 +206,7 @@ func testHoldBoundCompiledDefaultSweep(t *testing.T, scale clock.DurationScale) 
 
 func testHoldBoundWorstSchedule(t *testing.T, scale clock.DurationScale) {
 	verdict := newBoundRow(t, scale)
+	defer reportBoundCleanup(t)
 	r := newBoundRig(t, scale)
 	ada := boundCredentials(r, rigAda)
 	var ahead, signedOut []string
@@ -855,6 +859,17 @@ func newBoundRow(t *testing.T, scale clock.DurationScale) *boundRow {
 	row := &boundRow{t: t, scale: scale}
 	t.Cleanup(row.verdict)
 	return row
+}
+
+func reportBoundCleanup(t *testing.T) {
+	// Register after the row body so this runs before the fixture's other cleanups.
+	t.Cleanup(func() {
+		now := time.Now()
+		if giveUp, bounded := testwait.GiveUpAt(t); bounded {
+			fmt.Printf("BOUND ROW CLEANUP: %s started=%s give_up=%s margin_ns=%d\n",
+				t.Name(), now.UTC().Format(time.RFC3339Nano), giveUp.UTC().Format(time.RFC3339Nano), giveUp.Sub(now).Nanoseconds())
+		}
+	})
 }
 
 func (r *boundRow) inconclusive(reasons []string) {
