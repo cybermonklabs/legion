@@ -31,8 +31,4 @@ compare() {
 }
 
 list_checkers '@@SDK_VET@@' "$tmp/cmd-vet"
-
-status=0
-compare '@@NOGO_RACE@@' "$tmp/cmd-vet" || status=1
-compare '@@NOGO@@' "$tmp/cmd-vet" || status=1
-exit "$status"
+compare '@@NOGO@@' "$tmp/cmd-vet"
