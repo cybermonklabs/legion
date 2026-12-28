@@ -13,7 +13,9 @@
         "link",
         "claim",
         "create_plain",
-        "document"
+        "document",
+        "text",
+        "send"
       ],
       "type": "string"
     },
@@ -42,6 +44,13 @@
       ]
     },
     "reason": {
+      "type": "string"
+    },
+    "result": {
+      "enum": [
+        "undone",
+        "sent_not_undone"
+      ],
       "type": "string"
     },
     "row": {

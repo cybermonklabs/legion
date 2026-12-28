@@ -7,7 +7,8 @@ import (
 )
 
 // WriteClass identifies what a plan row changes. CreatePlain creates an issue
-// without an initial document or message.
+// without an initial document or message. Text posts words or sets the state of
+// a post, an ask, a document or another record; Send delivers a message to an agent.
 type WriteClass string
 
 const (
@@ -16,6 +17,8 @@ const (
 	Claim        WriteClass = "claim"
 	CreatePlain  WriteClass = "create_plain"
 	DocumentEdit WriteClass = "document"
+	Text         WriteClass = "text"
+	Send         WriteClass = "send"
 )
 
 // UndoKind identifies the recorded way to reverse a write, if any.
