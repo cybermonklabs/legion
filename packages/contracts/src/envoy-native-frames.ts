@@ -52,8 +52,9 @@ export const ORIGIN_PROJECT_HEADER = "Envoy-Origin-Project";
 export const MAILBOX_STREAM_ID_HEADER = "Envoy-Mailbox-Stream-Id";
 export const SOURCE_STREAM_ID_HEADER = "Envoy-Source-Stream-Id";
 export const SOURCE_SEQ_HEADER = "Envoy-Source-Seq";
-/** The decoder refuses every frame that carries this header. */
-export const FRAME_FORBIDDEN_HEADER = "Envoy-Role-Predecessor";
+/** No frame has this header, `GAP_SEQ_HEADER`, `GAP_FROM_HEADER` or `GAP_THROUGH_HEADER`. The decoder
+ *  refuses each by its name, since it passes over an `Envoy-` header that it does not know. */
+export const ROLE_PREDECESSOR_HEADER = "Envoy-Role-Predecessor";
 export const FRAME_HEADER = "Envoy-Frame";
 export const FRAME_REQUEST_HEADER = "Envoy-Frame-Request";
 export const MARKER_HEADER = "Envoy-Marker";
@@ -750,7 +751,7 @@ const ITEM_HEADERS = [
   SOURCE_STREAM_ID_HEADER,
   SOURCE_SEQ_HEADER,
   SESSION_CONTEXTS_HEADER,
-  FRAME_FORBIDDEN_HEADER,
+  ROLE_PREDECESSOR_HEADER,
   MARKER_HEADER,
   ...GAP_HEADERS,
 ];
@@ -919,7 +920,7 @@ function decode(headers: NativeHeaders, body: Uint8Array): NativeFrame {
   const catchupRequestId = catchup
     ? requiredValue(map, FRAME_REQUEST_HEADER, isRandomId)
     : undefined;
-  forbid(map, [FRAME_FORBIDDEN_HEADER]);
+  forbid(map, [ROLE_PREDECESSOR_HEADER]);
   let gapBefore: FrameGap | undefined;
   let item: FrameItem;
   if (catchup && map.get(GAP_KIND_HEADER) === "withheld") {
@@ -966,7 +967,6 @@ export interface StoredCopy {
 }
 
 export interface ServiceFrameInput {
-  readonly kind: "catchup";
   readonly stored: StoredCopy;
   readonly readStreamId: string;
   readonly requestId: string;
@@ -989,7 +989,7 @@ export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeH
       [NATS_TIME_STAMP_HEADER, formatNatsTimeStamp(input.stored.storedAtNs)],
       [NATS_LAST_SEQUENCE_HEADER, formatSequence(input.lastSequence)],
       [MAILBOX_STREAM_ID_HEADER, input.readStreamId],
-      [FRAME_HEADER, input.kind],
+      [FRAME_HEADER, "catchup"],
       [FRAME_REQUEST_HEADER, input.requestId],
     ];
     if (withheld) {

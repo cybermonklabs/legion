@@ -43,7 +43,8 @@ const (
 const MailboxStream = "ENVOY_MAILBOXES"
 
 // The headers of native mailbox copies and of the frames a client takes them in (header.go,
-// frame.go). DecodeFrame refuses every frame that carries HeaderFrameForbidden.
+// frame.go). No frame has HeaderRolePredecessor, HeaderGapSeq, HeaderGapFrom or HeaderGapThrough:
+// DecodeFrame refuses each by its name, since it passes over an Envoy- header that it does not know.
 const (
 	HeaderNatsStream                             = "Nats-Stream"
 	HeaderNatsSubject                            = "Nats-Subject"
@@ -60,7 +61,7 @@ const (
 	HeaderMailboxStreamID                        = "Envoy-Mailbox-Stream-Id"
 	HeaderSourceStreamID                         = "Envoy-Source-Stream-Id"
 	HeaderSourceSeq                              = "Envoy-Source-Seq"
-	HeaderFrameForbidden                         = "Envoy-Role-Predecessor"
+	HeaderRolePredecessor                        = "Envoy-Role-Predecessor"
 	HeaderFrame                                  = "Envoy-Frame"
 	HeaderFrameRequest                           = "Envoy-Frame-Request"
 	HeaderMarker                                 = "Envoy-Marker"

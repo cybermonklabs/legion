@@ -47,7 +47,6 @@ import {
   FANOUT_COPY_HEADER_BASE_BYTES,
   FANOUT_COPY_TTL,
   FANOUT_MSG_ID_PREFIX,
-  FRAME_FORBIDDEN_HEADER,
   FRAME_HEADER,
   FRAME_ITEM_TYPES,
   FRAME_KINDS,
@@ -84,6 +83,7 @@ import {
   ROLE_COPY_HEADER_MAX_BYTES,
   ROLE_COPY_MSG_ID_PREFIX,
   ROLE_COPY_TTL,
+  ROLE_PREDECESSOR_HEADER,
   SESSION_CONTEXTS_HEADER,
   SESSION_CONTEXTS_MAX_IDS,
   SESSION_CONTEXTS_SEPARATOR,
@@ -172,7 +172,7 @@ const (
 const MailboxStream = ${JSON.stringify(ENVOY_MAILBOXES_STREAM)}
 
 ${constBlock(
-  "// The headers of native mailbox copies and of the frames a client takes them in (header.go,\n// frame.go). DecodeFrame refuses every frame that carries HeaderFrameForbidden.",
+  "// The headers of native mailbox copies and of the frames a client takes them in (header.go,\n// frame.go). No frame has HeaderRolePredecessor, HeaderGapSeq, HeaderGapFrom or HeaderGapThrough:\n// DecodeFrame refuses each by its name, since it passes over an Envoy- header that it does not know.",
   [
     ["HeaderNatsStream", NATS_STREAM_HEADER],
     ["HeaderNatsSubject", NATS_SUBJECT_HEADER],
@@ -192,7 +192,7 @@ ${constBlock(
     ["HeaderMailboxStreamID", MAILBOX_STREAM_ID_HEADER],
     ["HeaderSourceStreamID", SOURCE_STREAM_ID_HEADER],
     ["HeaderSourceSeq", SOURCE_SEQ_HEADER],
-    ["HeaderFrameForbidden", FRAME_FORBIDDEN_HEADER],
+    ["HeaderRolePredecessor", ROLE_PREDECESSOR_HEADER],
     ["HeaderFrame", FRAME_HEADER],
     ["HeaderFrameRequest", FRAME_REQUEST_HEADER],
     ["HeaderMarker", MARKER_HEADER],

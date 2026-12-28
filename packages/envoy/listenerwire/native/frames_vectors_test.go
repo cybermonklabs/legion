@@ -24,7 +24,6 @@ type frameRefusal struct {
 type buildVector struct {
 	Name  string `json:"name"`
 	Input struct {
-		Kind   string `json:"kind"`
 		Stored struct {
 			Subject    string      `json:"subject"`
 			Sequence   uint64      `json:"sequence,string"`
@@ -44,7 +43,6 @@ type buildVector struct {
 func (v buildVector) serviceFrame() native.ServiceFrame {
 	in := v.Input
 	return native.ServiceFrame{
-		Kind: in.Kind,
 		Stored: native.StoredCopy{
 			Subject:  in.Stored.Subject,
 			Sequence: in.Stored.Sequence,
@@ -395,7 +393,6 @@ func TestWithheldGapItemVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	largest, err := native.BuildServiceFrame(native.ServiceFrame{
-		Kind:         native.FrameKindCatchup,
 		Stored:       native.StoredCopy{Subject: mailbox, Sequence: math.MaxUint64, StoredAt: time.Unix(0, math.MaxInt64)},
 		ReadStreamID: strings.Repeat("s", native.StreamIDMaxBytes),
 		RequestID:    strings.Repeat("b", 32),

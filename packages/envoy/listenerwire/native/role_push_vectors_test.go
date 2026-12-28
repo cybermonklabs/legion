@@ -26,6 +26,16 @@ func TestRolePushVectors(t *testing.T) {
 			Splice  *byteSplice `json:"splice"`
 			Reason  string      `json:"reason"`
 		} `json:"refusals"`
+		SessionFrames []struct {
+			Name    string      `json:"name"`
+			Headers [][2]string `json:"headers"`
+			Body    string      `json:"body"`
+			Item    string      `json:"item"`
+			Push    struct {
+				Role        string `json:"role"`
+				HolderEpoch uint64 `json:"holder_epoch"`
+			} `json:"push"`
+		} `json:"session_frames"`
 	}
 	readVectors(t, "role-push", &vectors)
 	atLeast(t, "role pushes", len(vectors.Pushes), 6)
@@ -42,6 +52,22 @@ func TestRolePushVectors(t *testing.T) {
 			}
 			if got, err := native.EncodeRolePush(want); err != nil || string(got) != text {
 				t.Fatalf("EncodeRolePush = %s (%v), want %s", got, err, text)
+			}
+		})
+	}
+	atLeast(t, "session frames that read as a push", len(vectors.SessionFrames), 1)
+	for _, vector := range vectors.SessionFrames {
+		t.Run(vector.Name, func(t *testing.T) {
+			headers := headersOf(vector.Headers).Map()
+			if frame, err := native.DecodeFrame(headers, []byte(vector.Body)); err != nil || frame.Item.Type != vector.Item {
+				t.Fatalf("DecodeFrame = %+v (%v), want a frame that holds a %s", frame, err, vector.Item)
+			}
+			want := native.RolePush{Role: vector.Push.Role, HolderEpoch: vector.Push.HolderEpoch}
+			if got, err := native.DecodeRolePush([]byte(vector.Body)); err != nil || got != want {
+				t.Fatalf("DecodeRolePush = %+v (%v), want %+v", got, err, want)
+			}
+			if len(headers[native.HeaderNatsStream]) != 1 {
+				t.Fatalf("the frame's headers %v lack %s", headers, native.HeaderNatsStream)
 			}
 		})
 	}

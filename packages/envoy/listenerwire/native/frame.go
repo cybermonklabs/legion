@@ -21,8 +21,8 @@ type Frame struct {
 	Kind             string    `json:"kind"`
 	Mailbox          string    `json:"mailbox"`
 	Subject          string    `json:"subject"`
-	MailboxSession   string    `json:"mailbox_session,omitempty"`
-	MailboxContext   string    `json:"mailbox_context,omitempty"`
+	MailboxSession   string    `json:"mailbox_session"`
+	MailboxContext   string    `json:"mailbox_context"`
 	Sequence         uint64    `json:"sequence,string"`
 	StoredAtNs       int64     `json:"stored_at_ns,string"`
 	LastSequence     uint64    `json:"last_sequence,string"`
@@ -53,9 +53,9 @@ type FrameCopy struct {
 	PublicationDigest string   `json:"publication_digest"`
 	OriginSubject     string   `json:"origin_subject"`
 	OriginProject     string   `json:"origin_project"`
-	SourceStreamID    string   `json:"source_stream_id,omitempty"`
-	SourceSeq         *uint64  `json:"source_seq,omitempty,string"`
-	SessionContexts   []string `json:"session_contexts,omitempty"`
+	SourceStreamID    string   `json:"source_stream_id"`
+	SourceSeq         *uint64  `json:"source_seq,string"`
+	SessionContexts   []string `json:"session_contexts"`
 }
 
 type FrameGap struct {
@@ -89,7 +89,7 @@ var (
 		HeaderSourceStreamID,
 		HeaderSourceSeq,
 		HeaderSessionContexts,
-		HeaderFrameForbidden,
+		HeaderRolePredecessor,
 		HeaderMarker,
 	}, gapHeaders...)
 	withheldForbidden            = slices.DeleteFunc(slices.Clone(itemHeaders), func(name string) bool { return name == HeaderGapKind })
@@ -401,7 +401,7 @@ func (r *frameReader) frame(body []byte) (Frame, error) {
 			return f, err
 		}
 	}
-	if err := r.forbid(HeaderFrameForbidden); err != nil {
+	if err := r.forbid(HeaderRolePredecessor); err != nil {
 		return f, err
 	}
 	if catchup && r.headers[HeaderGapKind] == GapKindWithheld {
@@ -442,7 +442,6 @@ type StoredCopy struct {
 }
 
 type ServiceFrame struct {
-	Kind         string
 	Stored       StoredCopy
 	ReadStreamID string
 	RequestID    string
@@ -452,9 +451,6 @@ type ServiceFrame struct {
 }
 
 func BuildServiceFrame(in ServiceFrame) (Headers, error) {
-	if in.Kind != FrameKindCatchup {
-		return nil, fmt.Errorf("native: %q is no service frame kind", in.Kind)
-	}
 	stored, err := newFrameReader(in.Stored.Headers)
 	if err != nil {
 		return nil, err
@@ -472,7 +468,7 @@ func BuildServiceFrame(in ServiceFrame) (Headers, error) {
 		HeaderField{HeaderNatsTimeStamp, stamp},
 		HeaderField{HeaderNatsLastSequence, FormatSequence(in.LastSequence)},
 		HeaderField{HeaderMailboxStreamID, in.ReadStreamID},
-		HeaderField{HeaderFrame, in.Kind},
+		HeaderField{HeaderFrame, FrameKindCatchup},
 		HeaderField{HeaderFrameRequest, in.RequestID},
 	)
 	if in.Withheld {

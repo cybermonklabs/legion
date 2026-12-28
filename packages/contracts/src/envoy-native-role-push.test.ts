@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import vectors from "../fixtures/envoy-native/role-push.json";
+import { decodeFrame, NATS_STREAM_HEADER } from "./envoy-native-frames";
 import { decodeRolePush, encodeRolePush } from "./envoy-native-role-push";
 import { ENVOY_ROLE_MAX_BYTES, isRole, roleMailboxSubject } from "./envoy-native-subjects";
 import { textBytes } from "./envoy-native-text";
@@ -34,6 +35,21 @@ describe("TestRolePushVectors", () => {
     test(`refuses ${vector.name}`, () => {
       const body = vectorBody(vector.encoded, vector.splice);
       expect(refusalOf(() => decodeRolePush(body))).toEndWith(vector.reason ?? "");
+    });
+  }
+
+  for (const vector of vectors.session_frames as {
+    name: string;
+    headers: [string, string][];
+    body: string;
+    item: string;
+    push: { role: string; holder_epoch: number };
+  }[]) {
+    test(`${vector.name}, and Nats-Stream alone tells it apart`, () => {
+      const frame = decodeFrame(vector.headers, textBytes(vector.body));
+      expect(frame.ok && frame.value.item.type).toBe(vector.item);
+      expect(decodeRolePush(vector.body)).toEqual(vector.push);
+      expect(vector.headers.map(([name]) => name)).toContain(NATS_STREAM_HEADER);
     });
   }
 

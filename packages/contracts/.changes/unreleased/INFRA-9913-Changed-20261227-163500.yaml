@@ -9,6 +9,7 @@ body: |-
   catch-up (`RoleCatchupRequest`, `RoleCatchupAnswer`, their codecs, the request kind `role` and
   `roleMailboxes`) are removed. No released program sends or reads them. Every session frame keeps
   its form, and `decodeFrame` still refuses `Envoy-Role-Predecessor`.
+  `ServiceFrameInput` has no `kind`, since each frame that `buildServiceFrame` makes is a catch-up frame.
   A role copy no longer carries `Envoy-Role-Predecessor`: `buildRoleCopyHeader` takes
   `expectedLastSubjectSequence` in place of `predecessor`, and `ROLE_COPY_HEADER_MAX_BYTES` is 4,450.
   `serviceFrameHeaderMaxBytes` is now a session frame's bound at every context cap: 6,832 bytes at a

@@ -3,7 +3,6 @@
     {
       "name": "a catch-up frame of a session copy, stamped with the read stream's identity rather than the copy's",
       "input": {
-        "kind": "catchup",
         "stored": {
           "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
           "sequence": "42",
@@ -64,7 +63,6 @@
     {
       "name": "a catch-up frame of a stored copy carrying a header the contract does not name and its publish's Nats- headers, which it does not carry",
       "input": {
-        "kind": "catchup",
         "stored": {
           "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
           "sequence": "42",
@@ -126,7 +124,6 @@
     {
       "name": "a catch-up frame of a registration marker",
       "input": {
-        "kind": "catchup",
         "stored": {
           "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
           "sequence": "43",
@@ -163,7 +160,6 @@
     {
       "name": "a catch-up frame of a rebuild_complete marker",
       "input": {
-        "kind": "catchup",
         "stored": {
           "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
           "sequence": "44",
@@ -196,7 +192,6 @@
     {
       "name": "a catch-up frame of a session retention gap marker",
       "input": {
-        "kind": "catchup",
         "stored": {
           "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
           "sequence": "45",
@@ -231,7 +226,6 @@
     {
       "name": "the largest catch-up frame of a session copy, its Envoy-Session-Contexts at a context cap of 1",
       "input": {
-        "kind": "catchup",
         "stored": {
           "subject": "notifications.envoy.mailbox.session.sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
           "sequence": "18446744073709551615",
@@ -316,7 +310,6 @@
     {
       "name": "a catch-up frame of a session copy carrying Envoy-Session-Contexts, which it carries unchanged",
       "input": {
-        "kind": "catchup",
         "stored": {
           "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
           "sequence": "42",
@@ -377,7 +370,6 @@
     {
       "name": "the largest catch-up frame of a session copy, its Envoy-Session-Contexts at a context cap of 64",
       "input": {
-        "kind": "catchup",
         "stored": {
           "subject": "notifications.envoy.mailbox.session.sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
           "sequence": "18446744073709551615",
@@ -462,7 +454,6 @@
     {
       "name": "a catch-up frame of the first session copy a read returns above accounted_seq, carrying the read's retention gap",
       "input": {
-        "kind": "catchup",
         "stored": {
           "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
           "sequence": "42",
@@ -526,7 +517,6 @@
     {
       "name": "a retention gap on a catch-up frame of a registration marker",
       "input": {
-        "kind": "catchup",
         "stored": {
           "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
           "sequence": "43",
@@ -552,7 +542,6 @@
     {
       "name": "a retention gap on a catch-up frame of a stored session copy that carries Envoy-Gap-Kind",
       "input": {
-        "kind": "catchup",
         "stored": {
           "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
           "sequence": "42",
@@ -594,7 +583,6 @@
     {
       "name": "a catch-up frame of a context_unknown gap marker, carrying its context and its loss",
       "input": {
-        "kind": "catchup",
         "stored": {
           "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
           "sequence": "47",
@@ -640,7 +628,6 @@
     {
       "name": "a catch-up frame of a role copy, which no frame holds",
       "input": {
-        "kind": "catchup",
         "stored": {
           "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
           "sequence": "31",
@@ -673,7 +660,6 @@
     {
       "name": "a catch-up frame of a stored session copy that carries Envoy-Role-Predecessor",
       "input": {
-        "kind": "catchup",
         "stored": {
           "subject": "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e",
           "sequence": "42",
@@ -5497,7 +5483,6 @@
     {
       "name": "the withheld gap that stands in the place of a copy of the context's own mailbox, at the withheld copy's sequence",
       "input": {
-        "kind": "catchup",
         "read_stream_id": "0123456789abcdef0123456789abcdef",
         "request_id": "5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21",
         "stored": {
@@ -5549,7 +5534,6 @@
     {
       "name": "a withheld gap in the place of a stored registration marker",
       "input": {
-        "kind": "catchup",
         "read_stream_id": "0123456789abcdef0123456789abcdef",
         "request_id": "5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21",
         "stored": {
@@ -5575,7 +5559,6 @@
     {
       "name": "a withheld gap in the place of a role copy",
       "input": {
-        "kind": "catchup",
         "read_stream_id": "0123456789abcdef0123456789abcdef",
         "request_id": "5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21",
         "stored": {
@@ -5610,7 +5593,6 @@
     {
       "name": "a withheld gap that also carries the read's retention gap",
       "input": {
-        "kind": "catchup",
         "read_stream_id": "0123456789abcdef0123456789abcdef",
         "request_id": "5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21",
         "stored": {

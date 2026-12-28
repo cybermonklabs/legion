@@ -88,7 +88,6 @@ func checkCatchupFrame(t *testing.T, v catchupFrameVector) native.Frame {
 	t.Helper()
 	in := v.Input
 	built, err := native.BuildServiceFrame(native.ServiceFrame{
-		Kind: native.FrameKindCatchup,
 		Stored: native.StoredCopy{
 			Subject: in.Stored.Subject, Sequence: in.Stored.Sequence,
 			StoredAt: time.Unix(0, in.Stored.StoredAtNs), Headers: headersOf(in.Stored.Headers).Map(),

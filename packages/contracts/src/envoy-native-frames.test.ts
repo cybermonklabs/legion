@@ -63,7 +63,6 @@ type StoredVector = { subject: string; sequence: string; stored_at_ns: string; h
 type BuildVector = {
   name: string;
   input: {
-    kind: "catchup";
     stored: StoredVector;
     read_stream_id: string;
     request_id: string;
@@ -200,7 +199,6 @@ function asVector(value: unknown): unknown {
 
 function serviceFrameInput({ input }: BuildVector): ServiceFrameInput {
   return {
-    kind: input.kind,
     stored: {
       subject: input.stored.subject,
       sequence: BigInt(input.stored.sequence),
@@ -562,7 +560,6 @@ describe("TestTheLargestContextUnknownMarkerFitsTheMailboxLimit", () => {
       republishedFrameMaxBytes(sourceLimit, 1)
     );
     const frame = buildServiceFrame({
-      kind: "catchup",
       stored: { subject: mailboxSubject, sequence, storedAtNs, headers },
       readStreamId: "s".repeat(64),
       requestId: "b".repeat(32),
@@ -691,7 +688,6 @@ describe("TestWithheldGapItemVectors", () => {
 
   test("the largest withheld gap keeps the service-frame header bound", () => {
     const frame = buildServiceFrame({
-      kind: "catchup",
       stored: {
         subject: sessionMailboxSubject(
           "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES),

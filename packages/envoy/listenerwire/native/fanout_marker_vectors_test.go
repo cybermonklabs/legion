@@ -370,7 +370,6 @@ func TestTheLargestContextUnknownMarkerFitsTheMailboxLimit(t *testing.T) {
 		t.Fatalf("the republished marker is %d bytes, past the republished frame bound %d (%v)", encodedSize(t, republished), bound, err)
 	}
 	service, err := native.BuildServiceFrame(native.ServiceFrame{
-		Kind:         native.FrameKindCatchup,
 		Stored:       native.StoredCopy{Subject: mailbox, Sequence: sequence, StoredAt: storedAt, Headers: headers.Map()},
 		ReadStreamID: strings.Repeat("s", native.StreamIDMaxBytes),
 		RequestID:    strings.Repeat("b", 32),

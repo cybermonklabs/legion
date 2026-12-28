@@ -150,7 +150,6 @@ function asVector(value: unknown): unknown {
 function checkFrame(vector: FrameVector) {
   const input = vector.input;
   const built = buildServiceFrame({
-    kind: "catchup",
     stored: {
       subject: input.stored.subject,
       sequence: BigInt(input.stored.sequence),

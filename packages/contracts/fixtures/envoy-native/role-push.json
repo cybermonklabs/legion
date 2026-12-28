@@ -1,5 +1,5 @@
 {
-  "description": "The push that tells a role's holder that mail waits (src/envoy-native-role-push.ts and native's role_push.go): pushes, each with the push that its text decodes to, and refusals. The encoder writes a push's text again, or its canonical where it has one. A refusal's splice puts raw bytes, which a JSON string cannot hold, in place of the first of its at, and its reason, where it has one, ends each decoder's refusal.",
+  "description": "The push that tells a role's holder that mail waits (src/envoy-native-role-push.ts and native's role_push.go): pushes, each with the push that its text decodes to, and refusals. The encoder writes a push's text again, or its canonical where it has one. A refusal's splice puts raw bytes, which a JSON string cannot hold, in place of the first of its at, and its reason, where it has one, ends each decoder's refusal. session_frames are frames of a session's mail whose body the push reader takes for a push, so Nats-Stream alone tells the two apart.",
   "pushes": [
     {
       "name": "a push names a role and its holder's epoch",
@@ -159,6 +159,44 @@
     {
       "name": "a text that is no JSON",
       "encoded": "mail"
+    }
+  ],
+  "session_frames": [
+    {
+      "name": "a session's mail whose body reads as a push",
+      "headers": [
+        ["Nats-TTL", "72h"],
+        [
+          "Nats-Msg-Id",
+          "envoy-fanout:7ed724dd6d991acd16de7f6d6b685e549314a0212cc59f8d69506fc98758a967"
+        ],
+        ["Nats-Expected-Last-Subject-Sequence", "12"],
+        ["Nats-Expected-Last-Subject-Sequence-Subject", "notifications.envoy.mailbox.fence.3"],
+        [
+          "Envoy-Publication-Digest",
+          "3ccff9d6d7701045749915dd42fdefa3001e8a941677629419c11759ce124467"
+        ],
+        ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
+        ["Envoy-Origin-Project", "INFRA"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Source-Stream-Id", "src-1"],
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "42"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.1234Z"],
+        ["Nats-Last-Sequence", "39"]
+      ],
+      "body": "{\"event_id\":\"evt-1\",\"source\":\"agent\",\"source_event_id\":\"src-evt-1\",\"topic\":\"notifications.agent.INFRA.ses_a\",\"dedupe_key\":\"pub-1\",\"issued_at\":1798387200000,\"payload_summary\":\"a summary\",\"trace_id\":\"trace-1\",\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"holder_epoch\":7}",
+      "item": "copy",
+      "push": { "role": "legion-acme-acme-12-architect", "holder_epoch": 7 }
     }
   ]
 }

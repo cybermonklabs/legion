@@ -7,7 +7,9 @@ export const ROLE_PUSH_PROTOCOL = 1;
 /**
  * Tells the holder of a role that the role's mailbox holds mail. The holder reads the mailbox and
  * ignores a push for an epoch that it does not hold. A push is the body of a message with no
- * header on the session's live subject; a frame on that subject always has `Nats-Stream`.
+ * header on the session's live subject, where a frame always has `Nats-Stream`. That header alone
+ * tells the two apart: a message that has it is a frame, also where `decodeFrame` refuses it, and
+ * never goes to `decodeRolePush`, which sees the body alone and can read a session's mail as a push.
  */
 export interface RolePush {
   readonly role: string;
