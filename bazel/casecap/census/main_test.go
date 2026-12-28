@@ -83,7 +83,7 @@ func TestCollectExactTagWithTesthooks(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := collect(request{
+			got, _, err := collect(request{
 				Label:    "//fixture:tagged_test",
 				Files:    files,
 				Tags:     tc.tags,
