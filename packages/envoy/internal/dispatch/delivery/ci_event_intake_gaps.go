@@ -379,6 +379,9 @@ func recordCIPurgeLoss(ctx context.Context, tx pgx.Tx, epoch int64, from, throug
 	if marked == 0 {
 		return false, nil
 	}
+	if from > 0 {
+		return true, nil
+	}
 	return true, cievents.MarkOpenHeadsOwed(ctx, tx)
 }
 
