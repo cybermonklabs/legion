@@ -794,9 +794,10 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		arguments = append(arguments, login)
 	}
 	_, atCut := asof.CutFrom(r.Context())
+	deadline := time.Now().Add(s.issueStreamBound())
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); onePriority && s.servesPriorityPage(r.Context()) {
 		if page == nil {
-			s.streamIssues(w, r, priorityListings.keys, []any{priority, open}, false, nil)
+			s.streamIssues(w, r, deadline, priorityListings.keys, []any{priority, open}, false, nil)
 			return
 		}
 		s.listPriorityPage(w, r, priority, open, page)
@@ -818,16 +819,23 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 		texts = rankProjectListingsV1
 	}
 	read := texts.now.pick(pinned)
+	streamed := page == nil && !atCut
 	var roster *routeRoster
 	if routeStatus != "" {
-		judged, argument, ok := s.routeStatusRoster(w, r, routeStatus, read, arguments)
+		bounded := r
+		if streamed {
+			ctx, cancel := context.WithDeadline(r.Context(), deadline)
+			defer cancel()
+			bounded = r.WithContext(ctx)
+		}
+		judged, argument, ok := s.routeStatusRoster(w, bounded, routeStatus, read, arguments)
 		if !ok {
 			return
 		}
 		read, roster, arguments = texts.routed.pick(pinned), &judged, append(arguments, argument)
 	}
-	if page == nil && !atCut {
-		s.streamIssues(w, r, read.keys, arguments, moved, roster)
+	if streamed {
+		s.streamIssues(w, r, deadline, read.keys, arguments, moved, roster)
 		return
 	}
 	var issues []displaymodel.IssueSummary

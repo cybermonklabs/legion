@@ -30,6 +30,8 @@ const (
 	issueStreamCursor       = "issue_list_stream"
 )
 
+const issueStreamPlanSettings = `set_config('cursor_tuple_fraction', '1', true), set_config('work_mem', '` + issueStreamWorkMem + `', true), set_config('plan_cache_mode', 'force_custom_plan', true), ` + preferIndexReads
+
 type issueStream struct {
 	s                      *server
 	w                      http.ResponseWriter
@@ -50,10 +52,12 @@ type issueStream struct {
 	written                int
 }
 
-func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing string, arguments []any, moved bool, roster *routeRoster) {
+func (s *server) issueStreamBound() time.Duration {
+	return cmp.Or(s.deps.IssueStreamBound, DefaultIssueStreamBound)
+}
+
+func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, deadline time.Time, listing string, arguments []any, moved bool, roster *routeRoster) {
 	line := accesslog.StartStream(r.Context())
-	bound := cmp.Or(s.deps.IssueStreamBound, DefaultIssueStreamBound)
-	deadline := time.Now().Add(bound)
 	if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
 		slog.Warn("dispatch: a streamed issue listing could not set its connection's write deadline", "error", err)
 	}
@@ -68,7 +72,7 @@ func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, listing st
 	stream := &issueStream{
 		s: s, w: w, r: r, line: line, listing: listing, arguments: arguments, reader: newIssueBlock(moved), roster: *roster, now: s.clock().Now(),
 	}
-	if cause, err := stream.run(ctx, bound); err != nil {
+	if cause, err := stream.run(ctx, s.issueStreamBound()); err != nil {
 		stream.fail(ctx, cause, err)
 	}
 }
@@ -89,7 +93,7 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 	first := max(cmp.Or(stream.s.issueStreamBlockSize, defaultIssueStreamBlockSize), cmp.Or(stream.s.issueStreamBlockCap, defaultIssueStreamBlockCap))
 	if err := read.begin(ctx, func(batch *pgx.Batch) {
 		store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
-			"select set_config('cursor_tuple_fraction', '1', true), set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), set_config('work_mem', '"+issueStreamWorkMem+"', true), set_config('plan_cache_mode', 'force_custom_plan', true), "+preferIndexReads,
+			"select set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), "+issueStreamPlanSettings,
 			fmt.Sprintf("%dms", wholeMilliseconds(statementBound)), fmt.Sprintf("%dms", wholeMilliseconds(bound)))
 		store.QueueExec(batch, "declare the cursor of a streamed issue listing",
 			"declare "+issueStreamCursor+" no scroll cursor for "+stream.listing, stream.arguments...)

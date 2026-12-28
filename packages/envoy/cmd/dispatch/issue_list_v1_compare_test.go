@@ -962,10 +962,10 @@ func TestTheV1RawByteComparisonRejectsAOneNanosecondClockChange(t *testing.T) {
 // Then it writes in the database each stored state the listing refuses while it resolves a row,
 // a parent chain past refs.IssueDepthCap and a claim that does not decode as an actor, once with
 // the row in the first block of the unpaged listing and once after it (v1RefusedRows): in the
-// first block the head answers the base's 500 with the same bytes; after it, the one difference
-// the run allows, the head's 200 body ends early and its request line reads aborted=true and
-// stream_end=database, while the base answers 500 or, where it streams the listing too, cuts its
-// own body in the same way.
+// first block, and anywhere in a listing of one block, the head answers the base's 500 with the same
+// bytes; after it, the one difference the run allows, the head's 200 body ends early and its request
+// line reads aborted=true and stream_end=database, while the base answers 500 or, where it streams
+// the listing too, cuts its own body in the same way.
 //
 // A reader who does not see one project reads the lists and a page of each beside the base, and no
 // answer names an issue of that project as a parent or as the source of a priority.
@@ -1548,7 +1548,11 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 	}
 
 	reads := every.readsAt("")
-	if first {
+	if inOneBlock := len(listed) < blocks.largest; first || inOneBlock {
+		where := fmt.Sprintf("in the first block of %d rows", blocks.first)
+		if !first {
+			where = fmt.Sprintf("at the end of a list of one block, %d rows", len(listed))
+		}
 		var tally v1Tally
 		tally.expected = len(reads)
 		for _, read := range reads {
@@ -1558,7 +1562,7 @@ func compareV1Refused(t *testing.T, pair *v1Pair, database *store.Store, row v1R
 				t.Errorf("%s: the base answered %d, want its 500 for the row %s", read.name, c.base.status, refused)
 			}
 		}
-		tally.report(t, fmt.Sprintf("%s at %s, in the first block of %d rows", row.name, refused, blocks.first))
+		tally.report(t, fmt.Sprintf("%s at %s, %s", row.name, refused, where))
 		return
 	}
 
