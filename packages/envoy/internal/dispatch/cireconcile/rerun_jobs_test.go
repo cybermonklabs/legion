@@ -473,16 +473,26 @@ func TestARerunSettlesOnceGitHubListsItsJobsAgain(t *testing.T) {
 			h.wantRerunSettled(settlements, 10*time.Minute, 2, 0, 2)
 		})
 	})
-	t.Run("a rate limit", func(t *testing.T) {
+	t.Run("two rate limits in a row", func(t *testing.T) {
 		t.Parallel()
 		eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
 			h.github.rateLimitNext(rerunJobsPath)
+			h.github.rateLimitNext(rerunJobsPath)
 			h.rerunListed(rerunFailedJobs("success"))
 			h.rerunDelivered(rerunFailedJobs("success"))
-			h.wantRerunHeld(settlements, rerunSettlesIn)
-			if asked := h.readRequests(); len(asked) != 1 {
-				t.Fatalf("%d read requests wait for the limit's end, want 1", len(asked))
+			for limit := 1; limit <= 2; limit++ {
+				h.wantRerunHeld(settlements, rerunSettlesIn)
+				if asked := h.readRequests(); len(asked) != 1 {
+					t.Fatalf("%d read requests wait for the end of limit %d, want 1", len(asked), limit)
+				}
+				if listed := h.github.countPath(rerunJobsPath); listed != limit {
+					t.Fatalf("GitHub was asked for the run's jobs %d times by limit %d, want %d", listed, limit, limit)
+				}
+				if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
+					t.Fatalf("end rate limit %d: %v", limit, err)
+				}
 			}
+			h.wantRerunSettled(settlements, 3*time.Minute, 2, 0, 2)
 		})
 	})
 	for _, status := range []int{http.StatusForbidden, http.StatusNotFound} {
