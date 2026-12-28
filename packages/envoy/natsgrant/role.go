@@ -74,7 +74,16 @@ func RoleSession(sessionID, contextID string) (Permissions, error) {
 	if err != nil {
 		return Permissions{}, err
 	}
-	grant.Subscribe = append(grant.Subscribe, live)
+	heartbeat, err := native.SessionServiceSubject(native.HeartbeatVerb, sessionID, contextID)
+	if err != nil {
+		return Permissions{}, err
+	}
+	replies, err := native.SessionReplyPrefix(sessionID, contextID)
+	if err != nil {
+		return Permissions{}, err
+	}
+	grant.Publish = append(grant.Publish, heartbeat)
+	grant.Subscribe = append(grant.Subscribe, live, replies+".catchup.>")
 	return grant, nil
 }
 
