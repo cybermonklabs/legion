@@ -5812,12 +5812,8 @@ function installAgentStream(
   });
   later.agentStreamWork = agentStreamWork;
   const subagentEvents = [
-    pi.events?.on(SUBAGENT_LIFECYCLE, (data) => {
-      if (!vars.shuttingDown && vars.sessionID !== "") agentStreamWork.lifecycle(data);
-    }),
-    pi.events?.on(SUBAGENT_PROGRESS, (data) => {
-      if (!vars.shuttingDown && vars.sessionID !== "") agentStreamWork.progress(data);
-    }),
+    pi.events?.on(SUBAGENT_LIFECYCLE, (data) => agentStreamWork.lifecycle(data)),
+    pi.events?.on(SUBAGENT_PROGRESS, (data) => agentStreamWork.progress(data)),
   ];
   const stopAgentStreamWork = (): void => {
     agentStreamWork.stop();
@@ -6300,7 +6296,10 @@ function installAgentStream(
               vars.agentStreamCommandsRefreshedOnWatchAt = Date.now();
             }
           }
-          if (session === vars.sessionID) agentStreamWork.publish();
+          const live = vars.activeSessionContext;
+          if (session === vars.sessionID && live !== undefined) {
+            agentStreamWork.restore(live.sessionManager.getBranch?.() ?? [], false);
+          }
           const ring = agentStreamOf(session);
           if (vars.activeSessionContext !== undefined) {
             recordStreamBranchEvents(session, vars.activeSessionContext);
@@ -8639,6 +8638,7 @@ function installSessionLifecycle(
     return rebind(undefined, context);
   });
   const announce = (reason: SessionSwitchReason | undefined, context: SessionContext): void => {
+    agentStreamWork.switching(reason);
     cardWake.cancel();
     const from = context.sessionManager.getSessionId();
     noteMove(from);
@@ -8674,6 +8674,7 @@ function installSessionLifecycle(
   const shutDownSession = async (context: SessionContext): Promise<void> => {
     cancelStopAtExit?.();
     cancelStopAtExit = undefined;
+    stopAgentStreamWork();
     stopRuntimeSubscription({ vars });
     vars.shuttingDown = true;
     registrations.stop();
@@ -8734,7 +8735,6 @@ function installSessionLifecycle(
 
   pi.on("session_shutdown", async (_event, context) => {
     const stopped = stopSession(context);
-    stopAgentStreamWork();
     for (const pending of subagentWrites.values()) pending.close();
     const worker = vars.workerDirectReply;
     vars.workerDirectReply = undefined;
@@ -9024,6 +9024,7 @@ function installRunHooks(
     ) {
       settleAgentStreamTurn();
     }
+    if (id === vars.sessionID) agentStreamWork.turnEnded();
     cardWake.agentEnd(context);
     recordStreamBranchEvents(id, context, undefined, true);
     const lastReply = event.messages?.findLast((message) => message.role === "assistant");

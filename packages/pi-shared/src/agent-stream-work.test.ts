@@ -197,6 +197,18 @@ describe("the session's to-do list and subagents", () => {
     expect(published.slice(2)).toEqual(published.slice(0, 2));
   });
 
+  test("an unchanged subagent list publishes nothing, and an unwatched session sends neither after a replay", () => {
+    const { advance, published, publisher } = harness();
+    publisher.noteViewer();
+    publisher.setSubagents(SUBJECT, [subagent("Scout", "running")]);
+    publisher.setSubagents(SUBJECT, [subagent("Scout", "running")]);
+    expect(kinds(published)).toEqual(["subagents"]);
+
+    advance(AGENT_STREAM_WATCH_TTL_MS);
+    publisher.publishWork(SUBJECT);
+    expect(published).toHaveLength(1);
+  });
+
   test("a session that never set either sends neither", () => {
     const { published, publisher } = harness();
     publisher.noteViewer();

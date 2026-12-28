@@ -497,6 +497,8 @@ async function bootDirectSession(
     readonly sideTurn?: (prompt: string) => string | Promise<string>;
     readonly dispatchCredential?: "broker";
     readonly beforeAccept?: (messageID: string) => Promise<void>;
+    readonly sessionFile?: string;
+    readonly withoutEvents?: boolean;
   } = {}
 ) {
   process.env.DISPATCH_URL = "http://dispatch.test";
@@ -607,6 +609,7 @@ async function bootDirectSession(
       },
     }),
     getCommands: options.getCommands ?? (() => []),
+    ...(options.withoutEvents === true && { events: undefined }),
   });
   const prior = options.entries ?? [];
   const base = sessionContext(options.sessionID ?? "ses_delivery");
@@ -631,6 +634,7 @@ async function bootDirectSession(
         }),
         getEntries: () => [...prior, ...fixture.entries],
         ...(options.ensureOnDisk !== undefined && { ensureOnDisk: options.ensureOnDisk }),
+        ...(options.sessionFile !== undefined && { getSessionFile: () => options.sessionFile }),
         ...(options.hostSessionID !== undefined && { getSessionId: options.hostSessionID }),
       },
     },
@@ -21944,6 +21948,150 @@ describe("envoy OMP extension", () => {
 
       await fixture.handlers.get("session_shutdown")?.({}, context);
       expect(channels.map((channel) => fixture.pi.events.listeners(channel))).toEqual([0, 0]);
+    });
+
+    test("a subagent's progress reaches the viewer", async () => {
+      const { fixture } = await bootDirectSession("work-progress-live");
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      fixture.pi.events.emit("task:subagent:progress", {
+        progress: { id: "Scout", currentTool: "bash", currentToolArgs: "ls", toolCount: 1 },
+      });
+      await until(
+        "the progress reaches the viewer",
+        () => lastOf("subagents")?.subagents[0]?.toolCount === 1
+      );
+      expect(lastOf("subagents")?.subagents[0]).toMatchObject({
+        activity: "bash: ls",
+        toolCount: 1,
+      });
+    });
+
+    test("a subagent that another session's task started is not listed", async () => {
+      const { fixture } = await bootDirectSession("work-foreign-subagent", {
+        sessionFile: "/sessions/2026-12-28T21-00-00-000Z_ses_delivery.jsonl",
+      });
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "Stranger",
+        status: "started",
+        sessionFile: "/sessions/2026-12-28T21-00-00-000Z_ses_other/Stranger.jsonl",
+      });
+      fixture.pi.events.emit("task:subagent:lifecycle", {
+        id: "Own",
+        status: "started",
+        sessionFile: "/sessions/2026-12-28T21-00-00-000Z_ses_delivery/Own.jsonl",
+      });
+      expect(lastOf("subagents")?.subagents.map(({ id }) => id)).toEqual(["Own"]);
+    });
+
+    test("a host without an event bus still sends both lists and shuts down", async () => {
+      const { context, fixture } = await bootDirectSession("work-without-events", {
+        withoutEvents: true,
+      });
+      const { after } = await watched();
+      expect(after.map(({ kind }) => kind)).toEqual(["plan", "subagents"]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("a subagent's own instance sends neither list, whatever it hears", async () => {
+      const { default: envoyExtension }: EnvoyModule = await import(
+        "./envoy.ts?work-subagent-instance"
+      );
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = sessionContext("ses_sub");
+      testAgentRoster().push({ id: "Scout", kind: "sub", session: context, sessionFile: null });
+      await fixture.handlers.get("session_start")?.({}, context);
+      natsState.controls
+        .get(agentStreamControlSubject("ses_sub"))
+        ?.push(JSON.stringify({ type: "watch", v: 1 }));
+      await fixture.handlers.get("agent_start")?.({}, context);
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Nested", status: "started" });
+      await fixture.handlers.get("message_end")?.({ message: todo("in_progress") }, context);
+      await fixture.handlers.get("agent_end")?.({ messages: [] }, context);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+      const sent = natsState.published
+        .filter(({ subject }) => /^agentstream\..*\.frames$/.test(subject))
+        .map((each) => (JSON.parse(decoder.decode(each.data)) as AgentStreamFrame).kind);
+      expect(sent.filter((kind) => workKinds.has(kind))).toEqual([]);
+    });
+
+    test("event data of the wrong shape is ignored, and a later start still shows", async () => {
+      const { fixture } = await bootDirectSession("work-malformed-events");
+      await watched();
+      const before = work(natsState.published, "ses_delivery").length;
+      for (const data of [null, "x", { id: 5, status: "started" }, { progress: null }]) {
+        fixture.pi.events.emit("task:subagent:lifecycle", data);
+        fixture.pi.events.emit("task:subagent:progress", data);
+      }
+      fixture.pi.events.emit("task:subagent:progress", { progress: { id: "Ghost" } });
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Ghost", status: "completed" });
+      expect(work(natsState.published, "ses_delivery")).toHaveLength(before);
+
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      expect(lastOf("subagents")?.subagents.map(({ id }) => id)).toEqual(["Scout"]);
+    });
+
+    test("a person's own edit of the list shows at the next watch", async () => {
+      const branch: unknown[] = [];
+      await bootDirectSession("work-person-edit", { branch });
+      await watched();
+      branch.push({
+        type: "custom",
+        customType: "user_todo_edit",
+        data: { phases: [{ name: "Ship", tasks: [{ content: "Review", status: "pending" }] }] },
+      });
+      const { after } = await replay();
+      expect(after[0]).toMatchObject({
+        entries: [{ content: "Review", phase: "Ship", status: "pending" }],
+        kind: "plan",
+      });
+    });
+
+    test("a fork keeps the subagents that still run, and their later end", async () => {
+      const { context, fixture } = await bootDirectSession("work-fork");
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      await fixture.handlers.get("session_before_switch")?.({ reason: "fork" }, context);
+      await fixture.handlers.get("session_switch")?.(
+        { reason: "fork" },
+        sessionContext("ses_work_fork")
+      );
+      const { after } = await watched("ses_work_fork");
+      expect(after.at(-1)).toMatchObject({ subagents: [{ id: "Scout", state: "running" }] });
+
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "completed" });
+      expect(lastOf("subagents", "ses_work_fork")?.subagents).toMatchObject([
+        { id: "Scout", state: "completed" },
+      ]);
+    });
+
+    test("an ended subagent leaves when a turn after its end starts", async () => {
+      const { context, fixture } = await bootDirectSession("work-ended-leaves");
+      await watched();
+      const turn = async (name: "agent_start" | "agent_end") =>
+        fixture.handlers.get(name)?.({ messages: [] }, context);
+      await turn("agent_start");
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      await turn("agent_end");
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "completed" });
+      await turn("agent_start");
+      expect(lastOf("subagents")?.subagents).toMatchObject([{ id: "Scout", state: "completed" }]);
+
+      await turn("agent_end");
+      await turn("agent_start");
+      expect(lastOf("subagents")?.subagents).toEqual([]);
+    });
+
+    test("a session that shuts down sends its unfinished subagents as incomplete", async () => {
+      const { context, fixture } = await bootDirectSession("work-shutdown-incomplete");
+      await watched();
+      fixture.pi.events.emit("task:subagent:lifecycle", { id: "Scout", status: "started" });
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+      expect(lastOf("subagents")?.subagents).toMatchObject([
+        { endedAt: expect.any(Number), id: "Scout", state: "incomplete" },
+      ]);
     });
   });
 
