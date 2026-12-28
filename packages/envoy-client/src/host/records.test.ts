@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { decideDelivery } from "./identity";
 import { createDeliveryCoordinator } from "./record-delivery";
 import type { ConfirmedOutcome, UnconfirmedOutcome } from "./records";
@@ -17,7 +18,74 @@ import {
   T0,
 } from "./records-test-fixtures";
 
-const shown: ConfirmedOutcome = { kind: "conversation", shown: true, effect: EFFECT };
+const shown: ConfirmedOutcome = {
+  kind: "conversation",
+  shown: true,
+  effect: { ...EFFECT, seenAt: T0 },
+};
+const OTHER = { sessionId: BINDING.sessionId, source: "github", eventId: "event-z" };
+const RETRY = { ...PERSON, eventId: "event-b", person: { ...PERSON.person, attempt: 2 } };
+
+describe("two messages under way", () => {
+  test.each([
+    ["a later message", "admission", OTHER, ["first", "second"]],
+    ["a Retry", "outcome", RETRY, ["first"]],
+  ] as const)("%s waits for the first one's %s", async (_name, awaited, next, order) => {
+    const coordinator = createDeliveryCoordinator({
+      records: deterministicStore(false).open(),
+      now: () => T0,
+    });
+    const admission = Promise.withResolvers<void>();
+    const outcome = Promise.withResolvers<ConfirmedOutcome>();
+    const effects: string[] = [];
+    const first = coordinator.deliver({
+      binding: BINDING,
+      identity: PERSON,
+      effect: () => {
+        effects.push("first");
+        return { admitted: admission.promise, effect: outcome.promise };
+      },
+    });
+    const second = coordinator.deliver({
+      binding: BINDING,
+      identity: next,
+      effect: () => {
+        effects.push("second");
+        return immediate(shown);
+      },
+    });
+    if (awaited === "outcome") admission.resolve();
+    await turn();
+    expect(effects).toEqual(["first"]);
+    admission.resolve();
+    outcome.resolve(shown);
+    await Promise.all([first.effect, second.effect]);
+    expect(effects).toEqual([...order]);
+  });
+
+  test("a Retry of a message whose own row is not there does not stop the next one", async () => {
+    const retry = retryGate();
+    const coordinator = createDeliveryCoordinator({
+      records: { ...deterministicStore().open(), confirmRow: async () => ({ kind: "absent" }) },
+      now: () => T0,
+      awaitRetry: retry.awaitRetry,
+    });
+    const deliver = (identity: typeof PERSON | typeof RETRY | typeof OTHER) =>
+      observeSettlement(
+        coordinator.deliver({ binding: BINDING, identity, effect: () => immediate(shown) }).effect
+      );
+    const odd = deliver(PERSON);
+    await retry.blocked;
+    const again = deliver(RETRY);
+    const next = deliver(OTHER);
+    await turn();
+    expect({ odd: odd(), again: again(), next: next() }).toEqual({
+      odd: false,
+      again: false,
+      next: true,
+    });
+  });
+});
 
 describe("confirmed relay records", () => {
   test("reopens after effect before handled append and suppresses only a confirmed row", async () => {
@@ -234,6 +302,74 @@ describe("confirmed relay records", () => {
     expect(effects).toBe(0);
     expect(store.raw).toEqual([]);
     retry.release();
+  });
+
+  test("shows no second message while the save of the first fails", async () => {
+    const store = deterministicStore(false);
+    store.setOutage("append");
+    const retry = retryGate();
+    const coordinator = createDeliveryCoordinator({
+      records: store.open(),
+      now: () => T0,
+      awaitRetry: retry.awaitRetry,
+    });
+    let seconds = 0;
+    const first = coordinator.deliver({
+      binding: BINDING,
+      identity: PERSON,
+      effect: () => immediate(shown),
+    });
+    await retry.blocked;
+    const next = coordinator.deliver({
+      binding: BINDING,
+      identity: OTHER,
+      effect: () => {
+        seconds += 1;
+        return immediate(shown);
+      },
+    });
+    await turn();
+    expect(seconds).toBe(0);
+    store.setOutage();
+    retry.release();
+    await Promise.all([first.effect, next.effect]);
+    expect(seconds).toBe(1);
+  });
+
+  test.each([
+    ["is not there", { kind: "absent" }],
+    [
+      "is another one",
+      {
+        kind: "found",
+        value: {
+          ...EFFECT,
+          row: { ...EFFECT.row, location: { kind: "entry", entryId: "other", ordinal: 99 } },
+        },
+      },
+    ],
+  ] as const)("a message whose own row %s does not stop the next one", async (_row, answer) => {
+    const retry = retryGate();
+    const coordinator = createDeliveryCoordinator({
+      records: { ...deterministicStore().open(), confirmRow: async () => answer },
+      now: () => T0,
+      awaitRetry: retry.awaitRetry,
+    });
+    const odd = coordinator.deliver({
+      binding: BINDING,
+      identity: PERSON,
+      effect: () => immediate(shown),
+    });
+    const oddSettled = observeSettlement(odd.effect);
+    await retry.blocked;
+    const next = coordinator.deliver({
+      binding: BINDING,
+      identity: OTHER,
+      effect: () => immediate(shown),
+    });
+    const nextSettled = observeSettlement(next.effect);
+    await turn();
+    expect({ odd: oddSettled(), next: nextSettled() }).toEqual({ odd: false, next: true });
   });
 
   test("retains late side question and terminal no display outcomes across restart", async () => {

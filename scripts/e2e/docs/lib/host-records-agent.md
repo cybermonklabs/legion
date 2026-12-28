@@ -2,7 +2,7 @@
 
 The Claude Code control process for the [relay proof](../host-records-relay.md) and [pod proof](../host-records-pod-kind.md).
 `Host` starts it with `HOST_RECORDS_LAUNCH_JSON`; it is not a selector entrypoint.
-The launch describes the session, run token, private root, packed plugin, executable paths and isolated service URLs.
+The launch describes the session, run token, private root, packed plugin and its data directory, executable paths and isolated service URLs.
 
 The wrapper requires Claude Code 2.1.311 and writes its configuration below the private root.
 Stream-mode sessions run through the production `legion claude-bridge`; terminal schedules run the real Claude composer in a private tmux server.

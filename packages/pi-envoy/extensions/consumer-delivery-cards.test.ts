@@ -27,6 +27,13 @@ describe("consumer delivery", () => {
     inRow(async () => {
       let sideTurns = 0;
       const session = await bootConsumer("consumer-late-btw", {
+        dispatch: (url) =>
+          url.pathname.includes("/messages/")
+            ? response({
+                message: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
+                replies: [],
+              })
+            : undefined,
         runEphemeralTurn: async () => {
           sideTurns += 1;
           return { replyText: "too late" };

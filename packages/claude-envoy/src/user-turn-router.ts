@@ -762,7 +762,7 @@ export function createModUserTurnRouter<Effort>(
         ) {
           const row = await mod.recordedRow(eventId)
           checked()
-          if (row !== undefined) {
+          if (row !== undefined && (await runtime.names(identity, row))) {
             await runtime.attribute(identity, row)
             if ((await runtime.find(identity)) !== undefined) return undefined
           }

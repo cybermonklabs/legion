@@ -99,6 +99,18 @@ export function rowText(row: Json): string {
 export function matching(raw: string, session: string, marker: string): Json[] {
   return jsonl(raw).filter((row) => eligible(row, session) && rowText(row).includes(marker));
 }
+/** Zeroes the marks that name a card's message, at the same length, so that only the record can hide a copy. */
+export function withoutMarks(line: string): string {
+  const hidden = line.replaceAll(
+    /(?<=mark: )[0-9a-f]{24}(?: [0-9a-f]{24})*(?![0-9a-f ])/g,
+    (marks) => marks.replaceAll(/[0-9a-f]/g, "0")
+  );
+  assert(
+    !/mark: (?!0{24}(?: 0{24})*(?![0-9a-f ]))/.test(hidden),
+    "A card's mark has a form that this driver does not hide"
+  );
+  return hidden;
+}
 const COMMAND_MS = 900_000;
 function tail(value: string, limit: number): string {
   return value.length > limit ? `...${value.slice(-limit)}` : value;

@@ -28,6 +28,8 @@ type InboxDelivery struct {
 	Blocks    []json.RawMessage `json:"blocks,omitempty"`
 	Carried   string            `json:"carried,omitempty"`
 	InputUUID string            `json:"inputUuid,omitempty"`
+	// Repeats is the InputUUID of an earlier line with the same message.
+	Repeats string `json:"repeats,omitempty"`
 }
 
 type InboxAnswer struct {
@@ -37,6 +39,7 @@ type InboxAnswer struct {
 	Code         string             `json:"code,omitempty"`
 	Outcome      string             `json:"outcome,omitempty"`
 	Withdrawn    *[]string          `json:"withdrawn,omitempty"`
+	NotKnown     *[]string          `json:"notKnown,omitempty"`
 	Capabilities *InboxCapabilities `json:"capabilities,omitempty"`
 }
 
@@ -223,7 +226,7 @@ func serveInbox(conn net.Conn, events chan<- event, stop <-chan struct{}, clock 
 			case d.Kind == "" && d.InputUUID != "" && !canonicalUUID(d.InputUUID):
 				refusal = "an inbox delivery's inputUuid is not a lowercase, hyphenated UUID"
 			case d.Kind == "":
-				request = event{delivery: &delivery{id: d.ID, uuid: d.InputUUID, message: d.Message, content: d.Content, blocks: d.Blocks, carried: d.Carried, answer: answer}}
+				request = event{delivery: &delivery{id: d.ID, uuid: d.InputUUID, message: d.Message, repeats: d.Repeats, content: d.Content, blocks: d.Blocks, carried: d.Carried, answer: answer, inOrder: correlated == nil}}
 			case d.Kind == "capabilities" && d.ID == "":
 				refusal = "an inbox capabilities line has no id"
 			case d.Kind == "capabilities":

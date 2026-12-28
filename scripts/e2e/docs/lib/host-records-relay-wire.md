@@ -33,6 +33,9 @@ The walk reads a message at two thirds of its life, so the retention during the 
 Mail that expires unread is told to every session placed before it, so a shorter way would warn the quiet control too.
 `expireUnread` takes that shorter way, for the schedule that stops the listener first.
 Shortening retention affects the isolated stream, not only the message whose sequence the caller supplies.
+`holdMail` pauses the JetStream consumers of one session's own mail, for at most ten minutes, and returns the call that releases them.
+The session stays registered and reachable meanwhile, so a Stop still arrives while a message waits in Envoy.
+`storedMail` waits until the newest message to the session in the stream holds the given words.
 `deleteInterestRow` purges only the named session's fixture interest row.
 
 `delivery` waits for the observed frame, `done` requires a `done` reply and rejects `nak`, and `assertHeld` rejects either settled answer.

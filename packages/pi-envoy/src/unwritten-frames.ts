@@ -1,5 +1,11 @@
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
-import { type HandledIdentity, identityKeys } from "@legion/envoy-client/host/identity";
+import {
+  type HandledIdentity,
+  heldAs,
+  joins,
+  repeats,
+  STILL_HELD,
+} from "@legion/envoy-client/host/identity";
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn";
 import type { ContentBlock } from "@legion/pi-shared/pi-types";
 import type { HandledOutcome } from "./host-records";
@@ -7,7 +13,8 @@ import type { HeldReplayNotice, ReplayNotices } from "./missed-messages";
 
 export type CardDelivery = "card" | "aside" | "inert";
 
-const STOP_SAVE_WAIT_MS = 1_500;
+/** How long a Stop waits for the save of a withdrawal before the person is told instead. */
+export const STOP_SAVE_WAIT_MS = 1_500;
 
 export interface FrameClaim {
   settle(outcome: HandledOutcome): Promise<boolean>;
@@ -25,7 +32,6 @@ interface Unwritten {
 }
 
 interface UnwrittenCard extends Unwritten {
-  readonly keys: readonly string[];
   readonly content: string | readonly ContentBlock[];
   readonly deliverAs: CardDelivery;
   readonly delivery: DispatchDelivery | undefined;
@@ -81,7 +87,7 @@ function cardTag(delivery: DispatchDelivery | undefined): string | undefined {
 
 export class UnwrittenFrames {
   readonly #host: UnwrittenFramesHost;
-  readonly #cards = new Map<string, UnwrittenCard>();
+  #cards: UnwrittenCard[] = [];
   readonly #turns = new Map<string, UnwrittenTurn>();
   #notices: HeldNotice[] = [];
   readonly #handedNotices = new Set<string>();
@@ -108,7 +114,6 @@ export class UnwrittenFrames {
       sessionID: session,
       identity,
       claim,
-      keys: identityKeys(identity),
       content,
       deliverAs,
       delivery,
@@ -126,8 +131,8 @@ export class UnwrittenFrames {
     return "queued";
   }
 
-  waitsOnCard(identity: HandledIdentity): boolean {
-    return identityKeys(identity).some((key) => this.#cards.has(key));
+  waitsOnCard(next: HandledIdentity): boolean {
+    return this.#cards.some(({ identity }) => repeats(heldAs(identity, STILL_HELD), next, 0));
   }
 
   sendNotice(content: string, onceAs?: string): void {
@@ -229,9 +234,8 @@ export class UnwrittenFrames {
     const waiting =
       card === undefined
         ? undefined
-        : identityKeys(card)
-            .map((key) => this.#cards.get(key))
-            .find((found) => found !== undefined);
+        : (this.#cards.find(({ identity }) => joins(identity, card)) ??
+          this.#cards.find(({ identity }) => repeats(heldAs(identity, STILL_HELD), card, 0)));
     if (waiting !== undefined && !waiting.taken) {
       this.#stopAwaitingWrite(waiting);
       await this.#settleWritten(waiting);
@@ -260,7 +264,7 @@ export class UnwrittenFrames {
     if (!this.#host.settled()) return;
     this.#handNotices();
     const sessionID = this.#host.sessionID();
-    for (const card of new Set(this.#cards.values())) {
+    for (const card of [...this.#cards]) {
       if (card.sessionID !== sessionID || card.taken) continue;
       if (card.handedAt !== undefined && card.handedAt >= since) continue;
       try {
@@ -280,14 +284,13 @@ export class UnwrittenFrames {
   }
 
   releaseOtherSessions(sessionID: string): void {
-    for (const pending of [this.#cards, this.#turns]) {
-      for (const [key, frame] of pending) {
-        if (frame.sessionID === sessionID) continue;
-        if ("taken" in frame && frame.taken) continue;
-        pending.delete(key);
-        frame.claim.release();
-      }
-    }
+    const leaves = (frame: Unwritten): boolean =>
+      frame.sessionID !== sessionID && !("taken" in frame && frame.taken);
+    const cards = this.#cards.filter(leaves);
+    const turns = [...this.#turns].filter(([, turn]) => leaves(turn));
+    this.#cards = this.#cards.filter((card) => !leaves(card));
+    for (const [messageID] of turns) this.#turns.delete(messageID);
+    for (const { claim } of [...cards, ...turns.map(([, turn]) => turn)]) claim.release();
     this.#notices = this.#notices.filter((notice) => notice.sessionID === sessionID);
   }
 
@@ -373,12 +376,12 @@ export class UnwrittenFrames {
   }
 
   #awaitWrite(card: UnwrittenCard): void {
-    for (const key of card.keys) this.#cards.set(key, card);
+    const earlier = this.#cards.findIndex(({ claim }) => claim === card.claim);
+    if (earlier === -1) this.#cards.push(card);
+    else this.#cards[earlier] = card;
   }
 
   #stopAwaitingWrite(card: UnwrittenCard): void {
-    for (const key of card.keys) {
-      if (this.#cards.get(key) === card) this.#cards.delete(key);
-    }
+    this.#cards = this.#cards.filter((waiting) => waiting !== card);
   }
 }

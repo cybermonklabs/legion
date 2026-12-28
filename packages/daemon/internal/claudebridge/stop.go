@@ -76,6 +76,8 @@ func (b *bridge) requestStop(req stopRequest, deferred bool) {
 		for i := range b.taking {
 			b.taking[i].stopped = true
 		}
+		b.notKnown = nil
+		b.unsettled = slices.DeleteFunc(b.unsettled, b.refuseNotKnown)
 		b.pendingStop = &turnStop{
 			requests: []stopRequest{req}, queued: len(b.queue), deferred: deferred,
 			bound: b.cfg.clock().After(turnStopTimeout), started: time.Now(),
@@ -139,6 +141,9 @@ func (b *bridge) answerStop(outcome string, withdrawn []string, err error) {
 			withdrawn = []string{}
 		}
 		answer.Withdrawn = &withdrawn
+		if notKnown := b.notKnown; notKnown != nil {
+			answer.NotKnown = &notKnown
+		}
 	}
 	elapsed := time.Since(p.started).Milliseconds()
 	for _, req := range p.requests {
@@ -161,19 +166,21 @@ func (b *bridge) settleStop(dropped, aborted, stepped bool) (outcome string, wit
 		if d.message == "" {
 			return false
 		}
+		if b.mayRun(d) {
+			return b.refuseNotKnown(d)
+		}
 		d.refuse(codeWithdrawn, "withdrawn by a stop of turn "+b.turn)
 		withdrawn = append(withdrawn, d.message)
 		return true
 	}
 	b.taking = slices.DeleteFunc(b.taking, func(d delivery) bool {
 		switch {
-		case !d.stopped || d.message == "":
+		case !d.stopped:
 			return false
 		case dropped:
 			return withdraw(d)
 		}
-		d.refuse(codeNotKnown, "a stop of turn "+b.turn+" found this message already with Claude Code, which did not say whether it ran")
-		return true
+		return b.refuseNotKnown(d)
 	})
 	if b.pendingStop == nil || !aborted && len(withdrawn) == 0 && (!stepped || len(b.queue) == 0) {
 		return "nothing", nil
@@ -185,6 +192,20 @@ func (b *bridge) settleStop(dropped, aborted, stepped bool) (outcome string, wit
 	n := len(slices.DeleteFunc(captured, withdraw))
 	b.queue = slices.Delete(b.queue, n, len(captured))
 	return "stopped", withdrawn
+}
+
+func (b *bridge) mayRun(d delivery) bool {
+	given, issued := b.issued[d.repeats]
+	return issued && !given.dropped || slices.Contains(b.notKnown, d.message)
+}
+
+func (b *bridge) refuseNotKnown(d delivery) bool {
+	if d.message == "" {
+		return false
+	}
+	b.notKnown = append(b.notKnown, d.message)
+	d.refuse(codeNotKnown, "a stop of turn "+b.turn+" found this message already with Claude Code, which did not say whether it ran")
+	return true
 }
 
 func (b *bridge) addWatch(w *turnWatch) {

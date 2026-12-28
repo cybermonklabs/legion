@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
-import { addCardMark, mark, personInputUuid, readCardMark } from "./card-correlation";
-import type { HandledIdentity } from "./identity";
+import {
+  addCardMarks,
+  heldByMarks,
+  marksOf,
+  personInputUuid,
+  readCardMarks,
+  withoutCardMark,
+} from "./card-correlation";
+import { type HandledIdentity, repeats } from "./identity";
 
 const identity: HandledIdentity = {
   sessionId: "recipient",
@@ -10,10 +17,13 @@ const identity: HandledIdentity = {
   words: "exact words",
 };
 
-test("card marks follow source-bound identity rather than incidental envelope fields", () => {
-  const original = mark(identity, "secret-a");
-  expect(original).toMatch(/^[0-9a-f]{64}$/);
-  expect(mark({ ...identity, sourceEventId: "unused" }, "secret-a")).toBe(original);
+const CARD = "envoy:\n  id: mail-a\n  message: words\n\nReply here.";
+const NEXT_DAY = 24 * 3_600_000;
+
+test("a card's marks follow the names of its message rather than incidental envelope fields", () => {
+  const original = marksOf(identity, "secret-a");
+  expect(original).toEqual([expect.stringMatching(/^[0-9a-f]{24}$/)]);
+  expect(marksOf({ ...identity, sourceEventId: "unused" }, "secret-a")).toEqual(original);
   for (const changed of [
     { ...identity, source: "dispatch" },
     { ...identity, sessionId: "other" },
@@ -21,20 +31,44 @@ test("card marks follow source-bound identity rather than incidental envelope fi
     { ...identity, words: "exact words " },
     { ...identity, eventId: "mail-b" },
   ])
-    expect(mark(changed, "secret-a")).not.toBe(original);
-  expect(mark(identity, "secret-b")).not.toBe(original);
-  expect(() => mark({ ...identity, words: undefined }, "secret-a")).toThrow();
+    expect(marksOf(changed, "secret-a")).not.toEqual(original);
+  expect(marksOf(identity, "secret-b")).not.toEqual(original);
+  expect(() => addCardMarks(CARD, { ...identity, words: undefined }, "secret-a")).toThrow();
 });
 
-test("card marks are one root field and quoted or nested cards do not supply marks", () => {
-  const card = "envoy:\n  id: mail-a\n  message: words\n\nReply here.";
-  const marked = addCardMark(card, "a".repeat(64));
-  expect(readCardMark(marked)).toBe("a".repeat(64));
-  expect(addCardMark(marked, "b".repeat(64)).match(/^ {2}mark:/gm)).toHaveLength(1);
-  expect(readCardMark(`quoted:\n  ${marked.replaceAll("\n", "\n  ")}`)).toBeUndefined();
-  expect(readCardMark("envoy:\n  message:\n    mark: " + "a".repeat(64))).toBeUndefined();
-  expect(readCardMark(marked.replace("  id:", `  mark: ${"b".repeat(64)}\n  id:`))).toBeUndefined();
-  expect(() => addCardMark("quoted envoy:\n  id: mail-a", "a".repeat(64))).toThrow();
+test("a card holds one mark for each name on one root line, and quoted or nested cards supply none", () => {
+  const post: HandledIdentity = {
+    sessionId: "recipient",
+    source: "dispatch",
+    eventId: "post-1",
+    dedupeKey: "dispatch:message:1",
+    person: {
+      resource: "message",
+      id: "message-1",
+      target: "session:recipient",
+      mode: "steer",
+      attempt: 1,
+    },
+  };
+  const marked = addCardMarks(CARD, post, "secret");
+  const marks = readCardMarks(marked);
+  expect(marks).toHaveLength(3);
+  expect(marks).toEqual(marksOf(post, "secret"));
+  expect(addCardMarks(marked, identity, "secret").match(/^ {2}mark:/gm)).toHaveLength(1);
+  expect(withoutCardMark(marked)).toBe(CARD);
+  expect(readCardMarks(`quoted:\n  ${marked.replaceAll("\n", "\n  ")}`)).toBeUndefined();
+  expect(readCardMarks(`envoy:\n  message:\n    mark: ${"a".repeat(24)}`)).toBeUndefined();
+  expect(readCardMarks(`envoy:\n  mark: ${"a".repeat(23)}`)).toBeUndefined();
+  expect(
+    readCardMarks(marked.replace("  id:", `  mark: ${"b".repeat(24)}\n  id:`))
+  ).toBeUndefined();
+  expect(() => addCardMarks("quoted envoy:\n  id: mail-a", identity, "secret")).toThrow();
+});
+
+test("marks are read with the secret that made them", () => {
+  const marks = marksOf(identity, "secret-a");
+  expect(repeats(heldByMarks(marks, "secret-a", 0), identity, NEXT_DAY)).toBe(true);
+  expect(repeats(heldByMarks(marks, "secret-b", 0), identity, NEXT_DAY)).toBe(false);
 });
 
 test("person input UUID retains the recipient id attempt and mode tuple", () => {
@@ -45,6 +79,9 @@ test("person input UUID retains the recipient id attempt and mode tuple", () => 
   expect(personInputUuid("recipient", id, 2, "aside")).not.toBe(first);
   expect(personInputUuid("recipient", id, 1, "steer")).not.toBe(first);
   expect(personInputUuid("other", id, 1, "aside")).not.toBe(first);
+  const card = personInputUuid("recipient", id, 1, "aside", "card");
+  expect(personInputUuid("recipient", id, 1, "aside", "card")).toBe(card);
+  expect([first, personInputUuid("recipient", id, 2, "aside", "card")]).not.toContain(card);
   expect(() => personInputUuid("recipient", "not-a-dispatch-id", 1, "aside")).toThrow();
   expect(() => personInputUuid("recipient", id, 0, "aside")).toThrow();
 });

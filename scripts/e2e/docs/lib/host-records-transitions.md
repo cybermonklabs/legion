@@ -4,7 +4,11 @@ State-transition schedules called by `Scenarios` for the [relay proof](../host-r
 Inputs are the shared scenario context and a real started host; these functions do not select placement or own the service stack.
 
 `stopRetry` checks early withdrawal, a held message whose withdrawal cannot be saved, late side questions and Stops of a busy terminal against real records, rows and scratch Dispatch answers.
-It also stops the turn of a message that the bridge has just taken, and only records the outcome in `stop-bridge-natural.jsonl`, because nothing controls when that Stop comes.
+Its bridge half stops a turn while a person's message is in each of three places.
+A message that the plugin has handed to the bridge, and that Claude Code has not got, is withdrawn: Dispatch shows the withdrawal, and no later model request holds the words, also after a restart.
+A message that still waits in Envoy, whose session consumer the schedule pauses, is not the Stop's: it is not named, and it shows once afterwards.
+A message that Claude Code already runs is not named either, and keeps its one row.
+A Retry of the first then runs once, which shows that the reads for its words can find them.
 Its terminal half stops the turn at three points of a person's message: between the note's save and its write, between its row and the save of the row's UUID, and while the records cannot be saved.
 The first is withdrawn and never written, also once the held write is released; the second is handled by its one row; the third is `stop-not-known`.
 After a restart none of them changes the conversation again, and a Retry of the first and of the third runs once.

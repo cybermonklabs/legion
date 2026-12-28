@@ -6,6 +6,8 @@ import { type Json, record, until } from "./host-records-runtime";
 
 const HELD_TURN_MS = 1_000;
 const WALKED_LIFE_MS = 20_000;
+const STREAM = "ENVOY_NOTIFICATIONS";
+const MAIL_HOLD_MS = 600_000;
 const codec = StringCodec();
 export type ReceiptObserver = {
   delivery(frame: Json): void;
@@ -309,6 +311,35 @@ export class Relay {
       ack,
     });
     return ack;
+  }
+  async holdMail(session: string): Promise<() => Promise<void>> {
+    const { consumers } = await this.connection.jetstreamManager();
+    const names: string[] = [];
+    for await (const { name, config } of consumers.list(STREAM)) {
+      const subjects = config.filter_subjects ?? [config.filter_subject];
+      if (config.ack_policy !== "none" && subjects.includes(`notifications.agent.${session}`))
+        names.push(name);
+    }
+    assert(names.length > 0, `No consumer of ${STREAM} reads the mail of ${session}`);
+    const until = new Date(Date.now() + MAIL_HOLD_MS);
+    for (const name of names) await consumers.pause(STREAM, name, until);
+    record(this.evidence, { kind: "mail-held", at: Date.now(), session, consumers: names });
+    return async () => {
+      for (const name of names) await consumers.resume(STREAM, name);
+      record(this.evidence, { kind: "mail-released", at: Date.now(), session, consumers: names });
+    };
+  }
+  async storedMail(session: string, marker: string): Promise<void> {
+    const { streams } = await this.connection.jetstreamManager();
+    await until(`Envoy to store ${marker}`, async () => {
+      const last = await streams
+        .getMessage(STREAM, { last_by_subj: `notifications.agent.${session}` })
+        .catch((error: unknown) => {
+          if (String(error).includes("no message found")) return undefined;
+          throw error;
+        });
+      return last !== undefined && codec.decode(last.data).includes(marker) ? true : undefined;
+    });
   }
   async deleteInterestRow(session: string): Promise<void> {
     const kv = await this.connection.jetstream().views.kv("envoy_interests");

@@ -3,12 +3,12 @@ import type { HandledIdentity, PersonIdentity } from "./identity";
 import {
   attemptKey,
   commandKey,
-  completionEffectTime,
-  eventIdentityKeys,
+  effectTime,
   HandledIdentitySchema,
-  identityKeys,
+  heldAs,
+  namesOf,
   PersonIdentitySchema,
-  textVersion,
+  repeats,
 } from "./identity";
 
 export type Binding = { readonly sessionId: string; readonly journalId: string };
@@ -67,6 +67,8 @@ export type DurableEffect = {
   readonly row: RowReference;
   readonly receipt: DurableReceipt;
   readonly confirmedAt: number;
+  /** The time of the row itself, which is when the agent saw the message. */
+  readonly seenAt?: number | undefined;
 };
 export type DispatchAnswer = {
   readonly kind: "dispatch-answer";
@@ -148,22 +150,26 @@ export type CommandPayload = {
   | { readonly state: "answered"; readonly answer: DispatchAnswer }
 );
 export type FollowTimes = Readonly<Record<string, number>>;
+/**
+ * The lists that a session keeps of its follows: the topics it follows, those it left whose release
+ * the listener has not confirmed, and the short keys that the listener still has to release.
+ */
+export interface FollowLists {
+  readonly topics?: readonly string[] | undefined;
+  readonly unfollowed?: readonly string[] | undefined;
+  readonly unreleasedShortKeys?: readonly string[] | undefined;
+}
 export type FollowPayload =
-  | {
+  | (FollowLists & {
       readonly operation: "replace";
       readonly topics: readonly string[];
-      readonly roleTopics?: Readonly<Record<string, readonly string[]>> | undefined;
       readonly since?: FollowTimes | undefined;
       readonly ended?: FollowTimes | undefined;
-      readonly unfollowed?: readonly string[] | undefined;
-      readonly unreleasedShortKeys?: readonly string[] | undefined;
-    }
+    })
   | {
-      readonly operation: "follow" | "unfollow";
-      readonly topic: string;
-      readonly role?: string | undefined;
-      readonly since?: number | undefined;
-      readonly released?: boolean | undefined;
+      readonly operation: "change";
+      readonly added: FollowLists;
+      readonly removed: FollowLists;
     };
 export type HostRecordPayloads = {
   readonly initialization: InitializationPayload;
@@ -226,30 +232,50 @@ export type RecordView = {
   readonly records: readonly PreservedRecord[];
   readonly completions: readonly ProjectedCompletion[];
   readonly completionById: ReadonlyMap<string, ProjectedCompletion>;
-  readonly handledByIdentity: ReadonlyMap<string, ProjectedCompletion>;
-  readonly shownByIdentity: ReadonlyMap<string, ProjectedCompletion>;
-  readonly recentByCommandKey: ReadonlyMap<string, ProjectedCompletion>;
+  /** The completions that hold a name. They are candidates only: `repeats` says whether one hides a copy. */
+  readonly completionsByName: ReadonlyMap<string, readonly ProjectedCompletion[]>;
+  /** What became of each attempt of a person's message. */
+  readonly completionByAttempt: ReadonlyMap<string, ProjectedCompletion>;
   readonly commands: ReadonlyMap<string, CommandPayload>;
+  /** The key in `commands` of the command that holds a name. */
+  readonly commandsByName: ReadonlyMap<
+    string,
+    { readonly identity: HandledIdentity; readonly key: string }
+  >;
   readonly attempts: ReadonlyMap<string, HostRecord<"acceptance-attempt">>;
   readonly personRows: ReadonlyMap<string, RowReference>;
   readonly personAttributions: ReadonlyMap<string, PersonRowAttribution>;
   readonly gaps: ReadonlyMap<string, HostRecord<"gap">>;
-  readonly follows: ReadonlySet<string>;
-  readonly ownFollows: ReadonlySet<string>;
-  readonly roleFollows: ReadonlyMap<string, ReadonlySet<string>>;
   readonly relayPositions: ReadonlyMap<string, number>;
   readonly initialization?: InitializationPayload;
 };
+export interface Unavailable {
+  readonly kind: "unavailable";
+  readonly reason: string;
+  /** Set only where the store says that a record it has read is gone, so that waiting alone cannot bring it back. */
+  readonly lost?: true;
+}
 export type HostRead<T> =
   | { readonly kind: "found"; readonly value: T }
   | { readonly kind: "absent" }
-  | { readonly kind: "unavailable"; readonly reason: string };
+  | Unavailable;
 export type HostWrite =
   | { readonly kind: "committed"; readonly receipt: DurableReceipt }
-  | { readonly kind: "unavailable"; readonly reason: string };
+  | Unavailable;
+/** `seenAt` is the row's own time, where no confirmation will say it. */
+export type FoundRow =
+  | {
+      readonly kind: "found";
+      readonly value: RowReference;
+      readonly seenAt?: number | undefined;
+    }
+  | Exclude<HostRead<RowReference>, { readonly kind: "found" }>;
 export interface HostRecordReader {
   read(binding: Binding): Promise<HostRead<RecordView>>;
-  findRow(binding: Binding, identity: HandledIdentity): Promise<HostRead<RowReference>>;
+  /** Finds the line of this very message, and never the line of another attempt. */
+  findRow(binding: Binding, identity: HandledIdentity): Promise<FoundRow>;
+  /** Finds any line that makes this copy a repeat at `now`, such as the line of another attempt. */
+  findRepeat(binding: Binding, identity: HandledIdentity, now: number): Promise<FoundRow>;
 }
 export interface ConfirmedHostRecords extends HostRecordReader {
   readonly capability: "confirmed";
@@ -261,9 +287,7 @@ export interface UnconfirmedHostRecords extends HostRecordReader {
   append(
     binding: Binding,
     records: readonly HostRecord[]
-  ): Promise<
-    { readonly kind: "written" } | { readonly kind: "unavailable"; readonly reason: string }
-  >;
+  ): Promise<{ readonly kind: "written" } | Unavailable>;
 }
 export type HostRecords = ConfirmedHostRecords | UnconfirmedHostRecords;
 export interface DeliveryWork<Outcome = ConfirmedOutcome> {
@@ -355,6 +379,7 @@ export const DurableEffectSchema = z
     row: RowReferenceSchema,
     receipt: DurableReceiptSchema,
     confirmedAt: time,
+    seenAt: time.optional(),
   })
   .passthrough()
   .refine((effect) => receiptCoversRow(effect.receipt, effect.row));
@@ -500,25 +525,25 @@ export const CommandPayloadSchema = z.discriminatedUnion("state", [
     })
     .passthrough(),
 ]);
+const FollowListsSchema = z
+  .object({
+    topics: z.array(text).optional(),
+    unfollowed: z.array(text).optional(),
+    unreleasedShortKeys: z.array(text).optional(),
+  })
+  .passthrough();
 export const FollowPayloadSchema = z.discriminatedUnion("operation", [
+  FollowListsSchema.extend({
+    operation: z.literal("replace"),
+    topics: z.array(text),
+    since: z.record(text, time).optional(),
+    ended: z.record(text, time).optional(),
+  }),
   z
     .object({
-      operation: z.literal("replace"),
-      topics: z.array(text),
-      roleTopics: z.record(text, z.array(text)).optional(),
-      since: z.record(text, time).optional(),
-      ended: z.record(text, time).optional(),
-      unfollowed: z.array(text).optional(),
-      unreleasedShortKeys: z.array(text).optional(),
-    })
-    .passthrough(),
-  z
-    .object({
-      operation: z.enum(["follow", "unfollow"]),
-      topic: text,
-      role: text.optional(),
-      since: time.optional(),
-      released: z.boolean().optional(),
+      operation: z.literal("change"),
+      added: FollowListsSchema,
+      removed: FollowListsSchema,
     })
     .passthrough(),
 ]);
@@ -753,73 +778,47 @@ export function createRecordProjection(binding: Binding): RecordProjection {
   const records: PreservedRecord[] = [];
   const completions: ProjectedCompletion[] = [];
   const completionById = new Map<string, ProjectedCompletion>();
-  const handledByIdentity = new Map<string, ProjectedCompletion>();
-  const shownByIdentity = new Map<string, ProjectedCompletion>();
-  const recentByCommandKey = new Map<string, ProjectedCompletion>();
+  const completionsByName = new Map<string, ProjectedCompletion[]>();
+  const completionByAttempt = new Map<string, ProjectedCompletion>();
   const commands = new Map<string, CommandPayload>();
+  const commandsByName = new Map<
+    string,
+    { readonly identity: HandledIdentity; readonly key: string }
+  >();
   const attempts = new Map<string, HostRecord<"acceptance-attempt">>();
   const personRows = new Map<string, RowReference>();
   const personAttributions = new Map<string, PersonRowAttribution>();
   const gaps = new Map<string, HostRecord<"gap">>();
-  const ownFollows = new Set<string>();
-  const roleFollows = new Map<string, Set<string>>();
-  const follows = new Set<string>();
-  const followCounts = new Map<string, number>();
   const relayPositions = new Map<string, number>();
   const ids = new Map<string, string>();
   let initialization: InitializationPayload | undefined;
   let failure: Extract<HostRead<RecordView>, { kind: "unavailable" }> | undefined;
   let revision = 0;
-  const addFollow = (topics: Set<string>, topic: string) => {
-    if (topics.has(topic)) return;
-    topics.add(topic);
-    followCounts.set(topic, (followCounts.get(topic) ?? 0) + 1);
-    follows.add(topic);
+  const setCommand = (key: string, command: CommandPayload) => {
+    commands.set(key, command);
+    for (const { text } of namesOf(command.identity))
+      commandsByName.set(text, { identity: command.identity, key });
   };
-  const removeFollow = (topics: Set<string>, topic: string) => {
-    if (!topics.delete(topic)) return;
-    const remaining = (followCounts.get(topic) ?? 1) - 1;
-    if (remaining === 0) {
-      followCounts.delete(topic);
-      follows.delete(topic);
-    } else followCounts.set(topic, remaining);
-  };
-  const indexCompletion = (completion: ProjectedCompletion) => {
-    const exact = attemptKey(completion.identity);
-    const keys = exact === undefined ? identityKeys(completion.identity) : [exact];
-    for (const key of keys) {
-      const previous = handledByIdentity.get(key);
-      const corrects =
-        previous?.outcome.kind === "withdrawn" && completion.outcome.kind === "stop-not-known";
+  const indexOutcome = (completion: ProjectedCompletion) => {
+    const { identity, outcome } = completion;
+    const attempt = attemptKey(identity);
+    if (attempt !== undefined) {
+      const previous = completionByAttempt.get(attempt);
       if (
         previous === undefined ||
-        corrects ||
-        textVersion(completion.identity) > textVersion(previous.identity)
-      ) {
-        handledByIdentity.set(key, completion);
-      }
+        (previous.outcome.kind === "withdrawn" && outcome.kind === "stop-not-known") ||
+        !repeats(heldAs(previous.identity, undefined), identity, 0)
+      )
+        completionByAttempt.set(attempt, completion);
     }
-    const key = commandKey(completion.identity);
-    const at = completionEffectTime(completion);
-    if (at !== undefined || completion.outcome.kind === "answered-command") {
-      for (const event of eventIdentityKeys(completion.identity)) {
-        if (!shownByIdentity.has(event)) shownByIdentity.set(event, completion);
-      }
-    }
-    if (key !== undefined && at !== undefined) {
-      const previous = recentByCommandKey.get(key);
-      const previousAt = previous === undefined ? undefined : completionEffectTime(previous);
-      if (previousAt === undefined || at > previousAt) recentByCommandKey.set(key, completion);
-    }
-    if (key !== undefined && completion.outcome.kind === "answered-command") {
-      const previous = commands.get(key);
-      commands.set(key, {
-        identity: completion.identity,
-        command: previous?.command ?? "!unknown",
+    const key = commandKey(identity);
+    if (key !== undefined && outcome.kind === "answered-command")
+      setCommand(key, {
+        identity,
+        command: commands.get(key)?.command ?? "!unknown",
         state: "answered",
-        answer: completion.outcome.answer,
+        answer: outcome.answer,
       });
-    }
   };
   const apply = (record: HostRecord): void => {
     switch (record.kind) {
@@ -835,7 +834,12 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         };
         completions.push(completion);
         completionById.set(record.id, completion);
-        indexCompletion(completion);
+        for (const { text } of namesOf(completion.identity)) {
+          const named = completionsByName.get(text);
+          if (named === undefined) completionsByName.set(text, [completion]);
+          else named.push(completion);
+        }
+        indexOutcome(completion);
         break;
       }
       case "display-confirmed": {
@@ -847,16 +851,15 @@ export function createRecordProjection(binding: Binding): RecordProjection {
           firstDisplayAt?: number;
         };
         completion.shown = true;
-        if (completion.firstDisplayAt === undefined)
-          completion.firstDisplayAt = record.payload.effect.confirmedAt;
+        completion.firstDisplayAt ??= effectTime(record.payload.effect);
         completion.displayEffect = record.payload.effect;
-        indexCompletion(previous);
         break;
       }
-      case "acceptance-attempt":
-        for (const key of identityKeys(record.payload.identity))
-          if (!attempts.has(key)) attempts.set(key, record);
+      case "acceptance-attempt": {
+        const key = attemptKey(record.payload.identity);
+        if (key !== undefined && !attempts.has(key)) attempts.set(key, record);
         break;
+      }
       case "command-state": {
         const key = commandKey(record.payload.identity);
         if (key === undefined) break;
@@ -868,45 +871,19 @@ export function createRecordProjection(binding: Binding): RecordProjection {
             record.payload.state === "queued")
         )
           break;
-        commands.set(key, record.payload);
+        setCommand(key, record.payload);
         break;
       }
-      case "person-row":
-        if ("row" in record.payload) {
-          for (const key of identityKeys(record.payload.identity))
-            personRows.set(key, record.payload.row);
-        } else {
-          for (const key of identityKeys(record.payload.identity))
-            personAttributions.set(key, record.payload.attribution);
-        }
+      case "person-row": {
+        const key = attemptKey(record.payload.identity);
+        if (key === undefined) break;
+        if ("row" in record.payload) personRows.set(key, record.payload.row);
+        else personAttributions.set(key, record.payload.attribution);
         break;
+      }
       case "gap":
         if (!gaps.has(record.payload.gapId)) gaps.set(record.payload.gapId, record);
         break;
-      case "follow-change": {
-        const change = record.payload;
-        if (change.operation === "replace") {
-          ownFollows.clear();
-          roleFollows.clear();
-          follows.clear();
-          followCounts.clear();
-          for (const topic of change.topics) addFollow(ownFollows, topic);
-          for (const [role, values] of Object.entries(change.roleTopics ?? {})) {
-            const topics = new Set<string>();
-            roleFollows.set(role, topics);
-            for (const topic of values) addFollow(topics, topic);
-          }
-        } else {
-          let topics = ownFollows;
-          if (change.role !== undefined) {
-            topics = roleFollows.get(change.role) ?? new Set<string>();
-            roleFollows.set(change.role, topics);
-          }
-          if (change.operation === "follow") addFollow(topics, change.topic);
-          else removeFollow(topics, change.topic);
-        }
-        break;
-      }
       case "relay-position":
         relayPositions.set(
           record.payload.consumer,
@@ -922,17 +899,14 @@ export function createRecordProjection(binding: Binding): RecordProjection {
       records,
       completions,
       completionById,
-      handledByIdentity,
-      shownByIdentity,
-      recentByCommandKey,
+      completionsByName,
+      completionByAttempt,
       commands,
+      commandsByName,
       attempts,
       personRows,
       personAttributions,
       gaps,
-      follows,
-      ownFollows,
-      roleFollows,
       relayPositions,
       ...(initialization === undefined ? {} : { initialization }),
     },

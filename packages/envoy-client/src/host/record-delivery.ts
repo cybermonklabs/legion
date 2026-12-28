@@ -1,12 +1,5 @@
 import type { HandledIdentity, LiveDelivery } from "./identity";
-import {
-  attemptKey,
-  decideDelivery,
-  HandledIdentitySchema,
-  identitiesMatch,
-  identityKeys,
-  textVersion,
-} from "./identity";
+import { decideDelivery, HandledIdentitySchema, joins } from "./identity";
 import { decideCommand } from "./legacy-takeover";
 import type {
   Binding,
@@ -15,11 +8,11 @@ import type {
   ConfirmedHostRecords,
   ConfirmedOutcome,
   DeliveryWork,
-  HostRead,
   HostRecord,
   HostRecords,
   ImportedOutcome,
   RowReference,
+  Unavailable,
   UnconfirmedHostRecords,
   UnconfirmedOutcome,
 } from "./records";
@@ -50,12 +43,80 @@ export type DeliveryRequest<Outcome> = {
 export type DeliveryCoordinator<Outcome> = {
   deliver(request: DeliveryRequest<Outcome>): DeliveryWork<Outcome | ImportedOutcome>;
 };
+export interface StoreHoldOptions {
+  /** Waits before the store is asked again. A rejection ends the call that asks. */
+  readonly awaitRetry: (reason: string) => Promise<void>;
+  readonly refused?: (answer: Unavailable) => void;
+  readonly answered?: () => void;
+}
+/**
+ * One session's wait for its record store. A message handled while the store does not answer could
+ * be shown again after a restart, so every call of the session shares this one wait.
+ */
+export interface StoreHold {
+  waiting(): boolean;
+  /** `until` ends the caller's part in the wait; another waiting caller then asks in its place. */
+  ask<Answer extends { readonly kind: string }>(
+    question: () => Promise<Answer | Unavailable>,
+    until: <T>(work: Promise<T>) => Promise<T>
+  ): Promise<Answer>;
+}
 export type DeliveryCoordinatorOptions<Records extends HostRecords> = {
   readonly records: Records;
   readonly now?: () => number;
   readonly recordId?: () => string;
   readonly awaitRetry?: (reason: string) => Promise<void>;
+  readonly hold?: StoreHold;
 };
+
+function isUnavailable(answer: { readonly kind: string }): answer is Unavailable {
+  return answer.kind === "unavailable";
+}
+
+/** Makes the hold that a session's coordinator and its host's own saves share. */
+export function createStoreHold(options: StoreHoldOptions): StoreHold {
+  let waiting = false;
+  let asking: Promise<void> | undefined;
+  const lead = (): (() => void) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    asking = promise;
+    return () => {
+      asking = undefined;
+      resolve();
+    };
+  };
+  return {
+    waiting: () => waiting,
+    async ask(question, until) {
+      let leave: (() => void) | undefined;
+      try {
+        for (;;) {
+          if (leave === undefined) {
+            while (asking !== undefined) await until(asking);
+            if (waiting) leave = lead();
+          }
+          const answer = await until(question());
+          if (!isUnavailable(answer)) {
+            if (leave !== undefined) {
+              waiting = false;
+              options.answered?.();
+            }
+            return answer;
+          }
+          waiting = true;
+          options.refused?.(answer);
+          if (leave === undefined) {
+            if (asking !== undefined) continue;
+            leave = lead();
+          }
+          await until(options.awaitRetry(answer.reason));
+        }
+      } finally {
+        leave?.();
+      }
+    },
+  };
+}
 
 function aborted(signal: AbortSignal): Error {
   const error = new Error("Original delivery binding was invalidated", { cause: signal.reason });
@@ -112,8 +173,10 @@ export function createDeliveryCoordinator(
       setTimeout(resolve, 250);
       return promise;
     });
-  const liveBindings = new Map<string, Map<string, LiveDelivery<Result>>>();
+  const hold = options.hold ?? createStoreHold({ awaitRetry });
+  const liveBindings = new Map<string, LiveDelivery<Result>[]>();
   const lanes = new Map<string, Promise<void>>();
+  const asides = new WeakMap<DeliveryWork<Result>, Promise<void>>();
 
   return {
     deliver(request: DeliveryRequest<Outcome>) {
@@ -122,28 +185,13 @@ export function createDeliveryCoordinator(
       if (binding.sessionId !== identity.sessionId)
         throw new Error("Delivery recipient differs from its binding");
       const laneKey = JSON.stringify([binding.sessionId, binding.journalId]);
-      const live = liveBindings.get(laneKey) ?? new Map<string, LiveDelivery<Result>>();
+      const live = liveBindings.get(laneKey) ?? [];
       liveBindings.set(laneKey, live);
       const empty = projectRecords(binding, []);
       if (empty.kind !== "found") throw new Error("Cannot create empty record projection");
       const pending = decideDelivery(empty.value, identity, live, now());
-      const pendingWork = pending.kind === "pending" ? pending.completion : undefined;
-      const keys = identityKeys(identity);
-      for (const key of keys) {
-        const previous = live.get(key);
-        if (previous === undefined || previous.work !== pendingWork) continue;
-        const attempt = attemptKey(identity);
-        if (
-          (attempt !== undefined &&
-            attempt === attemptKey(previous.identity) &&
-            textVersion(identity) === textVersion(previous.identity)) ||
-          (identity.person === undefined &&
-            previous.identity.person === undefined &&
-            identitiesMatch(previous.identity, identity))
-        ) {
-          return previous.work;
-        }
-      }
+      const earlier = pending.kind === "pending" ? pending.delivery : undefined;
+      if (earlier !== undefined && joins(earlier.identity, identity)) return earlier.work;
       const admission = Promise.withResolvers<void>();
       const completion = Promise.withResolvers<Result>();
       const work: DeliveryWork<Result> = {
@@ -152,71 +200,70 @@ export function createDeliveryCoordinator(
       };
       void work.admitted.catch(() => undefined);
       void work.effect.catch(() => undefined);
-      for (const key of keys) live.set(key, { identity, work });
+      live.push({ identity, work });
       const predecessor = lanes.get(laneKey) ?? Promise.resolve();
       const released = Promise.withResolvers<void>();
       const lane = predecessor.then(() => released.promise);
       lanes.set(laneKey, lane);
+      const aside = Promise.withResolvers<void>();
+      asides.set(work, aside.promise);
       const check = () => {
         if (request.signal?.aborted === true) throw aborted(request.signal);
       };
-      const retry = async (reason: string) => {
-        check();
-        await bound(awaitRetry(reason), request.signal);
+      const until = <T>(work: Promise<T>): Promise<T> => bound(work, request.signal);
+      const admit = () => {
+        admission.resolve();
+        released.resolve();
+      };
+      const stepAside = () => {
+        aside.resolve();
+        admit();
+      };
+      const retryRow = async (reason: string) => {
+        stepAside();
+        await until(awaitRetry(reason));
         check();
       };
-      const read = async <T>(
-        operation: () => Promise<HostRead<T>>
-      ): Promise<Exclude<HostRead<T>, { kind: "unavailable" }>> => {
-        for (;;) {
-          check();
-          let result: HostRead<T>;
+      const ask = async <Answer extends { readonly kind: string }>(
+        question: () => Promise<Answer | Unavailable>
+      ): Promise<Answer> => {
+        check();
+        const answer = await hold.ask<Answer>(async () => {
           try {
-            result = await bound(operation(), request.signal);
+            return await question();
           } catch (error) {
-            check();
-            await retry(error instanceof Error ? error.message : String(error));
-            continue;
+            return {
+              kind: "unavailable",
+              reason: error instanceof Error ? error.message : String(error),
+            };
           }
-          check();
-          if (result.kind !== "unavailable") return result;
-          await retry(result.reason);
-        }
+        }, until);
+        check();
+        return answer;
+      };
+      const storeAnswers = async () => {
+        while (hold.waiting()) await ask(() => records.read(binding));
+        check();
       };
       const confirm = (store: ConfirmedHostRecords, row: RowReference) =>
-        read(async () => {
+        ask(async () => {
           const result = await store.confirmRow(binding, row);
           return result.kind === "found" &&
             (!sameRow(row, result.value.row) || !receiptCoversRow(result.value.receipt, row))
-            ? { kind: "unavailable" as const, reason: "Save confirmation names a different row" }
+            ? { kind: "absent" as const }
             : result;
         });
       const append = async (record: HostRecord) => {
-        for (;;) {
-          check();
-          let reason: string;
-          try {
-            if (records.capability === "confirmed") {
-              const result = await bound(records.append(binding, [record]), request.signal);
-              check();
-              if (result.kind === "committed" && sameBinding(binding, result.receipt.binding))
-                return;
-              reason =
-                result.kind === "unavailable"
-                  ? result.reason
-                  : "Completion append returned no matching durable receipt";
-            } else {
-              const result = await bound(records.append(binding, [record]), request.signal);
-              check();
-              if (result.kind === "written") return;
-              reason = result.reason;
-            }
-          } catch (error) {
-            check();
-            reason = error instanceof Error ? error.message : String(error);
-          }
-          await retry(reason);
-        }
+        await ask<{ readonly kind: "committed" | "written" }>(async () => {
+          if (records.capability !== "confirmed") return records.append(binding, [record]);
+          const result = await records.append(binding, [record]);
+          return result.kind === "committed" && !sameBinding(binding, result.receipt.binding)
+            ? {
+                kind: "unavailable",
+                reason: "Completion append returned no matching durable receipt",
+              }
+            : result;
+        });
       };
       const persist = async (outcome: Outcome): Promise<Outcome> => {
         (records.capability === "confirmed"
@@ -237,33 +284,43 @@ export function createDeliveryCoordinator(
           kind: "completion",
           payload: { identity, confirmation: records.capability, outcome } as CompletionPayload,
         });
+        await storeAnswers();
         return outcome;
-      };
-      const admit = () => {
-        admission.resolve();
-        released.resolve();
       };
       const run = async (delivery: DeliveryWork<Outcome>) => {
         void delivery.effect.catch(() => undefined);
-        await bound(delivery.admitted, request.signal);
+        await until(delivery.admitted);
         check();
         admit();
-        completion.resolve(await persist(await bound(delivery.effect, request.signal)));
+        completion.resolve(await persist(await until(delivery.effect)));
+      };
+      const start = async (effect: () => DeliveryWork<Outcome>) => {
+        await storeAnswers();
+        await run(effect());
       };
       void (async () => {
         try {
-          await bound(predecessor, request.signal);
-          if (pendingWork !== undefined)
-            await bound(
-              pendingWork.effect.catch(() => undefined),
-              request.signal
-            );
+          await until(predecessor);
+          if (earlier !== undefined) {
+            void asides.get(earlier.work)?.then(stepAside);
+            await until(earlier.work.effect.catch(() => undefined));
+          }
           for (;;) {
-            const answer = await read(() => records.read(binding));
+            const answer = await ask(() => records.read(binding));
             const view = answer.kind === "absent" ? empty.value : answer.value;
             const decision = decideDelivery(view, identity, undefined, now());
             if (decision.kind === "handled" && decision.completion !== undefined) {
-              const saved = decision.completion;
+              const { completion: saved, forNow } = decision;
+              const settle = async (outcome: Result) => {
+                if (forNow === true)
+                  await persist({
+                    kind: "passed-over",
+                    shown: false,
+                    reason: "the agent saw an earlier copy of this message",
+                  });
+                admit();
+                completion.resolve(outcome);
+              };
               if (records.capability === "confirmed") {
                 const original =
                   saved.displayEffect?.row ??
@@ -276,11 +333,11 @@ export function createDeliveryCoordinator(
                       ? saved.outcome.evidence.effect.row
                       : undefined);
                 if (original !== undefined) {
-                  const current = await read(() => records.findRow(binding, saved.identity));
+                  const current = await ask(() => records.findRow(binding, saved.identity));
                   if (current.kind === "found") {
                     const confirmed = await confirm(records, current.value);
                     if (confirmed.kind === "absent") {
-                      await retry("Recorded row changed during confirmation");
+                      await retryRow("Recorded row changed during confirmation");
                       continue;
                     }
                     if (!sameRow(original, confirmed.value.row))
@@ -293,8 +350,7 @@ export function createDeliveryCoordinator(
                         kind: "display-confirmed",
                         payload: { completionId: saved.id, effect: confirmed.value },
                       });
-                    admit();
-                    completion.resolve(
+                    await settle(
                       saved.outcome.kind === "conversation" ||
                         saved.outcome.kind === "legacy-unknown"
                         ? { kind: "conversation", shown: true, effect: confirmed.value }
@@ -303,14 +359,12 @@ export function createDeliveryCoordinator(
                     return;
                   }
                   if (saved.confirmation === "unconfirmed-host") {
-                    check();
-                    await run(request.effect());
+                    await start(request.effect);
                     return;
                   }
                 }
               }
-              admit();
-              completion.resolve(saved.outcome);
+              await settle(saved.outcome);
               return;
             }
             let command = decision.kind === "handled" ? decision.command : undefined;
@@ -344,15 +398,14 @@ export function createDeliveryCoordinator(
                   return reservationWrite;
                 };
                 if (request.command.withStart !== undefined) {
-                  const delivery = await bound(
+                  const delivery = await until(
                     request.command.withStart(reserve, () => {
                       check();
                       if (!reserved)
                         throw new Error("Command start requires a confirmed reservation");
                       if (started === undefined) started = request.effect();
                       return started;
-                    }),
-                    request.signal
+                    })
                   );
                   await run(delivery);
                   return;
@@ -366,20 +419,31 @@ export function createDeliveryCoordinator(
                 completion.resolve(
                   await persist({ kind: "answered-command", shown: false, answer: command.answer })
                 );
+              } else if (identity.person === undefined) {
+                admit();
+                completion.resolve(
+                  await persist({
+                    kind: "passed-over",
+                    shown: false,
+                    reason: "this session took the message as a command",
+                  })
+                );
               } else {
                 if (request.recoverCommand === undefined)
                   throw new Error("Handled command requires Dispatch answer recovery");
-                await run(request.recoverCommand(command));
+                const { recoverCommand } = request;
+                const recovered = command;
+                await start(() => recoverCommand(recovered));
               }
               return;
             }
             if (request.command === undefined) {
-              const row = await read(() => records.findRow(binding, identity));
+              const row = await ask(() => records.findRepeat(binding, identity, now()));
               if (row.kind === "found") {
                 if (records.capability === "confirmed") {
                   const confirmed = await confirm(records, row.value);
                   if (confirmed.kind === "absent") {
-                    await retry("Recovered row changed during confirmation");
+                    await retryRow("Recovered row changed during confirmation");
                     continue;
                   }
                   completion.resolve(
@@ -391,7 +455,7 @@ export function createDeliveryCoordinator(
                       kind: "conversation",
                       shown: true,
                       row: row.value,
-                      writtenAt: now(),
+                      writtenAt: row.seenAt ?? now(),
                     })
                   );
                 }
@@ -399,8 +463,7 @@ export function createDeliveryCoordinator(
                 return;
               }
             }
-            check();
-            await run(request.effect());
+            await start(request.effect);
             return;
           }
         } catch (error) {
@@ -408,8 +471,11 @@ export function createDeliveryCoordinator(
           completion.reject(error);
         } finally {
           released.resolve();
-          for (const key of keys) if (live.get(key)?.work === work) live.delete(key);
-          if (live.size === 0) liveBindings.delete(laneKey);
+          live.splice(
+            live.findIndex((open) => open.work === work),
+            1
+          );
+          if (live.length === 0) liveBindings.delete(laneKey);
           if (lanes.get(laneKey) === lane) lanes.delete(laneKey);
         }
       })();

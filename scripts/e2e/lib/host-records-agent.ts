@@ -15,6 +15,7 @@ const {
   dispatch,
   agentToken,
   resume,
+  pluginData,
   terminal,
   bun,
   claude,
@@ -64,7 +65,7 @@ writeFileSync(
       legion: {
         command: bun,
         args: [`${plugin}/dist/envoy-channel.js`],
-        env: { CLAUDE_PLUGIN_DATA: `${config}/envoy-plugin-data` },
+        env: { CLAUDE_PLUGIN_DATA: `${config}/${pluginData}` },
       },
     },
   }),

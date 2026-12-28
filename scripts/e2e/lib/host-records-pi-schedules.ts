@@ -61,7 +61,16 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     run: legacyTakeover,
   },
   { case: "follows", name: "restart-backlog", placement: ["local", "pod"] },
-  { case: "follows", name: "new-session", placement: ["local", "pod"] },
+  {
+    case: "follows",
+    name: "new-session",
+    placement: ["local", "pod"],
+    run: async (scenarios, dir) => {
+      const host = scenarios.pi(dir);
+      await host.start();
+      await scenarios.follows(host, true);
+    },
+  },
   { case: "follows", name: "session-switch", placement: ["local", "pod"], run: sessionSwitch },
   {
     case: "follows",

@@ -12,10 +12,15 @@ import {
 import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
-import { addCardMark, mark } from "@legion/envoy-client/host/card-correlation"
+import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
+import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled as settledBeforeDeadline, until } from "@legion/test-fixtures/wait"
-import { type CodexDelivery, createCodexDelivery } from "../src/codex/codex-delivery"
+import {
+  type CodexDelivery,
+  createCodexDelivery,
+  isKeptHandoffOf,
+} from "../src/codex/codex-delivery"
 import { followRollout } from "../src/codex/codex-history"
 import * as codexInbox from "../src/codex/codex-inbox"
 import {
@@ -24,6 +29,7 @@ import {
   HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
   inboxDeliveries,
+  legacyQueueRuns,
   putInbox,
   QUEUE_RUN_MAX_MS,
   recordQueued,
@@ -41,6 +47,20 @@ function inbox(): string {
   mkdirSync(directory, { recursive: true })
   return directory
 }
+
+const send = (attempt: number, eventId: string, edited_at?: string): HandledIdentity => ({
+  sessionId: "session/1",
+  source: "dispatch",
+  eventId,
+  person: {
+    resource: "message",
+    id: "owned",
+    target: "session:session/1",
+    mode: "steer",
+    attempt,
+    ...(edited_at === undefined ? {} : { edited_at }),
+  },
+})
 
 function waitingLines(directory: string): number {
   try {
@@ -104,9 +124,10 @@ describe("the Codex inbox", () => {
         issued_at: 1_760_000_000_000,
         payload_summary: `Card ${index} of a burst that comes while the agent works`,
       })
-      return addCardMark(
+      return addCardMarks(
         renderInbound(payload, sessionId, subject).content,
-        mark({ sessionId, source: "agent", sender, words: `${index}`, eventId }, "secret"),
+        { sessionId, source: "agent", sender, words: `${index}`, eventId },
+        "secret",
       )
     })
     for (const content of cards) await putInbox(directory, { content })
@@ -218,6 +239,18 @@ describe("the Codex inbox", () => {
     expect(deliveries.queued("yes", made(at + 10))).toEqual({ dispatchMessageId: "first" })
     expect(deliveries.queued("yes", made(at + 2_010))).toEqual({ dispatchMessageId: "second" })
   })
+
+  test("a run that the host's records hold too is no run of an earlier release", async () => {
+    const directory = inbox()
+    const at = 1_794_614_400_000
+    const item = { content: "yes", eventId: "evt-1", dispatchMessageId: "owned" }
+    recordQueued(directory, "yes", { ...item, identity: send(1, "evt-1") }, at)
+    expect(await legacyQueueRuns(directory)).toEqual([])
+    recordQueued(directory, "yes", item, at + 1)
+    expect(await legacyQueueRuns(directory)).toEqual([
+      expect.objectContaining({ at: at + 1, messageId: "owned" }),
+    ])
+  })
 })
 
 describe("createCodexDelivery", () => {
@@ -298,6 +331,29 @@ describe("createCodexDelivery", () => {
     }
   })
 
+  test.each([
+    ["the same attempt under its own event", send(1, "evt-1"), true],
+    ["the same attempt under another event", send(1, "evt-2"), true],
+    ["a Retry", send(2, "evt-2"), false],
+    ["a corrected text of the attempt", send(1, "evt-2", "2026-12-27T12:01:00Z"), false],
+  ] as const)(
+    "a card finds the handoff kept for a message by its attempt: %s",
+    (_, cardIdentity, isKept) => {
+      const kept = { content: "Ship it.", eventId: "evt-1", identity: send(1, "evt-1") }
+      expect(isKeptHandoffOf(kept, { content: "card", eventId: "evt-1", cardIdentity })).toBe(
+        isKept,
+      )
+    },
+  )
+
+  test("a handoff that an earlier release kept belongs to its own event alone", () => {
+    for (const eventId of ["evt-1", undefined]) {
+      const kept = { content: "Ship it.", ...(eventId === undefined ? {} : { eventId }) }
+      expect(isKeptHandoffOf(kept, { ...kept, content: "card" })).toBe(true)
+      expect(isKeptHandoffOf(kept, { content: "card", eventId: "evt-2" })).toBe(false)
+    }
+  })
+
   test("a Dispatch card rendered as text waits on its owned handoff", async () => {
     const directory = inbox()
     const owned = {
@@ -312,8 +368,8 @@ describe("createCodexDelivery", () => {
     const delivery = createCodexDelivery({
       inboxDirectory: () => directory,
       sessionId: () => "session/1",
-      resumeManagedHandoff: async (inbox, messageId, eventId) =>
-        messageId === owned.dispatchMessageId && eventId === owned.eventId
+      resumeManagedHandoff: async (inbox, messageId, card) =>
+        messageId === owned.dispatchMessageId && isKeptHandoffOf(owned, card)
           ? { inbox, entry: "original.json", item: owned, stage: false }
           : undefined,
       async managedHandoffTaken(handoff) {

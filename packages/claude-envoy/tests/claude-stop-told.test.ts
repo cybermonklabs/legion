@@ -288,6 +288,35 @@ describe("a message whose person was told of a Stop does not come back", () => {
     },
   )
 
+  test.each(
+    HOSTS.flatMap((host) =>
+      (
+        [
+          ["whose attempt is on record", { status: 403, code: "FORBIDDEN" }],
+          ["whose accept is refused", { status: 404, code: "MESSAGE_NOT_FOUND" }],
+        ] as const
+      ).map(([when, refusal]) => [host, when, refusal] as const),
+    ),
+  )(
+    "on %s, a message %s neither shows nor runs where Dispatch refuses to say what its person was told, and the agent hears so after the last try",
+    async (host, when, refusal) => {
+      const raw = personMail()
+      const machine = await new Machine().create()
+      if (when === "whose attempt is on record") await machine.begun(raw)
+      machine.dispatch.storesFailed(raw, STOP_NOT_SAVED)
+      machine.dispatch.refusesReads = refusal
+      const process = await claudeProcess(host, machine)
+      for (const answer of ["nak", "nak", "done"]) {
+        expect(await machine.outcome()).toBeUndefined()
+        expect(await process.settled(process.relay(raw))).toBe(answer)
+      }
+      expect(await machine.shown("message not shown")).toBe(1)
+      expect(await machine.shown("")).toBe(1)
+      expect(process.prompts).toEqual([])
+      expect(await machine.outcome()).toBe("failed")
+    },
+  )
+
   test.each(HOSTS)(
     "on %s, a Stop reaches a message while Dispatch is asked what its person was told",
     async (host) => {
@@ -363,6 +392,348 @@ describe("a message whose person was told of a Stop does not come back", () => {
       await staysAway(machine, process, raw, "stop-not-known")
       expect(process.ran).toEqual([])
       expect(process.dispatch.replies).toEqual([])
+    },
+  )
+})
+
+function cutMail(): string {
+  const frame = JSON.parse(personMail()) as { readonly payload: string }
+  const payload = JSON.parse(frame.payload) as { readonly event: { readonly payload: object } }
+  const { event } = payload
+  return JSON.stringify({
+    ...frame,
+    payload: JSON.stringify({
+      ...payload,
+      event: { ...event, payload: { ...event.payload, body_truncated: true } },
+    }),
+  })
+}
+
+interface Place {
+  readonly where: string
+  readonly hosts: readonly Host[]
+  readonly reach: (process: ClaudeProcess, raw: string) => Promise<string | undefined>
+  readonly afterStop?: (process: ClaudeProcess) => void
+  readonly named: boolean
+  readonly answer?: "done" | "nak"
+  readonly outcome: "withdrawn" | "conversation"
+}
+const POD: readonly Host[] = ["the bridge of a pod"]
+const PLACES: readonly Place[] = [
+  {
+    where: "waits in Envoy",
+    hosts: HOSTS,
+    reach: async () => undefined,
+    named: false,
+    outcome: "conversation",
+  },
+  {
+    where: "waits in the plugin for what a new link to the bridge can do",
+    hosts: POD,
+    async reach(process, raw) {
+      await process.link.lose("withheld")
+      const reply = process.relay(raw)
+      await until("the plugin to hold the message", process.holds)
+      return reply
+    },
+    afterStop: (process) => process.link.giveAbilities(),
+    named: true,
+    answer: "done",
+    outcome: "withdrawn",
+  },
+  {
+    where: "waits at the bridge as a card, since Dispatch did not give the accept to this session",
+    hosts: POD,
+    async reach(process, raw) {
+      process.dispatch.storesAccepted(raw)
+      process.harness("has not written it")
+      const reply = process.relay(raw)
+      await until("the bridge to hold the message", process.holds)
+      return reply
+    },
+    named: true,
+    answer: "done",
+    outcome: "withdrawn",
+  },
+  {
+    where: "went back to Envoy when its link to the bridge broke, while the bridge still has it",
+    hosts: POD,
+    async reach(process, raw) {
+      process.harness("has not written it")
+      const reply = process.relay(raw)
+      await until("the bridge to hold the message", process.holds)
+      await process.link.lose("given")
+      return reply
+    },
+    named: false,
+    answer: "nak",
+    outcome: "conversation",
+  },
+  {
+    where: "is in the conversation, while its record is not saved yet",
+    hosts: ["a terminal"],
+    async reach(process, raw) {
+      process.harness("wrote it and has not named its row")
+      const reply = process.relay(raw)
+      await until("Claude Code to write the message", process.holds)
+      return reply
+    },
+    named: false,
+    answer: "done",
+    outcome: "conversation",
+  },
+  {
+    where: "is in the conversation",
+    hosts: HOSTS,
+    async reach(process, raw) {
+      const reply = process.relay(raw)
+      expect(await process.settled(reply)).toBe("done")
+      return reply
+    },
+    named: false,
+    answer: "done",
+    outcome: "conversation",
+  },
+]
+
+type Form = "as the person's turn" | "as a card"
+const FORMS: readonly Form[] = ["as the person's turn", "as a card"]
+
+function storesFor(form: Form, machine: Machine, raw: string): void {
+  if (form === "as a card") machine.dispatch.storesAccepted(raw)
+  else machine.dispatch.stores(raw)
+}
+
+async function waitingOnce(form: Form, isGiven = false) {
+  const raw = personMail()
+  const machine = await new Machine().create()
+  storesFor(form, machine, raw)
+  const process = await claudeProcess("the bridge of a pod", machine)
+  process.harness(isGiven ? "took it and lost its row" : "has not written it")
+  const again = process.relay(raw)
+  await until("the bridge to hold the message", process.holds)
+  return { machine, process, raw, again }
+}
+
+async function waitingTwice(form: Form, isGiven: boolean) {
+  const once = await waitingOnce(form, isGiven)
+  const { process, raw } = once
+  await process.link.lose("given")
+  expect(await process.settled(once.again)).toBe("nak")
+  process.harness("has not written it")
+  const again = process.relay(raw)
+  await until("the bridge to hold the second copy", () => process.link.queued() === 2)
+  return { ...once, again }
+}
+
+describe("a Stop names a message by where it is, and only once that is saved", () => {
+  test.each(
+    PLACES.flatMap((place) => place.hosts.map((host) => [host, place.where, place] as const)),
+  )("on %s, a message that %s", async (host, _, { reach, afterStop, named, answer, outcome }) => {
+    const raw = personMail()
+    const machine = await new Machine().create()
+    machine.dispatch.stores(raw)
+    const process = await claudeProcess(host, machine)
+    const reply = await reach(process, raw)
+    const withdrawn = await process.stop()
+    expect(withdrawn).toEqual(named ? [MESSAGE] : [])
+    machine.dispatch.takesStop(withdrawn)
+    process.harness("writes its row")
+    process.startTurn()
+    afterStop?.(process)
+    if (reply !== undefined && answer !== undefined) {
+      expect(await process.settled(reply)).toBe(answer)
+    }
+    expect(await process.settled(process.relay(raw))).toBe("done")
+    const shown = outcome === "conversation" ? 1 : 0
+    expect(await machine.shown()).toBe(shown)
+    expect(await machine.outcome()).toBe(outcome)
+
+    const back = await restart(host, machine, process)
+    expect(await back.settled(back.relay(raw))).toBe("done")
+    expect(await machine.shown()).toBe(shown)
+    expect([...process.dispatch.replies, ...back.dispatch.replies]).toEqual([])
+  })
+
+  test.each([
+    ["as the person's turn", "once"],
+    ["as a card", "once"],
+    ["as the person's turn", "twice"],
+  ] as const)(
+    "a message that the bridge got %s, and holds %s, is refused to its person when the bridge withdraws it with no Stop of this session",
+    async (form, copies) => {
+      const { machine, process, again } =
+        copies === "twice" ? await waitingTwice(form, false) : await waitingOnce(form)
+      process.link.withdraw()
+      expect(await process.settled(again)).toBe("done")
+      expect(process.dispatch.replies).toEqual([notice(expect.stringContaining("did not run"))])
+      expect(await machine.outcome()).toBe("refused")
+    },
+  )
+
+  test.each(FORMS)(
+    "a message that went to the bridge %s, and comes again after a Stop took its first copy there, is refused to its person when the bridge withdraws it with no Stop of this session",
+    async (form) => {
+      const { machine, process, raw, again } = await waitingOnce(form)
+      await process.link.lose("given")
+      expect(await process.settled(again)).toBe("nak")
+      expect(await process.stop()).toEqual([])
+
+      process.startTurn()
+      const second = process.relay(raw)
+      await until("the bridge to hold the second copy", process.holds)
+      process.link.withdraw()
+      expect(await process.settled(second)).toBe("done")
+      expect(process.dispatch.replies).toEqual([notice(expect.stringContaining("did not run"))])
+      expect(await machine.outcome()).toBe("refused")
+    },
+  )
+
+  test("a Stop names no message while the session has no records open", async () => {
+    const raw = personMail()
+    const machine = await new Machine().create()
+    machine.dispatch.stores(raw)
+    const process = await claudeProcess("the bridge of a pod", machine)
+    process.harness("has not written it")
+    process.relay(raw)
+    await until("the bridge to hold the message", process.holds)
+    await process.leaveWithoutRecords()
+    expect(await process.stop()).toEqual([])
+    expect(await machine.shown()).toBe(0)
+  })
+
+  test.each([
+    ["as the person's turn", "prepares it", "has no line of the first copy", "stop-not-known"],
+    [
+      "as the person's turn",
+      "reads its whole body",
+      "has no line of the first copy",
+      "stop-not-known",
+    ],
+    ["as the person's turn", "prepares it", "holds the first copy", "conversation"],
+    ["as the person's turn", "reads its whole body", "holds the first copy", "conversation"],
+    ["as a card", "prepares it", "has no line of the first copy", "stop-not-known"],
+    ["as a card", "reads its whole body", "has no line of the first copy", "stop-not-known"],
+  ] as const)(
+    "a message that a broken link gave to the bridge %s, and that comes again, is not called withdrawn by a Stop while the plugin %s and the conversation %s",
+    async (form, step, _, outcome) => {
+      const raw = cutMail()
+      const machine = await new Machine().create()
+      storesFor(form, machine, raw)
+      const process = await claudeProcess("the bridge of a pod", machine)
+      process.harness("took it and lost its row")
+      const first = process.relay(raw)
+      await until("the bridge to hold the message", process.holds)
+      await process.link.lose("given")
+      expect(await process.settled(first)).toBe("nak")
+
+      const { dispatch } = machine
+      const told = Promise.withResolvers<void>()
+      const body = Promise.withResolvers<void>()
+      dispatch.reads.length = 0
+      dispatch.readsWaitFor = told.promise
+      const again = process.relay(raw)
+      await until(
+        "Dispatch to be asked what the person was told",
+        () => dispatch.reads.length === 1,
+      )
+      dispatch.readsWaitFor = body.promise
+      if (step === "reads its whole body") {
+        told.resolve()
+        await until("Dispatch to be asked for the body", () => dispatch.reads.length === 2)
+      }
+      if (outcome === "conversation") await process.link.echo()
+      const stopping = process.stop()
+      told.resolve()
+      body.resolve()
+      expect(await stopping).toEqual([])
+      expect(await process.settled(again)).toBe("done")
+      expect(await machine.outcome()).toBe(outcome)
+      const notices = outcome === "conversation" ? [] : [notice(CLAUDE_STOP_NOT_KNOWN)]
+      expect(process.dispatch.replies).toEqual(notices)
+
+      const back = await restart("the bridge of a pod", machine, process)
+      expect(await back.settled(back.relay(raw))).toBe("done")
+      expect(await machine.shown()).toBe(outcome === "conversation" ? 1 : 0)
+    },
+  )
+
+  test.each(
+    FORMS.flatMap((form) => [
+      [form, "still waits there", "withdrawn"] as const,
+      [form, "is with Claude Code", "stop-not-known"] as const,
+      [form, "is in the conversation", "conversation"] as const,
+    ]),
+  )(
+    "a message that went to the bridge %s, comes again after a broken link and waits there as a card, starts no turn after a Stop while its first copy %s",
+    async (form, _, outcome) => {
+      const { machine, process, raw, again } = await waitingTwice(form, outcome !== "withdrawn")
+      if (outcome === "conversation") await process.link.echo()
+      const named = await process.stop()
+      machine.dispatch.takesStop(named)
+      expect(await process.settled(again)).toBe("done")
+      const shown = outcome === "conversation" ? 1 : 0
+      expect(await machine.shown()).toBe(shown)
+      expect(named).toEqual(outcome === "withdrawn" ? [MESSAGE] : [])
+      expect(await machine.outcome()).toBe(outcome)
+      const notices = outcome === "stop-not-known" ? [notice(CLAUDE_STOP_NOT_KNOWN)] : []
+      expect(process.dispatch.replies).toEqual(notices)
+
+      const back = await restart("the bridge of a pod", machine, process)
+      expect(await back.settled(back.relay(raw))).toBe("done")
+      expect(await machine.shown()).toBe(shown)
+    },
+  )
+
+  test.each(
+    FORMS.flatMap((form) => [
+      [form, "Claude Code may have the first copy"] as const,
+      [form, "Claude Code may have the second copy, and never got the first"] as const,
+    ]),
+  )(
+    "a message that went to the bridge %s, and comes again after a first Stop, is not called withdrawn by a second Stop while %s, and a Retry is a message of its own",
+    async (form, given) => {
+      const isSecond = given !== "Claude Code may have the first copy"
+      const { machine, process, raw, again } = await waitingOnce(form, !isSecond)
+      await process.link.lose("given")
+      expect(await process.settled(again)).toBe("nak")
+      if (isSecond) {
+        process.link.withdraw()
+        process.harness("took it and lost its row")
+        const second = process.relay(raw)
+        await until("the bridge to hold the second copy", process.holds)
+        await process.link.lose("given")
+        expect(await process.settled(second)).toBe("nak")
+      }
+      expect(await process.stop()).toEqual([])
+
+      process.startTurn()
+      process.harness("has not written it")
+      const last = process.relay(raw)
+      await until("the bridge to hold the last copy", process.holds)
+      expect(await process.stop()).toEqual([])
+      expect(await process.settled(last)).toBe("done")
+      expect(await machine.outcome()).toBe("stop-not-known")
+      expect(process.dispatch.replies).toEqual([notice(CLAUDE_STOP_NOT_KNOWN)])
+
+      process.startTurn()
+      const stopped = personMail({ attempt: 2 })
+      storesFor(form, machine, stopped)
+      const retry = process.relay(stopped, 20)
+      await until("the bridge to hold the Retry", process.holds)
+      const named = await process.stop()
+      expect(named).toEqual([MESSAGE])
+      machine.dispatch.takesStop(named)
+      expect(await process.settled(retry)).toBe("done")
+      expect(await machine.shown()).toBe(0)
+
+      process.startTurn()
+      process.harness("writes its row")
+      const running = personMail({ attempt: 3 })
+      storesFor(form, machine, running)
+      expect(await process.settled(process.relay(running, 21))).toBe("done")
+      expect(await machine.shown()).toBe(1)
+      expect(process.dispatch.replies).toHaveLength(1)
     },
   )
 })
