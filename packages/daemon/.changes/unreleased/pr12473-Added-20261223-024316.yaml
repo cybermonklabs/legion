@@ -1,5 +1,0 @@
-kind: Added
-body: Controller agent-action routes accept the agent claim token without an issue, role, or plan task. The daemon reads the issue and role from the named claim. Existing issue-and-role requests still work.
-time: 2026-12-23T02:43:16.039771146Z
-custom:
-    Issue: pr12473

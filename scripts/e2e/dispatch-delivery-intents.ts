@@ -80,6 +80,8 @@ const copyWaitMs = 60_000;
 /** How long the run keeps listening once every copy it expects has arrived: the window a second
  *  copy of the same write would show in. */
 const repeatWaitMs = 4_000;
+/** How long a create waits for the relay before it answers pending. */
+const relayWaitMs = 1_000;
 /** How long the server has to log that it holds a delivery write before its commit. */
 const holdLineWaitMs = 30_000;
 /** How long the run gives the server to report that it no longer publishes the outbox once the
@@ -667,6 +669,19 @@ function deliveryState(answer: unknown): string {
   return String(deliveries[0]?.state ?? "(no attempt)");
 }
 
+/** The state of the message's first attempt once the relay has settled it: the one its create
+ *  answered, or, after an answer of pending, the one the message reads. */
+async function settledState(created: unknown): Promise<string> {
+  let state = deliveryState(created);
+  const path = `/api/v1/messages/${encodeURIComponent(String((created as Json).id))}`;
+  const deadline = Date.now() + copyWaitMs;
+  while (state === "pending" && Date.now() < deadline) {
+    await Bun.sleep(200);
+    state = deliveryState(((await asPerson("GET", path)) as Json).message);
+  }
+  return state;
+}
+
 // --- the cases -----------------------------------------------------------------------------------
 
 const results: { name: string; ok: boolean }[] = [];
@@ -896,15 +911,24 @@ await runCase("mention-role-moved", async () => {
   return copiesDiffer(marker, { [sessionA]: 0, [sessionB]: 1 });
 });
 
-// A direct message to a running session: its create answers the attempt as the relay settled it,
-// which is sent.
+// A direct message to a running session: its attempt is sent, and its create answers so, or answers
+// pending once it has waited for the relay.
 await runCase("message-direct", async () => {
   const marker = markerFor("message-direct");
-  const state = deliveryState(await agentMessage(sessionA, marker));
-  note(`the person sent a message to ${sessionA}; its create answered the attempt ${state}`);
+  const started = performance.now();
+  const created = await agentMessage(sessionA, marker);
+  const waited = Math.round(performance.now() - started);
+  const answered = deliveryState(created);
+  const state = await settledState(created);
+  note(
+    `the person sent a message to ${sessionA}; its create answered the attempt ${answered} after ${waited} ms, and it settled ${state}`
+  );
   await settledCopies(marker, { [sessionA]: 1, [sessionB]: 0 });
   note(countsLine(marker));
-  if (state !== "sent") return `expected the create to answer the attempt sent, read ${state}`;
+  if (answered === "pending" && waited < relayWaitMs) {
+    return `the create answered pending after ${waited} ms, before its wait of ${relayWaitMs} ms for the relay`;
+  }
+  if (state !== "sent") return `expected the attempt to settle sent, read ${state}`;
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
 });
 
@@ -976,9 +1000,11 @@ await runCase("message-direct-during-registration", async () => {
   }
   if (earlyRelay) return "the outbox tried to send before registration";
   if (answer?.status === "rejected") throw answer.reason;
-  const state = deliveryState(answer?.value);
-  note(`the first create queued before registration answered ${state}`);
-  if (state !== "sent") return `expected the queued create to answer sent, read ${state}`;
+  const state = await settledState(answer?.value);
+  note(
+    `the first create queued before registration answered ${deliveryState(answer?.value)}, and its attempt settled ${state}`
+  );
+  if (state !== "sent") return `expected the queued create's attempt to settle sent, read ${state}`;
   const takenBy = Date.now() + publisherHoldWaitMs;
   for (;;) {
     const row = outboxHoldRow();

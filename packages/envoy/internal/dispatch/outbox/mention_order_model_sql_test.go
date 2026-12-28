@@ -123,6 +123,11 @@ func TestTheModelsCopyRuleIsTheSQLRule(t *testing.T) {
 			t.Parallel()
 			key := fmt.Sprintf("T-%d", i+1)
 			ids, comment := seed(t, key)
+			heldRows := []fallbackCopy{
+				{destination: dispatchForm(t, contracts.NoProject, "s1"), eventID: comment.ID, key: "s1", kind: sessionMentions},
+				{destination: dispatchForm(t, "TT", "s1"), eventID: comment.ID, key: "s1", kind: sessionMentions},
+			}
+			deps := Deps{Store: database}
 			state := moState{n: int8(len(ids)), c: 2}
 			state.ev[3] = moEvent{owedNull: true, owedSeq: -1}
 			state.ev[0] = write(t, ids[0], a)
@@ -151,6 +156,21 @@ func TestTheModelsCopyRuleIsTheSQLRule(t *testing.T) {
 					t.Fatalf("earlier events %s and %s: the SQL holds s1's copy behind %s, the model behind %s",
 						describeConfig(a.published, a.owed.null, a.owed.keys, a.seq), describeConfig(b.published, b.owed.null, b.owed.keys, b.seq),
 						describeIndex(got), describeIndex(want))
+				}
+				for _, held := range heldRows {
+					by, err := fallbackCopyHolder(ctx, deps, held, nil)
+					if err != nil {
+						t.Fatalf("read the rule for the row on %s: %v", held.destination, err)
+					}
+					got := -1
+					if by != nil {
+						got = slices.Index(ids, by.EventID)
+					}
+					if got != want {
+						t.Fatalf("earlier events %s and %s: the fallback pass holds the row on %s behind %s, the model holds s1's copy behind %s",
+							describeConfig(a.published, a.owed.null, a.owed.keys, a.seq), describeConfig(b.published, b.owed.null, b.owed.keys, b.seq),
+							held.destination, describeIndex(got), describeIndex(want))
+					}
 				}
 			}
 			t.Logf("%d pairings: %d hold s1's copy, %d let it go", rows, holds, rows-holds)

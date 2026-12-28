@@ -26,11 +26,8 @@
 ["TestEveryBackfillBatchTakesTheStoreLockOrder"]	300
 ["TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds"]	300
 ["TestIssueResolvedEqualsTheWalkAfterEveryWriteKind"]	300
-["TestIssueResolvedFillBackfillsPreMigrationRowsWhileWritesContinue"]	300
 ["TestObjectRowStandsReadsTheRowsOfAnAskAndAMessage"]	300
 ["TestPriorityMembersEqualsTheWalkAfterEveryWriteKind"]	300
-["TestPriorityMembersFieldsFillWritesTheRowsStoredBeforeItsMigration"]	300
-["TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue"]	300
 ["TestPriorityMembersKeepTheirIssueFieldsAfterEveryWriteKind"]	300
 ["TestRowsNoPassCanWriteNeitherSpendTheBudgetNorKeepMore"]	300
 ["TestRowsWhoseNodeIsGoneInAnotherProjectOpenNoTransaction"]	300
@@ -80,7 +77,6 @@
 ["TestTheCensusResolvesAMovedToIntoAnAskOnlyToAnAskNodeNotGone"]	300
 ["TestTheCommentBatchLeavesTheCallersBatch"]	300
 ["TestTheDanglingCounterReadsBothSetsAroundAMove"]	300
-["TestTheFieldsFillDeletesTheRowsOfAnIssueGoneBeforeItsTriggers"]	300
 ["TestTheHeldBlockRefReadProbesEachRowsBlockNode"]	300
 ["TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead"]	300
 ["TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead"]	300

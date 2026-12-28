@@ -192,7 +192,10 @@ describe("a setup that fails after install_model_route", () => {
       `ARG OMP_SHA256=${pinDigest}\nFROM scratch AS tools\nARG OMP_SHA256\n`
     );
     for (const file of ["install-key-file-model-route.sh", "model-endpoint.sh", "omp-home.sh"]) {
-      cpSync(path.join(root, "scripts/e2e/lib", file), path.join(co, "scripts/e2e/lib", file));
+      writeFileSync(
+        path.join(co, "scripts/e2e/lib", file),
+        readFileSync(path.join(root, "scripts/e2e/lib", file))
+      );
     }
     appendFileSync(
       path.join(co, "scripts/e2e/lib/omp-home.sh"),
@@ -1204,6 +1207,31 @@ test("label-texts.sh keys a changed tree whose index holds object ids alone, wit
     expect(changed).toMatch(new RegExp(`^${head}-[0-9a-f]{12}$`));
   expect(again).toBe(second);
   expect(new Set([second, third, gone]).size).toBe(3);
+});
+
+test("pinned_bun names the binary that runs behind a wrapper first on PATH, not the wrapper", () => {
+  const dir = freshDir("pinned-bun");
+  const bin = path.join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, "bun"), '#!/bin/sh\nexec "$BEHIND_THE_WRAPPER" "$@"\n', {
+    mode: 0o755,
+  });
+  const named = bash(
+    [
+      "set -euo pipefail",
+      "root=$1 work=$2",
+      '. "$root/scripts/e2e/lib/rig.sh"',
+      fn("fail"),
+      'command -v bun; pinned_bun "this row names the Bun that it runs on"',
+    ].join("\n"),
+    [root, dir],
+    { PATH: `${bin}:${callerPath}`, BEHIND_THE_WRAPPER: process.execPath }
+  );
+  expect(named).toEqual({
+    code: 0,
+    stdout: `${path.join(bin, "bun")}\n${process.execPath}\n`,
+    stderr: "",
+  });
 });
 
 test("start_listening returns on the service's own line with the value it names, keeps the whole output in its log, and fails at once when the service, or its launcher before it starts the service, exits first", () => {

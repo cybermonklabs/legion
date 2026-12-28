@@ -36,8 +36,7 @@ import (
 // ce-placement-reads of dispatch://INFRA-5540 (root R10 with no reranker set):
 // scripts/search-reads-compare.sh copies this file into a base checkout, runs it from the base and
 // from this one against the same copy, and compares the two builds' numbers. It sets no bound of
-// its own and is env-gated, so CI never runs it. The search read split (search_split_test.go)
-// measures the weighted statements of a search at a cut and the related-item check, not these.
+// its own and is env-gated, so CI never runs it.
 //
 // It names no statement builder, so it compiles on a base whose builders differ: it records the
 // SQL and arguments of every statement the server runs (storetest.TracedStore), takes the search
