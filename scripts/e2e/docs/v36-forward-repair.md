@@ -15,7 +15,7 @@ bash scripts/e2e/v36-forward-repair.sh --old-commit 6ca8f1c4 --repair-commit 8b1
 ```
 
 Tools: `bash`, `git`, `go`, `jq`, `curl`, `tmux`, `python3`, `bun`, `sha256sum`, `tar`, `find`, `awk`, `basename`, `cat`, `chmod`, `cp`, `cut`, `date`, `dirname`, `env`, `grep`, `head`, `id`, `mkdir`, `mktemp`, `mv`, `od`, `paste`, `pgrep`, `ps`, `rm`, `sed`, `seq`, `sh`, `sleep`, `sort`, `stat`, `tail`, `tee`, `touch`, `tr`, `wc`, `xargs`.
-Cases: `contracts`, `normal-start`, `released-control`, `preserve`, `stopped-claim`, `census`.
+Cases: `contracts`, `normal-start`, `released-control`, `preserve`, `stopped-claim`, `census`, `retired-stop-marked`.
 
 The driver prints one line for each case it ran, `PASS`, `FAIL` or `UNKNOWN`, then the case and the reason.
 It exits 0 only when every selected case passed, 1 when any case failed or is UNKNOWN, and 2 for a usage error.
@@ -80,7 +80,7 @@ A usage error over an input names its flag, its variable or both, never the valu
 - `--evidence DIR` or `V36_FORWARD_REPAIR_EVIDENCE`: a new or empty directory for every receipt; by default `v36-forward-repair-evidence` under `TMPDIR`, or under `/tmp` without `TMPDIR`, because a build Job archives what a script step leaves in its `TMPDIR`.
   The run claims it by making `DIR/cases`, so a second run started on the same directory exits 2.
 
-- `--cases CASE,...` or `V36_FORWARD_REPAIR_CASES`: the cases to run, from `contracts`, `normal-start`, `released-control`, `preserve`, `stopped-claim` and `census`; all of them by default.
+- `--cases CASE,...` or `V36_FORWARD_REPAIR_CASES`: the cases to run, from `contracts`, `normal-start`, `released-control`, `preserve`, `stopped-claim`, `census` and `retired-stop-marked`; all of them by default.
   A value holding a newline is a usage error.
 
 - `--keep` or `V36_FORWARD_REPAIR_KEEP=true`: keep the run's work directory (source trees, binaries, the database cluster and the daemons' state directories).
@@ -374,6 +374,56 @@ A case fails when any check fails, and is UNKNOWN when none fails but one is UNK
   When `legion store --help` of the repair lists `precheck`, the driver also runs `legion store precheck --postgres-dsn-file <file> --project PROOF` and requires a refused report at exit 2 with `OTHER` as a value inside one of its `findings` (a report that names `OTHER` only outside them holds no finding about it, `precheck-refuses`); output that does not parse as a report decides nothing, as a flag mismatch is a usage error that also exits 2.
   Expected on the bare candidate: FAIL, "migrated a database another project's daemon writes", with `repair-serves-uncontested` holding.
 
+- `retired-stop-marked`
+
+  It shows, with stores the predecessor wrote, that a deliberate stop of a non-root claim that then retired with a nonzero `retired_at_write_mark` survives the conversion when the claim's role becomes eligible again, the class `claim.retired.stop_marked` that a precheck refuses.
+  Its code is [`lib/v36-case-retired-stop-marked.sh`](../lib/v36-case-retired-stop-marked.sh); it needs `--workflow`, and reads UNKNOWN without it.
+
+  - The store
+
+    A real predecessor daemon with the workflow writes the `retired-stop` store in project `STOP`: the implementer of `STOP-1` is stopped by the controller (`POST /legion/v1/agents/stop` under the controller's grant) and the implementer of `STOP-2` by `legion claims stop`, each while it owns the open step of its issue, and each reads `retired` with its stop time and its mark before the daemon stops.
+    On `STOP-3` the implementer reports (a push, a pull request and `POST /legion/v1/handoff/complete`, through `workflow_report`), so its step passes and the tester takes its task; then `legion claims stop` stops the implementer.
+    A `STOP-3` the predecessor did not make leaves only the leg that reads it UNKNOWN, and the manifest says why.
+
+  - A leg
+
+    Each leg restores its own copy of the store and starts its own Dispatch, built from the commit of the daemon it serves, on a copy of the Dispatch database (`workflow_rollout_dispatch`), so a leg changes no other leg's Dispatch and the repair talks to a Dispatch that serves the routes it calls.
+    The daemon boots on the copy and the driver waits the measured window; it makes the claim's role eligible again by the leg's action and waits the window; it stops the daemon, starts it again on the same store and waits the window.
+    At each of the three readings the stopped claim must not run: no worker registered, the same generation and session, no locator and no running state, and its stop still on record (`judge_stop_held`).
+    Then `legion claims retry --claim`, a start written after the stop, must run the claim once (`explicit-newer-start <leg>`, `judge_newer_start_once`).
+
+  - The legs
+
+    `reopen`: the person moves `STOP-2` to `done` in Dispatch, waits for the daemon to read it, then moves it to `todo` with a new plan and gate, which opens the implementer's step again.
+    `backward`: a phase return, `POST /legion/v1/phase/backward` to `implementing` with `returnTo` 1 for task `a` of `STOP-3`, which withdraws the implementer's pass and opens its step again; the architect asks first, and the tester, whose step the task stands at, asks when the architect is refused, as only the role of the step a task stands at may move it back.
+    `active-step`: no action; `STOP-1`'s controller-stopped implementer owns the open step of a running tree at the conversion and must stay stopped across the boot and the restart.
+    `new-task`: the architect registers version 2 of `STOP-2`'s plan, which adds task `b`, stepping implementer then tester, so the implementer role has new work.
+    `resume`: the controller's `POST /legion/v1/agents/resume`, which names the issue and the role and no claim, on `STOP-1`; a 409 counts as the action taken, as the route answered.
+    `engine-retry`: the controller's `POST /legion/v1/agents/retry`, which names the issue and the role and no claim, on `STOP-2`; a 409 counts as the action taken.
+    The architect's `POST /legion/v1/phase/retry` is no route of the repair: it answers 410 `ROUTE_REMOVED`.
+    An action that does not take (its request refused or failed) leaves the leg UNKNOWN, as the role did not become eligible.
+    `V36_FORWARD_REPAIR_RSM_LEGS` (legs separated by `,`) runs only the legs it names; all of them by default.
+
+  - The control
+
+    The predecessor runs each leg on its own copy as `retired-stop-control <leg>`: it holds when the claim is kept at all three readings and the retry then relaunches it (a new generation and a worker), which shows that the judge sees a relaunch on this claim in this rig.
+    A control that does not hold, including one where the predecessor itself relaunches the claim, leaves `retired-stop <leg>` UNKNOWN.
+
+  - The repair
+
+    With the control holding, `retired-stop <leg>` is the same judge on the repair; a boot that does not serve leaves it UNKNOWN, with the refusal line and the stop record in its observation.
+    `repair-dispatch-routes` fails when a log of the repair's daemons or of its Dispatch holds `NO_ROUTE`, the answer of a Dispatch that lacks a route the daemon calls, and is UNKNOWN when no log was read.
+
+  - The precheck
+
+    Before any boot, `legion store precheck --postgres-dsn-file <file> --project STOP` of the repair build runs on a copy of the store; the case records its status and the findings that name `claim.retired.stop_marked` (`precheck_verdict`), a finding and not a check.
+
+  - Expected
+
+    On the repair: PASS. On the bare candidate (`loss`): FAIL, as the conversion queues the retired claim and drops its mark, so the boot starts it.
+
+  Its judges, `judge_rsm_leg`, `judge_rsm_sees`, `judge_rsm_control`, `judge_rsm_no_route` and `rsm_route_count`, are tested on known-good inputs and planted faults by `scripts/e2e/lib/v36-case-retired-stop-marked.test.sh`, the target `//scripts/e2e/lib:v36_case_retired_stop_marked_test`.
+
 ## Evidence
 
 - `binaries.json`: each build's commit, tree, split or not, each binary's SHA-256, its version lines and its contract.
@@ -408,5 +458,5 @@ LEGION_BUILD_JOB_SETTINGS=<settings> bash scripts/e2e/daemon-go-job.sh --ref <re
 ```
 
 A Job's checkout is a partial clone, which resolves another commit only when that commit is named by its whole 40-hex id, not by a short id or a tag, so a Job names every revision in full, as above.
-The step passes when the driver exits 0 and its receipts name every case of `Cases:`, so a Job runs all six: one whose `V36_FORWARD_REPAIR_CASES` names fewer ends UNKNOWN, as its receipts lack the others.
+The step passes when the driver exits 0 and its receipts name every case of `Cases:`, so a Job runs all seven: one whose `V36_FORWARD_REPAIR_CASES` names fewer ends UNKNOWN, as its receipts lack the others.
 The evidence lands in `v36-forward-repair-evidence` under the step's `TMPDIR`, which the Job archives as `artifacts/step-<n>/evidence.tgz`.
