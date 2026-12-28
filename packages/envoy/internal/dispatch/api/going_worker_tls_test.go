@@ -2892,7 +2892,7 @@ func TestWorkerProjectReadTracksReleasedRelations(t *testing.T) {
 	t.Parallel()
 	for _, transport := range []string{"tls", "unix"} {
 		t.Run(transport, func(t *testing.T) {
-			for _, relation := range []string{"parent", "blocker", "priority", "hidden_parent", "takeover", "live_takeover", "replay"} {
+			for _, relation := range []string{"parent", "blocker", "priority", "hidden_parent", "takeover", "live_takeover", "replay", "legacy_replay"} {
 				t.Run(relation, func(t *testing.T) {
 					w := newCommandWitness(t)
 					client := workerReleaseTestClient(t, w.server, transport)
@@ -2981,13 +2981,34 @@ func TestWorkerProjectReadTracksReleasedRelations(t *testing.T) {
 								t.Fatal("withdrawn takeover returned a run")
 							}
 						}
-					case "replay":
+					case "replay", "legacy_replay":
+						if relation == "legacy_replay" {
+							body := commandJSON(t, map[string]any{
+								"call":   map[string]any{"tool": agentwire.ReadProgress, "arguments": map[string]string{"project": "BOAT"}},
+								"result": "step 1, call 1: status 200\n" + string(answer.Body),
+							})
+							_, err := client.Step(t.Context(), agentwire.StepRequest{Run: id, LeaseToken: run.LeaseToken,
+								Step: 1, Kind: agentwire.StepTool, Body: body, Note: "Read Dispatch evidence"})
+							if err != nil {
+								t.Fatal(err)
+							}
+						}
 						if err := workerTLSText(t.Context(), client, run, marker); err != nil {
 							t.Fatal(err)
 						}
 						if err := client.End(t.Context(), agentwire.EndRequest{Run: id, LeaseToken: run.LeaseToken,
 							State: agentwire.StateDone, Reason: marker}); err != nil {
 							t.Fatal(err)
+						}
+						if relation == "legacy_replay" {
+							// The legacy Unix producer stored no sources. The earlier private
+							// transport could store just the project and omit a related issue.
+							s7Exec(t, w.db, `update going_runs set shape=1 where id=$1`, id)
+							if transport == "unix" {
+								s7Exec(t, w.db, `delete from going_run_sources where run_id=$1`, id)
+							} else {
+								s7Exec(t, w.db, `delete from going_run_sources where run_id=$1 and path <> '/api/v2/projects/BOAT/issues'`, id)
+							}
 						}
 						path := commandBarRuns + "/" + id + "/events"
 						before := dispatchRequest(t, w.alice, http.MethodGet, path, nil, "")
