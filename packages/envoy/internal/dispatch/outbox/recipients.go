@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -107,7 +108,7 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 		}
 		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread, Place: index + 1}
 		if dest.role == "" {
-			session, ok := sessionOfSubject(dest.subject)
+			session, ok := subjectnames.AgentSession(dest.subject)
 			if !ok {
 				continue
 			}
@@ -125,16 +126,20 @@ func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
 	return rows
 }
 
-// reachedAddressee reports whether subjects hold dest's own subject or, where dest is a session,
-// another subject of that session (store.SessionOfSubject): the build that recorded a copy can
-// have sent it on another form than this one selects.
+// reachedAddressee reports whether subjects hold a form of dest's own subject (subjectnames.OldForm)
+// or, where dest is a session, another subject of that session (subjectnames.SessionOfSubject): the
+// build that recorded a copy can have sent it on another form than this one selects.
 func reachedAddressee(subjects []string, dest destination) bool {
 	if slices.Contains(subjects, dest.subject) {
 		return true
 	}
-	session, ok := sessionOfSubject(dest.subject)
+	own := subjectnames.OldForm(dest.subject)
+	if slices.ContainsFunc(subjects, func(subject string) bool { return subjectnames.OldForm(subject) == own }) {
+		return true
+	}
+	session, ok := subjectnames.AgentSession(dest.subject)
 	return ok && slices.ContainsFunc(subjects, func(subject string) bool {
-		named, ok := store.SessionOfSubject(subject)
+		named, ok := subjectnames.SessionOfSubject(subject)
 		return ok && named == session
 	})
 }
