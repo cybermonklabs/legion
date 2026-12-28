@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ciphertoken",
+    srcs = ["verifier.go"],
+    importpath = "github.com/sjawhar/envoy/ciphertoken",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/ciphertoken",
+        "@com_authelia_provider_oauth2//storage",
+    ],
+)
+
+go_test(
+    name = "ciphertoken_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = ["verifier_test.go"],
+    deps = [
+        ":ciphertoken",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
+    ],
+)

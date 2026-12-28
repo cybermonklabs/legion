@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Package `ciphertoken` (`github.com/sjawhar/envoy/ciphertoken`) lets a service outside this module
+  check a Cipher access token and its per-request DPoP proof with the shared verifier. `Verify`
+  spends the request's proof and answers the caller Cipher's introspection names: its session,
+  person and hold, and for an actor credential its actor UID, owner and binding generation. One
+  `Verifier` serves one signed origin on one replica: it keeps spent proofs in memory.
+time: 2026-12-28T07:19:25Z
+custom:
+    Issue: INFRA-9380

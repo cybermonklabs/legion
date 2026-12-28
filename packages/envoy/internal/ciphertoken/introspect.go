@@ -81,19 +81,22 @@ func cutOf(answer Introspection) (time.Time, error) {
 
 func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut time.Time) Caller {
 	caller := Caller{
-		Session:      answer.Session,
-		Person:       answer.Person,
-		PersonPod:    answer.PersonPod,
-		Service:      answer.Service,
-		Projects:     slices.Clone(answer.Projects),
-		ProjectScope: oauthwire.BaseProjectScope(answer.ProjectScope),
-		ReadOnly:     shape == shapeReadOnly,
-		ResultsOnly:  shape == shapeResults,
-		ApproveOnly:  shape == shapeApproveOnly,
-		DeploysOnly:  shape == shapeDeploys,
-		CI:           run,
-		Cut:          cut,
-		Held:         answer.Held,
+		Session:           answer.Session,
+		ActorUID:          answer.ActorUID,
+		Owner:             answer.Owner,
+		BindingGeneration: answer.BindingGeneration,
+		Person:            answer.Person,
+		PersonPod:         answer.PersonPod,
+		Service:           answer.Service,
+		Projects:          slices.Clone(answer.Projects),
+		ProjectScope:      oauthwire.BaseProjectScope(answer.ProjectScope),
+		ReadOnly:          shape == shapeReadOnly,
+		ResultsOnly:       shape == shapeResults,
+		ApproveOnly:       shape == shapeApproveOnly,
+		DeploysOnly:       shape == shapeDeploys,
+		CI:                run,
+		Cut:               cut,
+		Held:              answer.Held,
 	}
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID

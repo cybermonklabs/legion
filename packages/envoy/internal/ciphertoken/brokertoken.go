@@ -70,21 +70,24 @@ var proofAlgorithmNames = func() []string {
 }()
 
 type Caller struct {
-	Session       string
-	Person        string
-	PersonPod     bool
-	SandboxUID    string
-	BoxMachine    string
-	KeyThumbprint string `json:"-"`
-	Service       string
-	Projects      []string
-	ProjectScope  string
-	Consented     []string
-	SignIn        string
-	ReadOnly      bool
-	ResultsOnly   bool
-	CI            *oauthwire.Run
-	Held          bool
+	Session           string
+	ActorUID          string `json:"-"`
+	Owner             string `json:"-"`
+	BindingGeneration int64  `json:"-"`
+	Person            string
+	PersonPod         bool
+	SandboxUID        string
+	BoxMachine        string
+	KeyThumbprint     string `json:"-"`
+	Service           string
+	Projects          []string
+	ProjectScope      string
+	Consented         []string
+	SignIn            string
+	ReadOnly          bool
+	ResultsOnly       bool
+	CI                *oauthwire.Run
+	Held              bool
 	// NotHeldUntil describes the broker's answer and times nothing here: the broker counts the
 	// answer's validity no later than it, and an answer whose not-held deadline the broker's hold
 	// gate judged passed (oauthwire.NotHeldUntilPassed) holds for no time, which every check
