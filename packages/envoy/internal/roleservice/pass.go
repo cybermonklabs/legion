@@ -47,12 +47,13 @@ func (e *Engine) Pass(ctx context.Context) error {
 	}
 	mailErr := e.passMail(ctx)
 	marks, marksErr := e.allMarks(ctx)
+	over, overErr := e.answersOver(ctx, marks.Marks)
 	held, heldErr := e.heldLeases(ctx)
 	roles, keysErr, rolesErr := e.passSuspended(ctx, marks.Marks, held)
-	err := errors.Join(mailErr, marksErr, heldErr, keysErr, rolesErr, e.passGaps(ctx, held))
+	err := errors.Join(mailErr, marksErr, overErr, heldErr, keysErr, rolesErr, e.passGaps(ctx, held))
 	if marks.Marks != nil {
 		e.signals.heldBack(marks, held)
-		err = errors.Join(err, e.passAnswers(ctx, marks.Marks, roles, heldErr == nil && keysErr == nil))
+		err = errors.Join(err, e.passAnswers(ctx, marks.Marks, over, held, roles, heldErr == nil && keysErr == nil))
 	}
 	if now := e.now(); now.Sub(e.tidied) >= tidyEvery {
 		e.tidied = now

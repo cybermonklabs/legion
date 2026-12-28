@@ -23,10 +23,12 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-var orderSeed = flag.Uint64("order-seed", 0, "run this seed of TestTwoEnginesInEveryOrder alone, and print its order")
+var (
+	orderSeed  = flag.Uint64("order-seed", 0, "run this seed of TestTwoEnginesInEveryOrder alone, and print its order")
+	orderSeeds = flag.Uint64("order-seeds", 10_000, "how many seeds TestTwoEnginesInEveryOrder plays")
+)
 
 const (
-	orderSeeds   = 10_000
 	orderParts   = 4
 	orderWorkers = 16
 	noticeID     = "notice.role."
@@ -57,7 +59,7 @@ func TestTwoEnginesInEveryOrder(t *testing.T) {
 	}
 }
 
-// firstProblem plays a part of the seeds, from the one that it is given and round to the one before it. All
+// firstProblem plays a part of as many seeds as order-seeds says, from the one that it is given on. All
 // workers take from one count: go test starts them in any order, so a seed that belonged to one worker could
 // come last.
 func firstProblem(t *testing.T, plant planted, from, part, parts uint64) (seed uint64, problem string, order []string) {
@@ -70,10 +72,10 @@ func firstProblem(t *testing.T, plant planted, from, part, parts uint64) (seed u
 				t.Parallel()
 				for !over.Load() {
 					at := part - 1 + (taken.Add(1)-1)*parts
-					if at >= orderSeeds {
+					if at >= *orderSeeds {
 						return
 					}
-					next := (from-1+at)%orderSeeds + 1
+					next := from + at
 					if p, o := playSeed(t, next, plant); p != "" {
 						found.Do(func() { seed, problem, order = next, p, o })
 						over.Store(true)
@@ -101,9 +103,9 @@ func TestASeedGivesTheSameOrderAgain(t *testing.T) {
 // rareOrders has a seed that finds each fault which few seeds find. The search for it starts there: from seed 1
 // these three take most of the minute that a test target has.
 var rareOrders = map[string]uint64{
-	"a pass that reads the leases before the marks":        7958,
+	"a pass that reads the leases before the marks":        17947,
 	"a send that judges by the mark from before its store": 7792,
-	"an answer without its revision":                       1248,
+	"an answer without its revision":                       4805,
 }
 
 // Each fault is planted between an engine and its stores. A set of seeds that did not find it would
@@ -177,7 +179,7 @@ func TestPlantedOrdersAreFound(t *testing.T) {
 			t.Parallel()
 			seed, problem, _ := firstProblem(t, plant, max(rareOrders[what], 1), 1, 1)
 			if seed == 0 {
-				t.Fatalf("%d seeds do not find it", orderSeeds)
+				t.Fatalf("%d seeds do not find it", *orderSeeds)
 			}
 			t.Logf("seed %d finds it: %s", seed, problem)
 		})

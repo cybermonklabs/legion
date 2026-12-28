@@ -98,7 +98,15 @@ func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role, end
 }
 
 func (e *Engine) public(ctx context.Context) rolelease.Public {
-	return func(project string) rolelease.Answer { return e.stores.Projects.Public(ctx, project) }
+	said := map[string]rolelease.Answer{}
+	return func(project string) rolelease.Answer {
+		answer, asked := said[project]
+		if !asked {
+			answer = e.stores.Projects.Public(ctx, project)
+			said[project] = answer
+		}
+		return answer
+	}
 }
 
 func (e *Engine) later(ctx context.Context, call, role string, err error) uint64 {

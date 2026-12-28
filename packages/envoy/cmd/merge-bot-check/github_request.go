@@ -52,7 +52,11 @@ func (c *apiClient) requestWithStatus(ctx context.Context, method, path string, 
 
 func (c *apiClient) respond(ctx context.Context, client *http.Client, method, path string, body any) (*http.Response, string, error) {
 	canRenew := true
+	var secondary time.Duration
 	for {
+		if err := c.verdictBudget.wait(ctx); err != nil {
+			return nil, "", fmt.Errorf("GitHub %s %s: rate-limit wait: %w", method, path, err)
+		}
 		held, err := c.budget.pace(ctx, strings.TrimPrefix(path, c.github))
 		if err != nil {
 			return nil, "", err
@@ -97,8 +101,12 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 			}
 			_ = json.Unmarshal(raw, &answer)
 			_ = resp.Body.Close()
+			if c.verdictBudget.retry(resp.StatusCode, resp.Header, answer.Message, &secondary) {
+				continue
+			}
 			return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message, body: raw}
 		}
+		c.verdictBudget.observe(resp.Header)
 		return resp, req.URL.Path, nil
 	}
 }

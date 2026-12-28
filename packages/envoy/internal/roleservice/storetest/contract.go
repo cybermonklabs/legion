@@ -72,6 +72,16 @@ func TestBucket(t *testing.T, open func(t *testing.T) roleservice.Bucket, brief 
 			c.delete(key, 0, false)
 			c.reads(key, "one")
 		},
+		"a delete where no record is leaves a revision that a write replaces": func(c *bucketCase) {
+			c.delete(key, 0, true)
+			marker := c.reads(key, "")
+			if marker == 0 {
+				c.t.Error("a deleted key reads as one that was never written")
+			}
+			c.write(key, "one", 0, false)
+			c.write(key, "one", marker, true)
+			c.reads(key, "one")
+		},
 		"a deleted record leaves nothing behind": func(c *bucketCase) {
 			brief(c.bucket)
 			c.write(key, "one", 0, true)
