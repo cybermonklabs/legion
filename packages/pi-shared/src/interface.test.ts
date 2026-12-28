@@ -157,6 +157,22 @@ describe("the Envoy plugin interface", () => {
     expect(Symbol.keyFor(LEGACY_LEGION_LOADED_KEY)).toBe("legion.pi-envoy.legion-loaded");
   });
 
+  test("speaks version 13: the role-claim bridge has no slackRoleOwned flag, and the turn-ask slot starts empty", () => {
+    const iface = envoyPluginInterface();
+
+    expect(ENVOY_PLUGIN_INTERFACE_VERSION).toBe(13);
+    expect(iface.version).toBe(13);
+    expect(iface.roleClaim).toStrictEqual({
+      instances: [],
+      managedSessions: new Set(),
+      regained: undefined,
+      controllerProcess: false,
+    });
+    expect(Object.hasOwn(iface.roleClaim, "slackRoleOwned")).toBe(false);
+    expect(Object.hasOwn(iface, "turnAsk")).toBe(true);
+    expect(iface.turnAsk).toBeUndefined();
+  });
+
   test("carries the startup-turn mark unsent, then sent, cleared only by the session it names and only at this build's version", () => {
     publishEnvoyPluginInterface("file:///plugins/pi-envoy/dist/envoy.js");
     const iface = envoyPluginInterface();
