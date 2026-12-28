@@ -108,8 +108,8 @@ func TestAWriteThatReadsItsTextOnceAnswersAsTwoReadingsDo(t *testing.T) {
 		}
 		for _, form := range forms {
 			for _, write := range writes {
-				_, read, err := write.read(form.markdown)
-				want, wantErr := twoReadings(write.tree, form.markdown)
+				doc, read, err := write.read(form.markdown)
+				wantDoc, want, wantErr := twoReadings(write.tree, form.markdown)
 				if withoutMintedIDs(fmt.Sprint(err), form.markdown) != withoutMintedIDs(fmt.Sprint(wantErr), form.markdown) {
 					t.Errorf("%s of %s: %v, and two readings answer %v", write.name, form.name, err, wantErr)
 					continue
@@ -123,8 +123,8 @@ func TestAWriteThatReadsItsTextOnceAnswersAsTwoReadingsDo(t *testing.T) {
 				if SameRendering(read.Markdown, form.markdown) {
 					equal++
 				}
-				if !holdingWrittenIDs(read.Tree, form.markdown).Equal(holdingWrittenIDs(want.Tree, form.markdown)) {
-					t.Errorf("%s of %s reads back as another tree than two readings give", write.name, form.name)
+				if !namingIDs(read.Tree, doc, form.markdown).EqualWithBlockIDs(namingIDs(want.Tree, wantDoc, form.markdown)) {
+					t.Errorf("%s of %s reads back as another tree than two readings give, or with ids from elsewhere", write.name, form.name)
 				}
 			}
 		}
@@ -134,13 +134,33 @@ func TestAWriteThatReadsItsTextOnceAnswersAsTwoReadingsDo(t *testing.T) {
 	}
 }
 
-func twoReadings(tree func(string) (*Node, error), markdown string) (WrittenReadBack, error) {
+func TestTheReadBackOfATextReadOnceIsATreeOfItsOwn(t *testing.T) {
+	t.Parallel()
+	const markdown = "One.\n\n:::plan_task{#t1 serves=\"dispatch://DSP-1/spec#b-r1\" steps=\"implementer\" size=\"90\"}\nBuild it.\n:::\n"
+	doc, read, err := ParseWritten(markdown, nil)
+	if err != nil || read.Markdown != markdown {
+		t.Fatalf("the text renders to %q (%v), want itself", read.Markdown, err)
+	}
+	if first, again := doc.Children[0].ID(), read.Tree.Children[0].ID(); again == "" || again == first {
+		t.Errorf("the paragraph reads back with the id %q, want a new one beside the first tree's %q", again, first)
+	}
+	if again := read.Tree.Children[1].ID(); again != "t1" {
+		t.Errorf("the task reads back with the id %q, want the t1 that the text writes", again)
+	}
+	first, again := doc.Children[1].Attrs.Block["serves"].([]string), read.Tree.Children[1].Attrs.Block["serves"].([]string)
+	first[0] = "changed"
+	if again[0] != "dispatch://DSP-1/spec#b-r1" {
+		t.Errorf("a change of the first tree's list gives the read-back tree the list %q", again)
+	}
+}
+
+func twoReadings(tree func(string) (*Node, error), markdown string) (*Node, WrittenReadBack, error) {
 	doc, err := tree(markdown)
 	if err != nil {
-		return WrittenReadBack{}, err
+		return nil, WrittenReadBack{}, err
 	}
 	read, found, refused, err := documentMisread(doc)
-	return read, refuseMisread(found, refused, err)
+	return doc, read, refuseMisread(found, refused, err)
 }
 
 var mintedID = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
@@ -158,13 +178,24 @@ func withoutMintedIDs(text, markdown string) string {
 	})
 }
 
-func holdingWrittenIDs(tree *Node, markdown string) *Node {
-	held := cloneNode(tree)
-	Walk(held, func(node *Node) bool {
-		if id := node.ID(); id != "" && !strings.Contains(markdown, id) {
-			node.Attrs = node.Attrs.withoutID()
+func namingIDs(tree, first *Node, markdown string) *Node {
+	ofFirst := map[string]bool{}
+	Walk(first, func(node *Node) bool {
+		ofFirst[node.ID()] = true
+		return true
+	})
+	named := cloneNode(tree)
+	minted := 0
+	Walk(named, func(node *Node) bool {
+		switch id := node.ID(); {
+		case id == "" || strings.Contains(markdown, id):
+		case ofFirst[id]:
+			node.Attrs.BlockID = Some("of the first tree")
+		default:
+			minted++
+			node.Attrs.BlockID = Some(fmt.Sprintf("new %d", minted))
 		}
 		return true
 	})
-	return held
+	return named
 }

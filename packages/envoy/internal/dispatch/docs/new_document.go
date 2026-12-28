@@ -193,7 +193,7 @@ func stringOf(value *string) string {
 }
 
 // WrittenText is what WriteDocumentText wrote: the document's markdown as the store renders it,
-// the version that holds it as its insert will leave it, that rendering read back by its own parse
+// the version that holds it as its insert will leave it, the tree that rendering reads back as
 // (Ledger.ReadBackOf, nil when the write left none), what the version moves in the reference
 // graph, and what its block index stated in the node and tuple store (Blocks). The index runs
 // before the event that records the version exists, and no tuple may be updated afterwards, so

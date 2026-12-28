@@ -535,8 +535,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	})
 	// The spec is written as every whole-text write of a document is (docs.WriteDocumentText): its
 	// seed, its version, its task count off the tree the seed stored,
-	// and its references. documentReadBack is the rendering the seed stored, read back by its own
-	// parse, which the advice's blocks read in place of parsing the same markdown again
+	// and its references. documentReadBack is the tree that the rendering the seed stored reads back
+	// as, which the advice's blocks read in place of parsing the same markdown again
 	// (documentBlocksFor).
 	spec, err := docs.WriteDocumentText(documentCtx, s.deps.Docs, artifactID, markdown, actor, nil, true, nil)
 	if err != nil {

@@ -53,8 +53,8 @@ func RetypeBlock(doc *Node, blockID, typeName string, attributes map[string]any)
 	return out, nil
 }
 
-// StripServerOwnedAttrs gives each attribute of doc that only the server writes the value a write
-// that leaves it out gives it, and reports whether that changed one.
+// StripServerOwnedAttrs takes out of doc each attribute that only the server writes, or gives it its
+// written default where the schema has one, and reports whether that changed doc.
 func StripServerOwnedAttrs(doc *Node) (changed bool) {
 	walk(doc, func(node *Node, _ []int, _, _ int) bool {
 		typ, typed := typedBlock(node.Type)

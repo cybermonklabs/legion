@@ -175,6 +175,11 @@ func readAgain(doc *Node) *Node {
 		if !IsTypedBlock(node.Type) {
 			node.Attrs = node.Attrs.withoutID()
 		}
+		for _, held := range []map[string]any{node.Attrs.Block, node.Attrs.carried} {
+			for name, value := range held {
+				held[name] = ownedValue(value)
+			}
+		}
 		return true
 	})
 	EnsureBlockIDs(again)
