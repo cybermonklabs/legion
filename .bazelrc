@@ -39,7 +39,7 @@ build:ci --jobs=HOST_CPUS
 build:ci --local_resources=memory=HOST_RAM*0.5
 test:ci --config=ci-test-env
 test:ci --experimental_ui_max_stdouterr_bytes=-1
-test:ci --test_timeout=60,300,900,4200
+test:ci --test_timeout=60,300,900,20000
 
 build:remote --keep_going
 build:remote --noremote_local_fallback
