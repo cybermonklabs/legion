@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite"
-import { expect, mock, spyOn, test } from "bun:test"
+import { expect, mock, test } from "bun:test"
 import { join } from "node:path"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import {
@@ -18,6 +18,7 @@ async function preparedHandoff() {
     sessionID: Bun.randomUUIDv7(),
     claimToken: "legion-fixture-managed-codex-implementer",
     generation: 1,
+    retryLockedUntil: new AbortController().signal,
   }
   const messageId = crypto.randomUUID()
   const { clientId } = await prepareManagedCodexHandoff(
@@ -39,7 +40,6 @@ test("a queue attempt leaves the thread to the connection that has to give up th
   using holder = new Database(journal)
   holder.exec("BEGIN IMMEDIATE")
   let asked = false
-  using _ = spyOn(performance, "now").mockReturnValue(performance.now())
 
   await attemptManagedCodexAdmission(
     source,
@@ -60,7 +60,6 @@ test("a queue that closes while the attempt waits for the lock leaves the messag
   holder.exec("BEGIN IMMEDIATE")
   let checks = 0
   const place = mock(() => undefined)
-  using _ = spyOn(performance, "now").mockReturnValue(performance.now())
 
   const attempt = attemptManagedCodexAdmission(
     source,
