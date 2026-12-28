@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	publicfixtureenv "github.com/sjawhar/envoy/fixtureenv"
 	"github.com/sjawhar/envoy/testtransport"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -111,6 +112,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv(testMainEnv) == "1" {
 		if proven := os.Getenv(testProvenCheckEnv); proven != "" {
 			ghProvenCheckSHA256 = proven
+		}
+		if after := os.Getenv(testConfigChangeEnv); after != "" {
+			ghReadConfig = ghConfigChangedAfter(after)
 		}
 		if curl := os.Getenv(testCurlEnv); curl != "" {
 			leakguardCurl, clicmd.TLSTimeoutCurl = curl, curl
@@ -955,7 +959,7 @@ func TestConfigCheckRefusesWhatBootRefuses(t *testing.T) {
 			if err := execfile.Write(filepath.Join(shims, "gh"), []byte("#!/bin/bash\nexec knives gh -- \"$@\"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			fixtureenv.Unset(t, "LEGION_GH_PATH")
+			publicfixtureenv.Unset(t, "LEGION_GH_PATH")
 			t.Setenv("PATH", shims+string(os.PathListSeparator)+os.Getenv("PATH"))
 			leadPathWithLauncherDir(t, filepath.Join(dir, "state"))
 		},
@@ -1279,10 +1283,10 @@ func TestConfigCheckNamesTheControllersOwnServiceAccount(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // legiontest.LegionState and fixtureenv.Unset change the process environment.
+//nolint:paralleltest // legiontest.LegionState and publicfixtureenv.Unset change the process environment.
 func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 	legiontest.LegionState(t)
-	fixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
+	publicfixtureenv.Unset(t, "AGENT_SECRETS_URL", "AGENT_SECRETS_MACHINE_IDENTITY", "AGENT_SECRETS_MACHINE_TOKEN_FILE")
 	const pluginsGap = "plugins: none — set runtime.kubernetes.plugins or run a release build; a daemon that knows none relaunches no process on another plugin contract\n"
 	const broker = "dispatch_token_broker: true\n"
 	const transition = broker + "dispatch_token_transition_file: ./transition-token\n"
@@ -2809,5 +2813,29 @@ func TestLegionStatePrintsTheHeldIssues(t *testing.T) {
 				t.Fatalf("legion state printed %q, want the held lifecycle rows on a line of their own: the admission list is not those rows", out.String())
 			}
 		})
+	}
+}
+
+func TestOperatorUsesTheConfiguredHTTPSIdentity(t *testing.T) {
+	t.Parallel()
+	path := writeFile(t, "legion.yaml", `project: DEMO
+bind: 0.0.0.0
+port: 13370
+state_dir: .legion
+postgres_dsn: postgres://legion@127.0.0.1:5432/legion
+daemon_url: https://daemon.example.test
+tls_cert_file: server.pem
+tls_key_file: server.key
+`)
+	for _, tc := range []struct {
+		port int
+		want string
+	}{
+		{0, "https://daemon.example.test"},
+		{9443, "https://daemon.example.test:9443"},
+	} {
+		if endpoint, _, err := daemonAddress(path, tc.port); err != nil || endpoint != tc.want {
+			t.Fatalf("daemonAddress(port=%d) = %q, %v; want %q", tc.port, endpoint, err, tc.want)
+		}
 	}
 }

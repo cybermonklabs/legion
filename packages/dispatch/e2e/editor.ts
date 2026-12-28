@@ -21,6 +21,7 @@ import {
   documentFrame,
   updateClocks,
 } from "./document-frames";
+import { untilRoutesSeeRequests } from "./held-press";
 import { clickWithRendererDiagnosis, settledState } from "./settled";
 import { asUser } from "./users";
 
@@ -178,7 +179,10 @@ export function markTexts(spans: Locator): Promise<Record<string, string>> {
     const texts: Record<string, string> = {};
     for (const element of elements) {
       const id = element.getAttribute("data-id") ?? "";
-      texts[id] = (texts[id] ?? "") + (element.textContent ?? "");
+      const copy = element.cloneNode(true) as Element;
+      // Another reader's caret in the marked text draws their name inside the mark.
+      for (const cursor of copy.querySelectorAll(".proof-collab-cursor")) cursor.remove();
+      texts[id] = (texts[id] ?? "") + (copy.textContent ?? "");
     }
     return texts;
   });
@@ -722,6 +726,9 @@ export async function holdFirstRequest(
     }
     await route.continue();
   });
+  // A loaded page can send its next request around a route that was just set. One that is not
+  // loaded yet takes its routes with its first document.
+  if (page.url() !== "about:blank") await untilRoutesSeeRequests(page);
   return { held: first.promise };
 }
 
