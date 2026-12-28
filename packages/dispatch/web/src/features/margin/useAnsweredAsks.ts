@@ -86,6 +86,9 @@ export function useAnsweredAsks(
     all,
     asks,
     error: query.isError ? query : every.isError ? every : undefined,
+    // Every open ask is in this read, whose time is updatedAt. An ask that only `all` holds open
+    // comes from an older read.
+    listed: scopedAsks,
     pending: query.isPending,
     updatedAt: query.dataUpdatedAt,
   };

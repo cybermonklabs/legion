@@ -34,6 +34,7 @@ const answeredAsk: Ask = {
 interface AnswerOut {
   readonly needsYou: () => Element | null;
   readonly land: () => Promise<void>;
+  readonly landDocumentAsks: () => Promise<void>;
   readonly listedAgain: () => boolean;
 }
 
@@ -47,10 +48,14 @@ async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
   });
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["asks", issue.key], [unanchoredAsk]);
-  queryClient.setQueryData(
-    ["asks", issue.key, "document", issue.primary_artifact_id, "include-open"],
-    [unanchoredAsk]
-  );
+  const documentAsks = [
+    "asks",
+    issue.key,
+    "document",
+    issue.primary_artifact_id,
+    "include-open",
+  ] as const;
+  queryClient.setQueryData(documentAsks, [unanchoredAsk]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
@@ -67,7 +72,10 @@ async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
   });
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const listed = Promise.withResolvers<IssueAskRow[]>();
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockReturnValue(listed.promise);
+  const listedForDocument = Promise.withResolvers<IssueAskRow[]>();
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockImplementation((_key, _state, document) =>
+    document === undefined ? listed.promise : listedForDocument.promise
+  );
   const held = Promise.withResolvers<Ask>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(held.promise);
   const view = render(
@@ -97,12 +105,17 @@ async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
         held.resolve(answeredAsk);
         await waitFor(() => expect(queryClient.isMutating()).toBe(0));
       },
+      landDocumentAsks: async () => {
+        listedForDocument.resolve([]);
+        await waitFor(() => expect(queryClient.getQueryData<Ask[]>(documentAsks)).toEqual([]));
+      },
       listedAgain: () => listIssueAsks.mock.calls.length > 0,
       needsYou,
     });
   } finally {
     held.resolve(answeredAsk);
     listed.resolve([{ ...answeredAsk, last_reply: null }]);
+    listedForDocument.resolve([]);
     view.unmount();
     answerAsk.mockRestore();
     listIssueAsks.mockRestore();
@@ -122,6 +135,18 @@ test("an answered margin ask stays out of Needs you while its issue's asks are r
     await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });
     await land();
     await waitFor(() => expect(listedAgain()).toBe(true));
+    for (const _ of [0, 1, 2, 3]) await nextFrame();
+    expect(needsYou()).toBeNull();
+  });
+});
+
+test("an answered margin ask stays out of Needs you when only the older read of every ask still holds it open", async () => {
+  await onAnswerOut(async ({ land, landDocumentAsks, listedAgain, needsYou }) => {
+    await waitFor(() => expect(needsYou()).toBeNull(), { timeout: 2000 });
+    await land();
+    await waitFor(() => expect(listedAgain()).toBe(true));
+    await nextFrame();
+    await landDocumentAsks();
     for (const _ of [0, 1, 2, 3]) await nextFrame();
     expect(needsYou()).toBeNull();
   });

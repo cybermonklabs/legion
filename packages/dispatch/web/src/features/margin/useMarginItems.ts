@@ -497,18 +497,18 @@ export function useMarginItems(
   const listedAt = answeredAsks.updatedAt;
   const askComments = owner?.kind === "document" ? comments.data : undefined;
   const needsYou = useMemo<Ask[]>(() => {
-    const shown = (ask: Ask) => ask.state === "open" && isInBlock(ask.anchor, blockFilterId);
-    if (!everyOpenAsk) return answeredAsks.asks.filter(shown);
+    const open = answeredAsks.listed.filter(
+      (ask) => ask.state === "open" && isInBlock(ask.anchor, blockFilterId)
+    );
     const visible = new Set(answeredAsks.asks.map((ask) => ask.id));
+    if (!everyOpenAsk) return open.filter((ask) => visible.has(ask.id));
     return inInboxOrder(
-      answeredAsks.all.filter(
-        (ask) => shown(ask) && (visible.has(ask.id) || !takenOut(ask.id, listedAt))
-      ),
+      open.filter((ask) => visible.has(ask.id) || !takenOut(ask.id, listedAt)),
       askComments
     );
   }, [
-    answeredAsks.all,
     answeredAsks.asks,
+    answeredAsks.listed,
     blockFilterId,
     askComments,
     everyOpenAsk,
