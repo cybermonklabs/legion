@@ -124,6 +124,7 @@ var subscribeFieldClasses = map[string]subscribeFieldClass{
 	"plugin_version":            fieldRidesEntryWriteWhileConsumer,
 	"client_instance_id":        fieldFullPathCause,
 	"holder_epochs":             fieldNoChange,
+	"interest_order":            fieldFullPathCause,
 	"delivery":                  fieldHolder,
 	"delivery.consumer":         fieldFullPathCause,
 	"delivery.epoch":            fieldFullPathCause,

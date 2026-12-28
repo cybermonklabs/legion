@@ -1452,6 +1452,9 @@ function startCodexThreadRuntime(
         },
         () => id.id,
       ),
+      warn: (line) => {
+        warn(`envoy: ${line}`)
+      },
       stopping: () => stopping.signal.aborted,
     })
     const clientInstanceID = newClientInstanceID()

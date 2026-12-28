@@ -171,6 +171,14 @@ func writeJSONError(w http.ResponseWriter, status int, message string, expected 
 	writeJSON(w, status, listenerwire.APIError{Error: message, Expected: expected})
 }
 
+func interestOrderRefusal(superseded *store.InterestOrderSuperseded) listenerwire.InterestOrderRefusal {
+	return listenerwire.InterestOrderRefusal{
+		Error:       "envoy: " + superseded.Error(),
+		Reason:      listenerwire.InterestOrderSuperseded,
+		StoredOrder: superseded.Stored,
+	}
+}
+
 const (
 	listRefillingCode       = "refilling"
 	listRefillingMessage    = "envoy: the agent list is refilling; try again in a moment"
@@ -2851,6 +2859,9 @@ func (d *listenerDeps) registerSession(
 			plan, err = d.registry.PlanInterestAfterConflict(ctx, body.SessionID, planned)
 		}
 		if err == nil {
+			err = store.SupersededOrder(body.SessionID, plan.Order, body.InterestOrder)
+		}
+		if err == nil {
 			plan, dropped, err = hold.holdPlan(ctx, plan)
 		}
 		if err != nil {
@@ -2951,9 +2962,10 @@ func (d *listenerDeps) registerPass(
 	registered := registeredSession{plan: plan, delivery: outcome}
 	locked := bus.WithLockHeld(ctx)
 	row, revision, err := d.registry.UpsertPlanned(locked, store.Interest{
-		SessionID: body.SessionID,
-		MachineID: machineID,
-		Dir:       body.Dir,
+		SessionID:     body.SessionID,
+		MachineID:     machineID,
+		Dir:           body.Dir,
+		InterestOrder: body.InterestOrder,
 	}, plan, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "interests"))
 	if err != nil {
 		return registered, false, nil, err
@@ -3235,6 +3247,13 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		move := d.consumers.registrationMove(body.SessionID)
 		defer move.refused()
 		answerFailure := func(err error) {
+			var superseded *store.InterestOrderSuperseded
+			if errors.As(err, &superseded) {
+				logger.Warn("listener refused a registration below the interest order the session's row stores",
+					slog.String("session_id", body.SessionID), slog.Uint64("interest_order", superseded.Requested), slog.Uint64("stored_order", superseded.Stored))
+				refusals.writeJSON(w, r, refusedInterestOrderSuperseded, http.StatusConflict, interestOrderRefusal(superseded))
+				return
+			}
 			if holdOutage(err) {
 				hold.answerRepositoryOutage(ctx, w, r, refusals, d.registry, d.sessions, machineID, err)
 				return
@@ -3627,7 +3646,14 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		stated, statedNames := statedHolderEpochs(r, d.privateProjects.holdOf(r), body.HolderEpochs)
-		removal, err := d.registry.Remove(ctx, body.SessionID, body.Topics, store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID, HolderEpochs: stated, HolderShown: epochHolderShown(r, d, body.SessionID)}, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"))
+		removal, err := d.registry.RemoveOrdered(ctx, body.SessionID, body.Topics, body.InterestOrder, store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID, HolderEpochs: stated, HolderShown: epochHolderShown(r, d, body.SessionID)}, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"))
+		var superseded *store.InterestOrderSuperseded
+		if errors.As(err, &superseded) {
+			logger.Warn("listener refused an unsubscribe below the interest order the session's row stores",
+				slog.String("session_id", body.SessionID), slog.Uint64("interest_order", superseded.Requested), slog.Uint64("stored_order", superseded.Stored))
+			writeJSON(w, http.StatusConflict, interestOrderRefusal(superseded))
+			return
+		}
 		if err != nil {
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return

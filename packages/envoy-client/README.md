@@ -677,6 +677,31 @@ the retry is still the refusal: a 4xx, and a 5xx that names a reason, such as a 
 listener's bearer is the `token` the client is given (`envoySettings`); without one it sends no
 `Authorization` header.
 
+Each `subscribe` and each `unsubscribe` (a hand-back included) carries `interest_order`.
+An `unsubscribe` draws a new number when it is sent, from one generator per process:
+the clock in microseconds, or one above the last number issued where that is higher,
+so the numbers rise within the process and order two processes of one session by when they sent.
+A `subscribe` whose body equals the last `subscribe` body of its session,
+with no `unsubscribe` or hand-back of that session sent since,
+sends that call's number again;
+any other `subscribe` draws a new one.
+So a heartbeat that changes nothing is a replay the listener applies without writing the row,
+and a number above the stored one takes the listener's full path, which stores it.
+Every attempt of one call sends the same body, and so the same number.
+The listener stores the newest number its session's interest row applied,
+and refuses a call below it `409` with reason `interest_order_superseded` and `stored_order`,
+which `EnvoyApiError` keeps as `storedOrder` (`isInterestOrderSuperseded`).
+Where `stored_order` is above every number this process issued,
+as after a restart on a host whose clock is behind,
+the client raises its generator past it,
+logs a WARN through the config's `warn` naming the number it sent and `stored_order`,
+and sends the call once more with a body built again.
+Any other such `409` is thrown, since a newer call of this process stands,
+and the next `subscribe` of the session draws a new number.
+`registerWithRelay` throws it with no topic dropped and no outage told.
+The ordering holds while a new process's host clock lags the old one's
+by less than the time between the old process's last call and the new one's first.
+
 Every call whose body names the session it acts for — `subscribe`, `unsubscribe`,
 `unregisterSession`, `setRole`, and a `send` or `publish` with a `sourceSessionID` —
 presents that session's own credential, since the listener holds such a write to the session its

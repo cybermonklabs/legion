@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  `subscribe` and `unsubscribe` (a hand-back included) send `interest_order`. An `unsubscribe`
+  draws a new number from one generator per process: the clock in microseconds, or one above the
+  last number issued. A `subscribe` whose body equals the last `subscribe` body of its session,
+  with no `unsubscribe` or hand-back of that session sent since, sends that call's number again, so
+  a heartbeat that changes nothing is a replay the listener applies without a write; any other
+  `subscribe` draws a new number, which the listener stores. Every attempt of one call sends the
+  same number. A `409 interest_order_superseded` whose `stored_order` is above every number this
+  process issued is sent once more above it, with a warning through the new `warn` option of
+  `createEnvoyClient` naming both numbers; one at or below is thrown, the next `subscribe` of the
+  session then draws a new number, and `EnvoyApiError.storedOrder` names the stored number.
+  `registerWithRelay` drops no topic and tells no outage for that refusal.
+time: 2026-12-28T10:30:00Z
+custom:
+  Issue: INFRA-9352

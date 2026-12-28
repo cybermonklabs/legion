@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  An older `POST /v1/interests/subscribe` that reaches the listener after a newer subscribe or
+  unsubscribe of its session no longer puts back a topic the session removed. Both routes take an
+  optional `interest_order`, which envoy-client draws from its clock when it sends; the session's
+  interest row stores the newest one applied, in the compare-and-swap that writes its topics, and
+  a call below it is refused `409` with reason `interest_order_superseded` and the stored number in
+  `stored_order`, leaving the row, the session's consumer and its role claims as they were. An
+  equal number is a retry of the same call and is applied, and a call with no number, as every Go
+  client sends, is applied as before. A registration whose number is above the stored one takes
+  the full path, which stores it; envoy-client sends a heartbeat's number again while nothing
+  changed, so such a heartbeat still writes nothing. `envoy_registrations_refused_total` counts the
+  refusal under the cause `interest_order_superseded`. A listener of an earlier release keeps the
+  stored number when it rewrites the row but neither checks nor raises it, so the fence holds once
+  every listener that writes the bucket runs this release.
+time: 2026-12-28T10:30:00Z
+custom:
+  Issue: INFRA-9352

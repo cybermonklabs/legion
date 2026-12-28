@@ -296,6 +296,15 @@ type InterestRow struct {
 	LastSeen int64 `json:"last_seen,omitempty"`
 }
 
+// SubscribeRequest is the body of POST /v1/interests/subscribe: a session's registration.
+//
+// InterestOrder orders the session's subscribes and unsubscribes: the client gives each call a
+// number that rises within its process and is drawn from its clock when it sends, and a retry of
+// one call carries the same number. The session's interest row stores the newest number applied,
+// and a call whose number is below it is refused 409 InterestOrderRefusal, its topics, its
+// consumer and the row left as they were, since a newer call of the session is already applied.
+// An equal number is a retry of the same call and is applied. A call with no number is applied
+// as before and leaves the stored number as it is.
 type SubscribeRequest struct {
 	SessionID         string             `json:"session_id,omitempty"`
 	Dir               string             `json:"dir,omitempty"`
@@ -313,6 +322,7 @@ type SubscribeRequest struct {
 	ClientInstanceID  string             `json:"client_instance_id,omitempty"`
 	Delivery          *SubscribeDelivery `json:"delivery,omitempty"`
 	HolderEpochs      map[string]uint64  `json:"holder_epochs,omitempty"`
+	InterestOrder     uint64             `json:"interest_order,omitempty"`
 }
 
 type SubscribeDelivery struct {
@@ -357,11 +367,31 @@ type DeliveryRefusal struct {
 	Reason string `json:"reason"`
 }
 
+// InterestOrderSuperseded is the reason of the 409 POST /v1/interests/subscribe and POST
+// /v1/interests/unsubscribe answer to a call whose interest_order is below the one the session's
+// interest row stores (SubscribeRequest.InterestOrder).
+const InterestOrderSuperseded = "interest_order_superseded"
+
+// InterestOrderRefusal is the body of that 409. StoredOrder is the number the row stores: a
+// client whose own numbers never reached it, as after a restart on a host whose clock is behind,
+// sends the call again with a number above it, and any other client leaves its newer call
+// standing.
+type InterestOrderRefusal struct {
+	Error       string `json:"error"`
+	Reason      string `json:"reason"`
+	StoredOrder uint64 `json:"stored_order"`
+}
+
+// UnsubscribeRequest is the body of POST /v1/interests/unsubscribe. InterestOrder orders it among
+// the session's subscribes and unsubscribes as SubscribeRequest.InterestOrder does: a request
+// whose number is below the one the session's interest row stores is refused 409
+// InterestOrderRefusal and removes nothing, and one with no number is applied as before.
 type UnsubscribeRequest struct {
 	SessionID        string            `json:"session_id,omitempty"`
 	Topics           []string          `json:"topics,omitempty"`
 	ClientInstanceID string            `json:"client_instance_id,omitempty"`
 	HolderEpochs     map[string]uint64 `json:"holder_epochs,omitempty"`
+	InterestOrder    uint64            `json:"interest_order,omitempty"`
 }
 
 type UnsubscribeResponse struct {

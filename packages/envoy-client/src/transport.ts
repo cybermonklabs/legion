@@ -120,8 +120,26 @@ const ErrorWireSchema = /* @__PURE__ */ lazySchema("ErrorWireSchema", () =>
     last_seen: z.number().int().optional(),
     claim_released: z.boolean().optional(),
     retry_after_seconds: z.number().int().positive().optional(),
+    stored_order: z.number().int().nonnegative().optional(),
   })
 );
+
+export const INTEREST_ORDER_SUPERSEDED = "interest_order_superseded";
+
+let issuedInterestOrder = 0;
+
+function nextInterestOrder(): number {
+  issuedInterestOrder = Math.max(Date.now() * 1000, issuedInterestOrder + 1);
+  return issuedInterestOrder;
+}
+
+export function isInterestOrderSuperseded(error: unknown): error is EnvoyApiError {
+  return (
+    error instanceof EnvoyApiError &&
+    error.details.status === 409 &&
+    error.reason === INTEREST_ORDER_SUPERSEDED
+  );
+}
 
 const EnvelopeResponseSchema = /* @__PURE__ */ lazySchema("EnvelopeResponseSchema", () =>
   EnvelopeSchema.extend({
@@ -196,6 +214,7 @@ export type EnvoyClientConfig = {
   readonly withoutCredential?:
     | ((why: string, actingSession: string | undefined) => () => void)
     | undefined;
+  readonly warn?: ((line: string) => void) | undefined;
 };
 
 export const WITHOUT_CREDENTIAL_NOTICE =
@@ -565,6 +584,7 @@ export class EnvoyApiError extends Error {
   readonly claimReleased: boolean | undefined;
   readonly retryAfterSeconds: number | undefined;
   readonly refused: readonly string[] | undefined;
+  readonly storedOrder: number | undefined;
   readonly notSent: boolean;
 
   constructor(
@@ -614,6 +634,7 @@ export class EnvoyApiError extends Error {
     this.claimReleased = parsed?.claim_released;
     this.retryAfterSeconds = parsed?.retry_after_seconds;
     this.refused = parsed?.refused;
+    this.storedOrder = parsed?.stored_order;
     this.notSent = notSentAnswer && shown.afterUnanswered !== true;
   }
 }
@@ -978,7 +999,32 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
       options
     );
 
-  const subscribeBody = (input: SubscribeInput) => ({
+  const lastSubscribe = new Map<string, { readonly body: string; readonly order: number }>();
+
+  const ordered = async <T>(
+    call: "subscribe" | "unsubscribe" | "handBack",
+    sessionID: string,
+    first: number,
+    send: (order: number) => Promise<T>
+  ): Promise<T> => {
+    try {
+      return await send(first);
+    } catch (error) {
+      const stored = isInterestOrderSuperseded(error) ? error.storedOrder : undefined;
+      if (stored === undefined || stored <= issuedInterestOrder) {
+        if (isInterestOrderSuperseded(error)) lastSubscribe.delete(sessionID);
+        throw error;
+      }
+      issuedInterestOrder = stored;
+      const resent = nextInterestOrder();
+      config.warn?.(
+        `${call} was refused at interest order ${first}, below the ${stored} the listener stores for this session, which this process never issued, as after a restart on a host whose clock is behind; it is sent once more at interest order ${resent}`
+      );
+      return await send(resent);
+    }
+  };
+
+  const subscribeBody = (input: SubscribeInput, order: number) => ({
     session_id: input.sessionID,
     dir: input.directory,
     ...(input.registrationProof === undefined
@@ -997,6 +1043,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     ...(input.place === undefined ? {} : { tmux_place: input.place }),
     plugin: input.plugin.name,
     plugin_version: input.plugin.version,
+    interest_order: order,
   });
 
   const removeTopics = async (
@@ -1015,30 +1062,40 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
         }
       }
     }
-    await post(
-      call,
-      "/v1/interests/unsubscribe",
-      {
-        session_id: input.sessionID,
-        topics: shortKeys === undefined ? topics : [...topics, ...shortKeys],
-        ...(input.clientInstanceID === undefined
-          ? {}
-          : { client_instance_id: input.clientInstanceID }),
-      },
-      { actingSession: input.sessionID, busUnansweredStands: true }
-    );
+    await ordered(call, input.sessionID, nextInterestOrder(), (order) => {
+      lastSubscribe.delete(input.sessionID);
+      return post(
+        call,
+        "/v1/interests/unsubscribe",
+        {
+          session_id: input.sessionID,
+          topics: shortKeys === undefined ? topics : [...topics, ...shortKeys],
+          ...(input.clientInstanceID === undefined
+            ? {}
+            : { client_instance_id: input.clientInstanceID }),
+          interest_order: order,
+        },
+        { actingSession: input.sessionID, busUnansweredStands: true }
+      );
+    });
   };
 
   const client: EnvoyClient = {
     subscribe: async (input) => {
+      const unordered = JSON.stringify(subscribeBody(input, 0));
+      const last = lastSubscribe.get(input.sessionID);
+      const first = last?.body === unordered ? last.order : nextInterestOrder();
       const body = answerJson(
-        await post("subscribe", "/v1/interests/subscribe", subscribeBody(input), {
-          actingSession: input.sessionID,
-          busUnansweredStands: true,
-          ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
-          ...(input.registrationProof !== undefined && {
-            registrationProof: input.registrationProof,
-          }),
+        await ordered("subscribe", input.sessionID, first, (order) => {
+          lastSubscribe.set(input.sessionID, { body: unordered, order });
+          return post("subscribe", "/v1/interests/subscribe", subscribeBody(input, order), {
+            actingSession: input.sessionID,
+            busUnansweredStands: true,
+            ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
+            ...(input.registrationProof !== undefined && {
+              registrationProof: input.registrationProof,
+            }),
+          });
         }),
         "POST",
         "/v1/interests/subscribe",

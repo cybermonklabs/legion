@@ -136,6 +136,7 @@ describe("envoy OMP extension", () => {
           session_id: "ses_shutdown",
           topics: ["notifications.role.reviewer"],
           client_instance_id: instance,
+          interest_order: expect.any(Number),
         },
       ]);
     })

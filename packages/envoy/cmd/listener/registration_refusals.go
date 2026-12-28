@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type registrationRefusal string
@@ -54,11 +55,12 @@ const (
 	refusedTooLarge                  registrationRefusal = "too_large"
 	refusedConsumerLimit             registrationRefusal = "consumer_limit"
 
-	refusedRegistryUnavailable  registrationRefusal = "registry_unavailable"
-	refusedStoreUnavailable     registrationRefusal = "store_unavailable"
-	refusedInterestPlanConflict registrationRefusal = "interest_plan_conflict"
-	refusedAnswerUnrecorded     registrationRefusal = "answer_unrecorded"
-	refusedAnswerStoreError     registrationRefusal = "answer_store_error"
+	refusedRegistryUnavailable     registrationRefusal = "registry_unavailable"
+	refusedStoreUnavailable        registrationRefusal = "store_unavailable"
+	refusedInterestPlanConflict    registrationRefusal = "interest_plan_conflict"
+	refusedInterestOrderSuperseded registrationRefusal = listenerwire.InterestOrderSuperseded
+	refusedAnswerUnrecorded        registrationRefusal = "answer_unrecorded"
+	refusedAnswerStoreError        registrationRefusal = "answer_store_error"
 )
 
 var registrationRefusalCauses = []registrationRefusal{
@@ -106,6 +108,7 @@ var registrationRefusalCauses = []registrationRefusal{
 	refusedRegistryUnavailable,
 	refusedStoreUnavailable,
 	refusedInterestPlanConflict,
+	refusedInterestOrderSuperseded,
 	refusedAnswerUnrecorded,
 	refusedAnswerStoreError,
 }

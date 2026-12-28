@@ -51,6 +51,7 @@ import {
   parseSubscribeAnswer,
   type RoleInfo,
   roleHeldBy,
+  stopHandBack,
 } from "../transport";
 
 const REDIRECT_TOKEN = fixtureSecret("listener");
@@ -144,6 +145,7 @@ describe("EnvoyClient", () => {
       machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
+      interest_order: expect.any(Number),
     });
   });
 
@@ -214,6 +216,7 @@ describe("EnvoyClient", () => {
       machine_label: machineLabel(),
       plugin: "@sjawhar/pi-envoy",
       plugin_version: "11.0.0",
+      interest_order: expect.any(Number),
     });
   });
 
@@ -499,6 +502,7 @@ describe("EnvoyClient", () => {
     expect(await recorded.requests[1]?.json()).toEqual({
       session_id: "ses_sender",
       topics: [base, wildcard],
+      interest_order: expect.any(Number),
     });
   });
 
@@ -535,6 +539,7 @@ describe("EnvoyClient", () => {
     expect(await recorded.requests[1]?.json()).toEqual({
       session_id: "ses_sender",
       topics: [base, wildcard],
+      interest_order: expect.any(Number),
     });
   });
 
@@ -623,7 +628,11 @@ describe("EnvoyClient", () => {
     await client.unsubscribe({ sessionID: "ses_sender", topics: [] });
 
     expect(recorded.requests[0]?.url).toBe("http://listener/v1/interests/unsubscribe");
-    expect(await recorded.requests[0]?.json()).toEqual({ session_id: "ses_sender", topics: [] });
+    expect(await recorded.requests[0]?.json()).toEqual({
+      session_id: "ses_sender",
+      topics: [],
+      interest_order: expect.any(Number),
+    });
   });
 
   test("an unsubscribe names the releasing process, and omits the key without one", async () => {
@@ -644,12 +653,355 @@ describe("EnvoyClient", () => {
       session_id: "ses_sender",
       topics: ["notifications.agent.ses_sender"],
       client_instance_id: "0f8c2b1a4d6e7f90",
+      interest_order: expect.any(Number),
     });
     const unnamed = (await recorded.requests[1]?.json()) as Record<string, unknown>;
     expect(Object.hasOwn(unnamed, "client_instance_id")).toBe(false);
     expect(unnamed).toEqual({
       session_id: "ses_sender",
       topics: ["notifications.agent.ses_sender"],
+      interest_order: expect.any(Number),
+    });
+  });
+
+  describe("the interest order of a subscribe and an unsubscribe", () => {
+    const TOPIC = "notifications.team.ordered";
+    const SUBSCRIBED = {
+      session_id: "ses_sender",
+      machine_id: "host-a",
+      dir: "/work",
+      topics: ["notifications.agent.ses_sender", TOPIC],
+      delivery: CONSUMER,
+    };
+    const SUBSCRIPTION = {
+      sessionID: "ses_sender",
+      directory: "/work",
+      topics: [TOPIC],
+      port: 0,
+      title: "",
+      driving: false,
+      delivery: DELIVERY_REQUEST,
+      plugin: PLUGIN,
+    };
+    const REMOVAL = { sessionID: "ses_sender", topics: [TOPIC] };
+    const superseded = (storedOrder: number | undefined) =>
+      Response.json(
+        {
+          error: `envoy: this session's interest record stores interest order ${storedOrder}`,
+          reason: "interest_order_superseded",
+          stored_order: storedOrder,
+        },
+        { status: 409 }
+      );
+    const orderIn = (body: unknown): number | undefined =>
+      typeof body === "object" &&
+      body !== null &&
+      "interest_order" in body &&
+      typeof body.interest_order === "number"
+        ? body.interest_order
+        : undefined;
+
+    test("each body carries interest_order from the clock, rising across calls, and a retried attempt resends its number", async () => {
+      const down = () => new Response("down", { status: 503 });
+      const recorded = recordFetch([
+        jsonResponse(SUBSCRIBED),
+        new Response("ok"),
+        down(),
+        jsonResponse(SUBSCRIBED),
+        down(),
+        new Response("ok"),
+      ]);
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: recorded.fetch,
+        retryDelayMs: 0,
+      });
+      const clockBefore = Date.now() * 1000;
+
+      await client.subscribe(SUBSCRIPTION);
+      await client.unsubscribe(REMOVAL);
+      await client.subscribe(SUBSCRIPTION);
+      await client.unsubscribe(REMOVAL);
+
+      const orders = await Promise.all(
+        recorded.requests.map(async (request) => orderIn(await request.json()))
+      );
+      expect(recorded.requests.map((request) => new URL(request.url).pathname)).toEqual([
+        "/v1/interests/subscribe",
+        "/v1/interests/unsubscribe",
+        "/v1/interests/subscribe",
+        "/v1/interests/subscribe",
+        "/v1/interests/unsubscribe",
+        "/v1/interests/unsubscribe",
+      ]);
+      const [first, second, third, thirdRetried, fourth, fourthRetried] = orders;
+      expect(orders.every((order) => Number.isSafeInteger(order))).toBe(true);
+      expect([thirdRetried, fourthRetried]).toEqual([third, fourth]);
+      const calls = [first, second, third, fourth];
+      expect(
+        calls.every(
+          (order, index) =>
+            order !== undefined && (index === 0 || order > (calls[index - 1] ?? Infinity))
+        )
+      ).toBe(true);
+      expect(first).toBeGreaterThanOrEqual(clockBefore);
+    });
+
+    test("a listener before the fence, which answers 200 with no fence field, answers both calls as before", async () => {
+      const recorded = recordFetch([jsonResponse(SUBSCRIBED), new Response("ok")]);
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: recorded.fetch });
+
+      await expect(client.subscribe(SUBSCRIPTION)).resolves.toMatchObject({
+        session_id: "ses_sender",
+        topics: SUBSCRIBED.topics,
+      });
+      await expect(client.unsubscribe(REMOVAL)).resolves.toBeUndefined();
+      expect(recorded.requests).toHaveLength(2);
+    });
+
+    test("a 409 naming a stored_order above every order this process issued is sent once more above it, with a WARN naming both numbers", async () => {
+      for (const [hours, call] of (["subscribe", "unsubscribe"] as const).entries()) {
+        const warned: string[] = [];
+        const ahead = Date.now() * 1000 + (hours + 1) * 3_600_000_000;
+        const recorded = recordFetch([
+          superseded(ahead),
+          call === "subscribe" ? jsonResponse(SUBSCRIBED) : new Response("ok"),
+        ]);
+        const client = createEnvoyClient({
+          baseUrl: "http://listener",
+          fetch: recorded.fetch,
+          warn: (line) => warned.push(line),
+        });
+
+        if (call === "subscribe") await client.subscribe(SUBSCRIPTION);
+        else await client.unsubscribe(REMOVAL);
+
+        expect([call, recorded.requests.length]).toEqual([call, 2]);
+        const bodies: unknown[] = await Promise.all(
+          recorded.requests.map((request) => request.json())
+        );
+        const [refused, resent] = bodies.map(orderIn);
+        const [refusedRest, resentRest] = bodies.map((body) =>
+          typeof body === "object" && body !== null
+            ? Object.fromEntries(Object.entries(body).filter(([key]) => key !== "interest_order"))
+            : body
+        );
+        expect(resent).toBeGreaterThan(ahead);
+        expect(resentRest).toEqual(refusedRest);
+        expect(warned).toHaveLength(1);
+        expect(warned[0]).toContain(String(refused));
+        expect(warned[0]).toContain(String(ahead));
+      }
+    });
+
+    test("a 409 naming a stored_order at or below the highest order this process issued is thrown, with no resend and no WARN", async () => {
+      for (const call of ["subscribe", "unsubscribe"] as const) {
+        const warned: string[] = [];
+        const requests: unknown[] = [];
+        const client = createEnvoyClient({
+          baseUrl: "http://listener",
+          fetch: async (_input, init) => {
+            const body: unknown = JSON.parse(String(init?.body));
+            requests.push(body);
+            return superseded(orderIn(body));
+          },
+          warn: (line) => warned.push(line),
+        });
+
+        const thrown = await (call === "subscribe"
+          ? client.subscribe(SUBSCRIPTION)
+          : client.unsubscribe(REMOVAL)
+        ).catch((error: unknown) => error);
+
+        if (!(thrown instanceof EnvoyApiError)) throw new Error(`${call} threw ${String(thrown)}`);
+        expect([call, thrown.details.status, thrown.reason, thrown.storedOrder]).toEqual([
+          call,
+          409,
+          "interest_order_superseded",
+          orderIn(requests[0]),
+        ]);
+        expect([call, requests.length, warned]).toEqual([call, 1, []]);
+      }
+    });
+
+    test("a 409 naming the stored_order of a newer call of this session, answered while the older call was in flight, is thrown, with no resend and no WARN", async () => {
+      for (const call of ["subscribe", "unsubscribe"] as const) {
+        const warned: string[] = [];
+        const orders: (number | undefined)[] = [];
+        const olderAnswer = Promise.withResolvers<Response>();
+        const client = createEnvoyClient({
+          baseUrl: "http://listener",
+          fetch: async (_input, init) => {
+            orders.push(orderIn(JSON.parse(String(init?.body))));
+            if (orders.length === 1) return olderAnswer.promise;
+            return call === "subscribe" ? jsonResponse(SUBSCRIBED) : new Response("ok");
+          },
+          warn: (line) => warned.push(line),
+        });
+
+        const older = (
+          call === "subscribe" ? client.subscribe(SUBSCRIPTION) : client.unsubscribe(REMOVAL)
+        ).catch((error: unknown) => error);
+        await (call === "subscribe"
+          ? client.subscribe({ ...SUBSCRIPTION, title: "the newer call" })
+          : client.unsubscribe({ ...REMOVAL, topics: ["notifications.team.ordered-newer"] }));
+        const [olderOrder, newerOrder] = orders;
+        olderAnswer.resolve(superseded(newerOrder));
+        const thrown = await older;
+
+        if (!(thrown instanceof EnvoyApiError)) throw new Error(`${call} threw ${String(thrown)}`);
+        expect([call, (olderOrder ?? 0) < (newerOrder ?? 0)]).toEqual([call, true]);
+        expect([call, thrown.details.status, thrown.reason, thrown.storedOrder]).toEqual([
+          call,
+          409,
+          "interest_order_superseded",
+          newerOrder,
+        ]);
+        expect([call, orders.length, warned]).toEqual([call, 2, []]);
+      }
+    });
+
+    const SUBSCRIBE_PATH = "/v1/interests/subscribe";
+    const UNSUBSCRIBE_PATH = "/v1/interests/unsubscribe";
+    const answering = (
+      refuse?: (order: number | undefined, index: number) => number | undefined
+    ) => {
+      const sent: { path: string; session: string; order: number | undefined }[] = [];
+      const fetch = async (
+        input: string | URL | Request,
+        init?: RequestInit
+      ): Promise<Response> => {
+        const body = JSON.parse(String(init?.body)) as { session_id: string };
+        const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+        const order = orderIn(body);
+        sent.push({ path, session: body.session_id, order });
+        const stored = refuse?.(order, sent.length - 1);
+        if (stored !== undefined) return superseded(stored);
+        return path === SUBSCRIBE_PATH
+          ? jsonResponse({ ...SUBSCRIBED, session_id: body.session_id })
+          : new Response("ok");
+      };
+      return { sent, client: createEnvoyClient({ baseUrl: "http://listener", fetch }) };
+    };
+    const subscribeOrders = (
+      sent: { path: string; session: string; order: number | undefined }[]
+    ) =>
+      sent
+        .filter((call) => call.path === SUBSCRIBE_PATH && call.session === "ses_sender")
+        .map((call) => call.order);
+    const rising = (orders: (number | undefined)[]) =>
+      orders.every(
+        (order, index) =>
+          order !== undefined && (index === 0 || order > (orders[index - 1] ?? Infinity))
+      );
+
+    test("a repeated unchanged subscribe of a session sends the same interest_order", async () => {
+      const { sent, client } = answering();
+
+      await client.subscribe(SUBSCRIPTION);
+      await client.subscribe(SUBSCRIPTION);
+      await client.subscribe(SUBSCRIPTION);
+
+      const [first, second, third] = subscribeOrders(sent);
+      expect(Number.isSafeInteger(first)).toBe(true);
+      expect([second, third]).toEqual([first, first]);
+    });
+
+    test("a subscribe after an unsubscribe or a hand-back of its session draws a new number", async () => {
+      const { sent, client } = answering();
+
+      await client.subscribe(SUBSCRIPTION);
+      await client.unsubscribe(REMOVAL);
+      await client.subscribe(SUBSCRIPTION);
+      await stopHandBack(client)(REMOVAL);
+      await client.subscribe(SUBSCRIPTION);
+
+      expect(sent.map((call) => call.path)).toEqual([
+        SUBSCRIBE_PATH,
+        UNSUBSCRIBE_PATH,
+        SUBSCRIBE_PATH,
+        UNSUBSCRIBE_PATH,
+        SUBSCRIBE_PATH,
+      ]);
+      expect(rising(sent.map((call) => call.order))).toBe(true);
+    });
+
+    test("a subscribe whose body changed draws a new number", async () => {
+      const { sent, client } = answering();
+      const wider = { ...SUBSCRIPTION, topics: [TOPIC, `${TOPIC}-more`] };
+
+      await client.subscribe(SUBSCRIPTION);
+      await client.subscribe(wider);
+      await client.subscribe({ ...wider, title: "renamed" });
+      await client.subscribe(SUBSCRIPTION);
+
+      expect(rising(subscribeOrders(sent))).toBe(true);
+    });
+
+    test("another session's calls leave a session's reused number as it is", async () => {
+      const { sent, client } = answering();
+      const other = { ...REMOVAL, sessionID: "ses_other" };
+
+      await client.subscribe(SUBSCRIPTION);
+      await client.subscribe({ ...SUBSCRIPTION, sessionID: "ses_other" });
+      await client.unsubscribe(other);
+      await stopHandBack(client)(other);
+      await client.subscribe(SUBSCRIPTION);
+
+      const [first, again] = subscribeOrders(sent);
+      expect(sent).toHaveLength(5);
+      expect(again).toBe(first);
+    });
+
+    test("a subscribe after its reused number was refused 409 draws a new number", async () => {
+      const { sent, client } = answering((order, index) => (index === 1 ? order : undefined));
+
+      await client.subscribe(SUBSCRIPTION);
+      const refused = await client.subscribe(SUBSCRIPTION).catch((error: unknown) => error);
+      await client.subscribe(SUBSCRIPTION);
+
+      expect(refused instanceof EnvoyApiError ? refused.reason : refused).toBe(
+        "interest_order_superseded"
+      );
+      const [first, reused, next] = subscribeOrders(sent);
+      expect(reused).toBe(first);
+      expect(next).toBeGreaterThan(first ?? Infinity);
+    });
+
+    test("registerWithRelay drops no followed topic and tells no outage for a superseded registration", async () => {
+      const dropped: (readonly string[])[] = [];
+      const unfollowed: string[][] = [];
+      const told: InboundOutageKind[] = [];
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: async (_input, init) => superseded(orderIn(JSON.parse(String(init?.body)))),
+      });
+
+      const registered = registerWithRelay({
+        counts: () => true,
+        relay: {
+          setFollowed: () => undefined,
+          unfollow: (topics) => {
+            unfollowed.push([...topics]);
+          },
+          registration: () => DELIVERY_REQUEST,
+        },
+        ownAgentSubject: "notifications.agent.ses_sender",
+        followed: () => [TOPIC],
+        outage: inboundUnavailable(({ kind }) => told.push(kind), {
+          now: () => 0,
+          firstOpenBoundMs: 0,
+        }),
+        send: (topics, delivery) => client.subscribe({ ...SUBSCRIPTION, topics, delivery }),
+        answered: () => undefined,
+        drop: (topics) => {
+          dropped.push(topics);
+        },
+        log: () => undefined,
+      });
+
+      await expect(registered).rejects.toBeInstanceOf(EnvoyApiError);
+      expect({ dropped, unfollowed, told }).toEqual({ dropped: [], unfollowed: [], told: [] });
     });
   });
 

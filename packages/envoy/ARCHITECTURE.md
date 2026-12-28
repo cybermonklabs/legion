@@ -325,6 +325,10 @@ The three share one module, which pins their dependency versions, and one image;
   So a row missing while the session is not gone is one the bucket lost, or one this build could not decode, and a rebuild of the session consumer's filter holds on it: the filter stays and no pull starts until the row is stored again or the session is gone.
   The hold sends the session's next registration to the full path, which stores the row: the unchanged path decides from the listener's copy of the bucket, and a copy that missed the loss would keep the row unstored and the hold open.
 
+- A numbered subscribe or unsubscribe never undoes a newer one of its session: the interest row stores the newest `interest_order` applied, in the compare-and-swap that writes its topics, and the listener refuses one below it (`409 interest_order_superseded`), while one with no number is applied as before.
+  A registration whose number is above the stored one takes the full path, which stores it, so the stored number is always the newest applied; only an equal number or none takes the unchanged path, which writes nothing.
+  The client draws the number from its clock when it sends, so two processes of one session are ordered by when they sent, which holds while a new pod's clock lags the old pod's by less than the gap between the old process's last send and the new one's first.
+
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
 
