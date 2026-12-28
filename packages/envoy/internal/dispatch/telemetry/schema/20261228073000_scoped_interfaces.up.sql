@@ -119,11 +119,16 @@ WHERE project = {project:String} AND ({issue:String} = '' OR issue_key = {issue:
     AND (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0
     AND p.repo NOT IN (SELECT repository FROM events.private_repositories);
 
--- events.stage_visits_public of 20261223050000_stored_timeline_readers, its scope in the subquery
+-- events.stage_visits_public of 20261227063100_stage_visits_check_steps_bounded, its scope in the subquery
 -- that reads the stored rows.
 CREATE OR REPLACE VIEW events.stage_visits_scoped
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-WITH now64(3, 'UTC') AS as_of, (SELECT groupArray(project_key) FROM events.public_projects) AS public_keys
+WITH
+    now64(3, 'UTC') AS as_of,
+    toDateTime64(0, 3, 'UTC') AS no_time,
+    toDateTime64('2200-01-01 00:00:00', 3, 'UTC') AS no_end,
+    'Array(Array(Tuple(visit UInt32, is_result UInt8, at DateTime64(3, \'UTC\'), id String, attempt_id String)))' AS next_rows,
+    (SELECT groupArray(project_key) FROM events.public_projects) AS public_keys
 SELECT project, issue_key, v.issue_type AS issue_type, v.issue_done AS issue_done, v.stage AS stage, v.visit AS visit,
     v.vid AS vid, v.started_at AS started_at, v.start_record AS start_record, v.ended_at AS ended_at,
     v.end_record AS end_record, v.open AS open, v.minutes AS minutes,
@@ -136,18 +141,35 @@ SELECT project, issue_key, v.issue_type AS issue_type, v.issue_done AS issue_don
     v.idle_minutes AS idle_minutes, v.starting_minutes AS starting_minutes, v.wait_at AS wait_at, v.waits_for AS waits_for,
     v.handoff_ids AS handoff_ids,
     arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), v.checks) AS checks,
+    -- open (the visit has not ended), no_head (it holds no public result naming a revision), none
+    -- (no public attempt yet), ambiguous (two or more at the first time), or linked to the first.
     CAST(multiIf(v.ended_at IS NULL, ('open', '', NULL), empty(keys), ('no_head', '', NULL), empty(successors), ('none', '', NULL),
             length(successors) > 1 AND successors[2].at = successors[1].at, ('ambiguous', '', NULL),
-            ('linked', successors[1].id, toNullable(successors[1].at))),
+            ('linked', if(successors[1].attempt_id != '', successors[1].attempt_id, successors[1].id),
+                toNullable(successors[1].at))),
         'Tuple(state String, id String, at Nullable(DateTime64(3, \'UTC\')))') AS next_check
 FROM (
+    -- For each visit, of the public results after its end that answer a check it holds a public
+    -- result of, at that result's revision: the first of each such check and revision, oldest first,
+    -- and twice where another of them shares its time. One sort of the results and the visits' ends
+    -- finds them, as events.stage_visits' next_candidates.
     SELECT project, issue_key, visits, visit_keys,
-        arrayMap((y, k) -> arrayFilter(c -> c.at > ifNull(y.ended_at, toDateTime64('2200-01-01 00:00:00', 3, 'UTC'))
-            AND has(k, (c.check_issue, c.check, c.commit)), public_results), visits, visit_keys) AS visit_successors
+        arraySort(e -> (e.1, e.2, e.3), arrayConcat(
+            arrayMap((c, n) -> ((c.check_issue, c.check, c.commit), c.at, -toInt64(n), c.id, c.attempt_id),
+                public_results, arrayEnumerateUniq(arrayMap(c -> (c.check_issue, c.check, c.commit, c.at), public_results))),
+            arrayFlatten(arrayMap((ended, ks, j) -> arrayMap(k -> (k, ended, toInt64(j), '', ''), ks),
+                arrayMap(y -> ifNull(y.ended_at, no_end), visits), visit_keys, arrayEnumerate(visits))))) AS next_sweep,
+        CAST(arrayMap(rows -> arrayPopFront(rows), arraySplit(x -> x.2 = 0, arraySort(x -> (x.1, x.2, x.3), arrayConcat(
+            arrayMap(j -> (j, toUInt8(0), no_time, '', ''), arrayEnumerate(visits)),
+            arrayFlatten(arrayMap((e, n) -> arrayWithConstant(if(e.3 > 0 AND n.3 < 0 AND n.1 = e.1, least(-n.3, 2), 0),
+                    (toUInt32(greatest(e.3, 0)), toUInt8(1), n.2, n.4, n.5)),
+                next_sweep, arrayReverseFill(e -> e.3 < 0, next_sweep))))))), next_rows) AS visit_successors
     FROM (
+        -- The issue's results of public projects' checks, from every visit; and for
+        -- each visit, the (check issue, check, revision) of its public results that name a revision.
         SELECT project, issue_key, visits,
-            arraySort(x -> (x.at, x.id), arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]),
-                arrayFlatten(arrayMap(y -> y.checks, visits)))) AS public_results,
+            arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]),
+                arrayFlatten(arrayMap(y -> y.checks, visits))) AS public_results,
             arrayMap(y -> arrayDistinct(arrayMap(c -> (c.check_issue, c.check, c.commit),
                 arrayFilter(c -> c.commit != '' AND has(public_keys, splitByChar('-', c.check_issue)[1]), y.checks))), visits) AS visit_keys
         FROM events.issue_timeline_rows FINAL
@@ -278,10 +300,13 @@ DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT project, issue_key, v.issue_type AS issue_type, v.stage AS stage,
     count() AS visits,
     countIf(v.open = 1) AS open_visits,
-    sum(ifNull(v.minutes, 0)) AS minutes,
+    arrayFold((acc, x) -> (acc.1 + greatest(x.2 - greatest(x.1, acc.2), toInt64(0)), greatest(acc.2, x.2)),
+        arraySort(groupArrayIf((toUnixTimestamp64Milli(assumeNotNull(v.started_at)), toUnixTimestamp64Milli(assumeNotNull(v.ended_at))),
+            v.minutes IS NOT NULL)),
+        (toInt64(0), toInt64(0))).1 / 60000 AS minutes,
     countIf(v.return_row != '') AS send_backs,
     countIf(v.visit > 1) AS repeat_visits,
-    sumIf(ifNull(v.minutes, 0), v.visit > 1) AS repeat_minutes,
+    minutes - sumIf(greatest(ifNull(v.minutes, 0), 0), v.visit = 1) AS repeat_minutes,
     minIf(v.started_at, v.open = 1) AS open_since,
     max(r.computed_at) AS computed_at
 FROM events.issue_timeline_rows AS r FINAL

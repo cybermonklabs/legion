@@ -4295,7 +4295,7 @@ A parameterized view (`project`, `since`, `until`): the pull requests credited t
 
 ## Scoped interfaces
 
-Migration `20261225030000_scoped_interfaces` makes parameterized views whose scope, a project and an issue or a list of keys, is in the view's own read of its table, by the table's sort key. They are for every reader but `legion_schema`, the login that defines the views.
+Migration `20261228073000_scoped_interfaces` makes parameterized views whose scope, a project and an issue or a list of keys, is in the view's own read of its table, by the table's sort key. They are for every reader but `legion_schema`, the login that defines the views.
 
 From ClickHouse 26.10 on, a view of `SQL SECURITY DEFINER` runs sealed for every reader but its definer (ClickHouse#122330, `sql_security_view_isolation = 'opaque'`, which only the definer's settings can change): the reader's `WHERE`, its index use, `PREWHERE`, read order and `LIMIT` no longer reach inside the view. A read such as `SELECT * FROM events.issue_timeline_public WHERE project = 'VLX' AND issue_key = 'VLX-4118'`, which on 26.8 reads that issue's stored row by key, then reads every public issue's rows and filters them afterwards. A view's own `WHERE`, and each view of the same definer that it reads, still use their indexes. Sol measured the store's one-issue code read on both releases ([theorem-labs/agent-infra#20729, review 6503090936](https://github.com/theorem-labs/agent-infra/pull/20729#pullrequestreview-6503090936)): 16,439 rows and 33.5 ms on 26.8, 1,912,665 rows and 107 ms on 26.12, and 8,247 rows and 34 ms through a view whose parameters sit inside the definer's `WHERE`, on 26.8 as well.
 

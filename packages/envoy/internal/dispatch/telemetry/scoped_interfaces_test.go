@@ -398,7 +398,7 @@ func TestEachCopiedScopedFormIsItsViewWithTheScopeAdded(t *testing.T) {
 		{"stage_visit_segments_of", "stage_visit_segments_public",
 			"project = {project:String} AND ({issues:String} = '' OR issue_key IN (SELECT arrayJoin(splitByChar(',', {issues:String})))) AND "},
 	} {
-		got := viewBody(migrationStatement(t, "20261225030000_scoped_interfaces.up.sql", "events."+form.name+"\nDEFINER"))
+		got := viewBody(migrationStatement(t, "20261228073000_scoped_interfaces.up.sql", "events."+form.name+"\nDEFINER"))
 		if !strings.Contains(got, form.scope) {
 			t.Errorf("events.%s holds no scope %q:\n%s", form.name, form.scope, got)
 			continue

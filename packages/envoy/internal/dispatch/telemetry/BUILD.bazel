@@ -480,6 +480,7 @@ _PART_BUDGETS = {
     "telemetry_containers_review_merge_earliest_test": ("small", 60),
     "telemetry_containers_review_rounds_public_test": ("small", 60),
     "telemetry_containers_review_rounds_test": ("small", 60),
+    "telemetry_containers_scoped_interfaces_test": ("small", 60),
     "telemetry_containers_spec_lock_segments_test": ("small", 60),
     "telemetry_containers_spec_plan_versions_test": ("small", 60),
     "telemetry_containers_stage_ended_no_exit_test": ("small", 60),

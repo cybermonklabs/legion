@@ -13,7 +13,7 @@ body: |-
   `events.ci_runs_written_since(since)`, read through a new minmax index on `events.ci_runs`'
   `written_at`; and the board forms `events.issue_segment_figures_of(project, keys)` and
   `events.issue_stage_figures_of(project, keys)`, which Dispatch's board now reads with bound
-  parameters. Migration `20261225030000_scoped_interfaces` makes them.
+  parameters. Migration `20261228073000_scoped_interfaces` makes them.
 time: 2026-12-25T03:00:00Z
 custom:
     Issue: INFRA-979
