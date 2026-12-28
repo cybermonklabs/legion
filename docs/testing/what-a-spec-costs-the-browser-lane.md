@@ -25,7 +25,8 @@ A merged report by itself cannot distinguish execution from reuse.
 
 For diagnosis of stored rows, run `bun e2e/tools/lane-cost.ts --report <report.json>` with a Playwright JSON report.
 This counts row time without proving which tests executed in that run.
-The `bazel-bep` CI artifact identifies test targets and cache hits. It holds each target's `test.xml`, and a browser shard's is Playwright's JUnit report: each row's summed time, but not the Playwright JSON report `lane-cost.ts` reads.
+The `bazel-bep` CI artifact identifies test targets and cache hits.
+It holds each target's `test.xml`, and a browser shard's is Playwright's JUnit report: each row's summed time, but not the Playwright JSON report `lane-cost.ts` reads.
 
 One run's times move with its runners.
 Compare a spec's row-seconds with the lane's in the same run, not with another run's.
