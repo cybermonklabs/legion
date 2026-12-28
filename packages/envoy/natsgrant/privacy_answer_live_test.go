@@ -138,3 +138,35 @@ func TestEveryListenerModeReadsThePrivacyAnswerButOnlyDispatchWritesIt(t *testin
 	require.Equal(t, current, entry.Revision)
 	require.Equal(t, "restricted", string(entry.Value))
 }
+
+// TestAHostForgesNoReadOfThePrivacyAnswer: under its own grant a host has the server deliver a stored leader answer that
+// says open on the shared inbox of a listener's connection, while the bucket holds restricted. The read through nats.go's
+// own request takes some of them, which shows that the forgeries arrive while a read waits.
+// Control: let ReadPrivacyAnswer ask through nats.go's request.
+func TestAHostForgesNoReadOfThePrivacyAnswer(t *testing.T) {
+	t.Parallel()
+	const machine = "forged-answer"
+	hostSeed, hostKey := testnats.User(t)
+	listenerSeed, listenerKey := testnats.User(t)
+	dispatchSeed, dispatchKey := testnats.User(t)
+	server := testnats.StartGranted(t,
+		testnats.GrantedUser{Public: hostKey, Grant: streamNamesServerGrant(natsgrant.Host(machine))},
+		testnats.GrantedUser{Public: listenerKey, Grant: streamNamesServerGrant(natsgrant.Listener(machine))},
+		testnats.GrantedUser{Public: dispatchKey, Grant: streamNamesServerGrant(natsgrant.Dispatch(machine))},
+	)
+	admin := testnats.Connect(t, server.AdminURL)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	_, err = js.AddStream(&natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: natsgo.MemoryStorage})
+	require.NoError(t, err)
+	for _, bucket := range []string{bus.PrivacyAnswerBucket, bus.InterestBucket} {
+		_, err = js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bucket, Storage: natsgo.MemoryStorage})
+		require.NoError(t, err)
+	}
+	stored, err := bus.WritePrivacyAnswer(testnats.Context(t), privateProjectsClient(t, server.URL(), dispatchSeed, "dispatch"), bus.PrivacyAnswerRestricted, nil)
+	require.NoError(t, err)
+	listener := privateProjectsClient(t, server.URL(), listenerSeed, "listener")
+	host, _ := streamNamesConnection(t, server.URL(), hostSeed, "host")
+	require.NotZero(t, bustest.RequireNoForgedPrivacyAnswer(t, listener, host, stored), "no forged answer reached a read of the listener, so the test proves nothing")
+}

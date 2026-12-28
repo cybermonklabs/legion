@@ -576,6 +576,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 		"notifications.envoy.relayreply.host%2Eexample%2Einternal.>",
 		"_INBOX_envoy._session_access_edge.host%2Eexample%2Einternal.>",
 	}, grant.Subscribe)
+	require.Contains(t, grant.Publish, "dispatch.session-access.edge.host%2Eexample%2Einternal.v1")
 	durable := bus.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)

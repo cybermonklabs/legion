@@ -33,17 +33,17 @@ type PrivacyAnswerEntry struct {
 }
 
 func ConnectPrivacyAnswer(name string, urls []string, environment func(string) (string, bool)) (*PrivacyAnswer, error) {
-	client, err := bus.Connect(urls, bus.WithName(name), bus.WithEnvironment(environment),
-		bus.WithConnectInBackground(), bus.WithSilentCutDetection())
+	client, err := connectInBackground(name, urls, environment)
 	if err != nil {
 		return nil, err
 	}
 	return &PrivacyAnswer{client: client}, nil
 }
 
-// WithLockHeld marks requests made while the caller holds a database lock: where the connection is
-// down, such a request sends nothing and fails at once rather than waiting for it to return.
-func WithLockHeld(ctx context.Context) context.Context { return bus.WithLockHeld(ctx) }
+func connectInBackground(name string, urls []string, environment func(string) (string, bool)) (*bus.Client, error) {
+	return bus.Connect(urls, bus.WithName(name), bus.WithEnvironment(environment),
+		bus.WithConnectInBackground(), bus.WithSilentCutDetection())
+}
 
 func (p *PrivacyAnswer) Connected() bool { return p.client.Connected() }
 

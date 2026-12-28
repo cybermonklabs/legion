@@ -7,6 +7,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -57,4 +59,24 @@ func TestAListenersReplyAddressWritesNoPrivacyAnswer(t *testing.T) {
 			require.Equal(t, test.want, string(stored.Data), "the stored privacy answer")
 		})
 	}
+}
+
+// TestAHostForgesNoReadOfThePrivacyAnswerAcrossAccounts is natsgrant's TestAHostForgesNoReadOfThePrivacyAnswer on a hub
+// that is split into accounts. There no forged answer reaches nats.go's own request either.
+func TestAHostForgesNoReadOfThePrivacyAnswerAcrossAccounts(t *testing.T) {
+	t.Parallel()
+	h := newRigHub(t, natslayout.StepContainment)
+	l := h.layout(t, nil)
+	answers, interests := kvStream(bus.PrivacyAnswerBucket), kvStream(bus.InterestBucket)
+	sides, added := storeSides(t, l, answers, interests)
+	s := startRigServer(t, "layout-containment", "", withStatic(t, h.text(t, l), added...))
+	h.startCallout(t, []string{s.url}, "")
+	answerSide := static(t, s.url, sides[answers].name, sides[answers].seed)
+	createIn(t, answerSide.Conn, answers, "$KV."+bus.PrivacyAnswerBucket+".>")
+	stored := storeOn(t, answerSide.Conn, "$KV."+bus.PrivacyAnswerBucket+"."+bus.PrivacyAnswerKey, bus.PrivacyAnswerRestricted)
+	createIn(t, static(t, s.url, sides[interests].name, sides[interests].seed).Conn, interests, "$KV."+bus.InterestBucket+".>")
+	listener, err := bus.Connect([]string{s.url}, bus.WithEnvironment(testnats.SeedOnly(h.seeds[rigListener])))
+	require.NoError(t, err)
+	t.Cleanup(listener.Close)
+	require.Zero(t, bustest.RequireNoForgedPrivacyAnswer(t, listener, static(t, s.url, rigHost, h.seeds[rigHost]).Conn, stored), "forged answers that nats.go's own request took")
 }

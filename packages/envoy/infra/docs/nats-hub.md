@@ -1073,6 +1073,15 @@ The release that grants Dispatch its reply prefix adds the subscribe
 alone; it changes the rendered user of every hub with a `dispatchMachineId` user and replaces such
 a hub's VM once, with the outage below, and a hub without one keeps its VM. A clustered hub reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that adds the [session-access service](nats-permissions.md#dispatch-session-access-service)
+adds the leader read of `envoy_privacy_answer` to every set built on the listener grant, the
+request and its replies to `ListenerPermissions`, `ListenerHostPermissions`,
+`WebhookListenerHostPermissions` and `EdgePermissions`, and both ends and the bucket's key write to
+`DispatchPermissions`, while `SessionPermissions` and `DaemonPermissions` gain nothing; it changes
+the rendered users of every hub with a `listener`, a `machineId`, a `listenerMachineId` or a
+`dispatchMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
+and a hub with none of them keeps its VM. A clustered hub reloads its users instead
+([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
