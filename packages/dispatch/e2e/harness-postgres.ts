@@ -445,16 +445,22 @@ async function startCluster(
   }
 }
 
+const privateClusters = {
+  restored: { database: databaseName, what: "the restored Postgres" },
+  prebuilt: { database: databaseName, what: "the prebuilt Postgres" },
+  fresh: { database: "postgres", what: "the fresh Postgres" },
+} as const;
+
 async function startPrivateCluster(
+  kind: keyof typeof privateClusters,
   bin: string,
   data: string,
   dir: string,
   env: NodeJS.ProcessEnv,
   server: NodeJS.ProcessEnv,
-  signal?: AbortSignal,
-  database = databaseName,
-  what = database === databaseName ? "the restored Postgres" : "the fresh Postgres"
+  signal?: AbortSignal
 ): Promise<StackDatabase> {
+  const { database, what } = privateClusters[kind];
   const url = socketUrl("postgres", database, dir);
   const settings = await serverSettings(env);
   if (signal?.aborted) throw new Interrupted(`interrupted before starting ${what}`);
@@ -560,7 +566,6 @@ function binariesProvider(
     await sqlAt(admin, [`create database ${databaseName}`], signal);
     await sqlAt(url, ["create extension vector"], signal);
   };
-  // Waits for both, so a failure leaves no extract writing into a directory that cleanup removes.
   const extractWithStall = async (
     archive: string,
     data: string,
@@ -655,21 +660,26 @@ function binariesProvider(
               // Do not migrate the restored database until B is serving and A upgrades it.
               await restorePreviousPostgres(bin, privateData, previousArchive, signal);
               await stall?.built();
-              db = await startPrivateCluster(bin, privateData, stackDir, env, server, signal);
-            } else if (templateArchive !== undefined) {
-              // The template took this run's migrations with build A's web build
-              // (e2e/build-layout-postgres.sh), so A finds its assets stored and B stores its own.
-              mkdirSync(privateData);
-              await extractWithStall(templateArchive, privateData, signal);
               db = await startPrivateCluster(
+                "restored",
                 bin,
                 privateData,
                 stackDir,
                 env,
                 server,
-                signal,
-                databaseName,
-                "the prebuilt Postgres"
+                signal
+              );
+            } else if (templateArchive !== undefined) {
+              mkdirSync(privateData);
+              await extractWithStall(templateArchive, privateData, signal);
+              db = await startPrivateCluster(
+                "prebuilt",
+                bin,
+                privateData,
+                stackDir,
+                env,
+                server,
+                signal
               );
             } else {
               const initialize = new Supervisor();
@@ -691,13 +701,13 @@ function binariesProvider(
               }
               await stall?.built();
               db = await startPrivateCluster(
+                "fresh",
                 bin,
                 privateData,
                 stackDir,
                 env,
                 server,
-                signal,
-                "postgres"
+                signal
               );
               await seed(db.url, url, signal);
             }

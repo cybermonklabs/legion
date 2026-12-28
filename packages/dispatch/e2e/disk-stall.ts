@@ -19,8 +19,6 @@ const execFileAsync = promisify(execFile);
 
 export const diskStallVariable = "DISPATCH_E2E_PG_STALL_DIR";
 
-// Names a built copy of fsync-stall.c, the Bazel target `:fsync-stall.so`. Without it the
-// harness compiles the library with cc.
 const stallLibraryVariable = "DISPATCH_E2E_PG_STALL_LIBRARY";
 
 const library = "fsync-stall.so";
