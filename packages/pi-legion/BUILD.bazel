@@ -88,7 +88,7 @@ _VISIBLE_WORLD_CHANNELS = [
     "view",
 ]
 
-_VISIBLE_WORLD_TESTS = ["scripts/skill-scenarios/visible-world-%s.test.ts" % channel for channel in _VISIBLE_WORLD_CHANNELS]
+_VISIBLE_WORLD_PATTERN = "scripts/skill-scenarios/visible-world*.test.ts"
 
 _CONTROLLER_P0_TESTS = ["scripts/skill-scenarios/controller-p0-run.test.ts"]
 
@@ -103,7 +103,7 @@ _REPLAY_TESTS = [
 
 _GO_TESTS = glob(
     ["scripts/skill-scenarios/**/*.test.ts"],
-    exclude = _JUDGE_DOCKER_TESTS + _JUDGE_POLICY_TESTS + _VISIBLE_WORLD_TESTS + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _CONTROLLER_P0_API_FIELDS_TESTS + _REPLAY_TESTS,
+    exclude = _JUDGE_DOCKER_TESTS + _JUDGE_POLICY_TESTS + [_VISIBLE_WORLD_PATTERN] + _CONTROLLER_P0_TESTS + _CONTROLLER_P0_INPUTS_TESTS + _CONTROLLER_P0_API_FIELDS_TESTS + _REPLAY_TESTS,
 ) + [
     "extensions/controller-start-omp-handover-live.test.ts",
     "extensions/controller-start-omp-handover.test.ts",
@@ -494,10 +494,7 @@ bun_test(
 [ "$(command -v bwrap)" = "$TEST_TMPDIR/bin/bwrap" ] ||
   { echo "bun_test_visible_world_%s: the first bwrap on PATH is not the pinned $LEGION_TEST_BWRAP" >&2; exit 1; }
 """ % channel,
-        bun_args = [
-            "--timeout=60000",
-            "scripts/skill-scenarios/visible-world-%s.test.ts" % channel,
-        ],
+        bun_args = ["scripts/skill-scenarios/visible-world-%s.test.ts" % channel],
         data = _RIG_DATA + ["@bubblewrap//:bwrap"],
         deadline = 60,
         env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
@@ -732,4 +729,4 @@ exports_files(
     visibility = ["//scripts:__pkg__"],
 )
 
-each_in_one_bun_test(glob(["scripts/skill-scenarios/visible-world*.test.ts"]))
+each_in_one_bun_test(glob([_VISIBLE_WORLD_PATTERN]))
