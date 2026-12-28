@@ -13,6 +13,10 @@ the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events
 feed keep the issue, Inbox, documents, and sidebar current.
 
+The project's Documents tab reads every v2 project-artifacts page with `issue=none`.
+It keeps server order and shows size, Updated and approval from each summary without a detail read per row.
+The deleted project-document view reads every 200-row page with `issue=none&include_deleted=true` and keeps the deletion attribution.
+
 The issue outline keeps held content when a source refresh fails.
 A source read that fails before its first answer shows its own Retry.
 
@@ -747,7 +751,7 @@ The credential requests heading supplies the target only when requests are the s
 It supplies no target beside rows, held rows, a loading skeleton, an empty state or an open pane.
 A load that settles on failure lines alone ends its watch without a measured mark or an over-bound mark.
 The 15-second bound still applies while a load is pending.
-Below 1280 px, the reading view replaces the list, so its owner line supplies the target.
+Below 1024 px, the reading view replaces the list, so its owner line supplies the target.
 The four named press marks are `dispatch.inbox.open`, `dispatch.issue.answer`,
 `dispatch.issue.comment` and `dispatch.agent-live.send`.
 The live-view Send mark also times Send again from its original click.
