@@ -139,6 +139,8 @@ func (r *subArchitectLive) releaseStep() {
 	c, s := r.child, r.sibling
 	r.board.place(c, "triage", r.tree, false)
 	r.board.place(s, "triage", r.tree, false)
+	r.answersWritesAsDispatch(c)
+	r.answersWritesAsDispatch(s)
 	r.note("the Dispatch stand-in shows %s and %s in triage under %s; the daemon records neither", c, s, r.tree)
 	if status, failure := r.release(r.root, c, s); status != http.StatusOK {
 		t.Fatalf("release_children of %s and %s by %s's architect = %d %s %s, want 200", c, s, r.tree, status, failure.Code, failure.Error)
@@ -178,6 +180,7 @@ func (r *subArchitectLive) grandchildStep() {
 	t := r.t
 	c, g := r.child, r.grandchild
 	r.board.place(g, "triage", c, false)
+	r.answersWritesAsDispatch(g)
 	r.note("C's architect files %s: the Dispatch stand-in shows it in triage under %s", g, c)
 	if status, failure := r.release(r.childArchitect, g); status != http.StatusOK {
 		t.Fatalf("release_children of %s by %s's architect = %d %s %s, want 200", g, c, status, failure.Code, failure.Error)
@@ -422,6 +425,7 @@ func (r *subArchitectLive) rerunStep() {
 	r.note("read back: %s is done; %s is %s with its session %s kept, its process stopped once", d, architect, ended.State, ended.Session)
 
 	mark = len(r.rt.Calls())
+	r.answersWritesAsDispatch(d)
 	if status, failure := r.rerun(r.root, d); status != http.StatusOK {
 		t.Fatalf("rerun_child of %s by %s's architect = %d %s %s, want 200", d, r.tree, status, failure.Code, failure.Error)
 	}
@@ -652,6 +656,18 @@ func (r *subArchitectLive) answer(status int, body []byte) (int, api.Failure) {
 		}
 	}
 	return status, failure
+}
+
+// answersWritesAsDispatch makes the stand-in answer a status write of key as Dispatch answers it: with the issue at
+// the sequence of the event the write appended (packages/envoy/internal/dispatch/api/issue_patch.go:1236,
+// :1253-1254), not with an empty body. The daemon lands its own write at that sequence (api/own_status_write.go
+// landOwnWrite); an empty answer leaves the write unlanded.
+func (r *subArchitectLive) answersWritesAsDispatch(key string) {
+	r.t.Helper()
+	r.board.mu.Lock()
+	seq := r.board.lastSeq(key)
+	r.board.mu.Unlock()
+	r.board.trackStatusWrites(key, seq)
 }
 
 func (r *subArchitectLive) echo(key string) {
