@@ -866,9 +866,53 @@ func TestWakeTrustKeepsProjectIntakeClosedUntilAMountGivesItsPrivacy(t *testing.
 		info := heldInfo(t, stream, wakeTestProject)
 		return info != nil && info.AckFloor.Stream == last.Sequence
 	}) {
-		t.Fatal("the project durable did not retry once the broker had a place for it")
+		t.Fatalf("the project durable did not retry once the broker had a place for it; boot log:\n%s", bootLogs)
 	}
 	requireWakeTestFact(t, applied, "after-retry")
+}
+
+// A retry of the project durable whose trust transaction waits past the ack wait still opens the
+// durable on that attempt: the retry is no message's work, so a message's ack wait does not bound it.
+func TestWakeTrustRetryOpensTheProjectDurableWhenItsTransactionOutlastsTheAckWait(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js := testnats.InProcessJetStream(t)
+	stream := testnats.CreateStream(t, js, wakeTestConfig())
+	pool := migratedPool(t)
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	spec.WakeTrustFile = filepath.Join(t.TempDir(), "wake-trust.json")
+	first := publishWakeTestFact(t, js, wakeTestPrivate, "slow-trust-boundary")
+	applied := make(chan string, 2)
+	defer startConsume(t, js, spec, pool, wakeTestHandler(applied))()
+	lock, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(context.Background()) }()
+	if _, err := lock.Exec(ctx, "lock table wake_trust in access exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	writeWakeTrustRecord(t, spec.WakeTrustFile, wakeTestRecord(first.Sequence))
+	testwait.Eventually(t, "the retry's trust transaction to wait on the wake trust table", func() bool {
+		var waiting int
+		if err := pool.QueryRow(ctx, `select count(*) from pg_locks l join pg_class c on c.oid = l.relation
+			where c.relname = 'wake_trust' and not l.granted`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting > 0
+	})
+	// Hold the table past the ack wait, so an attempt that the ack wait bounds ends before the lock does.
+	time.Sleep(2 * spec.AckWait)
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// The next attempt after a refused one comes 10 s later, so 3 s tells the two apart.
+	if !testwait.Holds(3*time.Second, testwait.Poll, func() bool { return heldInfo(t, stream, wakeTestProject) != nil }) {
+		t.Fatalf("the retry whose trust transaction waited past the ack wait did not open the project durable; log:\n%s", logs)
+	}
+	publishWakeTestFact(t, js, wakeTestPrivate, "after-slow-trust")
+	requireWakeTestFact(t, applied, "after-slow-trust")
 }
 
 func TestWakeTrustGivesBackAWakeUntilItsStreamCanBeVerified(t *testing.T) {
