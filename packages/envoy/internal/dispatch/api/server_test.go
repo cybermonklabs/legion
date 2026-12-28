@@ -877,7 +877,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	rows, err := database.Pool.Query(ctx, `
 		select tablename from pg_tables
 		where schemaname = 'public'
-		  and tablename <> 'duty_holds'
+		  and tablename not in ('duty_holds', 'duty_lease_generations')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
@@ -929,7 +929,7 @@ func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read public table names: %v", err)
 	}
-	tables = slices.DeleteFunc(tables, func(table string) bool { return table == "duty_holds" })
+	tables = slices.DeleteFunc(tables, func(table string) bool { return table == "duty_holds" || table == "duty_lease_generations" })
 	slices.Sort(tables)
 	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, tables) {
 		t.Fatalf("fingerprinted tables = %q, want %q", got, tables)
@@ -958,8 +958,11 @@ func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `insert into duty_holds (name, holder, expires_at) values ('fingerprint-test', gen_random_uuid(), now() + interval '1 hour')`); err != nil {
 		t.Fatalf("insert an excluded duty hold: %v", err)
 	}
+	if _, err := database.Pool.Exec(ctx, `insert into duty_lease_generations (name, generation) values ('fingerprint-test', 1)`); err != nil {
+		t.Fatalf("insert an excluded lease generation: %v", err)
+	}
 	if after := databaseFingerprint(t, database); !maps.Equal(before, after) {
-		t.Fatalf("an excluded duty hold changed the fingerprint: before %v, after %v", before, after)
+		t.Fatalf("an excluded duty hold or lease generation changed the fingerprint: before %v, after %v", before, after)
 	}
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('HASH', 'Fingerprint test', 'alice')`); err != nil {
 		t.Fatalf("insert a project: %v", err)
