@@ -272,7 +272,7 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 				t.Helper()
 				attempt := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), task))
 				binding := uuid.NewString()
-				path := "/runs/" + attempt + "/launches/1"
+				path := "/runs/" + attempt + "/launches/1" + durableReportBind
 				input := report.Binding{
 					TeamRun: f.team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding,
 					Repository: repo, PullRequest: pull, Revision: head, ReadinessRevision: f.launchRevision(t, attempt),
@@ -283,6 +283,9 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 						f.call(t, http.MethodPut, path, f.daemon, input), http.StatusOK))
 				}
 				got := confirm()
+				if got.ReportWriteRoute != report.DurableWriteRoute {
+					t.Fatalf("%s's confirmation has report route %q, want %q", task, got.ReportWriteRoute, report.DurableWriteRoute)
+				}
 				if tc.advanceBase && task == runnerCheckTask {
 					if got.ReviewBase != runnerReviewBase {
 						t.Fatalf("runner review froze %s, want its observed pull base %s", got.ReviewBase, runnerReviewBase)

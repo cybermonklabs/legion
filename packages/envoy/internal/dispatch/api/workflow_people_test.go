@@ -533,6 +533,21 @@ func TestWorkflowWaitRequiresADaemonProvenArchitect(t *testing.T) {
 		peopleRequest(t, f.tour, http.MethodPut, rolePath, f.daemon, publication), http.StatusOK)
 	f.architect = legacy
 	f.requireOwed(t, wait, answer)
+	wrongKey := legacy
+	wrongKey.Broker = newBrokerCaller(t)
+	for _, attempt := range []struct {
+		path string
+		body map[string]any
+	}{
+		{newWaitPath, declare},
+		{ackPath, ack},
+	} {
+		response := wantStatus(t, "refuse the architect token under a different proof key",
+			peopleRequest(t, f.tour, http.MethodPut, attempt.path, wrongKey, attempt.body), http.StatusUnauthorized)
+		if code, _ := refusalOf(t, response); code != "BROKER_TOKEN_KEY_MISMATCH" {
+			t.Fatalf("%s returned %s, want BROKER_TOKEN_KEY_MISMATCH", attempt.path, code)
+		}
+	}
 	wantStatus(t, "declare with daemon proof", peopleRequest(t, f.tour, http.MethodPut, newWaitPath, legacy, declare), http.StatusOK)
 	wantStatus(t, "acknowledge with daemon proof", peopleRequest(t, f.tour, http.MethodPut, ackPath, legacy, ack), http.StatusOK)
 }

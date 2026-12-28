@@ -124,13 +124,23 @@ func TestTaskThroughVerifiedCloseWritesNoArchitectDisplayStage(t *testing.T) {
 	}
 	takeMergeIssue(t, rig.pool, rig.engine, waitRoot, waitRepo, waitRootNumber, waitRootMerge, headOne)
 	check(phase.Verifying)
+	for _, write := range queuedStatusRows(t, rig.pool, waitRoot) {
+		if write.Kind == record.CloseStatusRow {
+			t.Fatalf("a close request already waits before the verified-close check: %+v", write)
+		}
+	}
 	issue := rig.issue(waitRoot)
 	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
 		return rig.engine.CloseDelivered(ctx, tx, waitRoot, issue.DispatchStatus)
 	})
 	check(phase.Verifying)
 	event := queuedCloseEvent(t, rig.pool, waitRoot)
-	verified := rig.now
+	open := rig.issue(waitRoot)
+	if open.Status == record.DoneStatus || open.ClosedOnChecksAt != nil {
+		t.Fatalf("before the Dispatch close event, the issue has status %q and verification time %v, want open and nil",
+			open.Status, open.ClosedOnChecksAt)
+	}
+	verified := rig.now.Add(17 * time.Second).Truncate(time.Microsecond)
 	event.VerifiedCloseAt = &verified
 	mustTake(t, "Dispatch's verified close", rig.fact(event))
 	check(phase.Done)

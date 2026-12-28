@@ -14,13 +14,14 @@ import (
 func TestImplicitProducerKeepsItsOwnMergeWithAnExplicitNonmergingReview(t *testing.T) {
 	rig := newTaskWorkflowRig(t)
 	f := taskSettlementFixture{taskWorkflowRig: rig, team: uuid.NewString()}
+	rig.holdSettlementRepository(t)
+	rig.serveTaskPullIdentity(settlementRepo, settlementPull+1)
 	rig.setPlan(t,
 		map[string]any{"id": "producer", "role": "implementer", "agent": "producer-author"},
 		map[string]any{"id": "producer-review", "role": "reviewer", "agent": "producer-reader", "merges": false, "attests": []string{"producer"}},
 		map[string]any{"id": "sibling", "role": "implementer", "agent": "sibling-author", "merges": true},
 		map[string]any{"id": "sibling-review", "role": "reviewer", "agent": "sibling-reader", "merges": false, "attests": []string{"sibling"}},
 	)
-	setDefaultRepository(t, f.handler, legionProjectOf(f.issue.Key), settlementRepo)
 	pulls := []struct {
 		task   string
 		number int
@@ -66,12 +67,16 @@ func TestImplicitProducerKeepsItsOwnMergeWithAnExplicitNonmergingReview(t *testi
 		reader := f.worker(t, "session-reader-"+pull.task)
 		attempt := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), review))
 		binding := uuid.NewString()
-		placement := decodeBody[report.Confirmation](t, wantStatus(t, "bind the review to its own pull and revision",
-			f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, map[string]any{
+		confirmation := decodeBody[report.Confirmation](t, wantStatus(t, "bind the review to its own pull and revision",
+			f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, map[string]any{
 				"team_run": f.team, "session": reader.Token, "binding_id": binding,
 				"repository": settlementRepo, "pull_request": pull.number, "revision": pull.head,
 				"readiness_revision": f.launchRevision(t, attempt),
-			}), http.StatusOK)).Placement
+			}), http.StatusOK))
+		if confirmation.ReportWriteRoute != report.DurableWriteRoute {
+			t.Fatalf("%s's confirmation has report route %q, want %q", review, confirmation.ReportWriteRoute, report.DurableWriteRoute)
+		}
+		placement := confirmation.Placement
 		if placement == nil || placement.Repository != settlementRepo || placement.PullRequest != pull.number || placement.Revision != pull.head {
 			t.Fatalf("%s got another pull's review placement: %+v", review, placement)
 		}
@@ -87,5 +92,44 @@ func TestImplicitProducerKeepsItsOwnMergeWithAnExplicitNonmergingReview(t *testi
 		if err != nil || !state.Read || !state.AcceptancePassed || len(state.Failing) != 0 {
 			t.Fatalf("approval of the other pull changed %s's delivery: %+v, %v", pull.task, state, err)
 		}
+	}
+}
+
+func TestCustomPlanWithoutReviewStillNeedsAnIndependentPassToMerge(t *testing.T) {
+	f := newTaskSettlementFixture(t)
+	const planText = ":::plan_task{#work role=\"implementer\"}\nImplement the change.\n:::\n"
+	doc := uploadVersionsTo(t, f.handler, f.issue.Key, "plan.md", planText)
+	wantStatus(t, "select the architect's plan", f.call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.daemon, map[string]any{
+		"source": "owner", "generation": 1, "artifact_id": doc, "version": 1,
+		"tasks": []map[string]any{{"id": "work", "role": "implementer"}},
+	}), http.StatusOK)
+	verifyFixturePullRepository(t, f.database, settlementRepo, settlementPull)
+	seedExec(t, f.database, "attribute the exact pull to the issue", `update pull_request_heads set attribution_complete = true
+		where repo = $1 and number = $2 and issue_key = $3`, settlementRepo, settlementPull, f.issue.Key)
+
+	author := f.worker(t, "session-author")
+	attempt := takeGeneratedRolesTask(t, f, taskSlotIn(t, f.workflow(t), "work"))
+	f.reportFor(t, attempt, f.confirmAt(t, attempt, author, taskWorkflowHead), author, report.Facts{
+		Summary: "Implemented the change", Commit: taskWorkflowHead, Body: "{}",
+		PullRequest: &report.ResultPullRequest{Repository: settlementRepo, Number: settlementPull},
+	})
+
+	gate := NewGateReader(f.served.deps, nil)
+	result, err := gate.ResultsAt(t.Context(), f.issue.Key, taskWorkflowHead, settlementRepo, "", settlementPull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := decodeBody[report.IssueWorkflowSnapshot](t, wantStatus(t, "read the selected plan",
+		f.call(t, http.MethodGet, "/workflow", tourPerson("alice"), nil), http.StatusOK))
+	if snapshot.Plan == nil || snapshot.Plan.Source != "owner" || len(snapshot.Plan.Tasks) != 1 || snapshot.Plan.Tasks[0].ID != "work" {
+		t.Fatalf("the selected plan is %+v, want the architect's one implementation task", snapshot.Plan)
+	}
+	for _, slot := range snapshot.Tasks {
+		if slot.Role == "reviewer" {
+			t.Fatalf("Dispatch created an unplanned review task: %+v", slot)
+		}
+	}
+	if !result.Read || !slices.Equal(result.Failing, []string{"independent_pass:work"}) {
+		t.Fatalf("the merge gate read %+v, want only the missing independent pass for work", result)
 	}
 }

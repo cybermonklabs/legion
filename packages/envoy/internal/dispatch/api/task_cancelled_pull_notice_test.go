@@ -20,15 +20,17 @@ import (
 func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		verified bool
-		bound    bool
-		state    string
-		want     int
+		name               string
+		verified           bool
+		bound              bool
+		cancelBeforeReport bool
+		state              string
+		want               int
 	}{
 		{name: "report-only-verified", verified: true, state: "open", want: 1},
 		{name: "report-only-unverified", state: "open"},
 		{name: "plan-and-report", verified: true, bound: true, state: "open", want: 1},
+		{name: "plan-before-first-report", verified: true, bound: true, cancelBeforeReport: true, state: "open", want: 1},
 		{name: "report-only-closed", verified: true, state: "closed"},
 		{name: "report-only-merged", verified: true, state: "merged"},
 		{name: "plan-and-report-closed", verified: true, bound: true, state: "closed"},
@@ -36,11 +38,12 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			const pull = 73
 			rig := newTaskWorkflowRig(t)
+			rig.serveTaskPullIdentity(dispositionRepo, pull)
 			setDefaultRepository(t, rig.handler, legionProjectOf(rig.issue.Key), dispositionRepo)
 			const prior = ":::plan_task{#obsolete}\nImplement the original work.\n:::\n\n"
 			const keep = ":::plan_task{#keeper}\nReview the remaining work.\n:::\n"
-			const pull = 73
 			const reason = "A different implementation supersedes this work."
 			pullURL := fmt.Sprintf("https://github.com/%s/pull/%d", dispositionRepo, pull)
 			doc := uploadVersionsTo(t, rig.handler, rig.issue.Key, "plan.md", prior+keep, keep)
@@ -91,16 +94,28 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 			if tc.bound {
 				launch.PullRequest = pull
 			}
-			wantStatus(t, "confirm the producing worker", rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.daemon, launch), http.StatusOK)
+			confirmed := decodeBody[report.Confirmation](t, wantStatus(t, "confirm the producing worker",
+				rig.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, rig.daemon, launch), http.StatusOK))
+			if tc.bound {
+				placement := confirmed.Placement
+				if placement == nil || placement.Repository != dispositionRepo || placement.PullRequest != pull || placement.Revision != taskWorkflowHead {
+					t.Fatalf("the confirmed launch has placement %+v, want %s#%d at %s", placement, dispositionRepo, pull, taskWorkflowHead)
+				}
+			}
 			facts := report.Facts{Summary: "The implementation has an open pull request.", Verdict: "pass", Commit: taskWorkflowHead,
 				PullRequest: &report.ResultPullRequest{Repository: dispositionRepo, Number: pull}, Body: "{}"}
-			receipt := decodeBody[report.Receipt](t, wantStatus(t, "record the worker's named pull request",
-				rig.submit(t, attempt, binding, worker, facts), http.StatusOK))
-			if receipt.Status != report.Accepted || receipt.PullRequest == nil || *receipt.PullRequest != *facts.PullRequest {
-				t.Fatalf("the report did not record the named pull request: %+v", receipt)
+			if !tc.cancelBeforeReport {
+				receipt := decodeBody[report.Receipt](t, wantStatus(t, "record the worker's named pull request",
+					rig.submit(t, attempt, binding, worker, facts), http.StatusOK))
+				if receipt.Status != report.Accepted || receipt.PullRequest == nil || *receipt.PullRequest != *facts.PullRequest {
+					t.Fatalf("the report did not record the named pull request: %+v", receipt)
+				}
 			}
 			if tc.state != "open" {
 				writeHead(t, rig.database, dispositionRepo, pull, taskWorkflowHead, tc.state, rig.issue.Key)
+				if tc.verified {
+					verifyFixturePullRepository(t, rig.database, dispositionRepo, pull)
+				}
 			}
 			head, err := workflowstore.ReadTaskPullHead(t.Context(), rig.database.Pool, dispositionRepo, pull)
 			if err != nil || head.State != tc.state || head.Issue != rig.issue.Key || !head.AttributionComplete ||
@@ -146,6 +161,18 @@ func TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect(t *testing.T) 
 			if cancelled := taskSlotIn(t, *readTaskWorkflowOf(t, rig), "obsolete"); !cancelled.Cancelled || cancelled.Key != slot.Key ||
 				cancelled.CancelReason == nil || *cancelled.CancelReason != reason {
 				t.Fatalf("the original task was not cancelled with its reason: %+v", cancelled)
+			}
+			if tc.cancelBeforeReport {
+				archived := taskSlotIn(t, *readTaskWorkflowOf(t, rig), "obsolete").Archive
+				if archived == nil || archived.Tag != tag || archived.Commit != taskWorkflowHead || archived.Repository != dispositionRepo {
+					t.Fatalf("the cancelled launch lost its verified remote archive: %+v", archived)
+				}
+				assertNotices("after archived cancellation and before the first report", tc.want)
+				receipt := decodeBody[report.Receipt](t, wantStatus(t, "keep the cancelled launch's first report only as history",
+					rig.submit(t, attempt, binding, worker, facts), http.StatusOK))
+				if receipt.Status != report.Historical || !receipt.Facts.SameAs(facts) {
+					t.Fatalf("the cancelled launch's report changed standing or lost facts: %+v", receipt)
+				}
 			}
 			for _, label := range []string{"cancel the original work", "replay the same cancellation", "replay it again"} {
 				if label != "cancel the original work" {
