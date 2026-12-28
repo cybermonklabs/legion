@@ -19,8 +19,11 @@ The consumer must deliver every message the stream stores: its filter subjects a
 The intake saves the stream sequence, the consumer sequence and the publish time of its last delivery, with the stream and consumer incarnation that delivery came from, so the next holder judges its first delivery against them and refuses an anchor another writer relabelled.
 A holder that could not follow every delivery saves nothing and leaves the last saved anchor in place.
 
-A jump the process cannot attribute, because the deliveries before it went to another holder or because the filter is not the whole stream, is not a loss and records no gap.
-It is counted instead, with its cause (see Logs and metrics).
+A jump the process cannot attribute, because the deliveries before it went to another holder or because the filter is not the whole stream, proves no loss, and it is counted with its cause (see Logs and metrics).
+The intake also holds the span the jump passed over until the durable holds no unacknowledged delivery but this process's own, since another holder may still acknowledge or hand back copies of it.
+A span the durable delivered in full by then is dropped.
+Any other is recorded as a gap row and a loss range that the durable did not prove (reason `unattributed_delivery_jump` or `consumer_filter_not_the_whole_stream`), so the heads it may hold read as incomplete, never as whole.
+A process that stops while it holds a span loses it; the jump stays counted in the log and the metric.
 Each proved range is a gap row of its own: merged into another open row it would name sequences the durable delivered.
 
 A replaced consumer counts from its own start, so it proves nothing about a copy that left the stream before its first delivery.
@@ -29,12 +32,17 @@ The repair reads that range only once the stream's first sequence has passed its
 A copy the new consumer delivers and applies is not read, so the range can be wider than the copies truly lost without costing a read for each sequence in it.
 The intake also saves the replacement's start, the last fetched copy with consumer sequence 0 and the new consumer's incarnation, as the anchor its next delivery is judged against.
 The new consumer's first delivery has consumer sequence 1, so it proves every copy between the last fetched one and itself lost, including a copy published after that watch, and the anchor holds across a restart.
+The intake saves that anchor only for a consumer that delivers from the first message the stream holds (`DeliverAll`, the declared policy): a consumer created to start at a later sequence or time, or with new messages only, passes over copies the stream still holds, so its first delivery proves nothing and the unproved range alone holds the span.
 The intake fetches by the durable's name, so a batch fetched across a replacement can be the old consumer's.
 It judges a batch only when the consumer it reads after the fetch is the one it read before it, and it keeps the consumer it read even when a later read of that watch fails.
 A batch it cannot name proves nothing: the intake hands it back, and judges the new consumer's own deliveries from the replacement's start.
 
 The stream's first retained sequence proves nothing here: a replica reports its own retention, and a copy can leave the middle of the stream.
 Neither does elapsed time: a lane that was behind longer than the copies' age limit records no gap while its durable delivered every copy.
+When the durable has nothing left to deliver and the stream reports its first sequence past copies after the last one the lane holds, no later delivery proves those copies lost yet.
+The intake records that tail once, as a gap row and a loss range that the durable did not prove (reason `retention_tail_unproved`), and judges the next tail from its end.
+A leader that reports the first sequence too high gives a tail over copies the stream still holds; the copies that the durable later delivers apply, and the repair does not read them.
+A later delivery that proves the span lost marks its loss range as the durable's proof.
 
 On the legacy copy durable, on the shared notification stream `ENVOY_NOTIFICATIONS`, the intake still compares its next sequence with the stream's first retained sequence before advancing its committed checkpoint.
 A lower checkpoint proves a lost prefix only in the same stream incarnation.
@@ -48,8 +56,11 @@ An unapplied receipt in the current stream can also prove loss inside the retain
 the stream leader must report the receipt's exact raw sequence missing.
 A retained copy, an unanswered lookup, or a gap in numbering alone does not authorize a read.
 A stream identity change or insufficient receipt coverage leaves the record unknown; older receipts cannot authorize recovery in a replacement stream.
-When a range the receipt window left unknown is recorded again with a bound inside the window, it opens again: each bound precedes every copy of the span, so the repair rechecks the receipts from the later one.
-A range that still waits takes the later bound the same way once its own has left the window, so the repair never marks it unknown from the older bound.
+Each record of a span bounds the publish time of every copy in it, so the later of two bounds holds too.
+A range recorded again with a bound later than the one the repair would check it from (its bound, or the time its receipt coverage was proved through, whichever is later) takes that bound, and the repair checks its receipts again from it: a waiting or ready range whatever the new bound's age, and a range the receipt window left unknown only from a record inside the window.
+A record with an earlier bound leaves the range's bound, coverage and phase as they were; a record of the exact span from the durable's own deliveries still marks the range as the durable's proof.
+The repair marks a range unknown only while it still holds the bound and receipt incarnation the repair judged, so a pass that read the range before a later record does not undo it.
+Only ranges the durable did not prove join a range with the same start: a range marked as the durable's proof names exactly the copies the durable passed.
 A range the copy durable proved lost needs no such agreement from the stream's metadata.
 
 Elapsed time alone does not record a known loss or authorize a GitHub request.
@@ -84,4 +95,9 @@ Only a matching answer applied by the CI intake covers it.
 - `dispatch ci intake: a jump in the durable's deliveries this process cannot attribute`: a jump that proves nothing, with its cause.
   `envoy_dispatch_ci_intake_gap_unproved_total{durable, reason}` counts each such jump, and `envoy_dispatch_ci_intake_gap_unproved_open{durable, reason}` is 1 while this process has seen one since it bound that durable.
   The causes are `unattributed_delivery_jump` (the deliveries before the jump went to another holder) and `consumer_filter_not_the_whole_stream`.
-  Each may hide copies that left the stream, so each is an alarm; neither is the lost-messages line, and neither writes a gap row.
+  Each may hide copies that left the stream, so each is an alarm, and a span it passed over that the durable never delivers is recorded as a gap row and an unproved loss range under the same reason (see What proves a loss).
+
+- `dispatch ci intake: messages left the stream before Dispatch read them`: each gap row the lane records, with its reason.
+  `retention_prefix` is a range the durable's deliveries proved lost.
+  `consumer_recreated` and `stream_recreated` mark a replaced consumer or stream.
+  `retention_tail_unproved` is a tail past the last copy the lane holds that no delivery has proved lost yet, and `unattributed_delivery_jump` and `consumer_filter_not_the_whole_stream` are spans a jump passed over that the durable never delivered.

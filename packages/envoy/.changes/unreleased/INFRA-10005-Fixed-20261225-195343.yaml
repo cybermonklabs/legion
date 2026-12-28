@@ -25,9 +25,15 @@ body: |-
   replacement proves nothing unless the lane read the same consumer before and
   after the fetch: the lane hands it back, and keeps the consumer it read even
   when a later read of that watch fails. A loss range the receipt window left
-  unknown opens again when it is recorded with a bound inside the window, and a
-  waiting range whose bound has left the window takes the later bound the same
-  way.
+  unknown opens again when it is recorded with a bound inside the window. A
+  waiting or ready range recorded again with a later bound takes it, and the
+  repair marks a range unknown only while it holds the bound it judged. Only a
+  range the durable did not prove joins another with the same start. The lane
+  saves a replacement's start as its anchor only for a consumer that delivers
+  from the stream's first message. A span an unattributable jump passed over
+  that the durable never delivers, and a tail past the last copy the lane holds
+  while the durable has nothing left to deliver (`retention_tail_unproved`), are
+  recorded as a gap row and a loss range the durable did not prove.
 time: 2026-12-25T19:53:43Z
 custom:
   Issue: INFRA-10005
