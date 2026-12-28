@@ -1,9 +1,11 @@
 import {
   type InfiniteData,
+  type QueryKey,
   type UseInfiniteQueryResult,
   useInfiniteQuery,
   useQueries,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -17,13 +19,14 @@ import {
 
 import { isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
+import { type FailedRead, failedRead } from "../../../api/query-client";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
-import { EVENT_FRESH } from "../../refs/reference-target";
+import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { agentRoleWord } from "../agent-role";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
@@ -81,7 +84,7 @@ export function useWaitingCount(issueKey: string, project: string): number | und
   }).data;
 }
 
-interface FailedRead {
+interface FailedLine {
   readonly id: string;
   readonly failure: number;
   readonly retry: () => void;
@@ -92,7 +95,7 @@ export interface ChoiceView {
   readonly rows: readonly ThreadRecord[] | undefined;
   readonly left: number;
   readonly busy: boolean;
-  readonly failed: readonly FailedRead[];
+  readonly failed: readonly FailedLine[];
   readonly olderBuild: boolean;
 }
 
@@ -111,10 +114,11 @@ interface RouteRead {
 
 function routeRead<P extends ThreadPage>(
   id: string,
-  query: UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>
+  query: UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>,
+  failed: FailedRead | undefined
 ): RouteRead {
   return {
-    error: query.error,
+    error: query.error ?? failed?.error ?? null,
     failure: query.errorUpdateCount,
     fetching: query.fetchStatus !== "idle",
     hasNext: query.hasNextPage,
@@ -127,9 +131,9 @@ function routeRead<P extends ThreadPage>(
   };
 }
 
-function failedRoute(route: RouteRead): FailedRead[] {
-  if (route.error === null || isNotOfferedYet(route.error)) return [];
-  if (route.pages === undefined || route.refetchFailed) {
+function failedRoute(route: RouteRead): FailedLine[] {
+  if (isNotOfferedYet(route.error)) return [];
+  if (route.pages === undefined ? route.failure > 0 : route.refetchFailed) {
     return [
       { failure: route.failure, id: route.id, retry: route.refetch, retrying: route.fetching },
     ];
@@ -213,12 +217,12 @@ function useWaitingChoice({
       : [],
   });
   const fetched = new Map<string, readonly ThreadRecord[]>();
-  const failed: FailedRead[] = [];
+  const failed: FailedLine[] = [];
   for (const [at, row] of unheld.entries()) {
     const read = reads[at];
     if (read?.data !== undefined) {
       fetched.set(row.thread_id, threadRecords(read.data as ThreadSource));
-    } else if (read?.isError === true) {
+    } else if (read !== undefined && standsFailed(read)) {
       fetched.set(row.thread_id, []);
       failed.push({
         failure: read.errorUpdateCount,
@@ -289,28 +293,41 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const state = useQuery({ ...userStateQuery(), ...EVENT_FRESH });
   const events = useInfiniteQuery({ ...threadEventsQuery(key), ...EVENT_FRESH });
 
+  const queryClient = useQueryClient();
+  const failed = ({ queryKey }: { readonly queryKey: QueryKey }) =>
+    failedRead(queryClient, queryKey);
+  const comments = commentThreadsQuery(key);
+  const messages = messageThreadsQuery(key, "in");
+  const asks = askThreadsQuery(key);
   const all = [
-    routeRead("comments", useInfiniteQuery(commentThreadsQuery(key))),
-    routeRead("messages", useInfiniteQuery(messageThreadsQuery(key, "in"))),
-    routeRead("asks", useInfiniteQuery(askThreadsQuery(key))),
+    routeRead("comments", useInfiniteQuery(comments), failed(comments)),
+    routeRead("messages", useInfiniteQuery(messages), failed(messages)),
+    routeRead("asks", useInfiniteQuery(asks), failed(asks)),
   ];
   const mineOn = opened.has("mine") && login !== undefined;
+  const mineComments = commentThreadsQuery(key, login);
+  const mineMessages = messageThreadsQuery(key, "in", login);
+  const mineAsks = askThreadsQuery(key, login);
   const mine = [
     routeRead(
       "mine-comments",
-      useInfiniteQuery({ ...commentThreadsQuery(key, login), enabled: mineOn })
+      useInfiniteQuery({ ...mineComments, enabled: mineOn }),
+      failed(mineComments)
     ),
     routeRead(
       "mine-messages",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "in", login), enabled: mineOn })
+      useInfiniteQuery({ ...mineMessages, enabled: mineOn }),
+      failed(mineMessages)
     ),
-    routeRead("mine-asks", useInfiniteQuery({ ...askThreadsQuery(key, login), enabled: mineOn })),
+    routeRead("mine-asks", useInfiniteQuery({ ...mineAsks, enabled: mineOn }), failed(mineAsks)),
   ];
   const agentsOn = opened.has("agents");
+  const agentMessages = messageThreadsQuery(key, "none");
   const agents = [
     routeRead(
       "agents",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "none"), enabled: agentsOn })
+      useInfiniteQuery({ ...agentMessages, enabled: agentsOn }),
+      failed(agentMessages)
     ),
   ];
 
@@ -347,13 +364,13 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
           replies: replies.data,
           state: state.data,
         };
-  const markFailures: FailedRead[] = [
+  const markFailures: FailedLine[] = [
     { id: "viewer", query: viewer },
     { id: "replies", query: replies },
     { id: "state", query: state },
     { id: "events", query: events },
   ].flatMap(({ id, query }) =>
-    query.data === undefined && query.isError
+    standsFailed(query)
       ? [
           {
             failure: query.errorUpdateCount,

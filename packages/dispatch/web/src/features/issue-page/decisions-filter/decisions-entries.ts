@@ -3,6 +3,7 @@ import { useCallback, useMemo } from "react";
 
 import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
+import { readOut } from "../../../components/read-button";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
@@ -69,8 +70,8 @@ export function useDecisionsEntries({
     ],
     [asksRefused, decisionsRefused]
   );
-  const decisionsFetching = decisionsRead.isFetching;
-  const asksFetching = asksRead.isFetching;
+  const decisionsFetching = readOut(decisionsRead);
+  const asksFetching = readOut(asksRead);
   const retrying = useMemo<readonly DecisionsRead[]>(
     () => [
       ...(decisionsFetching ? (["issue-decisions"] as const) : []),

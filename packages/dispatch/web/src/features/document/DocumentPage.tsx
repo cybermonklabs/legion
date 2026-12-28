@@ -6,7 +6,7 @@ import { api, isSubscriberNotFound, removedEvenIfGone } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact } from "../../api/types";
-import { QueryError, retryOver } from "../../components/QueryError";
+import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactBlobView, ArtifactHeader } from "../artifacts/ArtifactHeader";
@@ -62,7 +62,7 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
           error={subscribers.error}
           message="Subscribed agents unavailable — Envoy listener unreachable."
           onRetry={() => subscribers.refetch()}
-          {...retryOver([subscribers])}
+          reads={[subscribers]}
         />
       ) : null}
       {unsubscribe.isError ? (

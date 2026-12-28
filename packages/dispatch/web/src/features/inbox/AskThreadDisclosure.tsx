@@ -1,11 +1,9 @@
 import { hashKey } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useCallback, useId, useRef, useState } from "react";
 import { usePageRead } from "../../api/page-error";
 import { askThreadQuery } from "../../api/queries";
-import { pressOfWrite, pressWriteOut, type WritePress } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
-import { retryOver } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
+import { useReadButton } from "../../components/read-button";
 
 import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { quoteWaiting } from "../threads/quote-reply";
@@ -66,9 +64,11 @@ export function AskThreadDisclosure({
   });
   const unsentReply = useUnsentReply(ask);
   const read = usePageRead(askThreadQuery(ask.id).queryKey, thread);
-  const { retrying } = retryOver([read]);
-  const retryPress = useRef<WritePress>(null);
-  useEffect(() => (retrying ? pressWriteOut(retryPress.current) : undefined), [retrying]);
+  const again = useReadButton({
+    reads: [read],
+    start: () => void thread.refetch(),
+    words: { busy: "Replies unavailable — retrying…", idle: "Replies unavailable — retry" },
+  });
   if (read.replaced) {
     const message = read.error instanceof Error ? read.error.message : "Unable to load replies.";
     return (
@@ -76,16 +76,13 @@ export function AskThreadDisclosure({
         <button
           aria-expanded="false"
           className={`mt-3 min-h-11 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText}`}
-          {...heldPress(retrying, () => {
-            retryPress.current = pressOfWrite();
-            void thread.refetch();
-          })}
+          {...again.props}
           onClickCapture={retried}
           ref={retry}
           title={message}
           type="button"
         >
-          {retrying ? "Replies unavailable — retrying…" : "Replies unavailable — retry"}
+          {again.label}
         </button>
       </QuoteRecoveryPlace>
     );

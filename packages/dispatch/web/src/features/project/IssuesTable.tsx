@@ -35,7 +35,7 @@ import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { useErrorControl } from "../../components/PageError";
 import type { PagerOptions } from "../../components/Pager";
-import { QueryError, type QueryErrorProps, retryOver } from "../../components/QueryError";
+import { QueryError, type QueryErrorProps } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
@@ -127,10 +127,9 @@ const fuzzy: FilterFn<Item> = (row, _id, query: string) => matchesSearch(row.ori
 
 function retryLoading(
   what: string,
-  reads: readonly Pick<PageRead, "fetchStatus">[]
-): Pick<QueryErrorProps, "retryLabel" | "retrying"> {
-  const retry = retryOver(reads);
-  return retry.retrying ? retry : { ...retry, retryLabel: `Retry loading ${what}` };
+  reads: NonNullable<QueryErrorProps["reads"]>
+): Pick<QueryErrorProps, "reads" | "retryLabel"> {
+  return { reads, retryLabel: `Retry loading ${what}` };
 }
 
 /** The checkbox a row draws for its selection (`issues-table-columns.tsx`'s select column), the

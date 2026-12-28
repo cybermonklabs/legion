@@ -1,6 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
+import { useReadState } from "../../api/page-error";
 import { referenceTargetsQuery } from "../../api/queries";
 import type { DecisionEntry } from "../../api/types";
 import type { QueryErrorProps } from "../../components/QueryError";
@@ -29,8 +30,10 @@ export function useStatementExcerpts(
       ),
     [decisions]
   );
+  const targetsQuery = referenceTargetsQuery(references);
+  const { error } = useReadState(targetsQuery.queryKey);
   const read = useQuery({
-    ...referenceTargetsQuery(references),
+    ...targetsQuery,
     ...EVENT_FRESH,
     placeholderData: keepPreviousData,
   });
@@ -45,13 +48,10 @@ export function useStatementExcerpts(
     };
   }, [targets]);
   return {
-    failure: read.isError
-      ? {
-          error: read.error,
-          onRetry: () => void read.refetch(),
-          retrying: read.fetchStatus !== "idle",
-        }
-      : undefined,
+    failure:
+      error === undefined
+        ? undefined
+        : { error, onRetry: () => void read.refetch(), reads: [read] },
     statementOf,
   };
 }

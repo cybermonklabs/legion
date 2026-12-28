@@ -1,15 +1,21 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { expectKept, noAnswer } from "../../__tests__/kept-page";
 import { statesOf } from "../../__tests__/registry-states";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { prependEventToLog } from "../../api/event-feed";
 import type { Query } from "../../api/paths";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { DispatchEvent, UserIssueState, UserState } from "../../api/types";
+import { ACTION_BOUND_MS } from "../../components/focus-place";
 import { runningAgent } from "../credentials/agent-fixture";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { writesOf } from "../writes/write-store";
 import { ActivityTab } from "./ActivityTab";
@@ -46,10 +52,12 @@ function message(
   };
 }
 
+const QUERY_DEFAULTS = {
+  defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+};
+
 function newQueryClient(): QueryClient {
-  return new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
+  return new QueryClient(QUERY_DEFAULTS);
 }
 
 function issueState(lastReadSeq = 0): UserIssueState {
@@ -86,6 +94,45 @@ test("ActivityTab lists the issue's events under its own label and writes no rea
     view.unmount();
     getIssueEvents.mockRestore();
     putIssueState.mockRestore();
+  }
+});
+
+test("Load older hands the focus on after a read of the last page that took longer than a press lasts, and keeps the list when it gets no answer", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const last = Promise.withResolvers<DispatchEvent[]>();
+  let down = true;
+  const getIssueEvents = spyOn(api, "getIssueEvents").mockImplementation(async (_key, page) => {
+    if (page?.before === undefined) {
+      return Array.from({ length: 200 }, (_, index) => message(400 - index));
+    }
+    if (down) throw noAnswer();
+    return last.promise;
+  });
+  const stop = emulateChromiumFocusFixup();
+  const view = renderTab({}, new DispatchQueryClient(QUERY_DEFAULTS));
+  try {
+    await tick(300, 100);
+    const older = screen.getByRole("button", { name: "Load older" });
+    act(() => older.focus());
+    await user.keyboard("{Enter}");
+    await tick(300, 100);
+    expectKept("the activity", older, "Load older");
+    down = false;
+    await user.keyboard("{Enter}");
+    await tick(2 * ACTION_BOUND_MS, 1_000);
+    expect(older).toHaveAccessibleName("Loading…");
+    expect(document.activeElement).toBe(older);
+
+    await act(async () => last.resolve([message(200)]));
+    await tick(300, 100);
+    expect(older.isConnected).toBe(false);
+    expect(document.activeElement).toHaveAccessibleName("Pin");
+  } finally {
+    view.unmount();
+    stop();
+    getIssueEvents.mockRestore();
+    realClock();
   }
 });
 

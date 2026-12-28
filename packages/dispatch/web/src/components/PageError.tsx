@@ -2,7 +2,7 @@ import { type ReactNode, type RefCallback, useCallback, useRef } from "react";
 
 import type { PageRead } from "../api/page-error";
 import { giveFocusBack, takeFocusOfReplaced } from "./focus-place";
-import { QueryError, retryOver } from "./QueryError";
+import { QueryError } from "./QueryError";
 
 /**
  * The ref of the control that takes the focus of what an error of `reads` replaced, and that hands it
@@ -37,8 +37,8 @@ export function PageError({
       onRetry={() => {
         for (const read of reads) if (read.replaced) void read.refetch();
       }}
+      reads={reads}
       retryRef={control}
-      {...retryOver(reads)}
     />
   );
 }

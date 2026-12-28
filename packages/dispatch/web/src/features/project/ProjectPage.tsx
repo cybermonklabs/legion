@@ -10,7 +10,7 @@ import {
 } from "../../api/queries";
 import { focusNoScroll, useFocusLossOwner } from "../../components/focus-place";
 import { PageError } from "../../components/PageError";
-import { QueryError, retryOver } from "../../components/QueryError";
+import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { type TabDefinition, Tabs, tabButtonId } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
@@ -236,7 +236,7 @@ export function ProjectPage(): ReactNode {
               error={sourcesRead.error}
               message="Could not check for an architecture."
               onRetry={() => void sourcesRead.refetch()}
-              {...retryOver([sourcesRead])}
+              reads={[sourcesRead]}
             />
           ) : null}
         </div>

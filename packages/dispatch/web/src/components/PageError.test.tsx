@@ -238,3 +238,40 @@ test("the focus goes to a control that stays where the reader's own press took i
     realClock();
   }
 });
+
+test("Retry that gets no answer keeps the press for the read that the page starts by itself", async () => {
+  jest.useFakeTimers();
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  let read = async (): Promise<string> => {
+    throw noAnswer();
+  };
+  const stop = emulateChromiumFocusFixup();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Page read={() => read()} />
+    </QueryClientProvider>
+  );
+  try {
+    const user = userOnFakeClock();
+    await tick(300, 100);
+    const retry = screen.getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await user.keyboard("{Enter}");
+    await tick(300, 100);
+    expect(focused()).toBe("Retry");
+
+    read = async () => "Loaded";
+    await tick(20_000, 1_000);
+    await act(async () => void client.refetchQueries({ queryKey: KEY }));
+    await tick(300, 100);
+    expect(retry.isConnected).toBe(false);
+    expect(focused()).toBe("Save");
+  } finally {
+    disarm();
+    view.unmount();
+    stop();
+    client.clear();
+    realClock();
+  }
+});

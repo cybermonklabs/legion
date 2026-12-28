@@ -25,6 +25,7 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import type { MyAgreementRow, MyReplyRow } from "../../api/types";
+import { type ButtonRead, nextPageRead } from "../../components/read-button";
 import { isHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
 import { doneRows } from "./done";
@@ -73,8 +74,7 @@ export interface InboxThreadRows {
   readonly refused: boolean;
   readonly rows: readonly InboxListRow[];
   readonly nextCursor: string | undefined;
-  readonly showMore: (() => void) | undefined;
-  readonly showingMore: boolean;
+  readonly showMore: { readonly read: ButtonRead; readonly start: () => void } | undefined;
   readonly answersError: Error | undefined;
   readonly dismissedError: Error | undefined;
   readonly marks: DoneMarks;
@@ -255,7 +255,9 @@ export function useInboxThreadRows({
           ? `answers:${answerPages?.at(-1)?.offset ?? 0}`
           : (pages?.at(-1)?.next_cursor ?? undefined)
         : undefined,
-    showMore: done && behind !== undefined ? () => void more.fetchNextPage() : undefined,
-    showingMore: done && (more.isFetchingNextPage || more.isPaused),
+    showMore:
+      done && behind !== undefined
+        ? { read: nextPageRead(more), start: () => void more.fetchNextPage() }
+        : undefined,
   };
 }

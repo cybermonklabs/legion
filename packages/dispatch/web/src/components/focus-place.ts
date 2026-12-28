@@ -1675,6 +1675,20 @@ export function takeFocusOfReplaced(control: HTMLElement): void {
   focusOfError = { back: returnFromPlaceOf(control), control, path, until: () => kept.until };
 }
 
+/** Hands the focus of `control`, which leaves by its own live `press`, to the element that `to` names. */
+export function handFocusOn(
+  control: HTMLElement,
+  press: WritePress,
+  to: () => HTMLElement | null | undefined
+): void {
+  if (document.activeElement !== control || !pressLive(press)) return;
+  queueMicrotask(() => {
+    if (control.isConnected || !focusLost()) return;
+    const landing = to();
+    if (landing != null && landWhole(landing)) pressOf(press)?.follow(landing);
+  });
+}
+
 export function giveFocusBack(control: HTMLElement, answered: () => boolean): void {
   const from = focusOfError;
   if (from?.control !== control) return;

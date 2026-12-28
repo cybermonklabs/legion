@@ -24,7 +24,7 @@ import { heldField, heldOrDisabled, heldPress } from "../../components/held-pres
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PageError } from "../../components/PageError";
-import { QueryError, retryOver } from "../../components/QueryError";
+import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import {
   TableBody,
@@ -174,7 +174,7 @@ export function ProjectsSection(): ReactNode {
               <QueryError
                 message="Couldn't load the default assignees."
                 onRetry={() => void defaults.refetch()}
-                {...retryOver([defaults])}
+                reads={[defaults]}
               />
             </div>
           ) : null}

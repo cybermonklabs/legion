@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { PageRead } from "../api/page-error";
-import { QueryError, retryOver } from "./QueryError";
+import { QueryError } from "./QueryError";
 
 export function RefreshFailed({
   className,
@@ -23,7 +23,7 @@ export function RefreshFailed({
         onRetry={() => {
           for (const read of failed) void read.refetch();
         }}
-        {...retryOver(failed)}
+        reads={failed}
       />
     </div>
   );

@@ -5,7 +5,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../../api/client";
 import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
 import { StatusWord } from "../../components/list/status";
-import { QueryError, retryOver } from "../../components/QueryError";
+import { QueryError } from "../../components/QueryError";
 import { badgeLow } from "../../theme/classes";
 import {
   linkHoverText,
@@ -48,7 +48,7 @@ export function RelatedItems({ project, title }: { project: string; title: strin
       <QueryError
         message="Could not check for related items."
         onRetry={() => void query.refetch()}
-        {...retryOver([query])}
+        reads={[query]}
       />
     );
   } else if (answer === undefined) {

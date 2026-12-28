@@ -39,7 +39,7 @@ import {
   focusOwnStop,
   pressMadeIn,
 } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
 import {
@@ -57,6 +57,7 @@ import { PageError } from "../../components/PageError";
 import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
+import { useReadButton } from "../../components/read-button";
 import { SearchBox } from "../../components/SearchBox";
 import type { SegmentedControlProps } from "../../components/SegmentedControl";
 import {
@@ -285,7 +286,7 @@ import { useControlName } from "./useControlName";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxHandOff } from "./useInboxHandOff";
 import { useInboxSelection } from "./useInboxSelection";
-import { useInboxThreadRows } from "./useInboxThreadRows";
+import { type InboxThreadRows, useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
 
 /** One of the **Filter** panel's controls that opens a popover of its own: one of the four
@@ -486,6 +487,24 @@ function RowWriteNote({
     );
   }
   return out === undefined ? null : <p className={`pl-6 text-xs ${textMutedOnCanvas}`}>{out}</p>;
+}
+
+function DoneShowMore({ read, start }: NonNullable<InboxThreadRows["showMore"]>): ReactNode {
+  const more = useReadButton({
+    reads: [read],
+    start,
+    words: { busy: "Loading…", idle: "Show more" },
+  });
+  return (
+    <button
+      className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
+      data-inbox-show-more="done"
+      {...more.props}
+      type="button"
+    >
+      {more.label}
+    </button>
+  );
 }
 
 function shortRowMarks(
@@ -4899,19 +4918,10 @@ function InboxBody({
 
   // Done's own **Show more**: the next page of whichever of its two reads is behind, read from
   // that read's cursor or offset, rather than rows this page is holding back, held while that
-  // page loads (`heldPress`). It stands under the list, and under the empty line where nothing
+  // page loads (`useReadButton`). It stands under the list, and under the empty line where nothing
   // the reads have loaded is drawn: a match can be on the page behind it.
   const doneShowMore =
-    threads.showMore === undefined ? null : (
-      <button
-        className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
-        data-inbox-show-more="done"
-        {...heldPress(threads.showingMore, threads.showMore)}
-        type="button"
-      >
-        {threads.showingMore ? "Loading…" : "Show more"}
-      </button>
-    );
+    threads.showMore === undefined ? null : <DoneShowMore {...threads.showMore} />;
 
   if (shown.length === 0 && held.length === 0) {
     const emptyMessage = emptyStateMessage({
@@ -5162,7 +5172,7 @@ function InboxBody({
             handle={dismissedWindow}
             hidden={mode === "reading" && selectedRow !== undefined}
             nextCursor={threads.nextCursor}
-            onNearEnd={threads.showMore}
+            onNearEnd={threads.showMore?.start}
             renderRow={(row) => renderRow(ALL_GROUP_KEY, row)}
             rowHeight={mode === "cards" ? DISMISSED_CARD_ROW_PX : DISMISSED_SHORT_ROW_PX}
             rows={drawn[0]?.rows ?? []}

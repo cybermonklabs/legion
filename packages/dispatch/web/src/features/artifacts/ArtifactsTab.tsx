@@ -26,7 +26,7 @@ import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { PageError } from "../../components/PageError";
-import { QueryError, retryOver } from "../../components/QueryError";
+import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
@@ -424,7 +424,7 @@ function PagedReferenceDisclosure({
               onRetry={() =>
                 void (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())
               }
-              {...retryOver([page])}
+              reads={[page]}
             />
           ) : page.hasNextPage ? (
             <Button
@@ -639,7 +639,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
           error={references.error}
           message={`References unavailable: ${apiErrorMessage(references.error, "the read failed")}`}
           onRetry={() => void references.refetch()}
-          {...retryOver([references])}
+          reads={[references]}
         />
       ) : references.data === undefined ? null : (
         <References issueKey={issueKey} references={references.data} />

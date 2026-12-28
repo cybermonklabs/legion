@@ -1102,6 +1102,30 @@ test("Load more pressed from the keyboard keeps the focus, says it is busy and s
   }
 });
 
+test("Load more is held while its read waits for the network, and hands the focus on once the last page is in", async () => {
+  await inMainWithPagedColumn(async (column, user) => {
+    const { more, todo } = await loadMoreAfterLastCard(user);
+    try {
+      act(() => onlineManager.setOnline(false));
+      act(() => more.focus());
+      await user.keyboard("{Enter}");
+      expect(more).toHaveAttribute("aria-disabled", "true");
+      expect(document.activeElement).toBe(more);
+      await user.keyboard("{Enter}");
+
+      column.nextPage.resolve();
+      await act(async () => onlineManager.setOnline(true));
+      await waitFor(() => expect(within(todo).getAllByRole("article")).toHaveLength(52));
+      for (const _ of [0, 1, 2]) await afterFrameAndTasks();
+      expect(column.nextReads()).toBe(1);
+      expect(more.isConnected).toBe(false);
+      expectFocusOnACardOf(todo);
+    } finally {
+      act(() => onlineManager.setOnline(true));
+    }
+  });
+});
+
 async function inMainWithPagedColumn(
   run: (column: ReturnType<typeof pagedTodoColumn>, user: UserEvent) => Promise<void>
 ) {

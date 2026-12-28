@@ -3,10 +3,12 @@ import { type ReactNode, useMemo } from "react";
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
+import { usePageRead } from "../../api/page-error";
 import type { UserState } from "../../api/types";
-import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
+import { RefreshFailed } from "../../components/RefreshFailed";
+import { nextPageRead, useReadButton } from "../../components/read-button";
 import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
@@ -65,10 +67,16 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
     }));
 
-  if (log.isPending) {
+  const read = usePageRead(["events", issueKey], log);
+  const older = useReadButton({
+    reads: [nextPageRead(log)],
+    start: () => void log.fetchNextPage(),
+    words: { busy: "Loading…", idle: "Load older" },
+  });
+  if (read.kind === "loading") {
     return <p className={textMutedOnCanvas}>Loading activity…</p>;
   }
-  if (log.isError) {
+  if (read.replaced) {
     return <p className={dangerText}>Could not load the activity.</p>;
   }
 
@@ -83,6 +91,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       item="data-event-seq"
       label="Activity"
     >
+      <RefreshFailed reads={[read]} what="the activity" />
       <ol aria-label="Issue activity" className="flex flex-col gap-1">
         {items.map((item) => {
           if (item.kind === "day-divider" || item.kind === "unread-divider") {
@@ -148,10 +157,10 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         <div className="flex items-center justify-center">
           <button
             className={`min-h-11 rounded-lg px-3 text-sm font-medium refused:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-            {...heldPress(log.isFetchingNextPage || log.isPaused, () => void log.fetchNextPage())}
+            {...older.props}
             type="button"
           >
-            {log.isFetchingNextPage || log.isPaused ? "Loading…" : "Load older"}
+            {older.label}
           </button>
         </div>
       ) : null}

@@ -12,7 +12,7 @@ import { buildIssuePath } from "../../refs/page-routes";
 import { EVENT_FRESH } from "../../refs/reference-target";
 import { useKeymap } from "../../shell/keymap";
 import { useMediaQuery } from "../../shell/useDialog";
-import { DetailsErrorLine, useRetryHandOff } from "../details-error";
+import { DetailsErrorLine } from "../details-error";
 import { issueAddress } from "../issue-address";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, PRESET_NAMES, THREADS_WORDS } from "../page-words";
@@ -88,9 +88,7 @@ export function ThreadsView({
   const human = useIsHuman({ freshness: EVENT_FRESH });
   const [marking, setMarking] = useState(false);
   const column = useRef<HTMLDivElement>(null);
-  const lookupRetry = useRetryHandOff(() =>
-    column.current === null ? null : firstFocusableIn(column.current, () => true)
-  );
+  const missing = useRef<HTMLParagraphElement>(null);
   if (opened !== undefined && !marking) setMarking(true);
   useQuery({
     ...myRepliesOwnerQuery({ issue: issue.key }),
@@ -135,15 +133,23 @@ export function ThreadsView({
             thread={thread}
           />
         ) : lookup.kind === "missing" ? (
-          <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
+          <p
+            className={`text-sm outline-none ${pageMutedText}`}
+            ref={missing}
+            tabIndex={-1}
+            {...pageChrome}
+          >
             {ANSWER_LINES.threads_not_found}
           </p>
         ) : lookup.kind === "failed" ? (
           <DetailsErrorLine
             failure={lookup.failures}
+            landing={() =>
+              missing.current ??
+              (column.current === null ? null : firstFocusableIn(column.current, () => true))
+            }
             message={ANSWER_LINES.threads_unreadable}
             onRetry={lookup.retry}
-            {...lookupRetry}
             retrying={lookup.retrying}
           />
         ) : null

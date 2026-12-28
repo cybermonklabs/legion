@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { ApiError } from "../../api/client";
 import type { PageRead } from "../../api/page-error";
 import { useErrorControl } from "../../components/PageError";
-import { QueryError, retryOver } from "../../components/QueryError";
+import { QueryError } from "../../components/QueryError";
 import {
   linkHoverText,
   linkText,
@@ -46,7 +46,7 @@ export function IssueLoadError({
             onRetry={() => {
               for (const read of reads) if (read.replaced) void read.refetch();
             }}
-            {...retryOver(reads)}
+            reads={reads}
           />
         </div>
       )}

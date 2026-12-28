@@ -28,7 +28,6 @@ import {
   landWhole,
   useFocusLossOwner,
 } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ControlRow } from "../../components/list/ControlRow";
 import { IssueCard } from "../../components/list/IssueCard";
@@ -37,6 +36,7 @@ import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
 import { Pill } from "../../components/Pill";
+import { useReadButton } from "../../components/read-button";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
@@ -164,6 +164,15 @@ const BoardColumnView = memo(function BoardColumnView({
     status: column.status,
     ...(lane === undefined ? {} : { lane }),
   });
+  const cards = `${statusLabel(column.status)} cards`;
+  const more = useReadButton({
+    reads: [read.read],
+    start: () => void read.loadMore({ cancelRefetch: false }),
+    words: {
+      busy: read.reading === "refresh" ? `Refreshing ${cards}…` : `Loading more ${cards}…`,
+      idle: `Load more ${cards}`,
+    },
+  });
 
   return (
     <section
@@ -222,17 +231,11 @@ const BoardColumnView = memo(function BoardColumnView({
           // biome-ignore lint/plugin/literal-style: a rounded-xl corner outside the scale; the shared design's migration replaces it
           className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${listFocusRing}`}
           data-board-next
-          {...heldPress(read.reading !== undefined, () => {
-            void read.loadMore({ cancelRefetch: false });
-          })}
+          {...more.props}
           ref={end}
           type="button"
         >
-          {read.reading === "next-page"
-            ? `Loading more ${statusLabel(column.status)} cards…`
-            : read.reading === "refresh"
-              ? `Refreshing ${statusLabel(column.status)} cards…`
-              : `Load more ${statusLabel(column.status)} cards`}
+          {more.label}
         </button>
       ) : null}
     </section>

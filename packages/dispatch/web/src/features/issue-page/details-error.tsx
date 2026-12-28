@@ -10,6 +10,8 @@ import {
 } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "../../api/client";
+import { RETRYING } from "../../components/QueryError";
+import { ownRead, useReadButton } from "../../components/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText, pageHeaderControl } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
@@ -19,24 +21,37 @@ import { CONTROL_LABELS } from "./page-words";
 export interface DetailsErrorLineProps {
   readonly error?: unknown;
   readonly failure?: number;
+  readonly landing?: Parameters<typeof useReadButton>[0]["landing"];
   readonly message: string;
   readonly onRetry?: () => void;
   readonly refused?: boolean;
   readonly retryRef?: Ref<HTMLButtonElement>;
   readonly retried?: RefObject<boolean>;
+  /** Whether the read that Retry repeats is out. Left out where Retry repeats a write. */
   readonly retrying?: boolean;
 }
 
 export function DetailsErrorLine({
   error,
   failure,
+  landing,
   message,
   onRetry,
   refused = false,
   retryRef,
   retried,
-  retrying = false,
+  retrying,
 }: DetailsErrorLineProps): ReactNode {
+  const retry = useReadButton({
+    held: refused,
+    landing,
+    reads: retrying === undefined ? [] : [ownRead(retrying, true)],
+    start: () => {
+      if (retried !== undefined) retried.current = true;
+      onRetry?.();
+    },
+    words: { busy: RETRYING, idle: CONTROL_LABELS.retry },
+  });
   // biome-ignore lint/correctness/useExhaustiveDependencies: `failure` is the trigger, not a read
   useEffect(() => {
     if (retried !== undefined) retried.current = false;
@@ -55,17 +70,13 @@ export function DetailsErrorLine({
       {onRetry === undefined ? null : (
         <button
           aria-busy={retrying || undefined}
-          aria-disabled={refused || undefined}
           className={`${pageHeaderControl} aria-busy:opacity-50 refused:cursor-not-allowed refused:opacity-50`}
-          onClick={() => {
-            if (retried !== undefined) retried.current = true;
-            onRetry();
-          }}
-          ref={retryRef}
+          {...retry.props}
+          ref={retryRef ?? retry.props.ref}
           type="button"
           {...pageChrome}
         >
-          {CONTROL_LABELS.retry}
+          {retry.label}
         </button>
       )}
     </div>

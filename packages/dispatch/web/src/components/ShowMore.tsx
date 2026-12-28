@@ -1,27 +1,32 @@
 import type { ReactNode } from "react";
 
 import { borderDefault, linkHoverText, linkText } from "../theme/shell-classes";
-import { heldPress } from "./held-press";
+import { type ButtonRead, useReadButton } from "./read-button";
 
 export function ShowMore({
-  fetching,
   hasMore,
   onFetch,
+  read,
 }: {
-  fetching: boolean;
   hasMore: boolean;
   onFetch: () => void;
+  read: ButtonRead;
 }): ReactNode {
+  const more = useReadButton({
+    reads: [read],
+    start: onFetch,
+    words: { busy: "Loading…", idle: "Show more" },
+  });
   if (!hasMore) {
     return null;
   }
   return (
     <button
       className={`mt-4 min-h-11 rounded-lg border px-3 py-2 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
-      {...heldPress(fetching, onFetch)}
+      {...more.props}
       type="button"
     >
-      {fetching ? "Loading…" : "Show more"}
+      {more.label}
     </button>
   );
 }

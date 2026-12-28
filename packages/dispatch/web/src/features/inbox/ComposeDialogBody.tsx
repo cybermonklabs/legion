@@ -21,7 +21,7 @@ import type {
 } from "../../api/types";
 import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
-import { QueryError, retryOver } from "../../components/QueryError";
+import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
 import { primaryButton, textPrimaryOnSurface } from "../../theme/classes";
@@ -270,7 +270,7 @@ function SentOutcomes({
           error={read.error}
           message={`Could not read where it went since: ${read.error instanceof Error ? read.error.message : "network error"}. These are the outcomes Dispatch answered the send with.`}
           onRetry={() => void read.refetch()}
-          {...retryOver([read])}
+          reads={[read]}
         />
       )}
     </section>

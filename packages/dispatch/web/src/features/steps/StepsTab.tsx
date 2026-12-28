@@ -4,7 +4,7 @@ import { Fragment, type ReactNode } from "react";
 import { issueStepsQuery } from "../../api/queries";
 import type { IssueSteps } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { QueryError, retryOver } from "../../components/QueryError";
+import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
   TableCell,
@@ -324,7 +324,7 @@ export function StepReadNotice({
       <QueryError
         message={`Couldn't load the steps of ${issueKey}: ${query.error.message}`}
         onRetry={() => void query.refetch()}
-        {...retryOver([query])}
+        reads={[query]}
       />
     );
   }

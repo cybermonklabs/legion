@@ -3,7 +3,7 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef
 import { Link, Navigate, useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
-import { retryOver } from "../../../components/QueryError";
+import { readOut } from "../../../components/read-button";
 import { useLeavingWatch } from "../../../hooks/useFocusHandOff";
 import {
   primaryButtonBg,
@@ -273,7 +273,7 @@ function ItemReadFailed({
           failure={failure}
           message={message}
           onRetry={onRetry}
-          {...retryOver([{ fetchStatus }])}
+          retrying={readOut({ fetchStatus })}
         />
       </div>
     </section>

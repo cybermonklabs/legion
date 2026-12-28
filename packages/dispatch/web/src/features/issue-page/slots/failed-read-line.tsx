@@ -1,5 +1,7 @@
 import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
 
+import { RETRYING } from "../../../components/QueryError";
+import { ownRead, useReadButton } from "../../../components/read-button";
 import { pageFailedText, pageHeaderControl } from "../../../theme/classes";
 import { pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
@@ -24,6 +26,11 @@ export function FailedReadLine({
   speaks = true,
 }: FailedReadLineProps): ReactNode {
   const leaves = useContext(FailedLineLeaves);
+  const retry = useReadButton({
+    reads: [ownRead(retrying, true)],
+    start: onRetry,
+    words: { busy: RETRYING, idle: retryLabel },
+  });
   const [seen, setSeen] = useState({ failures: 0, retrying });
   let next = seen;
   if (seen.retrying !== retrying) {
@@ -50,15 +57,12 @@ export function FailedReadLine({
       </p>
       <button
         aria-busy={retrying || undefined}
-        aria-disabled={retrying || undefined}
         className={`${pageHeaderControl} aria-busy:opacity-50`}
-        onClick={() => {
-          if (!retrying) onRetry();
-        }}
+        {...retry.props}
         type="button"
         {...pageChrome}
       >
-        {retryLabel}
+        {retry.label}
       </button>
     </div>
   );

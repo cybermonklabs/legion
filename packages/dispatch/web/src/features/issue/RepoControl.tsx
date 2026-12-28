@@ -9,7 +9,7 @@ import { projectsQuery } from "../../api/queries";
 import { armAcceptedPress } from "../../components/focus-place";
 import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
-import { QueryError, retryOver } from "../../components/QueryError";
+import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -249,7 +249,7 @@ function RepositoryList({
         <QueryError
           message={failure}
           onRetry={() => void projects.refetch()}
-          {...retryOver([projects])}
+          reads={[projects]}
         />
       )}
       {write.failed ? (

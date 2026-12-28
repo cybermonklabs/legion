@@ -1,18 +1,19 @@
-import type { FetchStatus } from "@tanstack/react-query";
-import { type ReactNode, type Ref, useEffect, useRef } from "react";
+import type { ReactNode, Ref } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
-import { pressOfWrite, pressWriteOut, type WritePress } from "./focus-place";
-import { heldPress } from "./held-press";
 import { useRefusal } from "./RefusableButton";
+import { type ButtonRead, ownRead, useReadButton } from "./read-button";
 
 export interface QueryErrorProps {
   alert?: boolean;
   error?: unknown;
   message: string;
   onRetry?: () => void;
+  /** The reads that Retry repeats, where it repeats reads. */
+  reads?: readonly ButtonRead[];
   retryLabel?: string;
+  /** Whether the write that Retry repeats is out. */
   retrying?: boolean;
   refusal?: string | null;
   retryRef?: Ref<HTMLButtonElement>;
@@ -26,27 +27,27 @@ export function AgentListRefilling({ className }: { className?: string }): React
   );
 }
 
-export function retryOver(
-  reads: readonly { readonly fetchStatus: FetchStatus }[]
-): Required<Pick<QueryErrorProps, "retryLabel" | "retrying">> {
-  const retrying = reads.some((read) => read.fetchStatus !== "idle");
-  return { retryLabel: retrying ? "Retrying…" : "Retry", retrying };
-}
+export const RETRYING = "Retrying…";
 
 export function QueryError({
   alert = true,
   error,
   message,
   onRetry,
+  reads,
   refusal = null,
   retryLabel = "Retry",
   retryRef,
   retrying = false,
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(error);
-  const retryPress = useRef<WritePress>(null);
   const { props: reason, words } = useRefusal(refusal);
-  useEffect(() => (retrying ? pressWriteOut(retryPress.current) : undefined), [retrying]);
+  const retry = useReadButton({
+    held: refusal !== null,
+    reads: reads ?? [ownRead(retrying, false)],
+    start: () => onRetry?.(),
+    words: { busy: reads === undefined ? retryLabel : RETRYING, idle: retryLabel },
+  });
   return (
     <div
       className={`flex flex-wrap items-center gap-3 text-sm ${refilling ? textSecondaryOnSurface : dangerText}`}
@@ -58,15 +59,12 @@ export function QueryError({
         <>
           <button
             className="font-medium underline refused:cursor-not-allowed refused:opacity-50"
-            {...heldPress(retrying || refusal !== null, () => {
-              retryPress.current = pressOfWrite();
-              onRetry();
-            })}
+            {...retry.props}
             {...reason}
             ref={retryRef}
             type="button"
           >
-            {retryLabel}
+            {retry.label}
           </button>
           {words}
         </>
