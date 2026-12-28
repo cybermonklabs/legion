@@ -7921,7 +7921,9 @@ test("a row of the outline waits on the page's read for a reference the page ask
   });
   const rowWords = (id: string) => rowsFor(view.container, id)[0]?.textContent ?? "";
   try {
-    await waitFor(() => expect(rowWords("comment-1")).toContain(words));
+    await waitFor(() =>
+      expect(rowWords("comment-1")).toContain(`See ${NODE_TYPE_NAMES.document} first.`)
+    );
     expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.publish(publishedNames(new Map([[address, name]])));
     await waitFor(() => expect(rowWords("comment-1")).toContain(`See ${name} first.`));
@@ -9226,7 +9228,12 @@ async function namesLineOverView(preset: "plan" | "verification", view: string):
 }
 
 test("under the Verification view, a failed names read draws the outline's names line over the view, and its Retry reads the names again", async () => {
-  await namesLineOverView("verification", "Verification view");
+  const results = spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never);
+  try {
+    await namesLineOverView("verification", "Verification view");
+  } finally {
+    results.mockRestore();
+  }
 });
 
 test("under the Plan view, a failed names read draws the outline's names line over the view, and its Retry reads the names again", async () => {
