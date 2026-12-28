@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A request that a credential opened no longer goes on working after the credential ended.
+  A write whose body arrives late, and an event stream, no longer go on after the credential that opened them ended.
   A write whose body ends after a sign-out, a token's revoke or its expiry is refused as the credential's next request is, on `/api/v1` and `/api/v2`, uploads and repeats under an `Idempotency-Key` included: it writes nothing and claims no key.
   So is a write on the broker token of a person's pod whose session moved to another Sandbox before the body ended.
   Before, a client that held a body open could write under a revoked credential for as long as it held it.
