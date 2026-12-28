@@ -262,6 +262,7 @@ func procAlive(pid int) bool {
 
 func childrenOf(pid int) []int {
 	ents, _ := os.ReadDir("/proc")
+	ents = slices.CompactFunc(ents, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	var out []int
 	for _, e := range ents {
 		child, err := strconv.Atoi(e.Name())

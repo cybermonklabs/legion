@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -75,7 +76,8 @@ func capturedTools(t *testing.T) func(ctx context.Context, name string, args ...
 
 // The production Release reads, from the registry's own answers, the revision each platform of an
 // image index names, the unknown/unknown attestations left out, and a single image's revision; a
-// reference the registry does not hold is an error.
+// reference the registry does not hold is an error. An index that names a platform that is no
+// os/architecture is refused before any call that would carry the platform.
 func TestTheRegistryParserReadsEachPlatformsRevision(t *testing.T) {
 	rel := toolRelease{run: capturedTools(t)}
 	ctx := context.Background()
@@ -89,6 +91,38 @@ func TestTheRegistryParserReadsEachPlatformsRevision(t *testing.T) {
 
 	_, err = rel.Revisions(ctx, capturedMissing)
 	requireCapturedFailure(t, err, "registry/missing-mediatype.err")
+
+	for _, row := range []struct {
+		platform string
+		read     bool
+	}{
+		{"linux/amd64", true},
+		{"linux/arm/v7", true},
+		{"linux", false},
+		{"Linux/amd64", false},
+		{"linux/arm/v7/x", false},
+		{`linux/amd64").Config}}`, false},
+	} {
+		calls := 0
+		rel := toolRelease{run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			calls++
+			switch args[len(args)-1] {
+			case mediaTypeFormat:
+				return []byte(`"application/vnd.oci.image.index.v1+json"`), nil
+			case platformsFormat:
+				return []byte(row.platform + " "), nil
+			}
+			return []byte(`{"` + imageRevisionLabel + `":"` + capturedRevision + `"}`), nil
+		}}
+		revisions, err := rel.Revisions(ctx, capturedIndex)
+		if row.read {
+			require.NoError(t, err, row.platform)
+			require.Equal(t, []string{capturedRevision}, revisions, row.platform)
+			continue
+		}
+		require.ErrorContains(t, err, strconv.Quote(row.platform))
+		require.Equal(t, 2, calls, "%s: the tool calls before the refusal", row.platform)
+	}
 }
 
 // The production Release reads GitHub's comparison of two commits, as gh api's jq prints it, as
