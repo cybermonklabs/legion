@@ -32,19 +32,19 @@ import (
 	"github.com/sjawhar/envoy/testnatscallout"
 )
 
-func startServer(t *testing.T, natsURL string) (base string, stop func() error) {
+func startServer(t *testing.T, natsURL string, settings ...string) (base string, stop func() error) {
 	t.Helper()
 	token := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(token, []byte("a token\n"), 0o600))
-	return startServerAs(t, natsURL, token)
+	return startServerAs(t, natsURL, token, settings...)
 }
 
-func startServerAs(t *testing.T, natsURL, token string) (base string, stop func() error) {
+func startServerAs(t *testing.T, natsURL, token string, settings ...string) (base string, stop func() error) {
 	t.Helper()
 	host, ports, err := testport.LoopbackPorts(1)
 	require.NoError(t, err)
 	address := net.JoinHostPort(host, strconv.Itoa(ports[0]))
-	values, err := ReadSettings([]string{"NATS_URLS=" + natsURL, "NATS_SERVICE_TOKEN_FILE=" + token, "ENVOY_ROLE_LISTEN_ADDR=" + address})
+	values, err := ReadSettings(append(settings, "NATS_URLS="+natsURL, "NATS_SERVICE_TOKEN_FILE="+token, "ENVOY_ROLE_LISTEN_ADDR="+address))
 	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	ended := make(chan error, 1)

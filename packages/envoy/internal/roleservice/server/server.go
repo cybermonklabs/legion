@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -56,9 +58,9 @@ func connect(name string, urls []string, credential nats.Option, inbox string, l
 }
 
 func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, logger *slog.Logger) error {
-	registry := metrics.New()
+	registry, owners := metrics.New(), slices.Sorted(maps.Keys(shifts.Owners))
 	shifts.Sends = NewSends(registry)
-	shifts.Options.Now, shifts.Options.Logger, shifts.Options.Signals = time.Now, logger, roleservice.NewSignals(registry)
+	shifts.Options.Now, shifts.Options.Logger, shifts.Options.Signals = time.Now, logger, roleservice.NewSignals(registry, owners...)
 	working, endWork := context.WithCancel(context.WithoutCancel(ctx))
 	defer endWork()
 	ended := make(chan struct{})

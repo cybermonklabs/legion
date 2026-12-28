@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -63,6 +64,19 @@ func TestEverySendSeriesReadsZeroBeforeTheFirstSend(t *testing.T) {
 	}
 	want = append(want, SendsMetric+`{caller_kind="unknown",outcome="error",reason="foreign_reply"} 0`)
 	require.ElementsMatch(t, want, got)
+}
+
+func heldBack(owner string, roles int) string {
+	return fmt.Sprintf("envoy_role_service_roles_held_back{owner=%q} %d\n", owner, roles)
+}
+
+func TestEachOwnerOfTheSettingHasItsSeriesOfRolesHeldBack(t *testing.T) {
+	t.Parallel()
+	base, _ := startServer(t, "nats://"+testport.Refused(t), "ENVOY_MARK_OWNERS=theorem-session,daemon-1")
+	awaitReady(t, base, http.StatusServiceUnavailable)
+	series := scrape(t, base)
+	require.Contains(t, series, heldBack("theorem-session", 0))
+	require.Contains(t, series, heldBack("daemon-1", 0))
 }
 
 func TestEachSendIsCountedByItsCallersKindAndTheReasonThatTheServiceDecided(t *testing.T) {

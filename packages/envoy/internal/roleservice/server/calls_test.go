@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolelease"
@@ -133,7 +134,13 @@ func (s *service) claim(t *testing.T, session string, inSubject native.Canonical
 
 func (s *service) holds(t *testing.T, session string) uint64 {
 	t.Helper()
+	return s.holdsUnder(t, session, "")
+}
+
+func (s *service) holdsUnder(t *testing.T, session, owner string) uint64 {
+	t.Helper()
 	acme := named("ACME")
+	acme.Owner = owner
 	_, err := presence.Write(testwait.Context(t), s.admin, session, native.Presence{
 		SessionID: session, ClientInstanceID: "p1", Plugin: "test", PluginVersion: "1", MachineID: "machine", Host: "host", Dir: "/", Title: "agent",
 	})
@@ -180,6 +187,21 @@ func TestTheProgramServesARole(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, holders.Holders, 1, "%+v", holders)
 	require.Equal(t, holder, holders.Holders[0].Session)
+}
+
+// TestTheProgramCountsTheRolesThatAnOwnerHoldsBack has two owners that have not put their marks right, and
+// a role that a session of one of them holds.
+func TestTheProgramCountsTheRolesThatAnOwnerHoldsBack(t *testing.T) {
+	t.Parallel()
+	s := startChangedService(t, nil, leaves(time.Hour), func(_ *service, shifts *Shifts) {
+		shifts.Owners = marks.Owners{"owner-1": {}, "owner-2": {}}
+		shifts.Options.PassEvery = 200 * time.Millisecond
+	})
+	s.holdsUnder(t, "ses_holder", "owner-1")
+	testwait.Eventually(t, "the role that owner-1 holds back", func() bool {
+		return strings.Contains(scrape(t, s.base), heldBack("owner-1", 1))
+	})
+	require.Contains(t, scrape(t, s.base), heldBack("owner-2", 0))
 }
 
 // TestWhatACallerHears holds each fault of a call to its answer.
