@@ -160,6 +160,7 @@ func TestALaterPageWithoutItsListsFilterTellsNoLength(t *testing.T) {
 	signedIn := signedInAs(handler, corpus.Member)
 	unscoped := bearing(handler, decodeBody[agentTokenResponse](t, minted).Token, "192.0.2.31:40000", "continuation-test/unscoped-token")
 
+	var answer string
 	for _, path := range []string{"/api/v2/issues", "/api/v2/projects/" + corpus.PublicProject + "/issues"} {
 		for _, filter := range []string{"pinned=true", "unread=true"} {
 			t.Run(path+"?"+filter, func(t *testing.T) {
@@ -172,7 +173,6 @@ func TestALaterPageWithoutItsListsFilterTellsNoLength(t *testing.T) {
 				total := *page.Total
 				next, token := nextTargetOf(t, resp)
 				requireListRefusal(t, "control: the token's later page with "+filter, unscoped(t, next), http.StatusForbidden, apicode.OAuthScopeRequired)
-				var answer string
 				for _, place := range []int{0, 1, total, total + 1} {
 					at := continuation.Token{ID: token.ID, Place: uint32(place), Expires: token.Expires}
 					later := unscoped(t, path+"?limit=250&page_token="+at.Encode())
@@ -181,7 +181,7 @@ func TestALaterPageWithoutItsListsFilterTellsNoLength(t *testing.T) {
 						answer = later.Body.String()
 					}
 					if later.Body.String() != answer {
-						t.Errorf("place %d of %d answers %s, want what place 0 answers, %s", place, total, later.Body.String(), answer)
+						t.Errorf("place %d of %d answers %s, want the one answer that every place of every list gives, %s", place, total, later.Body.String(), answer)
 					}
 				}
 				read := pageKeys(page)
