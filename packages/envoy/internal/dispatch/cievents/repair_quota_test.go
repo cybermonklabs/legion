@@ -361,3 +361,44 @@ func TestAStaleCountTheReadingCannotRefreshStopsTheInstallationForThePass(t *tes
 		t.Errorf("with 5,000 named again now, the next pass's permit answered %v, want the read admitted", err)
 	}
 }
+
+// A failed reading of GitHub's count stops the installation for the pass as a stale count does: it
+// logs the stop with the stale count and the reading's error, and counts the pass as held. Three
+// minutes ago an answer named installation 101's REST core counter at 5,000 of 15,000 with a reset 50
+// minutes off; GitHub's GET /rate_limit then fails in two passes in a row. Each permit refuses the
+// read and charges nothing, and each logs the 5,000's reset, its age, the reading's error and the
+// passes held so far, 1 and then 2. The control: a permit that stopped on the failed reading without
+// its log line or its held pass logs nothing and leaves the count of held passes at 0.
+func TestAFailedReadingOfGitHubsCountStopsTheInstallationAsAStaleCountDoes(t *testing.T) {
+	t.Parallel()
+	var back atomic.Int64
+	back.Store(int64(-3 * time.Minute))
+	counter := githubrate.NewCounterWithClock(func() time.Time { return time.Now().Add(time.Duration(back.Load())) })
+	now := time.Now()
+	reset := now.Add(50 * time.Minute).Truncate(time.Second)
+	if _, err := counter.Observe("101", githubrate.Core, githubrate.Bucket{Used: 5000, Limit: gitHubLimit, Reset: reset}); err != nil {
+		t.Fatal(err)
+	}
+	back.Store(0)
+	logs, holds := &logtest.Buffer{}, &staleHolds{}
+	failed := errors.New("GET /rate_limit answered 502")
+	for pass := 1; pass <= 2; pass++ {
+		r := counterGroup("acme", now, counter, nil, func() (quotaReading, error) { return quotaReading{}, failed })
+		r.log, r.holds = slog.New(slog.NewJSONHandler(logs, nil)), holds
+		err := permitOnce(t.Context(), r)
+		if _, charges, _ := counter.RepairCount("101", githubrate.Core); !errors.Is(err, errNoWindow) || !errors.Is(err, failed) ||
+			charges != 0 {
+			t.Errorf("pass %d: with 5,000 named 3 minutes ago and GitHub's reading failed, the permit answered %v with %d"+
+				" charges, want the failed reading's stop and none", pass, err, charges)
+		}
+		line := logs.Lines(fmt.Sprintf(`"passes_held":%d`, pass))
+		if !strings.Contains(line, `"installation":101`) || !strings.Contains(line, `"stale_reset":"`+reset.UTC().Format(time.RFC3339)+`"`) ||
+			!strings.Contains(line, `"stale_age":"3m0s"`) || !strings.Contains(line, `"probe_error":"GET /rate_limit answered 502"`) {
+			t.Errorf("pass %d: the stop logged %q, want installation 101, the 5,000's reset, its age of 3m0s, the reading's error"+
+				" and %d passes held", pass, line, pass)
+		}
+		if got := holds.runs[101].passes; got != pass {
+			t.Errorf("after %d failed readings the installation's held passes are %d, want %d", pass, got, pass)
+		}
+	}
+}
