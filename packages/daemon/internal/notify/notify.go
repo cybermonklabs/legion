@@ -284,7 +284,7 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 		}
 		var answer listenerwire.RoleHolder
 		if decodeErr := json.Unmarshal(body, &answer); decodeErr != nil || answer.Holder == "" {
-			return "", "", refused("the listener's answer names no holder: "+excerpt(body, cut), noHolder(decodeErr, len(body), cut))
+			return "", "", refused("the listener's answer names no holder: "+excerpt(body, cut), undecoded(decodeErr, len(body), answerBodyLimit, cut, "its answer names no holder"))
 		}
 		return answer.Holder, cmp.Or(string(answer.HolderState), StateLive), nil
 	}
@@ -295,9 +295,10 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 			if readErr != nil {
 				return "", "", unreadAnswer("look up the holder of role "+role, response.StatusCode, &bodyFailure)
 			}
-			bodyFailure.Err = fmt.Errorf("the listener's 404 is unreadable: %s", excerpt(body, cut))
+			cause := undecoded(bodyFailure.Err, len(body), refusalBodyLimit, cut, "its answer names no error")
+			bodyFailure.Err = fmt.Errorf("the listener's 404 is unreadable (%s): %s", cause, excerpt(body, cut))
 			return "", "", fmt.Errorf("look up the holder of role %s: %w", role,
-				&UnreadableRoleLookup{Status: response.StatusCode, Err: &bodyFailure})
+				&UnreadableRoleLookup{Status: response.StatusCode, Err: &bodyFailure, Cause: cause})
 		}
 		switch {
 		case refusal.Holder != "":
@@ -314,14 +315,15 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 	return "", "", refused(fmt.Sprintf("listener returned status %d: %s", response.StatusCode, excerpt(body, cut)), "")
 }
 
-// noHolder is why a 200 answer names no holder, in the decoder's words and none of the answer's:
-// a decoder's message can quote the answer (a syntax error names the byte it stopped at).
-func noHolder(decodeErr error, size int, cut bool) string {
+// undecoded is why an answer is not the JSON the lookup reads, in the decoder's words and none of the
+// answer's: a decoder's message can quote the answer (a syntax error names the byte it stopped at).
+// absent says why when the answer decoded and lacks the member the lookup needs.
+func undecoded(decodeErr error, size, limit int, cut bool, absent string) string {
 	var syntax *json.SyntaxError
 	var kind *json.UnmarshalTypeError
 	switch {
 	case cut:
-		return fmt.Sprintf("its answer is longer than %d bytes", answerBodyLimit)
+		return fmt.Sprintf("its answer is longer than %d bytes", limit)
 	case errors.As(decodeErr, &syntax):
 		return fmt.Sprintf("its answer is not JSON: the decoder stopped at byte %d of %d", syntax.Offset, size)
 	case errors.As(decodeErr, &kind):
@@ -329,7 +331,7 @@ func noHolder(decodeErr error, size int, cut bool) string {
 	case decodeErr != nil:
 		return "its answer could not be decoded"
 	}
-	return "its answer names no holder"
+	return absent
 }
 
 type RoleLookupRefused struct {
@@ -354,6 +356,8 @@ func (e *RoleLookupRefused) Unquoted() string {
 type UnreadableRoleLookup struct {
 	Status int
 	Err    *fault.Error
+	// Cause says why the answer is unreadable without a word of it.
+	Cause string
 }
 
 func (e *UnreadableRoleLookup) Error() string { return e.Err.Error() }
@@ -361,7 +365,7 @@ func (e *UnreadableRoleLookup) Unwrap() error { return e.Err }
 
 // Unquoted is the failure with none of the listener's answer (RoleLookupRefused.Unquoted).
 func (e *UnreadableRoleLookup) Unquoted() string {
-	return fmt.Sprintf("the listener's answer to the role lookup (status %d) is unreadable; it is not printed", e.Status)
+	return fmt.Sprintf("the listener's answer to the role lookup (status %d) is unreadable: %s; it is not printed", e.Status, e.Cause)
 }
 
 type RoleLookupOutage struct {

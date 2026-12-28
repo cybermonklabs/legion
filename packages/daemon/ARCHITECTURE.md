@@ -341,8 +341,12 @@ A fact passes through one pipeline:
 - Startup can continue when the listener's role store returns a fault after its credential check.
   `legion probe-credentials` needs a role lookup result, because a proxy can return the same HTTP 500 without checking the credential.
   Its refusal and retry warnings print each service error's `Unquoted` text (`withoutAnswers`), with no words from the answer: a service can echo the credential it refuses, and a Job's log keeps the probe's output.
-  `Unquoted` prints Dispatch's code only when Dispatch's API declares it (`dispatchcode.Known`, over `apicode`), and the listener's status number with a decode failure's reason but none of its bytes.
-  The probe records each credential it presents (`presentedCredentials`: the trade's subject token, each request's bearer and DPoP proof) and prints a session, project, owner or holder an answer gave only when it has an id's form and holds none of them; the listener line then prints `session=withheld`.
+  `Unquoted` prints Dispatch's code only when Dispatch's API declares it (`dispatchcode.Known`, over `apicode`), and the listener's status number with a decode failure's reason but none of its bytes; an error of Go's JSON decoder anywhere in the chain prints only the byte where it stopped or the type it wanted (`decoderQuoter`).
+  The probe (`CredentialProbe`) records each credential it presents (`presentedCredentials`: the trade's subject token, each request's bearer and DPoP proof, and the broker token the trade returns) and prints a session, project, owner or holder an answer gave only when it has an id's form and holds none of them; the result line then prints `session=withheld`.
+  Its requests follow no redirect to another origin, refuse a redirect whose `Location` does not parse, say a request that got no answer by its kind alone (`unanswered`), and replace a transport or body read error that came after the answer's first byte (`unreadAnswer`), since net/http's text for these quotes the answer or the network (`presentingTransport`).
+  Each request closes its connection after the answer, so no byte a service sends later reaches net/http's log of an idle connection, and the command sends Go's standard log nowhere while the probe runs.
+  The broker and Dispatch clients the probe makes log nothing (`clientLog`), since their lines quote answers.
+  Both of the command's streams pass `CredentialProbe.Printed`, which withholds every credential the probe holds in each form a printer gives it (raw, URL-escaped, percent-encoded, `\u`-escaped, and quoted), so an echo that reaches them by another way still prints none.
   Startup's own logs still print the whole error.
 
 - The daemon serves a repository once the reads of its installations find both role Apps installed there.

@@ -61,13 +61,15 @@ func EnvoyStatus(op Op, status int) (EnvoyAnswer, Error) {
 	return answer, classifyRuleValue(EnvoyBoundary, op, nil, r, status)
 }
 
+// EnvoyRoleRefusalBody reads a listener's 404 to a role lookup. A body that is no role refusal is an
+// Unknown fault whose Err is the decoder's error, or nil when the body decoded and names no error.
 func EnvoyRoleRefusalBody(op Op, body []byte, cut bool, readErr error) (listenerwire.RoleRefusal, Error) {
 	if readErr != nil || cut {
 		return listenerwire.RoleRefusal{}, *Unknown(EnvoyBoundary, op, readErr)
 	}
 	var refusal listenerwire.RoleRefusal
-	if json.Unmarshal(body, &refusal) != nil || refusal.Error == "" {
-		return listenerwire.RoleRefusal{}, *Unknown(EnvoyBoundary, op, nil)
+	if err := json.Unmarshal(body, &refusal); err != nil || refusal.Error == "" {
+		return listenerwire.RoleRefusal{}, *Unknown(EnvoyBoundary, op, err)
 	}
 	return refusal, Error{Boundary: EnvoyBoundary, Op: op}
 }
