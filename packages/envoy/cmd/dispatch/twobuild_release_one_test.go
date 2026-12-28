@@ -1018,17 +1018,18 @@ func releaseOneKeyedDigest(t *testing.T, database *store.Store) map[string]strin
 	return digest
 }
 
-// awaitReleaseOneSent waits until every attempt to session, and the intent it is sent from, is
-// settled: release 1 settles its own send after the write that owes it has answered.
-func awaitReleaseOneSent(t *testing.T, database *store.Store, session string) {
+// awaitReleaseOneBaseSends waits until the base, which holds the publisher, has settled every send
+// it makes: of each post it holds as a message, the seeded ones among them, and of each post on an
+// issue. A direct post release 1 wrote is no send of the base's, and stays owed meanwhile.
+func awaitReleaseOneBaseSends(t *testing.T, database *store.Store) {
 	t.Helper()
-	testwait.Until(t, "release 1 to settle its send to "+session, func() (string, bool) {
-		var attempts, owed int
-		releaseOneScan(t, database, "count the attempts to "+session, `
-			select count(*), count(*) filter (where d.state = 'pending' or exists (
-			         select 1 from delivery_intents i where i.post_id = d.comment_id and i.state = 'pending'))
-			from comment_deliveries d where d.target = 'session:' || $1`, []any{session}, &attempts, &owed)
-		return fmt.Sprintf("%d attempts, %d owed", attempts, owed), attempts > 0 && owed == 0
+	testwait.Until(t, "the base to settle its own sends", func() (int, bool) {
+		owed := releaseOneCount(t, database, "count the base's owed sends", `
+			select count(*) from comment_deliveries d join comments c on c.id = d.comment_id
+			left join delivery_intents i on i.post_id = c.id
+			where (d.state = 'pending' or i.state = 'pending')
+			  and (c.issue_key is not null or exists (select 1 from messages m where m.id = c.id))`)
+		return owed, owed == 0
 	})
 }
 
@@ -1060,7 +1061,7 @@ func TestABaseRepeatOfAReleaseOneKeyedMessageWriteIsRetryable(t *testing.T) {
 		t.Run(row.what, func(t *testing.T) {
 			key := uuid.NewString()
 			first := requireReleaseOneStatus(t, "release 1's keyed write", releaseOneCall(t, head, http.MethodPost, row.path, row.body, asReleaseOneKeyed(key)), http.StatusCreated)
-			awaitReleaseOneSent(t, roll.database, s)
+			awaitReleaseOneBaseSends(t, roll.database)
 			before := releaseOneKeyedDigest(t, roll.database)
 			repeat := releaseOneCall(t, base, http.MethodPost, row.path, row.body, asReleaseOneKeyed(key))
 			if repeat.status != http.StatusServiceUnavailable || repeat.code() != "RECOVERY_UNREADABLE" || repeat.header.Get("Idempotency-Replayed") != "" {

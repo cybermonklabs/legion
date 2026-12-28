@@ -855,6 +855,7 @@
 ["TestAProjectScopedTokensWriteMeetsEveryHoldOfWhatItsPersonReads"]	300
 ["TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft"]	300
 ["TestAProjectWriteAnswersAndCarriesAStoredListWithoutTheDecisionsStep"]	300
+["TestAProjectionRowCommitsOnlyWithItsNode"]	300
 ["TestAProjectsDefaultRepositoryIsSetAndCleared"]	300
 ["TestAProjectsIssuesAreTheIssuesItsProjectFilterLists"]	300
 ["TestAProofStoreThatFailsGets503ProofStoreUnavailable"]	300
