@@ -296,3 +296,58 @@ func TestCIReceiptPruneKeepsOnlyReplayableOrUnresolvedDebt(t *testing.T) {
 		t.Fatalf("uncovered debts = %d; want only the originally unresolved receipt", gaps)
 	}
 }
+
+// The prune keeps a receipt whose answer a missed receipt of its object waits on, past its own
+// retention. The CI repair settles a receipt that an answer of its object missed from the receipt that
+// answer settled; were that one pruned first, the missed receipt would stay uncovered for as long as
+// it is kept, its commit's CI evidence incomplete. Each receipt was received 80 hours ago:
+// repair-answered holds a claim of check run 91 through 2 and its answer through 2, missed holds the
+// claim with no answer, and answered-alone, of check run 92, holds its answer, which nothing waits on.
+// The prune deletes answered-alone and keeps the other two; once missed is settled, the next prune
+// deletes both. The control: a prune that deletes every covered receipt past its retention deletes
+// repair-answered first.
+func TestCIReceiptPruneKeepsAnAnswerAMissedReceiptWaitsOn(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now()
+	sha := repairSHA(99)
+	for _, row := range []struct {
+		id                             string
+		object, raw, claimed, answered int64
+	}{
+		{"repair-answered", 91, 2, 2, 2},
+		{"missed", 91, 1, 2, 0},
+		{"answered-alone", 92, 1, 0, 1},
+	} {
+		if _, err := pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context,
+			attempt, delivery_guid, stream_epoch, raw_seq, received_at, claimed_through, answered_through)
+			values ($1, 1, $2, 'check_run', $3, '', 0, $4, 1, $5, $6, $7, $8)`,
+			repairRepo, sha, row.object, row.id, row.raw, now.Add(-80*time.Hour), row.claimed, row.answered); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := func() []string {
+		t.Helper()
+		if _, err := PruneAppliedDeliveries(ctx, pool, now.Add(-AppliedDeliveriesKept)); err != nil {
+			t.Fatalf("prune: %v", err)
+		}
+		rows, err := pool.Query(ctx, `select delivery_guid from ci_receipt_debts order by delivery_guid`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		left, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return left
+	}
+	if left := kept(); !slices.Equal(left, []string{"missed", "repair-answered"}) {
+		t.Fatalf("the prune kept %v, want missed and the answer it waits on, repair-answered", left)
+	}
+	if _, err := pool.Exec(ctx, `update ci_receipt_debts set answered_through = 2 where delivery_guid = 'missed'`); err != nil {
+		t.Fatal(err)
+	}
+	if left := kept(); len(left) != 0 {
+		t.Errorf("once missed was settled the prune kept %v, want none", left)
+	}
+}
