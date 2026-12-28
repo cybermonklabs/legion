@@ -298,6 +298,9 @@ func TestGitHubReadinessRepair(t *testing.T) {
 			if got["rules"] == nil {
 				t.Fatalf("the already-read rules for main were not attached: %v", got)
 			}
+			if tc.name == "stale_base" && (got["merge_commit"] != nil || got["merge_checks"] != nil || got["head_checks"] == nil) {
+				t.Fatalf("a stale test merge supplied evidence, or the current head's checks were lost: %v", got)
+			}
 		})
 	}
 }

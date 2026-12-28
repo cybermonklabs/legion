@@ -208,14 +208,18 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	out := &mergewindow.GitHubReadiness{Head: p.Head, BaseRef: p.BaseRef, Base: base,
 		Review: windowReviewDecision(p.ReviewDecision), Conflict: "UNKNOWN", ReadAt: started,
 		NonCandidate: !repo.candidate(p)}
-	merge := p.ReadinessMerge
-	mergeMatches := merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
-		merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
+	var merge *windowReadinessMerge
+	mergeRead := json.Unmarshal(p.ReadinessMerge, &merge) == nil && merge != nil && merge.OID != "" && len(merge.Parents.Nodes) == 2 &&
+		merge.Parents.Nodes[0].OID != "" && merge.Parents.Nodes[1].OID != ""
+	mergeMatches := mergeRead && merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
 	if mergeMatches {
 		out.MergeCommit = merge.OID
 	}
 	if p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches {
 		out.Conflict = p.Mergeable
+	} else if p.Mergeable == "MERGEABLE" {
+		staleBase := mergeRead && merge.Parents.Nodes[0].OID == p.ReadinessBaseOID && merge.Parents.Nodes[1].OID == p.Head
+		out.MergeabilityPending = staleBase || string(p.ReadinessMerge) == "null"
 	}
 	if out.NonCandidate {
 		return out

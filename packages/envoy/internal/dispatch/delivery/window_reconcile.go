@@ -1066,8 +1066,9 @@ type windowGitHubPull struct {
 	ReadinessBase  *struct {
 		Target windowReadinessOID `json:"target"`
 	} `json:"baseRef"`
+	ReadinessBaseOID    string                     `json:"baseRefOid"`
 	ReadinessHead       json.RawMessage            `json:"readinessHead"`
-	ReadinessMerge      *windowReadinessMerge      `json:"potentialMergeCommit"`
+	ReadinessMerge      json.RawMessage            `json:"potentialMergeCommit"`
 	Reviews             windowReviews              `json:"latestOpinionatedReviews"`
 	Stack               *windowStack               `json:"stack"`
 	StackUnread         bool                       `json:"-"`

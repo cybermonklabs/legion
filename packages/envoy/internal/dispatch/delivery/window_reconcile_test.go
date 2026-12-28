@@ -340,7 +340,8 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			data["repository"] = map[string]any{"pullRequest": pull}
 		case strings.Contains(body.Query, "pullRequests(states:OPEN"):
 			state.listReads++
-			if !strings.Contains(body.Query, "stack{") {
+			if !strings.Contains(body.Query, "stack{") &&
+				!strings.Contains(body.Query, "nodes{number state headRefOid baseRefName baseRef{target{oid}}}") {
 				t.Error("the list does not ask for the pull request's stack")
 			}
 			if fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]) == state.failListOf {

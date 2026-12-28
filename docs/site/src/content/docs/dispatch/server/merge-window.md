@@ -478,9 +478,10 @@ Only runs required by the verified rules can leave a pull request's check result
 Status, ruleset and check-run deliveries use the Dispatch intake's explicit `notifications.github.<owner>.<repo>.readiness` subject, not the repository authority subject.
 It starts at most once per five-minute period and allows six minutes and 30 seconds per repository.
 The separate readiness coverage clock records the start of the last sweep that covered every subject and read the queue.
-A missing page is not coverage.
-An explicit `UNKNOWN` conflict result does not mean the pull request is mergeable.
-A candidate with that result still needs readable review, rules and head checks to count toward coverage.
+If the open pull request count changes during the sweep, a second, lighter list confirms membership and the sweep reads missing or changed heads.
+Missing pages leave the coverage clock at its previous value.
+A candidate whose mergeability is pending still needs readable review, rules and head checks to count toward coverage.
+Its conflict result stays `UNKNOWN`, including when GitHub returns a test merge for the current head against the older base that GitHub reports for the pull request.
 A push to the target branch marks the conflict result `UNKNOWN` and the test-merge checks unread.
 The next readiness read verifies the target ref and the test merge's two parents with GitHub before it records those facts again.
 Each sweep logs the subject count, candidate count, rule reads, time spent on GitHub calls, total elapsed time, and whether the sweep completed.
@@ -498,7 +499,10 @@ A pull request may land on the default branch where its trunk is the default bra
 In a repository whose `DISPATCH_MERGE_BOT_MODES` entry is not `off`, it posts one to the head of each open pull request that may land on the default branch and is queued or not a draft, approved or not.
 It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and five minutes after a pass at most (`mergewindow.PassInterval`); a pass is also due at the moment a repository turns unread and the window gives way on it (below).
 Each statement that inserts rows into the decision journal (`merge_window_events`, below) notifies `dispatch_merge_window`, so the start or end of a merge-bot group, which writes its journal rows directly, wakes it too.
-A change of an issue's results, plan, acceptance runs or design gates wakes it through `merge_window_dispatch_changes`: the change's own trigger writes a record there where the window has read a repository, that insert notifies `dispatch_merge_window`, and the evaluator's next pass takes every record and turns it into a journal row for each open pull request it touches (`merge_window_journal_claimed_dispatch_changes`, which takes the pull requests of a repository whose merge bot reads claims by those claims), so a record that touches none leaves no row.
+A change of an issue's results, plan, acceptance runs or design gates adds a record to `merge_window_dispatch_changes` when the window has read a repository.
+The insert wakes the evaluator through `dispatch_merge_window`.
+The evaluator takes pending records in bounded batches and writes a journal row for each open pull request a record touches.
+For repositories that use explicit claims, `merge_window_journal_claimed_dispatch_changes` resolves the touched pull requests through those claims.
 A pass reads every repository's snapshot, one after another, before it judges any repository: [`Evaluator.pass`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergewindow/evaluator.go) calls `Evaluator.classify` for each repository, which reads its snapshot, and only then `Evaluator.judge` for each repository that is due, which judges from that snapshot.
 Each read (`delivery.Attributor.LoadWindowSnapshot`) is one read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one snapshot of the database.
 For a repository whose merge bot mode is not `off`, that read takes every open pull request that is not a draft (`delivery.Attributor.LoadEveryWindowSnapshot`), and the pass adds the merge bot's facts of the repository (`mergebot.View`): the members of its groups in flight, the heads it excluded and each pull request's revision of its issue's results, plan, acceptance runs and design gates, and of the open pull requests the gate places for that issue by explicit claims, all part of the completed input.
