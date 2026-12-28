@@ -12,7 +12,6 @@
 ["TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished"]	900
 ["TestCredentialCoversDecidesOnlyPrivateProjects"]	900
 ["TestCredentialSeesAgreesWithTheSQLRule"]	900
-["TestDocumentClauseAnswersAsItemOwnerClauseOverEveryDocument"]	900
 ["TestEveryAccessWriteAppendsItsEvent"]	900
 ["TestEveryClauseAnswersTrueOrFalseNeverNull"]	900
 ["TestEveryProjectClauseReadsPresentProjects"]	900

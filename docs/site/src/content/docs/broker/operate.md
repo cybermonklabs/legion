@@ -1744,8 +1744,7 @@ included, and never a session a request names. No other token the exchange mints
 `BROKER_EXCHANGE_READ_ACCOUNTS=system:serviceaccount:example-ns:example-reader=example-reader=example-reader-session`.
 The token of such an entry, traded with no scope, holds the OAuth scope `read` alone and the project
 scope `none`, names that service and that session, and names no person and no project.
-Dispatch serves it on the GET routes it classes as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
-Other routes refuse it with `403 READ_ONLY_TOKEN`.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says by what rule a route of Dispatch serves a read-only token and how the others refuse it.
 That token reads every read of Dispatch that needs no OAuth scope, for every project: each
 issue, closed and iceboxed ones included, with its documents, comments and asks, and each project's
 architecture at `GET /api/v2/projects/{key}/architecture` or its deprecated `/api/v1` path. No setting
@@ -1851,7 +1850,7 @@ the traded token: a `GET`, or with `--method POST`, `PUT`, `PATCH` or `DELETE` a
 refuses `github-actions` (exit 2), as it refuses `kubernetes`, since the broker mints no launcher
 credential for a workflow run.
 
-No setting turns on a read trade. An ordinary exchange may ask for the scope `read` (`scope=read`), except when trading a job entry or the actor pilot.
+No setting turns on a read trade. An ordinary exchange may ask for the scope `read` (`scope=read`), but for the trades that [Read-only trades](/legion/broker/concepts/#read-only-trades) names.
 Its token keeps the identity the same trade would have had
 and writes nothing ([Concepts](/legion/broker/concepts/#sessions-and-enrollment)). Such a trade may name a cut
 (`as_of`), an RFC 3339 time with at most six fractional digits, no later than the trade. The broker
@@ -5238,7 +5237,7 @@ file of that version in its own image:
 
 A start that stops applies nothing, logs `broker: fatal` and exits 1. On a database a broker
 before this check created, the start first adds the identity columns in a transaction of its own,
-and that catalog change stands even when the rows are then refused: the columns are nullable and
+and checks again in each batch in case an older broker created the table in between. That catalog change stands even when the rows are then refused: the columns are nullable and
 the release before ignores them.
 
 The refusal names the version, what the database records and what the image's file is:

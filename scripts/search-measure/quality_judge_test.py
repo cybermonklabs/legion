@@ -9,21 +9,30 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 import unittest
 from collections import deque
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 from uuid import uuid4
 
 from dispatch_read import SEARCH_USER_AGENT
 from quality_gate import compare, print_comparison
 import quality_judge
+import quality_score
+import score_set
 from quality_judge import Judge, JudgePrompt, model_family
 from quality_run import read_saved_run, write_saved_run
 from quality_score_test import STAMP, answer, request
 from quality_set import REFERENCE_SET_ISSUE, read_set
 from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person, sourced
+
+# Each bootstrap interval takes quality_score.BOOTSTRAP_RESAMPLES (2,000) resamples, most of an
+# in-process call's time. No case reads an interval, the count or the "N resamples" line, so the
+# in-process calls take this many; the case that starts the program keeps 2,000.
+IN_PROCESS_RESAMPLES = 40
 
 SET_MODEL = "claude-opus-5-5"
 OTHER_MODEL = "openai/gpt-6.2-sol"
@@ -182,17 +191,59 @@ class JudgeTest(unittest.TestCase):
             file["versions"].append({"number": int(number), "token": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()})
         return [*self.documents, *files.values()]
 
-    def command(self, *args, expected=0):
-        completed = subprocess.run([sys.executable, "score_set.py", *args], env=self.env,
-                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
-        for text in (completed.stdout, completed.stderr, *completed.args):
+    def command(self, *args, expected=0, program=False):
+        argv = ["score_set.py", *args]
+        if program:
+            completed = subprocess.run([sys.executable, *argv], env=self.env,
+                                       stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+            out, err, status = completed.stdout, completed.stderr, completed.returncode
+        else:
+            out, err, status = self.call(argv)
+        for text in (out, err, *argv):
             self.assertNotIn(self.key, text)
-        self.assertEqual(completed.returncode, expected, completed.stderr)
+        self.assertEqual(status, expected, err)
         self.assertEqual(self.invalid_requests, [])
         for path in self.directory.rglob("*"):
             if path.is_file():
                 self.assertNotIn(self.key.encode(), path.read_bytes(), str(path))
-        return completed.stdout, completed.stderr
+        return out, err
+
+    def call(self, argv):
+        """Run score_set in this process as `python3 score_set.py` would run.
+
+        A new interpreter and its imports for each of this target's calls would be much of its time. So
+        the call gives score_set what a new program gets: the case's environment, its own argv,
+        empty standard input for it and for the programs it starts, and a temporary directory read
+        from the case's TMPDIR, since tempfile keeps the first one it finds. It turns the outcome
+        into an exit status as the interpreter does, and puts back what it changed.
+        """
+        out, err = io.StringIO(), io.StringIO()
+        argv_before, cwd, tempdir = sys.argv, os.getcwd(), tempfile.tempdir
+        stdin = os.dup(0)
+        null = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null, 0)
+        os.close(null)
+        sys.argv, tempfile.tempdir = argv, None
+        try:
+            with (mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(sys, "stdin", io.StringIO()),
+                  mock.patch.object(quality_score, "BOOTSTRAP_RESAMPLES", IN_PROCESS_RESAMPLES),
+                  redirect_stdout(out), redirect_stderr(err)):
+                try:
+                    status = score_set.main()
+                except SystemExit as stop:
+                    status = stop.code
+                except Exception:
+                    traceback.print_exc()
+                    status = 1
+                if status is not None and not isinstance(status, int):
+                    print(status, file=sys.stderr)
+                    status = 1
+        finally:
+            os.dup2(stdin, 0)
+            os.close(stdin)
+            sys.argv, tempfile.tempdir = argv_before, tempdir
+            os.chdir(cwd)
+        return out.getvalue(), err.getvalue(), status or 0
 
     def write_run(self, path, line):
         set_path = self.directory / f"{self.issue}.1.set-v1.jsonl.gz"
@@ -200,7 +251,7 @@ class JudgeTest(unittest.TestCase):
         lines = [line, *(answer(query.id) for query in queries if query.id != line["id"])]
         write_saved_run(path, {"mode": "full", "set_version": 1}, lines)
 
-    def score(self, *args, expected=0, line=None, models=("gemini-2",), save=False):
+    def score(self, *args, expected=0, line=None, models=("gemini-2",), save=False, program=False):
         path = self.directory / "run.gz"
         if line is None:
             line = answer("A001", EXTRA_A, EXTRA_B)
@@ -209,7 +260,7 @@ class JudgeTest(unittest.TestCase):
         saving = [] if save else ["--no-save"]
         return self.command("score", "--set-issue", ISSUE, "--run", f"trial={path}", "--cache",
                             str(self.directory / "cache"), "--gateway-token-file", str(self.token_file), *saving,
-                            *tested, *args, expected=expected)
+                            *tested, *args, expected=expected, program=program)
 
     def written(self):
         path = self.directory / "writes.jsonl"
@@ -436,7 +487,7 @@ class JudgeTest(unittest.TestCase):
 
     def test_run_judge_in_stored_second_judges_family_refuses_before_item_reads(self):
         run_model = "openai/gpt-4"
-        out, err = self.score("--judge-model", run_model, expected=1)
+        out, err = self.score("--judge-model", run_model, expected=1, program=True)
         self.assertEqual(out, "")
         self.assertIn(f"stored second judge {OTHER_MODEL} shares the openai family with judge {run_model}", err)
         self.assertIn("--second-judge", err)
@@ -791,7 +842,9 @@ class JudgeTest(unittest.TestCase):
 
     def test_retries_transient_http_without_printing_response_body(self):
         self.script.extend([(429, self.key), (200, '{"score": 3}')])
-        out, _ = self.score("--gateway-url", self.url, line=answer("A001", EXTRA_A))
+        with mock.patch.object(quality_judge.time, "sleep") as sleep:
+            out, _ = self.score("--gateway-url", self.url, line=answer("A001", EXTRA_A))
+        self.assertEqual(sleep.call_args_list, [mock.call(quality_judge._GATEWAY_WAITS[0])])
         self.assertIn("2 judge calls; 0 unjudged pairs", out)
         self.assertEqual(len(self.calls), 2)
         self.assertEqual(self.calls[0], self.calls[1])

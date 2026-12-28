@@ -134,7 +134,7 @@ async function start(
   const notifier =
     host === "Codex"
       ? codexCardNotifier(codex.deliver)
-      : claudeNotifier(claude, inPane ? pane : undefined)
+      : claudeNotifier(claude, undefined, undefined, inPane ? pane : undefined)
   const session = await startChannelSession(
     sessionOptions(identity, directory, {
       configFile,
@@ -437,7 +437,8 @@ for (const { post, error, settlement, notice } of [
       { isOpen: () => true, started: () => undefined, replyOnClose: () => undefined },
     )
 
-    if (typeof taken !== "object") throw new Error(`the command ended as ${String(taken)}`)
+    if (typeof taken !== "object" || !("settlement" in taken))
+      throw new Error(`the command ended as ${String(taken)}`)
     expect({ settlement: await taken.settlement, told }).toEqual({
       settlement,
       told:

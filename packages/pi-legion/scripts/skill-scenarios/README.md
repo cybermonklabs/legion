@@ -78,6 +78,7 @@ Each `coverage` line contains JSON with `source`, `bytesRead`, `expectedBytes`, 
 The flags use the order of the protected identifiers in the `terms` JSON line.
 The pathname-only `case-file` term's content flag is always false.
 Directory walks and the `read:` summary do not prove complete byte coverage; only `complete: true` establishes that for a file.
+The walk of the agent's view skips `/proc`, `/sys` and `/dev`, except the run's own directory and each bind under them, which it walks whole with the directories on the way down, so a run whose `TMPDIR` is under `/dev/shm` is still walked.
 A read error, premature EOF, changed file, failed directory listing or non-regular bind remains `UNKNOWN`.
 Unread sources have incomplete coverage, not a clean match result.
 An observed literal or digit match still rejects an incomplete read; a trailing word boundary waits for a following character or confirmed EOF.

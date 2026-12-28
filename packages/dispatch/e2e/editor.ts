@@ -21,6 +21,7 @@ import {
   documentFrame,
   updateClocks,
 } from "./document-frames";
+import { untilRoutesSeeRequests } from "./held-press";
 import { clickWithRendererDiagnosis, settledState } from "./settled";
 import { asUser } from "./users";
 
@@ -722,6 +723,9 @@ export async function holdFirstRequest(
     }
     await route.continue();
   });
+  // A loaded page can send its next request around a route that was just set. One that is not
+  // loaded yet takes its routes with its first document.
+  if (page.url() !== "about:blank") await untilRoutesSeeRequests(page);
   return { held: first.promise };
 }
 

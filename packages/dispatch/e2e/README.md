@@ -443,7 +443,7 @@ stack starts from a copy of one template cluster. When the run names its server
 in `DISPATCH_E2E_SERVER_BIN` and serves one build, the template first takes that
 server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
 migrated database instead of migrating its own; a run with Dispatch B of another
-build, or an IAP pair, migrates at each server's boot as before. Where `DISPATCH_E2E_PG_TEMPLATE`
+build, or with `DISPATCH_E2E_IDENTITY=iap`, migrates at each server's boot. Where `DISPATCH_E2E_PG_TEMPLATE`
 names the archive of a prebuilt, migrated cluster (`:layout_postgres_template`), each stack unpacks that
 archive into its own directory, so a run neither creates a cluster nor migrates one.
 In Bazel, every target whose `data` holds `:layout_postgres_template` starts so.
@@ -452,6 +452,11 @@ crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
 closed page left in flight can hold a table past the reset's 5 s.
+
+A migrated cluster also holds `dispatch_e2e_migrated`, a copy that takes no connection. A push, served-address
+or IAP test starts a server on a database of its own, which `createServerDatabase` (`e2e/psql.ts`) copies from
+it with the settings of the stack's database, so the server has no migration to run. Where a stack has no such
+copy, the database is empty, a line on stderr says so, and the server migrates it.
 
 A Firefox that a worker launches makes its profile on `/dev/shm` where that is
 a writable tmpfs with 256 MiB free, else in `$TMPDIR` as before, for the same
@@ -622,6 +627,9 @@ Both start from the prebuilt, migrated cluster (`:layout_postgres_template`), so
 In the single-loss case the stand-in model holds the rest of the second reply until the case has seen the unfinished draft.
 `//packages/dispatch:e2e_multiprocess_define_repeated_recovery` runs the three-loss case under its own 60-second guard.
 Only the three-loss case ages the dead process's model run. It advances the browser clock by the same 17 seconds after each kill and charges all advanced time to its end-to-end bound.
+Right after each kill that case moves the run's heartbeat ahead, so no process takes the run or ends it while the page reconnects. It takes that time back when it ages the run.
+Before each kill, both cases move the page's pin to the surviving process, so a new completion read goes there.
+Then they wait until no completion read is out at the process they kill: a read left at a killed process stays open until the page's own 30-second deadline, because the proxy sends it again to the process's kept socket.
 To run the file over an already-built dashboard outside Bazel: `bun run e2e:multiprocess:run -- --project=chromium --workers=1 --retries=0 define-lost-answer.multiprocess`.
 The committed-answer case attaches a timeline and final screenshot, and observes the same 150-second answer bound and post-answer send window as the one-process rows.
 The harness also copies each server's output, every restart appended, to `dispatch-a.log` and `dispatch-b.log` in the directory the stack record names as `DISPATCH_E2E_PROCESS_LOG_DIR`, beside wherever the output goes; `processLogLines(target)` reads one process's lines, so a row asserts what that process logged.

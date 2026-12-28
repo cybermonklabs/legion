@@ -14,7 +14,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   A record keeps each `(head, session)` identity the listener sent across restarts, closes and reopens, so a session is not told twice of one head.
   Dispatch opens the bucket once for each NATS connection, at the first pass that finds it (`mergestate.Bound`), and writes records through it, but creates no bucket and deletes no record.
 
-- A read is owed only for a pull request with a live subscriber: after a push to its head or to its base, after a session's first subscription to a pull request with no record, after a new subscriber joins a pull request whose last reading was clean, and, when the listener's store becomes ready at its start or recovery, for every retained record with a live subscriber.
+- A read is owed only for a pull request with a live subscriber.
   The reader adds the second read that confirms a conflict, and the retries below.
   No pass reads a pull request no read is owed for, and no periodic read repairs a lost webhook.
 
@@ -43,10 +43,10 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   The model's README names the control that drops each of these assumptions and must fail.
 
 - Deploy in this order, all from `main`.
-  First the NATS permissions from `packages/envoy/infra`: the nine ordinary permissions of the `envoy_merge_state` bucket, which Dispatch's grant takes from the listener's, and `$JS.API.STREAM.PURGE.KV_envoy_merge_state` for the listener that receives GitHub's webhook alone.
-  Update that listener's grant, not only Dispatch's user.
+  First the NATS permissions, from `packages/envoy/infra` or, on a hub whose auth service admits the clients, from the secrets broker's own build: the nine ordinary permissions of the `envoy_merge_state` bucket, which Dispatch's grant takes from the listener's, and `$JS.API.STREAM.PURGE.KV_envoy_merge_state` for each listener with a NATS user of its own, except an edge one.
+  Update the listeners' grants, not only Dispatch's user.
   Then the listener, and then Dispatch, since a Dispatch that runs before any upgraded listener finds no bucket and logs that at every pass.
-  A listener whose new permissions lag keeps its webhook routes open, accepts the merge-state triggers and retries its store in the background; once the store opens, it owes a fresh read of every retained record with a live subscriber.
+  A listener whose new permissions lag keeps its webhook routes open, accepts the webhooks that ask for a merge-state read and retries its store in the background; once the store opens, it owes a fresh read of every retained record whose live subscriber its interest cache then holds.
   A grant that lacks only the purge delays the retirement of closed records and loses no sent identity.
   Notices need both the listener's store and this reader.
 

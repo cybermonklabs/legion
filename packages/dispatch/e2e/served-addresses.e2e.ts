@@ -18,7 +18,7 @@ import { connectedDot, documentEditor } from "./editor";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { oidcSignIn } from "./harness-signin";
 import { Supervisor } from "./local-instance-support";
-import { dropDatabase, sqlAt } from "./psql";
+import { createServerDatabase, dropDatabase } from "./psql";
 
 const canonical = "https://a.example.test";
 const served = "https://b.example.test";
@@ -293,7 +293,7 @@ servedTest.skip(
   "it starts servers of its own on this stack's Postgres, which a deployed run has none of"
 );
 
-// SLOW(>=2s): it starts a Dispatch server twice, the first on an empty database it migrates, and
+// SLOW(>=2s): it starts a Dispatch server twice.
 servedTest(
   "a link at a served or former address opens at the page's own origin, and is an ordinary link under a server that lists no former address",
   async ({ browser, rig }, testInfo) => {
@@ -305,7 +305,7 @@ servedTest(
     const servers: Supervisor[] = [];
     const context = await browser.newContext({ ignoreHTTPSErrors: true });
     try {
-      await sqlAt(stackDatabase, [`create database ${name}`]);
+      await createServerDatabase(stackDatabase, name);
       servers.push(
         await startServer(
           rig,

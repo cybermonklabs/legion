@@ -15,6 +15,7 @@
 package sessionanswers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -264,7 +265,8 @@ func cutPublicationOf(destinationEvents string) string {
 // destination between the two statements. The one write that records it (outbox.recordBatch)
 // sets the event's published_at too, to its transaction's time where it settles the event and to
 // null where it does not, so this read counts such an event only where each later read at the
-// cut counts it. answer_events reads the answered asks' events at the cut $4 (cutAnswerEvents).
+// cut counts it. answer_events reads the answered asks' events at the cut $4 (cutAnswerEvents), and
+// the delivery arms build the attempts on the session's posts alone (cutSources).
 var cutQuery = queryAtCut(false)
 var commandCutQuery = queryAtCut(true)
 
@@ -273,8 +275,20 @@ func queryAtCut(commandOutcomes bool) string {
 	with reached_by_destination as (
 		` + destinationColumns + destinationPredicate("$2", "$3") + `
 		  and e.published_at <= $4::timestamptz
-	), ` + itemSources(cutAnswerEvents, commandOutcomes, sourceFilter{}) + itemRows("$5", true) + itemOrder
+	), ` + itemSources(cutAnswerEvents, commandOutcomes, cutSources) + itemRows("$5", true) + itemOrder
 }
+
+var cutSources = sourceFilter{
+	mentionsOf:   attemptsOnItsPosts("comment_deliveries", "comment_id") + ` cd`,
+	deliveriesOf: attemptsOnItsPosts("message_deliveries", "message_id") + ` md`,
+}
+
+func attemptsOnItsPosts(deliveries, post string) string {
+	return `(` + asof.PostsAttemptedTo(deliveries, post, "$1", deliveredSince) + `) picked
+		cross join lateral (select one.* from ` + deliveries + ` one where one.` + post + ` = picked.` + post + ` offset 0)`
+}
+
+const deliveredSince = `$2 - interval '1 hour'`
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
 // ask.answered events of the asks answer_ids lists, read by their type and their payload id
@@ -299,13 +313,13 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 		failedReceipts = `select distinct e.payload->>'message_id' as id
 		from events e
 		where e.actor->>'kind' = 'session' and e.actor->>'id' = $1
-		  and e.created_at >= $2 - interval '1 hour'
+		  and e.created_at >= ` + deliveredSince + `
 		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'` + filter.failedReceipts
 	}
 	return `mentioned as (
 		select cd.comment_id::text as id
-		from comment_deliveries cd
-		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= $2 - interval '1 hour'` + filter.mentions + `
+		from ` + cmp.Or(filter.mentionsOf, "comment_deliveries cd") + `
+		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= ` + deliveredSince + filter.mentions + `
 	), answer_ids as (
 		select distinct id from reached_by_destination where type = 'ask.answered'
 	), answer_events as materialized (
@@ -335,9 +349,9 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 		select id from reached_by_destination where type in ('message.created', 'message.answered')
 		union
 		select md.message_id::text
-		from message_deliveries md
+		from ` + cmp.Or(filter.deliveriesOf, "message_deliveries md") + `
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
-		  and md.created_at >= $2 - interval '1 hour'` + filter.deliveries + `
+		  and md.created_at >= ` + deliveredSince + filter.deliveries + `
 	), failed_receipt_ids as (
 		` + failedReceipts + `
 	)`
@@ -345,11 +359,15 @@ func itemSources(answerEvents string, commandOutcomes bool, filter sourceFilter)
 
 // sourceFilter narrows the delivery arms of itemSources, each to a condition appended to its where
 // clause: mentions to the mention arm's comment_deliveries cd, deliveries to the message arm's
-// message_deliveries md, and failedReceipts to the failed receipts' events e. The zero value
-// narrows nothing, which every statement of List takes; an after read narrows each to the items it
-// touched (touchedFilter).
+// message_deliveries md, and failedReceipts to the failed receipts' events e. mentionsOf and
+// deliveriesOf are the from items of the first two arms where they are not the whole tables. The
+// zero value narrows nothing, which the present statements of List take; cutQuery reads the first
+// two from the attempts on the posts with an attempt to the session (cutSources), so a read at a cut
+// builds no attempt on another post; an after read narrows each to the items it touched
+// (touchedFilter).
 type sourceFilter struct {
 	mentions, deliveries, failedReceipts string
+	mentionsOf, deliveriesOf             string
 }
 
 // The accept route already checks the thread root. For an unaccepted reply, look up its ancestors
@@ -493,7 +511,7 @@ func itemRows(viewer string, atCut bool) string {
 			order by attempt desc offset 0
 		) d
 		where d.session_id = $1 and d.state in ` + model.DeliveryTakenStatesSQL + `
-		  and d.created_at >= $2 - interval '1 hour'
+		  and d.created_at >= ` + deliveredSince + `
 		order by d.attempt desc limit 1
 	) taken on true
 	-- The explicit fact stands without reading the reply. Older replies are classified in

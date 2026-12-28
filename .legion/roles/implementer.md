@@ -10,7 +10,8 @@
 Test prompt, skill and task-agent behavior, not their wording.
 
 - **Check commands:**
-  - **Go tests:** `go -C packages/daemon test ./internal/<package> -run '^TestName$'`. For Envoy, use `packages/envoy` instead.
+  - **Go tests:** `go -C packages/daemon test ./internal/<package> -run '^TestName$'`. For Envoy, `go -C packages/envoy test -tags testhooks ./internal/<package> -run '^TestName$'`.
+    A run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.
   - **Daemon vet:** `go -C packages/daemon vet -tags e2e ./internal/<package>/` for each daemon package you changed.
   - **Package tests and types:** `(cd packages/<package> && bun test <file> -t '<test name>')`. Run `bun run typecheck` in each package you changed.
   - **Script tests:** `bun test scripts/<file>`.

@@ -95,19 +95,41 @@ runtime:
 type burstableLiveRuntimeOption func(*sandbox.Options)
 
 func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Config, listener *stream.Listener, leakCheckAPI string, log *slog.Logger, cache ghrepo.Repository, options ...burstableLiveRuntimeOption) (*sandbox.Runtime, sandbox.Options, error) {
+	setting, err := liveLeakCheckSetting()
+	if err != nil {
+		return nil, sandbox.Options{}, err
+	}
+	return burstableLiveRuntimeAt(ctx, cfg, setting, rc, listener, leakCheckAPI, log, cache, options...)
+}
+
+func burstableLiveRuntimeAt(ctx context.Context, cfg config.Config, setting leakguard.Setting, rc *rest.Config, listener *stream.Listener, leakCheckAPI string, log *slog.Logger, cache ghrepo.Repository, options ...burstableLiveRuntimeOption) (*sandbox.Runtime, sandbox.Options, error) {
+	opts, err := burstableLiveOptions(cfg, setting, leakCheckAPI, log, cache)
+	if err != nil {
+		return nil, sandbox.Options{}, err
+	}
+	opts.Conns, opts.StreamURL, opts.Store = listener, listener.Addr(), firstLaunchStore{}
+	for _, option := range options {
+		option(opts)
+	}
+	rt, err := sandbox.New(ctx, rc, *opts)
+	if err != nil {
+		return nil, sandbox.Options{}, fmt.Errorf("sandbox.New: %w", err)
+	}
+	listener.SetLauncherResolver(rt.LauncherResolver())
+	return rt, *opts, nil
+}
+
+func burstableLiveOptions(cfg config.Config, setting leakguard.Setting, leakCheckAPI string, log *slog.Logger, cache ghrepo.Repository) (*sandbox.Options, error) {
 	k := *cfg.Runtime.Kubernetes
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
-		return nil, sandbox.Options{}, err
+		return nil, err
 	}
-	if cfg.LeakCheck, err = liveLeakCheckSetting(); err != nil {
-		return nil, sandbox.Options{}, err
-	}
+	cfg.LeakCheck = setting
 	opts, err := rigSandboxOptions(cfg, k, project, lookup(nil), log)
 	if err != nil {
-		return nil, sandbox.Options{}, fmt.Errorf("sandboxOptions: %w", err)
+		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
-	opts.Conns, opts.StreamURL, opts.Store = listener, listener.Addr(), firstLaunchStore{}
 	opts.Tokens = publicCloneTokens{}
 	opts.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 		app, err := opts.RoleApps.Of(ctx, issue, role)
@@ -130,15 +152,7 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 	opts.CacheRepositories = func() []ghrepo.Repository { return []ghrepo.Repository{cache} }
 	opts.Agent = burstableLiveStub
 	opts.LeakCheck = leakCheckSource(outboxTokens{}, leakCheckAPI, opts.LeakCheckSetting)
-	for _, option := range options {
-		option(&opts)
-	}
-	rt, err := sandbox.New(ctx, rc, opts)
-	if err != nil {
-		return nil, sandbox.Options{}, fmt.Errorf("sandbox.New: %w", err)
-	}
-	listener.SetLauncherResolver(rt.LauncherResolver())
-	return rt, opts, nil
+	return &opts, nil
 }
 
 func serveLiveLeakCheck(t *testing.T) string {
@@ -173,8 +187,12 @@ func liveLeakCheckMembers() map[string]leakguardtest.Member {
 }
 
 func liveLeakCheckSetting() (leakguard.Setting, error) {
+	return liveLeakCheckSettingAt(ghroute.ReadsProvenCheckTag)
+}
+
+func liveLeakCheckSettingAt(tag string) (leakguard.Setting, error) {
 	members := liveLeakCheckMembers()
-	digest, err := leakguard.Manifest(ghroute.ReadsProvenCheckTag, func(name string) ([]byte, error) {
+	digest, err := leakguard.Manifest(tag, func(name string) ([]byte, error) {
 		member, ok := members[name]
 		if !ok {
 			return nil, os.ErrNotExist

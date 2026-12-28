@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -600,6 +601,64 @@ func TestCommandAnswersRespectTheCut(t *testing.T) {
 				t.Fatalf("outcomes at the cut: %v; want run = %q, stopped = %q", got, tc.want[0], tc.want[1])
 			}
 		})
+	}
+}
+
+// An agent's answers at a cut list a post whose attempt to the agent had been sent by the cut: one
+// whose attempt failed after it, which the present read leaves out, and one whose attempt began
+// less than an hour before the window, on a comment written inside it. They leave out a post sent
+// to another agent.
+func TestTheAnswersAtACutListWhatHadReachedTheSessionByThen(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+	f.issue("AN-1", 1, "What reached the session", nil, nil)
+	cut := f.now.Add(-time.Hour)
+	since := cut.Add(-72 * time.Hour)
+	mention := func(session, state string, at, attempted time.Time) *writtenComment {
+		comment := f.comment(fixtureComment{issue: "AN-1", author: alice, body: "@" + session + ", look at this.", at: at})
+		f.commentCreated(comment)
+		f.commentDelivery(comment, session, state, attempted)
+		f.commentReceipt(comment, session, "sent", attempted)
+		return comment
+	}
+	sent := cut.Add(-10 * time.Minute)
+	failedMention := mention(answersReader, "failed", sent, sent)
+	f.commentReceipt(failedMention, answersReader, "failed", cut.Add(5*time.Minute))
+	early := mention(answersReader, "sent", since.Add(10*time.Minute), since.Add(-30*time.Minute))
+	mention(answersAsker, "sent", sent, sent)
+	failedMessage := f.message(fixtureMessage{author: alice, body: "Are you free?", target: new("session:" + answersReader), at: sent})
+	f.messageCreated(failedMessage)
+	f.messageDelivery(failedMessage, answersReader, "steer", "failed", sent)
+	for state, at := range map[string]time.Time{"sent": sent, "failed": cut.Add(5 * time.Minute)} {
+		f.event(failedMessage.owner, "message.delivery", alice, model.MessageDeliveryEventPayload{
+			MessageID: failedMessage.ID, Attempt: 1, Delivery: "steer", SessionID: answersReader, State: state,
+		}, at)
+	}
+	f.send()
+
+	for _, read := range []struct {
+		name string
+		ctx  context.Context
+		want []string
+	}{
+		{"at the cut", asof.WithCut(t.Context(), asof.CutAt(cut)), []string{failedMention.ID, failedMessage.ID, early.ID}},
+		{"at the present", t.Context(), []string{early.ID}},
+	} {
+		items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
+		if err != nil {
+			t.Fatalf("%s: %v", read.name, err)
+		}
+		var listed []string
+		for _, item := range items {
+			listed = append(listed, item.ID)
+		}
+		slices.Sort(listed)
+		slices.Sort(read.want)
+		if !slices.Equal(listed, read.want) {
+			t.Errorf("%s the answers list %v, want %v (the mention that failed later is %s, the message %s, the mention from before the window %s)",
+				read.name, listed, read.want, failedMention.ID, failedMessage.ID, early.ID)
+		}
 	}
 }
 
