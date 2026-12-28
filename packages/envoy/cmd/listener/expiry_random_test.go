@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -29,7 +30,7 @@ const (
 	expiryRandomMailed   = 3
 )
 
-var expiryRandomSeeds = []uint64{9, 10, 24, 51, 55}
+var expiryRandomSeeds = []uint64{9, 10, 24, 32, 51, 55, 192, 239}
 
 type randomMail struct {
 	sequence uint64
@@ -49,6 +50,7 @@ type randomHost struct {
 	passed    uint64
 	mail      []*randomMail
 	notice    *lossKey
+	named     []session.ExpiryKey
 	heard     map[lossKey]bool
 	confirmed map[lossKey]bool
 	unread    bool
@@ -285,22 +287,18 @@ func (s *randomSchedule) hears(host *randomHost, key lossKey, how string) {
 	if host.notice != nil && s.permitted(host) {
 		s.failHost(host, "heard %+v by %s before it confirmed %+v", key, how, *host.notice)
 	}
+	host.named = s.listeners[0].rig.reported(s.t, host.id, key)
 	if host.heard[key] {
 		host.notice = &key
 		return
 	}
 	host.heard[key] = true
-	named := s.listeners[0].rig.reported(s.t, host.id, key)
-	streamID := s.listeners[0].rig.streamID(s.t)
 	lost := 0
 	for _, mail := range host.mail {
 		if !mail.gone || mail.settled || !s.permits(mail) {
 			continue
 		}
-		calls := slices.ContainsFunc(named, func(loss session.ExpiryKey) bool {
-			return loss == session.ExpiryKey{StreamID: streamID, Sequence: mail.sequence} ||
-				loss.StreamID == session.AfterKeyStream(streamID) && loss.Sequence <= mail.sequence
-		})
+		calls := slices.ContainsFunc(host.named, func(loss session.ExpiryKey) bool { return s.names(loss, mail) })
 		if !mail.told || calls && !mail.called {
 			lost++
 		}
@@ -315,6 +313,35 @@ func (s *randomSchedule) hears(host *randomHost, key lossKey, how string) {
 	}
 	host.notice, host.front = &key, false
 	host.notices++
+}
+
+func (s *randomSchedule) names(loss session.ExpiryKey, mail *randomMail) bool {
+	streamID := s.listeners[0].rig.streamID(s.t)
+	return loss == session.ExpiryKey{StreamID: streamID, Sequence: mail.sequence} ||
+		loss.StreamID == session.AfterKeyStream(streamID) && loss.Sequence <= mail.sequence
+}
+
+func (s *randomSchedule) takeBack(host *randomHost) {
+	s.t.Helper()
+	if host.notice == nil {
+		return
+	}
+	named := s.listeners[0].rig.reported(s.t, host.id, *host.notice)
+	if len(named) == 0 {
+		return
+	}
+	for _, loss := range host.named {
+		if slices.Contains(named, loss) {
+			continue
+		}
+		for _, mail := range host.mail {
+			if mail.gone && !mail.settled && !s.permits(mail) && s.names(loss, mail) {
+				mail.told, mail.called = false, false
+				s.logf("  the notice %+v no longer tells %s of the loss of %d, which it may not read", *host.notice, host.id, mail.sequence)
+			}
+		}
+	}
+	host.named = named
 }
 
 func (s *randomSchedule) register(listener *randomListener, host *randomHost, resumes, confirms bool) {
@@ -338,6 +365,7 @@ func (s *randomSchedule) register(listener *randomListener, host *randomHost, re
 	listener.rig.sessionID = host.id
 	joined := len(host.confirmed) == 0 && host.notice == nil && host.resume == 0 && !host.live && len(host.mail) == 0
 	answer := listener.rig.comeBack(s.t, back)
+	s.takeBack(host)
 	if joined {
 		host.resume = answer.start - 1
 	}
@@ -450,6 +478,18 @@ func (s *randomSchedule) stop(listener *randomListener, host *randomHost) {
 	listener.rig.awaitNoConsumer(s.t, host.id)
 	host.live = false
 	s.caughtUp()
+	reapFollowedSession(s.t, listener.rig.sessionConsumerRig, host.id)
+	follows := len(host.topics) > 0
+	row, _, err := listener.rig.harness.registry.RefreshAtLeader(testwait.Context(s.t), host.id)
+	if follows && (err != nil || !row.Stopped) || !follows && !errors.Is(err, natsgo.ErrKeyNotFound) {
+		s.t.Fatalf("after the reaper's pass the stopped session %s, which follows %v, has the row %+v (%v), want it marked as stopped, or gone where the session follows nothing", host.id, host.topics, row, err)
+	}
+	for _, other := range s.listeners {
+		testwait.Eventually(s.t, "each listener to hold the row of "+host.id+" as the reaper left it", func() bool {
+			row, cached := other.rig.harness.registry.Cached(host.id)
+			return cached == follows && row.Stopped == follows
+		})
+	}
 }
 
 func (s *randomSchedule) toggleAccess() {
