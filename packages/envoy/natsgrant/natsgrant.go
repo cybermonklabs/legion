@@ -107,11 +107,12 @@ func Presence() []string {
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
 // creates, then the repair claims' calls (ConsumerRepairs), then those of the sessions' presence
-// records (Presence), which Host and Dispatch lack: the role service judges a role's holder by its
-// record, so a user a host's sessions share may write none, and a listener under either set
-// registers no session. The direct Send receipts' two subjects come last. ListenerHost,
-// WebhookListener and WebhookListenerHost hold these calls too. Edge narrows the selection writes
-// (edgeSelectionWrites), holds no repair-bucket create and takes out the read of the names.
+// records (Presence), of which Host holds none and Dispatch the two reads alone: the role service
+// judges a role's holder by its record, so a user a host's sessions share may write none, and a
+// listener under either set registers no session. The direct Send receipts' two subjects come last.
+// ListenerHost, WebhookListener and WebhookListenerHost hold these calls too. Edge narrows the
+// selection writes (edgeSelectionWrites), holds no repair-bucket create and takes out the read of
+// the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
@@ -544,10 +545,12 @@ func DispatchOutboxInbox(machineID string) string {
 // owning one, lists the consumers of a stream that still carries the role lanes (envoy-dispatch's
 // own start owns no stream; this user reads no consumer but Dispatch's durables and its listener's,
 // so that start is refused the read of the first other consumer it lists, and returns the
-// refusal), and last the control store's two leader reads (DispatchControlReads), allows with no
-// deny beside them, so a hub takes them by a reload and no deny digest changes. Subscribe: every
-// session's agent stream frames, the document-room subjects, and every subject under Dispatch's
-// reply prefix (DispatchReplyPrefix).
+// refusal), the sessions' presence records' two leader reads (KVRead) and batched direct get, which
+// lists every session without a consumer, since a create under a free name would cover fan-out's
+// reader of that bucket too, and last the control store's two leader reads (DispatchControlReads).
+// The presence and control reads are allows with no deny beside them, so a hub takes them by a
+// reload and no deny digest changes. Subscribe: every session's agent stream frames, the
+// document-room subjects, and every subject under Dispatch's reply prefix (DispatchReplyPrefix).
 //
 // The topology declares dispatch-ci on ENVOY_CI_COPIES and dispatch-ci-receipts on
 // ENVOY_CI_RECEIPTS, and Dispatch's CI intake only binds them, so the grant holds no create of
@@ -642,6 +645,8 @@ func Dispatch(machineID string) Permissions {
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+"."+bus.ClickHouseDurable)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
+	publish = append(publish, KVRead(native.PresenceBucket)...)
+	publish = append(publish, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
 	publish = append(publish, DispatchControlReads()...)
 	return built(Permissions{
 		Publish:     publish,
