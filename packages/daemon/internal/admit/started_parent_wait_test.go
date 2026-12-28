@@ -34,13 +34,24 @@ const spMergeLine = "`children merged: full test round`"
 
 func spPass(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
-	spPassBeforeRank(t, pool, admission)
+	spPassIn(t, context.Background(), pool, admission)
+}
+
+// spPassIn runs the admission pass on ctx, which may carry Dispatch's task admission reads as the daemon's pass does.
+func spPassIn(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admission *Admission) {
+	t.Helper()
+	spPassBeforeRankIn(t, ctx, pool, admission)
 	drainRank(t, pool, admission)
 }
 
 func spPassBeforeRank(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
+	spPassBeforeRankIn(t, context.Background(), pool, admission)
+}
+
+func spPassBeforeRankIn(t *testing.T, ctx context.Context, pool *pgxpool.Pool, admission *Admission) {
+	t.Helper()
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), testpg.ForProject(pool), func(ctx context.Context, tx pgx.Tx) error {
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}

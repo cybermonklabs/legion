@@ -332,8 +332,11 @@ type pnTestingPath struct {
 	child   string
 	returns bool
 	resume  bool
-	seed    func(*testing.T, *pgxpool.Pool) *Admission
-	move    func(*testing.T, *pgxpool.Pool, *Admission)
+	// taskWorkflow marks a path whose tester the task workflow starts once Dispatch confirms its custody: the admission
+	// queues no positional start and asks for the issue's task read (admit.startMidPhaseMembers).
+	taskWorkflow bool
+	seed         func(*testing.T, *pgxpool.Pool) *Admission
+	move         func(*testing.T, *pgxpool.Pool, *Admission)
 }
 
 func pnTestingPaths(t *testing.T) []pnTestingPath {
@@ -408,7 +411,7 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 				pwApplied(t, pool, admission, "daemon", "boot", intake.DaemonBooted{Boot: 1})
 			}},
-		{name: "a re-admitted tree's promotion of its tester", key: member, child: memberChild, resume: true,
+		{name: "a re-admitted tree's promotion of its tester", key: member, child: memberChild, resume: true, taskWorkflow: true,
 			seed: func(t *testing.T, pool *pgxpool.Pool) *Admission {
 				putIssue(t, pool, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 					Title: "root", Tree: root, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", LastDispatchSeq: 1})
@@ -432,7 +435,11 @@ func pnTestingPaths(t *testing.T) []pnTestingPath {
 					3, "", fixedNow.Add(-time.Hour))
 				return pwAdmission(t, 2)
 			},
-			move: spPass},
+			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+				// The daemon's pass runs on Dispatch's task admission read of the issue (daemon.applyEntrySweep), whose
+				// default plan names the run's task; without that read the admission sends no kept entry.
+				spPassIn(t, sweepPlanRead(t, pool, admission, []string{spParent}, ""), pool, admission)
+			}},
 	}
 }
 
@@ -443,10 +450,25 @@ func pnAsksTheBaseMergeRun(t *testing.T, path pnTestingPath, kind pnParentKind) 
 		kind.seed(t, pool, path.key, path.child)
 	}
 
+	var reads []string
+	if path.taskWorkflow {
+		admission.UseTaskReader(func(key string) { reads = append(reads, key) })
+	}
 	path.move(t, pool, admission)
 
 	if got := issue(t, pool, path.key); got.Phase != phase.Testing {
 		t.Fatalf("%s after %s = phase %s, want testing", path.key, path.name, got.Phase)
+	}
+	if path.taskWorkflow {
+		for _, effect := range effects(t, pool) {
+			if start, ok := effect.payload.(record.SuperviseRequest); ok && effect.issue == path.key && start.Op == "start" && start.Role == claim.RoleTester {
+				t.Fatalf("%s queued a positional start of the tester of %s: %+v; want none, its task workflow starts it", path.name, path.key, start)
+			}
+		}
+		if !slices.Contains(reads, path.key) {
+			t.Fatalf("%s asked for the task reads of %v; want one of %s, whose task workflow starts its tester with the base-merge run", path.name, reads, path.key)
+		}
+		return
 	}
 	work := pnWorkerStart(t, pool, path.key, claim.RoleTester).Task
 	if path.resume && !strings.Contains(work, "Resume the existing phase work.") {
