@@ -33,7 +33,7 @@ const CIRepairMostReadsPerPass = 1000
 // the other callers': the 10 points between the ceiling and 70% of the limit hold their requests
 // that no answer has shown the repair yet, in this process or another, and those they send after
 // the repair stops.
-const CIRepairUsedCeiling = 60
+const CIRepairUsedCeiling = 75
 
 // CIRepairReadPace is the least time between two GitHub requests of one installation, token mints,
 // lookups and redirects' follow-ups included, once the pass's first CIRepairReadWorkers have gone: at
