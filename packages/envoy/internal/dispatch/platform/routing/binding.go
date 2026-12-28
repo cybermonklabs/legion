@@ -134,10 +134,28 @@ func (in *In[Q, B]) File() File {
 	return *in.request.File
 }
 
-// Binding is one operation with its handler, ready for the composition to register on a Huma API
-// at each version it serves.
+// Hooks are a module's lookups that the chain's checks read; the layer keeps every decision and
+// every refusal, so no hook gets a writer.
+type Hooks struct {
+	// Project is the project the request's path addresses and whether it is private; "" with a nil
+	// error means the path addresses nothing.
+	Project func(ctx context.Context, r *http.Request) (project string, private bool, err error)
+	// DocumentOwner is the project of the document the path names, for the hidden-document check.
+	DocumentOwner func(ctx context.Context, r *http.Request) (project string, private bool, err error)
+	// ID resolves the path's hole (id or block_id) from its prefix; "" means none starts with it.
+	ID func(ctx context.Context, r *http.Request, hole, prefix string) (id string, err error)
+}
+
+// HookNeeds says which of a binding's hooks an operation's policy reads, as api's chain decides.
+type HookNeeds struct {
+	Project, DocumentOwner, ID bool
+}
+
+// Binding is one operation with its handler and its module's hooks, ready for the composition to
+// register on a Huma API at each version it serves.
 type Binding struct {
 	facts    OperationFacts
+	hooks    Hooks
 	typed    bool
 	register func(api huma.API, registered huma.Operation)
 	handler  http.HandlerFunc
@@ -145,9 +163,9 @@ type Binding struct {
 
 // Bind binds a typed operation to its handler, which reads only its input and returns its output
 // or an error.
-func Bind[Q, B, O any](op Operation[In[Q, B], O], h func(context.Context, *In[Q, B]) (*O, error)) Binding {
+func Bind[Q, B, O any](op Operation[In[Q, B], O], h func(context.Context, *In[Q, B]) (*O, error), hooks Hooks) Binding {
 	facts := op.Facts()
-	return Binding{facts: facts, typed: true, register: func(api huma.API, registered huma.Operation) {
+	return Binding{facts: facts, hooks: hooks, typed: true, register: func(api huma.API, registered huma.Operation) {
 		huma.Register(api, registered, func(ctx context.Context, _ *In[Q, B]) (*O, error) {
 			request, ok := RequestOf(ctx)
 			if !ok {
@@ -160,9 +178,9 @@ func Bind[Q, B, O any](op Operation[In[Q, B], O], h func(context.Context, *In[Q,
 
 // BindHandler binds a generated operation to today's handler, which the policy layer calls with
 // the request and the writer the chain gives it; Huma's own read and write steps never run.
-func BindHandler[I, O any](op Operation[I, O], h http.HandlerFunc) Binding {
+func BindHandler[I, O any](op Operation[I, O], h http.HandlerFunc, hooks Hooks) Binding {
 	facts := op.Facts()
-	return Binding{facts: facts, handler: h, register: func(api huma.API, registered huma.Operation) {
+	return Binding{facts: facts, hooks: hooks, handler: h, register: func(api huma.API, registered huma.Operation) {
 		huma.Register(api, registered, func(context.Context, *I) (*O, error) {
 			return nil, fmt.Errorf("%s %s: Huma reached the handler step of a generated operation", facts.Ref.Method, facts.Ref.Path)
 		})
@@ -172,10 +190,12 @@ func BindHandler[I, O any](op Operation[I, O], h http.HandlerFunc) Binding {
 func (binding Binding) Facts() OperationFacts { return binding.facts }
 
 // Layer is what the composition gives the policy layer: the chain that api builds for an
-// operation's policy, today's routeHandler, and api's read of a request into its request value.
+// operation's policy and its binding's hooks, today's routeHandler; api's read of a request into
+// its request value; and which hooks a policy reads.
 type Layer struct {
-	Chain   func(OperationFacts) func(http.Handler) http.Handler
+	Chain   func(OperationFacts, Hooks) func(http.Handler) http.Handler
 	Request func(r *http.Request, facts OperationFacts) *Request
+	Needs   func(OperationFacts) HookNeeds
 }
 
 const layerMetadata = "routing.layer"
@@ -187,17 +207,35 @@ type humaNext struct {
 	next      func(huma.Context)
 }
 
-// Compose registers each binding on api at version behind the policy layer, after refusing each
-// binding whose form does not match its operation. It reports the operations it served.
+// Compose registers each binding on api at version behind the policy layer. Before it serves
+// anything, it refuses a binding whose form does not match its operation, and one that lacks a
+// hook its policy reads, so no nil hook is reached at request time. It reports the operations it
+// served.
 func Compose(api huma.API, version int, layer Layer, bindings []Binding) ([]OperationRef, error) {
 	for _, binding := range bindings {
+		facts := binding.facts
 		switch {
-		case binding.typed && binding.facts.Generated:
+		case binding.typed && facts.Generated:
 			return nil, fmt.Errorf("%s %s of module %s is generated and bound to a typed handler: bind it with BindHandler",
-				binding.facts.Ref.Method, binding.facts.Ref.Path, binding.facts.Module)
-		case !binding.typed && !binding.facts.Generated:
+				facts.Ref.Method, facts.Ref.Path, facts.Module)
+		case !binding.typed && !facts.Generated:
 			return nil, fmt.Errorf("%s %s of module %s is bound with BindHandler and was not made with Generated: bind it with Bind",
-				binding.facts.Ref.Method, binding.facts.Ref.Path, binding.facts.Module)
+				facts.Ref.Method, facts.Ref.Path, facts.Module)
+		}
+		needs := layer.Needs(facts)
+		for _, hook := range []struct {
+			name   string
+			needed bool
+			given  bool
+		}{
+			{"Project", needs.Project, binding.hooks.Project != nil},
+			{"DocumentOwner", needs.DocumentOwner, binding.hooks.DocumentOwner != nil},
+			{"ID", needs.ID, binding.hooks.ID != nil},
+		} {
+			if hook.needed && !hook.given {
+				return nil, fmt.Errorf("%s %s of module %s: its policy reads the %s hook, and its binding gives none",
+					facts.Ref.Method, facts.Ref.Path, facts.Module, hook.name)
+			}
 		}
 	}
 	api.UseMiddleware(policyLayer)
@@ -210,7 +248,7 @@ func Compose(api huma.API, version int, layer Layer, bindings []Binding) ([]Oper
 		if registered.Metadata == nil {
 			registered.Metadata = map[string]any{}
 		}
-		registered.Metadata[layerMetadata] = layer.Chain(binding.facts)(binding.innermost(layer))
+		registered.Metadata[layerMetadata] = layer.Chain(binding.facts, binding.hooks)(binding.innermost(layer))
 		binding.register(api, registered)
 		served = append(served, binding.facts.Ref)
 	}
