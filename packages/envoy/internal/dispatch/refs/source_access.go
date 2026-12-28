@@ -164,7 +164,7 @@ func itemAccess(kind ItemKind, alias string, viewer func() string) (owners, rule
 	}
 	return ` left join issues owner_issue on owner_issue.key = ` + alias + `.issue_key
 			left join artifacts owner_document on owner_document.id = ` + alias + `.artifact_id`,
-		` and ` + access.OwnedRowClause(`coalesce(owner_issue.project_key, owner_document.project_key)`, `owner_document.parties`, viewer())
+		` and ` + access.OwnedRowClause(`coalesce(owner_issue.project_key, owner_document.subject_project)`, `owner_document.parties`, viewer())
 }
 
 func documentAccess(alias string, viewer func() string) string {
