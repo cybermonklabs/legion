@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Relay } from "./host-records-relay-wire";
+import { until } from "./host-records-runtime";
 
 export interface UnseenPostOptions {
   readonly relay: Relay;
@@ -33,7 +34,11 @@ export async function unseenPost(options: UnseenPostOptions): Promise<void> {
   await Bun.sleep(LONGER_THAN_THE_CLOCK_ALLOWANCE_MS);
   await upgrade();
   await shown(unseen);
-  await relay.done(await relay.delivery(session, unseen, start));
+  await until(
+    "the head to answer the post that nobody was shown",
+    () => relay.answered(session, unseen, start),
+    120_000
+  );
 
   const floor = relay.deliveries.length;
   await relay.publish(session, seen, JSON.parse(delivery.data), topic);

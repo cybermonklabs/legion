@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { runAnswers } from "./host-records-answers";
+import { codexSessions } from "./host-records-codex-answers";
 import { delayedPerson, firstRowOnly, goBack, queueRefused } from "./host-records-codex-captures";
 import {
   CodexHost,
@@ -33,7 +35,8 @@ import type { Schedule, Selection } from "./host-records-options";
 import { outageLine } from "./host-records-outage-line";
 import type { Relay } from "./host-records-relay-wire";
 import { roleMessage } from "./host-records-role";
-import { type Json, Refusal, record, until } from "./host-records-runtime";
+import { agedRecords, agedRows, type Json, Refusal, record, until } from "./host-records-runtime";
+import { damagedRecords, type RecordsHost, silentRecords } from "./host-records-unanswered-records";
 
 export type CodexContext = {
   rig: Rig;
@@ -126,17 +129,7 @@ export class CodexScenarios {
   async settled(host: CodexHost, words: string, since = 0, ms = 120_000): Promise<Json> {
     return until(
       `a done answer for ${words}`,
-      () => {
-        if (this.relay.failure) throw this.relay.failure;
-        return this.relay.deliveries
-          .slice(since)
-          .find(
-            (row) =>
-              row.session === host.id &&
-              row.data.includes(words) &&
-              this.relay.answers(row).some(({ data }) => data === "done")
-          );
-      },
+      () => this.relay.answered(host.id, words, since),
       ms
     );
   }
@@ -145,14 +138,15 @@ export class CodexScenarios {
     words: string,
     sort: Sort = "card",
     additions: Json = {},
-    text = ""
+    text = "",
+    topic?: string
   ): Promise<Sent> {
     const since = this.relay.deliveries.length;
     const body = `${words}${text}`;
     const id =
       sort === "person"
         ? (await this.relay.person(host.id, body)).id
-        : (await this.relay.publish(host.id, body, additions)).envelope.event_id;
+        : (await this.relay.publish(host.id, body, additions, topic)).envelope.event_id;
     return { words, id, delivery: await this.relay.delivery(host.id, words, since) };
   }
   async handled(
@@ -224,14 +218,21 @@ export class CodexScenarios {
     operation: "findRow" | "after-confirmRow" | "after-append",
     sort: Sort = "card",
     route: "queue" | "hook" = "queue",
-    text = ""
+    text = "",
+    topic?: string
   ): Promise<Sent> {
     const words = marker(`${operation}-${sort}-${route}`);
     const from = host.events().length;
     const firstHold = operation === "findRow" ? "findRow" : "after-confirmRow";
     if (route === "hook") await this.busyWithTool(host, 8);
     host.control(firstHold);
-    const sent = await this.send(host, words, sort, {}, text);
+    const sent = await this.send(host, words, sort, {}, text, topic);
+    if (topic !== undefined)
+      assert.equal(
+        [sent.delivery.headers["Envoy-Subject"]].flat()[0],
+        topic,
+        "The message did not come by its topic"
+      );
     await this.boundary(host, firstHold, from, sent.delivery);
     if (operation === "after-append") {
       host.control(operation);
@@ -438,36 +439,28 @@ export class CodexScenarios {
     await this.shown(host, words);
     await host.capture("collisions");
   }
-  private age(host: CodexHost, messageId: string, hours: number): void {
-    let aged = 0;
-    const rows = host.records().map((row) => {
-      if (row.kind !== "completion" || row.payload.identity.person?.id !== messageId) return row;
-      const { effect } = row.payload.outcome;
-      assert(effect?.confirmedAt, "The person's completion names no confirmed row");
-      aged += 1;
-      return {
-        ...row,
-        recordedAt: row.recordedAt - hours * HOUR_MS,
-        payload: {
-          ...row.payload,
-          outcome: {
-            ...row.payload.outcome,
-            effect: { ...effect, confirmedAt: effect.confirmedAt - hours * HOUR_MS },
-          },
-        },
-      };
-    });
-    assert.equal(aged, 1);
-    writeFileSync(host.recordsPath, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
-    record(join(host.dir, "aged-records.jsonl"), { at: Date.now(), messageId, hours });
+  private age(host: CodexHost, { id, words }: Sent, hours: number): void {
+    const ms = hours * HOUR_MS;
+    const all = new Map<string, string>();
+    for (const { path } of host.rollouts()) {
+      const { conversation, digests } = agedRows(readFileSync(path, "utf8"), words, ms);
+      if (digests.size === 0) continue;
+      writeFileSync(path, conversation);
+      for (const [old, now] of digests) all.set(old, now);
+    }
+    const records = readFileSync(host.recordsPath, "utf8");
+    const older = agedRecords(records, id, all, ms);
+    assert(all.size > 0 && older !== records, "The person's message has no row or no record");
+    writeFileSync(host.recordsPath, older);
+    record(join(host.dir, "aged-records.jsonl"), { at: Date.now(), messageId: id, hours });
   }
   private async laterAttempts(host: CodexHost): Promise<void> {
     const early = await this.handled(host, marker("retry-at-71h"), "person");
     const late = await this.handled(host, marker("retry-at-73h"), "person");
     const own = await this.handled(host, marker("retry-under-its-own-key"), "person");
     await host.kill();
-    this.age(host, early.id, 71);
-    this.age(host, late.id, 73);
+    this.age(host, early, 71);
+    this.age(host, late, 73);
     await host.resume();
     const frames: { frame: string; words: string; expected: number }[] = [];
     for (const [{ id, words, delivery }, expected] of [
@@ -580,6 +573,30 @@ export class CodexScenarios {
     });
     await host.capture("outage-line");
   }
+  private recordsOf(host: CodexHost): RecordsHost {
+    return {
+      relay: this.relay,
+      id: host.id,
+      dir: host.dir,
+      recordsFile: host.recordsPath,
+      tag: marker,
+      handle: (label) => this.handled(host, marker(label)),
+      rows: async () => host.shown("").map(({ text }) => text),
+      queued: () => host.waitingItems(),
+      agentReads: async () => {
+        await this.busyWithTool(host, 1);
+        await host.idle();
+      },
+      asked: async (asked) => host.events().filter(({ operation }) => operation === asked).length,
+      silence: (operation) =>
+        operation === undefined ? host.clearControl() : host.control(operation, "unavailable"),
+      askToFollow: (topic) => host.prompt(`HOST-RECORDS-FOLLOW:${topic}`, false),
+      follows: async (topic) => (await host.interests()).includes(topic),
+      stop: () => host.kill(),
+      start: () => host.resume(false),
+      capture: (label) => host.capture(label),
+    };
+  }
   private async sideQuestion(host: CodexHost): Promise<void> {
     const asked = (id: string) =>
       this.model.requests.filter(({ latest }) => latest.includes(`HOST-RECORDS-SIDE:${id}`)).length;
@@ -664,6 +681,12 @@ export class CodexScenarios {
         case "outage/after-exposure":
           await this.outage(await this.started(dir), "confirmRow");
           break;
+        case "outage/records-silent":
+          await silentRecords(this.recordsOf(await this.started(dir)));
+          break;
+        case "outage/records-damaged":
+          await damagedRecords(this.recordsOf(await this.started(dir)));
+          break;
         case "conformance/effect-before-record":
           await this.crash(await this.started(dir), "after-confirmRow");
           break;
@@ -691,6 +714,14 @@ export class CodexScenarios {
           await this.crash(host, "after-confirmRow", "person", "hook");
           break;
         }
+        case "handled/topic-message": {
+          const host = await this.started(dir);
+          const topic = `notifications.team.host-records-kinds-${randomUUID()}`;
+          await host.follow(topic);
+          for (const operation of ["findRow", "after-confirmRow", "after-append"] as const)
+            await this.crash(host, operation, "card", "queue", "", topic);
+          break;
+        }
         case "handled/spilled-message": {
           const host = await this.started(dir);
           const long = Array.from({ length: 5 }, () => "long words ".repeat(2_200)).join("\n\n");
@@ -716,6 +747,10 @@ export class CodexScenarios {
           break;
         case "handled/source-collisions":
           await this.collisions(await this.started(dir));
+          break;
+        case "handled/answer-not-taken":
+        case "handled/answer-waits":
+          await runAnswers(schedule.name, codexSessions(this), ["question"], dir);
           break;
         case "handled/later-attempts":
           await this.laterAttempts(await this.started(dir));
@@ -806,7 +841,14 @@ export class CodexScenarios {
     }
   }
   async close(): Promise<void> {
-    for (const host of this.hosts.splice(0).reverse()) await host.dispose();
+    const failures: unknown[] = [];
+    for (const host of this.hosts.splice(0).reverse())
+      await host.dispose().catch((error) => failures.push(error));
+    if (failures.length > 0)
+      throw new AggregateError(
+        failures,
+        `Stopping the hosts failed: ${failures.map(String).join("; ")}`
+      );
   }
   stop(): void {
     this.model.stop();

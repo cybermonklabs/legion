@@ -207,6 +207,17 @@ export class Relay {
   messageThread(messageId: string): Promise<Json> {
     return this.get(this.rig.dispatch, `/api/v1/messages/${messageId}`, true);
   }
+  /** What Dispatch says became of a person's command, as the session's answers show it, or `undefined` for other messages. */
+  async commandOutcome(session: string, messageId: string): Promise<string | undefined> {
+    const { items } = await this.get(
+      this.rig.dispatch,
+      `/api/v1/agents/${session}/answers?command_outcomes=true`,
+      true
+    );
+    const item = items.find(({ id }: Json) => id === messageId);
+    assert(item, `Dispatch does not list message ${messageId} among the answers of ${session}`);
+    return item.command_outcome;
+  }
   interrupt(session: string, turnId: string): Promise<Json> {
     return this.post(
       this.rig.dispatch,
@@ -299,6 +310,16 @@ export class Relay {
     return until("the direct relay frame to reach the host", () =>
       this.deliveries.slice(floor).find((row) => row.reply === reply)
     );
+  }
+  /** Sends a delivery to its session once more, at its own place in the stream, as the listener does without an answer. */
+  redeliver(delivery: Json): Promise<Json> {
+    const header = (name: string): string => [delivery.headers[name]].flat()[0];
+    return this.deliverDirectly(delivery.session, delivery.data, {
+      subject: header("Envoy-Subject"),
+      streamId: header("Envoy-Stream-Id"),
+      streamSeq: Number(header("Envoy-Stream-Seq")),
+      storedAt: header("Envoy-Stored-At"),
+    });
   }
   async replay(delivery: Json, target = delivery.session): Promise<Json> {
     const ack = await this.connection
@@ -429,6 +450,18 @@ export class Relay {
   }
   answers(delivery: Json): Json[] {
     return this.replies.filter((row) => row.subject === delivery.reply);
+  }
+  /** A copy of the message since `floor` that its session answered with `done`, if there is one. */
+  answered(session: string, words: string, floor = 0): Json | undefined {
+    if (this.failure) throw this.failure;
+    return this.deliveries
+      .slice(floor)
+      .find(
+        (row) =>
+          row.session === session &&
+          row.data.includes(words) &&
+          this.answers(row).some(({ data }) => data === "done")
+      );
   }
   async done(delivery: Json): Promise<Json> {
     return until(

@@ -13,7 +13,7 @@ export interface UnreadLossesOptions {
 }
 
 const FURTHER_LOSSES =
-  "More messages can be lost in the same way until this session takes its next one.";
+  "More messages can be lost in the same way until this session takes its next one or starts again after a stop.";
 
 export async function unreadLosses(options: UnreadLossesOptions): Promise<void> {
   const { relay, session, stackCommand, leave, comeBack, handle, told } = options;

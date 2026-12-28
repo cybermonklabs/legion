@@ -17,6 +17,7 @@ NATS, two listeners, a development identity issuer and scratch Dispatch run unde
 The listener is built with a two-second cycle in place of one minute (`presenceIntervalBuild`), so that its expiry walk keeps ahead of the mail that a schedule lets expire.
 Pi or Codex selection also starts the loopback fixture broker and configures broker verification.
 Codex selection adds NATS auth-callout keys and `calloutd`; no-auth proof peers remain separate from token-authenticated sessions.
+Dispatch also accepts calls signed for its port at `127.0.0.2` to `127.0.0.32`, where a schedule can put a [route](host-records-dispatch-gate.md) before it.
 Bind and advertised host settings expose only the required forwarding endpoints for pod runs.
 The helper atomically publishes service URLs, private DSN file paths, executable paths and broker/monitor locations in `<work>/rig.json`.
 The session and Dispatch DSN files contain `postgres://` URLs, which the TypeScript readers, Oh My Pi and pod launcher parse as URLs.

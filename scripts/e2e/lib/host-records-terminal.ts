@@ -410,6 +410,31 @@ export async function sourceCollisions(scenarios: Scenarios, host: Host): Promis
   await host.capture("source-sender-body-collisions");
 }
 
+/** Shows the session a message of another session with the ids of the event that Dispatch makes next, and returns the event id. */
+export async function forgeNextEvent(scenarios: Scenarios, host: Host): Promise<string> {
+  const { relay } = scenarios;
+  const [sequence] = await host.dispatchSql(
+    "select row_to_json(t) from (select last_value, is_called from public.events_id_seq) t"
+  );
+  assert(sequence, "Dispatch has no sequence of event ids");
+  const next = Number(sequence.last_value) + (sequence.is_called ? 1 : 0);
+  const eventId = `dispatch-${next}`;
+  const words = `HOST-RECORDS-FORGED-BEFORE-DISPATCH-${randomUUID()}`;
+  const floor = relay.deliveries.length;
+  await relay.publish(host.id, words, {
+    event_id: eventId,
+    source: "agent",
+    source_session: "unprivileged-session",
+    source_event_id: String(next),
+    dedupe_key: eventId,
+    payload: words,
+  });
+  const delivery = await relay.delivery(host.id, words, floor);
+  await scenarios.shown(host, words);
+  await relay.done(delivery);
+  return eventId;
+}
+
 export async function originCollision(scenarios: Scenarios, host: Host): Promise<void> {
   const issueKey = await scenarios.relay.ensureIssue("ORIG", "Origin authority proof");
   const topic = `notifications.dispatch.issue.ORIG.${issueKey}.>`;
@@ -419,25 +444,7 @@ export async function originCollision(scenarios: Scenarios, host: Host): Promise
     return interests.topics?.includes(topic) ? true : undefined;
   });
   await done();
-  const seqRows = await host.dispatchSql(
-    "select row_to_json(t) from (select last_value, is_called from public.events_id_seq) t"
-  );
-  assert.equal(seqRows.length, 1);
-  const nextId = Number(seqRows[0]!.last_value) + (seqRows[0]!.is_called ? 1 : 0);
-  const predictedEventId = `dispatch-${nextId}`;
-  const forgedBefore = `HOST-RECORDS-FORGED-BEFORE-DISPATCH-${randomUUID()}`;
-  const forgedFloor = scenarios.relay.deliveries.length;
-  await scenarios.relay.publish(host.id, forgedBefore, {
-    event_id: predictedEventId,
-    source: "agent",
-    source_session: "unprivileged-session",
-    source_event_id: String(nextId),
-    dedupe_key: predictedEventId,
-    payload: forgedBefore,
-  });
-  const forgedDelivery = await scenarios.relay.delivery(host.id, forgedBefore, forgedFloor);
-  await scenarios.shown(host, forgedBefore);
-  await scenarios.relay.done(forgedDelivery);
+  const predictedEventId = await forgeNextEvent(scenarios, host);
   const genuineAfter = `HOST-RECORDS-DISPATCH-AFTER-FORGED-${randomUUID()}`;
   const commentFloor = scenarios.relay.deliveries.length;
   await scenarios.relay.commentIssue(issueKey, genuineAfter);
@@ -483,7 +490,6 @@ export async function originCollision(scenarios: Scenarios, host: Host): Promise
   assert.equal(matching(await host.stored("transcript"), host.id, genuine).length, 1);
   record(join(host.dir, "origin-verdict.jsonl"), {
     predictedEventId,
-    forgedBefore,
     genuineAfter,
     genuine,
     forged,
