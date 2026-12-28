@@ -123,7 +123,7 @@ func processes() []process {
 				"DISPATCH_TEST_RECONCILE_AT_START":    "1",
 				"DISPATCH_TEST_REDELIVERY_INTERVAL":   "10s",
 			},
-			events: []event{reconnect, ciVerificationRead, issueOutbox, roleRoutedOutbox},
+			events: []event{reconnect, ciVerificationRead, issueOutbox},
 			durables: []string{
 				notifications + consumernames.DispatchDeliveryDurable,
 				notifications + consumernames.DispatchJobDurable,
