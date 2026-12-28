@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: legion-fill-11527-web-af70243b5b0fbdfcd19b507e9f55faee5b16c5ac
+  group: legion-fill-11527-web-595324e50a363f5fd18be64142b09ab232440a31
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +33,7 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: af70243b5b0fbdfcd19b507e9f55faee5b16c5ac
+          ref: 595324e50a363f5fd18be64142b09ab232440a31
           # The full worktree needs the head's blobs before it can run CI.
           fetch-depth: 1
           persist-credentials: false
@@ -42,10 +42,10 @@ jobs:
         run: |
           set -euo pipefail
           head=$(git rev-parse HEAD)
-          [[ "$head" == af70243b5b0fbdfcd19b507e9f55faee5b16c5ac ]]
+          [[ "$head" == 595324e50a363f5fd18be64142b09ab232440a31 ]]
           git -c protocol.version=2 fetch --no-tags --unshallow --filter=blob:none origin "$head"
-          base=338b7dd32838a3d6cf0d140e1f48f4f53e27deb9
-          git merge-base --is-ancestor 338b7dd32838a3d6cf0d140e1f48f4f53e27deb9 "$head"
+          base=38af4c32e746f64454bcfed46af4cd36e4c84bf0
+          git merge-base --is-ancestor 38af4c32e746f64454bcfed46af4cd36e4c84bf0 "$head"
           git update-ref refs/remotes/origin/main "$base"
           {
             printf 'LEGION_BASE_SHA=%s\n' "$base"
@@ -89,7 +89,6 @@ jobs:
       - name: Select affected targets with bazel-diff
         run: |
           set -euo pipefail
-          git -c protocol.version=2 fetch --no-tags --filter=blob:none origin 3226bcd877a9975c81a79d4400fc043a2451a2e7
           scratch=$(mktemp -d "$RUNNER_TEMP/bazel-diff.XXXXXXXX")
           base_tree=$scratch/base
           # The runner discards this worktree and its output base after the job.
@@ -98,12 +97,12 @@ jobs:
           # Bazel's graph does not see these, and a change to one changes how every target builds or
           # every test runs (.github/scripts/ci-selection-inputs.py names them). A failed read fails
           # the step rather than selecting less.
-          shared=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" shared "3226bcd877a9975c81a79d4400fc043a2451a2e7" "$TESTED_SHA")
+          shared=$(python3 "$GITHUB_WORKSPACE/.github/scripts/ci-selection-inputs.py" shared "$LEGION_BASE_SHA" "$TESTED_SHA")
           if [[ -n "${LEGION_SELECT_ALL:-}" ]]; then
             printf 'No comparison base whose run passed (%s); select all targets.\n' "$LEGION_SELECT_ALL"
             printf '//...\n' > "$selected"
-          elif ! git cat-file -e "3226bcd877a9975c81a79d4400fc043a2451a2e7:MODULE.bazel" ||
-             [[ $(git show "3226bcd877a9975c81a79d4400fc043a2451a2e7:.bazelversion") != "$(<.bazelversion)" ]]; then
+          elif ! git cat-file -e "$LEGION_BASE_SHA:MODULE.bazel" ||
+             [[ $(git show "$LEGION_BASE_SHA:.bazelversion") != "$(<.bazelversion)" ]]; then
             echo 'Bazel-diff cannot compare these workspaces with the same Bazel; select all targets.'
             printf '//...\n' > "$selected"
           elif [[ "$shared" == '//...' ]]; then
@@ -113,7 +112,7 @@ jobs:
             printf 'A shared input of every target changed (%s); select all targets.\n' "$(paste -sd ' ' <<< "$shared")"
             printf '//...\n' > "$selected"
           else
-            git worktree add --quiet --detach "$base_tree" "3226bcd877a9975c81a79d4400fc043a2451a2e7"
+            git worktree add --quiet --detach "$base_tree" "$LEGION_BASE_SHA"
             bazel_bin=${BAZEL:-$(command -v bazel)}
             bazel-diff generate-hashes --workspacePath "$base_tree" --bazelPath "$bazel_bin" \
               --bazelStartupOptions=--batch --bazelStartupOptions="--output_base=$scratch/base-output" \
@@ -342,7 +341,7 @@ jobs:
           # processors that the test's time limit counts on, so what the small tests need is built before
           # them. The other runs build first, because the merge bot reads the failed targets of a staging
           # run from one of the two event files. The merge train runs this step with no event name.
-          phases=(test-build test build)
+          phases=(build test)
           keep_going=1
           result=0
           for phase in "${phases[@]}"; do
@@ -595,7 +594,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         env:
-          CI_TEST_HEAD: af70243b5b0fbdfcd19b507e9f55faee5b16c5ac
+          CI_TEST_HEAD: 595324e50a363f5fd18be64142b09ab232440a31
         run: |
           if [[ -f "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" ]]; then
             bash "$GITHUB_WORKSPACE/.github/scripts/ci-build-and-test.sh" record github-actions "$GITHUB_REPOSITORY/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$GITHUB_JOB"
