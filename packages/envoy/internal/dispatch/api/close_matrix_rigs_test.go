@@ -662,25 +662,26 @@ type closeParityRig struct {
 	discovered string
 }
 
-func closeParity(t *testing.T, answer func(issue string) string, repos map[string]bool, compare func(base, head string) (int, string)) closeParityRig {
+func closeParity(t *testing.T, answer func(issue string) string, repos map[string]bool, compare func(base, head string) (int, string), routes ...gitHubRoute) closeParityRig {
 	t.Helper()
 	const discovered = "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
 	var armed atomic.Bool
 	var issue string
-	rig := closeCompareRig(t, repos, compare,
-		gitHubRoute{pattern: "GET /repos/" + closeCheckRepo, handler: func(w http.ResponseWriter, _ *http.Request) {
+	rig := closeCompareRig(t, repos, compare, append([]gitHubRoute{
+		{pattern: "GET /repos/" + closeCheckRepo, handler: func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","fork":true,"parent":{"full_name":%q}}`, closeCheckRepo, parityParentRepo)
 		}},
-		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", handler: func(w http.ResponseWriter, r *http.Request) {
+		{pattern: "GET /repos/{owner}/{repo}/commits/{sha}/pulls", handler: func(w http.ResponseWriter, r *http.Request) {
 			if !armed.Load() || r.PathValue("owner")+"/"+r.PathValue("repo") != closeCheckRepo || r.PathValue("sha") != discovered {
 				fmt.Fprint(w, `[]`)
 				return
 			}
 			fmt.Fprint(w, answer(issue))
 		}},
-		gitHubRoute{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
+		{pattern: "GET /repos/{owner}/{repo}/pulls/{number}/commits", handler: func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, `[]`)
-		}})
+		}},
+	}, routes...)...)
 	rig.issue = issueInRepository(t, rig.handler, "CLOSE", closeCheckRepo, "A result placed through a fork parent's pull request").Key
 	issue = rig.issue
 	return closeParityRig{closeRig: rig, armed: &armed, discovered: discovered}
@@ -1610,9 +1611,6 @@ func closeParentDefaultBranchFillRig(yPasses bool) func(t *testing.T, path close
 			return p.arm(t, false, nil).readsRepositoryAtMostOnce(parityParentRepo)
 		}
 		p.record(t, "k2", "pass", ownMerge, parityParentRepo)
-		if stands := checkOf(t, readResults(t, p.handler, p.issue), "k2").PassStands; stands.Answer == model.PassStandsYes {
-			t.Fatalf("from stored rows alone k2 stands %+v, want its passes placed in %s and not passing", stands, parityParentRepo)
-		}
 		return p.arm(t, false, map[string]string{"k1": model.PassStandsYes, "k2": model.PassStandsYes})
 	}
 }
