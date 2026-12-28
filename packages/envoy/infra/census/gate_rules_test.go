@@ -155,6 +155,8 @@ func TestGateJudgesGivenOutputForThisRunAlone(t *testing.T) {
 		return output
 	}
 	reading := encode(run, Success(fixtureReading(t)))
+	noServers := fixtureReading(t)
+	noServers.Servers = []ServerReading{}
 	for _, row := range []struct {
 		name, output string
 		kinds        []string
@@ -163,6 +165,7 @@ func TestGateJudgesGivenOutputForThisRunAlone(t *testing.T) {
 	}{
 		{"this run's reading", reading, nil, "", ""},
 		{"this run's reading with a dropped kind still open", reading, []string{"daemon"}, ReasonClosedRecent, "9007199254740993"},
+		{"a reading of no server", encode(run, Success(noServers)), nil, ReasonServerMissing, "census has no declared server observations"},
 		{"no output", "", nil, ReasonCensusOutput, "censusOutput is required for source=output"},
 		{"not JSON", "not JSON", nil, ReasonCensusOutput, "censusOutput is not a valid census envelope"},
 		{"another run", encode(Provenance{RunID: "9007199254740992", Attempt: run.Attempt, Commit: run.Commit}, Success(fixtureReading(t))), nil, ReasonCensusOutput, "censusOutput runId does not match this update"},
