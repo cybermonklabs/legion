@@ -94,6 +94,8 @@ func TypeSecret(name, owner, tier, secretType, value string) memory.Secret {
 	case policy.TypeGoogleServiceAccount, policy.TypeAnthropicFederation:
 		secret.Tags[policy.TagRequesters] = owner
 		secret.Tags[policy.TagMaxGrant] = FixtureMaxGrant
+	case policy.TypeGoogleSession:
+		secret.Tags[policy.TagMaxGrant] = FixtureMaxGrant
 	case policy.TypeUserData:
 		secret.Tags[policy.TagRequesters] = owner
 	}
@@ -129,6 +131,8 @@ func TypeValue(secretType string) string {
 		fields["service_account_id"], fields["service_account"] = "svac_01exampletarget", "robot-1@acme-deployment.iam.gserviceaccount.com"
 	case policy.TypeSlackLogin:
 		return `{"client_id":"c","token_url":"https://slack.com/api/oauth.v2.user.access","refresh_token":"xoxe-1-fixture"}`
+	case policy.TypeGoogleSession:
+		return `{"kms_key_version":"` + FixtureGoogleSessionKeyVersion + `","issuer":"https://issuer.example.com","audience":"https://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/sessions/providers/broker","kid":"sessions-1","accounts":{"fleet":["dev-box-acme-dev"]}}`
 	case policy.TypeUserData:
 		fields["service_account"], fields["bucket"], fields["domain"] = "robot-1@acme-deployment.iam.gserviceaccount.com", "acme-user-data", "example.com"
 	default:
@@ -143,6 +147,8 @@ func TypeValue(secretType string) string {
 
 // FixtureKMSKeyVersion is the Cloud KMS key version TypeValue's github-app-kms value names.
 const FixtureKMSKeyVersion = "projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/widgets-app/cryptoKeyVersions/1"
+
+const FixtureGoogleSessionKeyVersion = "projects/acme/locations/global/keyRings/sessions/cryptoKeys/oidc/cryptoKeyVersions/1"
 
 // GitHubInstallationsValue is a github-installations value as a minter outside the broker writes
 // one, at shapeVersion 1: for each account FixtureGitHubOwners names, acme and ada, its

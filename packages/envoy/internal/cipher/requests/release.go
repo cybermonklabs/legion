@@ -52,7 +52,8 @@ const MintMessage = "broker: a token was minted for a call"
 // App's id, which a github-app or github-app-kms secret's stored value names (app_id); the account,
 // which is the service account a google-service-account, anthropic-federation or userdata token
 // is minted as (the stored value's service_account, which must match the deployment's binding of
-// the secret), or the one GitHub account a scope of one account mints for; and the
+// the secret), the account slug a google-session assertion names (googleSessionRuntime), or the one
+// GitHub account a scope of one account mints for; and the
 // repositories and permissions of the GitHub scope the mint asked for (gitHubScope), the request's
 // target's where it named one. A scope whose value is githubname.ValueApp gives no account,
 // repository or permission: the App's JSON Web Token has none, whatever the profile names. None of
@@ -72,7 +73,7 @@ type mintedFrom struct {
 // whole already, so a field it lacks names nothing. A scope whose value is githubname.ValueApp
 // leaves the account, repositories and permissions empty, since the JSON Web Token it mints has
 // none.
-func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFrom {
+func mintedFromOf(request secrets.MintRequest, scope *secrets.GitHubScope) mintedFrom {
 	var from mintedFrom
 	if scope != nil && scope.Value != githubname.ValueApp {
 		from.repositories, from.permissions = scope.Repositories, scope.Permissions
@@ -85,12 +86,14 @@ func mintedFromOf(secretType, value string, scope *secrets.GitHubScope) mintedFr
 		ServiceAccount string `json:"service_account"`
 	}
 	switch {
-	case policy.ActsAsGitHubApp(secretType):
-		if json.Unmarshal([]byte(value), &named) == nil {
+	case policy.ActsAsGitHubApp(request.Type):
+		if json.Unmarshal([]byte(request.Value), &named) == nil {
 			from.app = named.AppID
 		}
-	case secretType == policy.TypeGoogleServiceAccount || secretType == policy.TypeAnthropicFederation || secretType == policy.TypeUserData:
-		if json.Unmarshal([]byte(value), &named) == nil {
+	case request.Type == policy.TypeGoogleSession:
+		from.account = request.Runtime
+	case request.Type == policy.TypeGoogleServiceAccount || request.Type == policy.TypeAnthropicFederation || request.Type == policy.TypeUserData:
+		if json.Unmarshal([]byte(request.Value), &named) == nil {
 			from.account = named.ServiceAccount
 		}
 	}
@@ -315,7 +318,6 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		}
 	}()
 	rules := checked.set.ProxyRules()
-	person := m.releasePerson(checked.enr)
 	for _, g := range checked.granted {
 		// The name's binding, nil for a name whose secret's proxy tag names no kind. Every kind
 		// binds at least one host (proxyrules.Validate), so a binding is a name the airlock holds
@@ -353,7 +355,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 			}
 		}
 		if entry != nil && !want.airlockOnly {
-			released, handled, err := m.airlockSlots(ctx, grantID, checked, g, served, entry.Way, person)
+			released, handled, err := m.airlockSlots(ctx, grantID, checked, g, served, entry.Way)
 			if handled {
 				// Held for the give-back first: a check's value whose split failed is answered
 				// with that failure, and goes back with every value before it.
@@ -364,7 +366,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 				continue
 			}
 		}
-		minted, from, err := m.readValue(ctx, grantID, checked.enrollmentID, g, served, entry != nil, person)
+		minted, from, err := m.readValue(ctx, grantID, checked, g, served, entry != nil)
 		if err != nil {
 			return nil, err
 		}
