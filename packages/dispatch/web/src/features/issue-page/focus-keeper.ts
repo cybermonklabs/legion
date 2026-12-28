@@ -315,7 +315,7 @@ export function useFocusKeeper(
         heard = [];
         return;
       }
-      waiting ??= window.setTimeout(move, 0);
+      waiting ??= window.setTimeout(move, 1000);
     };
     const move = () => {
       waiting = undefined;
