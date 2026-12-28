@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,7 +57,7 @@ func owedReason(owing reconcile.Owing) string {
 		return owedLaneKey
 	case reconcile.OwedHeldUpdate:
 		return owedHeldUpdate
-	case reconcile.OwedWithheld:
+	case reconcile.OwedWithheld, reconcile.OwedAwaited:
 		return owedWaiting
 	case reconcile.OwedStoreUnmade:
 		return owedTopologyJob
@@ -104,9 +105,22 @@ type jobHold struct {
 
 type outcome struct {
 	refused []refusedEntry
+	// awaited are the owed differences of a row a later run can apply unaided. The record lists them
+	// as refused too, so that the hold is not lifted before that run, and they fail no run.
+	awaited []refusedEntry
+	// barred are the refused enables, which fail a run under the hold too.
+	barred  []refusedEntry
 	missing []*reconcile.MissingBucket
 	owed    []owedEntry
 	failure []error
+}
+
+func refusedEntryOf(difference reconcile.Difference) refusedEntry {
+	hub, row := difference.Deployed, difference.Declared
+	if difference.Field == "" {
+		hub, row = "absent", "declared"
+	}
+	return refusedEntry{Store: difference.Stream, Consumer: difference.Consumer, Field: difference.Field, Hub: hub, Row: row}
 }
 
 func outcomeOf(changes []reconcile.Change, err error) outcome {
@@ -121,6 +135,10 @@ func outcomeOf(changes []reconcile.Change, err error) outcome {
 			continue
 		}
 		o.owed = append(o.owed, owedEntry{Store: change.Stream, Consumer: change.Consumer, Field: change.Field, Reason: reason})
+		if change.Owing == reconcile.OwedAwaited {
+			o.awaited = append(o.awaited, refusedEntryOf(reconcile.Difference{Stream: change.Stream, Consumer: change.Consumer,
+				Field: change.Field, Declared: change.To, Deployed: change.From}))
+		}
 	}
 	var walk func(error)
 	walk = func(err error) {
@@ -135,11 +153,11 @@ func outcomeOf(changes []reconcile.Change, err error) outcome {
 		var missing *reconcile.MissingBucket
 		switch {
 		case errors.As(err, &refusal):
-			hub, row := refusal.Deployed, refusal.Declared
-			if refusal.Field == "" {
-				hub, row = "absent", "declared"
+			if refusal.Enable {
+				o.barred = append(o.barred, refusedEntryOf(refusal.Difference))
+			} else {
+				o.refused = append(o.refused, refusedEntryOf(refusal.Difference))
 			}
-			o.refused = append(o.refused, refusedEntry{Store: refusal.Stream, Consumer: refusal.Consumer, Field: refusal.Field, Hub: hub, Row: row})
 		case errors.As(err, &room):
 			fields := make([]string, 0, len(room.Changes))
 			for _, change := range room.Changes {
@@ -162,14 +180,21 @@ func outcomeOf(changes []reconcile.Change, err error) outcome {
 	return o
 }
 
+func (o outcome) differences() []refusedEntry { return slices.Concat(o.refused, o.awaited, o.barred) }
+
 func (o outcome) result() string {
 	switch {
 	case len(o.failure) > 0:
 		return resultFailed
-	case len(o.refused) > 0 || len(o.missing) > 0:
+	case len(o.differences()) > 0 || len(o.missing) > 0:
 		return resultRefused
 	}
 	return resultPassed
+}
+
+// fails is whether the run exits 1: the hold excuses the differences it refuses, and nothing else.
+func (o outcome) fails(hold bool) bool {
+	return len(o.failure)+len(o.missing)+len(o.barred) > 0 || len(o.refused) > 0 && !hold
 }
 
 func compactJSON(value any) string {
@@ -200,8 +225,9 @@ func startData(data map[string]string, runID, digest string, hold *jobHold) map[
 func endData(data map[string]string, o outcome) map[string]string {
 	data = maps.Clone(data)
 	data[resultKey] = o.result()
-	refused := make([]any, 0, len(o.refused)+len(o.missing))
-	for _, entry := range o.refused {
+	differences := o.differences()
+	refused := make([]any, 0, len(differences)+len(o.missing))
+	for _, entry := range differences {
 		refused = append(refused, entry)
 	}
 	for _, missing := range o.missing {

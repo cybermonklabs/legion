@@ -31,16 +31,12 @@ func AddedCaptures(ctx context.Context, conn Requester, stores []topology.Store,
 		}
 		var subjects []string
 		switch {
-		case !found && store.Unresolved():
-		case !found && store.Reserved:
-			if options.Hold && options.BeforeCut {
-				subjects = store.CreateConfig().Subjects
-			}
+		case !found && store.Unresolved(), !options.enables(store, found):
 		case !found:
 			if !store.Copied {
 				subjects = store.CreateConfig().Subjects
 			}
-		case !store.Reserved || !options.Hold:
+		default:
 			deployed, err := legacyConfig[nats.StreamConfig](held)
 			if err != nil {
 				return added, fmt.Errorf("read %s: %w", named(name, ""), err)

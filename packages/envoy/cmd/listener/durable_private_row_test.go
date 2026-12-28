@@ -12,11 +12,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func TestADurableMessageOnAPrivateSubjectAStoredRowNamesReachesNoOtherSession(t *testing.T) {
 	t.Parallel()
+	provisionedNotifications(t, testnats.URL(t), 64<<20)
 	rig := newRelayRig(t)
+	requireTheStepsStream(t, rig.harness.client)
 	const (
 		sessionID = "ses_durable_forged_pub"
 		victim    = "ses_durable_forged_priv"

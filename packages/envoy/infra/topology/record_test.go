@@ -255,6 +255,21 @@ func TestTheRecordHoldsTheAgreedForm(t *testing.T) {
 	}, withheld.owed)
 	require.True(t, liftable(withheld, digest), "a record whose one gap is a withheld row holds the lift")
 
+	awaited, err := readAgreedRecord(command.WrittenRecord(runID, digest, "reserved", nil, []reconcile.Change{
+		{Stream: topology.Stream, Owed: "it waits", Owing: reconcile.OwedAwaited},
+		{Stream: topology.Stream, Consumer: topology.ClickHouseNotificationsDurable, Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
+		{Stream: topology.ControlStream, Field: "subjects", From: "a", To: "a b", Owed: "it waits", Owing: reconcile.OwedAwaited},
+	}, &reconcile.Refusal{Difference: reconcile.Difference{Stream: topology.MailboxStream}, Reason: "a fault", Enable: true}))
+	require.NoError(t, err)
+	require.Equal(t, "refused", awaited.result)
+	require.Equal(t, append(slices.Clone(withheld.owed), map[string]string{"store": "ENVOY_CONTROL", "field": "subjects", "reason": "waiting for the auth service"}), awaited.owed)
+	require.Equal(t, []map[string]string{
+		{"store": "ENVOY_NOTIFICATIONS", "consumer": "", "field": "", "hub": "absent", "row": "declared"},
+		{"store": "ENVOY_CONTROL", "consumer": "", "field": "subjects", "hub": "a", "row": "a b"},
+		{"store": "ENVOY_MAILBOXES", "consumer": "", "field": "", "hub": "absent", "row": "declared"},
+	}, awaited.refused)
+	require.False(t, liftable(awaited, digest), "a record with an awaited row lifts the hold")
+
 	t.Run("control: a digest with its algorithm's prefix", func(t *testing.T) {
 		prefixed := maps.Clone(passedData)
 		prefixed["digest"] = "sha256:" + digest

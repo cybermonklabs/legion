@@ -72,13 +72,13 @@ func familyLines(format string, families []string) []string {
 }
 
 // Under the hold, before the stack's cut, apply makes nothing of ENVOY_NOTIFICATIONS, which the hub
-// lacks, while its create captures protected families: it prints the stream owed to the auth
-// service, naming each family, and its declared consumer owed to the topology Job, exits 0, and
-// records them owed and nothing refused. It does so whatever deny-check finds: with no fault to find,
-// with a static user that deny-check refuses, and with an input unset that it refuses, and it
-// reads neither the static users nor the layout's record. The breaks it catches are a protected
-// capture made, a withheld stream that exits 1 or is recorded as refused, and a judgment of
-// deny-check's that changes apply.
+// lacks, while its create captures protected families and no login level is known: it prints the
+// stream owed to the auth service, naming each family, and its declared consumer owed to the
+// topology Job, exits 0 without a wait, and records them owed and nothing refused. It does so
+// whatever deny-check finds: with no fault to find, with a static user that deny-check refuses, and
+// with an input unset that it refuses, and it reads neither the static users nor the layout's
+// record. The breaks it catches are a protected capture made, a withheld stream that exits 1 or is
+// recorded as refused, a wait on a clustered hub, and a judgment of deny-check's that changes apply.
 func applyWithholdsProtectedCaptures(t *testing.T, h *commandHub) {
 	h.delete(t, topology.Stream)
 	for _, row := range []struct {
@@ -86,9 +86,9 @@ func applyWithholdsProtectedCaptures(t *testing.T, h *commandHub) {
 		fixture command.Fixture
 		unset   string
 	}{
-		{"no fault to find", denyFixture(), ""},
-		{"a static user that can publish on one family", denyFixture(barrierPublisher()), ""},
-		{"an unset layout input", denyFixture(), "ENVOY_TOPOLOGY_ACCOUNTS_BLOCK"},
+		{"no fault to find", levelFixture(t, command.Levels{}), ""},
+		{"a static user that can publish on one family", levelFixture(t, command.Levels{}, barrierPublisher()), ""},
+		{"an unset layout input", levelFixture(t, command.Levels{}), "ENVOY_TOPOLOGY_ACCOUNTS_BLOCK"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			denyInput(t, "reserved")

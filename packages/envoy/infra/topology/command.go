@@ -134,6 +134,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 type surroundings struct {
 	clock     waitClock
+	levels    loginLevels
 	configMap func(configMapName) configMaps
 }
 
@@ -226,7 +227,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 		}
 	}
 	var pod podInput
-	if word != "check" {
+	if word != "check" || around.levels.known() {
 		if pod, err = readPodInput(os.LookupEnv); err != nil {
 			return usage(err.Error())
 		}
@@ -268,13 +269,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	switch word {
 	case "apply":
 		applying := applyRun{program: program, stdout: stdout, stderr: stderr, clock: c, placementWait: *placementWait,
-			stores: stores, pod: pod, configMap: around.configMap}
+			stores: stores, pod: pod, levels: around.levels, configMap: around.configMap}
 		return applying.run(work, conn, probed)
 	case "deny-check":
 		return denyCheckRun{program: program, stdout: stdout, stderr: stderr, stores: stores, pod: pod,
-			configMap: around.configMap}.run(work, conn)
+			levels: around.levels, configMap: around.configMap}.run(work, conn)
 	}
-	differences, err := reconcile.Check(work, conn, stores, withheldFamilies)
+	differences, err := reconcile.Check(work, conn, stores, newCaptureJudge(around.levels, pod, around.configMap).judge)
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
@@ -424,6 +425,10 @@ func applyWhileMomentary(ctx context.Context, c waitClock, stderr io.Writer, bou
 			if !slices.Contains(changes, change) {
 				changes = append(changes, change)
 			}
+		}
+		if len(outcomeOf(nil, err).failure) == 0 {
+			// The run read every store, so what an earlier one owed and this one does not is owed no more.
+			changes = slices.DeleteFunc(changes, func(change reconcile.Change) bool { return change.Owed != "" && !slices.Contains(made, change) })
 		}
 		var unanswered *reconcile.UnansweredWrite
 		if errors.As(err, &unanswered) {

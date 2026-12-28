@@ -21,15 +21,15 @@ import (
 type withholding struct {
 	mu     sync.Mutex
 	asked  [][]string
-	answer func(captures []string) string
+	answer func(captures []string) reconcile.Verdict
 }
 
-func (w *withholding) why(captures []string) string {
+func (w *withholding) why(_ context.Context, captures []string) reconcile.Verdict {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.asked = append(w.asked, captures)
 	if w.answer == nil {
-		return ""
+		return reconcile.Verdict{}
 	}
 	return w.answer(captures)
 }
@@ -204,118 +204,183 @@ func TestApplyMakesNoReservedStreamAfterTheCut(t *testing.T) {
 
 const withheldWhy = "the fixture withholds it"
 
-func withholds(subject string) reconcile.Withholding {
-	return func(captures []string) string {
+func withholds(subject string, outcome reconcile.Outcome) reconcile.Withholding {
+	return func(_ context.Context, captures []string) reconcile.Verdict {
 		if slices.Contains(captures, subject) {
-			return withheldWhy
+			return reconcile.Verdict{Outcome: outcome, Why: withheldWhy}
 		}
-		return ""
+		return reconcile.Verdict{}
 	}
 }
 
+var withheldOutcomes = []struct {
+	name    string
+	outcome reconcile.Outcome
+	owing   reconcile.Owing
+}{
+	{"owed", reconcile.CapturesOwed, reconcile.OwedWithheld},
+	{"awaited", reconcile.CapturesAwaited, reconcile.OwedAwaited},
+	{"refused", reconcile.CapturesRefused, 0},
+}
+
 // Where the captures of a row's absent stream are withheld, Apply makes nothing of that stream under
-// the hold, after the cut and without the hold: it returns the stream owed with the reason, and each
-// of its declared consumers owed as one only the topology Job makes, refuses neither, and makes the
-// next row. Check, asked the same, reports them missing and owed. The breaks it catches are a
-// withheld stream made, one refused as the hold and the cut refuse a reserved stream, and a Check
-// that reports it as a plain difference.
+// the hold, after the cut and without the hold, and makes the next row. Owed and awaited captures
+// return the stream owed with the reason, each by its own kind, and each of its declared consumers
+// owed as one only the topology Job makes, and refuse neither. Refused captures return the stream as
+// a refused enable with the reason where the run would have made it, and leave it to the rule of a
+// reserved stream where the run makes none. Check, asked the same, reports them missing, and owed or
+// refused. The breaks it catches are a withheld stream made, an owed one refused as the hold and the
+// cut refuse a reserved stream, an awaited one no reader can tell from an owed one, a refused one
+// that reads as owed, and a Check that reports any of them as a plain difference.
 func TestApplyOwesAWithheldRowsAbsentStream(t *testing.T) {
 	t.Parallel()
-	for _, options := range []reconcile.Options{{Hold: true, BeforeCut: true}, {Hold: true}, {}} {
-		t.Run(fmt.Sprintf("hold %t before the cut %t", options.Hold, options.BeforeCut), func(t *testing.T) {
-			t.Parallel()
-			s := startServer(t, 1<<30)
-			stores := []topology.Store{reservedRow(), plainRow("PLAIN", 1<<20)}
-			options.Withheld = withholds("reserved.main.>")
-			changes, err := reconcile.Apply(testwait.Context(t), s.api, stores, options)
-			want := []reconcile.Change{
-				{Stream: "RESERVED", Owed: withheldWhy, Owing: reconcile.OwedWithheld},
-				{Stream: "RESERVED", Consumer: "first", Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
-				{Stream: "RESERVED", Consumer: "second", Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
-				{Stream: "PLAIN"},
-			}
-			if err != nil || !slices.Equal(changes, want) {
-				t.Fatalf("apply returned %v (%v), want %v and nothing refused", changes, err, want)
-			}
-			if _, there := s.streamConfig(t, "RESERVED"); there {
-				t.Fatal("apply made the withheld stream")
-			}
-			differences, err := reconcile.Check(testwait.Context(t), s.api, stores, options.Withheld)
-			wantMissing := []reconcile.Difference{
-				{Stream: "RESERVED", Owed: withheldWhy, Owing: reconcile.OwedWithheld},
-				{Stream: "RESERVED", Consumer: "first", Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
-				{Stream: "RESERVED", Consumer: "second", Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
-			}
-			if err != nil || !slices.Equal(differences, wantMissing) {
-				t.Fatalf("Check returned %v (%v), want %v", differences, err, wantMissing)
-			}
-		})
+	for _, withheld := range withheldOutcomes {
+		for _, options := range []reconcile.Options{{Hold: true, BeforeCut: true}, {Hold: true}, {}} {
+			t.Run(fmt.Sprintf("%s, hold %t before the cut %t", withheld.name, options.Hold, options.BeforeCut), func(t *testing.T) {
+				t.Parallel()
+				s := startServer(t, 1<<30)
+				stores := []topology.Store{reservedRow(), plainRow("PLAIN", 1<<20)}
+				options.Withheld = withholds("reserved.main.>", withheld.outcome)
+				unmade := changeKey{"RESERVED", "", ""}
+				consumers := []reconcile.Change{
+					{Stream: "RESERVED", Consumer: "first", Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
+					{Stream: "RESERVED", Consumer: "second", Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
+				}
+				var want []reconcile.Change
+				var wantRefused, wantEnables []changeKey
+				missing := reconcile.Difference{Stream: "RESERVED"}
+				switch {
+				case withheld.outcome != reconcile.CapturesRefused:
+					want = append([]reconcile.Change{{Stream: "RESERVED", Owed: withheldWhy, Owing: withheld.owing}}, consumers...)
+					missing.Owed, missing.Owing = withheldWhy, withheld.owing
+				case options.Hold && options.BeforeCut:
+					want, wantRefused, wantEnables = consumers, []changeKey{unmade}, []changeKey{unmade}
+					missing.Refused = withheldWhy
+				default:
+					if options.Hold {
+						want = []reconcile.Change{{Stream: "RESERVED", Held: true}}
+					}
+					wantRefused = []changeKey{unmade, {"RESERVED", "first", ""}, {"RESERVED", "second", ""}}
+					missing.Refused = withheldWhy
+				}
+				want = append(slices.Clone(want), reconcile.Change{Stream: "PLAIN"})
+
+				changes, err := reconcile.Apply(testwait.Context(t), s.api, stores, options)
+				got := findingsOf(err)
+				if !slices.Equal(changes, want) || !slices.Equal(refusedKeys(got), wantRefused) || !slices.Equal(got.enables, wantEnables) ||
+					len(got.missing)+len(got.rooms)+len(got.other) > 0 {
+					t.Fatalf("apply returned %v (%v), want %v, with %v refused and %v of them as enables", changes, err, want, wantRefused, wantEnables)
+				}
+				if len(wantEnables) > 0 && got.reasons[0] != withheldWhy {
+					t.Fatalf("the refused enable gives the reason %q, want %q", got.reasons[0], withheldWhy)
+				}
+				if _, there := s.streamConfig(t, "RESERVED"); there {
+					t.Fatal("apply made the withheld stream")
+				}
+				differences, err := reconcile.Check(testwait.Context(t), s.api, stores, options.Withheld)
+				wantMissing := []reconcile.Difference{
+					missing,
+					{Stream: "RESERVED", Consumer: "first", Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
+					{Stream: "RESERVED", Consumer: "second", Owed: reconcile.ConsumerOfUnmadeStream, Owing: reconcile.OwedStoreUnmade},
+				}
+				if err != nil || !slices.Equal(differences, wantMissing) {
+					t.Fatalf("Check returned %v (%v), want %v", differences, err, wantMissing)
+				}
+				if !strings.Contains(differences[0].String(), withheldWhy) {
+					t.Fatalf("Check's line %q does not give the reason", differences[0])
+				}
+			})
+		}
 	}
 }
 
 // A standing stream whose row adds a withheld capture is sent no update: Apply keeps its subjects
-// and its lower byte limit, returns the subjects owed with the reason, and raises the next row.
-// Without the hold the byte limit is owed too, since no update sets it; under the hold it is refused,
-// as each other difference of a held row is. Check owes the subjects alone, so a limit that drifts is
-// still reported. A row that adds a capture nothing withholds is updated, and one whose stream holds
-// the withheld capture already is left as it is. The breaks it catches are a capture added by an
-// update, a withheld row that hides another difference from Check, and an unchanged row owed.
+// and its lower byte limit, returns the subjects withheld with the reason, and raises the next row.
+// Without the hold the byte limit is withheld too, since no update sets it; under the hold it is
+// refused, as each other difference of a held row is. Refused captures are a refused enable without
+// the hold, and under it, where the run adds none, refused as any difference of a held row. Check
+// withholds the subjects alone, so a limit that drifts is still reported. A row that adds a capture
+// nothing withholds is updated, and one whose stream holds the withheld capture already is left as
+// it is. The breaks it catches are a capture added by an update, a refused enable that a held run
+// reports for a capture it never adds, a withheld row that hides another difference from Check, and
+// an unchanged row withheld.
 func TestApplySendsNoUpdateOfAWithheldRow(t *testing.T) {
 	t.Parallel()
 	const kept, added = "test.WIDENED.kept.>", "test.WIDENED.added.>"
-	for _, row := range []struct {
-		name     string
-		reserved bool
-	}{{"without the hold", false}, {"under the hold", true}} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			s := startServer(t, 1<<30)
-			widened, plain := plainRow("WIDENED", 4<<20), plainRow("PLAIN", 2<<20)
-			widened.Stream.Subjects, widened.Reserved = []string{kept, added}, row.reserved
-			for _, held := range []topology.Store{plainRow("WIDENED", 1<<20), plainRow("PLAIN", 1<<20)} {
-				if held.Name() == "WIDENED" {
-					held.Stream.Subjects = []string{kept}
+	subjects, limit := changeKey{"WIDENED", "", "subjects"}, changeKey{"WIDENED", "", "max_bytes"}
+	for _, withheld := range withheldOutcomes {
+		for _, reserved := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, a held row %t", withheld.name, reserved), func(t *testing.T) {
+				t.Parallel()
+				s := startServer(t, 1<<30)
+				widened, plain := plainRow("WIDENED", 4<<20), plainRow("PLAIN", 2<<20)
+				widened.Stream.Subjects, widened.Reserved = []string{kept, added}, reserved
+				for _, held := range []topology.Store{plainRow("WIDENED", 1<<20), plainRow("PLAIN", 1<<20)} {
+					if held.Name() == "WIDENED" {
+						held.Stream.Subjects = []string{kept}
+					}
+					if _, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{held}, reconcile.Options{}); err != nil {
+						t.Fatalf("make %s: %v", held.Name(), err)
+					}
 				}
-				if _, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{held}, reconcile.Options{}); err != nil {
-					t.Fatalf("make %s: %v", held.Name(), err)
+				stores := []topology.Store{widened, plain}
+				changes, err := reconcile.Apply(testwait.Context(t), s.api, stores, reconcile.Options{Hold: true, Withheld: withholds(added, withheld.outcome)})
+				wantOwed := map[changeKey]reconcile.Owing{}
+				var wantRefused, wantEnables []changeKey
+				switch refused := withheld.outcome == reconcile.CapturesRefused; {
+				case refused:
+					wantRefused = []changeKey{limit, subjects}
+					if !reserved {
+						wantEnables = wantRefused
+					}
+				case reserved:
+					wantOwed[subjects], wantRefused = withheld.owing, []changeKey{limit}
+				default:
+					wantOwed[subjects], wantOwed[limit] = withheld.owing, withheld.owing
 				}
-			}
-			stores := []topology.Store{widened, plain}
-			changes, err := reconcile.Apply(testwait.Context(t), s.api, stores, reconcile.Options{Hold: true, Withheld: withholds(added)})
-			wantOwed := map[changeKey]reconcile.Owing{{"WIDENED", "", "subjects"}: reconcile.OwedWithheld}
-			var wantRefused []changeKey
-			if row.reserved {
-				wantRefused = []changeKey{{"WIDENED", "", "max_bytes"}}
-			} else {
-				wantOwed[changeKey{"WIDENED", "", "max_bytes"}] = reconcile.OwedWithheld
-			}
-			if got := owings(changes); !maps.Equal(got, wantOwed) {
-				t.Fatalf("apply owed %v, want %v", got, wantOwed)
-			}
-			if got := findingsOf(err); !slices.Equal(refusedKeys(got), wantRefused) || len(got.missing)+len(got.rooms)+len(got.other) > 0 {
-				t.Fatalf("apply returned %v, want %v refused", err, wantRefused)
-			}
-			if config, _ := s.streamConfig(t, "WIDENED"); !slices.Equal(config.Subjects, []string{kept}) || config.MaxBytes != 1<<20 {
-				t.Fatalf("after the apply WIDENED captures %v within %d bytes, want it as the hub held it", config.Subjects, config.MaxBytes)
-			}
-			if config, _ := s.streamConfig(t, "PLAIN"); config.MaxBytes != 2<<20 {
-				t.Fatalf("after the apply PLAIN holds %d bytes, want its row's", config.MaxBytes)
-			}
-			differences, err := reconcile.Check(testwait.Context(t), s.api, stores, withholds(added))
-			if err != nil || len(differences) != 2 || differences[0].Field != "max_bytes" || differences[0].Owed != "" ||
-				differences[1].Field != "subjects" || differences[1].Owing != reconcile.OwedWithheld || !strings.Contains(differences[1].Declared, added) {
-				t.Fatalf("Check returned %v (%v), want the byte limit as a difference and the subjects owed", differences, err)
-			}
+				if got := owings(changes); !maps.Equal(got, wantOwed) {
+					t.Fatalf("apply owed %v, want %v", got, wantOwed)
+				}
+				got := findingsOf(err)
+				if !sameKeySet(refusedKeys(got), wantRefused) || !sameKeySet(got.enables, wantEnables) || len(got.missing)+len(got.rooms)+len(got.other) > 0 {
+					t.Fatalf("apply returned %v, want %v refused and %v of them as enables", err, wantRefused, wantEnables)
+				}
+				if config, _ := s.streamConfig(t, "WIDENED"); !slices.Equal(config.Subjects, []string{kept}) || config.MaxBytes != 1<<20 {
+					t.Fatalf("after the apply WIDENED captures %v within %d bytes, want it as the hub held it", config.Subjects, config.MaxBytes)
+				}
+				if config, _ := s.streamConfig(t, "PLAIN"); config.MaxBytes != 2<<20 {
+					t.Fatalf("after the apply PLAIN holds %d bytes, want its row's", config.MaxBytes)
+				}
+				differences, err := reconcile.Check(testwait.Context(t), s.api, stores, withholds(added, withheld.outcome))
+				if err != nil || len(differences) != 2 || differences[0].Field != "max_bytes" || differences[0].Owed+differences[0].Refused != "" ||
+					differences[1].Field != "subjects" || differences[1].Owing != withheld.owing || differences[1].Owed+differences[1].Refused != withheldWhy ||
+					!strings.Contains(differences[1].Declared, added) {
+					t.Fatalf("Check returned %v (%v), want the byte limit as a difference and the subjects withheld", differences, err)
+				}
 
-			widened.Reserved = false
-			if changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{widened}, reconcile.Options{Withheld: withholds("test.WIDENED.other.>")}); err != nil || len(changes) != 2 {
-				t.Fatalf("apply of a capture nothing withholds returned %v (%v), want the subjects and the byte limit set", changes, err)
-			}
-			if changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{widened}, reconcile.Options{Withheld: withholds(added)}); err != nil || len(changes) != 0 {
-				t.Fatalf("apply of a standing withheld capture returned %v (%v), want nothing", changes, err)
-			}
-		})
+				widened.Reserved = false
+				other := withholds("test.WIDENED.other.>", withheld.outcome)
+				if changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{widened}, reconcile.Options{Withheld: other}); err != nil || len(changes) != 2 {
+					t.Fatalf("apply of a capture nothing withholds returned %v (%v), want the subjects and the byte limit set", changes, err)
+				}
+				standing := withholds(added, withheld.outcome)
+				if changes, err := reconcile.Apply(testwait.Context(t), s.api, []topology.Store{widened}, reconcile.Options{Withheld: standing}); err != nil || len(changes) != 0 {
+					t.Fatalf("apply of a standing withheld capture returned %v (%v), want nothing", changes, err)
+				}
+			})
+		}
 	}
+}
+
+func sameKeySet(a, b []changeKey) bool {
+	set := func(keys []changeKey) map[changeKey]int {
+		counts := map[changeKey]int{}
+		for _, key := range keys {
+			counts[key]++
+		}
+		return counts
+	}
+	return maps.Equal(set(a), set(b))
 }
 
 type racingCreate struct {

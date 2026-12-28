@@ -20,6 +20,7 @@ type applyRun struct {
 	placementWait  time.Duration
 	stores         []topology.Store
 	pod            podInput
+	levels         loginLevels
 	configMap      func(configMapName) configMaps
 }
 
@@ -56,7 +57,7 @@ func (a applyRun) run(ctx context.Context, conn *nats.Conn, probed <-chan error)
 			return 1
 		}
 	}
-	options := reconcile.Options{Hold: a.pod.hold, BeforeCut: a.pod.expect == preCut, Withheld: withheldFamilies}
+	options := reconcile.Options{Hold: a.pod.hold, BeforeCut: a.pod.expect == preCut, Withheld: newCaptureJudge(a.levels, a.pod, a.configMap).judge}
 	changes, err := applyWhileMomentary(ctx, a.clock, a.stderr, a.placementWait, func(ctx context.Context) ([]reconcile.Change, error) {
 		return reconcile.Apply(ctx, conn, a.stores, options)
 	})
@@ -75,7 +76,7 @@ func (a applyRun) run(ctx context.Context, conn *nats.Conn, probed <-chan error)
 		ended.failure = append(ended.failure, noGenerations)
 	}
 	code := 0
-	if len(ended.failure) > 0 || len(ended.missing) > 0 || len(ended.refused) > 0 && !a.pod.hold {
+	if ended.fails(a.pod.hold) {
 		code = 1
 	}
 	if record != nil {

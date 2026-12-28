@@ -568,6 +568,11 @@ func TestTopologyApplyAndDenyCheckOnOneHub(t *testing.T) {
 	}{
 		{"apply withholds protected captures", applyWithholdsProtectedCaptures},
 		{"deny-check judges each family the run would capture", denyCheckJudgesEachFamilyTheRunWouldCapture},
+		{"apply judges a first creation by the login level", applyJudgesAFirstCreationByTheLoginLevel},
+		{"apply reads the login level before each create", applyReadsTheLoginLevelBeforeEachCreate},
+		{"a standing stream is widened by the login level", aStandingStreamIsWidenedByTheLoginLevel},
+		{"apply makes no protected stream on a cut stack", applyMakesNoProtectedStreamOnACutStack},
+		{"deny-check names what the level reaches", denyCheckNamesWhatTheLevelReaches},
 		{"apply exits by the hold after a refusal", applyExitsByTheHoldAfterARefusal},
 		{"apply names the repair of a missing copied bucket", applyNamesTheRepairOfAMissingCopiedBucket},
 		{"apply writes its record", applyWritesItsRecord},

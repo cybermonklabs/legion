@@ -335,7 +335,9 @@ func applyLeavesTheKeyedLanesAndFastBatchesToTheHeldUpdate(t *testing.T, h *hub)
 		t.Fatalf("give %s the captures of a listener's stream: %v", row.Name(), err)
 	}
 	h.settle(t, []topology.Store{row})
-	asked := withholding{answer: func([]string) string { return "withheld" }}
+	asked := withholding{answer: func([]string) reconcile.Verdict {
+		return reconcile.Verdict{Outcome: reconcile.CapturesOwed, Why: "withheld"}
+	}}
 	differences, err = reconcile.Check(testwait.Context(t), h.api, []topology.Store{row}, asked.why)
 	if err != nil || slices.ContainsFunc(differences, func(d reconcile.Difference) bool { return d.Owed == "" }) {
 		t.Fatalf("Check on a listener's stream returned %v (%v), want only owed differences", differences, err)

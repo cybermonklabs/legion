@@ -71,6 +71,7 @@ func (s *single) make(t *testing.T, config nats.StreamConfig, consumers ...nats.
 type found struct {
 	refused []reconcile.Difference
 	reasons []string
+	enables []changeKey
 	rooms   []string
 	missing []string
 	other   []error
@@ -93,6 +94,9 @@ func findingsOf(err error) found {
 		case errors.As(err, &refusal):
 			f.refused = append(f.refused, refusal.Difference)
 			f.reasons = append(f.reasons, refusal.Reason)
+			if refusal.Enable {
+				f.enables = append(f.enables, changeKey{refusal.Stream, refusal.Consumer, refusal.Field})
+			}
 		case errors.As(err, &room):
 			f.rooms = append(f.rooms, room.Stream)
 		case errors.As(err, &missing):

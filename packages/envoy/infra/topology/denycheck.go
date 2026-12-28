@@ -17,6 +17,7 @@ type denyCheckRun struct {
 	stdout, stderr io.Writer
 	stores         []topology.Store
 	pod            podInput
+	levels         loginLevels
 	configMap      func(configMapName) configMaps
 }
 
@@ -35,14 +36,22 @@ func (r denyCheckRun) run(ctx context.Context, conn *nats.Conn) int {
 		}
 	}
 	for _, capture := range added {
+		families := gatedBy(capture.Subjects)
+		if len(families) == 0 {
+			continue
+		}
+		covered = true
+		wait := r.levels.wait(ctx, read.table, families)
 		for _, verdict := range read.judge(ctx, capture.Subjects) {
-			covered = true
-			if len(verdict.reasons) == 0 {
-				say("family %s of stream %s: not judged: "+waitingReason, verdict.family, capture.Stream, verdict.family)
-				continue
+			switch {
+			case len(verdict.reasons) > 0:
+				stderrf(r.stderr, "%s: family %s of stream %s refused: %s\n", r.program, verdict.family, capture.Stream, strings.Join(verdict.reasons, "; "))
+				code = 1
+			case wait.waits():
+				say("family %s of stream %s: not judged: %s", verdict.family, capture.Stream, wait.naming(verdict.family))
+			default:
+				say("family %s of stream %s: denied to each client that is no writer of it", verdict.family, capture.Stream)
 			}
-			stderrf(r.stderr, "%s: family %s of stream %s refused: %s\n", r.program, verdict.family, capture.Stream, strings.Join(verdict.reasons, "; "))
-			code = 1
 		}
 	}
 	if !covered {

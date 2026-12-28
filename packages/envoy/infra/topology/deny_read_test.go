@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -288,6 +289,7 @@ func TestTheRecordWritesOnlyTheAgreedOwedReasons(t *testing.T) {
 		written = append(written, reason)
 	}
 	slices.Sort(written)
+	written = slices.Compact(written)
 	if want := []string{"held update", "lane key", "topology job", "unresolved", "waiting for the auth service"}; !slices.Equal(written, want) {
 		t.Fatalf("the record writes the owed reasons %v, want %v", written, want)
 	}
@@ -297,17 +299,35 @@ func TestTheRecordWritesOnlyTheAgreedOwedReasons(t *testing.T) {
 	}
 }
 
-// Each protected family the deny read gates is a capture of a row of the table. The break it
-// catches is a family spelt so that no capture ever meets it, which would gate nothing.
-func TestEachGatedFamilyIsACaptureOfTheTable(t *testing.T) {
+// The gated families are the protected families of the release's table that a row of the topology
+// captures and the listener's stream does not carry yet, each by the capture of its own row, or as a
+// part of one: production's stream carries the others already, so no run adds them. The breaks it
+// catches are a family spelt so that no capture ever meets it, which would gate nothing, and a
+// protected family new to the table or to a row that no one gates.
+func TestTheGatedFamiliesAreTheProtectedOnesARunCanAdd(t *testing.T) {
 	t.Parallel()
 	var captures []string
 	for _, store := range topology.Declared() {
 		captures = append(captures, store.Config().Subjects...)
 	}
+	covers := func(family string) func(string) bool {
+		return func(capture string) bool { return contracts.FilterCovers(capture, family) }
+	}
+	var protected []string
+	for _, row := range releasedFamilies().families {
+		protected = append(protected, row.Capture)
+		added := slices.ContainsFunc(captures, func(capture string) bool { return topology.SubjectsOverlap(capture, row.Capture) }) &&
+			!slices.ContainsFunc(bus.StreamCarriedSubjects(), covers(row.Capture))
+		if gated := slices.Contains(gatedFamilies, row.Capture); gated != added {
+			t.Errorf("the protected family %s is gated %t, and a run can add it %t", row.Capture, gated, added)
+		}
+	}
 	for _, family := range gatedFamilies {
-		if !slices.ContainsFunc(captures, func(capture string) bool { return contracts.FilterCovers(capture, family) }) {
+		if !slices.ContainsFunc(captures, covers(family)) {
 			t.Errorf("no row of the table captures the gated family %s", family)
+		}
+		if !slices.ContainsFunc(protected, covers(family)) {
+			t.Errorf("no protected family covers the gated family %s", family)
 		}
 	}
 }

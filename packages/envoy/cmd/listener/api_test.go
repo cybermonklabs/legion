@@ -3836,7 +3836,9 @@ func TestInterestSubscribeStoresOnlyTopicsThatCannotReachAnotherSessionsInbox(t 
 
 func TestInterestSubscribeLeavesOutEveryPrivateStreamSubject(t *testing.T) {
 	t.Parallel()
+	provisionedNotifications(t, testnats.URL(t), 64<<20)
 	rig := newInterestRig(t)
+	requireTheStepsStream(t, rig.deps.client)
 	own := contracts.LegacyAgentSubject(interestSession)
 	githubTopic, teamTopic := "notifications.github.acme.widgets.pr.7.>", "notifications.team.x.>"
 	refused := []string{

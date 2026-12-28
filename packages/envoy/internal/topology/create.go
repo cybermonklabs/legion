@@ -52,7 +52,7 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 	var differences []Difference
 	replicas := store.Config().Replicas
 	if found {
-		compared, err := compareStream(store, held, nil)
+		compared, err := compareStream(ctx, store, held, nil)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}

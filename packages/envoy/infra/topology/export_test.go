@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
+	"github.com/sjawhar/envoy/staticcensus"
 )
 
 var ApplyWhileMomentary = applyWhileMomentary
@@ -70,13 +71,29 @@ func CommandWithRecord(ctx context.Context, args []string, stdout, stderr io.Wri
 
 // Fixture is what a test runs the command with in place of the cluster's API: each ConfigMap by
 // <namespace>/<name>, the record among them. A ConfigMap it does not hold reads as the API's not
-// found.
+// found. Levels is what the run is told of the login level, nothing where it is the zero value, and
+// Clock, where set, is the run's clock.
 type Fixture struct {
 	ConfigMaps map[string]*FakeRecord
+	Levels     Levels
+	Clock      waitClock
+}
+
+// Levels is a login level for every protected family alike: each is denied from Denying on.
+type Levels struct {
+	Denying, Setting int
+	Servers          func(ctx context.Context, needed int) (map[string]int, error)
+}
+
+func (l Levels) told() loginLevels {
+	if l.Denying == 0 {
+		return loginLevels{}
+	}
+	return loginLevels{denying: func(staticcensus.Family) int { return l.Denying }, setting: l.Setting, servers: l.Servers}
 }
 
 func (f Fixture) Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(),
+	around := surroundings{clock: clock.Real(), levels: f.Levels.told(),
 		configMap: func(name configMapName) configMaps {
 			held, ok := f.ConfigMaps[name.String()]
 			if !ok {
@@ -84,7 +101,11 @@ func (f Fixture) Command(ctx context.Context, args []string, stdout, stderr io.W
 			}
 			held.Named = name.String()
 			return held
-		}})
+		}}
+	if f.Clock != nil {
+		around.clock = f.Clock
+	}
+	return run(ctx, args, stdout, stderr, around)
 }
 
 type absentConfigMap struct{ name configMapName }

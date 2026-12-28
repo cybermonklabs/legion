@@ -29,6 +29,9 @@ type Difference struct {
 	Owed               string
 	// Owing is which kind of step Owed leaves the difference to; it is set exactly where Owed is.
 	Owing Owing
+	// Refused is why Withheld refuses the captures the row adds (CapturesRefused); it is never set
+	// beside Owed.
+	Refused string
 }
 
 func (d Difference) String() string {
@@ -36,8 +39,11 @@ func (d Difference) String() string {
 	if d.Field == "" {
 		line = named(d.Stream, d.Consumer) + " is missing"
 	}
-	if d.Owed != "" {
+	switch {
+	case d.Owed != "":
 		line += ": owed, " + d.Owed
+	case d.Refused != "":
+		line += ": refused, " + d.Refused
 	}
 	return line
 }
@@ -74,10 +80,8 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store, withhel
 			owed, owing := "", Owing(0)
 			if store.Unresolved() {
 				owed, owing = unresolvedReason(store), OwedUnresolved
-			} else if why := withheld.reason(store.CreateConfig().Subjects); why != "" {
-				for _, change := range withheldAbsent(store, why) {
-					differences = append(differences, Difference{Stream: name, Consumer: change.Consumer, Owed: change.Owed, Owing: change.Owing})
-				}
+			} else if verdict := withheld.judge(ctx, store.CreateConfig().Subjects); verdict.Outcome != CapturesAllowed {
+				differences = append(differences, withheldAbsent(store, verdict)...)
 				continue
 			}
 			differences = append(differences, Difference{Stream: name, Owed: owed, Owing: owing})
@@ -86,7 +90,7 @@ func Check(ctx context.Context, conn Requester, stores []topology.Store, withhel
 			}
 			continue
 		}
-		stream, err := compareStream(store, held, withheld)
+		stream, err := compareStream(ctx, store, held, withheld)
 		if err != nil {
 			return differences, fmt.Errorf("read %s: %w", named(name, ""), err)
 		}
@@ -117,7 +121,7 @@ type comparison[C any] struct {
 	fields   fields[C]
 	keys     []keyDifference
 	owed     []Difference
-	withheld string
+	withheld Verdict
 }
 
 func (c comparison[C]) differences(stream, consumer string) []Difference {
@@ -212,7 +216,7 @@ type shown string
 
 func (s shown) String() string { return string(s) }
 
-func compareStream(store topology.Store, held rawConfig, withheld Withholding) (comparison[nats.StreamConfig], error) {
+func compareStream(ctx context.Context, store topology.Store, held rawConfig, withheld Withholding) (comparison[nats.StreamConfig], error) {
 	declared := store.Config()
 	deployed, err := legacyConfig[nats.StreamConfig](held)
 	if err != nil {
@@ -224,9 +228,9 @@ func compareStream(store topology.Store, held rawConfig, withheld Withholding) (
 	var owed []Difference
 	subjects, lanes := declaredSubjects(store, deployed.Subjects)
 	declared.Subjects = subjects
-	why := withheld.reason(slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool { return slices.Contains(deployed.Subjects, subject) }))
-	if why != "" {
-		owed = append(owed, Difference{Stream: store.Name(), Field: "subjects", Declared: show(subjects), Deployed: show(deployed.Subjects), Owed: why, Owing: OwedWithheld})
+	verdict := withheld.judge(ctx, slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool { return slices.Contains(deployed.Subjects, subject) }))
+	if verdict.Outcome != CapturesAllowed {
+		owed = append(owed, verdict.on(Difference{Stream: store.Name(), Field: "subjects", Declared: show(subjects), Deployed: show(deployed.Subjects)}))
 		declared.Subjects = deployed.Subjects
 	}
 	for _, subject := range lanes {
@@ -261,7 +265,7 @@ func compareStream(store topology.Store, held rawConfig, withheld Withholding) (
 			c.Metadata[topology.StreamIDMetadataKey] = id.New()
 		})
 	}
-	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: f, keys: keys, owed: owed, withheld: why}, nil
+	return comparison[nats.StreamConfig]{held: held, deployed: deployed, fields: f, keys: keys, owed: owed, withheld: verdict}, nil
 }
 
 func keptStreamMetadata(key string) bool {

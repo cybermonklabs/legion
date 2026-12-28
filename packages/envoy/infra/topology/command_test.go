@@ -1016,6 +1016,33 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 			require.Equal(t, row.want, got.made)
 		})
 	}
+	owed := reconcile.Change{Stream: topology.Stream, Owed: "it waits for the login level", Owing: reconcile.OwedAwaited}
+	made := reconcile.Change{Stream: topology.Stream}
+	refused := &reconcile.Refusal{Difference: reconcile.Difference{Stream: topology.MeasureStream, Field: "max_bytes"}, Reason: "a lower limit would cut stored messages"}
+	for _, row := range []struct {
+		name string
+		last applyRun
+		want []reconcile.Change
+	}{
+		{"an owed stream that the next run makes", applyRun{made: []reconcile.Change{made}}, []reconcile.Change{made}},
+		{"an owed stream that the next run makes beside a refusal", applyRun{made: []reconcile.Change{made}, err: refused}, []reconcile.Change{made}},
+		{"an owed stream that the next run owes again", applyRun{made: []reconcile.Change{owed}}, []reconcile.Change{owed}},
+		{"an owed stream that the next run ends before it reads", applyRun{err: refusal}, []reconcile.Change{owed}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(start)
+			apply := &standIn{answers: []applyRun{{made: []reconcile.Change{owed}, err: peerOffline}, row.last}}
+			returned := startWait(testwait.Context(t), fake, io.Discard, 0, apply.apply)
+			fake.AwaitArmedAt(t, "the pause before the second apply", start.Add(command.MomentaryPause))
+			fake.Set(start.Add(command.MomentaryPause))
+			got := testwait.Receive(t, "the wait's return after the second apply", returned)
+			if !errors.Is(got.err, row.last.err) {
+				t.Fatalf("the wait returned %v, want the second run's %v", got.err, row.last.err)
+			}
+			require.Equal(t, row.want, got.made)
+		})
+	}
 	t.Run("a peer offline, a leader election and an unanswered read, that clear", func(t *testing.T) {
 		t.Parallel()
 		fake := clocktest.New(start)

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -47,8 +46,6 @@ type familyVerdict struct {
 	family  string
 	reasons []string
 }
-
-const waitingReason = "waiting for the auth service: this release cannot read that it denies %s"
 
 type denyRead struct {
 	table     familyTable
@@ -183,12 +180,4 @@ func (d *denyRead) readLayout(ctx context.Context) error {
 		return fmt.Errorf("%sthe key %s of the ConfigMap %s names the accounts block %s, not the applied %s", layoutRefusal, denyProofsKey, proofs, applied, d.pod.accountsBlock)
 	}
 	return nil
-}
-
-func withheldFamilies(captures []string) string {
-	families := gatedBy(captures)
-	if len(families) == 0 {
-		return ""
-	}
-	return fmt.Sprintf(waitingReason, strings.Join(families, ", "))
 }

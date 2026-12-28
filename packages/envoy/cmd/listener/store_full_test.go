@@ -52,6 +52,16 @@ func provisionedNotifications(t *testing.T, uri string, maxBytes int64) {
 	}
 }
 
+// requireTheStepsStream fails unless client's ENVOY_NOTIFICATIONS is the one provisionedNotifications
+// made: the row captures a family that no stream a listener makes for itself does.
+func requireTheStepsStream(t *testing.T, client *bus.Client) {
+	t.Helper()
+	info, err := client.JS().StreamInfo(bus.Stream)
+	if err != nil || !slices.Contains(info.Config.Subjects, bus.AuthorityTopicPrefix+">") {
+		t.Fatalf("the test's %s is %+v (%v), want the stream the provisioning step made", bus.Stream, info, err)
+	}
+}
+
 // ENVOY_NOTIFICATIONS as the provisioning step makes it from its row (internal/topology's Apply,
 // the topology Job's first creation before its stack's cut), with a byte limit small enough to
 // fill, refuses a publish once it is full, and the listener answers that refusal as full on both
