@@ -46,7 +46,7 @@ func decodedChildMove(t *testing.T, actor map[string]any, status, statusRole str
 func runningChild(t *testing.T, taskSync bool) *childArchitectRig {
 	t.Helper()
 	rig := newChildArchitectRig(t)
-	rig.written("release", childAt("todo", 2))
+	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorChild); got == nil || !record.InWorkflow(*got) {
 		t.Fatalf("premise: the released child stands %+v, want it in the workflow", got)
@@ -160,7 +160,7 @@ func TestAManagingSessionsTodoNeitherUndoesAnotherStopNorRestartsARunningChild(t
 // status writes, not a resume of the architect's session.
 func TestR35ManagingSessionTodoReachesChildReentry(t *testing.T) {
 	rig := newChildArchitectRig(t)
-	rig.written("release", childAt("todo", 2))
+	rig.personMoves("release", childAt("todo", 2), doorRootArchitect)
 	rig.drain()
 	if readIssue(t, rig.pool, doorChild).Status == "backlog" {
 		t.Fatal("the initial child must run")

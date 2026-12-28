@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -107,6 +109,51 @@ func TestAnEntryOwedAtARollbackIsStartedOnceAcrossThePreviousRelease(t *testing.
 			t.Fatalf("the check after a second delivery to the tester = %v, want an error naming %q", err, again)
 		}
 	})
+}
+
+// newStepRecordsRig is S6 27029d2d step_records_rig_test.go:118-185 (newStepRecordsRig through
+// newStepRecordsRigOnSeeded, with no extra environment and the default seed), which the custody
+// tree removed with its other callers; this e2e test is its last caller.
+func newStepRecordsRig(t *testing.T, issues int, beforeBoot ...func(*stepRecordsRig)) *stepRecordsRig {
+	t.Helper()
+	proof, dispatch := newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{})
+	proof.cfg.Project = "SR" + randomSuffix(t)[:6]
+	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
+	proof.cfg.AdmissionCap = 4
+	var err error
+	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
+		t.Fatal(err)
+	}
+	number, err := strconv.ParseInt(randomSuffix(t)[:6], 16, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{},
+		waits: make(chan claim.Token, 16)}
+	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
+		t.Fatalf("write the Dispatch token file: %v", err)
+	}
+	r.cfg.DispatchURL = r.dispatch.base
+	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Step records"}, http.StatusCreated, nil)
+	r.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": liveRepo}, http.StatusOK, nil)
+	for place := range issues {
+		created, spec := r.approvedIssue(walkTitles[place])
+		r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &created)
+		r.issues = append(r.issues, walkIssue{key: created.Key, title: walkTitles[place], number: int(number) + 1 + place})
+		r.on(created.Key)
+		r.github.open("legion/"+r.key, r.number)
+		r.seed(created.Rank, created.LastSeq, spec)
+	}
+	for _, seed := range beforeBoot {
+		seed(r)
+	}
+	r.boot()
+	for _, issue := range r.issues {
+		r.on(issue.key)
+		r.worker(claim.RoleArchitect)
+	}
+	r.on(r.issues[0].key)
+	return r
 }
 
 func previousReleaseLegion(t *testing.T) string {

@@ -222,8 +222,9 @@ func (d *executionDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	if proof.ExecutionModel != nil {
 		seen.Model = *proof.ExecutionModel
 	}
-	if proof.EndedAt != nil {
-		seen.End = proof.EndedAt.UTC()
+	if proof.ScopeEnd != nil {
+		seen.Scope = *proof.ScopeEnd
+		seen.Scope.At = seen.Scope.At.UTC()
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()

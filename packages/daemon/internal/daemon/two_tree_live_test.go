@@ -438,10 +438,6 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	exited := h.exited
 	go func() { _ = cmd.Wait(); close(exited) }()
 	proc := fmt.Sprintf("/proc/%d/exe", cmd.Process.Pid)
-	daemonPath, daemonDigest := path, server.Digests["legion"]
-	if digest := server.Digests["legiond"]; digest != "" {
-		daemonPath, daemonDigest = legiond, digest
-	}
 	h.await("the selected daemon executable", func() bool {
 		got, err := os.Readlink(proc)
 		return err == nil && strings.TrimSuffix(got, " (deleted)") == daemonPath

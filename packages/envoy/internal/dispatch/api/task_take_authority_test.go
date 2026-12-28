@@ -928,7 +928,7 @@ func checkOutsideReportAfterSourceParks(t *testing.T, revoke bool) {
 	worker := taker.worker(t, "session-foreign-reporter")
 	binding := uuid.NewString()
 	launch := "/runs/" + grant.Attempt + "/launches/1"
-	wantStatus(t, "confirm the outside launch", source.call(t, http.MethodPut, launch, taker.daemon, map[string]any{
+	wantStatus(t, "confirm the outside launch", source.call(t, http.MethodPut, launch+durableReportBind, taker.daemon, map[string]any{
 		"team_run": team, "session": worker.Token, "binding_id": binding, "readiness_revision": source.launchRevision(t, grant.Attempt),
 	}), http.StatusOK)
 	request := func(proof string) *http.Request {
@@ -970,7 +970,10 @@ func checkOutsideReportAfterSourceParks(t *testing.T, revoke bool) {
 
 	response := source.submit(t, grant.Attempt, binding, worker, facts)
 	if revoke {
-		wantStatus(t, "a fresh report requires the original executing team's live plan grant", response, http.StatusConflict)
+		requireRefused(t, response, http.StatusConflict, "RUN_REPORT_CONFLICT")
+		if refusal := decodeBody[errorBody](t, response); refusal.Error != errReportStale.message {
+			t.Fatalf("released outside worker received %+v, want the stale team refusal", refusal)
+		}
 		after := source.snapshot(t)
 		if len(after.Attempts) != 1 || after.Attempts[0].ID != grant.Attempt || after.Attempts[0].Report != nil {
 			t.Fatalf("the refused report changed the original attempt: %+v", after.Attempts)

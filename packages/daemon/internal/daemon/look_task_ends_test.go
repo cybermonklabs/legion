@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -562,11 +564,22 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 			t.Fatalf("seed merging child PR: %v", err)
 		}
 
-		r.apply("later-merge", intake.PullRequestMerged{
-			Repo: "acme/widgets", Number: 44, MergeSHA: "merge-44",
-		})
-		r.apply("read-after-the-merge", intake.CloseChecksRead{Issue: lookEndsChild, Generation: 2, ReadAt: r.clock.now().Add(time.Second),
-			Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: lookEndsChild}}})
+		// The later merge reaches the daemon through its current delivery boundary: the merge recorded on
+		// the pull request and taken by the engine (workflowcore's taken-merge effect, a merge taken as it
+		// lands), which moves the child to done at generation 2 and opens the check of merge-44.
+		if tag, err := r.pool.Exec(r.ctx, `update pull_requests set state = 'merged', merge_sha = $3, merged_at = $4
+			where repo = $1 and number = $2 and issue = $5`, "acme/widgets", 44, "merge-44", r.clock.now(), lookEndsChild); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("record the later merge of acme/widgets#44: %s (%v)", tag, err)
+		}
+		if err := store.TransactScoped(r.engine.OpenFact(r.ctx), r.pool, "the later merge", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			stored, err := r.records.Issue(ctx, tx, lookEndsChild)
+			if err != nil || stored == nil {
+				return fmt.Errorf("read %s to take its later merge: %v", lookEndsChild, err)
+			}
+			return r.engine.TakeMerge(ctx, tx, *stored, "default", "acme/widgets", 44, false)
+		}); err != nil {
+			t.Fatalf("take the later merge of acme/widgets#44: %v", err)
+		}
 		r.drain()
 		assertOldTaskGone(t, "a check replaced by a later merge", machine, lookEndsOldTask, conn.Prompts()[before:])
 	})

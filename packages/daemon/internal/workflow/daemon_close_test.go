@@ -74,12 +74,13 @@ func TestDispatchsCloseOfTheDaemonsOwnRequestIsNoPersonsClose(t *testing.T) {
 func TestAStatusWriteDropsOnlyTheQueuedRowsItSupersedes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, seeded, status string
-		want                 []record.StatusRowKind
+		name, seeded string
+		at           phase.Phase
+		want         []record.StatusRowKind
 	}{
-		{name: "a close request", seeded: "retro", status: record.DoneStatus,
+		{name: "a close request", seeded: "retro", at: phase.Done,
 			want: []record.StatusRowKind{record.PersonHandoverStatusRow, record.HandOverStatusRow, record.CloseStatusRow}},
-		{name: "a start", seeded: "todo", status: PhaseStatus(phase.Implementing),
+		{name: "a start", seeded: "todo", at: phase.Implementing,
 			want: []record.StatusRowKind{record.PersonHandoverStatusRow, record.HandOverStatusRow, record.OrdinaryStatusRow}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -97,7 +98,7 @@ func TestAStatusWriteDropsOnlyTheQueuedRowsItSupersedes(t *testing.T) {
 						return err
 					}
 				}
-				return rig.engine.status(t.Context(), tx, issue, tc.status, "the work ended")
+				return rig.engine.status(t.Context(), tx, issue, tc.at, "the work ended")
 			})
 			var kinds []record.StatusRowKind
 			for _, write := range statusWrites(t, rig.pool, waitRoot) {

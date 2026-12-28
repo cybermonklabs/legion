@@ -1,17 +1,14 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/credential"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -47,6 +44,15 @@ func (b *operatorParkBoard) move(actor dispatch.Actor, status string) int64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.storeLocked(actor, status)
+	return b.issue.LastSeq
+}
+
+func (b *operatorParkBoard) moveWith(actor dispatch.Actor, status string, fields map[string]any) int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.issue.LastSeq++
+	b.issue.Status = status
+	b.log = append(b.log, nativeStatusMove(b.issue.Key, b.issue.LastSeq, actor, status, fields))
 	return b.issue.LastSeq
 }
 
@@ -88,11 +94,11 @@ func (b *operatorParkBoard) seq() int64 {
 }
 
 // TestAnOperatorsCompletedParkRecordsTheHoldForTheNextPersonTodo: the operator moves the running,
-// parentless task root writeRoot to icebox through the daemon's issue status route. Dispatch stores
-// that write under the daemon's session at writeRoot's own 2, with no status_role, so its event
-// alone does not show whose park it is. The route's own apply must end writeRoot's run and hold it
-// at 2, the park's own sequence. The issue worker then handles the stored echo, and the hold stays
-// at 2. An architect's todo at 3 is no authorized move back to todo, so the hold stays. The
+// parentless task root writeRoot to icebox in Dispatch under its own authority (the daemon's issue
+// status route is retired): Dispatch stores the controller's own write at writeRoot's own 2, with
+// status_role controller. The issue worker's apply of that event must end writeRoot's run and hold
+// it at 2, the park's own sequence. The issue worker then handles the same event again, and the hold
+// stays at 2. An architect's todo at 3 is no authorized move back to todo, so the hold stays. The
 // person's todo at 4 is later than the park, and it resumes writeRoot with exactly one new run.
 // Control: the operator's todo of the running root is no stop, and it leaves the run alone.
 func TestAnOperatorsCompletedParkRecordsTheHoldForTheNextPersonTodo(t *testing.T) {
@@ -154,8 +160,6 @@ type operatorParkRig struct {
 	snaps    *heldChildSnapshots
 	queue    *taskIssueQueue
 	handlers []intake.Handler
-	server   http.Handler
-	operator string
 }
 
 func newOperatorParkRig(t *testing.T) *operatorParkRig {
@@ -179,28 +183,16 @@ func newOperatorParkRig(t *testing.T) *operatorParkRig {
 	close(ready)
 	queue.life, queue.ready, queue.lifecycleHandlers = life, ready, handlers
 	w.taskIssues, w.life = queue, life
-	grants := credential.New(nil)
-	operator, err := grants.MintOperatorController(0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := api.NewServer("127.0.0.1", 0, api.Options{Project: "capture", DispatchProject: "CAPTURE", Pool: w.pool, Record: w.records,
-		Handlers: handlers, PrepareRepository: w.prepareObserved, Dispatch: board, Grants: grants, Log: quietLogger()}).Handler
-	return &operatorParkRig{t: t, w: w, board: board, snaps: snaps, queue: queue, handlers: handlers, server: server, operator: operator.ID}
+	return &operatorParkRig{t: t, w: w, board: board, snaps: snaps, queue: queue, handlers: handlers}
 }
 
+// operatorSets is the operator's own status write in Dispatch: the controller's session as its actor,
+// status_role controller, the way the controller writes a root's status now that the daemon's issue
+// status route is retired. The issue worker then applies that event.
 func (r *operatorParkRig) operatorSets(status string) {
 	r.t.Helper()
-	body, err := json.Marshal(api.IssueStatusRequest{GrantID: r.operator, Issue: writeRoot, Status: status, ExpectedSequence: r.board.seq()})
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	answer := httptest.NewRecorder()
-	r.server.ServeHTTP(answer, httptest.NewRequest(http.MethodPost, "/legion/v1/issues/status", bytes.NewReader(body)))
-	if answer.Code != http.StatusOK {
-		r.t.Fatalf("the operator's %s of %s = %d %s, want 200", status, writeRoot, answer.Code, answer.Body)
-	}
-	settleOwedPasses(r.t, r.w.pool, r.handlers...)
+	seq := r.board.moveWith(dispatch.Actor{Kind: "session", ID: "ses-controller"}, status, map[string]any{"status_role": string(claim.RoleController)})
+	r.worker(status, seq)
 }
 
 func (r *operatorParkRig) worker(status string, seq int64) {
