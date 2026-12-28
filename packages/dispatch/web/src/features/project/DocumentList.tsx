@@ -2,9 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
-import type { Artifact } from "../../api/types";
+import { projectDocumentsQuery } from "../../api/queries";
+import type { ArtifactV2 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { heldPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -24,7 +24,6 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
   ArtifactUploadStatus,
@@ -37,12 +36,8 @@ import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { documentRoute } from "../refs/routes";
 
-function documentUpdatedAt(document: Artifact): string {
-  return document.versions?.at(-1)?.created_at ?? document.created_at;
-}
-
-function DocumentRow({ document }: { document: Artifact }): ReactNode {
-  const size = versionsNewestFirst(document.versions)[0]?.size;
+function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
+  const size = document.latest_version_size;
   return (
     <li
       aria-label={document.name}
@@ -79,7 +74,7 @@ function DocumentRow({ document }: { document: Artifact }): ReactNode {
       </div>
       <span className={`text-xs ${textSecondaryOnCanvas}`}>
         {document.kind}
-        {size === undefined ? null : ` · ${formatArtifactBytes(size)}`}
+        {size === null ? null : ` · ${formatArtifactBytes(size)}`}
       </span>
       <span className="text-xs max-sm:empty:hidden">
         {document.issue_key === null ? null : (
@@ -91,19 +86,19 @@ function DocumentRow({ document }: { document: Artifact }): ReactNode {
           </Link>
         )}
       </span>
-      <Timestamp at={documentUpdatedAt(document)} className={`text-xs ${textMutedOnCanvas}`} />
+      <Timestamp
+        at={document.latest_version_at ?? document.created_at}
+        className={`text-xs ${textMutedOnCanvas}`}
+      />
     </li>
   );
 }
 
 export function DocumentList({ project }: { project: string }): ReactNode {
   const upload = useArtifactUpload({ project }, { immediate: true });
-  const documentsKey = ["project", project, "artifacts"];
-  const documents = useQuery({
-    queryKey: documentsKey,
-    queryFn: () => api.listProjectArtifacts(project, { unlinked: true }),
-  });
-  const read = usePageRead(documentsKey, documents);
+  const options = projectDocumentsQuery(project);
+  const documents = useQuery(options);
+  const read = usePageRead(options.queryKey, documents);
 
   if (read.replaced) {
     return <PageError message="Could not load documents." reads={[read]} />;

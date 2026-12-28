@@ -391,7 +391,7 @@ type ApprovalChipLook =
 export type ApprovalChipProps = ApprovalChipLook & {
   actionsDocument?: string;
   approve?: boolean;
-  artifact: Artifact;
+  artifact: Pick<Artifact, "approval" | "id" | "issue_key" | "name" | "project" | "slug">;
   showActions?: boolean;
   layout?: "contents" | "inline";
   keepActionsTogether?: boolean;
@@ -402,7 +402,7 @@ export type ApprovalChipProps = ApprovalChipLook & {
 };
 
 interface DocumentReview {
-  readonly artifact: Artifact;
+  readonly artifact: ApprovalChipProps["artifact"];
   readonly input: CreateArtifactReviewInput;
   readonly refusalKey: string;
   readonly at?: FormRefusalPress;
