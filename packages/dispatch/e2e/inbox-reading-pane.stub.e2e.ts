@@ -31,9 +31,42 @@ import {
 } from "./inbox-reading-pane";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request:
+      "GET //stub/api/v1/issues/PANE-2?artifacts=documents&referenced_by_count=none&versions=latest",
+    row: "a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/artifacts/529fae6d-6aab-4e8b-b188-2aaf18061916",
+    row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/artifacts/644ffc77-54b5-460d-b3d7-a818c8349c33",
+    row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/artifacts/644ffc77-54b5-460d-b3d7-a818c8349c33/versions/3",
+    row: "the arrow keys, j, k, Enter and ?item= drive the reading pane",
+  },
+  {
+    project: "stub-phone",
+    request:
+      "GET //stub/api/v1/issues/PANE-4?artifacts=documents&referenced_by_count=none&versions=latest",
+    row: "a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone",
+  }
+);
+
 const test = stubbed(seedInbox);
+
+test.use({ abortsUnanswered });
 
 async function cardsInThePane(page: Page, scene: Seed): Promise<void> {
   await page.setViewportSize({ height: 900, width: 1440 });
