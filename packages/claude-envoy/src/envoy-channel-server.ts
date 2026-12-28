@@ -151,11 +151,13 @@ import {
   deliveryIdentity,
 } from "./channel-topics"
 import {
+  type ClaudeSessionEnvironment,
   claudeProjectDirectory,
   claudeSessionId,
   configuredValue,
   findClaudeTranscript,
   pluginDataDirectory,
+  transcriptSessionId,
 } from "./claude-session"
 import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
 import { claudeTimelineRow } from "./claude-transcript-events"
@@ -723,7 +725,7 @@ export function claudeFindDurableEvent(configDir: string, sessionId: string): Fi
  * since that session's transcript is where its row lands: `/clear` and `/resume` change the session
  * under a running process. A message on its way keeps the notifier it began with.
  */
-export function notifierPerSession(
+function notifierPerSession(
   sessionId: () => string,
   notifierOf: (sessionId: string) => ChannelNotifier,
 ): ChannelNotifier {
@@ -750,6 +752,27 @@ export function claudeNotifier(
     ...(pane ?? terminalNotifier(claude, receipt, findDurable)),
     note: (content) => (claude.connected() ? claude.showStatus(content) : undefined),
   }
+}
+
+/** Shows a session its messages, and confirms each from the transcript that Claude Code writes. */
+export function claudeSessionNotifier(options: {
+  readonly claude: Pick<ModSession, "connected" | "show" | "showStatus">
+  readonly configDir: string
+  readonly environment: ClaudeSessionEnvironment
+  readonly pane?: ChannelNotifier | undefined
+  readonly sessionId: () => string
+  readonly signal: AbortSignal
+}): ChannelNotifier {
+  const { claude, configDir, environment, pane, sessionId, signal } = options
+  return notifierPerSession(sessionId, (served) => {
+    const transcript = transcriptSessionId(served, environment)
+    return claudeNotifier(
+      claude,
+      claudeDeliveryReceipt(configDir, transcript, signal),
+      claudeFindDurableEvent(configDir, transcript),
+      pane,
+    )
+  })
 }
 
 export interface ChannelWithdrawal {
@@ -4021,16 +4044,17 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const booting = new AbortController()
   const receiptConfigDir =
     configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude")
-  const notifier = notifierPerSession(
-    () => identity.id,
-    (sessionId) =>
-      claudeNotifier(
-        claude,
-        claudeDeliveryReceipt(receiptConfigDir, sessionId, booting.signal),
-        claudeFindDurableEvent(receiptConfigDir, sessionId),
-        paneCards,
-      ),
-  )
+  const notifier = claudeSessionNotifier({
+    claude,
+    configDir: receiptConfigDir,
+    environment: {
+      ENVOY_SESSION_ID: overrideSessionId,
+      CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
+    },
+    pane: paneCards,
+    sessionId: () => identity.id,
+    signal: booting.signal,
+  })
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
 

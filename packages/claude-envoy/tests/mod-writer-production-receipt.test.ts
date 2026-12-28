@@ -6,8 +6,8 @@ import type { ModSession } from "../src/mod-session"
 import {
   claudeDeliveryReceipt,
   claudeFindDurableEvent,
+  claudeSessionNotifier,
   type FindDurableEvent,
-  notifierPerSession,
   ReceiptTimeoutError,
   terminalNotifier,
   type TakenWithReceipt,
@@ -743,27 +743,34 @@ test.each([
   })
 })
 
+function sessionCards(options: {
+  readonly configDir: string
+  readonly environment?: Readonly<Record<string, string>>
+  readonly sessionId: () => string
+}) {
+  let shown = 0
+  const notifier = claudeSessionNotifier({
+    claude: {
+      connected: () => true,
+      show: async () => ({ as: "row", uuid: `row-${++shown}` }),
+      showStatus: async () => undefined,
+    },
+    environment: {},
+    signal: AbortSignal.timeout(2_000),
+    ...options,
+  })
+  return {
+    send: (eventId: string) =>
+      notifier.notification({ content: renderedEnvoy(eventId, "hello"), eventId }),
+    shown: () => shown,
+  }
+}
+
 test("after a switch a card is looked for in the transcript of the session served by then, and one on its way in its own", async () => {
   await withTranscript(async (configDir, transcript) => {
     const next = "ses-after-clear"
     let served = SESSION
-    let shown = 0
-    const claude: Pick<ModSession, "show" | "showStatus"> = {
-      show: async () => ({ as: "row", uuid: `row-${++shown}` }),
-      showStatus: async () => undefined,
-    }
-    const { signal } = new AbortController()
-    const notifier = notifierPerSession(
-      () => served,
-      (id) =>
-        terminalNotifier(
-          claude,
-          claudeDeliveryReceipt(configDir, id, signal, 2_000),
-          claudeFindDurableEvent(configDir, id),
-        ),
-    )
-    const send = (eventId: string) =>
-      notifier.notification({ content: renderedEnvoy(eventId, "hello"), eventId })
+    const { send, shown } = sessionCards({ configDir, sessionId: () => served })
     const onItsWay = (await send(EVENT_A)) as TakenWithReceipt
     served = next
     const after = (await send(EVENT_B)) as TakenWithReceipt
@@ -776,6 +783,21 @@ test("after a switch a card is looked for in the transcript of the session serve
     await Promise.all([onItsWay.receipt, after.receipt])
 
     expect(await send(EVENT_B)).toBe("taken")
-    expect(shown).toBe(2)
+    expect(shown()).toBe(2)
+  })
+})
+
+test("a session that ENVOY_SESSION_ID names for Envoy has its cards confirmed from Claude Code's own transcript", async () => {
+  await withTranscript(async (configDir, transcript) => {
+    const environment = { ENVOY_SESSION_ID: "ses-for-envoy", CLAUDE_CODE_SESSION_ID: SESSION }
+    const { send } = sessionCards({
+      configDir,
+      environment,
+      sessionId: () => environment.ENVOY_SESSION_ID,
+    })
+    const card = (await send(EVENT_A)) as TakenWithReceipt
+    await writeFile(transcript, `${attachmentRow("row-1", EVENT_A, "hello")}\n`)
+    await card.receipt
+    expect(await send(EVENT_A)).toBe("taken")
   })
 })
