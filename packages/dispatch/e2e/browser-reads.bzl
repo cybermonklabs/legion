@@ -24,6 +24,7 @@ E2E_READS = {
         "web/src/features/issue-page/IssueComposer.tsx",
     ],
     "e2e/layout-check.ts": ["e2e/fonts/**"],
+    "e2e/schema-admission.ts": ["//packages/contracts:schemas/block-schema.schema.json"],
     "e2e/served-addresses.e2e.ts": ["e2e/run-signin-issuer.sh"],
     "e2e/task-drawing/paint-probes.ts": [
         "web/src/features/refs/MarkdownBody.tsx",
