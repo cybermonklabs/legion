@@ -182,6 +182,7 @@ func TestNeighbourCPUJudgesEachGroupByMinuteAgainstItsTargets(t *testing.T) {
 		{"legion_infra's reads' server time in minute 3", f.Databases[1].ReadsServerMs[3], 450},
 		{"legion_infra's writes' server time in minute 3", f.Databases[1].WritesServerMs[3], 150},
 		{"legion_infra's calls sent a second in minute 3, its writes too", f.Databases[1].CallsSent[3], (590.0 + 98) / 60},
+		{"its calls scheduled then", f.Databases[1].CallsScheduled[3], (590.0 + 98) / 60},
 	} {
 		if !nearRel(c.got, c.want) {
 			t.Errorf("%s is %g, want %g", c.what, c.got, c.want)

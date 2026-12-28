@@ -134,7 +134,6 @@ type neighbourTrial struct {
 	DiskShares        []float64                `json:"disk_shares"`
 	FactorStartMinute int                      `json:"factor_start_minute"`
 	FactorMinutes     int                      `json:"factor_minutes"`
-	SentShare         float64                  `json:"sent_share"`
 	Aim               float64                  `json:"aim"`
 	CPUPerWork        float64                  `json:"cpu_s_per_work_s"`
 	Forecast          []neighbourForecast      `json:"forecast"`
@@ -164,7 +163,10 @@ type neighbourTrialDatabase struct {
 	Calls      float64             `json:"calls_per_s"`
 	CPU        float64             `json:"cpu_s_per_s"`
 	Blocks     neighbourCallBlocks `json:"call_blocks"`
-	Ruling     string              `json:"ruling,omitempty"`
+	// UnansweredShare is the calls that were not sent or failed, of those scheduled.
+	UnansweredShare float64        `json:"unanswered_share"`
+	ListValues      map[string]int `json:"list_values,omitempty"`
+	Ruling          string         `json:"ruling,omitempty"`
 }
 
 // neighbourForecast is a group's CPU, of its target, over the hour and in the two minutes that its
@@ -447,18 +449,16 @@ func readNeighbourTrial(path string, p neighbourProfile) (neighbourTrial, error)
 	if t.FactorMinutes < neighbourInMemoryMinutes {
 		return t, nil
 	}
-	for m := t.FactorStartMinute; m < t.FactorStartMinute+t.FactorMinutes; m++ {
-		t.SentShare += f.SentShare[m] / float64(t.FactorMinutes)
-	}
 	for _, d := range p.Databases {
 		if !d.schedulesReads() {
 			continue
 		}
 		got := readings[d.Name]
-		var cpu, work, calls, reads, writes float64
+		var cpu, work, calls, scheduled, unanswered, reads, writes float64
 		for m := t.FactorStartMinute; m < t.FactorStartMinute+t.FactorMinutes; m++ {
 			cpu, work = cpu+got.CPU[m]/float64(t.FactorMinutes), work+got.WorkUs[m]/60e6/float64(t.FactorMinutes)
 			calls, reads, writes = calls+got.CallsSent[m]/float64(t.FactorMinutes), reads+got.ReadsServerMs[m], writes+got.WritesServerMs[m]
+			scheduled, unanswered = scheduled+got.CallsScheduled[m], unanswered+got.CallsScheduled[m]-got.CallsSent[m]+got.CallsFailed[m]
 		}
 		if work == 0 || reads == 0 {
 			return refuse("%s's reads are scheduled and took no time in %s, so no factor can be set for it: it did %.4f s/s of work there, and the server timed %.0f ms of its reads and %.0f ms of its writes",
@@ -467,7 +467,8 @@ func readNeighbourTrial(path string, p neighbourProfile) (neighbourTrial, error)
 		if got.CallBlocks == nil {
 			return refuse("it holds no blocks for each call of %s, whose reads ran", d.Name)
 		}
-		t.Databases = append(t.Databases, neighbourTrialDatabase{Name: d.Name, CPU: cpu, Work: work, WritesWork: work * writes / (reads + writes), Calls: calls, Blocks: *got.CallBlocks})
+		t.Databases = append(t.Databases, neighbourTrialDatabase{Name: d.Name, CPU: cpu, Work: work, WritesWork: work * writes / (reads + writes), Calls: calls, Blocks: *got.CallBlocks,
+			UnansweredShare: ratio(unanswered, scheduled), ListValues: got.ListValues})
 	}
 	err = t.setFactors(p)
 	return t, err
@@ -646,10 +647,10 @@ func (t neighbourTrial) stop() string {
 			t.FactorMinutes, t.Minutes, neighbourInMemoryMinutes, 100*neighbourInMemoryDiskShare, strings.Join(shares, ", "))
 	}
 	var outside []string
-	if t.SentShare < neighbourMinuteSentFloor {
-		outside = append(outside, fmt.Sprintf("the load sent %.3f of its calls in the minutes that the factors come from, under %g of them, so its work looks less than it is", t.SentShare, neighbourMinuteSentFloor))
-	}
 	for _, d := range t.Databases {
+		if answered := 1 - d.UnansweredShare; answered < neighbourMinuteSentFloor {
+			outside = append(outside, fmt.Sprintf("%s: %.3f of its calls were sent and answered in the minutes that the factors come from, under %g of them, so its work looks less than it is", d.Name, answered, neighbourMinuteSentFloor))
+		}
 		if d.Blocks.outside() {
 			outside = append(outside, d.Name+": "+d.Blocks.String())
 		}
@@ -718,6 +719,7 @@ func (p *neighbourProfile) carry(t neighbourTrial) {
 		}
 		for j := range d.Statements {
 			d.Statements[j].Calls = roundMinutes(d.Statements[j].Calls.times(set.MinuteFactors))
+			d.Statements[j].ListValues = set.ListValues[d.Statements[j].Hash]
 		}
 		if d.Fitted != nil {
 			d.Fitted.Selects = roundMinutes(d.Fitted.Selects.times(set.MinuteFactors))

@@ -65,7 +65,10 @@ type neighbourCPUDatabase struct {
 	WorkTarget        neighbourMinutes     `json:"work_target_s_per_s"`
 	ReadsServerMs     neighbourMinutes     `json:"reads_server_ms"`
 	WritesServerMs    neighbourMinutes     `json:"writes_server_ms"`
+	CallsScheduled    neighbourMinutes     `json:"calls_scheduled_per_s"`
 	CallsSent         neighbourMinutes     `json:"calls_sent_per_s"`
+	CallsFailed       neighbourMinutes     `json:"calls_failed_per_s"`
+	ListValues        map[string]int       `json:"list_values,omitempty"`
 	CPU               neighbourMinutes     `json:"cpu_s_per_s"`
 	CPUTarget         neighbourMinutes     `json:"cpu_target_s_per_s"`
 	Disk              neighbourMinutes     `json:"disk_per_s"`
@@ -288,8 +291,8 @@ shape-price prices the neighbours' own instance at tier.`)
 	return nil
 }
 
-// errNeighbourLate is a read of a window that Cloud Monitoring holds in part: a sample ends some seconds
-// past the full minute, and Google holds each some minutes later.
+// errNeighbourLate is a read of a window that Cloud Monitoring holds in part: a sample of Query Insights
+// ends some seconds past the full minute, and Google holds each sample some minutes later.
 var errNeighbourLate = errors.New("Cloud Monitoring holds the window in part")
 
 const (
@@ -469,7 +472,15 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 		w.ReadsServerMs, w.WritesServerMs = neighbourServerMs(d, first, n)
 		for _, s := range d.Statements {
 			for m := first; m < first+n; m++ {
+				w.CallsScheduled[m] += float64(s.Scheduled[m]) / 60
 				w.CallsSent[m] += float64(s.Sent[m]) / 60
+				w.CallsFailed[m] += float64(s.Errors[m]) / 60
+			}
+			if s.ListValues > 0 {
+				if w.ListValues == nil {
+					w.ListValues = map[string]int{}
+				}
+				w.ListValues[s.Hash] = s.ListValues
 			}
 		}
 		w.CPU, w.Disk, w.BufferCache = readingOf(d.TestDatabase)

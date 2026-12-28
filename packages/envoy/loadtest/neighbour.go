@@ -359,15 +359,17 @@ func (t neighbourDatabaseTarget) workMs() neighbourMinutes {
 }
 
 type neighbourStatement struct {
-	Hash           string            `json:"hash"`
-	Text           string            `json:"text"`
-	Origin         string            `json:"origin"`
-	Calls          neighbourMinutes  `json:"calls"`
-	BaseCalls      neighbourMinutes  `json:"base_calls"`
-	MeanExecMs     float64           `json:"mean_exec_ms"`
-	MeanBlocks     float64           `json:"mean_blocks"`
-	MeanRows       float64           `json:"mean_rows,omitempty"`
-	Share          float64           `json:"share"`
+	Hash       string           `json:"hash"`
+	Text       string           `json:"text"`
+	Origin     string           `json:"origin"`
+	Calls      neighbourMinutes `json:"calls"`
+	BaseCalls  neighbourMinutes `json:"base_calls"`
+	MeanExecMs float64          `json:"mean_exec_ms"`
+	MeanBlocks float64          `json:"mean_blocks"`
+	MeanRows   float64          `json:"mean_rows,omitempty"`
+	Share      float64          `json:"share"`
+	// ListValues is the length of the statement's list in the trial that set its database's factor.
+	ListValues     int               `json:"list_values,omitempty"`
 	MeasuredCalls  *neighbourMinutes `json:"measured_calls,omitempty"`
 	MeasuredExecMs *neighbourMinutes `json:"measured_exec_ms,omitempty"`
 }

@@ -93,7 +93,8 @@ A table takes its rows without the checks and foreign keys that no row the fill 
 Each row of a daemon's database is of one project, as production's are, so a read by project reads the whole table.
 Query Insights holds the first 4,500 bytes of a statement, which no server runs: `neighbour-profile -statement-texts` takes the whole texts by query hash, each refused unless it starts with the one held.
 It tells no list's length either: `neighbour-drive` probes each statement that takes a list before the warm-up, and gives the list as many values as make a call touch production's mean blocks (`list_values`, `production_mean_blocks` and `probed_mean_blocks` in `neighbour.json`).
-No list is so long that it returns more rows than production's calls (`production_mean_rows`, `probed_mean_rows`), since a row costs time and few blocks.
+Where the rows that a call returns grow with its list, no list goes more than a tenth over production's rows (`production_mean_rows`, `probed_mean_rows`), since a row costs time and few blocks.
+The hour and every shape's run keep the lengths of the trial, since its factors hold for calls of those lengths.
 A database's work is its execution time without I/O and lock waits, and Google measures CPU for the whole instance alone, so a minute in which production's work cost more CPU than the hour's mean is to cost more here too.
 `neighbour-profile` therefore multiplies a minute's reads by production's CPU for each second of work in that minute over the hour's (`reads_scale`), equally in every database, and the comparison names the widest change; the writes keep ten times their calls in each minute.
 A call on synthetic data does not cost what production's call costs, so the profile a calibration drives for its hour, and every shape's run after it, multiplies each read's calls by one factor of its database (`trial` in the profile), while the writes keep ten times their calls.
@@ -127,8 +128,8 @@ Stored and live metric intervals are split over the clock minutes they cover, by
 Cumulative counters contribute differences between adjacent sample ends; a reset contributes its new count over its new interval.
 Google gives CPU at the full minute and the statement counters some seconds past it, so a 60-second Query Insights increment ending 32 seconds past the minute gives 32/60 of itself to that minute and 28/60 to the one before.
 `neighbour-cpu` therefore reads a window only once a sample of the CPU and one of Query Insights end after it and both hold each of its minutes, and waits for them for at most 10 minutes past the window's end.
-A load that sent under 95% of its calls in a minute of the hour misses, however near its target the CPU is, and one that sent under 95% over the minutes of the trial's factors stops the calibration.
-A minute with a part that no interval covers is no reading.
+A load that sent under 95% of its calls in a minute of the hour misses, however near its target the CPU is, and a database with under 95% of its calls sent and answered over the minutes of the trial's factors stops the calibration.
+A minute of a stored series with a part that no interval covers is no reading.
 When an operation has tuples but no statements in a minute, the tuple target is divided across the measured table shares and sent with one synthetic statement per table receiving tuples.
 The profile and run retain the zero production count beside `synthetic_statements`, the additional calls needed only in tuple-only minutes; the comparison names the affected minute without attributing a cause.
 A write writes the tuples it asks for: an insert makes rows until enough of them meet the table's checks, and a delete or an update reads on from the table's first row past its last.

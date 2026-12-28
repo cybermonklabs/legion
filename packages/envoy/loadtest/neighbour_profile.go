@@ -245,12 +245,13 @@ The outcome, for the factors of databases that do `+fmt.Sprint(neighbourFactorWo
                          factor outside `+fmt.Sprint(neighbourFactorLeast)+` to `+fmt.Sprint(neighbourFactorMost)+`, which stands as it is;
   `+neighbourOutcomeStop+`                   anything else, and whatever the factors: fewer than `+fmt.Sprint(neighbourInMemoryMinutes)+` minutes in memory, a
                          database whose blocks for each call are over `+fmt.Sprintf("%.0f%%", 100*neighbourBlockTolerance)+` from production's or not
-                         known, or a forecast below its target that no common share lifts, none of
+                         known, one with under `+fmt.Sprintf("%.0f%%", 100*neighbourMinuteSentFloor)+` of its calls sent and answered, or a forecast below its target that no common share lifts, none of
                          which a ruling lifts.
 -out then holds the profile, whose trial records the trial's file, its sha256, the sha256 of the
 profile it ran, its minutes, each one's share of blocks from disk (disk_shares), the minutes the
 factors come from (factor_start_minute, factor_minutes), the aim, for each database its factor, its
-share of the neighbours' work over the hour, T, C, W, its blocks for each call beside production's
+share of the neighbours' work over the hour, T, C, W, the length of each of its lists (list_values,
+which the hour's calls keep), its blocks for each call beside production's
 (`+neighbourCPUFileName+`'s call_blocks) and its ruling, and the outcome with the figures above; or, at a stop,
 no profile but stop, the reason that the calibration stops before its hour with its numbers, beside
 the same trial, and the command ends 1.

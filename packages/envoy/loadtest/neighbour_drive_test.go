@@ -22,7 +22,8 @@ import (
 // index scan here that touches a block for each value, where a plan made for the values of a long
 // list reads the whole table once and touches 500 blocks at any length. Each value returns a row, so
 // where production's calls return a quarter as many, the list is a quarter as long. Where they return
-// more, or a count returns its one row at any length, the blocks alone set it.
+// more, or a count returns its one row at any length, the blocks alone set it. A length that a trial
+// ran is not fitted again.
 func TestAListIsFittedByThePlanItsCallsRun(t *testing.T) {
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, shapeTestAdmin(t))
@@ -47,9 +48,10 @@ func TestAListIsFittedByThePlanItsCallsRun(t *testing.T) {
 	for _, c := range []struct {
 		returned     string
 		rows, values float64
-	}{{"note", 0, 1000}, {"note", 250, 250}, {"note", 4000, 1000}, {"count(note)", 1, 1000}} {
+		trials       int
+	}{{"note", 0, 1000, 0}, {"note", 250, 250, 0}, {"note", 4000, 1000, 0}, {"count(note)", 1, 1000, 0}, {"note", 250, 400, 400}} {
 		s := &neighbourDrivenStatement{
-			s: neighbourStatement{Hash: "list", Text: "select " + c.returned + " from entries where id = any($1)", MeanBlocks: 1000, MeanRows: c.rows},
+			s: neighbourStatement{Hash: "list", Text: "select " + c.returned + " from entries where id = any($1)", MeanBlocks: 1000, MeanRows: c.rows, ListValues: c.trials},
 			draw: neighbourDraw{list: neighbourArrayValues, pools: map[string]neighbourPool{"entries": ids},
 				params: []neighbourParam{{N: 1, Kind: paramColumn, Table: "entries", Column: "id", Array: true, oid: pgtype.Int8ArrayOID}}},
 		}
@@ -58,6 +60,47 @@ func TestAListIsFittedByThePlanItsCallsRun(t *testing.T) {
 		}
 		if math.Abs(float64(s.draw.list)-c.values) > 0.2*c.values || c.values == 1000 && math.Abs(s.run.ProbedBlocks-1000) > 100 {
 			t.Errorf("a list of %s whose production calls touch 1000 blocks and return %g rows takes %d values that touch %g, want about %g", c.returned, c.rows, s.draw.list, s.run.ProbedBlocks, c.values)
+		}
+	}
+}
+
+// TestAListsLengthIsFitted: a call with a fixed cost and a list a tenth of the length that its first
+// probe hints at both reach production's blocks; rows that grow with the list hold it to production's,
+// and rows that do not leave it to the blocks; where no length has them all, the nearest probed stands.
+func TestAListsLengthIsFitted(t *testing.T) {
+	type cost func(call, list int) (blocks, rows float64)
+	for _, c := range []struct {
+		what         string
+		blocks, rows float64
+		of           cost
+		least, most  int
+	}{
+		{"blocks and rows a value", 1000, 200, func(_, n int) (float64, float64) { return 5 * float64(n), float64(n) }, 180, 220},
+		{"a fixed part", 1000, 500, func(_, n int) (float64, float64) { return 500 + float64(n), float64(n) }, 400, 550},
+		{"rows that hold it", 8000, 1100, func(_, n int) (float64, float64) { return 6 * float64(n), 1.7 * float64(n) }, 580, 715},
+		{"a first probe of far more rows than the rest", 500, 100, func(call, n int) (float64, float64) {
+			if call == 0 {
+				return 300, 400
+			}
+			return 5 * float64(n), float64(n)
+		}, 90, 110},
+		{"rows of any length, over production's", 1000, 100, func(_, n int) (float64, float64) { return float64(n), 115 }, 900, 1100},
+		{"one row of any length", 1000, 1, func(_, n int) (float64, float64) { return float64(n), 1 }, 900, 1100},
+		{"a plan that changes past 400 values", 1000, 0, func(_, n int) (float64, float64) {
+			if n > 400 {
+				return 9000, 0
+			}
+			return 2 * float64(n), 0
+		}, 200, 400},
+	} {
+		call := 0
+		got, err := fitListLength(neighbourArrayValues, neighbourPoolRows, c.blocks, c.rows, func(n int) (listProbe, error) {
+			blocks, rows := c.of(call, n)
+			call++
+			return listProbe{list: n, blocks: blocks, rows: rows}, nil
+		})
+		if err != nil || got.list < c.least || got.list > c.most {
+			t.Errorf("%s: production's calls touch %g blocks and return %g rows, and the list takes %+v (%v) after %d probes, want %d to %d values", c.what, c.blocks, c.rows, got, err, call, c.least, c.most)
 		}
 	}
 }

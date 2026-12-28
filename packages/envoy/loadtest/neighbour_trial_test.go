@@ -213,7 +213,7 @@ func TestATrialsFactorReachesFittedReadsAndNoDatabaseWithoutReads(t *testing.T) 
 }
 
 // TestATrialsOwnReadingsSetTheFactors: the file neighbour-cpu writes of a trial, read from Cloud
-// Monitoring and the run's own server figures, is the one -trial takes: at one times, legion_infra
+// Monitoring and the run's own server figures, is the one -trial takes, with the length of its lists: at one times, legion_infra
 // works 2 s in each of the ten minutes, a quarter of its server time in its writes, and is to work 2 s
 // at the CPU of production's minutes, 60 / 61 of the hour's in nine and 120 / 61 in one, so its reads
 // take (1.05 x 66 / 61 - 0.25) / 0.75.
@@ -239,7 +239,7 @@ func TestATrialsOwnReadingsSetTheFactors(t *testing.T) {
 				sent[m] = 30
 			}
 			reads, writes, mean := everyNeighbourMinute(30), everyNeighbourMinute(10), everyNeighbourMinute(1)
-			r.Statements = []neighbourStatementRun{{Hash: "s1", Origin: neighbourSourceOwn, Share: 1, Scheduled: sent, Sent: sent, ServerCalls: &reads, ServerMeanMs: &mean, ServerMeanBlocks: 2, ProductionBlocks: 2}}
+			r.Statements = []neighbourStatementRun{{Hash: "s1", Origin: neighbourSourceOwn, Share: 1, Scheduled: sent, Sent: sent, ListValues: 7, ServerCalls: &reads, ServerMeanMs: &mean, ServerMeanBlocks: 2, ProductionBlocks: 2}}
 			if d.Writes != nil {
 				r.Statements = append(r.Statements, neighbourStatementRun{Hash: "INSERT claims", Origin: neighbourOriginWrites, ServerCalls: &writes, ServerMeanMs: &mean})
 			}
@@ -257,6 +257,9 @@ func TestATrialsOwnReadingsSetTheFactors(t *testing.T) {
 	p, _, err := runNeighbourTestProfile(t, dir, storedTestHour, "-multiple", "1", "-trial", cpu)
 	if err != nil {
 		t.Fatalf("neighbour-profile -trial: %v", err)
+	}
+	if s := profileStatement(t, profileDatabase(t, p, "legion_infra"), "s1"); s.ListValues != 7 {
+		t.Errorf("legion_infra's read takes lists of %d values in the profile made with its trial, want the trial's 7", s.ListValues)
 	}
 	if got := trialDatabase(t, p.Trial.Databases, "legion_infra"); !nearRel(got.WorkTarget, 1.0/30*66/61) || !nearRel(got.Work, 1.0/30) || !nearRel(got.WritesWork, 1.0/120) || !nearRel(got.CPU, 2.2) || !nearRel(got.Factor, (1.05*66/61-0.25)/0.75) ||
 		p.Trial.ProfileSHA256 != sum || p.Trial.FactorStartMinute != 0 || p.Trial.FactorMinutes != 10 {
@@ -392,8 +395,15 @@ func TestATrialStopsTheCalibrationBeforeItsHour(t *testing.T) {
 			trialReading(t, f, "legion_infra").CallBlocks = &neighbourCallBlocks{Calls: 400, Run: 100 * of, Production: 100, OfProduction: of, Within: math.Abs(of-1) <= neighbourBlockTolerance}
 		}
 	}
-	unsent := func(share float64, m int) func(f *neighbourCPUFile) {
-		return func(f *neighbourCPUFile) { f.SentShare[m] = share }
+	calls := func(minute int, sent, failed float64) func(f *neighbourCPUFile) {
+		return func(f *neighbourCPUFile) {
+			for i := range f.Databases {
+				f.Databases[i].CallsScheduled, f.Databases[i].CallsSent = everyNeighbourMinute(1000), everyNeighbourMinute(1000)
+			}
+			broker := trialReading(t, f, "broker")
+			broker.CallsScheduled, broker.CallsSent = everyNeighbourMinute(10), everyNeighbourMinute(10)
+			broker.CallsSent[minute], broker.CallsFailed[minute] = sent, failed
+		}
 	}
 	for _, c := range []struct {
 		what  string
@@ -407,9 +417,10 @@ func TestATrialStopsTheCalibrationBeforeItsHour(t *testing.T) {
 		{"blocks at the band's edge", blocks(1.25), nil, 3},
 		{"blocks just past it", blocks(1.26), []string{"legion_infra", "1.260"}, 3},
 		{"blocks under it", blocks(0.74), []string{"legion_infra", "0.740"}, 3},
-		{"a cold minute not sent whole", unsent(0.5, 2), nil, 3},
-		{"a minute of the factors' at half its calls", unsent(0.5, 6), []string{"0.929", "0.95"}, 3},
-		{"a minute of theirs at nine tenths", unsent(0.9, 6), nil, 3},
+		{"a cold minute not sent whole", calls(2, 5, 0), nil, 3},
+		{"a minute of the factors' at half the calls of one small database", calls(6, 5, 0), []string{"broker", "0.929", "0.95"}, 3},
+		{"one with half its calls failed", calls(6, 10, 5), []string{"broker", "0.929", "0.95"}, 3},
+		{"a minute of theirs at nine tenths", calls(6, 9, 0), nil, 3},
 		{"work of too little CPU", func(f *neighbourCPUFile) {
 			for i := range f.Databases {
 				f.Databases[i].CPU = f.Databases[i].CPU.scaled(0.95)
