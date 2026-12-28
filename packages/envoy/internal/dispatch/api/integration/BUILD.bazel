@@ -12,7 +12,7 @@ go_test(
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,
     race = "on",
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     tags = ["resources:memory:2500"],
     deps = [
         "//packages/envoy/clock",
