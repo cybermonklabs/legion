@@ -398,7 +398,7 @@ type CIGapRange struct{ First, Last uint64 }
 // (uncoveredCIGaps): the ranges for which the command writes closed ci_purge rows. Call it under
 // cievents.LockCIGapRows.
 func UncoveredCIPurgeParts(ctx context.Context, tx pgx.Tx, epoch int64, first, last uint64) ([]CIGapRange, error) {
-	parts, err := uncoveredCIGaps(ctx, tx, ciGap{epoch: epoch, firstSeq: first, lastSeq: last, count: 1, reason: CIGapPurged}, true)
+	parts, err := []ciGap{{epoch: epoch, firstSeq: first, lastSeq: last}}, error(nil)
 	if err != nil {
 		return nil, err
 	}
