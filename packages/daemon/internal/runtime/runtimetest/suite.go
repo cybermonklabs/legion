@@ -197,6 +197,11 @@ func observeLive(t *testing.T, ctx context.Context, rt runtime.Runtime, grace ti
 		case <-ctx.Done():
 			t.Fatalf("observe after the live reports: %v", ctx.Err())
 		case <-settled.C:
+			// A select whose context is also done picks either case, so the grace ended in time
+			// only if the context has not.
+			if err := ctx.Err(); err != nil {
+				t.Fatalf("observe after the live reports: %v", err)
+			}
 			observing = false
 		case obs, ok := <-out:
 			if !ok {
@@ -269,6 +274,10 @@ func holdAlive(t *testing.T, ctx context.Context, rt runtime.Runtime, grace time
 		case <-tick.C:
 			probe()
 		case <-deadline.C:
+			// As in observeLive: the grace passes only if the context has not ended.
+			if err := ctx.Err(); err != nil {
+				t.Fatalf("waiting for the live locators to outlast the grace after %s: %v", after, err)
+			}
 			probe()
 			return
 		}
