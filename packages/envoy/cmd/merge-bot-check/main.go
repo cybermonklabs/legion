@@ -25,7 +25,10 @@ var requestTimeout = 2 * time.Minute
 
 var requestClock = clock.Real()
 
-type result struct{ failures, unknown, summary []string }
+type result struct {
+	failures, unknown, summary []string
+	decisiveFailure            bool
+}
 
 func (r *result) fail(format string, args ...any) {
 	r.failures = append(r.failures, fmt.Sprintf(format, args...))
@@ -232,7 +235,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	for _, unknown := range r.unknown {
 		_, _ = fmt.Fprintln(stderr, "UNKNOWN: "+unknown)
 	}
-	if command.failFirst && len(r.failures) > 0 {
+	if (command.failFirst || r.decisiveFailure) && len(r.failures) > 0 {
 		return 1
 	}
 	if len(r.unknown) > 0 {
