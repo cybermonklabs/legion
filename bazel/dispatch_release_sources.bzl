@@ -1,74 +1,33 @@
-"""Fetch each pinned Dispatch release and its offline build inputs as a Bazel repository."""
+"""One repository for each pinned Dispatch release, whose :release target fetches its offline build inputs."""
 
-load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
-load(":dispatch_inputs.bzl", "DISPATCH_RELEASE_RECIPE_FILES")
 load(":dispatch_pins.bzl", "parse_pins", "read_dispatch_pins")
-load(":dispatch_release_archives.bzl", "DISPATCH_CI_ARCHIVES", "DISPATCH_CI_ARCHIVE_FLOOR", "DISPATCH_CI_ARCHIVE_ROOT")
+load(":dispatch_release_archives.bzl", "DISPATCH_CI_ARCHIVE_FLOOR", "DISPATCH_CI_ARCHIVE_ROOT", "DISPATCH_CI_ARCHIVES")
 
-_FETCH = """
-set -euo pipefail
-umask 022
-bun=$(readlink -f "$1")
-go=$(readlink -f "$2")
-pinned=$3
-downloader=$4
-remote=$5
-commit=$6
-floor=$7
-install_tar=$8
-finalizer=$9
-include_pi_shared=${10}
-out=$PWD
-work=${11}
-rm -rf -- "$work"
-mkdir -p -- "$work"
-trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
-mkdir -p "$work/bin" "$work/home" "$work/tmp" "$work/src"
-for name in bun bunx node; do ln -s "$bun" "$work/bin/$name"; done
-export PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" DO_NOT_TRACK=1 NO_COLOR=1
-export GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+def _dispatch_release_impl(rctx):
+    rctx.file("BUILD.bazel", rctx.attr.build, executable = False)
+    return rctx.repo_metadata(reproducible = True)
 
-# Fetch the tree by its immutable commit, and check ancestry in a separate history-only clone.
-# Fetching history into the shallow repository can break Git's repack of its partial clone.
-git init -q --bare "$work/repo"
-git -C "$work/repo" fetch -q --depth=1 "$remote" "$commit"
-git init -q --bare "$work/history"
-git -C "$work/history" fetch -q --filter=tree:0 "$remote" refs/heads/main:refs/heads/main
-git -C "$work/history" merge-base --is-ancestor "$commit" refs/heads/main ||
-  { echo "dispatch_release_source: $commit is no commit of main at $remote; a pin names a release of main" >&2; exit 1; }
-git -C "$work/history" merge-base --is-ancestor "$floor" "$commit" ||
-  { echo "dispatch_release_source: $commit is older than the floor release's commit $floor (FLOOR_COMMIT of dispatch-build-pins.txt), the oldest build a two-build test may run beside this tree" >&2; exit 1; }
-git -C "$work/repo" archive --format=tar "$commit" > "$out/source.tar"
-tar -xf "$out/source.tar" -C "$work/src"
+_dispatch_release = repository_rule(
+    implementation = _dispatch_release_impl,
+    attrs = {"build": attr.string(mandatory = True)},
+    doc = """A release's :release target, whose build action does the download.
 
-filters=(--filter '!./packages/pi-envoy' --filter '!./packages/pi-legion')
-if [[ $include_pi_shared != True ]]; then filters+=(--filter '!./packages/pi-shared'); fi
-filters+=(--filter '!./packages/claude-envoy' --filter '!./docs/site')
-(cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts "${filters[@]}" >&2)
-bash "$install_tar" "$bun" "$finalizer" "$work/src" "$out/node_modules.tar"
-if [[ $GO_MODULES == own ]]; then
-  bash "$downloader" "$go" "$pinned" "$work/src" "$out/goproxy" dispatch_release_source released
-fi
-"""
-
-_BUILD = """load("@@//packages/envoy/scripts:defs.bzl", "dispatch_release_inputs")
-
-exports_files(["source.tar", "node_modules.tar"])
-
-dispatch_release_inputs(
-    name = "release",
-    archive = "source.tar",
-    commit = {commit},
-    install = "node_modules.tar",
-    proxy = {proxy},
-    visibility = ["//visibility:public"],
+Bazel hashes every file of an external repository that an action reads, so files fetched here
+are on the disk even where the remote cache holds all that is built from them. A repository rule's
+download also ends at Bazel's limit of 600 s for one command.""",
 )
-"""
 
-_LOCKED_PROXY = '["@dispatch_release_go_modules//:goproxy"]'
+def _release_target(rule, **attributes):
+    return """load("@@//packages/envoy/scripts:defs.bzl", "{rule}")
 
-_OWN_PROXY = 'glob(["goproxy/**"], allow_empty = False)'
+{rule}(
+    name = "release",
+{attributes}    visibility = ["//visibility:public"],
+)
+""".format(
+        attributes = "".join(["    %s = %r,\n" % attribute for attribute in attributes.items()]),
+        rule = rule,
+    )
 
 _GO_MODULES_BUILD = """filegroup(
     name = "goproxy",
@@ -88,66 +47,6 @@ def _is_commit(value):
 
 def _is_sha256(value):
     return len(value) == 64 and all([char in "0123456789abcdef" for char in value.elems()])
-
-def _dispatch_release_source_impl(rctx):
-    for field in ["commit", "floor"]:
-        value = getattr(rctx.attr, field)
-        if not _is_commit(value):
-            fail("%s: %s must be a full sha of 40 lower-case hex, not %r" % (rctx.name, field, value))
-
-    bun = rctx.path(rctx.attr._bun)
-    go = rctx.path(rctx.attr._go)
-    pinned = rctx.path(DISPATCH_RELEASE_RECIPE_FILES["pinned"])
-    downloader = rctx.path(DISPATCH_RELEASE_RECIPE_FILES["downloader"])
-    install_tar = rctx.path(DISPATCH_RELEASE_RECIPE_FILES["install_tar"])
-    finalizer = rctx.path(DISPATCH_RELEASE_RECIPE_FILES["finalizer"])
-    for path in [bun, go, pinned, downloader, install_tar, finalizer, "/bin/bash", "/usr/bin/git", "/usr/bin/tar"]:
-        rctx.watch(path)
-
-    rctx.report_progress("Fetching Dispatch release " + rctx.attr.commit)
-    result = rctx.execute([
-        "/usr/bin/env",
-        "-i",
-        "PATH=/usr/bin:/bin",
-        "LC_ALL=C",
-        "GO_MODULES=" + ("locked" if rctx.attr.locked else "own"),
-        "/bin/bash",
-        "-c",
-        _FETCH,
-        "dispatch_release_source",
-        bun,
-        go,
-        pinned,
-        downloader,
-        rctx.attr.remote,
-        rctx.attr.commit,
-        rctx.attr.floor,
-        install_tar,
-        finalizer,
-        str(rctx.attr.include_pi_shared),
-        rctx.path("_fetch"),
-    ])
-    if result.return_code != 0:
-        fail("%s: fetching Dispatch at %s failed:\n%s%s" % (rctx.name, rctx.attr.commit, result.stdout, result.stderr))
-
-    rctx.delete("_fetch")
-    proxy = _LOCKED_PROXY if rctx.attr.locked else _OWN_PROXY
-    rctx.file("BUILD.bazel", _BUILD.format(commit = repr(rctx.attr.commit), proxy = proxy), executable = False)
-
-    return rctx.repo_metadata(reproducible = True)
-
-_dispatch_release_source = repository_rule(
-    implementation = _dispatch_release_source_impl,
-    attrs = {
-        "commit": attr.string(mandatory = True),
-        "floor": attr.string(mandatory = True),
-        "include_pi_shared": attr.bool(),
-        "locked": attr.bool(doc = "Whether dispatch_release_go_modules holds this commit's Go modules; without it, the repository downloads its own into goproxy/."),
-        "remote": attr.string(mandatory = True),
-        "_bun": attr.label(default = Label("@bun//:bun")),
-        "_go": attr.label(default = HOST_COMPATIBLE_SDK.same_package_label("bin/go")),
-    },
-)
 
 def _unescape(version):
     out = []
@@ -318,22 +217,22 @@ def _dispatch_release_sources_impl(mctx):
             if not _is_sha256(sha256):
                 fail("%s: archive requires a full SHA-256 for %s" % (source.name, platform))
             filename = "%s-%s-%s-%s.tar.zst" % (source.name, source.commit, platform, archive.variant)
-            http_archive(
-                name = source.name,
-                build_file_content = _BUILD.format(commit = repr(source.commit), proxy = _OWN_PROXY),
+            build = _release_target(
+                "dispatch_release_fetch",
+                commit = source.commit,
                 sha256 = sha256,
-                type = "tar.zst",
-                urls = [DISPATCH_CI_ARCHIVE_ROOT + filename],
+                url = DISPATCH_CI_ARCHIVE_ROOT + filename,
             )
-            continue
-        _dispatch_release_source(
-            name = source.name,
-            commit = source.commit,
-            floor = pins["FLOOR_COMMIT"],
-            include_pi_shared = source.include_pi_shared,
-            locked = source.locked,
-            remote = "https://github.com/cybermonklabs/legion.git",
-        )
+        else:
+            build = _release_target(
+                "dispatch_release_source",
+                commit = source.commit,
+                floor = pins["FLOOR_COMMIT"],
+                include_pi_shared = source.include_pi_shared,
+                proxy = "@dispatch_release_go_modules//:goproxy" if source.locked else None,
+                remote = "https://github.com/cybermonklabs/legion.git",
+            )
+        _dispatch_release(name = source.name, build = build)
     _dispatch_release_go_modules(name = "dispatch_release_go_modules", files = files)
     return mctx.extension_metadata(reproducible = True)
 
