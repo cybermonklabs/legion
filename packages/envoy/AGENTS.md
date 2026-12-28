@@ -100,7 +100,7 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `lockedComment` (`internal/dispatch/api/comment_actions.go`), which takes the lock of the item's owner and then reads what it changes.
 
   - A route that writes and stands outside the API's route table (`internal/dispatch/api/routes_table.go`): can a repeat of its request do harm?
-    Compare `keyedWrites` (`internal/dispatch/api/request_keys.go`), and the sign-out (`internal/dispatch/routes`), which a repeat does not harm.
+    Compare `keyedWrites` (`internal/dispatch/api/request_keys.go`).
 
   - A write that a route makes: can a repeat of the request make it twice and do harm?
     Compare `markRequestKeyCommitted` (`internal/dispatch/api/request_keys.go`), which marks the request's `Idempotency-Key` in the transaction that makes the write.

@@ -265,11 +265,11 @@ func (w *sqlWalker) readPLpgSQLBody(body string) error {
 	}
 	// A dollar-quoted string ends at the first copy of its tag, so the tag is one the text it
 	// quotes, the closing tag's own dollar sign included, holds nowhere but at its end.
-	tag := "$event_id_guard$"
+	tag := "$walked_body$"
 	for strings.Index(rewritten+tag, tag) != len(rewritten) {
 		tag = tag[:len(tag)-1] + "_$"
 	}
-	return w.readPLpgSQL("create function event_id_guard() returns trigger language plpgsql as "+tag+rewritten+tag, body)
+	return w.readPLpgSQL("create function walked_body() returns trigger language plpgsql as "+tag+rewritten+tag, body)
 }
 
 // dollarQuotedBody answers where body stands in statement as the content of the routine's AS
