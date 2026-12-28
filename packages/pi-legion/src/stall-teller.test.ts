@@ -949,6 +949,46 @@ test("a stall notice rate limited by the listener is sent again under its key af
   });
 });
 
+test("a stall notice whose first try may be stored and whose retry is rate limited is sent again under its key", async () => {
+  const firstTries: Record<string, () => Response> = {
+    "a 503 maybe_stored": () =>
+      Response.json({ error: "envoy: may be stored", code: "maybe_stored" }, { status: 503 }),
+    "no answer": () => {
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    },
+  };
+  for (const [name, firstTry] of Object.entries(firstTries)) {
+    const keys: string[] = [];
+    const { responseBody, status } = senderRateLimited(2).details;
+    const rig = tellerRig({
+      waits: "at-once",
+      publisher: async (beforeSend) =>
+        createEnvoyClient({
+          baseUrl: "http://listener.test",
+          retryDelayMs: 0,
+          fetch: async (_input, init) => {
+            beforeSend();
+            const request = JSON.parse(String(init?.body)) as {
+              readonly topic: string;
+              readonly idempotency_key: string;
+            };
+            keys.push(request.idempotency_key);
+            if (keys.length === 1) return firstTry();
+            if (keys.length === 2) return new Response(responseBody, { status });
+            return Response.json(storedAnswer(request.topic));
+          },
+        }).publish,
+    });
+    expect(await rig.teller.tellOverdue(evidenceOf()), name).toEqual({
+      evidenceWritten: true,
+      ownerTold: false,
+    });
+    await resendEnded(rig, "its owner was told");
+    expect(rig.waits.map((wait) => wait.ms), name).toEqual([2 * SECOND]);
+    expect(keys, name).toEqual(Array(3).fill("legion-stall:toolu_stuck"));
+  }
+});
+
 test("a stall notice rate limited 4 times is sent again under its key and stored on the fifth send", async () => {
   const rig = tellerRig({ waits: "at-once" });
   const seconds = [2, 3, 5, 7];

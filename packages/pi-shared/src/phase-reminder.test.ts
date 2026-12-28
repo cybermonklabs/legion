@@ -1663,27 +1663,24 @@ test("a notice whose key another sender's message holds is sent again under a ne
 });
 
 test("a notice no session held the architect role for is published again by the run's next reminder, under the same key", async () => {
-  for (const body of [
-    { error: "no holder for role architect", reason: "unclaimed" },
-    {
-      error: "role architect holder ses_former lapsed; claim retained",
-      reason: "holder_lapsed",
-      holder: "ses_former",
-      holder_state: "gone",
-    },
-    {
-      error: "role architect holder ses_former lapsed; claim retained",
-      reason: "holder_lapsed",
-      holder: "ses_former",
-      holder_state: "unresponsive",
-    },
+  const unclaimed = { error: "no holder for role architect", reason: "unclaimed" };
+  const lapsed = { error: "role architect holder ses_former lapsed; claim retained", reason: "holder_lapsed" };
+  for (const { body, wrapped = false } of [
+    { body: unclaimed },
+    { body: { ...lapsed, holder: "ses_former", holder_state: "gone" } },
+    { body: { ...lapsed, holder: "ses_former", holder_state: "unresponsive" } },
+    { body: unclaimed, wrapped: true },
   ]) {
     let attempt = 0;
     const { reminder, timers, entries, published, warnings, errors } = rig({
       publish: async () => {
         attempt += 1;
         if (attempt > 1) return {};
-        throw listenerAnswered(404, body);
+        const refusal = listenerAnswered(404, body);
+        if (!wrapped) throw refusal;
+        const earlier = listenerAnswered(503, { error: "may be stored", code: "maybe_stored" });
+        earlier.cause = refusal;
+        throw earlier;
       },
     });
 
@@ -1691,8 +1688,10 @@ test("a notice no session held the architect role for is published again by the 
     expect(await reminder.settle(said("Still here."))).toBeUndefined();
     await fireLast(timers);
     expect(published).toHaveLength(1);
-    expect({ holder_state: body.holder_state, warnings, errors }).toEqual({
-      holder_state: body.holder_state,
+    const holderState = "holder_state" in body ? body.holder_state : undefined;
+    expect({ holderState, wrapped, warnings, errors }).toEqual({
+      holderState,
+      wrapped,
       warnings: [],
       errors: [],
     });
@@ -1784,6 +1783,107 @@ test("a notice the listener refuses with a final 4xx is not published again", as
       published: 1,
     });
   }
+});
+
+function architectRetryClient(refusal: Response) {
+  const keys: string[] = [];
+  const client = createEnvoyClient({
+    baseUrl: "http://listener.test",
+    retryDelayMs: 0,
+    fetch: async (_input, init) => {
+      const request = JSON.parse(String(init?.body)) as {
+        readonly topic: string;
+        readonly idempotency_key: string;
+      };
+      keys.push(request.idempotency_key);
+      if (keys.length === 1) throw new DOMException("The operation timed out.", "TimeoutError");
+      if (keys.length === 2) return refusal;
+      return Response.json({
+        event_id: "event-stored",
+        source: "agent",
+        source_event_id: "agent.ses_implementer.event-stored",
+        source_session: "ses_implementer",
+        topic: request.topic,
+        dedupe_key: "agent.architect.event-stored",
+        issued_at: 1,
+        payload_summary: "stalled",
+        trace_id: "trace-stored",
+        holder: "ses_architect",
+      });
+    },
+  });
+  return { keys, publish: client.publish };
+}
+
+test("an unanswered architect notice followed by HTTP 429 keeps its key and waits for Retry-After", async () => {
+  const start = 1_793_000_000_000;
+  let now = start;
+  const { keys, publish } = architectRetryClient(
+    Response.json(
+      { error: "too many access tokens checked from this address" },
+      { status: 429, headers: { "Retry-After": "600" } }
+    )
+  );
+  const { reminder, timers, entries, published, warnings, errors } = rig({
+    publish,
+    now: () => now,
+  });
+
+  expect(await reminder.settle(said("Pushed."))).toBeString();
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  await fireLast(timers);
+  const key = published[0]?.idempotencyKey;
+  expect(key).toBeString();
+  expect(keys).toEqual([key, key]);
+  expect(entries.at(-1)).toMatchObject({
+    reported: false,
+    reportKey: key,
+    reportNotBefore: start + 600_000,
+  });
+  expect(warnings).toHaveLength(1);
+  expect(errors).toEqual([]);
+
+  now = start + 599_999;
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  await fireLast(timers);
+  expect(keys).toEqual([key, key]);
+  expect(published).toHaveLength(1);
+
+  now = start + 600_000;
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  await fireLast(timers);
+  expect(keys).toEqual([key, key, key]);
+  expect(entries.at(-1)).toMatchObject({ reported: true, reportKey: key });
+});
+
+test("an unanswered architect notice followed by HTTP 403 ends under its key", async () => {
+  const { keys, publish } = architectRetryClient(
+    Response.json(
+      { error: "the role's holder does not advertise the delivery mode", reason: "capability" },
+      { status: 403 }
+    )
+  );
+  const { reminder, timers, entries, published, warnings, errors } = rig({ publish });
+
+  expect(await reminder.settle(said("Pushed."))).toBeString();
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  await fireLast(timers);
+  const key = published[0]?.idempotencyKey;
+  expect(key).toBeString();
+  expect(keys).toEqual([key, key]);
+  expect(entries.at(-1)).toMatchObject({ reported: true, reportKey: key });
+  expect(warnings).toEqual([]);
+  expect(errors).toEqual([
+    {
+      message: "legion: the listener refused the architect notice; it is not published again",
+      context: expect.objectContaining({ status: 403, code: "capability" }),
+    },
+  ]);
+
+  expect(await reminder.settle(said("Still here."))).toBeUndefined();
+  await fireLast(timers);
+  expect(keys).toEqual([key, key]);
+  expect(published).toHaveLength(1);
 });
 
 test("a reminder the host failed to deliver is not counted, and the next is armed", async () => {

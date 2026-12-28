@@ -4,8 +4,8 @@ import { scrub } from "@legion/contracts/held-secrets";
 import type { LegionClaimTask, LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
-  EnvoyApiError,
   type KeyTakenResult,
+  lastAnswerOf,
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
@@ -101,12 +101,11 @@ export const OWED_READ_BOUND_MS = 3_000;
 export const TASK_READ_BOUND_MS = 30_000;
 
 function roleUnheld(error: unknown): boolean {
-  if (!(error instanceof EnvoyApiError) || error.bodyReadFailed || error.details.status !== 404) {
-    return false;
-  }
+  const answer = lastAnswerOf(error);
+  if (answer?.details.status !== 404 || answer.bodyReadFailed) return false;
   let body: unknown;
   try {
-    body = JSON.parse(error.details.responseBody);
+    body = JSON.parse(answer.details.responseBody);
   } catch {
     return false;
   }
@@ -117,11 +116,12 @@ function roleUnheld(error: unknown): boolean {
 export function finalRefusal(
   error: unknown
 ): { readonly status: number; readonly code: string | undefined } | undefined {
-  if (!(error instanceof EnvoyApiError) || error.bodyReadFailed) return undefined;
-  const { status } = error.details;
+  const answer = lastAnswerOf(error);
+  if (answer === undefined || answer.bodyReadFailed) return undefined;
+  const { status } = answer.details;
   if (status < 400 || status >= 500 || status === 408 || status === 429) return undefined;
-  if (error.tokenInvalidated) return undefined;
-  const code = error.code ?? error.reason;
+  if (answer.tokenInvalidated) return undefined;
+  const code = answer.code ?? answer.reason;
   return { status, code: code === undefined ? undefined : scrub(code) };
 }
 
@@ -539,7 +539,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
         writeEntry();
         return;
       }
-      const waitMs = error instanceof EnvoyApiError ? error.retryAfterMs(repliedAt) : 0;
+      const waitMs = lastAnswerOf(error)?.retryAfterMs(repliedAt) ?? 0;
       if (waitMs > 0) {
         const until = repliedAt + waitMs;
         report = {

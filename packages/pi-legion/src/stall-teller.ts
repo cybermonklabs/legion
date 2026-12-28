@@ -2,7 +2,12 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { LegionOwed } from "@legion/contracts/legion-api";
 import type { EnabledEnvoySettings } from "@legion/envoy-client/envoy-settings";
 import { messageFor } from "@legion/envoy-client/errors";
-import { createEnvoyClient, EnvoyApiError, type EnvoyFetch } from "@legion/envoy-client/transport";
+import {
+  createEnvoyClient,
+  type EnvoyApiError,
+  type EnvoyFetch,
+  lastAnswerOf,
+} from "@legion/envoy-client/transport";
 import {
   type OwedInput,
   retryWhileDaemonRestarts,
@@ -109,11 +114,11 @@ const CALL_ENDED = "legion: the stall notice is not sent again, because its tool
 const STOP_SUPERSEDES =
   "legion: the stall notice is not sent again, because the ladder's stop notice supersedes it";
 
-function rateLimitedWaitMs(error: unknown, now: number): number | undefined {
-  if (!(error instanceof EnvoyApiError) || error.bodyReadFailed) return undefined;
-  if (error.details.status !== 429 || error.reason !== "sender_rate_limited") return undefined;
-  if (error.retryAfterSeconds === undefined) return undefined;
-  return error.retryAfterMs(now);
+function rateLimitedWaitMs(answer: EnvoyApiError | undefined, now: number): number | undefined {
+  if (answer === undefined || answer.bodyReadFailed) return undefined;
+  if (answer.details.status !== 429 || answer.reason !== "sender_rate_limited") return undefined;
+  if (answer.retryAfterSeconds === undefined) return undefined;
+  return answer.retryAfterMs(now);
 }
 
 type NoticeFailure =
@@ -272,7 +277,8 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
         });
         return { kind: "untold" };
       }
-      const senderRateWaitMs = rateLimitedWaitMs(error, deps.now());
+      const answer = lastAnswerOf(error);
+      const senderRateWaitMs = rateLimitedWaitMs(answer, deps.now());
       if (senderRateWaitMs !== undefined) {
         return { kind: "rate-limited", waitMs: senderRateWaitMs, error: messageFor(error) };
       }
@@ -284,10 +290,7 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
         });
         return { kind: "untold" };
       }
-      const minWaitMs =
-        error instanceof EnvoyApiError && error.details.status === 429
-          ? error.retryAfterMs(deps.now())
-          : 0;
+      const minWaitMs = answer?.details.status === 429 ? answer.retryAfterMs(deps.now()) : 0;
       return {
         kind: "failed",
         ...(minWaitMs > 0 ? { minWaitMs } : {}),

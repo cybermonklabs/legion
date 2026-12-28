@@ -4560,7 +4560,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const host = new URL(input.toString()).host;
       if (host.endsWith("dispatch.example")) {
         dispatchHosts.push(host);
-        throw new TypeError("Unable to connect. Is the computer able to access the url?");
+        throw Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
       }
       return paneFetch(input, init);
     }) as typeof fetch;
