@@ -125,12 +125,27 @@ func TestTwoRepositoriesOfOneNameAreTwoPullRequests(t *testing.T) {
 	if got := timelineRows(t, store, pulls); got != want {
 		t.Errorf("events.issue_pull_requests of TL-7 and TL-8:\n got %q\nwant %q", got, want)
 	}
-	const github = "SELECT issue_key, formatDateTime(at, '%H:%i'), detail FROM events.issue_events " +
-		"WHERE project = 'TL' AND issue_key IN ('TL-7', 'TL-8') AND source = 'github' ORDER BY issue_key, at"
-	wantEvents := "TL-7\t10:05\tacme/widgets#5 open\nTL-7\t10:15\tacme/widgets#9 open\nTL-8\t11:05\tacme/widgets#5 open"
-	if got := timelineRows(t, store, github); got != wantEvents {
-		t.Errorf("the GitHub events of TL-7 and TL-8:\n got %q\nwant %q", got, wantEvents)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "TL", EventID: 90001, Visibility: model.ProjectPublic, Repositories: []string{"acme/widgets"}},
+	}); err != nil {
+		t.Fatal(err)
 	}
+	audiences := []struct {
+		login telemetry.Login
+		view  string
+	}{{telemetrytest.DispatchReader, "issue_events"}, {telemetrytest.Reader, "issue_events_public"}}
+	const github = "SELECT issue_key, formatDateTime(at, '%H:%i'), detail FROM events."
+	const ofBoth = " WHERE project = 'TL' AND issue_key IN ('TL-7', 'TL-8') AND source = 'github' ORDER BY issue_key, at"
+	wantEvents := "TL-7\t10:05\tacme/widgets#5 open\nTL-7\t10:15\tacme/widgets#9 open\nTL-8\t11:05\tacme/widgets#5 open"
+	requireEventsApart := func(when string) {
+		t.Helper()
+		for _, audience := range audiences {
+			if got := store.Query(t, audience.login, github+audience.view+ofBoth); got != wantEvents {
+				t.Errorf("%s, %s reads the GitHub events of TL-7 and TL-8 in events.%s:\n got %q\nwant %q", when, audience.login.User, audience.view, got, wantEvents)
+			}
+		}
+	}
+	requireEventsApart("with both repositories' deliveries stored")
 	const ids = "SELECT repository, number, repository_id FROM events.pull_request_deliveries GROUP BY repository, number, repository_id " +
 		"ORDER BY number, repository_id"
 	if got, want := store.Query(t, telemetrytest.Schema, ids), "acme/widgets\t5\t101\nacme/widgets\t5\t202\nacme/widgets\t9\t0"; got != want {
@@ -160,6 +175,7 @@ func TestTwoRepositoriesOfOneNameAreTwoPullRequests(t *testing.T) {
 	if got := timelineRows(t, store, pulls); got != want {
 		t.Errorf("events.issue_pull_requests after the migration ran again:\n got %q\nwant %q", got, want)
 	}
+	requireEventsApart("after the migration ran again")
 	if got, want := store.Query(t, telemetrytest.Schema, ids), "acme/widgets\t5\t101\nacme/widgets\t5\t202\nacme/widgets\t9\t0"; got != want {
 		t.Errorf("events.pull_request_deliveries' keys after the migration ran again:\n got %q\nwant %q", got, want)
 	}
@@ -173,4 +189,14 @@ func TestTwoRepositoriesOfOneNameAreTwoPullRequests(t *testing.T) {
 	if got := timelineRows(t, store, pulls); got != want {
 		t.Errorf("events.issue_pull_requests once restored:\n got %q\nwant %q", got, want)
 	}
+
+	restore = changedView(t, store, "issue_events", "groupUniqArrayMergeIf(d.deliveries, c.repository_id = 0 OR d.repository_id = 0 OR d.repository_id = c.repository_id)",
+		"groupUniqArrayMerge(d.deliveries)")
+	for _, audience := range audiences {
+		if got := store.Query(t, audience.login, github+audience.view+ofBoth); !strings.Contains(got, "TL-8\t10:05\tacme/widgets#5 open") {
+			t.Errorf("control: events.%s over a helper that takes every delivery of the name still reads TL-8's #5 apart: %q", audience.view, got)
+		}
+	}
+	restore()
+	requireEventsApart("once events.issue_events_by_audience is restored")
 }

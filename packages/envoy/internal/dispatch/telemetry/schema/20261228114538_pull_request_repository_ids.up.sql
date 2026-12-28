@@ -20,15 +20,19 @@
 --     names one. The issue of each row is the one the newest of its credit events names, among
 --     those of its id and those of id 0, so an event from before the field counts for every
 --     repository of its name, as it did for the one name.
---   - events.issue_pull_requests and events.issue_events, the readers of
+--   - events.issue_pull_requests and events.issue_events_by_audience, the readers of
 --     events.pull_request_deliveries, take a credit's deliveries where the two ids agree or either is
 --     0, so two repositories of one name are two pull requests where both sides name their ids, and
 --     a row from before the field joins by owner/name as before. Their columns do not change, so
---     events.issue_timeline_rows' stored pull requests, events.issue_pull_requests_public and
---     events.issue_events_public read them as they are.
+--     events.issue_timeline_rows' stored pull requests and events.issue_pull_requests_public read
+--     the first as it is.
+--   - events.issue_events_by_audience is 20261228110200_private_record_derived_views' text with that
+--     join in its GitHub branch, the last, and no other change. events.issue_events and
+--     events.issue_events_public, that migration's readers of it for the authorized and the public
+--     audience, are not made again here: both get the join through it.
 --
 -- No stored row is filled again: rows stored before keep repository_id 0 (REFERENCE.md, "Which of
--- two repositories of one name a pull request is").
+-- two repositories of one name a pull request was, before the repositories' ids").
 --
 -- Every statement can run again over what it made: ADD COLUMN IF NOT EXISTS (with a MODIFY ORDER BY
 -- to the key it already has), a MODIFY QUERY to the text it already has, and CREATE OR REPLACE
@@ -119,8 +123,8 @@ FROM (
     GROUP BY project, issue_key, repo, number, repository_id
 );
 
-CREATE OR REPLACE VIEW events.issue_events
-DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+CREATE OR REPLACE VIEW events.issue_events_by_audience
+SQL SECURITY INVOKER AS
 SELECT project, issue_key, issued_at AS at, 'dispatch' AS source, toString(type) AS kind, toString(actor_kind) AS actor_kind, actor_id,
     if(actor_kind = 'session', actor_id, '') AS session, '' AS role, '' AS repository, toString(event_id) AS ref,
     multiIf(type = 'comment.created', splitByChar('\n', body)[1], status != '', toString(status), type = 'handoff.recorded', toString(phase),
@@ -131,7 +135,15 @@ UNION ALL
 SELECT project, issue_key, issued_at, 'record', toString(type), toString(actor_kind), actor_id,
     if(actor_kind = 'session', actor_id, ''), JSONExtractString(payload, 'role'), '', toString(event_id),
     trimBoth(concat(JSONExtractString(payload, 'kind'), ' ', JSONExtractString(payload, 'role'), ' ', JSONExtractString(payload, 'result')))
-FROM events.dispatch_records FINAL
+FROM (
+    SELECT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload
+    FROM events.dispatch_records FINAL
+    WHERE {audience:String} = 'authorized'
+    UNION ALL
+    SELECT DISTINCT event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload
+    FROM events.dispatch_records_public
+    WHERE {audience:String} != 'authorized'
+)
 WHERE issue_key != ''
 UNION ALL
 SELECT project, issue_key, at, 'state', toString(kind), 'daemon', toString(deployment), '', '', '',

@@ -4687,6 +4687,7 @@ The public branch deduplicates the columns consumed by stage derivation without 
 ### events.issue_events_by_audience
 
 The record arm reads `events.dispatch_records` for the `audience` parameter value `authorized` and `events.dispatch_records_public` for every other value; the other source arms and the output columns are shared.
+The GitHub arm takes a credit's deliveries where the two repository ids agree or either is 0 (migration `20261228114538_pull_request_repository_ids`), so `events.issue_events` and `events.issue_events_public` both read two repositories of one name as two pull requests.
 The value is a constant of the query, so with its default settings ClickHouse drops the arm it does not name before any condition of a reader's runs there, and `events.issue_events_public` runs such a condition only on records that `events.dispatch_records_public` keeps.
 
 | Column | Type | Meaning |
