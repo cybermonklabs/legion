@@ -93,21 +93,13 @@ func newWire(t *testing.T, signIns ...native.TokenAnswer) *wire {
 
 func wireGrant(t *testing.T, contextID string) testnats.Grant {
 	t.Helper()
-	session, err := natsgrant.Session(mySession)
-	if err != nil {
-		t.Fatal(err)
-	}
-	roles, err := natsgrant.RoleSession(mySession, contextID)
+	grant, err := natsgrant.NativeSession(mySession, contextID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return testnats.Grant{
-		Publish: testnats.GrantRules{
-			Allow: slices.Concat(session.Publish, roles.Publish), Deny: slices.Concat(session.PublishDeny, roles.PublishDeny),
-		},
-		Subscribe: testnats.GrantRules{
-			Allow: slices.Concat(session.Subscribe, roles.Subscribe), Deny: slices.Concat(session.SubscribeDeny, roles.SubscribeDeny),
-		},
+		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
 	}
 }
 
