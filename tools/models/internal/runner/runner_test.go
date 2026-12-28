@@ -239,6 +239,50 @@ func TestANamedFaultRunsItsDeclaredExecutable(t *testing.T) {
 	}
 }
 
+func TestALeanModelsFaultBuildsFromSourceThoughItsDeclarationMapsIt(t *testing.T) {
+	for _, tc := range []struct {
+		name, target, fault, detail string
+		built                       int
+	}{
+		{"a patch of the Go code", "source/logic.go", verdict.Pass, "", 1},
+		{"a patch of the Lean model", "model/Fault.lean", verdict.Pass, "", 1},
+		{"a patch of Lean source that the depth leaves out", "shared/Deep.lean", verdict.NoResult, "inactive Lean source shared/Deep.lean", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, m, _ := declaredFaultFixture(t, goTestDeclaration(map[string]string{"break-agreement": "_main/fault.test"}))
+			m.Kind, m.Lean = "lean", manifest.Lean{Exe: "airlock-model", Proofs: "Proofs.lean", ExeEnv: "MODEL_EXE"}
+			file(t, s.Root, "model/lean-toolchain", "leanprover/lean4:test\n")
+			file(t, s.Root, "model/Fault.lean", "baseline\n")
+			s.PrepareLean = func(context.Context, checker.Env, string) error { return nil }
+			f := faultPatch(t, s, "break-agreement", tc.target, "baseline", "planted")
+			f.Violates = "agrees"
+			m.Faults, m.Inputs = []manifest.Fault{f}, append(m.Inputs, manifest.Input{Use: "lean-source", Depth: "deep", Path: "shared/Deep.lean"})
+			runs := answerSourceBuilds(t, s)
+			answer := s.Capture
+			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
+				out := answer(ctx, c)
+				if c.Args[0] != "go" || c.Args[1] != "test" || slices.Contains(c.Args, "-list") {
+					return out
+				}
+				model, err := os.ReadFile(filepath.Join(filepath.Dir(c.Env["MODEL_EXE"]), "../../../Fault.lean"))
+				if err != nil {
+					t.Error(err)
+				}
+				if string(model) != "baseline\n" {
+					out.Text = goEvents("TestDeclaredBinaryChild", "fail")
+				}
+				return out
+			}
+			s.model(t.Context(), selected(m, "go-tests"), nil)
+			rows := s.results.Rows
+			if len(runs.declared) != 1 || len(runs.built) != tc.built || len(rows) != 2 || rows[0].Verdict.Status != verdict.Pass ||
+				rows[1].Verdict.Status != tc.fault || !strings.Contains(rows[1].Verdict.Detail, tc.detail) {
+				t.Fatalf("declared %+v, built %+v, rows %+v, want the unpatched PASS declared, %d built and the fault %s", runs.declared, runs.built, rows, tc.built, tc.fault)
+			}
+		})
+	}
+}
+
 func TestDeclaredFaultsRefuseAnUnknownFaultAndAPathOutsideTheRunfiles(t *testing.T) {
 	outside := `MODELS_GO_TEST_BINARY must name the test executable of the fault "break-agreement" relative to the absolute TEST_SRCDIR`
 	for _, tc := range []struct {
