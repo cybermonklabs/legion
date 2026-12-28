@@ -145,11 +145,13 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 			t.Errorf("the window read a team's members: %s", body.Query)
 		case strings.Contains(body.Query, "pullRequest(number:$n0)"):
 			repository := map[string]any{"nameWithOwner": nameWithOwner}
+			selections := windowQueryFields(body.Query, "repository")
 			for i, n := range windowAliasNumbers(body.Variables) {
-				repository[fmt.Sprintf("p%d", i)] = nil
+				alias := fmt.Sprintf("p%d", i)
+				repository[alias] = nil
 				for _, pull := range g.pulls {
 					if pull["number"] == n {
-						repository[fmt.Sprintf("p%d", i)] = windowWritersPull(body.Query, pull, nil)
+						repository[alias] = windowWritersPull(windowQueryFields(selections[alias]), pull, nil)
 					}
 				}
 			}

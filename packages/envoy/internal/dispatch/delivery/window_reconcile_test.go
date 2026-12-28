@@ -351,8 +351,9 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			start, _ := strconv.Atoi(cursor)
 			end := min(start+100, len(state.pulls))
 			nodes := make([]any, end-start)
+			fields := windowQueryFields(body.Query, "repository", "pullRequests", "nodes")
 			for i, pull := range state.pulls[start:end] {
-				node := windowWritersPull(body.Query, pull, state.readers)
+				node := windowWritersPull(fields, pull, state.readers)
 				if pull["readinessHead"] != nil {
 					node = maps.Clone(node)
 					delete(node, "readinessHead")
@@ -404,28 +405,30 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		default:
 			state.directReads++
 			repository := map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables)}
+			selections := windowQueryFields(body.Query, "repository")
 			for i, n := range windowAliasNumbers(body.Variables) {
 				state.initialReads[n]++
 				alias := fmt.Sprintf("p%d", i)
 				if state.omitDirect[n] {
 					continue
 				}
+				fields := windowQueryFields(selections[alias])
 				if field := state.nodeRefused[n]; field != "" {
 					pull := state.direct[n]
 					if pull == nil {
 						pull = windowTestPull(n, "main")
 					}
-					refused, refusal := state.refuseNode(windowWritersPull(body.Query, pull, state.readers), field, "repository", alias)
+					refused, refusal := state.refuseNode(windowWritersPull(fields, pull, state.readers), field, "repository", alias)
 					repository[alias], errs = refused, append(errs, refusal)
 					continue
 				}
 				if pull, found := state.direct[n]; found {
-					repository[alias] = windowWritersPull(body.Query, pull, state.readers)
+					repository[alias] = windowWritersPull(fields, pull, state.readers)
 					continue
 				}
 				if strings.Contains(body.Query, "statusCheckRollup") {
 					if i := slices.IndexFunc(state.pulls, func(p map[string]any) bool { return p["number"] == n }); i >= 0 {
-						repository[alias] = windowWritersPull(body.Query, state.pulls[i], state.readers)
+						repository[alias] = windowWritersPull(fields, state.pulls[i], state.readers)
 						continue
 					}
 				}
@@ -1550,8 +1553,9 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 			list := maps.Clone(repository["pullRequests"].(map[string]any))
 			source := list["nodes"].([]any)
 			nodes := make([]any, len(source))
+			fields := windowQueryFields(body.Query, "repository", "pullRequests", "nodes")
 			for i, node := range source {
-				nodes[i] = windowWritersPull(body.Query, node.(map[string]any), nil)
+				nodes[i] = windowWritersPull(fields, node.(map[string]any), nil)
 			}
 			list["nodes"], repository["pullRequests"], data["repository"] = nodes, list, repository
 			mustEncode(t, w, map[string]any{"data": data})

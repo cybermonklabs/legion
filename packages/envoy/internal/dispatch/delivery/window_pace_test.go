@@ -101,10 +101,12 @@ func windowPacedPass(t *testing.T, httpTime, slotWait time.Duration, repos []win
 				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": pages[name] < lastPage[name], "endCursor": fmt.Sprint(pages[name])}, "nodes": []any{}}}
 		default:
 			repository := map[string]any{"nameWithOwner": name}
+			selections := windowQueryFields(body.Query, "repository")
 			for i, n := range windowAliasNumbers(body.Variables) {
 				pull := windowTestPull(n, "main")
 				pull["latestOpinionatedReviews"] = map[string]any{"nodes": []any{}, "pageInfo": map[string]any{"hasNextPage": false}}
-				repository[fmt.Sprintf("p%d", i)] = windowWritersPull(body.Query, pull, nil)
+				alias := fmt.Sprintf("p%d", i)
+				repository[alias] = windowWritersPull(windowQueryFields(selections[alias]), pull, nil)
 			}
 			data["repository"] = repository
 		}

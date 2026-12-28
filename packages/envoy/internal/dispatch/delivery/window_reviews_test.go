@@ -6,7 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"unicode"
+	"text/scanner"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
@@ -27,29 +27,99 @@ func windowWritersOnly(query string, nodes []any, readers map[string]bool) []any
 	return kept
 }
 
-func windowWritersPull(query string, pull map[string]any, readers map[string]bool) map[string]any {
+func windowQueryFields(query string, path ...string) map[string]string {
+	var scan scanner.Scanner
+	scan.Init(strings.NewReader(query))
+	scan.Mode = scanner.ScanIdents | scanner.ScanStrings
+	scan.Whitespace |= 1 << ','
+	skipGroup := func(open, close rune) rune {
+		for depth := 1; depth > 0; {
+			switch scan.Scan() {
+			case open:
+				depth++
+			case close:
+				depth--
+			case scanner.EOF:
+				return scanner.EOF
+			}
+		}
+		return scan.Scan()
+	}
+	for token := scan.Scan(); token != '{'; {
+		switch token {
+		case scanner.EOF:
+			return nil
+		case '(':
+			token = skipGroup('(', ')')
+		default:
+			token = scan.Scan()
+		}
+	}
+	fields := map[string]string{}
+	for token := scan.Scan(); token == scanner.Ident; {
+		start, name := scan.Position.Offset, scan.TokenText()
+		token = scan.Scan()
+		if token == ':' {
+			scan.Scan()
+			token = scan.Scan()
+		}
+		if token == '(' {
+			token = skipGroup('(', ')')
+		}
+		if token == '{' {
+			token = skipGroup('{', '}')
+		}
+		fields[name] = query[start:scan.Position.Offset]
+	}
+	if len(path) > 0 {
+		return windowQueryFields(fields[path[0]], path[1:]...)
+	}
+	return fields
+}
+
+func windowWritersPull(fields map[string]string, pull map[string]any, readers map[string]bool) map[string]any {
 	if pull == nil {
 		return nil
 	}
 	answered := make(map[string]any, len(pull))
-	for field := range strings.FieldsFuncSeq(query, func(r rune) bool { return r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+	for field := range fields {
 		if value, ok := pull[field]; ok {
 			answered[field] = value
 		}
 	}
-	if check, ok := pull["approvalCheck"].(map[string]any); ok && strings.Contains(query, "approvalCheck:") {
-		answered["approvalCheck"] = windowApprovalCheckAnswered(query, check)
-	} else {
-		delete(answered, "approvalCheck")
+	if check, ok := answered["approvalCheck"].(map[string]any); ok && check != nil {
+		answered["approvalCheck"] = windowApprovalCheckAnswered(fields["approvalCheck"], check)
 	}
-	reviews, _ := pull["latestOpinionatedReviews"].(map[string]any)
-	if reviews != nil && strings.Contains(query, "latestOpinionatedReviews(") {
+	if reviews, ok := answered["latestOpinionatedReviews"].(map[string]any); ok && reviews != nil {
 		nodes, _ := reviews["nodes"].([]any)
-		answered["latestOpinionatedReviews"] = map[string]any{"pageInfo": reviews["pageInfo"], "nodes": windowWritersOnly(query, nodes, readers)}
-	} else {
-		delete(answered, "latestOpinionatedReviews")
+		answered["latestOpinionatedReviews"] = map[string]any{"pageInfo": reviews["pageInfo"], "nodes": windowWritersOnly(fields["latestOpinionatedReviews"], nodes, readers)}
 	}
 	return answered
+}
+
+func TestWindowFixtureProjectsPullRequestFields(t *testing.T) {
+	query := `query {
+		repository(owner:"acme",name:"widgets") {
+			p0:pullRequest(number:7) {
+				number potentialMergeCommit{oid}
+				readinessHead:statusCheckRollup{contexts{nodes{... on StatusContext{state}}}}
+			}
+			p1:pullRequest(number:8) { state }
+		}
+	}`
+	pull := map[string]any{
+		"number": 7, "potentialMergeCommit": nil, "readinessHead": "rollup",
+		"state": "OPEN", "statusCheckRollup": "unaliased",
+	}
+	got := windowWritersPull(windowQueryFields(query, "repository", "p0"), pull, nil)
+	merge, hasMerge := got["potentialMergeCommit"]
+	if len(got) != 3 || got["number"] != 7 || got["readinessHead"] != "rollup" || !hasMerge || merge != nil {
+		t.Fatalf("pull request projection = %v, want number, explicit null test merge and readinessHead", got)
+	}
+	sibling := windowWritersPull(windowQueryFields(query, "repository", "p1"), pull, nil)
+	if len(sibling) != 1 || sibling["state"] != "OPEN" {
+		t.Fatalf("sibling projection = %v, want state", sibling)
+	}
 }
 
 func windowReviewLines(t *testing.T, r *WindowReconcile) []string {
