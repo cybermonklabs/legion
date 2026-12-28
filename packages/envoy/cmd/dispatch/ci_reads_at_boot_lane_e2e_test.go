@@ -19,14 +19,13 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func bootReadsMergeGroup(head string, n int64, base time.Time) (run, suite, workflowRun map[string]any) {
@@ -59,7 +58,7 @@ type bootReadsLane struct {
 
 func (l *bootReadsLane) copyStream() string {
 	if l.stream == "" {
-		return testnatsstream.NotificationsStream
+		return bus.Stream
 	}
 	return l.stream
 }
@@ -117,7 +116,7 @@ func (l *bootReadsLane) publish(envelope contracts.Envelope) uint64 {
 	if err != nil {
 		l.t.Fatalf("encode the envelope of %s: %v", envelope.Topic, err)
 	}
-	header := nats.Header{nats.MsgIdHdr: []string{envoybustest.ForwardMsgID(envelope.DedupeKey, envelope.Topic)}}
+	header := nats.Header{nats.MsgIdHdr: []string{bus.ForwardMsgID(envelope.DedupeKey, envelope.Topic)}}
 	ack, err := l.js.PublishMsg(&nats.Msg{Subject: envelope.Topic, Data: data, Header: header})
 	if err != nil {
 		l.t.Fatalf("publish %s: %v", envelope.Topic, err)
@@ -175,7 +174,7 @@ func (l *bootReadsLane) rerun(r bootReadsRerun) {
 func (l *bootReadsLane) awaitApplied(seq uint64) {
 	l.t.Helper()
 	bootReadsAwait(l.t, fmt.Sprintf("the CI intake to apply stream sequence %d", seq), func() (string, bool) {
-		info, err := l.js.ConsumerInfo(l.copyStream(), envoybustest.DispatchCIDurable)
+		info, err := l.js.ConsumerInfo(l.copyStream(), bus.DispatchCIDurable)
 		if err != nil {
 			return "dispatch-ci: " + err.Error(), false
 		}
@@ -192,14 +191,14 @@ type bootReadsRepair struct {
 
 func (l *bootReadsLane) repairs(after uint64) []bootReadsRepair {
 	l.t.Helper()
-	info, err := l.js.StreamInfo(testnatsstream.NotificationsStream)
+	info, err := l.js.StreamInfo(bus.Stream)
 	if err != nil {
-		l.t.Fatalf("read %s: %v", testnatsstream.NotificationsStream, err)
+		l.t.Fatalf("read %s: %v", bus.Stream, err)
 	}
 	subject := contracts.GithubCIRepairSubject(bootReadsOwner, bootReadsName)
 	var repairs []bootReadsRepair
 	for seq := max(after+1, info.State.FirstSeq); seq <= info.State.LastSeq; seq++ {
-		msg, err := l.js.GetMsg(testnatsstream.NotificationsStream, seq)
+		msg, err := l.js.GetMsg(bus.Stream, seq)
 		if err != nil {
 			continue
 		}
@@ -355,13 +354,13 @@ func bootReadsAwaitBound(t *testing.T, js nats.JetStreamContext, pool *store.Poo
 	t.Helper()
 	var bound *nats.ConsumerInfo
 	bootReadsAwait(t, "the CI intake to make dispatch-ci and store its position", func() (string, bool) {
-		info, err := js.ConsumerInfo(cievidence.CopiesStream, envoybustest.DispatchCIDurable)
+		info, err := js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
 		if err != nil {
 			return "dispatch-ci: " + err.Error(), false
 		}
 		bound = info
 		var positions int
-		if err := pool.QueryRow(context.Background(), `select count(*) from ci_event_positions where durable = $1`, envoybustest.DispatchCICopiesPosition).Scan(&positions); err != nil {
+		if err := pool.QueryRow(context.Background(), `select count(*) from ci_event_positions where durable = $1`, bus.DispatchCICopiesPosition).Scan(&positions); err != nil {
 			return "ci_event_positions: " + err.Error(), false
 		}
 		return fmt.Sprintf("%d positions stored", positions), positions > 0

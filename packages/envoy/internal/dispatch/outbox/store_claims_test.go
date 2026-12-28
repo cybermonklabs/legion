@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
-	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/internal/roles"
 )
 
 func TestAClaimStatedAgainUnderItsEventLeavesTheRoleHeld(t *testing.T) {
@@ -191,9 +191,9 @@ func recordResolution(t *testing.T, deps Deps, role string, event int64, holder 
 }
 
 func resolvedRoleWrite(role string, event int64, holder string, resolvedAt time.Time) graphWrite {
-	resolution := roleresolution.Resolution{State: roleresolution.Unclaimed}
+	resolution := roles.Resolution{State: roles.Unclaimed}
 	if holder != "" {
-		resolution = roleresolution.Resolution{State: roleresolution.Live, Holder: holder}
+		resolution = roles.Resolution{State: roles.Live, Holder: holder}
 	}
 	routed := &batchEvent{
 		pendingEvent: pendingEvent{event: model.Event{ID: event}},

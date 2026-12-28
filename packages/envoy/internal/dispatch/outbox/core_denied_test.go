@@ -16,7 +16,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,20 +32,20 @@ import (
 
 const roleTopic = "notifications.role.reviewer"
 
-func grantedNATS(t *testing.T, allow ...string) (*envoybustest.Client, *natsgo.Conn, *testnats.NkeyGrant) {
+func grantedNATS(t *testing.T, allow ...string) (*bus.Client, *natsgo.Conn, *testnats.NkeyGrant) {
 	t.Helper()
 	seed, public := testnats.User(t)
 	grant := testnats.StartNkeyGranted(t, public, allow...)
 	urls := []string{grant.URL}
 	environment := testnats.SeedOnly(seed)
-	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
-	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment))
+	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
+	client, err := bus.Connect(urls, bus.WithEnvironment(environment))
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}
-	t.Cleanup(func() { envoybustest.Close(t, client) })
+	t.Cleanup(func() { bustest.Close(t, client) })
 
-	subscriber, err := envoybustest.Dial("test-subscriber", urls, environment)
+	subscriber, err := bus.Dial("test-subscriber", urls, environment)
 	if err != nil {
 		t.Fatalf("connect the subscriber: %v", err)
 	}
@@ -284,7 +285,7 @@ func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
 	waitFor(t, "the outbox's first attempt at the event settled", func() bool {
 		_, attempts := publishedDestinations(t, database, event.ID)
 		return attempts > 0 || publishedAt(t, database, event.ID) != nil ||
-			strings.Contains(logged.String(), envoybustest.ErrUnavailable.Error())
+			strings.Contains(logged.String(), bus.ErrUnavailable.Error())
 	})
 	destinations, attempts := publishedDestinations(t, database, event.ID)
 	if at := publishedAt(t, database, event.ID); at != nil {
@@ -304,7 +305,7 @@ func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
 	}
 	lines := 0
 	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, envoybustest.ErrUnavailable.Error()) {
+		if strings.Contains(line, bus.ErrUnavailable.Error()) {
 			t.Fatalf("line %q reports the denied publish as an outage", line)
 		}
 		if !strings.Contains(line, `msg="dispatch outbox: publish event"`) {
@@ -365,7 +366,7 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 			logged.String())
 	}
 	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, envoybustest.ErrUnavailable.Error()) {
+		if strings.Contains(line, bus.ErrUnavailable.Error()) {
 			t.Fatalf("line %q reports a denied publish as an outage of the bus", line)
 		}
 	}
@@ -393,7 +394,7 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 }
 
 type holdPassingDuringAcknowledgement struct {
-	*envoybustest.Client
+	*bus.Client
 	sends   int64
 	written atomic.Int64
 	passed  atomic.Bool
@@ -406,12 +407,12 @@ func (h *holdPassingDuringAcknowledgement) Deadline() time.Time {
 	return openDeadline
 }
 
-func (h *holdPassingDuringAcknowledgement) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+func (h *holdPassingDuringAcknowledgement) WindowUntil(deadline func() time.Time) bus.Sender {
 	return passingWindow{Sender: h.Client.WindowUntil(deadline), hold: h}
 }
 
 type passingWindow struct {
-	envoybustest.Sender
+	bus.Sender
 	hold *holdPassingDuringAcknowledgement
 }
 
@@ -458,10 +459,10 @@ func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
 		_, firstAttempts := publishedDestinations(t, database, first.ID)
 		_, secondAttempts := publishedDestinations(t, database, second.ID)
 		return (firstAttempts > 0 && secondAttempts > 0) ||
-			strings.Contains(logged.String(), envoybustest.ErrUnavailable.Error())
+			strings.Contains(logged.String(), bus.ErrUnavailable.Error())
 	})
 	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, envoybustest.ErrUnavailable.Error()) {
+		if strings.Contains(line, bus.ErrUnavailable.Error()) {
 			t.Fatalf("line %q reports a denied publish as an outage of the bus", line)
 		}
 	}
@@ -501,7 +502,7 @@ func TestAPublishFailureThatEndsTheAttemptIsCountedOnce(t *testing.T) {
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "NATS is unreachable"},
 	})
 	registry := metrics.New()
-	publisher := &countingPublisher{fail: fmt.Errorf("bus: %w", envoybustest.ErrUnavailable)}
+	publisher := &countingPublisher{fail: fmt.Errorf("bus: %w", bus.ErrUnavailable)}
 	deps := Deps{Store: database, Publisher: publisher,
 		PublishFailures: registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
 			"Destinations of an outbox publish attempt that did not reach NATS")}

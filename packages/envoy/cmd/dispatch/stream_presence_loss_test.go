@@ -8,11 +8,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain(t *testing.T) {
@@ -20,8 +19,8 @@ func TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain(t *
 	_, server := testnats.Start(t)
 	hold := testnats.StartReplyHold(t, server)
 	t.Cleanup(hold.Restore)
-	publisher := connectDispatchPublisher(t, server, hold.URL(), envoybustest.WithStreamSubjectsRefresh(time.Hour))
-	held := hold.Hold("$JS.API.STREAM.INFO." + testnatsstream.NotificationsStream)
+	publisher := connectDispatchPublisher(t, server, hold.URL(), bus.WithStreamSubjectsRefresh(time.Hour))
+	held := hold.Hold("$JS.API.STREAM.INFO." + bus.Stream)
 	log := &logtest.Recorder{}
 	answer := make(chan streamState, 1)
 	go func() { answer <- checkStreamAtStart(testwait.Context(t), publisher, clock.Real(), slog.New(log)) }()
@@ -44,7 +43,7 @@ func TestAStreamReadLostWithItsConnectionLeavesPresenceUnknownAndIsReadAgain(t *
 			return true
 		})
 	}
-	if !errors.Is(logged, envoybustest.ErrRequestLostWithConnection) {
+	if !errors.Is(logged, bus.ErrRequestLostWithConnection) {
 		t.Fatalf("the start check logged %v, want one WARN whose error is bus.ErrRequestLostWithConnection", records)
 	}
 

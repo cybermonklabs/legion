@@ -29,10 +29,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/topicmatch"
 )
 
 type fakeListener struct {
@@ -57,7 +57,7 @@ type unsubscribeCall struct {
 func listenerTopicsMatching(topics []string, subject string) []string {
 	matched := []string{}
 	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return topicmatch.Match(form, subject) }) {
+		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) }) {
 			matched = append(matched, topic)
 		}
 	}

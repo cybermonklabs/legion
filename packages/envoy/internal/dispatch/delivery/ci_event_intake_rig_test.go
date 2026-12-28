@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const ciRigDurable = ciIntakeDurable
@@ -93,13 +92,13 @@ func (r *ciRig) makeStream() {
 	if r.options.maxAge > 0 {
 		duplicates = min(duplicates, r.options.maxAge)
 	}
-	config := envoybustest.StreamConfig()
+	config := bus.StreamConfig()
 	config.Retention, config.Replicas, config.Duplicates, config.MaxAge = natsgo.InterestPolicy, 1, duplicates, r.options.maxAge
 	if r.options.limitsTTL {
 		config.Retention, config.AllowMsgTTL = natsgo.LimitsPolicy, true
 	}
 	if _, err := r.js.AddStream(&config); err != nil {
-		r.t.Fatalf("make %s: %v", testnatsstream.NotificationsStream, err)
+		r.t.Fatalf("make %s: %v", bus.Stream, err)
 	}
 	var keeperFilters []string
 	for _, subject := range config.Subjects {
@@ -114,7 +113,7 @@ func (r *ciRig) makeStream() {
 			}
 		}
 	}
-	if _, err := r.js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
+	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
 		Durable: "keep-to-max-age", AckPolicy: natsgo.AckExplicitPolicy,
 		DeliverPolicy: natsgo.DeliverAllPolicy, MaxDeliver: -1, FilterSubjects: keeperFilters,
 	}); err != nil {
@@ -126,7 +125,7 @@ const standInFilter = "notifications.github.>"
 
 func (r *ciRig) standIn() {
 	r.t.Helper()
-	if _, err := r.js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
+	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
 		Durable: "stand-in", AckPolicy: natsgo.AckExplicitPolicy, FilterSubject: standInFilter,
 	}); err != nil {
 		r.t.Fatalf("make stand-in: %v", err)
@@ -142,7 +141,7 @@ func (r *ciRig) makeDurable() {
 	if maxAckPending == 0 {
 		maxAckPending = 1000
 	}
-	if _, err := r.js.AddConsumer(testnatsstream.NotificationsStream, &natsgo.ConsumerConfig{
+	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
 		Durable: ciRigDurable, AckPolicy: natsgo.AckExplicitPolicy, AckWait: ackWait, MaxAckPending: maxAckPending,
 		MaxDeliver: -1, DeliverPolicy: natsgo.DeliverAllPolicy, FilterSubjects: ciDurableFilters,
 	}); err != nil {
@@ -179,16 +178,16 @@ func (r *ciRig) startLane(durable string) (*CIIntake, func()) {
 	return nil, nil
 }
 
-func (r *ciRig) connectIntake() *envoybustest.Client {
+func (r *ciRig) connectIntake() *bus.Client {
 	r.t.Helper()
-	client, err := envoybustest.Connect([]string{r.url}, envoybustest.WithName(ciIntakeConnectionName))
+	client, err := bus.Connect([]string{r.url}, bus.WithName(ciIntakeConnectionName))
 	if err != nil {
 		r.t.Fatalf("connect the CI intake: %v", err)
 	}
 	return client
 }
 
-func (r *ciRig) run(intake *CIIntake, client *envoybustest.Client) func() {
+func (r *ciRig) run(intake *CIIntake, client *bus.Client) func() {
 	r.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -272,7 +271,7 @@ func (r *ciRig) publishDeliveries(kind string, count int) uint64 {
 
 func (r *ciRig) consumer() *natsgo.ConsumerInfo {
 	r.t.Helper()
-	info, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, ciRigDurable)
+	info, err := r.js.ConsumerInfo(bus.Stream, ciRigDurable)
 	if err != nil {
 		r.t.Fatalf("read %s: %v", ciRigDurable, err)
 	}
@@ -282,7 +281,7 @@ func (r *ciRig) consumer() *natsgo.ConsumerInfo {
 func (r *ciRig) awaitAckFloor(seq uint64) {
 	r.t.Helper()
 	testwait.Until(r.t, fmt.Sprintf("the durable's ack floor to reach %d", seq), func() (string, bool) {
-		info, err := r.js.ConsumerInfo(testnatsstream.NotificationsStream, ciRigDurable)
+		info, err := r.js.ConsumerInfo(bus.Stream, ciRigDurable)
 		if errors.Is(err, natsgo.ErrConsumerNotFound) {
 			return "no durable yet", false
 		}
@@ -403,11 +402,11 @@ func (r *ciRig) parkedCount(reason string) int {
 
 func (r *ciRig) streamEpoch() int64 {
 	r.t.Helper()
-	info, err := r.js.StreamInfo(testnatsstream.NotificationsStream)
+	info, err := r.js.StreamInfo(bus.Stream)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	return envoybustest.StreamEpoch(info.Created)
+	return bus.StreamEpoch(info.Created)
 }
 
 func (r *ciRig) logged(message string) []map[string]any {

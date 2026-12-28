@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -31,7 +31,7 @@ func newHeldProbe() *heldProbe {
 	return &heldProbe{asked: make(chan struct{}, 1), answer: make(chan struct{})}
 }
 
-func (p *heldProbe) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+func (p *heldProbe) WindowUntil(deadline func() time.Time) bus.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 

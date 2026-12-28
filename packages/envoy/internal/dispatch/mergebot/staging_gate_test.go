@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/cirecord"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -391,24 +391,24 @@ func (r *failingGateCIRead) Read(ctx context.Context, repo, head string) (cieven
 	return r.store.Read(ctx, repo, head)
 }
 
-func (r *failingGateCIRead) Head(_ context.Context, owner, repo, number, sha string) (cirecord.State, bool, error) {
+func (r *failingGateCIRead) Head(_ context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
 	if owner+"/"+repo != stagingRepo || sha != ciGateHead {
-		return cirecord.State{}, false, nil
+		return cistore.State{}, false, nil
 	}
 	if r.unavailable.Load() {
 		r.failures.Add(1)
-		return cirecord.State{}, false, errors.New("the listener's CI record read failed")
+		return cistore.State{}, false, errors.New("the listener's CI record read failed")
 	}
 	const suite, started, completed = "80", "2026-12-01T09:00:00Z", "2026-12-01T09:05:00Z"
-	return cirecord.State{
+	return cistore.State{
 		Owner: owner, Repo: repo, Number: number, SHA: sha, RunsWhole: true,
-		Checks: map[string]cirecord.Check{ciGateRun: {
+		Checks: map[string]cistore.Check{ciGateRun: {
 			Name: ciGateRun, CheckRunID: 81, AppID: contracts.GithubActionsAppID, SuiteID: suite,
 			Status: "completed", Conclusion: "success", StartedAt: started, CompletedAt: completed, ObservedAt: completed,
 		}},
-		SuiteFacts: map[string]cirecord.SuiteFacts{suite: {
+		SuiteFacts: map[string]cistore.SuiteFacts{suite: {
 			Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: suite,
-			Attempts: []cirecord.Attempt{{Number: 1, StartedAt: started}},
+			Attempts: []cistore.Attempt{{Number: 1, StartedAt: started}},
 		}},
 	}, true, nil
 }

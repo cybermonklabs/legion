@@ -24,7 +24,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const maxRequestsInFlight = 25000
@@ -1584,7 +1584,7 @@ func errStreamConsumers(s sessionsSummary) error {
 		return nil
 	}
 	return fmt.Errorf("%s gained %d consumers over the step, %d at its start and %d at its end (summary.json sessions.stream_consumers), above the %d that the %d sessions this step registered allow: the stream's consumers follow the step's churn rather than its sessions",
-		testnatsstream.NotificationsStream, gained, *start, *end, bound, s.Registered)
+		bus.Stream, gained, *start, *end, bound, s.Registered)
 }
 
 func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {

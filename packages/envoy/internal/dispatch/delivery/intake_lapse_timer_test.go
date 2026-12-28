@@ -20,12 +20,10 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const heldElsewhereFor = time.Hour
@@ -53,7 +51,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	if !holderTries.first(t, "the holder's try as it started") {
 		t.Fatalf("the row is not arranged: the holder did not take the durable over at its try as it started: %s", consumerState(publisher))
 	}
-	held, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
+	held, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 	if err != nil {
 		t.Fatalf("read the durable the holder bound: %v", err)
 	}
@@ -206,7 +204,7 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 	}
 	publishMergedPullRequest(t, publisher, 41)
 	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && info.Config.DeliverSubject == held.Config.DeliverSubject && info.AckFloor.Stream > held.AckFloor.Stream && info.NumAckPending == 0
 	}, func() string {
 		return "the holder did not handle a message published once the standby's timer had fired: " + consumerState(publisher)
@@ -638,13 +636,13 @@ func holdElsewhere(t *testing.T, ctx context.Context, pool *store.Pool, left tim
 	}
 }
 
-func bindAsPreviousBuild(t *testing.T, client *envoybustest.Client) {
+func bindAsPreviousBuild(t *testing.T, client *bus.Client) {
 	t.Helper()
 	config := deliveryConsumerConfig(tuningFor(t))
-	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &config); err != nil {
+	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("create the durable a process of the build before holds binds: %v", err)
 	}
-	bound, err := client.Subscribe(config.FilterSubject, func(*natsgo.Msg) {}, natsgo.Bind(testnatsstream.NotificationsStream, config.Durable), natsgo.ManualAck())
+	bound, err := client.Subscribe(config.FilterSubject, func(*natsgo.Msg) {}, natsgo.Bind(bus.Stream, config.Durable), natsgo.ManualAck())
 	if err != nil {
 		t.Fatalf("bind the durable as a process of the build before holds: %v", err)
 	}

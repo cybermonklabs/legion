@@ -11,7 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -333,11 +334,11 @@ func TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep(t *testing.T)
 func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	broker, err := envoybustest.ConnectOwningStream([]string{uri})
+	broker, err := bus.ConnectOwningStream([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the project event publisher: %v", err)
 	}
-	t.Cleanup(func() { envoybustest.Close(t, broker) })
+	t.Cleanup(func() { bustest.Close(t, broker) })
 	handler, database, _ := newTestServer(t, testServerOptions{relay: true, outboxPublisher: broker})
 	for _, row := range []struct{ path, key string }{
 		{"/api/v1/projects", "RANK"},

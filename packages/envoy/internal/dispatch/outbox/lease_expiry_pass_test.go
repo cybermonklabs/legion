@@ -11,15 +11,17 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/roles"
+	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -86,7 +88,7 @@ type gatedLanes struct {
 	gate    *passGate
 }
 
-func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (stored envoybustest.StoredMessage, err error) {
+func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq uint64) (stored bus.StoredMessage, err error) {
 	err = g.gated(ctx, subject, func() error {
 		stored, err = g.KeptLaneReader.NextStoredMessage(ctx, subject, seq)
 		return err
@@ -94,7 +96,7 @@ func (g gatedLanes) NextStoredMessage(ctx context.Context, subject string, seq u
 	return stored, err
 }
 
-func (g gatedLanes) NextKeptMessage(ctx context.Context, subject string, after uint64, searched envoybustest.KeptSearch) (stored envoybustest.StoredMessage, crossed envoybustest.KeptSearch, err error) {
+func (g gatedLanes) NextKeptMessage(ctx context.Context, subject string, after uint64, searched bus.KeptSearch) (stored bus.StoredMessage, crossed bus.KeptSearch, err error) {
 	crossed = searched
 	err = g.gated(ctx, subject, func() error {
 		stored, crossed, err = g.KeptLaneReader.NextKeptMessage(ctx, subject, after, searched)
@@ -114,16 +116,16 @@ func (g gatedLanes) gated(ctx context.Context, subject string, read func() error
 }
 
 type gatedClaims struct {
-	roleresolution.ClaimStore
+	roles.ClaimStore
 	role string
 	gate *passGate
 }
 
-func (c gatedClaims) RoleClaim(ctx context.Context, role string) (_ roleresolution.RoleClaim, err error) {
+func (c gatedClaims) RoleClaim(ctx context.Context, role string) (_ envoystore.RoleClaim, err error) {
 	if role == c.role && c.gate.takes() {
 		defer func() { c.gate.ended <- err }()
 		if err := c.gate.wait(ctx); err != nil {
-			return roleresolution.RoleClaim{}, err
+			return envoystore.RoleClaim{}, err
 		}
 	}
 	return c.ClaimStore.RoleClaim(ctx, role)
@@ -135,12 +137,12 @@ type gatedKeeps struct {
 	gate    *passGate
 }
 
-func (p gatedKeeps) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+func (p gatedKeeps) WindowUntil(deadline func() time.Time) bus.Sender {
 	return gatedKeepWindow{Sender: p.Publisher.WindowUntil(deadline), keeps: p}
 }
 
 type gatedKeepWindow struct {
-	envoybustest.Sender
+	bus.Sender
 	keeps gatedKeeps
 }
 
@@ -176,7 +178,7 @@ var expiryPassCalls = []expiryPassCall{
 	{
 		name: "the read of an expired copy",
 		gateOn: func(deps *Deps, gate *passGate) {
-			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, subject: envoybustest.KeptTopicPrefix + ">", gate: gate}
+			deps.KeptLanes = gatedLanes{KeptLaneReader: deps.KeptLanes, subject: bus.KeptTopicPrefix + ">", gate: gate}
 		},
 		skip:     1,
 		recorded: true,
@@ -192,7 +194,7 @@ var expiryPassCalls = []expiryPassCall{
 	{
 		name: "the send of a keep",
 		gateOn: func(deps *Deps, gate *passGate) {
-			deps.Publisher = gatedKeeps{Publisher: deps.Publisher, subject: envoybustest.KeptRoleSubject(expiryPassRole), gate: gate}
+			deps.Publisher = gatedKeeps{Publisher: deps.Publisher, subject: bus.KeptRoleSubject(expiryPassRole), gate: gate}
 		},
 		recorded: true,
 		keep:     true,
@@ -206,7 +208,7 @@ type expiryPassRow struct {
 	recorder *logtest.Recorder
 	gate     *passGate
 	held     *process
-	client   *envoybustest.Client
+	client   *bus.Client
 	working  *process
 	probes   atomic.Int64
 	window   *probeClock
@@ -217,7 +219,7 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	recorder := &logtest.Recorder{}
 	logtest.SetDefault(t, recorder)
 	_, url := testnats.Start(t)
-	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	row := &expiryPassRow{proxy: testnats.StartProxy(t, url), database: storetest.Open(t), counter: &sendCounter{}, recorder: recorder, gate: newPassGate(t)}
 	windows := fake
 	if !silent {
@@ -225,9 +227,9 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 	}
 	row.window = &probeClock{Clock: windows, fake: windows}
 	seedIssue(t, row.database, "T-1", nil)
-	row.held = startProcessWith(t, name, row.database, row.proxy.URL(), row.counter, func(client *envoybustest.Client, deps *Deps) {
+	row.held = startProcessWith(t, name, row.database, row.proxy.URL(), row.counter, func(client *bus.Client, deps *Deps) {
 		row.client = client
-		holders := roleresolution.NewBuckets(client, roleresolution.Windows{})
+		holders := roles.NewBuckets(client, roles.Windows{})
 		deps.RoleClaims, deps.Sessions, deps.KeptLanes = holders, holders, client
 		call.gateOn(deps, row.gate)
 		deps.Publisher = &probeHook{Publisher: deps.Publisher, probing: func() { row.probes.Add(1) }}
@@ -237,10 +239,10 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 		} else {
 			o.clock = fake
 		}
-	}, envoybustest.WithWindowClock(row.window), envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Time{})))
+	}, bus.WithWindowClock(row.window), bus.WithPublishAcknowledgementClock(clocktest.New(time.Time{})))
 	waitFor(t, "the first process taking the publisher hold", row.held.outbox.Publishing)
 	row.working = startProcess(t, "working", storetest.SecondProcess(t, row.database), url, row.counter)
-	reader, err := envoybustest.Connect([]string{url})
+	reader, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the row's own NATS client: %v", err)
 	}
@@ -281,7 +283,7 @@ func TestAnOutboxCutFromNATSInItsExpiryPassReleasesThePublisher(t *testing.T) {
 			if !call.keep {
 				err := testwait.Receive(t, "the held read ending at the cut", row.gate.ended)
 				if errors.Is(err, context.DeadlineExceeded) ||
-					(!errors.Is(err, context.Canceled) && !errors.Is(err, envoybustest.ErrReconnecting)) {
+					(!errors.Is(err, context.Canceled) && !errors.Is(err, bus.ErrReconnecting)) {
 					t.Fatalf("held read ended with %v, want cancellation by the pass or reconnect refusal, not its deadline", err)
 				}
 			}
@@ -351,7 +353,7 @@ type answeredOnce struct {
 	answered chan struct{}
 }
 
-func (p *answeredOnce) WindowUntil(func() time.Time) envoybustest.Sender { return p }
+func (p *answeredOnce) WindowUntil(func() time.Time) bus.Sender { return p }
 
 func (p *answeredOnce) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(fmt.Errorf("test publisher serves no publish (to %q)", item.Topic))
@@ -362,7 +364,7 @@ func (p *answeredOnce) Probe(time.Duration) error {
 		close(p.answered)
 		return nil
 	}
-	return fmt.Errorf("test connection: %w: the flush probe got no answer", envoybustest.ErrUnavailable)
+	return fmt.Errorf("test connection: %w: the flush probe got no answer", bus.ErrUnavailable)
 }
 
 func TestAnExpiryPassThatReturnsAfterAnAnsweredProbeIsProbedAgain(t *testing.T) {

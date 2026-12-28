@@ -16,7 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -31,12 +32,12 @@ import (
 func multiprocessNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
 	server, url := testnats.Start(t)
-	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	_, js := streamCheckBus(t, url)
-	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
+	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
 		t.Fatalf("provision private-projects bucket: %v", err)
 	}
-	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
+	if err := bustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatalf("provision CI evidence streams: %v", err)
 	}
 	return server, url
@@ -70,8 +71,8 @@ func newRollingPair(t *testing.T, binary string) *dispatchPair {
 	pair := newPair(t)
 	pair.binary = binary
 	_, js := streamCheckBus(t, pair.nats)
-	durable := envoybustest.ClickHouseDurableConfig()
-	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
+	durable := bus.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(bus.Stream, &durable); err != nil {
 		t.Fatalf("provision the GitHub rate reader's durable: %v", err)
 	}
 	return pair
@@ -310,7 +311,7 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 
 func streamHead(t *testing.T, js natsgo.JetStreamContext) uint64 {
 	t.Helper()
-	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
+	info, err := js.StreamInfo(bus.Stream)
 	if err != nil {
 		if errors.Is(err, natsgo.ErrStreamNotFound) {
 			return 0
@@ -324,7 +325,7 @@ func waitForDurableDrained(t *testing.T, buffers func() string, js natsgo.JetStr
 	t.Helper()
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("%s to have nothing pending and nothing awaiting acknowledgement %s", durable, when), func() (withOutput[string], bool) {
-		info, err := js.ConsumerInfo(testnatsstream.NotificationsStream, durable, natsgo.Context(reading))
+		info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(reading))
 		if err != nil {
 			err = fmt.Errorf("read %s: %w", durable, err)
 			failOnAnswer(t, err)

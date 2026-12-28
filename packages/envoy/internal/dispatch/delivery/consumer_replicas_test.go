@@ -5,8 +5,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -15,22 +15,22 @@ func TestDispatchDurablesMoveToThreeCopiesWhenAStartRaisesTheStream(t *testing.T
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	urls := cluster.URLs()
-	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{Replicas: 1})
-	client, err := envoybustest.Connect(urls)
+	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Replicas: 1})
+	client, err := bus.Connect(urls)
 	if err != nil {
 		t.Fatalf("connect NATS: %v", err)
 	}
-	t.Cleanup(func() { envoybustest.Close(t, client) })
+	t.Cleanup(func() { bustest.Close(t, client) })
 	js := client.JS()
 	for _, config := range []natsgo.ConsumerConfig{deliveryConsumerConfig(tuningFor(t)), jobConsumerConfig(tuningFor(t))} {
-		if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &config); err != nil {
+		if _, err := js.AddConsumer(bus.Stream, &config); err != nil {
 			t.Fatalf("create durable %s: %v", config.Durable, err)
 		}
 	}
 
-	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{Replicas: 3})
+	bustest.ProvisionStream(t, urls, testnatsstream.Settings{Replicas: 3})
 
-	for _, durable := range []string{consumernames.DispatchDeliveryDurable, consumernames.DispatchJobDurable} {
-		testnats.AwaitConsumerCopies(t, js, testnatsstream.NotificationsStream, durable, 3)
+	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
+		testnats.AwaitConsumerCopies(t, js, bus.Stream, durable, 3)
 	}
 }

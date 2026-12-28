@@ -29,10 +29,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -43,7 +43,6 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -542,7 +541,7 @@ type rulesServer struct {
 	github    *rulesGitHub
 	listener  *rulesListener
 	natsURL   string
-	publisher *envoybustest.Client
+	publisher *bus.Client
 	leases    *pgx.Conn
 
 	env      map[string]string
@@ -560,7 +559,7 @@ func startRulesServer(t *testing.T) *rulesServer {
 	database := storetest.Open(t)
 	leases := holdBackgroundLeases(t, database.Pool.Config().ConnString())
 	_, natsURL := testnats.Start(t)
-	envoybustest.ProvisionURL(t, natsURL, 1)
+	bustest.ProvisionURL(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
@@ -569,7 +568,7 @@ func startRulesServer(t *testing.T) *rulesServer {
 	logOutputOnFailure(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
 	listener := startRulesListener(t, natsURL)
-	publisher, err := envoybustest.Connect([]string{natsURL})
+	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -608,22 +607,22 @@ func (s *rulesServer) reconcileOnce(t *testing.T) string {
 	return lines[before]
 }
 
-func attemptsRecord(t *testing.T, records natsgo.KeyValue, number int, head string) (cirecord.State, bool) {
+func attemptsRecord(t *testing.T, records natsgo.KeyValue, number int, head string) (cistore.State, bool) {
 	t.Helper()
 	return attemptsRecordOf(t, records, rulesOwner, rulesName, number, head)
 }
 
-func attemptsRecordOf(t *testing.T, records natsgo.KeyValue, owner, name string, number int, head string) (cirecord.State, bool) {
+func attemptsRecordOf(t *testing.T, records natsgo.KeyValue, owner, name string, number int, head string) (cistore.State, bool) {
 	t.Helper()
-	key := cirecord.Key(owner, name, strconv.Itoa(number), head)
+	key := cistore.Key(owner, name, strconv.Itoa(number), head)
 	entry, err := records.Get(key)
 	if errors.Is(err, natsgo.ErrKeyNotFound) {
-		return cirecord.State{}, false
+		return cistore.State{}, false
 	}
 	if err != nil {
 		t.Fatalf("read the CI record %s: %v", key, err)
 	}
-	var state cirecord.State
+	var state cistore.State
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {
 		t.Fatalf("decode the CI record %s: %v: %s", key, err, entry.Value())
 	}
@@ -637,7 +636,7 @@ func (s *rulesServer) attemptsSettled(t *testing.T, records natsgo.KeyValue, iss
 		return fmt.Sprintf("found %t, settled_emitted %t, emitted_count %d", found, state.SettledEmitted, state.EmittedCount), found && state.SettledEmitted
 	})
 	testwait.Eventually(t, "Dispatch's delivery intake to take every envelope", func() bool {
-		info, err := s.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
+		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && info.NumPending == 0 && info.NumAckPending == 0
 	})
 	testwait.Eventually(t, "no check states mark of "+issue+" to be due", func() bool {
@@ -1209,7 +1208,7 @@ func (s *rulesServer) mergedPullRequest(t *testing.T, issue, repo string, number
 func (s *rulesServer) publishPullRequest(t *testing.T, issue, repo string, number int, head string, updatedAt time.Time, fields map[string]string) {
 	t.Helper()
 	testwait.Eventually(t, "Dispatch's delivery intake to hold its durable", func() bool {
-		info, err := s.publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
+		info, err := s.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && info.PushBound
 	})
 	owner, name, _ := strings.Cut(repo, "/")

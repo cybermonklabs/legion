@@ -7,15 +7,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -138,12 +136,12 @@ func TestATakeOverDeliversWhileItsMarkingIsBlockedAndEachTakeOverMarks(t *testin
 	marks.requireMarkedAfterRelease(logs)
 
 	clearMarks(t, ctx, pool)
-	if err := publisher.JS().DeleteConsumer(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable); err != nil {
+	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.DispatchDeliveryDurable); err != nil {
 		t.Fatalf("delete the delivery durable: %v", err)
 	}
 	holdClock.AwaitArmedAt(t, "the intake's check of its durable", start.Add(intakeHoldRenew))
 	moveTicks(t, holdClock, durableBindInterval, func() bool {
-		info, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, consumernames.DispatchDeliveryDurable)
+		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable)
 		return err == nil && info.PushBound && info.Config.DeliverSubject != bound.Config.DeliverSubject
 	}, func() string { return "the intake never took its lost durable over again: " + consumerState(publisher) })
 	awaitOpenHeadsMarked(t, logs, 2)
@@ -175,7 +173,7 @@ func TestAnIntakeThatStopsInItsMarkingEndsItAndLeavesItToTheNextHolder(t *testin
 		first.stop()
 		close(stopped)
 	}()
-	requireStopWaitsForMarking(t, ctx, pool, consumernames.DispatchDeliveryDurable, stopped, open)
+	requireStopWaitsForMarking(t, ctx, pool, bus.DispatchDeliveryDurable, stopped, open)
 
 	startIntakeProcess(t, pool, natsURL, nil)
 	marks.awaitWaiting()
@@ -223,7 +221,7 @@ func TestTheCIIntakeAppliesWhileItsMarkingIsBlocked(t *testing.T) {
 		stop()
 		close(stopped)
 	}()
-	requireStopWaitsForMarking(t, ctx, r.pool, envoybustest.DispatchCIDurable, stopped, open)
+	requireStopWaitsForMarking(t, ctx, r.pool, bus.DispatchCIDurable, stopped, open)
 
 	r.start()
 	marks.awaitWaiting()
