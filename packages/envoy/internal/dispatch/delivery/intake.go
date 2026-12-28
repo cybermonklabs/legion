@@ -586,8 +586,12 @@ func (in *Intake) handleChecksEnvelope(ctx context.Context, payload map[string]s
 	if _, err := in.pool.Exec(ctx, settledPullRequestOwed, repo, number); err != nil {
 		return fmt.Errorf("%w: %s#%d: %w", errCheckStatesNotMarked, repo, number, err)
 	}
-	projectionCommitted(ctx, projectionCheckStatesOwed)
-	return in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement)
+	marked := time.Now()
+	if err := in.pullRequestWriter().keepMergedHeadCI(ctx, repo, number, payload["sha"], mergedHeadSourceSettlement); err != nil {
+		return err
+	}
+	projectionCommitted(ctx, projectionCheckStatesOwed, marked)
+	return nil
 }
 
 var settledPullRequestOwed = recordedPullRequestOwed("true")

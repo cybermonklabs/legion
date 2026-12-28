@@ -34,11 +34,11 @@ func NewProjectionTimer(registry *metrics.Registry) *ProjectionTimer {
 		metrics.LimitBuckets)}
 }
 
-func (t *ProjectionTimer) committed(event, projection string, stored time.Time) {
+func (t *ProjectionTimer) committed(event, projection string, stored, at time.Time) {
 	if t == nil || stored.IsZero() {
 		return
 	}
-	t.histogram.Observe(max(time.Since(stored), 0).Seconds(),
+	t.histogram.Observe(max(at.Sub(stored), 0).Seconds(),
 		[2]string{"event", event}, [2]string{"projection", projection})
 }
 
@@ -63,9 +63,9 @@ func withWebhookEvent(ctx context.Context, event string) context.Context {
 	return withWebhook(ctx, hook)
 }
 
-func projectionCommitted(ctx context.Context, projection string) {
+func projectionCommitted(ctx context.Context, projection string, at time.Time) {
 	if hook, ok := ctx.Value(webhookKey{}).(timedWebhook); ok {
-		hook.timer.committed(hook.event, projection, hook.stored)
+		hook.timer.committed(hook.event, projection, hook.stored, at)
 	}
 }
 
