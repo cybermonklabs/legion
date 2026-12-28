@@ -1052,6 +1052,13 @@ func TestCatchUpAppliesTheApprovalOfANewerVersion(t *testing.T) {
 	t.Parallel()
 	client := &awaitingDispatch{issue: dispatch.Issue{Key: "CAPTURE-100", LastSeq: 20}, events: []json.RawMessage{specVersion(19, 4), specApproved(20, 4)}}
 	pool, w := catchUpRig(t, client, 1)
+	var read sync.Mutex
+	var reads []string
+	w.admission.UseTaskReader(func(key string) {
+		read.Lock()
+		defer read.Unlock()
+		reads = append(reads, key)
+	})
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if _, err := seedIssueAt(ctx, tx, records, captureRoot(phase.AwaitingPerson, &record.Awaiting{GateVersion: 3, Artifact: "artifact-root", Since: record.EventMark{Seq: 10}}), phase.AwaitingPerson); err != nil {
 			return err
@@ -1074,11 +1081,17 @@ func TestCatchUpAppliesTheApprovalOfANewerVersion(t *testing.T) {
 			return err
 		}
 		gate := record.SpecGate(gates)
-		if got.Phase != phase.Planning || !classify.DesignGateOpen(*gate) {
-			t.Errorf("Dispatch shows version 4 approved; recovered phase=%s gate=%#v, want planning with the gate open", got.Phase, gate)
+		if got.Phase != phase.Admitted || got.Awaiting != nil || !classify.DesignGateOpen(*gate) {
+			t.Errorf("Dispatch shows version 4 approved; recovered phase=%s awaiting=%+v gate=%#v, want admitted with no wait and the gate open", got.Phase, got.Awaiting, gate)
 		}
 		return nil
 	})
+	read.Lock()
+	asked := slices.Clone(reads)
+	read.Unlock()
+	if !slices.Contains(asked, "CAPTURE-100") {
+		t.Errorf("admission asked Dispatch to read the tasks of %v, want CAPTURE-100, whose first phase starts from its task read", asked)
+	}
 	tasks := captureArchitectTasks(t, pool)
 	if len(tasks) != 1 || !strings.Contains(tasks[0], "approved at version 4") || strings.Contains(tasks[0], "Hand") || strings.Contains(tasks[0], "revise") {
 		t.Fatalf("architect starts = %q, want one, saying the spec is approved at version 4 and asking for no revision", tasks)
