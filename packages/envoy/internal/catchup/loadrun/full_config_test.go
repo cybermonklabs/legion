@@ -69,9 +69,11 @@ const (
 
 	fullTwoPasses = 4*time.Minute + 30*time.Second
 
-	fullAllParts    = "load,takeover,still,stop,kill,away,back"
-	fullAllSettings = "always,2m"
-	fullAllControls = "search,pace,condition,number,hold,message,first"
+	fullAllParts = "load,takeover,still,stop,kill,away,back"
+	// A full run needs always alone, since production's servers sync every write. 2m is there to compare with.
+	fullAllSettings   = "always"
+	fullKnownSettings = "always,2m"
+	fullAllControls   = "search,pace,condition,number,hold,message,first"
 	// fullBatchControl is the one that TestFullRivals runs at a size of its own.
 	fullBatchControl = "batch"
 
@@ -169,7 +171,7 @@ func (c fullConfig) validate() error {
 		return fmt.Errorf("-full.guard is first or ends, not %q", c.Guard)
 	}
 	for _, list := range []struct{ name, given, known string }{
-		{"-full.sync", *fullSync, fullAllSettings},
+		{"-full.sync", *fullSync, fullKnownSettings},
 		{"-full.parts", *fullParts, fullAllParts},
 		{"-full.control", *fullControls, fullAllControls},
 	} {

@@ -30,6 +30,14 @@ func TestFullFlags(t *testing.T) {
 			t.Errorf("scale %g, time %g and rate %g are taken", c.Scale, c.Time, c.Rate)
 		}
 	}
+	given := *fullSync
+	defer func() { *fullSync = given }()
+	for settings, known := range map[string]bool{"always": true, "2m": true, "always,2m": true, "always,5m": false} {
+		*fullSync = settings
+		if err := fullConfigOf(1, 1, 1).validate(); (err == nil) != known {
+			t.Errorf("-full.sync=%s: %v, want it taken: %t", settings, err, known)
+		}
+	}
 }
 
 // opened counts the blocks that a server reads again to find the last copy of a session: those that
@@ -347,14 +355,15 @@ func TestFullWorth(t *testing.T) {
 		sound             bool
 		missing, unjudged int
 	}{
-		{name: "whole", parts: fullAllParts, settings: fullAllSettings, text: "it holds: 9 bounds", sound: true},
+		{name: "whole", parts: fullAllParts, settings: "always", text: "it holds: 9 bounds", sound: true},
 		{name: "whole, two numbers near their bound", parts: fullAllParts, settings: fullAllSettings, twice: 2, text: "2 of them lie within a fifth of their limit and have to run twice", sound: true},
 		{name: "whole, above the rate", rate: 1.5, parts: fullAllParts, settings: fullAllSettings, lacks: true, text: "none: too small", missing: 1},
 		{name: "whole, a bound left out", parts: fullAllParts, settings: fullAllSettings, lacks: true, text: "none: too small", missing: 1},
 		{name: "whole, two bounds broken", parts: fullAllParts, settings: fullAllSettings, broken: 2, text: "it does not hold: 2 of 9"},
 		{name: "whole, a control not shown", parts: fullAllParts, settings: fullAllSettings, unshown: []string{"pace"}, text: "NOT PASSED: 9 bounds hold, but no call has shown the controls pace"},
 		{name: "without a part", parts: "load,takeover,still,stop,kill,away", settings: fullAllSettings, text: "none for the whole"},
-		{name: "without a setting", parts: fullAllParts, settings: "always", text: "none for the whole"},
+		{name: "without a setting", parts: fullAllParts, settings: "2m", text: "none for the whole"},
+		{name: "with a setting to compare with", parts: fullAllParts, settings: fullKnownSettings, text: "it holds: 9 bounds", sound: true},
 		{name: "all controls alone", settings: fullAllSettings, controls: fullAllControls, unshown: []string{"pace"}, text: "none about the form", sound: true},
 		{name: "controls alone without one", settings: fullAllSettings, controls: most, text: "ran only"},
 		{name: "a control that nothing saw", settings: fullAllSettings, controls: fullAllControls, unseen: []string{"hold"}, text: "not seen are the controls hold"},
