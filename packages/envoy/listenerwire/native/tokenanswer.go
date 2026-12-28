@@ -3,11 +3,16 @@ package native
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"math"
 	"strconv"
 )
 
-const notCanonical = "not the one text of what it holds"
+const (
+	notCanonical         = "not the one text of what it holds"
+	tokenAnswerScopeRule = "a canonical scope"
+	tokenAnswerOwnerRule = "a session's owner"
+)
 
 // TokenAnswer is the authority of a session's token: the object that the broker writes into the
 // token's answer and into its introspection. ContextID hashes all of it but ApproveOnly. Projects
@@ -112,13 +117,52 @@ func appendTokenAnswer(dst []byte, a TokenAnswer) []byte {
 }
 
 // EncodeTokenAnswer is the text of a, which DecodeTokenAnswer takes back. It refuses an answer that
-// the decoder refuses, an unsorted project list among them.
+// the decoder refuses, an unsorted project list among them. The broker writes one for each token of
+// an introspection, so it checks the values and does not read its own text back.
 func EncodeTokenAnswer(a TokenAnswer) ([]byte, error) {
-	raw := appendTokenAnswer(nil, a)
-	if _, err := DecodeTokenAnswer(raw); err != nil {
-		return nil, err
+	if fault := tokenAnswerFault(a); fault != "" {
+		return nil, fmt.Errorf("native: token answer: %s", fault)
 	}
-	return raw, nil
+	size := len(`{"scope":"","read_only":false,"approve_only":false,"projects":[],"owner":"","binding_generation":9007199254740991,"on_behalf_of":""}`) +
+		len(a.Scope) + len(a.Owner) + len(a.OnBehalfOf)
+	for _, project := range a.Projects {
+		size += len(project) + len(`"",`)
+	}
+	return appendTokenAnswer(make([]byte, 0, size), a), nil
+}
+
+func tokenAnswerFault(a TokenAnswer) string {
+	if !validTokenAnswerScope(a.Scope) {
+		return "scope is not " + tokenAnswerScopeRule
+	}
+	for i, project := range a.Projects {
+		if fault := nextProjectFault(a.Projects[:i], project); fault != "" {
+			return fault
+		}
+	}
+	switch {
+	case a.BindingGeneration > JSONSequenceMax:
+		return "binding_generation is not a whole number from 0 to " + strconv.FormatUint(JSONSequenceMax, 10)
+	case !ValidOnBehalfOf(a.OnBehalfOf):
+		return "on_behalf_of is not " + onBehalfOfRule
+	case a.Owner != "" && !ValidContextOwner(a.Owner):
+		return "owner is not " + tokenAnswerOwnerRule
+	}
+	return ""
+}
+
+func validTokenAnswerScope(scope string) bool {
+	return len(scope) <= TokenAnswerScopeMaxBytes && visibleASCII.MatchString(scope)
+}
+
+func nextProjectFault(before []string, project string) string {
+	switch {
+	case !projectKeyPattern.MatchString(project):
+		return "projects holds no project key"
+	case len(before) > 0 && before[len(before)-1] >= project:
+		return "projects is not sorted and unique"
+	}
+	return ""
 }
 
 // DecodeTokenAnswer reads a token's authority. It refuses a missing, unknown or malformed member and
@@ -138,7 +182,7 @@ func DecodeTokenAnswer(data []byte) (TokenAnswer, error) {
 func readTokenAnswer(r *recordReader) TokenAnswer {
 	r.keys([]string{"scope", "read_only", "approve_only", "projects", "binding_generation", "on_behalf_of"}, "owner")
 	a := TokenAnswer{
-		Scope:             r.visibleText("scope", TokenAnswerScopeMaxBytes, "a canonical scope"),
+		Scope:             r.matching("scope", validTokenAnswerScope, tokenAnswerScopeRule),
 		ReadOnly:          r.boolean("read_only"),
 		ApproveOnly:       r.boolean("approve_only"),
 		Projects:          readProjects(r, math.MaxInt),
@@ -146,7 +190,7 @@ func readTokenAnswer(r *recordReader) TokenAnswer {
 		OnBehalfOf:        r.matching("on_behalf_of", ValidOnBehalfOf, onBehalfOfRule),
 	}
 	if r.has("owner") {
-		a.Owner = r.matching("owner", ValidContextOwner, "a session's owner")
+		a.Owner = r.matching("owner", ValidContextOwner, tokenAnswerOwnerRule)
 	}
 	return a
 }
@@ -166,10 +210,12 @@ func readProjects(r *recordReader, max int) []string {
 		switch {
 		case len(projects) == max:
 			r.fail("projects holds more than %d keys", max)
-		case decoder.Decode(&project) != nil || !projectKeyPattern.MatchString(project):
+		case decoder.Decode(&project) != nil:
 			r.fail("projects holds no project key")
-		case len(projects) > 0 && projects[len(projects)-1] >= project:
-			r.fail("projects is not sorted and unique")
+		default:
+			if fault := nextProjectFault(projects, project); fault != "" {
+				r.fail("%s", fault)
+			}
 		}
 		if r.failed() != nil {
 			return nil
