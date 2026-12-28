@@ -91,7 +91,9 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	if err := testwait.Receive(t, "the error of the settle's read of the CI record", records.failed); !errors.Is(err, bus.ErrRequestLostWithConnection) {
 		t.Fatalf("the settle's read of the CI record whose MaxAge read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
 	}
-	wantRetryDuring(t, marksHeld(t, rig.database, rig.issue), began, ended, schedule.retry)
+	retryMarks := marksHeld(t, rig.database, rig.issue)
+	wantRetryDuring(t, retryMarks, began, ended, schedule.retry)
+	retryMark := retryMarks[0].id
 	wantEvents(t, "the settle whose MaxAge read the drop lost", eventsOfK3(checkStateEventsAfter(t, rig.database, after)))
 	wantStoredEvent := func(when string, want checkStatesEvent) {
 		t.Helper()
@@ -124,6 +126,9 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 		t.Fatalf("the recovered CI read published results %v, want ci-run:902", refs)
 	}
 	for _, mark := range marksHeld(t, rig.database, rig.issue) {
+		if mark.id == retryMark {
+			t.Fatalf("the successful retry left its original mark %+v, want it consumed", mark)
+		}
 		if mark.failures != 0 {
 			t.Fatalf("the settle of the retry mark left the mark %+v, which counts a failed read, want none", mark)
 		}
