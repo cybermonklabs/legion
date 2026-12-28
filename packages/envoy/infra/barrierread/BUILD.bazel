@@ -34,6 +34,7 @@ go_test(
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/routes",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/natslayout",
         "@com_github_stretchr_testify//require",
     ],

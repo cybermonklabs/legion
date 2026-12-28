@@ -2,6 +2,7 @@ package agenthistory
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -129,6 +130,29 @@ func TestTheRecorderRestoresTheSessionOfALoadedClaimTheTableLacks(t *testing.T) 
 	if got := bySession[registered.Session]; got.Source != store.ConversationRegistered || got.Location != registered.Location ||
 		!got.StartedAt.Equal(registered.StartedAt) {
 		t.Fatalf("the registered conversation = %+v; want it as its registration wrote it, %+v", got, registered)
+	}
+}
+
+func TestAnUnreadIssueBackendDoesNotFallbackWhenRecordingHistory(t *testing.T) {
+	st, _ := migratedStore(t)
+	ctx := t.Context()
+	const issue = "LEGION-29"
+	c := supervise.Claim{Token: token(t, issue, claim.RoleImplementer), Project: legionProject, Tree: issue, Issue: issue,
+		Role: claim.RoleImplementer, Session: "ses-backend-unread"}
+	r := Recorder{Store: st, Harness: ompHarness, Now: func() time.Time { return backfillNow }, Log: (&logs{}).logger(),
+		HarnessForIssue: func(context.Context, string, claim.Role) (runtime.Backend, error) {
+			return "", errors.New("could not read the issue admission")
+		}}
+	r.Restore(ctx, legionProject, []supervise.Claim{c})
+	r.Registered(ctx, c)
+	if row, found, err := st.AgentConversation(ctx, c.Session); err != nil || found {
+		t.Fatalf("history while the backend is unread = %+v, found %t, error %v; want no row", row, found, err)
+	}
+
+	c.SessionRun.Backend = runtime.BackendCodex
+	r.Restore(ctx, legionProject, []supervise.Claim{c})
+	if row, found, err := st.AgentConversation(ctx, c.Session); err != nil || !found || row.Harness != runtime.BackendCodex {
+		t.Fatalf("history with a recorded backend = %+v, found %t, error %v; want Codex", row, found, err)
 	}
 }
 

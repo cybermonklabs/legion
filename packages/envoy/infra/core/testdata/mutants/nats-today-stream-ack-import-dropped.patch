@@ -25,7 +25,7 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-webhook-listener
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -494,7 +494,6 @@
+@@ -454,7 +454,6 @@
  		call{jsAPI + "CONSUMER.MSG.NEXT." + stream + ".*", streamedResponse},
  		call{jsAPI + "CONSUMER.LIST." + stream, Response{}},
  		call{jsAPI + "CONSUMER.NAMES." + stream, Response{}},
