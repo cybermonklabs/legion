@@ -244,6 +244,9 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 	if err := s.openState(ctx); err != nil {
 		return Report{}, err
 	}
+	if s.state.Opened() {
+		return Report{}, errors.New("scratch control: each sweep fails")
+	}
 	run := s.newRun(ctx, opts)
 	now := run.now
 	floor := now.Add(-retention)
