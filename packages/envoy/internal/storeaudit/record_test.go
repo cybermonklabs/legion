@@ -384,9 +384,15 @@ func printOutcomes(t testing.TB, p process, outcomes []outcome) {
 		}
 	}
 	printJSON(t, "storeaudit summary", map[string]any{
-		"process": p.name, "asked": slices.Sorted(maps.Keys(asked)), "unnamed": unnamed, "durables": slices.Sorted(maps.Keys(durables)),
+		"process": p.name, "asked": sortedNames(asked), "unnamed": unnamed, "durables": sortedNames(durables),
 	})
 	printJSON(t, "storeaudit report", map[string]any{"process": p.name, "floor": p.floor, "runs": outcomes})
+}
+
+func sortedNames(names map[string]bool) []string {
+	sorted := slices.AppendSeq(make([]string, 0, len(names)), maps.Keys(names))
+	slices.Sort(sorted)
+	return sorted
 }
 
 func printJSON(t testing.TB, title string, value any) {

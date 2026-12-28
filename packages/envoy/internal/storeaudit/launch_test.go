@@ -103,13 +103,18 @@ func (l *launch) prepareDispatch(t testing.TB, token string) {
 		"ENVOY_ACCOUNT_TOKEN_FILE":         token,
 		"ENVOY_URL":                        l.listener.server.URL,
 	})
-	migrate := exec.CommandContext(testwait.Context(t), l.binary, "migrate")
-	migrate.Dir, migrate.Env = l.env["HOME"], environ(l.env)
-	if out, err := migrate.CombinedOutput(); err != nil {
-		t.Fatalf("%s: %v\n%s", migrate, err, out)
-	}
+	migrate(t, l.binary, l.env)
 	if l.process.servesNoWrites() {
 		l.startAPIProcess(t)
+	}
+}
+
+func migrate(t testing.TB, binary string, env map[string]string) {
+	t.Helper()
+	cmd := exec.CommandContext(testwait.Context(t), binary, "migrate")
+	cmd.Dir, cmd.Env = env["HOME"], environ(env)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", cmd, err, out)
 	}
 }
 

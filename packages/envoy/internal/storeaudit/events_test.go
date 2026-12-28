@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -66,7 +67,9 @@ func (l *launch) startAPIProcess(t testing.TB) {
 		return period || slices.Contains([]string{"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_WORKER_URL", "NATS_URLS"}, setting)
 	})
 	env["DISPATCH_NATS_DISABLED"], env["DISPATCH_ROLES"], env["HOME"] = "1", "api", t.TempDir()
-	l.api = startProgram(t, "the API process beside "+l.process.name, build(t, dispatchBinary, ""), env)
+	binary := build(t, dispatchBinary, "")
+	migrate(t, binary, env)
+	l.api = startProgram(t, "the API process beside "+l.process.name, binary, env)
 	testwait.UntilPolling(t, poll, "the API process beside "+l.process.name+" to serve", func() (string, bool) {
 		if l.api.exited() {
 			t.Fatalf("the API process beside %s ended before it served:\n%s", l.process.name, l.api.Output.String())
@@ -249,36 +252,60 @@ func (c *cluster) issueOutbox(t testing.TB, l *launch, s *started) ([]string, er
 
 func (c *cluster) roleComment(t testing.TB, l *launch, s *started) ([]string, error) {
 	t.Helper()
-	_, steps, err := c.commentToRole(t, l, s)
-	return steps, err
-}
-
-func (c *cluster) commentToRole(t testing.TB, l *launch, s *started) (key string, steps []string, err error) {
-	t.Helper()
 	claimed, steps, err := c.claimRole(t)
 	if err != nil {
-		return "", steps, err
+		return steps, err
 	}
 	l.listener.claimed.Store(claimed)
-	key, created, err := newIssue(t, l.front(s), "AUDIT", `"title":"Role mention","spec":"A role is mentioned."`)
+	key, created, err := newIssue(t, s, "ROUTED", `"title":"An issue of a role","spec":"Its events go to a role."`)
 	steps = append(steps, created...)
 	if err != nil {
-		return "", steps, err
+		return steps, err
 	}
-	status, body := l.front(s).call(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", `{"body":"Please read this.","mentions":[{"target":"role:`+auditRole+`"}]}`, dispatchPerson, eventSettle)
-	steps = append(steps, fmt.Sprintf("comment to role:%s: %d", auditRole, status))
-	if status != http.StatusCreated {
-		return "", steps, fmt.Errorf("the comment was answered %d, not 201: %s", status, body)
+	status, body := s.call(t, http.MethodPatch, "/api/v1/issues/"+key, `{"route":"role:`+auditRole+`"}`, dispatchPerson, eventSettle)
+	steps = append(steps, fmt.Sprintf("route the issue to role:%s: %d", auditRole, status))
+	if status != http.StatusOK {
+		return steps, fmt.Errorf("the route was answered %d, not 200: %s", status, body)
 	}
-	return key, steps, nil
+	status, body = s.call(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", `{"body":"Please read this."}`, dispatchPerson, eventSettle)
+	var answer struct {
+		Recipients json.RawMessage `json:"write_recipients"`
+	}
+	if status != http.StatusCreated || json.Unmarshal([]byte(body), &answer) != nil {
+		return steps, fmt.Errorf("the comment was answered %d, not 201 with its recipients: %s", status, body)
+	}
+	steps = append(steps, fmt.Sprintf("comment on the issue: %d, its recipients %s", status, answer.Recipients))
+	if held := c.stores(t, c.connect(t, 0)); claimed && slices.Contains(held, "KV_"+bus.SessionBucket) && !namesHolder(answer.Recipients) {
+		return steps, fmt.Errorf("the comment's recipients name no holder %s of the role %s: %s", auditHolder, auditRole, answer.Recipients)
+	}
+	return steps, nil
+}
+
+func namesHolder(recipients json.RawMessage) bool {
+	var named model.WriteRecipients
+	return json.Unmarshal(recipients, &named) == nil && slices.ContainsFunc(named.Items, func(item model.WriteRecipient) bool {
+		return item.Kind == "role" && item.ID == auditRole && item.SessionID != nil && *item.SessionID == auditHolder
+	})
 }
 
 func (c *cluster) roleRoutedOutbox(t testing.TB, l *launch, s *started) ([]string, error) {
 	t.Helper()
 	before := l.listener.taken.Load()
-	key, steps, err := c.commentToRole(t, l, s)
+	claimed, steps, err := c.claimRole(t)
 	if err != nil {
 		return steps, err
+	}
+	l.listener.claimed.Store(claimed)
+	s = l.front(s)
+	key, created, err := newIssue(t, s, "AUDIT", `"title":"Role mention","spec":"A role is mentioned."`)
+	steps = append(steps, created...)
+	if err != nil {
+		return steps, err
+	}
+	status, body := s.call(t, http.MethodPost, "/api/v1/issues/"+key+"/comments", `{"body":"Please read this.","mentions":[{"target":"role:`+auditRole+`"}]}`, dispatchPerson, eventSettle)
+	steps = append(steps, fmt.Sprintf("comment to role:%s: %d", auditRole, status))
+	if status != http.StatusCreated {
+		return steps, fmt.Errorf("the comment was answered %d, not 201: %s", status, body)
 	}
 	settled, err := outboxSettled(t, l.env["DATABASE_URL"], key)
 	steps = append(steps, settled)

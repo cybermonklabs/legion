@@ -88,6 +88,7 @@ authorization {
 `, authAccount, keys.ServicePublic, accounts.String(), sysAccount, system.public, everything,
 			testnats.CalloutAuthTimeout, keys.IssuerPublic, authAccount, strings.Join(static, `", "`), keys.XKeyPublic),
 		AdminSeed: clusters[0].admin.seed,
+		FileStore: testnats.FileStoreLimit(runs) * testnats.LargeFileStoreLimit,
 	})
 	for _, c := range clusters {
 		c.Hub = hub

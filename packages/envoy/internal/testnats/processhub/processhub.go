@@ -4,11 +4,13 @@
 package processhub
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
@@ -52,6 +54,9 @@ type Config struct {
 	Keys testnats.CalloutKeys
 	// Authorization is each member's authorization and accounts block.
 	Authorization string
+	// FileStore is each member's limit on file storage, or testnats.LargeFileStoreLimit where it
+	// is zero. The streams of every account reserve their maximum sizes under it.
+	FileStore testnats.FileStoreLimit
 	// AdminSeed is the seed of a static user whose account has JetStream and who may publish
 	// $JS.API.> and subscribe _INBOX.>: the wait for the cluster probes JetStream as it.
 	AdminSeed string
@@ -79,7 +84,7 @@ var ErrCalloutRuns = errors.New("a calloutd of this hub still runs")
 // members again on fresh ports.
 func Start(t testing.TB, config Config) *Hub {
 	t.Helper()
-	h := &Hub{binaries: config.Binaries, dir: t.TempDir(), adminSeed: config.AdminSeed, ctx: testwait.Context(t)}
+	h := &Hub{binaries: config.Binaries, dir: directory(t), adminSeed: config.AdminSeed, ctx: testwait.Context(t)}
 	h.http = &http.Client{Transport: &http.Transport{}}
 	t.Cleanup(h.http.CloseIdleConnections)
 	h.keys = filepath.Join(h.dir, "keys")
@@ -101,6 +106,31 @@ func Start(t testing.TB, config Config) *Hub {
 	testwait.Until(t, "one JetStream meta leader holding every member current and online", h.metaLeader)
 	h.awaitCluster(t)
 	return h
+}
+
+func directory(t testing.TB) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/dev/shm", "processhub-")
+	if err != nil {
+		t.Logf("the hub's stores are on the disk: %v", err)
+		return t.TempDir()
+	}
+	t.Cleanup(func() {
+		size := int64(0)
+		_ = filepath.WalkDir(dir, func(_ string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.Type().IsRegular() {
+				if info, err := entry.Info(); err == nil {
+					size += info.Size()
+				}
+			}
+			return nil
+		})
+		t.Logf("the hub's stores held %d bytes in %s at its stop", size, dir)
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("remove the hub's stores: %v", err)
+		}
+	})
+	return dir
 }
 
 func (h *Hub) startMembers(t testing.TB, config Config) {
@@ -170,7 +200,7 @@ cluster {
   routes: [ %s ]
 }
 %s`, i+1, address(ports[3*i]), address(ports[3*i+2]), filepath.Join(dir, "store"),
-			int64(testnats.LargeFileStoreLimit), config.Name, address(ports[3*i+1]), strings.Join(routes, ", "), config.Authorization)
+			int64(cmp.Or(config.FileStore, testnats.LargeFileStoreLimit)), config.Name, address(ports[3*i+1]), strings.Join(routes, ", "), config.Authorization)
 		path := filepath.Join(dir, "nats.conf")
 		if err := os.WriteFile(path, []byte(conf), 0o600); err != nil {
 			t.Fatal(err)
