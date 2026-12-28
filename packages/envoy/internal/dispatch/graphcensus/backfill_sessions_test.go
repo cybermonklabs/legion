@@ -8,17 +8,37 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
-	preStoreAsker    = "ses_backfill_asker"
-	preStoreFollower = "ses_backfill_follower"
-	preStoreLeft     = "ses_backfill_left"
+	preStoreAsker            = "ses_backfill_asker"
+	preStoreFollower         = "ses_backfill_follower"
+	preStoreLeft             = "ses_backfill_left"
+	preStoreCopied           = "ses_backfill_copied"
+	preStoreCopiedInAProject = "ses_backfill_copied_in_a_project"
 )
+
+func seedCopiesOnDispatchsForm(t *testing.T, database *store.Store, cause model.Event) {
+	t.Helper()
+	for project, session := range map[string]string{contracts.NoProject: preStoreCopied, "CENS": preStoreCopiedInAProject} {
+		form, err := native.DispatchAgentSubject(project, session)
+		if err != nil {
+			t.Fatalf("build Dispatch's form of %s under %s: %v", session, project, err)
+		}
+		if _, err := database.Pool.Exec(context.Background(), `
+			insert into comment_fallback_copies (comment_id, destination, event_id, session_id, settled_at, published)
+			values (gen_random_uuid(), $1, $2, $3, now(), true)
+		`, form, cause.ID, session); err != nil {
+			t.Fatalf("record the copy published to %s on %s: %v", session, form, err)
+		}
+	}
+}
 
 func seedPreStoreFollowers(t *testing.T, writes addressingWrites) model.Event {
 	t.Helper()
@@ -48,13 +68,14 @@ func seedPreStoreFollowers(t *testing.T, writes addressingWrites) model.Event {
 func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 	writes := newAddressingWrites(t)
 	left := seedPreStoreFollowers(t, writes)
+	seedCopiesOnDispatchsForm(t, writes.database, left)
 
 	before := censusKind(t, storeCensusOf(t, writes.database), graphstore.KindSession)
 	reported := map[string]bool{}
 	for _, difference := range before.ReportedRows {
 		reported[difference.At] = true
 	}
-	for _, session := range []string{preStoreAsker, preStoreFollower, preStoreLeft} {
+	for _, session := range []string{preStoreAsker, preStoreFollower, preStoreLeft, preStoreCopied, preStoreCopiedInAProject} {
 		if !reported["session "+session] {
 			t.Errorf("before the backfill the session census reports %+v, which leaves out %s", before.ReportedRows, session)
 		}
@@ -64,12 +85,12 @@ func TestTheBackfillGivesEverySessionTheCensusNamesItsNode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backfill: %v", err)
 	}
-	if done := reportedKind(t, report, graphstore.KindSession); done.Rows != 3 || done.Nodes != 3 || !done.Complete {
-		t.Errorf("the backfill reports %#v for sessions, want 3 rows, 3 nodes and every session complete", done)
+	if done := reportedKind(t, report, graphstore.KindSession); done.Rows != 5 || done.Nodes != 5 || !done.Complete {
+		t.Errorf("the backfill reports %#v for sessions, want 5 rows, 5 nodes and every session complete", done)
 	}
 	after := censusKind(t, storeCensusOf(t, writes.database), graphstore.KindSession)
-	if after.RowDifferences != 0 || after.NodeDifferences != 0 || after.Rows != 3 {
-		t.Errorf("after the backfill the session census reads %d row and %d node difference(s) over %d row(s), want none over 3: %+v %+v",
+	if after.RowDifferences != 0 || after.NodeDifferences != 0 || after.Rows != 5 {
+		t.Errorf("after the backfill the session census reads %d row and %d node difference(s) over %d row(s), want none over 5: %+v %+v",
 			after.RowDifferences, after.NodeDifferences, after.Rows, after.ReportedRows, after.ReportedNodes)
 	}
 	var cause int64

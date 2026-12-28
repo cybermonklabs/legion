@@ -9,7 +9,7 @@ var tool_dispatch_architecture_source = dispatchToolEntry{
 	next: &tool_dispatch_spec_source,
 	tool: DispatchTool{
 		Name:        "dispatch_architecture_source",
-		Description: "List a project's architecture sources, repositories whose .dispatch/architecture/ files make its component model. Each line names the branch, last imported commit, component count and last error. Use dispatch config set or unset architecture-sources/<owner>/<repo> to change sources.",
+		Description: "List repositories whose .dispatch/architecture/ files define project components. Each repository has one source. The list gives each owner/repo@branch, its last imported commit, component count and last error. Use dispatch config set or unset architecture-sources/<owner>/<repo> to change sources.",
 		Arguments: []ToolField{
 			{Name: "action", Kind: ToolFieldEnum, Required: true, Description: "list the sources.", Values: []string{"list"}},
 			{Name: "project", Kind: ToolFieldString, Required: true, Description: "Project key whose architecture sources to list, such as CORE."},
