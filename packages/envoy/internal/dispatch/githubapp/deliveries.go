@@ -389,7 +389,7 @@ func cutOffGraphQLErrors(body []byte) []graphQLErrorEntry {
 		var entries []graphQLErrorEntry
 		for reader.More() {
 			entry, whole := cutOffGraphQLEntry(reader)
-			if whole || entry != (graphQLErrorEntry{}) {
+			if whole {
 				entries = append(entries, entry)
 			}
 			if !whole {
