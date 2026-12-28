@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { defineConfig, devices } from "@playwright/test";
+import { deploymentRegistryReadMs } from "./production-registry-evidence";
 
 const directory = process.env.DISPATCH_CHECK_DIR;
 const executablePath = process.env.DISPATCH_CHECK_CHROMIUM_EXECUTABLE;
@@ -18,6 +19,9 @@ for (const name of [
   if (value !== undefined) browserEnvironment[name] = value;
 }
 
+const deployment = (process.env.DISPATCH_CHECK_MODE ?? "deployment") === "deployment";
+const registryReads = 2 * 3 * 2;
+
 export default defineConfig({
   testDir: ".",
   testMatch: "production-delete-check.spec.ts",
@@ -25,7 +29,7 @@ export default defineConfig({
   reporter: [["list"]],
   workers: 1,
   retries: 0,
-  timeout: 6 * 60_000,
+  timeout: 6 * 60_000 + (deployment ? registryReads * deploymentRegistryReadMs : 0),
   expect: { timeout: 15_000 },
   captureGitInfo: { commit: false, diff: false },
   use: {

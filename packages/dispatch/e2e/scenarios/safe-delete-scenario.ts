@@ -13,9 +13,13 @@ import {
   UnknownEvidence,
 } from "../acceptance/production-read-evidence";
 import {
+  type RegistryBeforePhase,
   type RegistryEvidence,
   type RegistryPhase,
+  registryAfterPhase,
+  registryAfterProblem,
   registryEvidenceFresh,
+  registryEvidenceOrdered,
 } from "../acceptance/production-registry-evidence";
 import { openBearerContext } from "../bearer-browser";
 import { documentFrame } from "../document-frames";
@@ -44,6 +48,13 @@ export type SafeDeleteScenarioContext = {
   session: string;
   runId: string;
   directory: string;
+};
+
+type ScenarioMode = "deployment" | "test" | "staging";
+type EditorRegistry = {
+  site: SafeDeleteScenarioContext;
+  phase: RegistryBeforePhase;
+  deployment: boolean;
 };
 
 type HttpAnswer<T> = {
@@ -368,16 +379,19 @@ async function openEditor(
   address: string,
   marker: string,
   id: string,
-  evidence?: RegistryEvidence
-): Promise<void> {
-  const assertFreshRegistry = (observedAt: number) => {
-    if (evidence !== undefined && !registryEvidenceFresh(evidence, observedAt)) {
+  registry?: EditorRegistry
+): Promise<RegistryEvidence | undefined> {
+  const evidence =
+    registry === undefined ? undefined : await readRegistry(registry.site, registry.phase);
+  const checkTiming = registry?.deployment ? registryEvidenceOrdered : registryEvidenceFresh;
+  const assertRegistryTiming = (observedAt: number) => {
+    if (evidence !== undefined && !checkTiming(evidence, observedAt)) {
       throw new ScenarioSetupError(
         `UNKNOWN: ${evidence.snapshot.phase}: registry evidence is too old or has invalid timing`
       );
     }
   };
-  assertFreshRegistry(Date.now());
+  assertRegistryTiming(Date.now());
   const sockets = evidence === undefined ? [] : watchDocumentSockets(page, id);
   const snapshot = evidence?.snapshot;
   const scope =
@@ -393,7 +407,7 @@ async function openEditor(
       (observed) => observed !== undefined
     );
     const observedAt = Date.now();
-    assertFreshRegistry(observedAt);
+    assertRegistryTiming(observedAt);
     const socket = sockets[0];
     const observed = authenticationOutcome(socket, id);
     if (
@@ -414,10 +428,18 @@ async function openEditor(
       documentSince: 1,
       scope: observed.scope,
     };
+    if (registry?.deployment) {
+      const phase = registryAfterPhase(registry.phase);
+      const after = await readRegistry(registry.site, phase, snapshot.served);
+      const problem = registryAfterProblem(evidence, observedAt, after);
+      if (problem !== undefined) throw new ScenarioSetupError(`UNKNOWN: ${phase}: ${problem}`);
+      evidence.after = after;
+    }
   }
   await expect(documentEditor(page)).toContainText(marker);
   await expect(connectedDot(page)).toHaveText("connected");
   await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+  return evidence;
 }
 
 async function openStartingPage(
@@ -425,12 +447,13 @@ async function openStartingPage(
   address: string,
   label: string,
   id: string,
-  evidence: RegistryEvidence | undefined
-): Promise<void> {
-  await openEditor(page, address, seed, id, evidence);
+  registry: EditorRegistry | undefined
+): Promise<RegistryEvidence | undefined> {
+  const evidence = await openEditor(page, address, seed, id, registry);
   if ((await page.context().cookies()).length !== 0) {
     throw new ScenarioSetupError(`${label} was not a cookie-free document page`);
   }
+  return evidence;
 }
 
 async function isolateSecondPage(page: Page, origin: string, id: string) {
@@ -558,8 +581,12 @@ async function servedPair(site: SafeDeleteScenarioContext) {
   }
 }
 
-async function readRegistry(site: SafeDeleteScenarioContext, phase: RegistryPhase) {
-  const pair = await servedPair(site);
+async function readRegistry(
+  site: SafeDeleteScenarioContext,
+  phase: RegistryPhase,
+  served?: Awaited<ReturnType<typeof servedPair>>
+) {
+  const pair = served ?? (await servedPair(site));
   try {
     return await readRegistryForPhase(site.runId, phase, pair);
   } catch (error) {
@@ -572,8 +599,11 @@ async function runSurface(
   browser: Browser,
   site: SafeDeleteScenarioContext,
   path: "page" | "cli",
-  staging: boolean
+  mode: ScenarioMode
 ): Promise<DocumentEvidence | IneligibleDocument> {
+  const staging = mode === "staging";
+  const editorRegistry = (phase: RegistryBeforePhase): EditorRegistry | undefined =>
+    staging ? undefined : { site, phase, deployment: mode === "deployment" };
   const name = `Delete check ${path} ${site.runId}`;
   const target = await prepare(site, name);
   const { artifactId, issueKey, address } = target;
@@ -629,8 +659,13 @@ async function runSurface(
       const opened = trackWrites(first, artifactId);
       const secondOpened = trackWrites(second, artifactId);
       const isolation = await isolateSecondPage(second, site.origin, artifactId);
-      const step1 = staging ? undefined : await readRegistry(site, `${path}-step-1`);
-      await openStartingPage(first, address, `${path}: first page`, artifactId, step1);
+      const step1 = await openStartingPage(
+        first,
+        address,
+        `${path}: first page`,
+        artifactId,
+        editorRegistry(`${path}-step-1`)
+      );
 
       const aTyped = await drive(() => typeMarker(first, texts.A).then(() => true));
       const beforeDelete = await waitFor(
@@ -646,8 +681,13 @@ async function runSurface(
         `matching durable receipt: ${aReceipt}; ${answerLine(beforeDelete)}; ${markerLine(beforeDelete.body?.markdown, texts)}`
       );
 
-      const step1Second = staging ? undefined : await readRegistry(site, `${path}-step-1-second`);
-      await openStartingPage(second, address, `${path}: second page`, artifactId, step1Second);
+      const step1Second = await openStartingPage(
+        second,
+        address,
+        `${path}: second page`,
+        artifactId,
+        editorRegistry(`${path}-step-1-second`)
+      );
       const initialSocket = secondOpened.addresses.find(
         (url) =>
           url.searchParams.get("delete_count") === "0" &&
@@ -789,8 +829,13 @@ async function runSurface(
       let cReceipt: boolean | undefined;
       try {
         const written = trackWrites(after, artifactId);
-        step3 = staging ? undefined : await readRegistry(site, `${path}-step-3`);
-        await openEditor(after, address, seed, artifactId, step3);
+        step3 = await openEditor(
+          after,
+          address,
+          seed,
+          artifactId,
+          editorRegistry(`${path}-step-3`)
+        );
         cReceipt = await drive(async () => {
           await typeMarker(after, texts.C);
           return waitFor(async () => written.receipt(texts.C), Boolean);
@@ -942,16 +987,16 @@ async function runSurface(
 export async function runSafeDeleteScenario<T>(
   browser: Browser,
   site: SafeDeleteScenarioContext,
-  staging: boolean,
+  mode: ScenarioMode,
   observe: (document: DocumentEvidence) => Promise<T>
 ): Promise<
   | { documents: [T, T]; ineligible?: never }
   | { documents: [IneligibleDocument] | [T, IneligibleDocument]; ineligible: true }
 > {
-  const page = await runSurface(browser, site, "page", staging);
+  const page = await runSurface(browser, site, "page", mode);
   if (page.storage === "NOT_RUN") return { documents: [page], ineligible: true };
   const observedPage = await observe(page);
-  const cli = await runSurface(browser, site, "cli", staging);
+  const cli = await runSurface(browser, site, "cli", mode);
   if (cli.storage === "NOT_RUN") return { documents: [observedPage, cli], ineligible: true };
   return { documents: [observedPage, await observe(cli)] };
 }

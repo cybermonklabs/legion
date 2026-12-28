@@ -58,28 +58,23 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
     );
     let revoked: number | undefined;
     const run = async () => {
-      const surfaces = await runSafeDeleteScenario(
-        browser,
-        context,
-        mode === "staging",
-        async (document) => {
-          if (compact) {
-            if (document.writeReceipts.length < 2) {
-              throw new ScenarioSetupError("The compaction case did not write multiple updates");
-            }
-            await compactDocument(context.origin, context.bearer, document.artifactId);
-            document.checks.push({
-              name: "compaction hook accepted",
-              passed: true,
-              observed: "HTTP 204",
-            });
+      const surfaces = await runSafeDeleteScenario(browser, context, mode, async (document) => {
+        if (compact) {
+          if (document.writeReceipts.length < 2) {
+            throw new ScenarioSetupError("The compaction case did not write multiple updates");
           }
-          return {
-            ...document,
-            storage: mode === "staging" ? ("NOT_RUN" as const) : document.storage,
-          };
+          await compactDocument(context.origin, context.bearer, document.artifactId);
+          document.checks.push({
+            name: "compaction hook accepted",
+            passed: true,
+            observed: "HTTP 204",
+          });
         }
-      );
+        return {
+          ...document,
+          storage: mode === "staging" ? ("NOT_RUN" as const) : document.storage,
+        };
+      });
       const { health } = deployment;
       const smoke =
         otherProject === undefined || surfaces.ineligible

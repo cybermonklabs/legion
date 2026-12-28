@@ -128,6 +128,11 @@ test("registry mode uses the restricted login and binds each usable reading to i
     const page1 = held("page-step-1", 23, 18);
     expect(page1.snapshot.live.map(({ instance }) => instance)).toEqual([instance]);
     expect(page1.snapshot.served).toEqual({ version: 23, creatable: 18 });
+    const page1After = held("page-step-1-after-auth", 23, 18);
+    expect(page1After.snapshot.live.map(({ instance }) => instance)).toEqual([instance]);
+    expect(page1After.receipt.requestRef).not.toBe(page1.receipt.requestRef);
+    expect(page1After.receipt.outputRef).not.toBe(page1.receipt.outputRef);
+    expect(page1After.receipt.sqlSha256).toBe(page1.receipt.sqlSha256);
     const cli1 = held("cli-step-1", 23, 18);
     const page1Second = held("page-step-1-second", 23, 18);
     const cli1Second = held("cli-step-1-second", 23, 18);
@@ -144,6 +149,9 @@ test("registry mode uses the restricted login and binds each usable reading to i
     expect(
       readScenario(saved).documents[0].registry?.map(({ snapshot }) => snapshot.phase)
     ).toEqual(["page-step-1", "page-step-1-second", "page-step-3"]);
+    saved.documents[0].registry[0] = { ...page1, requestedAt: page1.capturedAt - 15_000 };
+    expect(() => readScenario(saved)).toThrow("the page-step-1 registry evidence is too old");
+    saved.documents[0].registry[0] = page1;
     saved.documents[0].registry[1] = { ...page1Second, receipt: page1.receipt };
     expect(() => readScenario(saved)).toThrow(
       "the output does not refer to the requested query, run and database origin"
@@ -156,10 +164,12 @@ test("registry mode uses the restricted login and binds each usable reading to i
     };
     refuses(read("page-step-1", 25, 25, "denied_reader"), "registry read failed");
     refuses(read("page-step-1", 23, 18), "live registry pair differs");
+    refuses(read("page-step-1-after-auth", 23, 18), "live registry pair differs");
     refuses(read("page-step-1", 0, 0), "served manifest pair is invalid");
     setRows(row(instance, 23, 18) + row(second, 25, 25));
     refuses(read("page-step-1"), "live registry pair differs");
     setRows(row(instance, 23, 18, true));
     refuses(read("page-step-1"), "returned no live row");
+    refuses(read("page-step-1-after-auth"), "returned no live row");
   });
 }, 30_000);

@@ -38,11 +38,13 @@ import {
 import { productionReadIssue } from "./production-read-issue";
 import { withoutReadCredentials } from "./production-read-receipt";
 import {
+  deploymentRegistryReadMs,
   type RegistryEvidence,
   type RegistryPhase,
   type RegistryRead,
   type RegistryRequest,
   registryEvidenceFresh,
+  registryEvidenceOrdered,
   registryPhase,
   registryRead,
   registryRequest,
@@ -732,7 +734,7 @@ export async function readRegistryForPhase(
   requireEvidence(
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(runId) &&
       registryPhase(phase),
-    "the registry query needs a run ID and a known pre-socket phase"
+    "the registry query needs a run ID and a known socket phase"
   );
   requireEvidence(
     Number.isSafeInteger(served.version) &&
@@ -757,7 +759,7 @@ export async function readRegistryForPhase(
         process.env.DISPATCH_CHECK_READ_ISSUE === issue,
       `the production reader publishes only to ${productionReadIssue}`
     );
-    const deadline = performance.now() + 60_000;
+    const deadline = performance.now() + deploymentRegistryReadMs;
     const config = await coordination(origin, issue);
     const controller = await controllerFor(config, deadline);
     await publishSql(config, directory, request, sql, 1, deadline);
@@ -776,7 +778,7 @@ export async function readRegistryForPhase(
     `the registry read failed for ${phase} (psql exit ${captured.receipt.psqlStatus})`
   );
   requireEvidence(
-    registryEvidenceFresh({ requestedAt, capturedAt }),
+    (issue === null ? registryEvidenceFresh : registryEvidenceOrdered)({ requestedAt, capturedAt }),
     `the ${phase} registry evidence is too old or has invalid timing`
   );
   const snapshot = registryRead(phase, served, captured.raw);

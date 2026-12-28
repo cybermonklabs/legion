@@ -39,7 +39,7 @@ import {
 } from "./production-read-evidence";
 import { splitPsqlOutput } from "./production-read-fence";
 import { productionReadIssue } from "./production-read-issue";
-import { fixtureRegistryEvidence } from "./production-registry.fixture";
+import { fixtureRegistryEvidence, fixtureRegistrySample } from "./production-registry.fixture";
 import { writeS2MergeFixture } from "./production-route.fixture";
 
 const page = "a0000000-0000-4000-8000-000000000001";
@@ -1124,7 +1124,7 @@ test("the scenario rejects registry evidence recorded for a different browser do
   expect(() => readScenario(scenario)).toThrow("is missing its verified browser socket");
 });
 
-test("the scenario rejects a browser socket opened after its registry read window", () => {
+test("the scenario accepts an ordered production registry read beyond the local window", () => {
   const scenario = structuredClone(stagingFleet);
   const evidence = scenario.documents[0].registry?.[0];
   const socket = evidence?.socket;
@@ -1133,7 +1133,36 @@ test("the scenario rejects a browser socket opened after its registry read windo
   }
   evidence.requestedAt = socket.observedAt - 15_000;
   evidence.capturedAt = socket.observedAt - 500;
-  expect(() => readScenario(scenario)).toThrow("registry evidence is too old");
+  expect(() => readScenario(scenario)).not.toThrow();
+});
+
+test.each([
+  ["missing", "the page-step-1-after-auth registry receipt is missing or invalid"],
+  ["replayed", "the output does not refer to the requested query, run and database origin"],
+  ["early", "the registry reads do not bracket socket authentication"],
+  ["changed", "the registry pair changed after authentication"],
+] as const)("the decoder rejects a %s post-authentication registry sample", (fault, reason) => {
+  const scenario = structuredClone(stagingFleet);
+  const evidence = scenario.documents[0].registry?.[0];
+  if (evidence?.after === undefined || evidence.socket === undefined) {
+    throw new Error("fixture lacks its authenticated registry samples");
+  }
+  if (fault === "missing") {
+    delete evidence.after;
+  } else if (fault === "replayed") {
+    evidence.after.receipt = evidence.receipt;
+  } else if (fault === "early") {
+    evidence.after.requestedAt = evidence.socket.observedAt - 1;
+  } else {
+    evidence.after = fixtureRegistrySample(
+      scenario.runId,
+      scenario.origin,
+      productionReadIssue,
+      "page-step-1-after-auth",
+      { version: 25, creatable: 25 }
+    );
+  }
+  expect(() => readScenario(scenario)).toThrow(reason);
 });
 
 test("production rejects a global flag despite a matching observed fleet", () => {
