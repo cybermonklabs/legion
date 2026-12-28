@@ -38,10 +38,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -74,6 +76,17 @@ import (
 
 const apiTestParallelism = 8
 
+type refusalPanics struct{ store.Conn }
+
+func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
+	if err := c.Conn.CheckContext(ctx, method); err != nil {
+		panic(err)
+	}
+	return nil
+}
+
+func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
+
 // TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
@@ -91,6 +104,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	storetest.SetDefaultDecorators(asof.Decorate, panicOnARefusalAtACut)
 	if err := sendDefaultLoggerToFile(); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
@@ -166,7 +180,7 @@ func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
 	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
 	testcleanup.Add(t, func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
@@ -312,6 +326,8 @@ func headerIdentity(database *store.Store) identity.HeaderIdentity {
 	return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
 
+var testServerPeople = []string{"alice", "bob"}
+
 func seedPeople(t testing.TB, database *store.Store, emails ...string) {
 	t.Helper()
 	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
@@ -337,6 +353,24 @@ func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
 	return handler, database
+}
+
+func countRows(t *testing.T, database *store.Store, statement string, args ...any) int64 {
+	t.Helper()
+	var count int64
+	if err := database.Pool.QueryRow(context.Background(), statement, args...).Scan(&count); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	return count
+}
+
+func withAdmittedCaller(t testing.TB, served *server, request *http.Request) *http.Request {
+	t.Helper()
+	actor, human, err := served.optionalActor(request)
+	if err != nil {
+		t.Fatalf("the caller of %s %s does not resolve, so the caller gate would refuse it: %v", request.Method, request.URL.Path, err)
+	}
+	return request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 }
 
 func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
@@ -393,14 +427,26 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	logs := testServerLogger(t)
 	settle := options.settle
-	if options.documentClock == nil && settle == 0 {
+	if settle == 0 && options.documentClock == nil {
 		settle = 20 * time.Millisecond
+	}
+	serverClock := options.clock
+	switch {
+	case serverClock == clock.Real():
+		serverClock = nil
+	case options.relay && serverClock == nil:
+		serverClock = clocktest.Held()
 	}
 	lifetime := options.lifetime
 	if lifetime == nil {
 		lifetime = t.Context()
 	}
 	database := options.store
+	// A database the server's own setup opened is dropped once the test ends, so its document
+	// service's Shutdown leaves the settlements it owes there (docs.Deps.ShutdownLeavesOwedSettlements).
+	// A server on a store the test passes shuts down as a production one does: a parent's database
+	// that a subtest's server ran on, or a template a Fill seeds, is read again after the server.
+	leaveOwed := database == nil
 	if database == nil {
 		database = storetest.Open(t)
 	}
@@ -431,13 +477,14 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
-		NoCompactionQueue: options.noCompactionQueue,
-		SafeDeleteHooks:   safeDeleteHooks, TestHooks: options.documentTestHooks,
+		ShutdownLeavesOwedSettlements: leaveOwed,
+		NoCompactionQueue:             options.noCompactionQueue,
+		SafeDeleteHooks:               safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
 		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
-	seedPeople(t, database, "alice", "bob")
+	seedPeople(t, database, testServerPeople...)
 	var people identity.Identity = headerIdentity(database)
 	if options.identity != nil {
 		people = options.identity
@@ -526,7 +573,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
-		Clock:                    options.clock,
+		Clock:                    serverClock,
 		Logger:                   cmp.Or(options.logger, logs),
 		CIEvidence:               options.ciEvidence,
 		DispatchChecks:           options.dispatchChecks,
@@ -584,18 +631,9 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.questionMapHooks = options.questionMapHooks
 	served.graphExcerptLogs = cmp.Or(options.graphExcerptLogs, logs)
 	served.withRelatedBound(options.relatedBound)
-	registerQuietServerUntil(atEnd, database, served, documentService, mux, relaying)
-	atEnd(func() {
-		if _, isTest := t.(*testing.T); !isTest {
-			waitBackgroundOf(t, served)
-			return
-		}
-		releaseHeld(t)
-		finishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
-			served.waitBackground()
-			return nil
-		})
-	})
+	documentClock, _ := options.documentClock.(*clocktest.Fake)
+	registerQuietServerUntil(atEnd, database, served, documentService, documentClock, mux, relaying)
+	atEnd(func() { waitBackgroundOf(t, served) })
 	if relaying {
 		notices.runUntil(test, atEnd)
 		publisher := options.outboxPublisher
@@ -712,18 +750,20 @@ func finishTestServerCleanup(t testing.TB, what string, finish func(context.Cont
 }
 
 func waitBackgroundOf(t testing.TB, served *server) {
+	t.Helper()
 	releaseHeld(t)
-	test, ok := t.(*testing.T)
-	if !ok {
+	finishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
 		served.waitBackground()
-		return
-	}
-	waited := make(chan struct{})
-	go func() {
-		served.waitBackground()
-		close(waited)
-	}()
-	testwait.Receive(test, "the server's background work to end", waited)
+		return nil
+	})
+}
+
+// registerJoined registers a server on mux with deps for the rest of the test, as Register does on
+// the test's context, and waits out its background work at the test's end (waitBackgroundOf).
+func registerJoined(t testing.TB, mux RouteMux, deps Deps) {
+	t.Helper()
+	served := register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 }
 
 func directServer(deps Deps) *server {
@@ -859,7 +899,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	rows, err := database.Pool.Query(ctx, `
 		select tablename from pg_tables
 		where schemaname = 'public'
-		  and tablename <> 'duty_holds'
+		  and tablename not in ('duty_holds', 'duty_lease_generations')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
@@ -895,6 +935,73 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 		fingerprint[table] = values[index]
 	}
 	return fingerprint
+}
+
+func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	before := databaseFingerprint(t, database)
+
+	rows, err := database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public'`)
+	if err != nil {
+		t.Fatalf("list public tables: %v", err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read public table names: %v", err)
+	}
+	tables = slices.DeleteFunc(tables, func(table string) bool { return table == "duty_holds" || table == "duty_lease_generations" })
+	slices.Sort(tables)
+	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, tables) {
+		t.Fatalf("fingerprinted tables = %q, want %q", got, tables)
+	}
+	for _, table := range tables {
+		relation := pgx.Identifier{table}.Sanitize()
+		switch table {
+		case "events":
+			relation = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
+				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e)`
+		case "comment_deliveries", "message_deliveries":
+			relation = `(select to_jsonb(d) - 'claimed_at' as written from ` + relation + ` d)`
+		case "delivery_intents":
+			relation = `(select to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
+				'next_attempt_at'] as written from delivery_intents i)`
+		}
+		var want string
+		if err := database.Pool.QueryRow(ctx, `select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from `+relation+` t`).Scan(&want); err != nil {
+			t.Fatalf("compute the per-table fingerprint of %s: %v", table, err)
+		}
+		if got := before[table]; got != want {
+			t.Errorf("fingerprint of %s = %q, want %q", table, got, want)
+		}
+	}
+
+	if _, err := database.Pool.Exec(ctx, `insert into duty_holds (name, holder, expires_at) values ('fingerprint-test', gen_random_uuid(), now() + interval '1 hour')`); err != nil {
+		t.Fatalf("insert an excluded duty hold: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into duty_lease_generations (name, generation) values ('fingerprint-test', 1)`); err != nil {
+		t.Fatalf("insert an excluded lease generation: %v", err)
+	}
+	if after := databaseFingerprint(t, database); !maps.Equal(before, after) {
+		t.Fatalf("an excluded duty hold or lease generation changed the fingerprint: before %v, after %v", before, after)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('HASH', 'Fingerprint test', 'alice')`); err != nil {
+		t.Fatalf("insert a project: %v", err)
+	}
+	after := databaseFingerprint(t, database)
+	if got := slices.Sorted(maps.Keys(after)); !slices.Equal(got, tables) {
+		t.Fatalf("fingerprinted tables after the insert = %q, want %q", got, tables)
+	}
+	for _, table := range tables {
+		if table == "projects" {
+			if after[table] == before[table] {
+				t.Errorf("fingerprint of %s did not change after the insert: %q", table, after[table])
+			}
+		} else if after[table] != before[table] {
+			t.Errorf("fingerprint of %s changed from %q to %q after the insert into projects", table, before[table], after[table])
+		}
+	}
 }
 
 func assertUnchanged(t *testing.T, request string, before, after map[string]string) {
@@ -1142,7 +1249,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		Persistence: failingLoadStore{VersionedStore: docs.NewPgVersioned(database)},
 		Events:      broker,
 	})
-	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
 		Identity: headerIdentity(database),
@@ -1153,7 +1260,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
+	registerJoined(t, mux, deps)
 
 	if response := dispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1455,7 +1562,7 @@ func TestExternalIssueRejectsAMissingProject(t *testing.T) {
 }
 
 // An external ref already linked to an issue of one project is not imported into another: the
-// refusal names the issue it is linked to.
+// refusal names the issue it is linked to, that issue's project and the project asked for.
 func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -1477,6 +1584,12 @@ func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 	if refused.Code != http.StatusBadRequest || responseCode(t, refused) != "EXTERNAL_PROJECT_MISMATCH" ||
 		!strings.Contains(refused.Body.String(), key) {
 		t.Fatalf("import owner/repo#1 into OTHER: status=%d body=%s, want 400 EXTERNAL_PROJECT_MISMATCH naming %s", refused.Code, refused.Body.String(), key)
+	}
+	besideTheKey := strings.ReplaceAll(refused.Body.String(), key, "")
+	for _, project := range []string{"CORE", "OTHER"} {
+		if !strings.Contains(besideTheKey, project) {
+			t.Errorf("import owner/repo#1 into OTHER: body=%s, want project %s named beside the issue %s", refused.Body.String(), project, key)
+		}
 	}
 	var issues int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from issues`).Scan(&issues); err != nil {
@@ -2136,7 +2249,7 @@ func TestArtifactSlugsDisambiguateNormalizedNameCollisions(t *testing.T) {
 
 func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -2448,10 +2561,11 @@ func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
 	broker := events.NewBroker()
+	// These tests never move the fake document clock, so no settlement runs during the test.
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
+		Store: database, Events: broker, Identity: cookieIdentity, Clock: clocktest.New(time.Now()),
 	})
-	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documentService, Events: broker, CredentialCheck: check,
@@ -2460,7 +2574,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration)
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	handler := http.NewServeMux()
-	testcleanup.Add(t, Register(handler, t.Context(), deps).Wait)
+	registerJoined(t, handler, deps)
 	generation, err := sessions.EnsureSession(context.Background(), "alice@d.example")
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)
@@ -2531,7 +2645,7 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 }
 
 // The document socket refuses the shared agent token the HTTP API accepts: that token acts for no
-// person, and a personal bearer needs the person scope (decideDocumentSocketCaller). The
+// person, and a personal bearer needs the person scope (refuseDocumentSocketCredential). The
 // same room admits the person's cookie, and the token sent beside that cookie decides, so it is
 // refused too: a bearer is the connection's credential whatever rides beside it.
 func TestTheDocumentSocketRefusesTheSharedAgentToken(t *testing.T) {
@@ -2645,6 +2759,41 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 	}
 }
 
+const documentSettleReach = docs.DefaultSettle
+
+type settleReading[T any] struct {
+	Read  T
+	Ahead [][]time.Duration
+}
+
+func awaitSettledOn[T any](t testing.TB, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
+	t.Helper()
+	if len(clocks) == 0 {
+		return testwait.Until(t, what, read)
+	}
+	last := testwait.Until(t, what+", with no deadline left within reach on the document services' clocks", func() (settleReading[T], bool) {
+		value, holds := read()
+		reading := settleReading[T]{Read: value, Ahead: make([][]time.Duration, len(clocks))}
+		moved := false
+		for index, fake := range clocks {
+			_, moves := fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				if len(armed) == 0 {
+					return time.Time{}, false
+				}
+				ahead := make([]time.Duration, len(armed))
+				for i, at := range armed {
+					ahead[i] = at.Sub(now)
+				}
+				reading.Ahead[index] = ahead
+				return armed[0], ahead[0] <= documentSettleReach
+			})
+			moved = moved || moves
+		}
+		return reading, holds && !moved
+	})
+	return last.Read
+}
+
 func awaitSettledDocuments(t *testing.T, database *store.Store) {
 	t.Helper()
 	awaitQuietDatabase(t, database, true)
@@ -2653,18 +2802,25 @@ func awaitSettledDocuments(t *testing.T, database *store.Store) {
 func awaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
 	t.Helper()
 	name := database.Pool.Config().ConnConfig.Database
-	if len(quietServersOn(name)) == 0 {
+	servers := quietServersOn(name)
+	if len(servers) == 0 {
 		t.Fatalf("awaitQuietDatabase: no test server is registered on database %s, so nothing tells the wait what runs there past a request (newRegisteredTestServer and newRepairFixtureOn register theirs)", name)
+	}
+	var clocks []*clocktest.Fake
+	for _, quiet := range servers {
+		if quiet.documentClock != nil {
+			clocks = append(clocks, quiet.documentClock)
+		}
 	}
 	ctx := testwait.Context(t)
 	what := "the work the servers on database " + name + " run past their requests to end and no other backend to hold an xid (busy at the last read)"
 	if settled {
 		what = "every document to settle, " + what
 	}
-	testwait.Until(t, what, func() (string, bool) {
+	awaitSettledOn(t, what, func() (string, bool) {
 		busy := quietBusy(t, ctx, database, name, settled)
 		return busy, busy == ""
-	})
+	}, clocks...)
 }
 
 func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name string, settled bool) string {
@@ -2750,10 +2906,11 @@ func workRunning(work *duty.Work) bool {
 }
 
 type quietServer struct {
-	served    *server
-	documents *docs.Service
-	handler   http.Handler
-	relaying  atomic.Bool
+	served        *server
+	documents     *docs.Service
+	documentClock *clocktest.Fake
+	handler       http.Handler
+	relaying      atomic.Bool
 }
 
 var quietServers = struct {
@@ -2761,14 +2918,10 @@ var quietServers = struct {
 	byDatabase map[string][]*quietServer
 }{byDatabase: map[string][]*quietServer{}}
 
-func registerQuietServer(t testing.TB, database *store.Store, served *server, documents *docs.Service) {
-	registerQuietServerUntil(cleanupsOf(t), database, served, documents, nil, false)
-}
-
-func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service, handler http.Handler, relaying bool) {
+func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service, documentClock *clocktest.Fake, handler http.Handler, relaying bool) {
 	served.readWorkers = &duty.Work{}
 	name := database.Pool.Config().ConnConfig.Database
-	entry := &quietServer{served: served, documents: documents, handler: handler}
+	entry := &quietServer{served: served, documents: documents, documentClock: documentClock, handler: handler}
 	entry.relaying.Store(relaying)
 	quietServers.Lock()
 	quietServers.byDatabase[name] = append(quietServers.byDatabase[name], entry)
