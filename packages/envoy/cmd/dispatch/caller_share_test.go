@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -22,9 +23,10 @@ const projectListFragment = `coalesce(open_asks.total, 0), p.gated_steps`
 
 // TestTheServedProcessChargesEachCaller holds production's wiring: the built binary gives its
 // router and its API one ledger on the registry /metrics serves (cmd/dispatch's main). A person's
-// request and the shared token's with no session each charge their line's db_ms to their kind, so
-// a scrape of /metrics shows the person counter and the address counter each at the sum of the
-// db_ms on that kind's lines, above 0.
+// request and the shared token's with no session each charge their database time to their kind,
+// so a scrape of /metrics shows the person counter and the address counter each at no less than
+// the sum of the db_ms on that kind's lines, above 0, and less than 1 ms a line above it: a line's
+// db_ms is that time cut to the millisecond.
 //
 // A line's db_ms is whole milliseconds, rounded down, and a fast runner answers the list's one
 // statement in under 1 ms, so each request is made to spend at least 2 ms in the database: the
@@ -50,18 +52,17 @@ func TestTheServedProcessChargesEachCaller(t *testing.T) {
 			seen := len(accesslogtest.Lines(process.Output.String()))
 			return readWith(fmt.Sprintf("%d of %d access lines", seen, sent), process.Output), seen >= sent
 		})
-		if spent := chargedOnLines(t, process.Output.String())[caller.kind]; spent < 2 {
+		if spent, _ := chargedOnLines(t, process.Output.String()); spent[caller.kind] < 2 {
 			t.Fatalf("%s's request waited 2 ms behind the held table by the database's clock, and its %s lines carry %d ms of db_ms:\n%s",
-				caller.name, caller.kind, spent, process.Output.String())
+				caller.name, caller.kind, spent[caller.kind], process.Output.String())
 		}
 	}
-	charged := chargedOnLines(t, process.Output.String())
+	charged, lines := chargedOnLines(t, process.Output.String())
 	scraped := scrapeMetrics(t, process)
 	for _, kind := range []string{"person", "address"} {
-		want := fmt.Sprintf(`%s{caller_kind=%q} %d.%03d`, accesslog.CallerDatabaseSeconds, kind, charged[kind]/1000, charged[kind]%1000)
-		if !strings.Contains(scraped, "\n"+want+"\n") {
-			t.Errorf("/metrics does not carry %q, the %d ms on the %s lines:\n%s\nthe process's output:\n%s",
-				want, charged[kind], kind, metricLines(scraped, accesslog.CallerDatabaseSeconds), process.Output.String())
+		if counter := counterOn(t, scraped, kind); counter < charged[kind] || counter >= charged[kind]+lines[kind] {
+			t.Errorf("/metrics carries %d ms for %s, want at least the %d ms of db_ms on its %d lines and less than 1 ms a line more:\n%s\nthe process's output:\n%s",
+				counter, kind, charged[kind], lines[kind], metricLines(scraped, accesslog.CallerDatabaseSeconds), process.Output.String())
 		}
 	}
 }
@@ -144,9 +145,9 @@ func heldListRequest(t *testing.T, database *store.Store, process *dispatchProce
 
 var callerKindField = regexp.MustCompile(` caller_kind=(\S+) `)
 
-func chargedOnLines(t *testing.T, output string) map[string]int64 {
+func chargedOnLines(t *testing.T, output string) (milliseconds, lines map[string]int64) {
 	t.Helper()
-	sums := map[string]int64{}
+	milliseconds, lines = map[string]int64{}, map[string]int64{}
 	for _, line := range accesslogtest.Lines(output) {
 		kind := "address"
 		if match := callerKindField.FindStringSubmatch(line); match != nil {
@@ -157,9 +158,22 @@ func chargedOnLines(t *testing.T, output string) map[string]int64 {
 				kind = "session"
 			}
 		}
-		sums[kind] += accesslogtest.Timings(t, line)[0]
+		milliseconds[kind] += accesslogtest.Timings(t, line)[0]
+		lines[kind]++
 	}
-	return sums
+	return milliseconds, lines
+}
+
+func counterOn(t *testing.T, scraped, kind string) int64 {
+	t.Helper()
+	sample := regexp.MustCompile(`\n` + regexp.QuoteMeta(accesslog.CallerDatabaseSeconds) + `\{caller_kind="` + regexp.QuoteMeta(kind) + `"\} (\d+)\.(\d{3})\n`)
+	match := sample.FindStringSubmatch(scraped)
+	if match == nil {
+		t.Fatalf("/metrics carries no %s series for %s:\n%s", accesslog.CallerDatabaseSeconds, kind, metricLines(scraped, accesslog.CallerDatabaseSeconds))
+	}
+	seconds, _ := strconv.ParseInt(match[1], 10, 64)
+	milliseconds, _ := strconv.ParseInt(match[2], 10, 64)
+	return seconds*1000 + milliseconds
 }
 
 func scrapeMetrics(t *testing.T, process *dispatchProcess) string {

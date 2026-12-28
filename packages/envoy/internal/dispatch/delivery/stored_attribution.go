@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -519,9 +518,5 @@ func goneHeadRepository(ctx context.Context, pool *store.Pool, repo string, numb
 }
 
 func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	return store.ExecLockWait(ctx, tx, `
-		select pg_advisory_xact_lock(key)
-		from (select distinct `+refs.PullRequestHeadLockKeyOf("pr.repo")+` as key
-			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
-		repos, numbers)
+	return store.ExecLockWait(ctx, tx, store.PullRequestHeadRowsLock, repos, numbers)
 }

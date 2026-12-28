@@ -50,7 +50,7 @@ const lastRequestIsStale = `(last_request_at is null or last_request_at < now() 
 // value here, and the error reaches the operator's log through writeHandlerError, which writes no
 // value a request's header carries (CodeQL go/clear-text-logging).
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
-	if _, err := s.pool.Exec(ctx, `
+	if err := s.writeRow(ctx, email, lockStaleRequestRow, `
 		with stale as (
 			update people set last_request_at = now() where email = $1 and `+lastRequestIsStale+`
 			returning 1
@@ -66,11 +66,35 @@ func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 
 // RecordRequest only updates the existing person: sign-in records the person before issuing a cookie.
 func (s *PgPeopleStore) RecordRequest(ctx context.Context, email string) error {
-	if _, err := s.pool.Exec(ctx, `
+	if err := s.writeRow(ctx, email, lockStaleRequestRow, `
 		update people set last_request_at = now() where email = $1 and `+lastRequestIsStale, email); err != nil {
 		return fmt.Errorf("record the last authenticated request: %w", err)
 	}
 	return nil
+}
+
+func lockPersonRow(ctx context.Context, tx pgx.Tx, email string) error {
+	if err := store.ExecLockWait(ctx, tx, `select 1 from people where email = $1 for no key update`, email); err != nil {
+		return fmt.Errorf("lock a person's row: %w", err)
+	}
+	return nil
+}
+
+func lockStaleRequestRow(ctx context.Context, tx pgx.Tx, email string) error {
+	if err := store.ExecLockWait(ctx, tx, `select 1 from people where email = $1 and `+lastRequestIsStale+` for no key update`, email); err != nil {
+		return fmt.Errorf("lock a person's row: %w", err)
+	}
+	return nil
+}
+
+func (s *PgPeopleStore) writeRow(ctx context.Context, email string, lock func(context.Context, pgx.Tx, string) error, write string, args ...any) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lock(ctx, tx, email); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, write, args...)
+		return err
+	})
 }
 
 // retirePlainBeforeSignIn retires email's refresh token when the row holds it in plain text, so a
@@ -158,11 +182,12 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 // it (safePersonName); principal, where it is not nil, is the verified account the sign-in binds
 // to email's browsers (bindPrincipal), and the answer is that binding's run, "" for none. It
 // retires a refresh token the row holds in plain text first (retirePlainBeforeSignIn). Then it
-// creates email's row when there is none and takes it `for update`, reading its subject and its
-// sign-in epoch, so two sign-ins to one address take turns; ends every session of the address
-// under a domain sign-in whose subject another account held (SignInSubject); binds the principal;
-// and writes the sign-in, whose write of signed_in_at moves the epoch (migration 20261208222018),
-// all in that one transaction, the locks in that order: people, user_sessions, browser_principals.
+// creates email's row when there is none and takes it for no key update (lockPersonRow), reading
+// its subject and its sign-in epoch, so two sign-ins to one address take turns; ends every session
+// of the address under a domain sign-in whose subject another account held (SignInSubject); binds
+// the principal; and writes the sign-in, whose write of signed_in_at moves the epoch (migration
+// 20261208222018), all in that one transaction, the locks in that order: people, user_sessions,
+// browser_principals.
 func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *string, refreshToken, name string, principal *auth.Principal) (string, error) {
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return "", err
@@ -178,7 +203,10 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 	}
 	var stored string
 	var epoch int64
-	if err := tx.QueryRow(ctx, `select coalesce(sub, ''), signin_epoch from people where email = $1 for update`, email).Scan(&stored, &epoch); err != nil {
+	if err := lockPersonRow(ctx, tx, email); err != nil {
+		return "", err
+	}
+	if err := tx.QueryRow(ctx, `select coalesce(sub, ''), signin_epoch from people where email = $1`, email).Scan(&stored, &epoch); err != nil {
 		return "", fmt.Errorf("read the subject a sign-in replaces: %w", err)
 	}
 	revoked := subject != nil && inserted.RowsAffected() == 0 && stored != *subject
@@ -268,7 +296,7 @@ func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email st
 // Confirm records a refresh that confirmed email's Cognito-pool membership at the database's
 // now(), with the refresh token to use next (auth.PeopleStore.Confirm).
 func (s *PgPeopleStore) Confirm(ctx context.Context, email, refreshToken string) error {
-	if _, err := s.pool.Exec(ctx, `update people set refresh_token = $2, confirmed_at = now() where email = $1`, email, s.seal.seal(email, refreshToken)); err != nil {
+	if err := s.writeRow(ctx, email, lockPersonRow, `update people set refresh_token = $2, confirmed_at = now() where email = $1`, email, s.seal.seal(email, refreshToken)); err != nil {
 		return fmt.Errorf("confirm a person's membership: %w", err)
 	}
 	return nil
@@ -281,7 +309,7 @@ func (s *PgPeopleStore) Confirm(ctx context.Context, email, refreshToken string)
 // its generation check before the refresh, and the other account's sign-in advanced the
 // generation, so that browser's next request fails the check.
 func (s *PgPeopleStore) ConfirmSubject(ctx context.Context, email, subject, refreshToken string) error {
-	if _, err := s.pool.Exec(ctx, `update people set refresh_token = $2, confirmed_at = now() where email = $1 and sub is not distinct from $3`, email, s.seal.seal(email, refreshToken), subject); err != nil {
+	if err := s.writeRow(ctx, email, lockPersonRow, `update people set refresh_token = $2, confirmed_at = now() where email = $1 and sub is not distinct from $3`, email, s.seal.seal(email, refreshToken), subject); err != nil {
 		return fmt.Errorf("confirm a person's membership: %w", err)
 	}
 	return nil
@@ -289,7 +317,7 @@ func (s *PgPeopleStore) ConfirmSubject(ctx context.Context, email, subject, refr
 
 // End forgets email's refresh token and confirmation, keeping the person.
 func (s *PgPeopleStore) End(ctx context.Context, email string) error {
-	if _, err := s.pool.Exec(ctx, `update people set refresh_token = null, confirmed_at = null where email = $1`, email); err != nil {
+	if err := s.writeRow(ctx, email, lockPersonRow, `update people set refresh_token = null, confirmed_at = null where email = $1`, email); err != nil {
 		return fmt.Errorf("end a person's membership: %w", err)
 	}
 	return nil
@@ -357,7 +385,7 @@ func (s *PgPeopleStore) retire(ctx context.Context, email, plain string) error {
 	if err := s.revoker.Revoke(ctx, plain); err != nil {
 		return fmt.Errorf("%w: %w", errNotRevoked, err)
 	}
-	if _, err := s.pool.Exec(ctx, `update people set refresh_token = null, confirmed_at = null where email = $1 and refresh_token = $2`, email, plain); err != nil {
+	if err := s.writeRow(ctx, email, lockPersonRow, `update people set refresh_token = null, confirmed_at = null where email = $1 and refresh_token = $2`, email, plain); err != nil {
 		return fmt.Errorf("forget a revoked refresh token: %w", err)
 	}
 	return nil
@@ -366,8 +394,8 @@ func (s *PgPeopleStore) retire(ctx context.Context, email, plain string) error {
 var _ auth.PeopleStore = (*PgPeopleStore)(nil)
 
 // EndSubject ends email's domain-mode sign-in only while its row records subject, empty meaning
-// none (auth.PeopleStore.EndSubject). It locks the row, compares its subject, and only then
-// advances the session generation (revokeSessionsSQL) and forgets the refresh token and
+// none (auth.PeopleStore.EndSubject). It locks the row (lockPersonRow), compares its subject, and
+// only then advances the session generation (revokeSessionsSQL) and forgets the refresh token and
 // confirmation, all in one transaction, so a sign-in by another account cannot land between the
 // check and the writes.
 func (s *PgPeopleStore) EndSubject(ctx context.Context, email, subject string) (bool, error) {
@@ -377,7 +405,10 @@ func (s *PgPeopleStore) EndSubject(ctx context.Context, email, subject string) (
 	}
 	defer tx.Rollback(ctx)
 	var stored string
-	err = tx.QueryRow(ctx, `select coalesce(sub, '') from people where email = $1 for update`, email).Scan(&stored)
+	if err := lockPersonRow(ctx, tx, email); err != nil {
+		return false, err
+	}
+	err = tx.QueryRow(ctx, `select coalesce(sub, '') from people where email = $1`, email).Scan(&stored)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

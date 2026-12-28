@@ -15,6 +15,7 @@ go_library(
         "judgements.go",
         "large_arguments.go",
         "leases.go",
+        "legacy_locks.go",
         "linked.go",
         "locks.go",
         "lockwait.go",

@@ -40,8 +40,8 @@ func ShareLine(minute time.Time, kind, caller string, milliseconds int64, share 
 
 // Charge is one charge a ledger made, as accesslog.Shares.OnChargeForTest hands it on.
 type Charge struct {
-	Kind, Key    string
-	Milliseconds int64
+	Kind, Key string
+	Spent     time.Duration
 }
 
 var timings = regexp.MustCompile(` status=\d+ elapsed_ms=\d+ bytes=\d+ db_ms=(\d+) db_calls=(\d+) db_wait_ms=(\d+) roster_wait_ms=(\d+)(?: |$)`)

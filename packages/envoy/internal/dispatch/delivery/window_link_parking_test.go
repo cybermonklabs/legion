@@ -4,7 +4,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -124,7 +123,7 @@ func TestParkingDoesNotLoseARacingFirstHeadWrite(t *testing.T) {
 					}
 				}
 			} else {
-				pause := &pauseAfterQuery{sql: refs.PullRequestHeadsLock, paused: make(chan struct{}), release: make(chan struct{})}
+				pause := &pauseAfterQuery{sql: store.PullRequestHeadsLock, paused: make(chan struct{}), release: make(chan struct{})}
 				release := sync.OnceFunc(func() { close(pause.release) })
 				r.pool = storetest.Traced(t, pool, pause, nil)
 				defer release()

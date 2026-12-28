@@ -47,7 +47,7 @@ func storeBoardTimelines(t *testing.T, eventStore *telemetrytest.Store, now time
 func newBoardNumbersRig(t *testing.T) http.Handler {
 	t.Helper()
 	eventStore := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	eventStore.Migrate(t)
+	eventStore.MigrateSchema(t)
 	eventStore.GrantReaders(t)
 	now := time.Now().UTC()
 	storeBoardTimelines(t, eventStore, now)

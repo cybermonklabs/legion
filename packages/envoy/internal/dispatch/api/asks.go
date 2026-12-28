@@ -463,7 +463,7 @@ func (s *server) rewordAsk(w http.ResponseWriter, r *http.Request, input editAsk
 		}
 		input.Options = &options
 	}
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, _, ok := s.sessionOrPerson(w, r, input.Actor)
 	if !ok {
 		return model.Ask{}, false
 	}

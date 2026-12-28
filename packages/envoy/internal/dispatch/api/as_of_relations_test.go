@@ -105,4 +105,4 @@ func planned(sql string) bool {
 		!settingSelect.MatchString(sql)
 }
 
-var settingSelect = regexp.MustCompile(`(?is)^(?:\s|--[^\n]*|/\*.*?\*/)*select\s+set_config\s*\(`)
+var settingSelect = regexp.MustCompile(`(?is)^(?:\s|--[^\n]*|/\*.*?\*/)*select\s+(?:pg_catalog\.)?set_config\s*\(`)

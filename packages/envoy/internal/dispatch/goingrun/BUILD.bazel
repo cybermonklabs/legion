@@ -25,6 +25,7 @@ go_test(
     name = "goingrun_test",
     srcs = [
         "goingrun_test.go",
+        "legacy_lock_test.go",
         "lock_waits_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/goingrun/goingrun_test.tsv",
@@ -36,5 +37,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )

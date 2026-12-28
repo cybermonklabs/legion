@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -194,8 +195,8 @@ func TestQueuedBrowserUpdatesOfOneRoomCommitInOneTransactionOffTheSharedPool(t *
 		t.Errorf("the %d queued updates committed in %d transactions, want fewer than %d", queued, len(transactions), queued)
 	}
 	for index, trips := range transactions {
-		if trips > 3 {
-			t.Errorf("append transaction %d of %d made %d round trips under the document's lock (all of them: %v), want at most 3",
+		if trips > 4 {
+			t.Errorf("append transaction %d of %d made %d round trips under the document's lock (all of them: %v), want at most 4",
 				index+1, len(transactions), trips, transactions)
 			break
 		}
@@ -1028,6 +1029,77 @@ func TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection(t *testing.
 		}
 		return !running
 	})
+}
+
+type endAfterRoomLock struct {
+	room  string
+	end   context.CancelFunc
+	ended atomic.Bool
+}
+
+type roomLockStatementKey struct{}
+
+func (*endAfterRoomLock) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (*endAfterRoomLock) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (e *endAfterRoomLock) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		if strings.Contains(queued.SQL, "pg_advisory_lock(hashtext(") && (tracedStatement{sql: queued.SQL, args: queued.Arguments}).names(e.room) {
+			return context.WithValue(ctx, roomLockStatementKey{}, true)
+		}
+	}
+	return ctx
+}
+
+func (*endAfterRoomLock) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (e *endAfterRoomLock) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	if ctx.Value(roomLockStatementKey{}) != nil && data.Err == nil && e.ended.CompareAndSwap(false, true) {
+		e.end()
+	}
+}
+
+// An append whose context ends once the room's lock is granted, before its opening batch goes out,
+// leaves no connection of the room-appends pool holding that lock. pgx sends nothing on a context
+// that has already ended, so the connection is still open, idle and holding the lock.
+//
+// Control: the append's cleanup deferred only once its opening batch is sent, and the
+// room-appends pool keeps the backend that holds the room's lock.
+func TestARoomAppendEndedOnceItHoldsTheRoomsLockLeavesNoKeptConnectionHoldingIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "one")
+	appendCtx, endAppend := context.WithCancel(ctx)
+	testcleanup.Add(t, endAppend)
+	tracer := &endAfterRoomLock{room: artifactID, end: endAppend}
+	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
+	appends, err := traced.Pool.RoomAppends()
+	if err != nil {
+		t.Fatalf("open the room-appends pool: %v", err)
+	}
+
+	_, err = NewPgVersioned(traced).AppendUpdate(appendCtx, artifactID, newProofHistory(t, 406).write("one\n"))
+	if !tracer.ended.Load() {
+		t.Fatalf("the append answered %v without taking the room's lock", err)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("the append ended once it held the room's lock answered %v, want context.Canceled", err)
+	}
+
+	for _, holder := range aborttest.KeptLockHolders(t, appends, database.Pool) {
+		t.Fatalf("backend %d of the room-appends pool still holds an advisory lock after the ended append", holder)
+	}
+	if failed := testwait.Until(t, "another session to take the room's lock", func() (error, bool) {
+		var took bool
+		err := database.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext($1))`, artifactID).Scan(&took)
+		return err, err != nil || took
+	}); failed != nil {
+		t.Fatalf("try the room's lock from another session: %v", failed)
+	}
 }
 
 type blockingProxy struct {

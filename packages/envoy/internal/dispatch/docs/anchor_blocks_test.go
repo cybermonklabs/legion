@@ -213,7 +213,7 @@ func waitForHeldOwnerLock[T any](t *testing.T, service *Service, owner store.Own
 			where locktype = 'advisory' and not granted and objsubid = 2
 				and database = (select oid from pg_database where datname = current_database())
 				and classid = ($2::bigint & 4294967295)::oid
-				and objid = (hashtext($1)::bigint & 4294967295)::oid
+				and objid = (pg_catalog.hashtext($1::pg_catalog.text)::bigint & 4294967295)::oid
 		`, owner.LockKey(), int64(store.OwnerLockNamespace)).Scan(&waiting); err != nil {
 			t.Fatalf("read the waiters on %s %s's owner lock: %v", owner.Kind, owner.Key, err)
 		}

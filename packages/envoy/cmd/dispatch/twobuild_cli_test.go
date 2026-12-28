@@ -637,7 +637,7 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 	for _, shape := range []string{"204", "array"} {
 		for _, preferred := range []bool{false, true} {
 			legacy := create(previous, "legacy", shape, preferred, false)
-			if err := database.Pool.QueryRow(t.Context(), `select to_jsonb(k)::text from request_keys k where idempotency_key = $1`, legacy.key).Scan(&legacy.legacy); err != nil {
+			if err := database.Pool.QueryRow(t.Context(), `select (to_jsonb(k) - 'charged_session')::text from request_keys k where idempotency_key = $1`, legacy.key).Scan(&legacy.legacy); err != nil {
 				t.Fatal(err)
 			}
 			envelope(create(previous, "already-envelope", shape, preferred, false))
@@ -647,9 +647,12 @@ func TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback(t *testing.T) {
 	current := builds.startCurrent(t, env)
 	for _, in := range intents {
 		if in.legacy != "" {
-			var after string
-			if err := database.Pool.QueryRow(t.Context(), `select to_jsonb(k)::text from request_keys k where idempotency_key = $1`, in.key).Scan(&after); err != nil || after != in.legacy {
-				t.Fatalf("%s legacy row changed during migration: %s -> %s (%v)", in.name, in.legacy, after, err)
+			var after, charged string
+			if err := database.Pool.QueryRow(t.Context(), `
+				select (to_jsonb(k) - 'charged_session')::text, coalesce(to_jsonb(k) ->> 'charged_session', '')
+				from request_keys k where idempotency_key = $1
+			`, in.key).Scan(&after, &charged); err != nil || after != in.legacy || charged != "" {
+				t.Fatalf("%s legacy row changed during migration: %s -> %s, charged_session %q (%v)", in.name, in.legacy, after, charged, err)
 			}
 		}
 		for _, preferred := range []bool{false, true} {
