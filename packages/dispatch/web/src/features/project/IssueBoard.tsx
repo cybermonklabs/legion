@@ -369,7 +369,7 @@ const BoardColumnView = memo(function BoardColumnView({
         <button
           // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
           className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${listFocusRing}`}
-          data-board-next
+          data-board-next={read.reading ?? "ready"}
           {...heldPress(read.reading !== undefined, cards.paging.press)}
           ref={end}
           type="button"
@@ -616,6 +616,7 @@ export function IssueBoard({
   const questionTookFocusFrom = useRef<Element | null>(null);
   const boardNode = (selector: string) => boardRef.current?.querySelector<HTMLElement>(selector);
   const projectReads = { queryKey: boardProjectKey(project) };
+  const neighbourPress = useRef<object | null>(null);
   const nextFocus = useRef<{
     held: HTMLElement;
     status: IssueStatus;
@@ -665,6 +666,8 @@ export function IssueBoard({
   useEffect(() => {
     const settle = (event: FocusEvent) => {
       const target = event.target;
+      if (target !== nextFocus.current?.held) nextFocus.current = null;
+      neighbourPress.current = null;
       if (!(target instanceof HTMLElement) || focusOnDocument()) return;
       const claim = moveFocus.current;
       if (target === claim?.held) return;
@@ -676,7 +679,6 @@ export function IssueBoard({
     document.addEventListener("focusin", settle, true);
     return () => document.removeEventListener("focusin", settle, true);
   }, [cancelCardRequest]);
-  const neighbourPress = useRef<object | null>(null);
   const laneColumnSelector = (status: IssueStatus, laneId: string | null): string =>
     laneId === null
       ? `[data-board-column="${status}"]`
@@ -778,6 +780,7 @@ export function IssueBoard({
     const key = focusedLaneColumns(next.laneId).find((cell) => cell.status === next.status)?.issues[
       next.shown
     ]?.key;
+    if (key === undefined && !projection.reading) nextFocus.current = null;
     if (key !== undefined) {
       nextFocus.current = null;
       if (next.move === undefined) {
@@ -787,7 +790,7 @@ export function IssueBoard({
         moveWithFocus(moved, { status, insertionIndex: next.shown }, lane, "keys");
       }
     }
-  }, [projection.snapshot]);
+  }, [projection.reading, projection.snapshot]);
   const focusedLaneColumns = (laneId: string | null): BoardColumn[] =>
     lanes && laneId !== null
       ? (boardLanes.find((entry) => laneKey(entry.lane) === laneId)?.columns ?? [])
@@ -824,7 +827,26 @@ export function IssueBoard({
             ?.issues.findIndex((issue) => issue.key === key) ?? -1);
     return { status, index: index === -1 ? null : index };
   };
+  // At the boundary the window often has the next read out already. The held button
+  // guards against a second request, but the key still has a destination on that page.
+  const crossPage = (
+    column: BoardColumn,
+    laneId: string | null,
+    move?: NonNullable<typeof nextFocus.current>["move"]
+  ): boolean => {
+    const selector = laneColumnSelector(column.status, laneId);
+    const more = boardNode(`${selector} [data-board-next]`);
+    const held = document.activeElement;
+    if (more == null || more.dataset.boardNext === "refresh" || !(held instanceof HTMLElement)) {
+      return false;
+    }
+    nextFocus.current = { held, laneId, move, shown: column.issues.length, status: column.status };
+    if (more.dataset.boardNext === "ready") more.click();
+    return true;
+  };
   const rove = (key: RoveKey) => {
+    nextFocus.current = null;
+    neighbourPress.current = null;
     cancelCardRequest();
     const laneId = currentLaneId();
     const laneColumns = focusedLaneColumns(laneId);
@@ -836,16 +858,10 @@ export function IssueBoard({
       active !== null &&
       cell !== undefined &&
       active.index !== null &&
-      active.index === cell.issues.length - 1
+      active.index === cell.issues.length - 1 &&
+      crossPage(cell, laneId)
     ) {
-      const column = laneColumnSelector(active.status, laneId);
-      const more = boardNode(`${column} [data-board-next]:not([aria-disabled="true"])`);
-      const held = document.activeElement;
-      if (more != null && held instanceof HTMLElement) {
-        nextFocus.current = { held, laneId, shown: cell.issues.length, status: active.status };
-        more.click();
-        return;
-      }
+      return;
     }
     const target = focusTarget(laneColumns, isCollapsed, active, key);
     const issue =
@@ -856,6 +872,8 @@ export function IssueBoard({
     else focusCard(target.status, laneId, issue.key);
   };
   const move = (direction: MoveDirection) => {
+    nextFocus.current = null;
+    neighbourPress.current = null;
     const pressed = cardAround(document.activeElement);
     const key = pressed?.dataset.boardCard;
     if (pressed === null || key === undefined) {
@@ -865,21 +883,12 @@ export function IssueBoard({
     const laneColumns = focusedLaneColumns(laneId);
     const lane = laneId === null ? undefined : laneFromKey(laneId);
     const from = laneColumns.find((column) => column.issues.some((card) => card.key === key));
-    if (direction === "down" && from?.issues.at(-1)?.key === key) {
-      const column = laneColumnSelector(from.status, laneId);
-      const more = boardNode(`${column} [data-board-next]:not([aria-disabled="true"])`);
-      const held = document.activeElement;
-      if (more != null && held instanceof HTMLElement) {
-        nextFocus.current = {
-          held,
-          laneId,
-          move: { key, status: from.status, lane },
-          shown: from.issues.length,
-          status: from.status,
-        };
-        more.click();
-        return;
-      }
+    if (
+      direction === "down" &&
+      from?.issues.at(-1)?.key === key &&
+      crossPage(from, laneId, { key, status: from.status, lane })
+    ) {
+      return;
     }
     const target = keyboardMove(laneColumns, key, direction);
     if (target === undefined) {
@@ -907,7 +916,6 @@ export function IssueBoard({
       );
       return;
     }
-    neighbourPress.current = null;
     moveWithFocus(key, target, lane, "keys");
   };
   function moveWithFocus(

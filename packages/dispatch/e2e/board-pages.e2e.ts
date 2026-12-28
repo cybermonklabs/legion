@@ -169,6 +169,61 @@ const BOARD_PAGE_ROWS = 50;
 const MOST_CELL_CARDS =
   Math.ceil(WINDOW_VIEWPORT.height / BOARD_CARD_FLOOR_PX) + 2 * BOARD_OVERSCAN;
 
+// Hold the automatic read so the boundary key arrives before the next card exists.
+for (const returnByChoice of [false, true]) {
+  const step =
+    returnByChoice ? "leaving and returning cancels the step" : "one key crosses the page";
+  test(`Board while page two is loading: ${step}`, async ({ page }) => {
+    await createProject({ key: "WAIT", name: "Board boundary" });
+    await sql(`
+      insert into issues (key, project_key, number, title, status, created_by, rank)
+      select 'WAIT-' || n, 'WAIT', n, 'Card ' || n, 'triage',
+             '{"kind":"user","id":"alice"}', lpad(n::text, 7, '0')
+        from generate_series(1, 55) n
+    `);
+    await page.addInitScript(() =>
+      localStorage.setItem("dispatch.project.issue-view:alice", "board")
+    );
+    await page.setViewportSize(WINDOW_VIEWPORT);
+    const resume = Promise.withResolvers<void>();
+    let further = 0;
+    await page.route("**/api/v2/projects/WAIT/issues?*", async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      if (params.get("status") === "triage" && Number(params.get("offset")) > 0) {
+        further += 1;
+        await resume.promise;
+      }
+      await route.continue();
+    });
+    await page.goto("/projects/WAIT/issues");
+    const triage = page.getByRole("region", { name: "Triage", exact: true });
+    const last = triage.locator(`[data-board-card="WAIT-${BOARD_PAGE_ROWS}"]`);
+    const next = triage.locator(`[data-board-card="WAIT-${BOARD_PAGE_ROWS + 1}"]`);
+    try {
+      await triage.getByRole("button", { name: "Load more Triage cards" }).scrollIntoViewIfNeeded();
+      await expect.poll(() => further).toBe(1);
+      await expect(triage.getByRole("button", { name: /Loading more Triage/ })).toBeDisabled();
+      await expect(next).toHaveCount(0);
+      await last.focus();
+      await page.keyboard.press("j");
+      if (returnByChoice) {
+        const other = triage.locator(`[data-board-card="WAIT-${BOARD_PAGE_ROWS - 1}"]`);
+        await other.focus();
+        await expect(other).toBeFocused();
+        await last.focus();
+      }
+      await expect(last).toBeFocused();
+    } finally {
+      resume.resolve();
+    }
+    await expect(next).toBeVisible();
+    const chosen = returnByChoice ? last : next;
+    await expect(chosen, "the held page lost the reader's keyboard choice").toBeFocused();
+    await expect(chosen).toBeInViewport();
+    expect(further).toBe(1);
+  });
+}
+
 // SLOW(>=2s): 900 issues seeded in SQL and three pages of a column scrolled through.
 test("each Board column mounts one window of its cards, and a column far off screen sideways mounts none", async ({
   page,
