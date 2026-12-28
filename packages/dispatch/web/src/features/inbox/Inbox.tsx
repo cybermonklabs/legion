@@ -241,9 +241,9 @@ import {
 } from "./own-send-landing";
 import { PaneDivider } from "./PaneDivider";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
+import { PANE_READER_MOVE } from "./pane-placement";
 import { PhoneInboxBar } from "./PhoneInboxBar";
 import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
-import { PANE_READER_MOVE } from "./pane-placement";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
@@ -1655,9 +1655,7 @@ function InboxBody({
     insideColumns !== columns ? null : header.kind === "page" ? (
       columns ? (
         <div
-          className={
-            tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"
-          }
+          className={tightHead ? "col-start-1 row-start-2 mb-2 pr-3" : "col-span-full row-start-1 mb-4"}
           data-inbox-head=""
         >
           <h1 className="sr-only">Inbox</h1>
@@ -1672,7 +1670,9 @@ function InboxBody({
       )
     ) : (
       <div className="mb-2 flex flex-nowrap justify-between gap-3" data-inbox-header-line="">
-        <h2 className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}>
+        <h2
+          className={`flex shrink-0 items-center text-sm font-semibold ${textPrimaryOnSurface}`}
+        >
           Inbox
         </h2>
         <SearchBox
@@ -3127,10 +3127,7 @@ function InboxBody({
    *  mounted its card yet, and every thread row, which asks nothing. Outside the column the
    *  keys act on the focused row, as all of them do. */
   const answerHand = () => {
-    if (
-      mode === "cards" &&
-      document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")
-    ) {
+    if (mode === "cards" && document.activeElement?.matches("[data-ask-option], [data-ask-option-key]")) {
       return closestMatching(document.activeElement, "[data-ask-card]");
     }
     if (!keysOnShownRow) return focusedRow();
@@ -3238,8 +3235,7 @@ function InboxBody({
       },
       when: () =>
         mode !== "list" &&
-        (cardHand()?.querySelector("[data-ask-option]") != null ||
-          pendingOptionAsk() !== undefined),
+        (cardHand()?.querySelector("[data-ask-option]") != null || pendingOptionAsk() !== undefined),
     },
     {
       effect: "moves the reader",
@@ -4717,7 +4713,10 @@ function InboxBody({
     <ControlRow
       actions={
         tightHead
-          ? [{ checked: done, icon: null, label: DONE_WORDS.name, onPress: toggleDone }, ...actions]
+          ? [
+              { checked: done, icon: null, label: DONE_WORDS.name, onPress: toggleDone },
+              ...actions,
+            ]
           : actions
       }
       chips={chips}
@@ -4760,19 +4759,13 @@ function InboxBody({
           <BarAction
             checked={blockedOnYou}
             filled={blockedOnYou}
-            icon={
-              <span className="text-xs tabular-nums">
-                {inboxSwitch.parts[1].short} {inboxSwitch.parts[1].count}
-              </span>
-            }
+            icon={<span className="text-xs tabular-nums">{inboxSwitch.parts[1].short} {inboxSwitch.parts[1].count}</span>}
             iconOnly
             label={inboxSwitch.parts[1].title ?? inboxSwitch.parts[1].label}
             onPress={() => inboxSwitch.onChange(blockedOnYou ? "all" : "needs-you")}
             size="compact"
           />
-        ) : header.kind === "page" && !tightHead ? (
-          doneControl
-        ) : null
+        ) : header.kind === "page" && !tightHead ? doneControl : null
       }
     </ControlRow>
   );
@@ -4928,24 +4921,16 @@ function InboxBody({
                 }`}
                 onFocus={noteFocus}
                 ref={regionRef}
-                style={
-                  columns
-                    ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) }
-                    : undefined
-                }
+                style={columns ? { gridTemplateColumns: columnTemplate(listWidth, subject !== undefined) } : undefined}
               >
                 {/* The selection bar stays mounted in one place for its focus hand-off. On a phone
                 it takes the usual 44 px slot, in flow above any notices. The wrapper keeps the
                 region's spacing off the fixed bar without adding a layout box. */}
-                {columns
-                  ? headerLineOf(loaded === undefined ? undefined : listControls, true)
-                  : null}
+                {columns ? headerLineOf(loaded === undefined ? undefined : listControls, true) : null}
                 <div
-                  className={
-                    columns
-                      ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
-                      : "contents"
-                  }
+                  className={columns
+                    ? `col-span-full flex min-w-0 flex-col ${tightHead ? "row-start-1 mb-2 gap-2" : "row-start-2 mb-4 gap-4"}`
+                    : "contents"}
                 >
                   <div className="contents">{loaded === undefined ? null : selectionBar}</div>
                   <div hidden={readingView}>

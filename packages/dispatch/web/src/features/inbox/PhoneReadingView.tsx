@@ -236,11 +236,7 @@ export function PhoneReadingView({
   );
   return (
     <div
-      className={
-        strip
-          ? "relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
-          : "contents"
-      }
+      className={strip ? "relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden" : "contents"}
       data-inbox-reading-row={strip ? id : undefined}
       data-testid={onBack === undefined ? undefined : "inbox-reading-view"}
       ref={viewRef}
