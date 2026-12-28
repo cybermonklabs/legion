@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,6 +21,7 @@ const resultCarryDescription = "Record a pass carried from an earlier commit. Se
 	"The earlier commit must have a standing pass at the current check revision (409 CARRY_SOURCE_HAS_NO_PASS). " +
 	"A CI job check is 409 CHECK_PROVED_BY_CI, and a live check is 409 CHECK_CANNOT_BE_CARRIED. " +
 	"Unlike a fresh result, a carry uses only Dispatch's stored pull request and result records, not GitHub, and copies the earlier pass's run, surface and negative control. " +
+	"The copied negative_control must be nonblank (400 NEGATIVE_CONTROL_REQUIRED). " +
 	"Dispatch records an ordinary pass at commit, with carried_from and the observed text carried from <earlier commit>: <reason>."
 
 type carryCheckResultInput struct {
@@ -34,7 +34,7 @@ type carryCheckResultInput struct {
 }
 
 func (s *server) recordResultCarry(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	if write, ok := s.readResultCarry(w, r); ok {
@@ -43,7 +43,7 @@ func (s *server) recordResultCarry(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) dryRunResultCarry(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	if write, ok := s.readResultCarry(w, r); ok {
@@ -85,13 +85,14 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.ReferencedBlockIndexOwed, Code: apicode.BlockIndexOwed},
 		{Condition: apicode.CheckRefAmbiguous, Code: apicode.CheckAmbiguous},
 		{Condition: apicode.ResultOfCICheck, Code: apicode.CheckProvedByCI},
+		{Condition: apicode.ResultPassWithoutNegativeControl, Code: apicode.NegativeControlRequired},
 		{Condition: apicode.CarrySourceWithoutStandingPass, Code: apicode.CarrySourceHasNoPass},
 		{Condition: apicode.CarryCommitsNotOnSamePullRequest, Code: apicode.CarrySourceNotInPullRequest},
 		{Condition: apicode.CarryOfLiveCheck, Code: apicode.CheckCannotBeCarried},
 	}...), more...)
 }
 
-func prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, input *resultWrite) (*string, error) {
+func (s *server) prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, input *resultWrite) (*string, error) {
 	if docs.CarriesCICheck(check.Attributes) {
 		return nil, errorf(apicode.CheckProvedByCI, "check %s names CI job %q, so its pass does not carry; obtain a new result at %s", check.BlockID, check.Attributes.CICheck, input.Commit)
 	}
@@ -99,7 +100,7 @@ func prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, inp
 		return nil, errorf(apicode.CheckCannotBeCarried, "check %s reads a live system; run it again and record a new result", check.BlockID)
 	}
 	from := *input.CarriedFrom
-	repo, err := delivery.SharedPullRequestHeadRepo(ctx, q, check.IssueKey, from, input.Commit)
+	repo, err := s.deps.Attributor.SharedPullRequestHeadRepo(ctx, q, check.IssueKey, from, input.Commit)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +140,7 @@ func prepareResultCarry(ctx context.Context, q queryer, check resolvedCheck, inp
 	if err := words.annotate(ctx, q, &atSource); err != nil {
 		return nil, err
 	}
-	state := subjectState(atSource, model.CheckBasis{Commit: from}, passAndFailCommits(atSource), nil)
+	state := subjectState(atSource, model.CheckBasis{Commit: from}, repo, false, passAndFailCommits(atSource), nil)
 	if state.Answer != model.PassStandsYes {
 		return nil, errorf(apicode.CarrySourceHasNoPass,
 			"check %s has no standing pass at %s for its current revision (state %s: %s)", check.BlockID, from, state.Answer, state.Reason)

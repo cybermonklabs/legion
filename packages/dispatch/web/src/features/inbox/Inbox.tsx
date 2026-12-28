@@ -176,6 +176,7 @@ import {
   DoneControl,
   type DoneView,
   DoneViewContext,
+  useDoneView,
 } from "./DoneControls";
 import { AnsweredCard } from "./DonePane";
 import {
@@ -2390,18 +2391,13 @@ function InboxBody({
     }));
     if (pane) openRow(rowId({ answered, kind: "answered" }));
   };
+  const changeOwed = useCallback((press: number) => press > changeSpent.current, []);
   /** What Done hands the answered asks it draws (`DoneViewContext`); nothing outside Done. */
-  const doneView: DoneView | undefined = done
-    ? {
-        changeAnswer,
-        changeEnded,
-        changeOpened,
-        changeOwed: (press) => press > changeSpent.current,
-        changing,
-        keepPlace,
-        marks: threads.marks,
-      }
-    : undefined;
+  const doneView = useDoneView(
+    done,
+    { changeEnded, changeOpened, changeOwed, changing, marks: threads.marks },
+    { changeAnswer, keepPlace }
+  );
   /** The Done control `selector` names on the row the keys act on: the row the column or the
    *  reading view shows, else the focused row; null where it draws none. */
   const doneControlInHand = (selector: string): HTMLElement | null => {
@@ -4992,7 +4988,11 @@ function InboxBody({
     return (
       <>
         {headerLineOf(mode === "reading" && emptySubject !== undefined)}
-        {page(empty, emptySubject, credentialElementTiming)}
+        {page(
+          <IndependentReadTogether>{empty}</IndependentReadTogether>,
+          emptySubject,
+          credentialElementTiming
+        )}
         {failureOnly && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
@@ -5129,7 +5129,7 @@ function InboxBody({
         "aria-label": "Inbox list",
         className: `focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${
           mode === "columns"
-            ? "-ml-4 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-4"
+            ? "-ml-6 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-6"
             : phonePage
               ? ""
               : "pb-[var(--inbox-selection-bar-top,0px)]"

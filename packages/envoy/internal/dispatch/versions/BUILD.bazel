@@ -4,6 +4,7 @@ go_library(
     name = "versions",
     srcs = [
         "delta.go",
+        "task_runs.go",
         "versions.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/versions",
