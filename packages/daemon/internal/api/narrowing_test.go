@@ -120,6 +120,10 @@ func maskedBands() []maskedBand {
 		// A caller below the verifying entry is served no closeWait at all, so the band that takes
 		// closeWait.inFlight alone has nothing left to take and writes no line of its own.
 		{masked: entryNumber(closeWaitInFlightHeadsContract), below: entryNumber(verifyingContract)},
+		// A caller below the tasks entry has no tasks left from which to take missingIndependentPasses.
+		{masked: entryNumber(missingIndependentPassesContract), below: entryNumber(tasksContract)},
+		// A caller below the tasks entry has no tasks left from which to take the retained-input-base wait.
+		{masked: entryNumber(retainedInputReviewContract), below: entryNumber(tasksContract)},
 	}
 }
 
