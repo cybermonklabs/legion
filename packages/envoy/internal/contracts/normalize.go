@@ -156,13 +156,8 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	return withGithubBodyCopy(append(mentions, item), item, input)
 }
 
-func withGithubBodyCopy(items []Envelope, item Envelope, input GithubEnvelopeInput) []Envelope {
-	if item.GithubBody == "" {
-		return items
-	}
-	owner, repo := githubRepo(input.Body)
-	item.Topic = GithubSubject(owner, repo, GithubBodyKind)
-	return append(items, item)
+func withGithubBodyCopy(items []Envelope, _ Envelope, _ GithubEnvelopeInput) []Envelope {
+	return items
 }
 
 func githubDefaultBranchWorkflowEvent(body map[string]any) string {
