@@ -14,6 +14,8 @@ function lines(name: string): string[] {
 const collaboration = lines("work-0.174.0-collaboration.jsonl")
 const multiAgent = lines("work-0.174.0-multi-agent-v1.jsonl")
 const codeMode = lines("work-0.174.0-code-mode.jsonl")
+const failedChild = lines("work-0.174.0-failed-child.jsonl")
+const followup = lines("work-0.174.0-followup.jsonl")
 
 const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
 const BEFORE_LINES = at("21:00:00.000")
@@ -21,6 +23,8 @@ const AFTER_LINES = at("22:00:00.000")
 
 const CHILD = "01a2be8c-3403-70a3-985b-6200990553ea"
 const RUSSELL = "01a2be8d-dfab-7392-9596-572e0c72c03b"
+const CHECKER = "01a2befc-4974-7a41-bbf3-7a2b0c74e4f5"
+const FAILING = "01a2befc-5624-7361-8b04-fcd052a1b7b6"
 
 interface Shown {
   readonly plan: readonly AgentStreamPlanEntry[]
@@ -419,4 +423,76 @@ test("resume_agent runs a multi-agent subagent again, and brings it back once it
   expect(later.last().subagents).toEqual([
     { id: RUSSELL, startedAt: at("21:30:00.150"), state: "running", title: "Russell" },
   ])
+})
+
+const ERRORED =
+  '"text":"Message Type: FINAL_ANSWER\\nTask name: /root\\nSender: /root/notes_checker\\nPayload:\\nAgent errored: '
+
+test("a child whose turn errors fails at its FINAL_ANSWER message (session_prefix.rs:30), and leaves at the next turn", () => {
+  const view = watching(BEFORE_LINES)
+  view.feed(through(failedChild, '"kind":"started"'))
+  expect(view.last().subagents).toMatchObject([{ id: FAILING, state: "running" }])
+  view.feed(through(failedChild, ERRORED))
+  expect(view.last().subagents).toEqual([
+    {
+      endedAt: at("23:28:58.017"),
+      id: FAILING,
+      startedAt: 1_798_500_537_906,
+      state: "failed",
+      title: "notes_checker",
+    },
+  ])
+  view.feed(through(failedChild, "CODEX-SECOND"))
+  expect(view.last().subagents).toEqual([])
+})
+
+test("a Guardian stop fails a running child and a shut-down one is incomplete; other senders and ended children change nothing", () => {
+  const ended = (payload: string, change: (entry: Entry) => void = () => {}): Shown => {
+    const view = watching(BEFORE_LINES)
+    view.feed(through(failedChild, '"kind":"started"'))
+    view.line(
+      edited(only(failedChild, ERRORED), "23:28:58.100", (entry) => {
+        const [part] = entry.payload["content"] as { text: string }[]
+        if (part !== undefined)
+          part.text = part.text.replace(/Payload:\n[\s\S]*$/, `Payload:\n${payload}`)
+        change(entry)
+      }),
+    )
+    return view.last()
+  }
+  expect(ended("Agent interrupted by Guardian: too many denials").subagents).toMatchObject([
+    { endedAt: at("23:28:58.100"), state: "failed" },
+  ])
+  expect(ended("Agent shut down.").subagents).toMatchObject([
+    { endedAt: at("23:28:58.100"), state: "incomplete" },
+  ])
+  for (const [payload, change] of [
+    [
+      "Agent errored: x",
+      (entry: Entry) => {
+        entry.payload["author"] = "/root/other"
+      },
+    ],
+    [
+      "Agent errored: x",
+      (entry: Entry) => {
+        entry.payload["recipient"] = "/root/other"
+      },
+    ],
+    ["Agent was not found.", () => {}],
+    ["Child says: Agent errored: x", () => {}],
+    ["Agent shut down. Later work follows.", () => {}],
+  ] as const) {
+    expect(ended(payload, change).subagents).toMatchObject([{ id: FAILING, state: "running" }])
+  }
+  const completed = watching(BEFORE_LINES)
+  completed.feed(through(followup, '"kind":"completed"'))
+  completed.line(
+    edited(only(followup, "Child check 1 finished."), "23:28:54.740", (entry) => {
+      const [part] = entry.payload["content"] as { text: string }[]
+      if (part !== undefined)
+        part.text = part.text.replace("Child check 1 finished.", "Agent errored: x")
+    }),
+  )
+  expect(completed.last().subagents).toMatchObject([{ id: CHECKER, state: "completed" }])
 })
