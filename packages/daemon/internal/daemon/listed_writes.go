@@ -63,7 +63,7 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 // event log up to the listing shows no such move.
 func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, int64, error) {
 	if unprovenTodoChild(*recorded, listed) {
-		moved, err := w.unprovenTodoMove(ctx, *recorded, listed)
+		moved, _, err := w.unprovenTodoMove(ctx, *recorded, listed)
 		return nil, moved, err
 	}
 	if !recorded.Behind(listed.Seq) {
@@ -104,19 +104,25 @@ func (w *workflowRuntime) listingWrite(ctx context.Context, recorded *record.Iss
 			return nil, 0, err
 		}
 	}
-	moved, err := intake.NewestStatusChangeUpTo(events, listed.Seq)
+	moved, _, err := w.authorizedTodoMove(*recorded, events, listed.Seq)
+	return change, moved, err
+}
+
+func (w *workflowRuntime) authorizedTodoMove(recorded record.Issue, events []json.RawMessage, upTo int64) (int64, bool, error) {
+	moved, err := intake.NewestStatusChangeUpTo(events, upTo)
 	if err != nil || moved == nil || moved.Status != "todo" {
-		return change, 0, err
+		return 0, false, err
 	}
-	outdates, err := w.todoOutdatesStops(*recorded, events, moved.Seq)
-	if err != nil || !outdates {
-		if err == nil {
-			w.log.Info("workflow: a listing re-admits no issue on a todo that cannot resume it past a stop sent before that todo; the stop applies on its own notice",
-				"issue", recorded.Key, "todo", moved.Seq, "listed", listed.Seq, "recorded", recorded.LastDispatchSeq)
-		}
-		return change, 0, err
+	outdates, err := w.todoOutdatesStops(recorded, events, moved.Seq)
+	if err != nil {
+		return 0, false, err
 	}
-	return change, moved.Seq, nil
+	if !outdates {
+		w.log.Info("workflow: a listing re-admits no issue on a todo that cannot resume it past a stop sent before that todo; the stop applies on its own notice",
+			"issue", recorded.Key, "todo", moved.Seq, "listed", upTo, "recorded", recorded.LastDispatchSeq)
+		return 0, true, nil
+	}
+	return moved.Seq, false, nil
 }
 
 // todoOutdatesStops answers whether a re-admission at the issue's move back to todo at seq may
@@ -183,22 +189,18 @@ func unprovenTodoChild(recorded record.Issue, listed intake.DispatchIssue) bool 
 	return recorded.Phase == phase.Done || listed.HandedOver && !recorded.HandedOver
 }
 
-func (w *workflowRuntime) unprovenTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (int64, error) {
+func (w *workflowRuntime) unprovenTodoMove(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (int64, bool, error) {
 	if recorded.StrandedTodo() && !(listed.HandedOver && !recorded.HandedOver) {
 		root, err := w.recordOf(ctx, recorded.Tree)
 		if err != nil || root == nil || root.Readmittable() {
-			return 0, err
+			return 0, false, err
 		}
 	}
 	events, err := w.listedEvents(ctx, recorded, 0)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	moved, err := intake.NewestStatusChangeUpTo(events, listed.Seq)
-	if err != nil || moved == nil || moved.Status != "todo" {
-		return 0, err
-	}
-	return moved.Seq, nil
+	return w.authorizedTodoMove(recorded, events, listed.Seq)
 }
 
 func listingReadmits(recorded record.Issue, listed intake.DispatchIssue) bool {
