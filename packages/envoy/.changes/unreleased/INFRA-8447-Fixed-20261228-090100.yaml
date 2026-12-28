@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  When NATS drops, a CI record's writer no longer keeps other work waiting until the connection is
+  back.
+  In Dispatch, a CI reconcile or verify write that finds the connection down now lets its pull
+  request's head lock go, ends its pass and frees the pass's lease. The next pass reads the head
+  again and writes it whole. A new WARN line, `ci reconcile ends its pass: a write under a pull
+  request's head lock met its NATS connection down; the next pass reads the head again`, names the
+  head. The pass counts no failure against the head or the verify request. Before, each write of the
+  head waited for the connection in turn while the lock held up a push to the same pull request,
+  and the lost answer of a verify request counted as a failed one.
+  In the listener, a write that waits for the connection lets other writes of the same CI record
+  go first. A re-run job's attempt that GitHub reports before its commit has a record is noted once
+  the connection is back, if that takes no more than 2 s, and the commit's other deliveries do not
+  wait for it. Before, the listener answered that delivery with a 503, or kept the others waiting.
+  A settlement that NATS refuses lets its claim go even when the overflow mark that follows is lost,
+  and a claim whose release is lost is released a second later. `checks verify gave up` is now
+  logged when the write that gives up landed but its reply was lost, and its `verified` field comes
+  from the record that write left, not from the listener's older copy.
+time: 2026-12-28T09:01:00Z
+custom:
+    Issue: INFRA-8447

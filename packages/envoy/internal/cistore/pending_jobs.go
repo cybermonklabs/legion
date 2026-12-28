@@ -45,6 +45,19 @@ func pendingJobsKey(owner, repo, sha string) string {
 }
 
 func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error {
+	deadline := s.clock.Now().Add(recordBudget)
+	for attempt := 0; ; attempt++ {
+		err := s.tryNotePending(ctx, job)
+		if !IsConnectionDown(err) && !errors.Is(err, errKVRewatched) || s.clock.Now().After(deadline) {
+			return err
+		}
+		if !s.reconnected(ctx, deadline, err) && s.clock.Sleep(ctx, casBackoff(attempt)) != nil {
+			return err
+		}
+	}
+}
+
+func (s *Store) tryNotePending(ctx context.Context, job contracts.JobAttempt) error {
 	key := pendingJobsKey(job.Owner, job.Repo, job.SHA)
 	id := checkRunID(job.JobID)
 	unlock := s.pendingLock(key)
@@ -56,7 +69,7 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 			}
 		}
 		kv := s.kv()
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
+		entry, err := lockedCall(ctx, s, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
 		pending := pendingJobs{Kind: pendingJobsKind, Owner: job.Owner, Repo: job.Repo, SHA: job.SHA}
 		var rev uint64
 		switch {
@@ -85,7 +98,7 @@ func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error
 		if err != nil {
 			return err
 		}
-		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
+		_, err = lockedCall(ctx, s, kv, func() (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
 			}
@@ -134,13 +147,18 @@ func (s *Store) readPending(ctx context.Context, owner, repo, sha string) (pendi
 	var err error
 	for attempt := range pendingJobsAttempts {
 		if attempt > 0 {
+			if IsConnectionDown(err) && bus.LockHeld(ctx) {
+				return pendingJobs{}, err
+			}
 			if err := s.clock.Sleep(ctx, casBackoff(attempt-1)); err != nil {
 				return pendingJobs{}, err
 			}
 		}
 		kv := s.kv()
 		var entry nats.KeyValueEntry
-		entry, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
+		entry, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) {
+			return underLock(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
+		})
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return pendingJobs{}, nil
 		}

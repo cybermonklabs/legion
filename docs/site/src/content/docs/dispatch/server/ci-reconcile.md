@@ -221,6 +221,11 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   This is the check states design's own rule, not a gap: a result missed at a former head stays missed.
   The pass and the verify loop judge a head by the one row of its pull request that wins across the case spellings of its repository, the first in the order of the repository, as `check_states_owe_pull_request` reads it (`authoritativeHead`), so a request in another letter case does not answer for the pull request.
   The pass checks that the head is still current right before its first request of the head, and again under the lock every write of the pull request's head row takes (`delivery.LockPullRequestHead`) before it writes what GitHub answered (`writeUnderHeadLock`), so a push that moves the pull request while GitHub answers leaves the former head's record as it was; no GitHub request is made while the lock is held.
+  No write under that lock waits for NATS: a write whose connection drops, or that nats.go refuses while it reconnects, answers at once.
+  The pass or the verify loop then makes no later write of that head, lets the lock go and ends, which frees its lease; it does not take the lock again.
+  It counts no failure against the head or the request, leaves a whole-read or verify request standing, and logs `ci reconcile ends its pass: a write under a pull request's head lock met its NATS connection down; the next pass reads the head again` at WARN.
+  The next pass reads the head from GitHub again and writes it whole; what a write had already landed changes nothing the second time.
+  The pass's own row records `complete` for such an end, since the column has no value that names it: the WARN line tells it from a pass that finished.
   A write the pass gave up on that still lands on the NATS server after it returned is the one write the lock does not order, and it lands on the former head as a late webhook does.
   The verify loop deletes a read request of a former head unread.
   A verify request of one it never answers: it ends the episode as the listener's protocol has Dispatch end one it will not answer, with a guarded stop on the record (`cistore.Writer.RetireVerify`), and deletes the request only once the stop commits or the episode is found ended (`verifyFormer`), so the waiting listener drops its claim with no give-up ERROR.

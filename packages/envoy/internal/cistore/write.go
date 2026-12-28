@@ -61,7 +61,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		if fromLeader {
 			read = func(key string) (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) }
 		}
-		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return read(key) })
+		entry, err := lockedCall(ctx, s, kv, func() (nats.KeyValueEntry, error) { return read(key) })
 		var rev uint64
 		switch {
 		case err == nil:
@@ -114,7 +114,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 		if s.casHook != nil {
 			s.casHook(key)
 		}
-		_, err = kvCall(ctx, s.logger, s.nextRewatch(), func() (uint64, error) {
+		_, err = lockedCall(ctx, s, kv, func() (uint64, error) {
 			if rev == 0 {
 				return kv.CreateWithin(ctx, key, buf)
 			}
@@ -137,6 +137,12 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 	}
 }
 
+func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
+	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
+	defer cancel()
+	return bus.Reconnected(waitCtx, lost)
+}
+
 // IsConnectionDown reports whether err is a call that met its NATS connection down: the
 // connection's loss took the call or its reply (bus.ErrRequestLostWithConnection), or nats.go
 // refused to send it while it reconnected (bus.ErrReconnecting). A write under a caller's lock
@@ -145,10 +151,16 @@ func IsConnectionDown(err error) bool {
 	return errors.Is(err, bus.ErrRequestLostWithConnection) || errors.Is(err, bus.ErrReconnecting)
 }
 
-func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error) bool {
-	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
-	defer cancel()
-	return bus.Reconnected(waitCtx, lost)
+func lockedCall[T any](ctx context.Context, s *Store, kv bus.KeyValue, call func() (T, error)) (T, error) {
+	return kvCall(ctx, s.logger, s.nextRewatch(), func() (T, error) { return underLock(bus.WithLockHeld(ctx), kv, call) })
+}
+
+func underLock[T any](ctx context.Context, kv bus.KeyValue, call func() (T, error)) (T, error) {
+	if !bus.LockHeld(ctx) {
+		return call()
+	}
+	value, _, err := bus.BoundedOn(ctx, kv, call)
+	return value, err
 }
 
 func sealRecord(key string, st *State, existing bool, hash string, generation uint64) ([]byte, error) {

@@ -183,7 +183,7 @@ func IsStreamChanged(err error) bool {
 func (w *Writer) checkStream(ctx context.Context, kv bus.KeyValue, stream int64) (bus.StreamState, error) {
 	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	state, err := kv.ReadStreamState(read)
+	state, err := underLock(read, kv, func() (bus.StreamState, error) { return kv.ReadStreamState(read) })
 	if err != nil {
 		return bus.StreamState{}, err
 	}
