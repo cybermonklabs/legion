@@ -402,13 +402,27 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		applyCtx = workflow.WithStopJoinedAfter(ctx, fact.Issue, joined)
 	}
 	// The notice's own sequence orders the hold against the issue's todos (HoldStopSeq), also where
-	// the walk of the same stop took its fence first and the workflow applied nothing.
+	// the walk of the same stop took its fence first and the workflow applied nothing. Where another
+	// stop already holds the issue at a known event (StopSeq > 0), the notice raises that event to its
+	// own sequence, so a todo older than the notice, delivered late, leaves the hold. A hold whose
+	// event is not known (StopSeq 0) stays unknown: its own notice may still come after the todo.
 	holdSeq := taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, settled intake.Fact) error {
 		stop, ok := settled.(intake.StopReached)
 		if !ok || stop.Seq <= 0 {
 			return nil
 		}
-		_, err := q.work.records.HoldStopSeq(ctx, tx, stop.Issue, stop.By, stop.Seq)
+		held, err := q.work.records.Issue(ctx, tx, stop.Issue)
+		if err != nil || held == nil {
+			return err
+		}
+		by := stop.By
+		if held.StoppedBy != stop.By {
+			if held.StoppedBy == "" || held.StopSeq == 0 {
+				return nil
+			}
+			by = held.StoppedBy
+		}
+		_, err = q.work.records.HoldStopSeq(ctx, tx, stop.Issue, by, stop.Seq)
 		return err
 	})
 	marked := func() ([]string, error) {
