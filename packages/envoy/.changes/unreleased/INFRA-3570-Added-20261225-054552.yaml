@@ -20,9 +20,11 @@ body: >-
   (`fixes_defect`), and a plan write's `cancellations` record why it removes each task, which the
   workflow snapshot's task slot reads back as `cancel_reason`. Both plan APIs replay the first
   answer to an identical cancellation write for a plan version and refuse changed cancellations.
-  Re-adding a task clears its previous cancellation reason. Block schema 24 lets plan documents
-  name defect reports. A writer's results read can append `pull_request.finalized` when it stores
-  an attributed pull request in a final state.
+  Re-adding a task clears its previous cancellation reason. Block schema 24 reads a plan document's
+  `plan_task` `fixes_defect` and keeps a stored one on an edit, but does not create it: released
+  schema 23 does not know the field, so its creation is staged for schema 25. A writer's results
+  read can append `pull_request.finalized` when it stores an attributed pull request in a final
+  state.
 time: 2026-12-25T05:45:52Z
 custom:
   Issue: INFRA-3570

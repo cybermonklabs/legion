@@ -70,17 +70,18 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 		block, name string
 		kind        pmdoc.BlockAttributeKind
 		choices     []string
+		reads       int
 		creates     int
 	}{
-		{"requirement", "kind", pmdoc.BlockAttributeEnum, []string{"behavior", "structure", "property"}, 25},
-		{"check", "statement", pmdoc.BlockAttributeString, nil, 25},
-		{"conclusion", "difference", pmdoc.BlockAttributeEnum, []string{"files_differ", "code_breaks", "check_wrong", "statement_wrong"}, 25},
-		{"plan_task", "fixes_defect", pmdoc.BlockAttributeString, nil, 24},
+		{"requirement", "kind", pmdoc.BlockAttributeEnum, []string{"behavior", "structure", "property"}, 23, 25},
+		{"check", "statement", pmdoc.BlockAttributeString, nil, 23, 25},
+		{"conclusion", "difference", pmdoc.BlockAttributeEnum, []string{"files_differ", "code_breaks", "check_wrong", "statement_wrong"}, 23, 25},
+		{"plan_task", "fixes_defect", pmdoc.BlockAttributeString, nil, 24, 25},
 	} {
 		typ := served.Types[slices.Index(names, row.block)]
 		attr, declared := typ.Attributes.Lookup(row.name)
-		if !declared || attr.Kind != row.kind || !slices.Equal(attr.Choices, row.choices) || attr.Since != 23 || attr.CreatableSince != row.creates {
-			t.Errorf("%s.%s = %+v, want %s %v, readable from 23 and creatable from %d", row.block, row.name, attr, row.kind, row.choices, row.creates)
+		if !declared || attr.Kind != row.kind || !slices.Equal(attr.Choices, row.choices) || attr.Since != row.reads || attr.CreatableSince != row.creates {
+			t.Errorf("%s.%s = %+v, want %s %v, readable from %d and creatable from %d", row.block, row.name, attr, row.kind, row.choices, row.reads, row.creates)
 		}
 	}
 	types := map[string][]storeAttributeRead{}
