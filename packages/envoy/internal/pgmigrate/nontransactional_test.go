@@ -1172,19 +1172,22 @@ func TestExecNonTransactionalDropsAnIndexAndRestoresTheSession(t *testing.T) {
 	}
 	other := indexState(t, ctx, conn, "things_other")
 	for _, run := range []struct {
-		name    string
-		bound   time.Duration
-		setting string
+		name     string
+		bound    time.Duration
+		override time.Duration
+		setting  string
 	}{
-		{"the drop", 0, "10min"},
-		{"the drop again, once the index is gone", 20 * time.Minute, "20min"},
+		{"the drop", 0, 0, "10min"},
+		{"the declared drop again, once the index is gone", 20 * time.Minute, 0, "20min"},
+		{"the drop with a bounded caller", 0, 12 * time.Minute, "12min"},
+		{"the declared drop overrides its caller", 20 * time.Minute, 12 * time.Minute, "20min"},
 	} {
 		if _, err := conn.Exec(ctx, `select set_config('pgmigrate_test.drop_statement_timeout', $1, false)`, run.setting); err != nil {
 			t.Fatal(err)
 		}
 		migration := dropMigration()
 		migration.StatementTimeout = run.bound
-		if err := ExecNonTransactional(ctx, conn, migration, nil); err != nil {
+		if err := (Locking{StatementTimeout: run.override}).ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 			t.Fatalf("%s: ExecNonTransactional = %v, want nil", run.name, err)
 		}
 		if got := indexState(t, ctx, conn, "things_kind"); got != (relation{}) {
