@@ -217,19 +217,25 @@ func deferToIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBui
 	return deferredIndexBuild{reasons: reasons}
 }
 
-func takeIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBuildKey) error {
+func takeIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBuildKey) ([]indexBuildKey, error) {
 	refused, err := indexBuildKeysMatching(ctx, conn, indexBuildKeysRefusedSQL, keys)
 	if err != nil {
-		return fmt.Errorf("take another index build's key: %w", err)
+		return nil, fmt.Errorf("take another index build's key: %w", err)
+	}
+	var taken []indexBuildKey
+	for _, key := range keys {
+		if !slices.Contains(refused, key) {
+			taken = append(taken, key)
+		}
 	}
 	if len(refused) == 0 {
-		return nil
+		return taken, nil
 	}
 	reasons := make([]error, len(refused))
 	for i, key := range refused {
 		reasons[i] = fmt.Errorf("another session holds %s, which this build takes for as long as it builds, so that no build or drop under it queues a statement this build's last wait would wait for", key.name)
 	}
-	return deferredIndexBuild{reasons: reasons}
+	return taken, deferredIndexBuild{reasons: reasons}
 }
 
 var owedIndexOnTable = `left join pg_namespace n on n.nspname = w.schema

@@ -106,7 +106,7 @@ func (g *owedBoundaryGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, dat
 
 func (*owedBoundaryGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func owedStoreAtBoundary(t *testing.T, database *Store, gate *owedBoundaryGate) *Store {
+func owedStoreAtBoundary(t *testing.T, database *Store, gate pgx.QueryTracer) *Store {
 	t.Helper()
 	store := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = gate

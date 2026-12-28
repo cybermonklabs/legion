@@ -52,8 +52,9 @@ body: |-
   release before this one holds the key under which it builds the indexes that release defers, and
   the retirement drops nothing while the search build holds its key. The search build takes the
   meaning-vector build's key and the retirement's key before its first build and holds both until
-  its session ends, so a process of the release before this one, which reads no search key, starts
-  no meaning-vector build or index drop that the search build would wait behind; the meaning-vector
+  it ends, freeing them before it closes its session, so a process of the release before this
+  one, which reads no search key, starts no meaning-vector build or index drop that the search
+  build would wait behind; the meaning-vector
   pass logs that another session holds its key, and the retirement's line for a held key names a
   search index build as a holder. The job starts none while
   either build holds its own key, and each logs that it waits. `envoy-dispatch migrate` and a start

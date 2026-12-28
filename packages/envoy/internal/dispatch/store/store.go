@@ -741,7 +741,10 @@ func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration
 
 func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key int64, name string) error {
 	defer closeAndDrop(ctx, pooled, s.lockTimeout())
-	conn := pooled.Conn()
+	return s.unlockKey(pooled.Conn(), key, name)
+}
+
+func (s *Store) unlockKey(conn *pgx.Conn, key int64, name string) error {
 	if conn.IsClosed() {
 		return fmt.Errorf("%s %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", name, key)
 	}

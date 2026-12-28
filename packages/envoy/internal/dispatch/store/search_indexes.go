@@ -149,10 +149,14 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, conns connAcquirer
 	return pooled, nil
 }
 
-func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Conn, key int64, keyName string, err error) error {
-	keyErr := s.freeKeyThenClose(ctx, pooled, key, keyName)
+func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Conn, key int64, keyName string, err error, taken ...indexBuildKey) error {
+	errs := []error{err}
+	for _, other := range taken {
+		errs = append(errs, s.unlockKey(pooled.Conn(), other.key, other.name))
+	}
+	errs = append(errs, s.freeKeyThenClose(ctx, pooled, key, keyName))
 	pgmigrate.DiagnoseLockTimeout(ctx, err)
-	return errors.Join(err, keyErr)
+	return errors.Join(errs...)
 }
 
 func (s *Store) BuildSearchIndexesOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) ([]string, error) {
@@ -171,11 +175,12 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 	conn := pooled.Conn()
 	var outlived bool
 	var failedIndex string
+	var taken []indexBuildKey
 	defer func() {
 		if outlived {
 			return
 		}
-		err = s.finishIndexBuildSession(ctx, pooled, SearchIndexLockKey, searchIndexKeyName, err)
+		err = s.finishIndexBuildSession(ctx, pooled, SearchIndexLockKey, searchIndexKeyName, err, taken...)
 		if failedIndex != "" {
 			err = fmt.Errorf("build the search index %s: %w", failedIndex, err)
 		}
@@ -197,7 +202,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			continue
 		}
 		if !keysTaken {
-			if err := takeIndexBuildKeys(ctx, conn, meaningVectorsIndexBuildKey, indexRetirementKey); err != nil {
+			if taken, err = takeIndexBuildKeys(ctx, conn, meaningVectorsIndexBuildKey, indexRetirementKey); err != nil {
 				return built, err
 			}
 			keysTaken = true
