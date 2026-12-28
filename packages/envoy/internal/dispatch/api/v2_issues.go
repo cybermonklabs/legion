@@ -256,7 +256,7 @@ type issueFiltersV2 struct {
 	pageQuery
 	issueContinuationV2
 	issuelist.BoardFilters
-	Sort         querySort  `query:"sort" enum:"status,rank" default:"status"`
+	Sort         QuerySort  `query:"sort" enum:"status,rank" default:"status"`
 	Status       []string   `query:"status"`
 	Parent       string     `query:"parent"`
 	Label        []string   `query:"label"`
@@ -332,11 +332,14 @@ func (body patchIssueV2Input) isStatusChange() bool {
 	return false
 }
 
-func (s *server) patchIssueKeyedRoute(r *http.Request) (keyedRoute, bool) {
-	if !v2Body[patchIssueV2Input](r).isStatusChange() {
-		return keyedRoute{}, false
+func (s *server) patchIssueKeyedFor() func(*http.Request) (keyedRoute, bool) {
+	statusChange := s.statusChangeKeyedRoute()
+	return func(r *http.Request) (keyedRoute, bool) {
+		if !v2Body[patchIssueV2Input](r).isStatusChange() {
+			return keyedRoute{}, false
+		}
+		return statusChange, true
 	}
-	return s.statusChangeKeyedRoute(), true
 }
 
 func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
