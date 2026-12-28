@@ -350,7 +350,7 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 		"GitHub answers 408":                            {github(timedOut), value, "upstream", "", 3, ""},
 		"GitHub cannot be reached":                      {secrets.GitHubApp{Base: unreached}, value, "upstream", "", 3, ""},
 		"GitHub's primary rate limit, 403":              {github(primary), value, "upstream", "a rate limit; retry after 60s", 1, "primary"},
-		"GitHub answers 429":                            {github(tooMany), value, "upstream", "a rate limit; retry after 60s", 1, "secondary"},
+		"GitHub answers 429":                            {github(tooMany), value, "upstream", "a rate limit; retry after 60s", 1, "unclassified"},
 		"GitHub's secondary rate limit, 403":            {github(secondary), value, "upstream", "a rate limit; retry after 60s", 1, "secondary"},
 		"GitHub's secondary rate limit naming its wait": {github(named), value, "upstream", "a rate limit; retry after 120s", 1, "secondary"},
 		"GitHub's 403 naming only its wait":             {github(forbiddenWaits), value, "upstream", "a rate limit; retry after 120s", 1, "secondary"},
@@ -375,8 +375,8 @@ func TestGitHubAppMintNamesTheClassOfEachFailure(t *testing.T) {
 				t.Fatalf("Mint = %v after %d attempts; want %d", err, got, tc.attempts)
 			}
 			refusals := quotaRefusals(t, &logs)
-			if tc.refusal == "" && len(refusals) != 0 || tc.refusal != "" && (len(refusals) != 1 || refusals[0]["class"] != tc.refusal || refusals[0]["installation"] != "app-1") {
-				t.Fatalf("Mint wrote the refusal lines %v; want one of class %q under app-1 for a rate limit, and none for any other answer", refusals, tc.refusal)
+			if tc.refusal == "" && len(refusals) != 0 || tc.refusal != "" && (len(refusals) != 1 || refusals[0]["class"] != tc.refusal || refusals[0]["installation"] != "app-1" || refusals[0]["app"] != "1") {
+				t.Fatalf("Mint wrote the refusal lines %v; want one of class %q under app-1 and App 1 for a rate limit, and none for any other answer", refusals, tc.refusal)
 			}
 		})
 	}
@@ -398,7 +398,8 @@ func quotaRefusals(t *testing.T, logs *logtest.Buffer) []map[string]any {
 // JSON Web Token signs, which an installations listing, a token request and the read of the App a
 // Cloud KMS key version signs for are, Metadata's listing among them, though it counts no mint
 // attempt; the installation's for a call its token signs, which a revoke, a give-back's among them,
-// and a scope token's check are. An answer past what the broker reads is read from its headers.
+// and a scope token's check are. An answer past what the broker reads is classed by its headers
+// alone, here none, so unclassified, and writes github_quota_inspection_gap beside its refusal.
 func TestEachGitHubCallOfTheBrokerLogsItsRateRefusalUnderItsBudget(t *testing.T) {
 	key, err := testAppKey()
 	if err != nil {
@@ -431,27 +432,28 @@ func TestEachGitHubCallOfTheBrokerLogsItsRateRefusalUnderItsBudget(t *testing.T)
 		call    func(context.Context, secrets.GitHubApp)
 		budget  string
 		lines   int
+		class   string
 	}{
-		{"a mint's installations listing", []reply{limited}, mint(false), "app-1", 1},
+		{"a mint's installations listing", []reply{limited}, mint(false), "app-1", 1, "secondary"},
 		{"Metadata's installations listing", []reply{limited}, func(ctx context.Context, app secrets.GitHubApp) {
 			_, _ = app.Metadata(ctx, secrets.MintRequest{Type: "github-app", Value: value, GitHub: readScope("acme")})
-		}, "app-1", 1},
-		{"an installations listing past what the broker reads", []reply{pastTheLimit}, mint(false), "app-1", 1},
-		{"a token request", []reply{installed, limited}, mint(false), "app-1", 1},
-		{"a token request refused at two attempts and then answered", []reply{installed, waitASecond, waitASecond, tokenMinted}, mint(false), "app-1", 2},
+		}, "app-1", 1, "secondary"},
+		{"an installations listing past what the broker reads", []reply{pastTheLimit}, mint(false), "app-1", 1, "unclassified"},
+		{"a token request", []reply{installed, limited}, mint(false), "app-1", 1, "secondary"},
+		{"a token request refused at two attempts and then answered", []reply{installed, waitASecond, waitASecond, tokenMinted}, mint(false), "app-1", 2, "secondary"},
 		{"the read of the App a Cloud KMS key version signs for", []reply{limited}, func(ctx context.Context, app secrets.GitHubApp) {
 			app.KMS = &secrets.KMS{Signers: kms.Client()}
 			app.KMSKeyVersions = map[string]string{kmsSecretOf(kmsVersion(1)): kmsVersion(1)}
 			_ = app.CheckValue(ctx, kmsSecretOf(kmsVersion(1)), policy.TypeGitHubAppKMS, kmsAppValue(t, "1", kmsVersion(1)))
-		}, "app-1", 1},
-		{"a check's revoke", []reply{installed, tokenMinted, limited}, mint(true), "7", 1},
+		}, "app-1", 1, "secondary"},
+		{"a check's revoke", []reply{installed, tokenMinted, limited}, mint(true), "7", 1, "secondary"},
 		{"a give-back's revoke", []reply{limited}, func(ctx context.Context, app secrets.GitHubApp) {
 			app.GiveBack(ctx, "APP_KEY", `{"installations":{"acme":{"installation_id":7,"token":"token-7","expires_at":"2026-11-14T13:00:00Z"}}}`,
 				githubname.ValueInstallations)
-		}, "7", 1},
+		}, "7", 1, "secondary"},
 		{"a scope token's check", []reply{limited}, func(ctx context.Context, app secrets.GitHubApp) {
 			_, _ = app.TokenLive(ctx, "token-7", 7)
-		}, "7", 1},
+		}, "7", 1, "secondary"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logs logtest.Buffer
@@ -467,9 +469,18 @@ func TestEachGitHubCallOfTheBrokerLogsItsRateRefusalUnderItsBudget(t *testing.T)
 				t.Fatalf("the broker wrote the refusal lines %v; want %d, one for each refused attempt", refusals, tc.lines)
 			}
 			for _, refusal := range refusals {
-				if refusal["installation"] != tc.budget || refusal["resource"] != githubrate.Core || refusal["class"] != "secondary" || refusal["request_id"] != "F00D:1:2:3" {
-					t.Fatalf("the broker wrote the refusal line %v; want a secondary refusal of %s's core budget naming GitHub's request id", refusal, tc.budget)
+				if refusal["installation"] != tc.budget || refusal["resource"] != githubrate.Core || refusal["class"] != tc.class || refusal["request_id"] != "F00D:1:2:3" {
+					t.Fatalf("the broker wrote the refusal line %v; want a %s refusal of %s's core budget naming GitHub's request id", refusal, tc.class, tc.budget)
 				}
+			}
+			gaps := 0
+			for _, line := range logtest.JSONLines(t, logs.String()) {
+				if line["msg"] == githubrate.QuotaInspectionGapMsg {
+					gaps++
+				}
+			}
+			if want := map[bool]int{true: 1}[tc.class == "unclassified"]; gaps != want {
+				t.Fatalf("the broker wrote %d inspection gap lines; want %d", gaps, want)
 			}
 		})
 	}

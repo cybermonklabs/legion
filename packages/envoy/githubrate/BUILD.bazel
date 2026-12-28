@@ -29,6 +29,7 @@ go_test(
         "native_test.go",
         "process_start_test.go",
         "quota_test.go",
+        "refusal_test.go",
         "untagged_test.go",
         "window_expiry_test.go",
         "window_idle_test.go",
