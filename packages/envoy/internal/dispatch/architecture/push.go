@@ -76,7 +76,7 @@ func (i *Importer) Granted(ctx context.Context, installationID int64, account st
 	rows, err := i.store.Pool.Query(ctx, `
 		select project_key, repo, branch from architecture_sources
 		where enabled and failed_tree_kind = $1 and `+currentFailure+`
-		  and (installation_id = $2 or ($3::text <> '' and lower(split_part(repo, '/', 1)) = lower($3::text)))
+		  and (installation_id = $2 or ($3::text <> '' and false))
 		order by project_key, id
 	`, failedAuthority, installationID, account)
 	var granted []struct{ Project, Repo, Branch string }
