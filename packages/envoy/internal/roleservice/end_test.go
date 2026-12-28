@@ -152,6 +152,33 @@ func letter(t *testing.T, raw []byte, event, id string, expired bool) {
 	}
 }
 
+func TestASendRestsOnOneAnswerAboutTheProject(t *testing.T) {
+	outside := agent("ses_outside")
+	outside.Projects = []string{"CORE"}
+	asks := storetest.Call{Name: "Projects.Public", Key: "ACME"}
+	for unanswered, want := range map[int]string{1: rolelease.SendUnavailable, 2: rolelease.SendDelivered} {
+		s, a := plainScene(t), agent(sessionA)
+		s.world.Private("ACME", rolelease.Yes)
+		s.holds(a)
+		loss := &oneLoss{call: asks, nth: unanswered, made: map[storetest.Call]int{}}
+		s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), loss.hook))
+		if got := s.send(outside, "publish.m-1", nil); got.Result != want {
+			t.Errorf("question %d of a send gets no answer, and the send hears %+v, want %s", unanswered, got, want)
+		}
+		s.engine = s.world.Engine()
+		if s.read(a); want == rolelease.SendUnavailable {
+			if len(s.copies) != 0 {
+				t.Errorf("a refused send stored %+v", s.copies)
+			}
+			continue
+		}
+		s.refuse(a)
+		if told := notices(s); len(told) != 1 || told[0].Subject != "notifications.envoy.notice._.ses_outside" {
+			t.Errorf("a sender from outside is told %+v, want one notice where it hears it", told)
+		}
+	}
+}
+
 func TestAnOperatorThatNamedNoSessionIsNotTold(t *testing.T) {
 	s := plainScene(t)
 	s.holds(agent(sessionA))
