@@ -613,7 +613,7 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 				when $2 = 'person' then array[$3::text]
 				else `+groupFullMembersSQL("$3")+` end,
 			case when $2 = 'group' and exists (select 1 from removed)
-				then `+groupMembersSQL("$3")+` else '{}'::text[] end
+				then `+groupMemberEmailsSQL("$3")+` else '{}'::text[] end
 	`, key, kind, name).Scan(&project, &admitted, &removedMembers); err != nil {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("take a %s off project %s: %w", kind, key, err)
 	}
@@ -640,7 +640,7 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 }
 
 // Passkey invitations also reach people who have yet to sign in and restricted members.
-func groupMembersSQL(nameExpr string) string {
+func groupMemberEmailsSQL(nameExpr string) string {
 	return `array(select person from access_group_members where group_name = ` + nameExpr + `)`
 }
 
@@ -1019,7 +1019,7 @@ func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string,
 		return nil, err
 	}
 	var admitted, removedMembers []string
-	if err := tx.QueryRow(ctx, `select `+groupFullMembersSQL("$1")+`, `+groupMembersSQL("$1"), name).Scan(&admitted, &removedMembers); err != nil {
+	if err := tx.QueryRow(ctx, `select `+groupFullMembersSQL("$1")+`, `+groupMemberEmailsSQL("$1"), name).Scan(&admitted, &removedMembers); err != nil {
 		return nil, fmt.Errorf("read the members of group %s: %w", name, err)
 	}
 	tag, err := tx.Exec(ctx, `delete from access_groups where name = $1`, name)
