@@ -359,7 +359,8 @@ func TestTheNeighbourSeedGivesRowsProductionsWidthAndIssues(t *testing.T) {
 create table issue_plans (issue text not null, generation bigint not null, version integer not null, primary key (issue, generation, version));
 create table holds (issue text not null, generation bigint not null, primary key (issue, generation));
 create table starts (id bigint primary key, issue text not null, kind text not null, task text not null, record jsonb, expires_at timestamptz not null, wait jsonb, active boolean not null,
-  moved boolean not null default false, known boolean not null default true);
+  moved boolean not null default false, known boolean not null default true,
+  ranked boolean not null default false, rank text not null default '', constraint starts_ranked check (ranked or rank = ''));
 create index starts_kind on starts (kind);
 create index starts_wait on starts ((wait ->> 'id')) where (wait is not null);
 create table logs (id bigint primary key, note text not null, spare text not null);
@@ -419,6 +420,7 @@ create table files (id bigint primary key, doc jsonb not null, raw bytea not nul
 		"select count(*) from (select kind from starts group by kind having bool_and(active) or not bool_or(active)) of_one":              0,
 		"select (count(wait) between 1 and 6)::int from starts":                                                                           1,
 		"select (count(*) filter (where moved) between 1 and 12 and count(*) filter (where not known) between 1 and 12)::int from starts": 1,
+		"select (max(id) < 20 * count(*))::int from starts":                                                                               1,
 		"select count(*) from logs where octet_length(note) > 100":                                                                        0,
 		"select (sum(octet_length(spare)) > 1.5 * (1 << 20))::int from logs":                                                              1,
 		"select count(*) from tasks t where t.version = (select max(version) from issue_plans p where p.issue = t.issue)":                 200,

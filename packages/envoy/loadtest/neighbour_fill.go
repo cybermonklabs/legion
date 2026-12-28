@@ -39,6 +39,7 @@ const (
 	// neighbourRareBytes is the bytes a table's row takes of an index on a column's rows that are not
 	// null under which few rows have the column. neighbourRareRows is how many rows hold one that does,
 	// and how many hold one whose flag is not its default: nobody reads how many of production's are.
+	// A flag that a check reads holds both, since the check can refuse each row of one.
 	neighbourRareBytes = 32
 	neighbourRareRows  = 200
 )
@@ -116,6 +117,15 @@ func (fk fillFK) rows() int64 {
 type fillCheck struct {
 	cols []string
 	def  string
+}
+
+func (t *fillTable) checked(column string) bool {
+	for _, k := range t.checks {
+		if slices.Contains(k.cols, column) {
+			return true
+		}
+	}
+	return false
 }
 
 type fillType struct {
@@ -920,7 +930,7 @@ func (f *neighbourFill) rowsSQL(t *fillTable, join func(i int, fk fillFK, alias 
 					}
 				}
 				expr, ok = f.valueExpr(t, c, x)
-				if ok && (c.def == "true" || c.def == "false") {
+				if ok && (c.def == "true" || c.def == "false") && !t.checked(c.name) {
 					expr = fmt.Sprintf("((((g * %d) / 7) %% %d = 0) <> %s)", c.prime, neighbourRareRows, c.def)
 				}
 				if ok && c.wide && t.pad > 0 {
