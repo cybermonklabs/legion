@@ -3274,7 +3274,9 @@ export class DispatchClient {
         const header = name.toLowerCase();
         if (header !== "authorization" && header !== "dpop") continue;
         const credential = value.trim();
-        if (credential !== "") credentials.add(credential);
+        if (credential === "") continue;
+        credentials.add(credential);
+        if (header === "authorization") credentials.add(credential.replace(/^\S+\s+/, ""));
       }
     }
     const raw = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -3383,6 +3385,23 @@ export class DispatchClient {
     throw refusal;
   }
 
+  async #present(
+    method: string,
+    url: string,
+    limit: AbortSignal,
+    presentations: Readonly<Record<string, string>>[]
+  ): Promise<Readonly<Record<string, string>>> {
+    const presented = await this.#credential.headers(
+      method,
+      url,
+      undefined,
+      this.#credentialSignal(limit)
+    );
+    this.#sent.note(presented);
+    presentations.push(presented);
+    return presented;
+  }
+
   async #sendOnce(
     method: string,
     url: string,
@@ -3403,14 +3422,7 @@ export class DispatchClient {
     if (repeat !== undefined) {
       return this.#readAnswer(method, url, body, requested, limit, presentations, repeat);
     }
-    const presented = await this.#credential.headers(
-      method,
-      url,
-      undefined,
-      this.#credentialSignal(limit)
-    );
-    this.#sent.note(presented);
-    presentations.push(presented);
+    const presented = await this.#present(method, url, limit, presentations);
     const request = (): string =>
       `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`;
     let answer: Response;
@@ -3474,14 +3486,7 @@ export class DispatchClient {
     const endsBeforeSilence = this.#deadlineAt - performance.now() <= READ_SILENCE_MS;
     const ask = async ({ signal, moved }: Ask) => {
       const bound = AbortSignal.any([limit, signal]);
-      const presented = await this.#credential.headers(
-        method,
-        url,
-        undefined,
-        this.#credentialSignal(bound)
-      );
-      this.#sent.note(presented);
-      presentations.push(presented);
+      const presented = await this.#present(method, url, bound, presentations);
       sent = true;
       moved();
       const answer = await this.#fetch(url, {
@@ -3489,8 +3494,6 @@ export class DispatchClient {
         headers: requestHeaders(requested, presented, this.#userAgent),
         signal: bound,
         ...(body === undefined ? {} : { body: body.content }),
-        // On a kept connection that breaks, Bun sends a GET again by itself, with the same
-        // single-use proof.
         keepalive: false,
       });
       moved();

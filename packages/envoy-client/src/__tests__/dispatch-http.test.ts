@@ -3510,7 +3510,9 @@ interface SilentAsk {
   closed: boolean;
 }
 
-async function heldDispatch(options: { readonly credential?: RequestCredential } = {}) {
+async function heldDispatch(
+  options: { readonly credential?: RequestCredential; readonly deadlineMs?: number } = {}
+) {
   const asks: SilentAsk[] = [];
   const sockets = new Set<Socket>();
   const server = createServer((socket) => {
@@ -3540,6 +3542,7 @@ async function heldDispatch(options: { readonly credential?: RequestCredential }
     options.credential ?? bearerCredential("secret"),
     fetch,
     {
+      deadlineMs: options.deadlineMs,
       signal: stop.signal,
       writeRetry: {
         ...DISPATCH_WRITE_RETRY,
@@ -3850,6 +3853,18 @@ describe("a read that gets no answer is asked once more", () => {
     expect(await settled("the read", read)).toBe(stopped);
   });
 
+  test("only when its connection breaks where the read may take no more than 10 s", async () => {
+    const dispatch = await heldDispatch({ deadlineMs: 10_000 });
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(1);
+    expect(dispatch.armed()).toEqual([]);
+    dispatch.asks[0]?.socket.destroy();
+    await dispatch.asked(2);
+    answerWith(dispatch.asks[1], SECOND);
+    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
   for (const [how, cut] of [
     ["closes", (socket?: Socket) => socket?.destroy()],
     ["resets", (socket?: Socket) => socket?.resetAndDestroy()],
@@ -3896,6 +3911,31 @@ describe("a read that gets no answer is asked once more", () => {
     dispatch.silence();
     await dispatch.asked(2);
     answerWith(dispatch.asks[1], { echoed: "single-use-proof-1" });
+    expect(await settled("the read", read)).toBeInstanceOf(DispatchCredentialEchoError);
+  });
+
+  test("and an echo of the first of its five tokens is withheld", async () => {
+    let made = 0;
+    const dispatch = await heldDispatch({
+      credential: {
+        scheme: "Bearer",
+        headers: () => ({ Authorization: `Bearer sent-token-${++made}` }),
+        secret: () => "secret",
+        stale: () => {},
+      },
+    });
+    const read = dispatch.client.readRoute("/api/v1/projects").catch((error: unknown) => error);
+    await dispatch.asked(1);
+    dispatch.asks[0]?.socket.destroy();
+    await dispatch.asked(2);
+    const dead = { code: "BROKER_TOKEN_NOT_ACTIVE", error: "not active" };
+    answerWith(dispatch.asks[1], dead, "401 Unauthorized");
+    for (const count of [3, 4]) {
+      await dispatch.asked(count);
+      answerWith(dispatch.asks[count - 1], BUSY, "503 Service Unavailable");
+    }
+    await dispatch.asked(5);
+    answerWith(dispatch.asks[4], { echoed: "sent-token-1" });
     expect(await settled("the read", read)).toBeInstanceOf(DispatchCredentialEchoError);
   });
 });
