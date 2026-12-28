@@ -1649,8 +1649,13 @@ func HeadStoredAt(ctx context.Context, q store.Queryer, repoFull, sha, issueKey 
 	return stored, unattributed, nil
 }
 
+// headStoredAtQuery also counts a former head of a stored pull request at the commit: that pull
+// request held the commit as its head, which is the answer a read of GitHub would give (INFRA-3663).
 const headStoredAtQuery = `
-	select count(*) > 0,
+	select count(*) > 0 or exists (
+			select from public.pull_request_former_heads former
+			where lower(former.repo) = lower($1) and former.head_sha = $2
+		),
 		coalesce(bool_or(not attribution_complete and issue_key is distinct from $3::text), false)
 	from pull_request_heads
 	where lower(repo) = lower($1) and head_sha = $2 and state in ('open', 'merged')`

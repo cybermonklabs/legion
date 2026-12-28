@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -28,6 +29,28 @@ type serverResultsState struct {
 	checkStatesHooks       checkStatesHooks
 	resultsReads           chan struct{}
 	resultsReadsOnce       sync.Once
+	answersRereadMu        sync.Mutex
+	answersRereadAt        time.Time
+}
+
+// answersRereadCheckEvery is how often one process offers the backstop a turn. The turn itself
+// runs at most once an hour across processes (delivery.RereadOldestCommitPullAnswers).
+const answersRereadCheckEvery = 10 * time.Minute
+
+func (s *server) rereadOldestAnswers(ctx context.Context) {
+	now := s.resultsNow()
+	s.answersRereadMu.Lock()
+	due := s.answersRereadAt.IsZero() || !now.Before(s.answersRereadAt.Add(answersRereadCheckEvery))
+	if due {
+		s.answersRereadAt = now
+	}
+	s.answersRereadMu.Unlock()
+	if !due {
+		return
+	}
+	if _, err := delivery.RereadOldestCommitPullAnswers(ctx, s.deps.Store.Pool, now, delivery.CommitPullRereadsPerHour); err != nil {
+		slog.Warn("dispatch: release the oldest stored answers of result commits for a new read", "error", err)
+	}
 }
 
 const resultsReadConcurrency = ciHeadReadConcurrency

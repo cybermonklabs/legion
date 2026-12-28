@@ -1,0 +1,46 @@
+-- INFRA-3663: stored commit-to-pull-request answers and a paced read budget.
+--
+-- commit_pull_reads.answered_at: when the read that stored the answer ended, by the database's
+--   clock. A result recorded at the commit a day or more after it makes the next results read ask
+--   GitHub again (delivery.AnsweredCommitPulls), and the backstop releases the oldest answers first
+--   (delivery.RereadOldestCommitPullAnswers).
+-- An answer naming no pull request headed at its commit, made while pull request events arrive, is
+--   held until 9999-12-31 00:00Z (delivery.CommitPullHeldForGood): a head stored at the commit ends
+--   it. This migration moves the holds of 36 to 72 h the release before it made (not_before more
+--   than 2 h ahead; a settle is 1 h and a claim 5 min) to that moment.
+-- commit_pull_read_minutes: the commit-pulls reads each installation's account took in each clock
+--   minute. A read is taken only while the 61 minutes up to its own hold fewer than 2,000.
+-- commit_pull_answer_rereads: when the backstop last released answers, so it runs once an hour.
+-- check_results_commit_sha: both reads above ask for the results at one commit.
+--
+-- The release before this one neither reads nor writes the new column or tables. It holds a
+-- 9999-12-31 row as it held its own long holds; the down migration turns them into 72 h holds.
+alter table commit_pull_reads add column answered_at timestamptz;
+
+update commit_pull_reads set not_before = '9999-12-31 00:00:00+00', answered_at = now()
+where answered and not_before > now() + interval '2 hours';
+
+create table commit_pull_read_minutes (
+    account text not null,
+    minute timestamptz not null,
+    used bigint not null check (used > 0),
+    primary key (account, minute)
+);
+
+create table commit_pull_answer_rereads (
+    name text primary key,
+    released_at timestamptz not null
+);
+
+-- squawk-ignore require-concurrent-index-creation
+create index check_results_commit_sha on check_results (commit_sha, created_at);
+
+do $$
+begin
+  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    grant select (answered_at) on public.commit_pull_reads to dispatch_reader;
+    grant select (account, minute, used) on public.commit_pull_read_minutes to dispatch_reader;
+    grant select (name, released_at) on public.commit_pull_answer_rereads to dispatch_reader;
+  end if;
+end
+$$;
