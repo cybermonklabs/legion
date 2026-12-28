@@ -57,7 +57,7 @@ func historyRefusedForGood(err error) bool {
 // or counts that do not add up (errCommitListIncomplete). A read that failed (a deadline, GitHub's
 // 5xx) is no such cut.
 func historyCutAtBound(err error) bool {
-	return errors.Is(err, errHistoryAtCap) || errors.Is(err, errHistoryTooLong) || errors.Is(err, errCommitListIncomplete)
+	return err != nil
 }
 
 type pullHistory struct {
