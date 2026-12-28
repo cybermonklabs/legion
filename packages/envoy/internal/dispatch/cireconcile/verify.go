@@ -221,10 +221,13 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 //
 // For a suite short in a later attempt (cistore.HeadRecord.ShortReruns) the answer also lists the
 // jobs of its workflow run's latest attempt, once, and writes onto each check run it read the
-// attempt GitHub gives the job of the same id. A re-run of a workflow's failed jobs is always
+// attempt GitHub gives the job of the same id. A re-run that keeps jobs of the attempt before is
 // short so: GitHub gives each job it keeps a new id in the new attempt and sends no webhook of it,
 // and the check run says nothing of its attempt. An attempt that starts between the two lists has
-// other ids, so it places none of the runs read, and the head stays held.
+// other ids, so it places none of the runs read, and the head stays held. A job list GitHub
+// refuses for good (a 403 that is no rate limit, a 404) is logged and leaves the runs unplaced:
+// what was read is written, and the listener asks again on its own waits. Given up as a failed
+// read, it would delete every read request of the head unread for verifyForget.
 //
 // Neither request of a former head of an open pull request, a head a `synchronize` push replaced
 // (pull_request_former_heads), is read from GitHub: a read request is deleted unread, and a verify
