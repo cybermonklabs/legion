@@ -70,6 +70,7 @@ The `--out` directory holds:
 - `0`: every check held.
 
 - `1`: a check failed; `evidence.json` and `fixture.json` name it.
+  A failed check of the plugin, the command or the broker stops none of the others, so `fixture.json` holds what each of them did.
 
 - `2`: the script refused its input: a missing or malformed input, a missing tool, or an `--out` that exists.
 

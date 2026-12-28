@@ -88,34 +88,27 @@ func (p *releasedPlugin) kubeconfigStack(ctx context.Context, name string, progr
 }
 
 func runPluginAndCommand(ctx context.Context, p *releasedPlugin, cli, version, commit string, obs *observations) ([]censusfixturetest.Request, error) {
-	schema, stderr, err := p.run(ctx, p.work, append(os.Environ(), "PULUMI_HOME="+p.home), "pulumi package get-schema", "pulumi", "package", "get-schema", p.plugin)
-	if err := os.WriteFile(filepath.Join(p.out, "schema.json"), schema, 0o600); err != nil {
-		return nil, err
-	}
-	if err != nil {
-		return nil, fmt.Errorf("pulumi package get-schema: %w: %s", err, stderr)
-	}
-	if err := checkSchema(schema, version); err != nil {
-		return nil, err
-	}
-	if err := digestGraphs(ctx, p, obs); err != nil {
-		return nil, err
-	}
-
+	problems := errors.Join(readSchema(ctx, p, version), digestGraphs(ctx, p, obs))
 	fixture, err := censusfixturetest.New(filepath.Join(p.work, "census-fixture"))
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(problems, err)
 	}
 	defer fixture.Close()
-	if err := previewGate(ctx, p, fixture, obs); err != nil {
-		return fixture.Trace(), err
-	}
+	problems = errors.Join(problems, previewGate(ctx, p, fixture, obs))
 	fixture.SetKubernetesReadStatus("configmap", 403)
-	if err := readRefusedStep(ctx, p, fixture, obs); err != nil {
-		return fixture.Trace(), err
+	problems = errors.Join(problems, readRefusedStep(ctx, p, fixture, obs), readRefusedCensus(ctx, p, fixture, cli, commit, obs))
+	return fixture.Trace(), problems
+}
+
+func readSchema(ctx context.Context, p *releasedPlugin, version string) error {
+	schema, stderr, err := p.run(ctx, p.work, append(os.Environ(), "PULUMI_HOME="+p.home), "pulumi package get-schema", "pulumi", "package", "get-schema", p.plugin)
+	if writeErr := os.WriteFile(filepath.Join(p.out, "schema.json"), schema, 0o600); writeErr != nil {
+		return writeErr
 	}
-	err = readRefusedCensus(ctx, p, fixture, cli, commit, obs)
-	return fixture.Trace(), err
+	if err != nil {
+		return fmt.Errorf("pulumi package get-schema: %w: %s", err, stderr)
+	}
+	return checkSchema(schema, version)
 }
 
 func digestGraphs(ctx context.Context, p *releasedPlugin, obs *observations) error {
