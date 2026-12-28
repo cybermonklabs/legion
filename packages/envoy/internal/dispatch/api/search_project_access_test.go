@@ -656,7 +656,7 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	t.Run("reads", func(t *testing.T) {
 		for _, read := range reads {
 			t.Run(read.name, func(t *testing.T) {
-				// Not parallel: these comparisons share the same two database fixtures.
+				t.Parallel()
 				never := absent.search(t, read.absentTarget, "bob")
 				for _, reader := range []string{"bob", "token"} {
 					got := held.search(t, read.target, reader)
