@@ -101,7 +101,7 @@ if (file !== undefined) {
     `bun run e2e -- --project=chromium-alone ${file} --workers=1\n` +
       `\nThat is how ${file} is run, and this command named no project. The wall-clock ` +
       `projects - ${clockProjectNames.join(", ")} - are out of the default selection, because ` +
-      "their rows are read from the wall clock and need the machine to themselves, so no run " +
+      "their rows read a time and need the machine to themselves, so no run " +
       "that names no project holds a row of that file, whatever Playwright then does with the " +
       'rest of this command line - for example, answer "No tests found", or run the whole ' +
       "default selection, which is what a filter dropped after a `--` leaves. Write the " +

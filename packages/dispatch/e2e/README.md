@@ -1232,8 +1232,9 @@ new paragraph and a comment renders formatted there, where `crypto.randomUUID` d
 `e2e/keyed-writes.e2e.ts` on that same origin, where the browser has no `navigator.locks`, so a
 tab holds the person's writes for another tab's sign-out on a renewed lease rather than on that
 tab's lock.
-The last three projects run the rows whose claim is a wall-clock time, with the machine to
-themselves: `chromium-alone` runs `e2e/heavy-bodies.e2e.ts` and `e2e/nested-directive.e2e.ts`
+The last three projects run the rows whose claim is a time, on the wall clock or of the main
+thread's processor, with the machine to themselves:
+`chromium-alone` runs `e2e/heavy-bodies.e2e.ts` and `e2e/nested-directive.e2e.ts`
 (a card draws without holding the main thread for a second)
 and `e2e/agent-workspace-timing.e2e.ts` (a sleeping live view of an ordinary conversation comes
 back inside half a second on the fastest of up to five fresh wakes, a sleeping view at the
@@ -2080,8 +2081,8 @@ It stays in the default selection, unlike the `-alone` and bus projects.
 and the target's deadline, read from one attempt per row, holds each run.
 
 `aloneProjects`:
-The projects a command names: the rows whose claim is a wall-clock time, with the machine to
-themselves.
+The projects a command names: the rows whose claim is a time, on the wall clock or of the main
+thread's processor, with the machine to themselves.
 Each sets `default: false`, which leaves all three out of a run that names no project and
 takes nothing from a run that names one. `filterProjects` answers
 `projects.filter(p => includeNonDefault || p.default)` where the command line named no
@@ -2144,7 +2145,7 @@ asserts, because what puts it here is that its claim is a time: a wall-clock tim
 no engine tag at all - the two tagged projects ignore it.
 Each also sets `retries: 0`, which Playwright takes per project as it takes `workers`,
 against the one retry the run takes on CI. The reason is these rows' own, and holds whatever
-the reporting around them does: a row whose claim is a wall-clock time has nothing to gain
+the reporting around them does: a row whose claim is a time has nothing to gain
 from a second attempt, because a threshold that a regression misses half the time would fail
 the first attempt, pass the retry, be reported `flaky`, and leave the run green where it
 should be red. `multiprocessProjects` (the paragraph of `multiprocessProjects`) sets the same value on a different argument.

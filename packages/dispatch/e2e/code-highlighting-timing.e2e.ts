@@ -9,7 +9,7 @@ type Metric = { name: string; value: number };
 const DRAWN_BLOCKS = 20;
 const COUNTED_DRAWS = 3;
 const DRAWN = "the blocks are drawn";
-const DOCUMENT = "Document version 1";
+const DOCUMENT = 'section[aria-label="Document version 1"]';
 const BLOCK_BODY = Array.from(
   { length: 38 },
   (_, line) => `\tvalue${line} := compute(${line}, "text") // ${line}`
@@ -33,25 +33,29 @@ async function firstDrawMs(
   issueKey: string,
   blocks: string
 ): Promise<number> {
-  let spent = 0;
+  const readings: (number | undefined)[] = [];
   const read = ({ metrics, title }: { metrics: Metric[]; title: string }) => {
     if (title !== DRAWN) return;
-    spent = 1000 * (metrics.find(({ name }) => name === "ThreadTime")?.value ?? 0);
+    readings.push(metrics.find(({ name }) => name === "ThreadTime")?.value);
   };
   cdp.on("Performance.metrics", read);
   try {
     await page.goto(`/issues/${issueKey}/artifact/spec?v=1`);
     await expect(
-      page.getByRole("region", { name: DOCUMENT }).locator(blocks),
+      page.locator(DOCUMENT).locator(blocks),
       `${issueKey} draws its blocks with no delayed timer after the document is on the page and no answer to a request of its own`
     ).toHaveCount(DRAWN_BLOCKS, { timeout: 0 });
     await expect
-      .poll(() => spent, {
-        message: `Chromium reports ${issueKey}'s ThreadTime at the draw`,
+      .poll(() => readings.length, {
+        message: `Chromium sends its reading at the draw of ${issueKey}`,
         timeout: 0,
       })
-      .toBeGreaterThan(0);
-    return spent;
+      .toBe(1);
+    const [seconds] = readings;
+    if (seconds === undefined) {
+      throw new Error(`Chromium's reading at the draw of ${issueKey} holds no ThreadTime`);
+    }
+    return 1000 * seconds;
   } finally {
     cdp.off("Performance.metrics", read);
   }
@@ -81,9 +85,9 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no dela
     title: "Plain",
   });
   await page.addInitScript(
-    ({ count, document: label, drawn: title }) => {
+    ({ count, document: version, drawn: title }) => {
       const { setInterval: every, setTimeout: soon } = window;
-      const onPage = () => document.querySelector(`section[aria-label="${label}"]`) !== null;
+      const onPage = () => document.querySelector(version) !== null;
       Object.assign(window, {
         setInterval: (run: TimerHandler, wait?: number, ...given: unknown[]) =>
           onPage() ? 0 : every(run, wait, ...given),
@@ -91,7 +95,7 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no dela
           wait > 0 && onPage() ? 0 : soon(run, wait, ...given),
       });
       const watch = new MutationObserver(() => {
-        if (document.querySelectorAll("pre > code").length < count) return;
+        if (document.querySelectorAll(`${version} pre > code`).length < count) return;
         watch.disconnect();
         requestAnimationFrame(() => soon(() => console.timeStamp(title)));
       });
@@ -129,7 +133,7 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no dela
       await firstDrawMs(page, cdp, highlighted.key, 'pre[data-language="go"] > code')
     );
   }
-  const tokens = page.getByRole("region", { name: DOCUMENT }).locator(".proof-code-token");
+  const tokens = page.locator(DOCUMENT).locator(".proof-code-token");
   await expect
     .poll(() => held, { message: "the highlighter's file is among the requests held", timeout: 0 })
     .toContainEqual(expect.stringContaining("/assets/code-highlighting.worker-"));
