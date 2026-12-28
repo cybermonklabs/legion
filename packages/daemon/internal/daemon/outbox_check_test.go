@@ -473,7 +473,7 @@ func TestABootThatStoppedBeforeTheOpenChecksRepairLeavesItToTheNextBoot(t *testi
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	ctx := context.Background()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
