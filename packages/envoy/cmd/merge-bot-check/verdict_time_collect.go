@@ -10,18 +10,22 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
 func collectVerdictTime(ctx context.Context, c *apiClient, o options, r *verdictTimeRecord) error {
 	r.Repo, r.Day = o.repo, o.day
+	r.CollectionStartedAt = c.clock.Now().UTC()
 	day, _ := time.Parse(time.DateOnly, o.day)
-	manifest, err := readVerdictSourceManifest(o.sourceManifest, r.Repo, r.Day)
+	manifest, digest, err := readVerdictSourceManifest(o.sourceManifest, r.Repo, r.Day)
 	if r.readOK(err) {
 		r.SourceManifest = manifest
+		r.SourceManifestPath, r.SourceManifestSHA256 = o.sourceManifest, digest
 	}
-	c.collectVerdictDispatch(ctx, r, day)
 	c.collectVerdictGitHub(ctx, r, day)
+	c.collectVerdictDispatch(ctx, r, day)
 	return nil
 }
 
@@ -47,11 +51,19 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 		decisions = append(decisions, rows...)
 	}
 	r.Decisions = decisions
-	writes, err := dispatchList[labelWrite](ctx, c, "merge-window/labels", verdictDayQuery(r.Repo, day), "writes")
+	var writes []labelWrite
+	var err error
+	for _, offset := range []int{-1, 0, 1} {
+		var rows []labelWrite
+		if rows, err = dispatchList[labelWrite](ctx, c, "merge-window/labels", verdictDayQuery(r.Repo, day.AddDate(0, 0, offset)), "writes"); err != nil {
+			break
+		}
+		writes = append(writes, rows...)
+	}
 	var status *dispatchStatusError
 	switch {
 	case err == nil:
-		r.LabelWrites = writes
+		r.LabelWrites = orEmpty(writes)
 	case errors.As(err, &status) && status.status == http.StatusNotFound:
 		r.LabelsAbsent = true
 		var pull struct {
@@ -143,6 +155,7 @@ func (c *apiClient) verdictEvents(ctx context.Context, day time.Time) ([]dispatc
 }
 
 func (c *apiClient) collectVerdictGitHub(ctx context.Context, r *verdictTimeRecord, day time.Time) {
+	c.verdictBudget = &verdictReadBudget{clock: c.clock}
 	end := day.AddDate(0, 0, 1)
 	if rulesets, err := c.dayRulesets(ctx, r.Repo, day, end); r.readOK(err) {
 		r.Rulesets = rulesets
@@ -154,46 +167,89 @@ func (c *apiClient) collectVerdictGitHub(ctx context.Context, r *verdictTimeReco
 	if !r.readOK(err) {
 		return
 	}
+	details := make([]dayPull, len(numbers))
+	errs := make([]error, len(numbers))
+	parallelVerdictReads(len(numbers), func(i int) {
+		details[i], errs[i] = c.dayPull(ctx, r.Repo, numbers[i])
+	})
 	r.PullRequests = []dayPull{}
-	for _, number := range numbers {
-		p, err := c.dayPull(ctx, r.Repo, number)
-		if !r.readOK(err) {
+	var forks []string
+	for i, p := range details {
+		if r.readOK(errs[i]) {
+			r.PullRequests = append(r.PullRequests, p)
+			if p.HeadRepo != "" && !slices.Contains(forks, p.HeadRepo) {
+				forks = append(forks, p.HeadRepo)
+			}
+		}
+	}
+	forkActivities := make([][]repoActivity, len(forks))
+	forkErrors := make([]error, len(forks))
+	parallelVerdictReads(len(forks), func(i int) {
+		forkActivities[i], forkErrors[i] = c.activitySince(ctx, forks[i], day)
+	})
+	for i, fork := range forks {
+		if r.readOK(forkErrors[i]) {
+			if r.HeadActivity == nil {
+				r.HeadActivity = make(map[string][]repoActivity)
+			}
+			r.HeadActivity[fork] = forkActivities[i]
+		}
+	}
+	pullErrors := make([][]string, len(r.PullRequests))
+	parallelVerdictReads(len(r.PullRequests), func(i int) {
+		pullErrors[i] = c.collectVerdictPull(ctx, r, &r.PullRequests[i], day, end)
+	})
+	for _, errs := range pullErrors {
+		r.ReadErrors = append(r.ReadErrors, errs...)
+	}
+}
+
+func parallelVerdictReads(count int, read func(int)) {
+	const readers = 8
+	var active sync.WaitGroup
+	var next atomic.Int64
+	for range min(count, readers) {
+		active.Go(func() {
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= count {
+					return
+				}
+				read(i)
+			}
+		})
+	}
+	active.Wait()
+}
+
+func (c *apiClient) collectVerdictPull(ctx context.Context, r *verdictTimeRecord, p *dayPull, day, end time.Time) []string {
+	var evidence verdictTimeRecord
+	path := fmt.Sprintf("/repos/%s/issues/%d/events", r.Repo, p.Number)
+	if events, err := pageList[issueEvent](ctx, c, path, ""); evidence.readOK(err) {
+		p.IssueEvents = orEmpty(events)
+	}
+	if reviews, err := pageList[prReview](ctx, c, fmt.Sprintf("/repos/%s/pulls/%d/reviews", r.Repo, p.Number), ""); evidence.readOK(err) {
+		p.Reviews = orEmpty(reviews)
+	}
+	p.CheckRuns = []verdictCheckRun{}
+	var read []string
+	for _, span := range p.heads(p.pushes(r.activityOf(*p)), day, end) {
+		if slices.Contains(read, span.sha) {
 			continue
 		}
-		if p.HeadRepo != "" && r.HeadActivity[p.HeadRepo] == nil {
-			if activity, err := c.activitySince(ctx, p.HeadRepo, day); r.readOK(err) {
-				if r.HeadActivity == nil {
-					r.HeadActivity = map[string][]repoActivity{}
-				}
-				r.HeadActivity[p.HeadRepo] = activity
+		read = append(read, span.sha)
+		runs, err := pageList[verdictCheckRun](ctx, c, fmt.Sprintf("/repos/%s/commits/%s/check-runs?filter=all", r.Repo, span.sha), "check_runs")
+		if !evidence.readOK(err) {
+			p.CheckRuns = nil
+			break
+		}
+		for _, run := range runs {
+			if within(run.CompletedAt, day, end) && r.requiredAt(run.CompletedAt).holds(run) {
+				p.CheckRuns = append(p.CheckRuns, run)
 			}
 		}
-		if events, err := pageList[issueEvent](ctx, c, fmt.Sprintf("/repos/%s/issues/%d/events", r.Repo, p.Number), ""); r.readOK(err) {
-			p.IssueEvents = orEmpty(events)
-		}
-		if reviews, err := pageList[prReview](ctx, c, fmt.Sprintf("/repos/%s/pulls/%d/reviews", r.Repo, p.Number), ""); r.readOK(err) {
-			p.Reviews = orEmpty(reviews)
-		}
-		p.CheckRuns = []verdictCheckRun{}
-		var read []string
-		for _, span := range p.heads(p.pushes(r.activityOf(p)), day, end) {
-			if slices.Contains(read, span.sha) {
-				continue
-			}
-			read = append(read, span.sha)
-			runs, err := pageList[verdictCheckRun](ctx, c, fmt.Sprintf("/repos/%s/commits/%s/check-runs?filter=all", r.Repo, span.sha), "check_runs")
-			if !r.readOK(err) {
-				p.CheckRuns = nil
-				break
-			}
-			for _, run := range runs {
-				if within(run.CompletedAt, day, end) && r.requiredAt(run.CompletedAt).holds(run) {
-					p.CheckRuns = append(p.CheckRuns, run)
-				}
-			}
-		}
-		r.PullRequests = append(r.PullRequests, p)
 	}
+	return evidence.ReadErrors
 }
 
 func orEmpty[T any](list []T) []T {

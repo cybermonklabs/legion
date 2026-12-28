@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const transcriptIssuedAt = 1798070400000
@@ -354,7 +353,7 @@ func newTranscriptSocket(t *testing.T, session string) *transcriptSocket {
 	if err != nil {
 		t.Fatalf("watch the owner's replies of %s: %v", session, err)
 	}
-	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the reply watcher: %v", err)
 	}
 	return &transcriptSocket{rig: rig, client: client, words: words, session: session, answered: map[string]bool{}}
@@ -468,7 +467,7 @@ func TestDeliveryTranscriptRelaySocketNotices(t *testing.T) {
 			if err := conn.PublishMsg(msg); err != nil {
 				t.Fatalf("publish the claimed notice: %v", err)
 			}
-			if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+			if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 				t.Fatalf("flush the claimed notice: %v", err)
 			}
 			socket.outcome(t, in, false)

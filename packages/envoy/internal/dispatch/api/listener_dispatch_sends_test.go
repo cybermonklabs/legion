@@ -1208,7 +1208,8 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	t.Cleanup(listener.Close)
 	t.Cleanup(unhold)
 	dispatch := &dispatchSendRig{url: listener.URL, database: migratedDispatchDatabase(t)}
-	dispatch.dispatch = dispatch.dispatchMux(t, nil, func(input *DepsInput) {
+	accepts := clocktest.Held()
+	dispatch.dispatch = dispatch.dispatchMux(t, accepts, func(input *DepsInput) {
 		input.AgentPublisher, input.EnvoyAccountTokenFile = sends.Publisher(), testEnvoyAccountTokenFile(t, listener.URL)
 	})
 	database := dispatch.database
@@ -1259,9 +1260,19 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 		t.Fatalf("accept before the paused relay reached the session: got %d %s, want 409 ACCEPT_STALE",
 			premature.Code, premature.Body.String())
 	}
-	forged := dispatch.asSessionKeyed(t, http.MethodPost, path, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", map[string]any{
-		"actor": actor["actor"], "first_handling": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+	looks := sends.HandlingReads(t)
+	forgeries := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		forgeries <- dispatch.asSessionKeyed(t, http.MethodPost, path, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", map[string]any{
+			"actor": actor["actor"], "first_handling": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+		})
+	}()
+	testwait.UntilBeforeAnswer(t, "Dispatch looked for the forged receipt's first handling again after an answer that there is none", "the forged receipt", forgeries, func() (string, bool) {
+		seen := looks.Load()
+		return fmt.Sprintf("%d reads", seen), seen >= 2
 	})
+	accepts.Advance(DirectSendReceiptWait)
+	forged := testwait.Receive(t, "Dispatch to answer the forged receipt", forgeries)
 	if forged.Code != http.StatusConflict || decodeRigBody[refusal](t, forged).Code != "ACCEPT_STALE" {
 		t.Fatalf("forged receipt before the relay reached the session: got %d %s, want 409 ACCEPT_STALE", forged.Code, forged.Body.String())
 	}

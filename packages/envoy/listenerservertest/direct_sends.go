@@ -1,9 +1,13 @@
 package listenerservertest
 
 import (
+	"bytes"
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -16,6 +20,7 @@ import (
 // DirectSends is the store a listener's send route enrolls a direct Send in, on a stream of the
 // test's shared NATS server, for a test whose own handler stands in for that route.
 type DirectSends struct {
+	url      string
 	client   *bus.Client
 	streamID string
 }
@@ -43,7 +48,7 @@ func StartDirectSends(t *testing.T) *DirectSends {
 	if err != nil {
 		t.Fatalf("read the stream's id: %v", err)
 	}
-	return &DirectSends{client: client, streamID: streamID}
+	return &DirectSends{url: url, client: client, streamID: streamID}
 }
 
 // StreamID is the id of the store's stream.
@@ -71,6 +76,26 @@ func (d *DirectSends) RecordOrigin(ctx context.Context, sent DirectSend) error {
 func (d *DirectSends) RecordHandling(ctx context.Context, sent DirectSend, requestKey, token string, at time.Time) error {
 	attempt, publication := sent.records()
 	return d.client.RecordDirectSendHandling(ctx, attempt, publication, requestKey, token, at)
+}
+
+// HandlingReads counts the reads of a direct Send's first handling that the store's stream is asked
+// for from now on, so a test can see a reader look again for a record that is not there.
+func (d *DirectSends) HandlingReads(t *testing.T) *atomic.Int32 {
+	t.Helper()
+	watching := testnats.Connect(t, d.url)
+	t.Cleanup(watching.Close)
+	reads := &atomic.Int32{}
+	if _, err := watching.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
+		if bytes.Contains(msg.Data, []byte(bus.DirectSendReceiptPrefix+"handled.")) {
+			reads.Add(1)
+		}
+	}); err != nil {
+		t.Fatalf("watch the reads of the stream: %v", err)
+	}
+	if err := watching.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the watch of the reads: %v", err)
+	}
+	return reads
 }
 
 func (sent DirectSend) records() (bus.DirectSendAttempt, bus.DirectSendPublication) {
