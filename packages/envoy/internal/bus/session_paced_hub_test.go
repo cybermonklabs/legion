@@ -243,6 +243,17 @@ func onSubject(prefix string) func(string) bool {
 	return func(subject string) bool { return strings.HasPrefix(subject, prefix) }
 }
 
+func onSubjectAfter(prefix string, after int) func(string) bool {
+	got := 0
+	return func(subject string) bool {
+		if !strings.HasPrefix(subject, prefix) {
+			return false
+		}
+		got++
+		return got > after
+	}
+}
+
 func onceOnSubject(prefix string, after int) func(string) bool {
 	got := 0
 	return func(subject string) bool {
