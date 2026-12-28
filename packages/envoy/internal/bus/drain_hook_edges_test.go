@@ -357,8 +357,9 @@ func TestADrainHookWaitingOnAReadOfItsStreamHoldsBackNoOtherHook(t *testing.T) {
 	}()
 	t.Cleanup(func() {
 		held.Let()
-		testwait.Receive(t, "the drain to return once the held read was let go", drained)
-		testwait.Receive(t, "the held watcher's probe to return once its read was let go", probed)
+		testwait.Receive(t, "the drain to return at cleanup", drained)
+		testwait.Receive(t, "the held watcher's probe to return at cleanup", probed)
+		testwait.Receive(t, "the held read of the stream to return once it was let go", held.Returned())
 	})
 
 	waitFor(t, "the free watcher's drain hook to end it while the held watcher's read of its stream is held", func() bool {
@@ -370,21 +371,17 @@ func TestADrainHookWaitingOnAReadOfItsStreamHoldsBackNoOtherHook(t *testing.T) {
 	waitFor(t, "the held watcher's drain hook to delete its consumer while its read of the stream is held", func() bool {
 		return len(heldConsumers()) == 0
 	})
-	select {
-	case <-drained:
-		t.Fatal("Drain returned while the held watcher's read of its stream was held")
-	case <-heldReturned:
-		t.Fatal("the held watcher's drain hook returned while its read of the stream was held")
-	default:
-	}
-
-	held.Let()
-	testwait.Receive(t, "the drain to return once the held read was let go", drained)
+	testwait.Receive(t, "the drain to return while the halted watcher's read of its stream stays held on the connection", drained)
 	if drainErr != nil {
 		t.Fatalf("drain: %v", drainErr)
 	}
-	if !readReturnedFirst {
-		t.Fatal("Drain returned before the held watcher's read of its stream returned")
+	if readReturnedFirst {
+		t.Fatal("the held watcher's read of its stream returned before Drain did, while it was still held")
+	}
+	select {
+	case <-held.Returned():
+		t.Fatal("the held watcher's read of its stream returned once Drain had returned, while it was still held")
+	default:
 	}
 	select {
 	case draining := <-heldReturned:
@@ -394,6 +391,7 @@ func TestADrainHookWaitingOnAReadOfItsStreamHoldsBackNoOtherHook(t *testing.T) {
 	default:
 		t.Fatal("Drain returned before the held watcher's drain hook did")
 	}
+	testwait.Receive(t, "the held watcher's probe to end at its halt while its read of the stream is held", probed)
 	waitFor(t, "the drained connection's close to be logged", func() bool {
 		return logs.count(t.Name(), "envoy nats connection closed") > 0
 	})

@@ -418,7 +418,7 @@ func (p *SessionPull) Lost() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ConnLockWait)
 	defer cancel()
-	if closed, answered := readWithin(ctx, p.watch.conn.IsClosed); answered && closed {
+	if closed, answered := readWithin(ctx, p.watch.conn, p.watch.conn.IsClosed); answered && closed {
 		return nil
 	}
 	return p.lostErr()

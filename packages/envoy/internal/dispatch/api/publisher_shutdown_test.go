@@ -47,7 +47,8 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				return publisher.HookedConnectionEvents() != 0
 			})
 			conn := publisher.Connection()
-			hold.HoldStalledWrite(t, conn)
+			releaseWrite := hold.HoldStalledWrite(t, conn)
+			defer releaseWrite()
 			if t.Failed() {
 				return
 			}
@@ -95,7 +96,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			go func() {
 				waiting <- goroutinetest.ID()
 				served.natsExit.arm(deadline)
-				served.waitBackground()
+				served.waitBackgroundConsumers()
 				continued <- time.Now()
 			}()
 			if row.detached {
@@ -150,6 +151,8 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			if row.detached {
 				testwait.Receive(t, "shutdown to continue when the detached delivery finishes", continued)
 			}
+			releaseWrite()
+			testwait.Returns(t, "the final API owner wait after the publish invocation returns", served.waitBackground)
 		})
 	}
 }

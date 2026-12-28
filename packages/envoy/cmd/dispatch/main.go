@@ -8,7 +8,7 @@ func runDispatch(startup *startupState) {
 	defer startup.stopSignals()
 	defer startup.cancel()
 	closeStream, closeNATS := startup.connectMessageBus()
-	defer closeNATS()
+	defer startup.closeExitClients(closeNATS)
 	defer closeStream()
 	startup.listenWhileStarting()
 	defer startup.stopEarlyHTTP()
@@ -16,7 +16,7 @@ func runDispatch(startup *startupState) {
 	startup.prepareServices()
 	startup.prepareServiceTokens()
 	startup.configureRuntime()
-	defer startup.gitHubCalls.ReceiptStream().Close()
+	defer startup.closeReceipts()
 	if !startup.buildAppContext() {
 		return
 	}
@@ -27,8 +27,7 @@ func runDispatch(startup *startupState) {
 	outboxPool := startup.openOutboxPools()
 	startup.configureWakes()
 	startup.startStoreLoops()
-	closePrivateProjects := startup.startPrivateProjects()
-	defer closePrivateProjects()
+	startup.startPrivateProjects()
 	stopGitHubLoops := startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()

@@ -603,7 +603,7 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		return nil, c.refusedAtSend(msg.Subject, err)
 	}
 	replied := false
-	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
+	defer func() { endReplies(ctx, conn, replies, replied && lifeCurrent(life)) }()
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data})
@@ -673,7 +673,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		return nil, c.refusedAtSend(subject, err)
 	}
 	replied := false
-	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
+	defer func() { endReplies(ctx, conn, subscription, replied && lifeCurrent(life)) }()
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})

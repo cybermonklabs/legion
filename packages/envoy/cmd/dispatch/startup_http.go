@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7368
 package main
 
 import (
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -139,7 +141,7 @@ func (state *startupState) prepareServer() {
 			state.exitBoot()
 		}
 	}
-	runner.startJob(jobListenerHub, func() { state.listenerHub.Run(ctx) })
+	runner.startJobOn(&state.nonGitHubBodies, jobListenerHub, func() { state.listenerHub.Run(ctx) })
 	serving := state.serving
 	var fillStopped <-chan struct{}
 	if runner.allows(jobKeywordFill) {
@@ -259,7 +261,7 @@ func (state *startupState) serve(intakes *intakeJoin) {
 	registerPoolMetrics(met, database.Pool, registration)
 	ciInstance.set(registration.ID)
 	state.startEmbeddingQueue()
-	runner.startJob(jobRegistryPrune, func() {
+	runner.startJobOn(&state.nonGitHubBodies, jobRegistryPrune, func() {
 		processes.RunPrune(ctx, database.Pool, leases.jobs[jobRegistryPrune], boot.LeaseInterval)
 	})
 	if !boot.MigrateStep {
@@ -280,7 +282,7 @@ func (state *startupState) serve(intakes *intakeJoin) {
 		state.startAnnouncer()
 		// kept for one release: decisions-step
 		if !boot.HoldDecisionsStep {
-			runner.startJob(jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
+			runner.startJobOn(&state.nonGitHubBodies, jobDecisionStep, func() { decisionStep.Run(ctx, decisionsStepInterval(boot)) })
 		}
 	}
 	var repairWorkers sync.WaitGroup
@@ -292,32 +294,43 @@ func (state *startupState) serve(intakes *intakeJoin) {
 	deferredIndexesDone := state.startDeferredIndexMigrations()
 	slog.Info("dispatch: jobs", "jobs", strings.Join(runner.started, ", "))
 	close(serving)
-	backgroundSteps := []shutdownStep{
-		{"api", background.Wait},
-		{"boot_repairs", repairWorkers.Wait},
-		{"architecture_import", appCtx.Architecture().Close},
-		{"keyword_fill", waitFill},
-		{"search_coverage_counts", waitCounts},
-		{"caller_shares", waitShares},
-		{"merge_group_cancel", waitCancel},
-		{"push_sender", state.waitPush},
-		{"deferred_indexes", func() { waitForJob(deferredIndexesDone) }},
-	}
+	backgroundSteps := state.backgroundSteps(&repairWorkers, appCtx.Architecture().Close, deferredIndexesDone)
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	if !boot.MigrateStep {
 		state.serveErr = startServing(cancel, state.server, state.listener)
 	}
-	exitDeadline, err := serveUntilStopped(ctx, cancel, state.serveErr, shutdownPlan{
-		server: state.server, documents: documentService, pool: database.Pool, armExit: background.ArmExit, lost: registration.Lost(),
+	armExit := func(by time.Time) {
+		state.exitDeadline = by
+		background.ArmExit(by)
+		if state.armAgentStream != nil {
+			state.armAgentStream(by)
+		}
+	}
+	_, err := serveUntilStopped(ctx, cancel, state.serveErr, shutdownPlan{
+		server: state.server, documents: documentService, pool: database.Pool, armExit: armExit, lost: registration.Lost(),
 		background: backgroundSteps, intakes: intakes, closeAfterDrain: background.CloseAfterDrain, running: background.Running,
 		deregister: deregisterAfterDrain(registration), outboxStopped: outboxStopped, httpDrain: httpDrain,
-		probes: shutdownProbes(boot.ShutdownProbe),
+		probes: shutdownProbes(boot.ShutdownProbe), continuation: state.normalIdleContinuation(),
 	})
-	state.exitDeadline = exitDeadline
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		state.stopGitHubRate()
 		os.Exit(1)
+	}
+}
+
+func (state *startupState) backgroundSteps(repairWorkers *sync.WaitGroup, closeArchitecture func(), deferredIndexesDone <-chan struct{}) []shutdownStep {
+	return []shutdownStep{
+		{"delivery_resume", state.waitMaintenance},
+		{"api", state.background.WaitConsumers},
+		{"boot_repairs", repairWorkers.Wait},
+		{"architecture_import", closeArchitecture},
+		{"keyword_fill", state.waitFill},
+		{"search_coverage_counts", state.waitCounts},
+		{"caller_shares", state.waitShares},
+		{"merge_group_cancel", state.waitCancel},
+		{"push_sender", state.waitPush},
+		{"deferred_indexes", func() { waitForJob(deferredIndexesDone) }},
 	}
 }
 
@@ -328,7 +341,7 @@ func (state *startupState) startEmbeddingQueue() {
 	if state.embedder != nil {
 		slog.Info("dispatch: starting embedding queue")
 	}
-	state.runner.startJob(jobEmbeddingQueue, func() {
+	state.runner.startJobOn(&state.nonGitHubBodies, jobEmbeddingQueue, func() {
 		embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
 	})
 }
@@ -355,7 +368,21 @@ const deferredIndexBuildDoneLine = "dispatch: deferred index migration pass ende
 
 func (state *startupState) startAnnouncer() {
 	slog.Info(announcerStartLine)
-	state.runner.startJob(jobStartupAnnouncer, func() { state.announcer.Run(state.ctx) })
+	if !state.runner.recordJob(jobStartupAnnouncer) {
+		return
+	}
+	announcer, ctx, body := state.announcer, state.ctx, &state.publisherProducers
+	if !body.Begin(1) {
+		return
+	}
+	if !state.announcerRequests.Go(func() {
+		bus.RetainRequests(ctx, func(ctx context.Context) {
+			defer body.Done()
+			announcer.Run(ctx)
+		})
+	}) {
+		body.Done()
+	}
 }
 
 func (state *startupState) startDeferredIndexMigrations() <-chan struct{} {

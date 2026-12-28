@@ -100,10 +100,19 @@ type RequestOptions struct {
 // PublishAsync sends only to the stream, under the MsgId Publish would use: a topic the stream does
 // not capture answers ErrNotCaptured, and a core forward goes through Request. An outcome decided
 // before anything was sent is in the channel when PublishAsync returns: a refusal (ErrRefused),
-// ErrNotCaptured, or ErrUnavailable. Otherwise the answer is the stream's acknowledgement, within
-// publishAcknowledgementTimeout (on WithPublishAcknowledgementClock, if set). A publish NATS does
-// not acknowledge, or answers with no responders, is ErrNotAcknowledged while the window's
-// connection stays current and ErrUnavailable once it does not.
+// ErrNotCaptured, or ErrUnavailable. PublishAsync returns once nats.go's write of the message has
+// returned, so the window writes in the order of its calls; the transport owner of the window's
+// connection holds that write and the wait for its answer until each returns (Client.CaptureClose).
+// Otherwise the answer is the stream's acknowledgement, within publishAcknowledgementTimeout (on
+// WithPublishAcknowledgementClock, if set). A publish NATS does not acknowledge, or answers with no
+// responders, is ErrNotAcknowledged while the window's connection stays current and ErrUnavailable
+// once it does not.
+//
+// A window SenderWithin gives a stop also returns when that stop ends before the write returns. Its
+// answer is then ErrUnacknowledged wrapping the stop's error, since the write may yet reach the
+// stream, and the window refuses every later send with the stop's error, sending nothing; the
+// write and its answer stay held by the connection's transport owner until they return, and a late
+// answer reaches no caller.
 //
 // A Request is a send of the window too, pinned and refused by the same rules, and a Probe pins
 // the window when nothing has yet (window.Request, window.Probe). The window's methods are safe to
@@ -139,29 +148,167 @@ type window struct {
 	requestSubscribed     atomic.Pointer[func()]
 	requestDeadlineSet    atomic.Pointer[func(deadline time.Time)]
 	requestWaitBegins     atomic.Pointer[func(replies <-chan *nats.Msg)]
+
+	stopped error
+}
+
+// SenderWithin returns sender bounded by stop: a send of a window (Client.WindowUntil) whose write
+// has not returned when stop ends answers at once, and the window refuses its later sends. A sender
+// that is no window, or a stop that never ends, is returned as it is.
+func SenderWithin(stop context.Context, sender Sender) Sender {
+	if w, ok := sender.(*window); ok && stop.Done() != nil {
+		return windowWithin{window: w, stop: stop}
+	}
+	return sender
+}
+
+type windowWithin struct {
+	*window
+	stop context.Context
+}
+
+func (w windowWithin) PublishAsync(item contracts.Envelope) <-chan error {
+	return w.publish(w.stop, item.Topic, item, StoredMsgID(item))
+}
+
+func (w windowWithin) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+	return w.publish(w.stop, subject, item, msgID)
+}
+
+func (w windowWithin) Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error {
+	return w.requestWithin(w.stop, subject, item, opts)
 }
 
 // PublishAsync uses the same message id as a publish of this envelope through the client, so
 // repeated sends under a non-empty id on the same topic store one copy (StoredMsgID).
 func (w *window) PublishAsync(item contracts.Envelope) <-chan error {
-	return outcomeOf(w.send(item.Topic, item, StoredMsgID(item)))
+	return w.publish(context.Background(), item.Topic, item, StoredMsgID(item))
 }
 
 func (w *window) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	return outcomeOf(w.send(subject, item, msgID))
+	return w.publish(context.Background(), subject, item, msgID)
 }
 
-func outcomeOf(answer func() error, err error) <-chan error {
-	outcome := make(chan error, 1)
-	if err != nil {
-		outcome <- err
-		return outcome
+func (w *window) publish(stop context.Context, subject string, item contracts.Envelope, msgID string) <-chan error {
+	if err := w.refusedAfterStop(); err != nil {
+		return answeredWith(err)
 	}
-	go func() { outcome <- answer() }()
+	msg, err := w.prepare(stop, subject, item, msgID)
+	if err != nil {
+		return answeredWith(err)
+	}
+	return w.retained(stop, msg, func(gate *sendGate) (func() error, error) {
+		if !gate.claim() {
+			return nil, errSendAbandoned
+		}
+		return w.sendJetStream(msg)
+	})
+}
+
+func answeredWith(err error) <-chan error {
+	outcome := make(chan error, 1)
+	outcome <- err
 	return outcome
 }
 
-func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
+var errSendAbandoned = errors.New("bus: the window's sender stopped before this send was written")
+
+type sendGate struct {
+	mu        sync.Mutex
+	claimed   bool
+	abandoned bool
+}
+
+func (g *sendGate) claim() bool {
+	if g == nil {
+		return true
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.abandoned {
+		return false
+	}
+	g.claimed = true
+	return true
+}
+
+func (g *sendGate) abandon() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.claimed {
+		g.abandoned = true
+	}
+}
+
+func (w *window) retained(stop context.Context, msg *nats.Msg, write func(*sendGate) (func() error, error)) <-chan error {
+	sending := retainRequest(context.Background(), w.conn)
+	if sending.refused {
+		return answeredWith(w.unsent(nats.ErrConnectionClosed, msg))
+	}
+	outcome := make(chan error, 1)
+	if stop.Done() == nil {
+		answer, err := write(nil)
+		if err != nil {
+			sending.returned()
+			return answeredWith(err)
+		}
+		go func() {
+			defer sending.returned()
+			outcome <- answer()
+		}()
+		return outcome
+	}
+	type written struct {
+		answer func() error
+		err    error
+	}
+	gate := &sendGate{}
+	writes := make(chan written, 1)
+	go func() {
+		defer sending.returned()
+		answer, err := write(gate)
+		writes <- written{answer: answer, err: err}
+		if err == nil {
+			outcome <- answer()
+		}
+	}()
+	select {
+	case got := <-writes:
+		if got.err != nil {
+			return answeredWith(got.err)
+		}
+		return outcome
+	case <-stop.Done():
+	}
+	gate.abandon()
+	select {
+	case got := <-writes:
+		if got.err != nil && !errors.Is(got.err, errSendAbandoned) {
+			return answeredWith(got.err)
+		}
+		if got.err == nil {
+			return outcome
+		}
+	default:
+	}
+	w.pinning.Lock()
+	if w.stopped == nil {
+		w.stopped = stop.Err()
+	}
+	w.pinning.Unlock()
+	return answeredWith(fmt.Errorf("bus: %w: its write had not returned when its sender stopped: %w", ErrUnacknowledged, stop.Err()))
+}
+
+func (w *window) refusedAfterStop() error {
+	w.pinning.Lock()
+	defer w.pinning.Unlock()
+	if w.stopped == nil {
+		return nil
+	}
+	return fmt.Errorf("bus: the window sends nothing after a write its sender stopped waiting for: %w", w.stopped)
+}
+
+func (w *window) prepare(stop context.Context, subject string, item contracts.Envelope, msgID string) (*nats.Msg, error) {
 	if err := w.expired(); err != nil {
 		return nil, err
 	}
@@ -176,21 +323,21 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 		return nil, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(msgID)}
-	if err := w.client.checkSend(msg); err != nil {
+	if err := w.client.checkSend(context.Background(), msg); err != nil {
 		return nil, err
 	}
-	if err := w.pinToSend(); err != nil {
+	if err := w.pinToSend(stop); err != nil {
 		return nil, err
 	}
-	return w.sendJetStream(msg)
+	return msg, nil
 }
 
-func (w *window) pin(wait time.Duration) error {
+func (w *window) pin(stop context.Context, wait time.Duration) error {
 	w.pinning.Lock()
 	pinned := w.life != nil
 	w.pinning.Unlock()
 	if !pinned {
-		if err := w.pinFirst(wait); err != nil {
+		if err := w.pinFirst(stop, wait); err != nil {
 			return err
 		}
 	}
@@ -200,54 +347,64 @@ func (w *window) pin(wait time.Duration) error {
 	return nil
 }
 
-func (w *window) pinFirst(wait time.Duration) error {
-	ctx, cancel := w.client.windowTime().WithTimeout(context.Background(), wait)
+func (w *window) pinFirst(stop context.Context, wait time.Duration) error {
+	ctx, cancel := w.client.windowTime().WithTimeout(stop, wait)
 	defer cancel()
-	type connection struct {
-		conn *nats.Conn
-		js   nats.JetStreamContext
-		life <-chan struct{}
-	}
 	if entered := w.connectionWaitEntered.Load(); entered != nil {
 		(*entered)()
 	}
-	got, _, err := Bounded(ctx, nil, func() (connection, error) {
-		for {
-			if err := w.client.ensureConnWithContext(ctx); err != nil {
-				return connection{}, err
-			}
-			w.client.mu.Lock()
-			pinned := connection{conn: w.client.Conn, js: w.client.js}
-			w.client.mu.Unlock()
-			life := lifeOf(pinned.conn)
-			ch := life.current()
-			if !pinned.conn.IsConnected() {
-				continue
-			}
-			if connected := w.afterConnected.Load(); connected != nil {
-				(*connected)()
-			}
-			count := pinned.conn.Stats().Reconnects
-			if read := w.pinCountRead.Load(); read != nil {
-				(*read)()
-			}
-			life.settle()
-			if !life.pinIf(ch, count) {
-				continue
-			}
-			pinned.life = ch
-			return pinned, nil
+	unpinned := func(err error) error {
+		if stop.Err() != nil {
+			return fmt.Errorf("bus: the window's sender stopped before the window pinned a connection: %w", stop.Err())
 		}
-	})
-	if err != nil {
 		return fmt.Errorf("bus: %w: %w", ErrUnavailable, err)
 	}
-	w.pinning.Lock()
-	defer w.pinning.Unlock()
-	if w.life == nil {
-		w.conn, w.js, w.life = got.conn, got.js, got.life
+	for {
+		if err := w.client.ensureConnWithContext(ctx); err != nil {
+			return unpinned(err)
+		}
+		w.client.mu.Lock()
+		conn, js := w.client.Conn, w.client.js
+		w.client.mu.Unlock()
+		read, answered := readWithin(ctx, conn, func() pinRead { return w.readPin(conn) })
+		if !answered {
+			return unpinned(ctx.Err())
+		}
+		if !read.pinned {
+			continue
+		}
+		w.pinning.Lock()
+		if w.life == nil {
+			w.conn, w.js, w.life = conn, js, read.life
+		}
+		w.pinning.Unlock()
+		return nil
 	}
-	return nil
+}
+
+type pinRead struct {
+	life   <-chan struct{}
+	pinned bool
+}
+
+func (w *window) readPin(conn *nats.Conn) pinRead {
+	life := lifeOf(conn)
+	ch := life.current()
+	if !conn.IsConnected() {
+		return pinRead{}
+	}
+	if connected := w.afterConnected.Load(); connected != nil {
+		(*connected)()
+	}
+	count := conn.Stats().Reconnects
+	if read := w.pinCountRead.Load(); read != nil {
+		(*read)()
+	}
+	life.settle()
+	if !life.pinIf(ch, count) {
+		return pinRead{}
+	}
+	return pinRead{life: ch, pinned: true}
 }
 
 func (w *window) expired() error {
@@ -257,15 +414,15 @@ func (w *window) expired() error {
 	return nil
 }
 
-func (w *window) pinToSend() error {
+func (w *window) pinToSend(stop context.Context) error {
 	if w.deadline == nil {
-		return w.pin(publishAcknowledgementTimeout)
+		return w.pin(stop, publishAcknowledgementTimeout)
 	}
 	remaining := w.deadline().Sub(w.client.windowTime().Now())
 	if remaining <= 0 {
 		return fmt.Errorf("bus: %w", ErrWindowDeadline)
 	}
-	pinned := w.pin(min(publishAcknowledgementTimeout, remaining))
+	pinned := w.pin(stop, min(publishAcknowledgementTimeout, remaining))
 	if err := w.expired(); err != nil {
 		return err
 	}
@@ -283,11 +440,11 @@ func (c *Client) windowTime() clock.Clock {
 // attempt's connect timeout (connectTimeout), or the hub's authorization timeout while its auth
 // service holds the CONNECT. A call kept waiting longer is answered as a reconnect in progress: an
 // intake's stop goes on without it (internal/dispatch/delivery), and a read of a connection's state
-// that a caller's ctx bounds is answered as one once ctx has ended too (readWithin). A loaded box,
-// or a write, can keep such a call waiting this long on a connection nats.go never lost, so the
-// read a request under a caller's lock makes of the connection's status (upWithinLockWait,
-// ConnectionUp) answers then from what nats.go last reported of the connection rather than as a
-// reconnect: nats.go reports a reconnect before its attempt takes the lock.
+// that a caller's ctx bounds is answered as one once ctx has ended too (readStatusWithin or
+// readWithin). A loaded box, or a write, can keep such a call waiting this long on a connection
+// nats.go never lost, so the status read under a caller's lock (upWithinLockWait, ConnectionUp)
+// then uses what nats.go last reported rather than assuming a reconnect: nats.go reports the
+// reconnect before its attempt takes the lock.
 const ConnLockWait = 100 * time.Millisecond
 
 func (w *window) current() bool {
@@ -328,6 +485,8 @@ const requestReplies = 4
 // the channel when Request returns, before anything is sent. So does a read of the connection's
 // state before the send that has not answered by the request's deadline, or by the window's
 // (observeToSend): ErrUnavailable named the ErrReconnecting it is taken for, or ErrWindowDeadline.
+// A SenderWithin stop can end the wait for the subscription or send as it can the wait for an
+// async publish's write: the same uncertain answer and refusal of every later send.
 // Otherwise the channel receives:
 //
 //   - nil on Stream's acknowledgement of a copy it holds, at a sequence and without an error,
@@ -354,10 +513,29 @@ const requestReplies = 4
 //
 // Its inbox is unsubscribed once the outcome is decided.
 func (w *window) Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error {
-	return outcomeOf(w.request(subject, item, opts))
+	return w.requestWithin(context.Background(), subject, item, opts)
+}
+
+func (w *window) requestWithin(stop context.Context, subject string, item contracts.Envelope, opts RequestOptions) <-chan error {
+	if err := w.refusedAfterStop(); err != nil {
+		return answeredWith(err)
+	}
+	msg, err := w.prepareRequest(stop, subject, item, opts)
+	if err != nil {
+		return answeredWith(err)
+	}
+	return w.retained(stop, msg, func(gate *sendGate) (func() error, error) { return w.sendRequest(subject, msg, opts, gate) })
 }
 
 func (w *window) request(subject string, item contracts.Envelope, opts RequestOptions) (func() error, error) {
+	msg, err := w.prepareRequest(context.Background(), subject, item, opts)
+	if err != nil {
+		return nil, err
+	}
+	return w.sendRequest(subject, msg, opts, nil)
+}
+
+func (w *window) prepareRequest(stop context.Context, subject string, item contracts.Envelope, opts RequestOptions) (*nats.Msg, error) {
 	if err := w.expired(); err != nil {
 		return nil, err
 	}
@@ -372,12 +550,16 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		return nil, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: windowHeader(opts.MsgID)}
-	if err := w.client.checkSend(msg); err != nil {
+	if err := w.client.checkSend(context.Background(), msg); err != nil {
 		return nil, err
 	}
-	if err := w.pinToSend(); err != nil {
+	if err := w.pinToSend(stop); err != nil {
 		return nil, err
 	}
+	return msg, nil
+}
+
+func (w *window) sendRequest(subject string, msg *nats.Msg, opts RequestOptions, gate *sendGate) (func() error, error) {
 	ended := w.lifeEnded()
 	msg.Reply = w.conn.NewInbox()
 	replies := make(chan *nats.Msg, requestReplies)
@@ -395,18 +577,22 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	}
 	before, err := w.observeToSend(deadline)
 	if err != nil {
-		endReplies(inboxSub, false)
+		endReplies(context.Background(), w.conn, inboxSub, false)
 		return nil, err
 	}
 	signal := w.client.refusalSignal()
 	sentAt := time.Now()
+	if !gate.claim() {
+		endReplies(context.Background(), w.conn, inboxSub, false)
+		return nil, errSendAbandoned
+	}
 	if err := w.conn.PublishMsg(msg); err != nil {
-		endReplies(inboxSub, false)
+		endReplies(context.Background(), w.conn, inboxSub, false)
 		return nil, w.unsent(err, msg)
 	}
 	return func() error {
 		replied := false
-		defer func() { endReplies(inboxSub, replied && w.current()) }()
+		defer func() { endReplies(context.Background(), w.conn, inboxSub, replied && w.current()) }()
 		var ackWait context.Context
 		if w.client.customAcknowledgementClock() {
 			var cancel context.CancelFunc
@@ -414,18 +600,24 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			defer cancel()
 		}
 		flushed := make(chan error, 1)
-		go func() {
-			if tick := w.client.beforeRequestFlush; tick != nil {
-				tick()
-			}
-			ctx := context.Background()
-			if w.client.windowClock != nil {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithDeadline(ctx, deadline)
-				defer cancel()
-			}
-			flushed <- w.client.confirmFlushed(ctx, w.conn, subject, before, deadline)
-		}()
+		flushing := retainRequest(context.Background(), w.conn)
+		if flushing.refused {
+			flushed <- nats.ErrConnectionClosed
+		} else {
+			go func() {
+				defer flushing.returned()
+				if tick := w.client.beforeRequestFlush; tick != nil {
+					tick()
+				}
+				ctx := context.Background()
+				if w.client.windowClock != nil {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithDeadline(ctx, deadline)
+					defer cancel()
+				}
+				flushed <- w.client.confirmFlushed(ctx, w.conn, subject, before, deadline)
+			}()
+		}
 		denied := func() error { return w.client.deniedPublish(subject, sentAt) }
 		var unconfirmed error
 		settleFlush := func(err error) error {
@@ -591,7 +783,7 @@ func requestOutcome(subject string, reply *nats.Msg) (bool, error) {
 // NATS did not acknowledge, it tells a connection that is gone or silent from one whose server
 // still answers.
 func (w *window) Probe(timeout time.Duration) error {
-	if err := w.pin(timeout); err != nil {
+	if err := w.pin(context.Background(), timeout); err != nil {
 		return err
 	}
 	if err := w.probeFlush(timeout); err != nil {
@@ -616,7 +808,7 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 		defer cancel()
 		expired = ctx.Done()
 	}
-	ok, failed := future.Ok(), future.Err()
+	ok, failed, ended := future.Ok(), future.Err(), w.lifeEnded()
 	failure := func(err error) error {
 		if denied := w.client.deniedPublish(topic, sentAt); denied != nil {
 			return denied
@@ -646,6 +838,15 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 				return failure(err)
 			default:
 				return failure(nats.ErrAsyncPublishTimeout)
+			}
+		case <-ended:
+			select {
+			case <-ok:
+				return nil
+			case err := <-failed:
+				return failure(err)
+			default:
+				return failure(nats.ErrConnectionClosed)
 			}
 		case <-signal:
 			signal = w.client.refusalSignal()

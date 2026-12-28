@@ -324,6 +324,7 @@ go_test(
         "window_facts_test.go",
         "window_file_choose_test.go",
         "window_github_readiness_fence_test.go",
+        "window_github_readiness_lifetime_test.go",
         "window_github_readiness_scale_test.go",
         "window_github_readiness_test.go",
         "window_group_evidence_test.go",

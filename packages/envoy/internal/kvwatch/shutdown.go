@@ -15,6 +15,9 @@ import (
 )
 
 func (w *Watcher) Stop() {
+	if w.halted != nil {
+		w.halted()
+	}
 	w.mu.Lock()
 	w.stopped = true
 	if w.watcher != nil {
@@ -45,52 +48,71 @@ func (w *Watcher) end(ctx context.Context) {
 		w.idle = idle
 	}
 	w.mu.Unlock()
-	var gaveUp error
+	finished := true
 	if idle != nil {
-		if _, finished := takeWithin(ctx, idle); !finished {
-			gaveUp = context.Cause(ctx)
-			w.logUnfinished(w.name+" watcher end found a watch still starting", gaveUp)
-		}
+		finished = w.awaitReturn(ctx, idle, " watcher end found a watch or its callback still running")
 	}
 	w.mu.Lock()
 	retired := w.retired
 	w.retired = nil
-	stopping := make([]chan error, 0, len(w.stopping))
+	stops := make([]<-chan error, 0, len(retired)+len(w.stopping))
 	for _, done := range w.stopping {
-		stopping = append(stopping, done)
+		stops = append(stops, done)
 	}
 	w.stopping = nil
-	w.ended = true
-	w.endCause = gaveUp
 	w.mu.Unlock()
-	results := make(chan error, len(retired)+len(stopping))
 	for _, watcher := range retired {
-		go func() { results <- watcher.stop() }()
-	}
-	for _, done := range stopping {
-		go func() { results <- <-done }()
+		stops = append(stops, watcher.stopping())
 	}
 	stopped := 0
-	for range len(retired) + len(stopping) {
-		if err, returned := takeWithin(ctx, results); returned {
-			w.logEnd(err)
-			stopped++
-		} else {
-			w.logEnd(fmt.Errorf("delete its consumer: %w", context.Cause(ctx)))
+	for _, done := range stops {
+		if ctx.Err() == nil {
+			if err, returned := takeWithin(ctx, done); returned {
+				w.logEnd(err)
+				stopped++
+				continue
+			}
 		}
+		w.logEnd(fmt.Errorf("delete its consumer: %w", context.Cause(ctx)))
 	}
 	w.mu.RLock()
 	reading := w.confirmDone
 	w.mu.RUnlock()
-	readAnswered := true
-	if reading != nil {
-		if _, readAnswered = takeWithin(ctx, reading); !readAnswered {
-			w.logUnfinished(w.name+" watcher end found a read of its bucket's stream still in flight", context.Cause(ctx))
-		}
+	if reading != nil && !w.awaitReturn(ctx, reading, " watcher end found a read of its bucket's stream still in flight") {
+		finished = false
 	}
-	if gaveUp == nil && readAnswered && stopped == len(retired)+len(stopping) {
+	if finished && stopped == len(stops) {
 		w.logger().Info(w.name+" watcher ended", slog.String("bucket", w.bucket), slog.Int("stopped", stopped))
 	}
+}
+
+func (w *Watcher) awaitReturn(ctx context.Context, returned <-chan struct{}, unfinished string) bool {
+	if _, taken := takeWithin(ctx, returned); taken {
+		return true
+	}
+	w.logUnfinished(w.name+unfinished, context.Cause(ctx))
+	<-returned
+	return false
+}
+
+func (w *Watcher) haltContext() context.Context {
+	if w.halt == nil {
+		return context.Background()
+	}
+	return w.halt
+}
+
+func (w *Watcher) retireStopped(sub *subscription) bool {
+	w.mu.Lock()
+	stopped := w.stopped
+	if stopped {
+		w.retired = append(w.retired, sub)
+	}
+	w.mu.Unlock()
+	if stopped {
+		sub.discard()
+	}
+	return stopped
 }
 
 func takeWithin[T any](ctx context.Context, c <-chan T) (T, bool) {
@@ -119,13 +141,6 @@ func lostConnection(err error) bool {
 	return errors.Is(err, bus.ErrConnectionLost) || errors.Is(err, bus.ErrRequestLostWithConnection) ||
 		errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrDisconnected) ||
 		errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrReconnectBufExceeded)
-}
-
-func lateStop(err, endCause error) error {
-	if err == nil || !lostConnection(endCause) || errors.Is(err, nats.ErrConsumerNotFound) {
-		return err
-	}
-	return fmt.Errorf("%w: %w", endCause, err)
 }
 
 func (w *Watcher) logEnd(err error) {
@@ -166,32 +181,54 @@ type subscription struct {
 	cancel  context.CancelFunc
 }
 
+func (s *subscription) stopAside(ctx context.Context, stopped func(error)) bool {
+	return bus.GoOnConnection(ctx, s.watcher.Conn(), func(retained context.Context) {
+		err := s.watcher.StopWithin(retained)
+		s.cancel()
+		stopped(err)
+	})
+}
+
+func (s *subscription) stopping() <-chan error {
+	stopped := make(chan error, 1)
+	if !s.stopAside(context.Background(), func(err error) { stopped <- err }) {
+		s.cancel()
+		stopped <- nats.ErrConnectionClosed
+	}
+	return stopped
+}
+
 func (s *subscription) stop() error {
-	err := s.watcher.Stop()
-	s.cancel()
-	return err
+	return <-s.stopping()
 }
 
 func (s *subscription) discard() {
-	bus.DrainWatcher(s.watcher)
-	s.cancel()
+	if !bus.GoOnConnection(context.Background(), s.watcher.Conn(), func(context.Context) {
+		bus.DrainWatcher(s.watcher)
+		s.cancel()
+	}) {
+		s.cancel()
+	}
 }
 
 func (s *subscription) retireWithin(run context.Context, after AfterFunc) {
 	stopped := make(chan struct{})
-	go s.drainWithin(after, stopped)
+	if !bus.GoOnConnection(context.Background(), s.watcher.Conn(), func(retained context.Context) { s.drainWithin(retained, after, stopped) }) {
+		s.cancel()
+		return
+	}
 	select {
 	case <-stopped:
 	case <-run.Done():
 	}
 }
 
-func (s *subscription) drainWithin(after AfterFunc, stopped chan<- struct{}) {
+func (s *subscription) drainWithin(ctx context.Context, after AfterFunc, stopped chan<- struct{}) {
 	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_ = s.stop()
-	}()
+	if !s.stopAside(ctx, func(error) { close(done) }) {
+		s.cancel()
+		close(done)
+	}
 	drainAfterStop(s.watcher.Updates(), done, after, stopped)
 }
 
