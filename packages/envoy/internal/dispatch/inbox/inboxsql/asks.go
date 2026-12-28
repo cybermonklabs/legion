@@ -229,6 +229,7 @@ var InboxOpenAsk = AskOpenOf("a") + `
 func InboxListedAsks(project, viewer string) string {
 	return InboxOpenAsk + `
 		  and (` + project + ` = '' or ` + AskOwnerProject + ` = ` + project + `)
+		  and ` + AskDocumentExists + `
 		  and ` + InboxAskVisible(viewer)
 }
 
@@ -237,6 +238,10 @@ func InboxListedAsks(project, viewer string) string {
 func InboxAskVisible(viewer string) string {
 	return "((a.issue_key is null or i.key is not null) and (" + access.ViewerFlag(viewer, "all") + " or (" + access.StoredRowReadable("asks", "a", viewer) + ")))"
 }
+
+// AskDocumentExists needs the document of the ask aliased a, joined as ar, where the ask stands on one: at a cut an ask
+// can stand before its document. Whoever may read an ask may read its document too, so a policy keeps no ask out here.
+const AskDocumentExists = `(a.artifact_id is null or ar.id is not null)`
 
 // ThreadVisible limits a stored thread to projects the viewer can read. Use the project of the
 // thread itself for reads and for read or dismissal selectors.
