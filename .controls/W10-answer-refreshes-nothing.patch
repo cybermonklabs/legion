@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/api/event-refresh.ts b/packages/dispatch/web/src/api/event-refresh.ts
+index 45a63979396..1cebc50efb7 100644
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -1358,7 +1358,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
+       if (queryKey === undefined) {
+         throw new Error("issue-less message event is missing its session target");
+       }
+-      targets.push({ queryKey });
++      if (event.type !== "message.answered") targets.push({ queryKey });
+     }
+     targets.push({ queryKey: ["broadcast"] });
+     if (event.type === "message.answered") {

@@ -1,0 +1,24 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index d7b1830033..9d62e1e0f1 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -308,7 +308,18 @@ export function RetiredContext({
+   hold: (target: HTMLElement) => (() => void) | undefined;
+   item: string;
+ }): ReactNode {
+-  const text = useQuery(artifactTextWithBlocksQuery(artifactId));
++  const text = useQuery({
++    queryFn: async () => {
++      const stored = await api.getArtifact(artifactId);
++      const latest = stored.versions?.at(-1)?.number ?? 1;
++      const response = await fetch(
++        `/api/v1/artifacts/${artifactId}/versions/${latest}?blocks=true`,
++        { headers: { "Dispatch-Asks": "1", "Dispatch-Trees": "1" } }
++      );
++      return (await response.json()) as Awaited<ReturnType<typeof api.getArtifactTextWithBlocks>>;
++    },
++    queryKey: ["artifact", artifactId, "text", "blocks"],
++  });
+   const root = useRef<HTMLDivElement>(null);
+   const [slots, setSlots] = useState<
+     | { readonly footer: HTMLElement; readonly header: HTMLElement }

@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1326,7 +1326,7 @@
+   // only its readiness says whether the question takes the base's fall-back or completes as a
+   // retired one with no room, so neither that fall-back nor a result comes before it.
+   const fallsBack =
+-    !retired && !unreadable && !earlyReadsOut && (failed || (hasThread && blockFound === false));
++    !retired && !unreadable && !earlyReadsOut && hasThread && blockFound === false;
+   // Where the column stood as the fall-back's first render began: its commit takes the document
+   // away, and the browser has clamped the column to what is left before any effect can read it.
+   const fallFrom = useRef<{ readonly item: string; readonly top: number } | undefined>(undefined);

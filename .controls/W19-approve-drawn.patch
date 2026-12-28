@@ -1,0 +1,33 @@
+--- a/packages/dispatch/web/src/features/doc/AskBlockFooter.tsx
++++ b/packages/dispatch/web/src/features/doc/AskBlockFooter.tsx
+@@ -117,16 +117,20 @@
+         );
+       case "card":
+         return (
+-          <AskCard
+-            ask={choice.ask}
+-            frame="block"
+-            markRead
+-            onAnswered={onAnswered}
+-            owner={owner}
+-            thread="collapsed"
+-            sourceRetired={sourceRetired}
+-            variant="compact"
+-          />
++          <>
++            <AskCard
++              ask={choice.ask}
++              frame="block"
++              markRead
++              onAnswered={onAnswered}
++              owner={owner}
++              thread="collapsed"
++              sourceRetired={sourceRetired}
++              variant="compact"
++            />
++            {/* A built control: approval offered wherever the question can be answered. */}
++            <button type="button">Approve</button>
++          </>
+         );
+       case "resolution":
+         return (

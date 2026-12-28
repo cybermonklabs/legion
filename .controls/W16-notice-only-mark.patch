@@ -1,0 +1,28 @@
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index a9255fb54ff..c4e17d2527d 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1072,6 +1072,13 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+       </div>
+     );
+   };
++  // A built control: the retired footer comes 1 s after the notice draws.
++  const [footerShownFor, setFooterShownFor] = useState<string | undefined>(undefined);
++  useEffect(() => {
++    if (!retired) return;
++    const timer = window.setTimeout(() => setFooterShownFor(item), 1_000);
++    return () => window.clearTimeout(timer);
++  }, [item, retired]);
+   const drawsDocument =
+     thread === undefined
+       ? (!failed || earlyReadsOut) && !unreadable && (builds || decisionFooter === undefined)
+@@ -1080,7 +1087,8 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+     decision === undefined ||
+     decisionAsk === undefined ||
+     decisionFooter === undefined ||
+-    decisionBlock === undefined ? undefined : (
++    decisionBlock === undefined ||
++    (retired && footerShownFor !== item) ? undefined : (
+       <AskBlockFooter
+         ask={footerAsk}
+         choice={decisionFooter}

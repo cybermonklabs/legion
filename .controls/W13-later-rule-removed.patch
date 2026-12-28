@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-thread-parity-judge.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-thread-parity-judge.ts
+@@ -239,7 +239,7 @@
+ 
+ const LATER: Cell = { outcome: "later", cap: false };
+ const NOT_LATER: Cell = { outcome: "not later", cap: false };
+-const LATER_CAPPED: Cell = { outcome: "later", cap: true };
++const LATER_CAPPED: Cell = { outcome: "excluded", cap: true };
+ const EXCLUDED: Cell = { outcome: "excluded", cap: true };
+ const FAIL: Cell = { outcome: "fail", cap: false };
+ const HARNESS: Cell = { outcome: "no pass", cap: false, step: "harness" };

@@ -1,0 +1,14 @@
+diff --git a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+index 75a257c5f36..d02c7b0d2c4 100644
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -528,8 +528,7 @@ function readinessOf(
+         atMark.turns.length + atMark.folded === thread.length));
+   if (!complete) return "mark before the complete result";
+   if (endedOn === null) return "no kept ending entry";
+-  if (endedOn.holder !== null) return "ready";
+-  return endedOn.header ? "mark ended on a header" : "mark ended on an untimed element";
++  return "ready";
+ }
+ 
+ const QUOTED_WORDS = 60;

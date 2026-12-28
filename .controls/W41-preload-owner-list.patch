@@ -1,0 +1,34 @@
+diff --git a/packages/dispatch/web/src/features/inbox/Inbox.tsx b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+index ca7bd5cd173..77554274fb8 100644
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -15,6 +15,7 @@ import {
+   useSyncExternalStore,
+ } from "react";
+ import { flushSync } from "react-dom";
++import { api } from "../../api/client";
+ import {
+   askThreadQuery,
+   inboxQuery,
+@@ -5248,6 +5249,21 @@ function InboxBody({
+     <>
+       {headerLineOf(mode === "reading" && selectedRow !== undefined)}
+       {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
++      <OwnerListPreload row={selectedRow?.row} />
+     </>
+   );
+ }
++
++/** The W41 preload control: once the list has settled a second on a selected comment row, the
++ *  page reads that row's issue's whole comment list, an owner-wide read before the next press. */
++function OwnerListPreload({ row }: { row: InboxListRow | undefined }): null {
++  const key = row?.kind === "thread" && row.thread.kind === "comment" ? row.thread.issue?.key : undefined;
++  useEffect(() => {
++    if (key === undefined) return;
++    const timer = setTimeout(() => {
++      api.listComments(key).catch(() => undefined);
++    }, 1_000);
++    return () => clearTimeout(timer);
++  }, [key]);
++  return null;
++}

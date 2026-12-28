@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/decision-readiness.ts
++++ b/packages/dispatch/web/src/features/inbox/decision-readiness.ts
+@@ -31,8 +31,6 @@
+     },
+     queryKey: [
+       "block-readiness",
+-      artifactId,
+-      blockId,
+       compiledBlockSchema.version,
+       compiledSchemaCreatable,
+     ],

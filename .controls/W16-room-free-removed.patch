@@ -1,0 +1,18 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index 6a779a33014..84d036008b3 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -456,12 +456,7 @@ export function useEarlyDecisionReads({
+   useEffect(() => {
+     if (asksAgain) void readAskAgain({ cancelRefetch: false });
+   }, [asksAgain, readAskAgain]);
+-  const roomFree =
+-    decision !== undefined &&
+-    readinessAnswer !== undefined &&
+-    (retirementOf(readinessAnswer) === "writable" ||
+-      retirementOf(readinessAnswer) === "read_only") &&
+-    readinessNode(readinessAnswer) !== undefined;
++  const roomFree = false;
+   return { decisionAsk, readiness, readinessAnswer, roomFree };
+ }
+ 

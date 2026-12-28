@@ -1,0 +1,37 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index 6a779a33014..77ad76e8e0d 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -60,8 +60,30 @@ function earlyDecisionOf(
+   { ask, artifactId, blockId }: { ask: Ask; artifactId: string; blockId: string }
+ ): EarlyDecision {
+   if (readiness === undefined) {
+-    if (!failed || retiredOnFailure === undefined) return { kind: "waiting" };
+-    return { kind: retiredOnFailure ? "unreadable" : "ended" };
++    if (failed && retiredOnFailure !== undefined) {
++      return { kind: retiredOnFailure ? "unreadable" : "ended" };
++    }
++    if (!ownerRead) return { kind: "waiting" };
++    return {
++      facts: {
++        answerText: ask.answer?.text ?? "",
++        answeredAt: undefined,
++        answeredBy: "",
++        blockId,
++        copiedFrom: undefined,
++        malformedReason: undefined,
++        multiple: false,
++        options: ask.options ?? [],
++        question: ask.question,
++        selected: ask.answer?.selected ?? [],
++        state: ask.state,
++        urgency: "med",
++      },
++      kind: "ready",
++      readOnly: isClosed,
++      retired: false,
++      rowResolution: isClosed,
++    };
+   }
+   const retirement = retirementOf(readiness);
+   if (readiness.admission.state === "refused" && retirement === undefined) return { kind: "ended" };

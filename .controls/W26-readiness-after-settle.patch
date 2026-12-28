@@ -1,0 +1,46 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index 6a779a33014..4b36cfc4fa2 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -36,6 +36,7 @@ import { hasPendingAskThreadInvalidation } from "./ask-thread-freshness";
+ import { decisionReadinessQuery, readinessNode, retirementOf } from "./decision-readiness";
+ import { footerReleases, moveThreadHost, ThreadHost } from "./early-thread";
+ import type { InboxOpenTiming } from "./inbox-open-timing";
++import { useSettledOnDocument } from "./PaneDocument";
+ import { blockElement, sectionHeadingId } from "./pane-geometry";
+ 
+ export interface PaneDecision {
+@@ -415,9 +416,10 @@ export function useEarlyDecisionReads({
+   formUndrawn: boolean;
+   item: string;
+ }) {
++  const readinessSettled = useSettledOnDocument(artifactId);
+   const readiness = useQuery({
+     ...decisionReadinessQuery(artifactId, blockId),
+-    enabled: decision !== undefined,
++    enabled: decision !== undefined && readinessSettled,
+   });
+   const askThread = useQuery({
+     ...askThreadQuery(decision?.ask.id ?? item),
+diff --git a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+index 7d4e734c1dd..ac87e26effc 100644
+--- a/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-row-reads.ts
+@@ -153,17 +153,6 @@ function startDecisionDocumentReads(
+ ): void {
+   const issueKey = ask.issue_key;
+   if (issueKey !== null) startPressRead(client, issueQuery(issueKey, false, { cancelable: true }));
+-  let queryHash: string;
+-  const options = client.defaultQueryOptions(
+-    decisionReadinessQuery(ask.block_artifact.id, ask.block_id, (request) =>
+-      readInboxOpen(client, open, queryHash, true, request)
+-    )
+-  );
+-  queryHash = options.queryHash;
+-  if (open?.isCurrent() && !open.press.marked) {
+-    open.readiness = { hash: queryHash, route: DISPATCH_TIMING_GET_ROUTES.readiness };
+-  }
+-  startPressRead(client, options);
+ }
+ 
+ function rowReadKey(row: InboxListRow | undefined): QueryKey | undefined {

@@ -1,0 +1,34 @@
+diff --git a/packages/dispatch/web/src/features/inbox/early-decision.tsx b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+index 6a779a33014..ff0752211be 100644
+--- a/packages/dispatch/web/src/features/inbox/early-decision.tsx
++++ b/packages/dispatch/web/src/features/inbox/early-decision.tsx
+@@ -235,21 +235,14 @@ export function RetiredContext({
+     const answer = text.data;
+     if (element === null || engine === undefined || answer === undefined) return;
+     const tree = answer.markdown_tree as DocumentJSON | undefined;
+-    let drawn: DocumentFragment | undefined;
+-    try {
+-      drawn =
+-        tree === undefined
+-          ? undefined
+-          : engine.drawDisplayTree(tree, {
+-              blockIds: answer.blocks?.map((block) => block.id),
+-              schema: engine.schema,
+-              serializer: engine.serializer,
+-            });
+-    } catch {
+-      element.replaceChildren();
+-      setSlots("undrawable");
+-      return;
+-    }
++    const drawn =
++      tree === undefined
++        ? undefined
++        : engine.drawDisplayTree(tree, {
++            blockIds: answer.blocks?.map((block) => block.id),
++            schema: engine.schema,
++            serializer: engine.serializer,
++          });
+     element.replaceChildren(...(drawn === undefined ? [] : [drawn]));
+     const block = blockElement(element, blockId);
+     const headerSlot = block?.querySelector<HTMLElement>("[data-dispatch-ask-header]") ?? null;

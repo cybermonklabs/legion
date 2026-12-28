@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/shell/useDwell.ts
++++ b/packages/dispatch/web/src/features/shell/useDwell.ts
+@@ -153,8 +153,6 @@
+     };
+     const onEntry = (entry: IntersectionObserverEntry) => {
+       if (!readable(entry)) {
+-        visible.delete(entry.target);
+-        cancel(entry.target);
+         return;
+       }
+       visible.add(entry.target);

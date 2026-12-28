@@ -1,0 +1,42 @@
+diff --git a/packages/dispatch/web/src/features/doc/ProofDocument.tsx b/packages/dispatch/web/src/features/doc/ProofDocument.tsx
+index 349b6da5cef..b9bf8a6e45d 100644
+--- a/packages/dispatch/web/src/features/doc/ProofDocument.tsx
++++ b/packages/dispatch/web/src/features/doc/ProofDocument.tsx
+@@ -1086,6 +1086,10 @@ export function ProofDocument({
+               if (mounted && currentSync === sync && status === "offline" && !sync.synced) {
+                 setSyncGivenUp(true);
+               }
++              // A built control: a lost connection is reported to the pane as its document's failure.
++              if (mounted && currentSync === sync && status === "offline") {
++                onUnavailableRef.current?.("The room closed.");
++              }
+             },
+             onPending: (state) => {
+               if (mounted) {
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index a9255fb54ff..bb15d94252f 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -760,7 +760,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+       setReadingItem((current) => (current === item ? undefined : current));
+     };
+   }, [earlyReadsOut, item]);
+-  const retired = earlyForm?.kind === "ready" && earlyForm.retired;
++  const retired = (earlyForm?.kind === "ready" && earlyForm.retired) || failed;
+   const unreadable = earlyForm?.kind === "unreadable";
+   const fresh = keptFooter === undefined && earlyItem !== item && lateItem !== item;
+   if (decision !== undefined && blockFound === true && fresh) {
+diff --git a/packages/proof-editor/src/transport.ts b/packages/proof-editor/src/transport.ts
+index 6cc1ef6cfda..846be1f4624 100644
+--- a/packages/proof-editor/src/transport.ts
++++ b/packages/proof-editor/src/transport.ts
+@@ -239,6 +239,9 @@ export function createDocumentConnection({
+       } else if (event.code === DOCUMENT_DELETED_CLOSE_CODE) {
+         provider.disconnect();
+         callbacks.onDeletedSinceOpened();
++      } else {
++        // A built control: every other close is reported to the host as the connection lost.
++        callbacks.onStatus("offline");
+       }
+     },
+     onMessage: ({ event }) => {
