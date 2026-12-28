@@ -5515,6 +5515,7 @@ read, so those metric columns stay empty.
   tells you to build the binary first or unset the variable to build it on the worker.
   `up` also refuses a `LOADTEST_CLUSTER_LOADGEN` whose `oidc-mint -h` lists no
   `-sub <subject>=<file>` (Dispatch's identity at the copy's listener, below), as it refuses a built one.
+  `up` does not check the flags of its `seed-finish`: one whose `seed-finish -h` lists `-boot-fills` makes `cluster.sh seed` fail after everything else is written (Before and after across commits, above).
   `LOADTEST_CLUSTER_CHECKER` must be built from the tree the checker would be built from (The
   stored-order check, below); `state.json`'s `stored_order` records `prebuilt: true`, since the
   caller vouches for that tree. `redeploy` with `LOADTEST_CLUSTER_CHECKER` set installs that file

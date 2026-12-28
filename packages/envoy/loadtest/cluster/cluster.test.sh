@@ -1994,6 +1994,12 @@ part_units() {
   accepts 'a replay of a current build' "$replay_actions" replay_step current
   databases=dispatch
   accepts 'a current build on a restored replay seed' "$restore_actions"$'\nchecked' restored_prepare
+  seed_ledger=$creator_gap
+  run_guarded restored_prepare
+  ((ISOLATED_RC != 0)) || fail 'replay-prepare took a restored seed that lacks a creator the build holds'
+  [ "$(<"$local_trace")" = "$restore_actions" ] || fail "replay-prepare went on after it refused a restored seed: $(<"$local_trace")"
+  grep -qF 20261101182501 "$RUN_DIR/error" || fail "replay-prepare's refusal of a restored seed does not name the creator it lacks: $(<"$RUN_DIR/error")"
+  seed_ledger=$current_ledger
   databases='dispatch_seed dispatch_replay'
   replay_prepared
 

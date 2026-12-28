@@ -344,6 +344,13 @@ case_replay_reuse() (
   }
 
   : >"$dbs/$REPLAY_SEED_DB"
+  local full_ledger=$fixture_ledger
+  fixture_ledger='[114]'
+  if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail 'replay-prepare skipped the ledger of the restored seed'; fi
+  { grep -qF "$REPLAY_SEED_DB" "$ROOT/notes" && grep -qF 20261101182501 "$ROOT/notes"; } ||
+    fail "replay-prepare's refusal does not name the restored seed and the creator it lacks: $(<"$ROOT/notes")"
+  expect_trace ''
+  fixture_ledger=$full_ledger
   cmd_replay_prepare
   jq -e --argjson v "$fixture_migration" '.seed_dump_sha256 == "fake-dump" and .migration_before == $v' "$prepared" >/dev/null ||
     fail "replay-prepare did not record the seed at the migration its database holds: $(<"$prepared")"
@@ -352,7 +359,6 @@ case_replay_reuse() (
   : >"$trace"
   cmd_replay_prepare
   expect_trace ''
-  local full_ledger=$fixture_ledger
   fixture_ledger='[114]'
   if (cmd_replay_prepare) 2>"$ROOT/notes"; then fail 'cached replay-prepare skipped the actual template ledger'; fi
   expect_trace ''
