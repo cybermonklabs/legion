@@ -107,6 +107,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   let noting: PromiseWithResolvers<void> | undefined
   let pointing: Promise<void> | undefined
   const writing = new Map<string, Promise<void>>()
+  const writtenEvents = new Set<string>()
 
   const recordKey = (eventId: string): string =>
     `${CARD_KEY_PREFIX}${options.sessionId() ?? ""}:${eventId}`
@@ -308,19 +309,20 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
           // When the server has checked the JSONL and confirmed this event is
           // absent, any store entry is stale (kill between in-memory accept
           // and JSONL flush).  Clear it so writeMessage actually appends.
-          // But only when no prior in-flight write for this event completed
-          // in this session — if behind was set, the store entry is from an
-          // earlier call in the same session and is not stale.
+          // But only when this session has never written this event — once
+          // written, the store entry is from this session and is valid even
+          // though the writing map may have already cleaned up.
           if (
             recorded !== undefined &&
             args.serverVerifiedAbsent === true &&
-            behind === undefined
+            !writtenEvents.has(eventId)
           ) {
             await engine.storeDelete(recordKey(eventId)).catch(() => undefined)
             recorded = undefined
           }
           written = recorded ?? (await writeMessage(engine, args))
           if (recorded === undefined && written.deny === undefined) {
+            writtenEvents.add(eventId)
             await remember(engine, eventId, written)
           }
         } catch (error) {

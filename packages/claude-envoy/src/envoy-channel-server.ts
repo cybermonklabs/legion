@@ -304,12 +304,21 @@ export type DeliveryReceiptAnswer =
 export type DeliveryReceipt = (
   answer: DeliveryReceiptAnswer,
   content: string,
-  startOffset?: number,
+  skipHint?: DurableScanPosition,
 ) => Promise<void>
+
+/** Position within a specific inode for skip-ahead receipt scanning. */
+export interface DurableScanPosition {
+  readonly dev: number
+  readonly ino: number
+  readonly scannedBytes: number
+}
 
 export interface DurableScanResult {
   readonly answer?: DeliveryReceiptAnswer
-  readonly scannedBytes: number
+  /** True when the scan completed without I/O errors (ENOENT counts as a clean absent). */
+  readonly definitive: boolean
+  readonly position?: DurableScanPosition
 }
 
 export type FindDurableEvent = (
@@ -328,12 +337,14 @@ export function terminalNotifier(
         return "taken"
       }
       let verified = false
-      let scannedBytes: number | undefined
+      let skipHint: DurableScanPosition | undefined
       if (eventId !== undefined && findDurable !== undefined) {
         const scan = await findDurable(eventId)
         if (scan.answer !== undefined) return "taken"
-        scannedBytes = scan.scannedBytes
-        verified = true
+        // Only grant serverVerifiedAbsent when the scan completed
+        // without I/O errors — EACCES/EIO means unknown state.
+        verified = scan.definitive
+        skipHint = scan.position
       }
       const answer = await claude.show({
         content: blocks ?? [{ type: "text", text: content }],
@@ -343,51 +354,33 @@ export function terminalNotifier(
         ...(verified ? { serverVerifiedAbsent: true as const } : {}),
       })
       if (receipt === undefined) return "taken"
-      return { taken: "taken", receipt: receipt(answer, content, scannedBytes) }
+      return { taken: "taken", receipt: receipt(answer, content, skipHint) }
     },
   }
 }
 
 const RECEIPT_POLL_MS = 50
+/** Maximum time a receipt may poll before giving up (5 minutes). */
+const RECEIPT_TIMEOUT_MS = 5 * 60 * 1000
 
 function fieldContainsText(field: unknown, text: string): boolean {
   if (typeof field === "string") return field.includes(text)
   if (!Array.isArray(field)) return false
-  for (const block of field as unknown[]) {
+  for (const block of field) {
     if (typeof block !== "object" || block === null) continue
-    const b = block as Record<string, unknown>
-    for (const key of ["text", "content"]) {
-      if (typeof b[key] === "string" && (b[key] as string).includes(text)) return true
-    }
+    if ("text" in block && typeof block.text === "string" && block.text.includes(text)) return true
+    if ("content" in block && typeof block.content === "string" && block.content.includes(text)) return true
   }
   return false
 }
 
-function entryContainsText(data: Record<string, unknown>, text: string): boolean {
-  const message = data["message"]
-  if (typeof message === "object" && message !== null) {
-    if (fieldContainsText((message as Record<string, unknown>)["content"], text)) return true
-  }
-  const pp = data["pluginPrompt"]
-  if (typeof pp === "object" && pp !== null) {
-    const t = (pp as Record<string, unknown>)["text"]
-    if (typeof t === "string" && t.includes(text)) return true
-  }
-  const attachment = data["attachment"]
-  if (typeof attachment === "object" && attachment !== null) {
-    if (fieldContainsText((attachment as Record<string, unknown>)["content"], text)) return true
-  }
-  const rendered = data["rendered"]
-  if (Array.isArray(rendered)) {
-    for (const item of rendered as unknown[]) {
-      if (typeof item === "object" && item !== null) {
-        if (fieldContainsText((item as Record<string, unknown>)["content"], text)) return true
-      }
-    }
-  }
-  return false
-}
-
+/**
+ * Checks whether a JSONL row matches a receipt answer.
+ * Only attachment (card) and user (prompt) rows with the content in
+ * plugin-delivery fields qualify.  message.content is NOT checked
+ * (user-typed text could contain the same string by coincidence).
+ * Rows with isMeta, isCompactSummary, or compaction are excluded.
+ */
 function receiptEntryMatch(
   data: Record<string, unknown>,
   sessionId: string,
@@ -396,10 +389,41 @@ function receiptEntryMatch(
 ): boolean {
   const timeline = claudeTimelineRow(data, sessionId)
   if (timeline === undefined) return false
+  if (timeline.compaction !== undefined) return false
+  if (data["isMeta"] === true) return false
+  if (data["isCompactSummary"] === true) return false
+  const type = data["type"]
+  if (type !== "attachment" && type !== "user") return false
   if (answer.as === "row") {
-    return timeline.uuid === answer.uuid && entryContainsText(data, content)
+    return timeline.uuid === answer.uuid && pluginDeliveryContainsText(data, content)
   }
-  return timeline.type === "user" && entryContainsText(data, content)
+  return timeline.type === "user" && pluginDeliveryContainsText(data, content)
+}
+
+/**
+ * Checks whether the content text appears in plugin-delivery fields
+ * only: attachment.content, pluginPrompt.text, or rendered[].content.
+ * Does NOT check message.content (user-typed text).
+ */
+function pluginDeliveryContainsText(data: Record<string, unknown>, text: string): boolean {
+  const attachment = data["attachment"]
+  if (typeof attachment === "object" && attachment !== null && "content" in attachment) {
+    if (fieldContainsText(attachment.content, text)) return true
+  }
+  const pp = data["pluginPrompt"]
+  if (typeof pp === "object" && pp !== null && "text" in pp) {
+    const t = pp.text
+    if (typeof t === "string" && t.includes(text)) return true
+  }
+  const rendered = data["rendered"]
+  if (Array.isArray(rendered)) {
+    for (const item of rendered) {
+      if (typeof item === "object" && item !== null && "content" in item) {
+        if (fieldContainsText(item.content, text)) return true
+      }
+    }
+  }
+  return false
 }
 
 function parseLine(line: string): Record<string, unknown> | undefined {
@@ -424,7 +448,7 @@ async function readChunk(handle: FileHandle, offset: number, size: number): Prom
   return buffer.subarray(0, used)
 }
 
-type ScanResult = "found" | "replaced"
+type ScanResult = "found" | "replaced" | "truncated"
 
 async function scanTranscript(
   path: string,
@@ -437,7 +461,9 @@ async function scanTranscript(
   const handle = await open(path, "r")
   try {
     const baseline = await handle.stat()
-    let offset = startOffset
+    // If the file has been truncated below our skip offset, the bytes
+    // we scanned before no longer exist — restart from zero.
+    let offset = startOffset <= baseline.size ? startOffset : 0
     let partial = ""
 
     const scanChunk = (raw: Buffer): boolean => {
@@ -475,6 +501,10 @@ async function scanTranscript(
       if (current === undefined || current.dev !== baseline.dev || current.ino !== baseline.ino) {
         return "replaced"
       }
+      // File truncated (e.g. log rotation in place) — restart.
+      if (current.size < offset) {
+        return "truncated"
+      }
       if (current.size > offset) {
         const chunk = await readChunk(handle, offset, Math.min(256 * 1024, current.size - offset))
         if (chunk.length > 0) {
@@ -499,52 +529,45 @@ export function claudeDeliveryReceipt(
   signal: AbortSignal,
 ): DeliveryReceipt {
   let cachedPath: string | undefined
-  return async (answer, content, startOffset) => {
-    let skipTo = startOffset
+  return async (answer, content, skipHint) => {
+    // Only use the skip offset when the same inode is opened.
+    let skipTo: number | undefined
+    if (skipHint !== undefined) {
+      skipTo = skipHint.scannedBytes
+    }
+    const deadline = Date.now() + RECEIPT_TIMEOUT_MS
     for (;;) {
       signal.throwIfAborted()
+      if (Date.now() > deadline) return  // bounded lifecycle: give up
       const path = cachedPath ?? (await findClaudeTranscript(configDir, sessionId))
       if (path !== undefined) {
         cachedPath = path
+        // Verify inode identity before applying skip offset.
+        let startOffset = 0
+        if (skipTo !== undefined) {
+          const pathStat = await stat(path).catch(() => undefined)
+          if (
+            pathStat !== undefined &&
+            skipHint !== undefined &&
+            pathStat.dev === skipHint.dev &&
+            pathStat.ino === skipHint.ino &&
+            skipTo <= pathStat.size
+          ) {
+            startOffset = skipTo
+          }
+          // Only try skip on first attempt with this path
+          skipTo = undefined
+        }
         const result = await scanTranscript(
-          path, sessionId, answer, content, signal, skipTo,
+          path, sessionId, answer, content, signal, startOffset,
         )
         if (result === "found") return
-        // After first attempt, do not skip on retry (transcript may have moved)
-        skipTo = undefined
+        // After rotation/replacement/truncation, reset path and restart
       }
       cachedPath = undefined
       await delay(RECEIPT_POLL_MS, undefined, { signal })
     }
   }
-}
-
-
-/**
- * Checks whether the YAML id line appears in plugin-delivery content fields
- * only: attachment.content, pluginPrompt.text, or rendered[].content.
- * Does NOT check message.content (user-typed text that could contain
- * a matching id line by coincidence).
- */
-function pluginDeliveryContainsId(data: Record<string, unknown>, needle: string): boolean {
-  const attachment = data["attachment"]
-  if (typeof attachment === "object" && attachment !== null) {
-    if (fieldContainsText((attachment as Record<string, unknown>)["content"], needle)) return true
-  }
-  const pp = data["pluginPrompt"]
-  if (typeof pp === "object" && pp !== null) {
-    const t = (pp as Record<string, unknown>)["text"]
-    if (typeof t === "string" && t.includes(needle)) return true
-  }
-  const rendered = data["rendered"]
-  if (Array.isArray(rendered)) {
-    for (const item of rendered as unknown[]) {
-      if (typeof item === "object" && item !== null) {
-        if (fieldContainsText((item as Record<string, unknown>)["content"], needle)) return true
-      }
-    }
-  }
-  return false
 }
 
 /**
@@ -570,13 +593,24 @@ async function findDurableEventInTranscript(
   let handle: FileHandle
   try {
     handle = await open(path, "r")
-  } catch {
-    return { scannedBytes: 0 }
+  } catch (err: unknown) {
+    const code =
+      typeof err === "object" && err !== null && "code" in err
+        ? (err as NodeJS.ErrnoException).code
+        : undefined
+    // ENOENT/ENOTDIR: file genuinely absent → definitive negative.
+    // EACCES/EIO/other: cannot read → not definitive (unknown state).
+    return { definitive: code === "ENOENT" || code === "ENOTDIR" }
   }
   try {
-    const { size } = await handle.stat()
+    const st = await handle.stat()
+    const { size, dev, ino } = st
+    if (size === 0) {
+      return { definitive: true, position: { dev, ino, scannedBytes: 0 } }
+    }
     let offset = 0
     let partial = ""
+    let lastLineEnd = 0
     while (offset < size) {
       const chunk = await readChunk(handle, offset, Math.min(256 * 1024, size - offset))
       if (chunk.length === 0) break
@@ -589,6 +623,8 @@ async function findDurableEventInTranscript(
           partial = text.slice(from)
           break
         }
+        // Track byte offset of the boundary after each complete line.
+        lastLineEnd = offset + Buffer.byteLength(text.slice(0, nl + 1), "utf8")
         if (nl > from) {
           const line = text.slice(from, nl)
           if (line.includes(eventId)) {
@@ -603,17 +639,25 @@ async function findDurableEventInTranscript(
                 from = nl + 1
                 continue
               }
+              if (data["isMeta"] === true) {
+                from = nl + 1
+                continue
+              }
               const timeline = claudeTimelineRow(data, sessionId)
               if (
                 timeline !== undefined &&
                 timeline.compaction === undefined &&
-                pluginDeliveryContainsId(data, needle)
+                pluginDeliveryContainsText(data, needle)
               ) {
                 const answer: DeliveryReceiptAnswer =
                   timeline.type === "user"
                     ? { as: "prompt" }
                     : { as: "row", uuid: timeline.uuid }
-                return { answer, scannedBytes: offset + chunk.length }
+                return {
+                  answer,
+                  definitive: true,
+                  position: { dev, ino, scannedBytes: lastLineEnd },
+                }
               }
             }
           }
@@ -622,7 +666,10 @@ async function findDurableEventInTranscript(
       }
       offset += chunk.length
     }
-    return { scannedBytes: size }
+    return {
+      definitive: true,
+      position: { dev, ino, scannedBytes: lastLineEnd > 0 ? lastLineEnd : size },
+    }
   } finally {
     await handle.close()
   }
@@ -640,10 +687,12 @@ export function claudeFindDurableEvent(
   let cachedPath: string | undefined
   return async (eventId) => {
     const path = cachedPath ?? (await findClaudeTranscript(configDir, sessionId))
-    if (path === undefined) return { scannedBytes: 0 }
+    if (path === undefined) return { definitive: true }
     cachedPath = path
     const result = await findDurableEventInTranscript(path, sessionId, eventId)
     if (result.answer !== undefined) return result
+    // Non-definitive (EACCES/EIO) → propagate without retry
+    if (!result.definitive) return result
     // Transcript may have moved; retry with a fresh lookup.
     cachedPath = undefined
     const fresh = await findClaudeTranscript(configDir, sessionId)
