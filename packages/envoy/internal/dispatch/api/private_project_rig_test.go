@@ -184,7 +184,7 @@ func TestAParentSubscriptionRespectsTheChildsProject(t *testing.T) {
 						eventID = item.EventID
 					}
 					if item.EventID != fmt.Sprintf("dispatch-%d", event.ID) || item.EventID != eventID || item.DedupeKey != item.EventID || item.Source != "dispatch" ||
-						event.IssueKey != issue || event.Project != brokerTestProject || event.Payload.ChildKey != child || event.Payload.To != row.status {
+						event.Type != kind || event.IssueKey != issue || event.Project != brokerTestProject || event.Payload.ChildKey != child || event.Payload.To != row.status {
 						t.Errorf("the copy on %s is event %s (dedupe key %s, source %s) carrying %s; want the one event of %s's %s from dispatch, project %s, naming the child %s with status %q",
 							subject, item.EventID, item.DedupeKey, item.Source, item.Payload, issue, kind, brokerTestProject, child, row.status)
 					}

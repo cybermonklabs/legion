@@ -1146,6 +1146,41 @@ func TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff(t *
 	})
 }
 
+// heldToTheGiveUp is a held clock that moves past every bound armed on it when the test gives up,
+// so a call that waits on one fails the test and does not hang the binary to its -timeout.
+func heldToTheGiveUp(t *testing.T) *clocktest.Fake {
+	t.Helper()
+	fake := clocktest.Held()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return fake
+	}
+	left := end.Sub(testwait.Now())
+	var mu sync.Mutex
+	done := false
+	move := time.AfterFunc(left, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if done {
+			return
+		}
+		armed := fake.Armed()
+		t.Errorf("the test gave up with its clock still held; the bounds armed on it: %v", armed)
+		target := fake.Now().Add(left + time.Minute)
+		if len(armed) > 0 && armed[len(armed)-1].After(target) {
+			target = armed[len(armed)-1]
+		}
+		fake.StartMove("the move of the held clock past every bound armed on it", target)
+	})
+	t.Cleanup(func() {
+		mu.Lock()
+		defer mu.Unlock()
+		done = true
+		move.Stop()
+	})
+	return fake
+}
+
 func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	t.Helper()
 	const sessionID = "s1"
@@ -1208,7 +1243,7 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	t.Cleanup(listener.Close)
 	t.Cleanup(unhold)
 	dispatch := &dispatchSendRig{url: listener.URL, database: migratedDispatchDatabase(t)}
-	accepts := clocktest.Held()
+	accepts := heldToTheGiveUp(t)
 	dispatch.dispatch = dispatch.dispatchMux(t, accepts, func(input *DepsInput) {
 		input.AgentPublisher, input.EnvoyAccountTokenFile = sends.Publisher(), testEnvoyAccountTokenFile(t, listener.URL)
 	})
@@ -1283,10 +1318,10 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 	if stored.EventID != envelopeID {
 		t.Fatalf("the listener enrolled the Send as envelope %s, want %s", stored.EventID, envelopeID)
 	}
-	if request.Source != "dispatch" || request.IdempotencyKey != message.ID+":steer" || request.Role != "" || request.ConnectedOnly ||
+	if request.Source != "dispatch" || request.Message != body || request.IdempotencyKey != message.ID+":steer" || request.Role != "" || request.ConnectedOnly ||
 		*request.DirectSend != (listenerwire.DirectSend{MessageID: message.ID, Attempt: 1}) {
-		t.Fatalf("Dispatch's Send is %+v with direct Send %+v, want one the listener takes a receipt for: from dispatch, under %s:steer, for no role, to a stopped session too, naming attempt 1 of %s",
-			request, *request.DirectSend, message.ID, message.ID)
+		t.Fatalf("Dispatch's Send is %+v with direct Send %+v, want one the listener takes a receipt for: from dispatch, saying %q, under %s:steer, for no role, to a stopped session too, naming attempt 1 of %s",
+			request, *request.DirectSend, body, message.ID, message.ID)
 	}
 	var frame struct {
 		Event struct {
@@ -1295,14 +1330,16 @@ func testDelayedDirectSend(t *testing.T, holdSettlement bool) {
 			} `json:"payload"`
 		} `json:"event"`
 		Delivery struct {
-			Attempt int `json:"attempt"`
+			Attempt int    `json:"attempt"`
+			Mode    string `json:"mode"`
 		} `json:"delivery"`
 	}
 	if err := json.Unmarshal([]byte(deref(request.Payload)), &frame); err != nil {
 		t.Fatalf("decode the payload of Dispatch's Send %s: %v", deref(request.Payload), err)
 	}
-	if frame.Event.Payload.ID != message.ID || frame.Delivery.Attempt != 1 {
-		t.Fatalf("Dispatch's Send names %s attempt %d, want %s attempt 1", frame.Event.Payload.ID, frame.Delivery.Attempt, message.ID)
+	if frame.Event.Payload.ID != message.ID || frame.Delivery.Attempt != 1 || frame.Delivery.Mode != "steer" {
+		t.Fatalf("Dispatch's Send names %s attempt %d in the mode %q, want %s attempt 1 in the mode steer",
+			frame.Event.Payload.ID, frame.Delivery.Attempt, frame.Delivery.Mode, message.ID)
 	}
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const token = "BCDEFGHIJKLMNOPQRSTUVWXYZ2"

@@ -9,6 +9,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -38,12 +40,15 @@ type DirectSend struct {
 }
 
 // StartDirectSends provisions a stream on the test's shared NATS server (testnats.URL) and reads
-// its id.
+// its id. Its client's bounds end at the test's give-up, so a slow machine cuts no record short.
 func StartDirectSends(t *testing.T) *DirectSends {
 	t.Helper()
 	url := testnats.URL(t)
 	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client := bustest.Client(t, url)
+	client := bustest.Client(t, url,
+		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+	)
 	streamID, err := client.StreamID(testwait.Context(t))
 	if err != nil {
 		t.Fatalf("read the stream's id: %v", err)
