@@ -17,6 +17,7 @@
 # Each line below is a module, the words that start an interpolating form it reaches, and raw where it
 # reaches a grammar that may read raw text. Run vendor/fetch-packages.sh in a checkout, then
 #   event-jobs audit-lean-packages <checkout>
+# Do so after each change to how the job reads a grammar too: these lines are that reading.
 Batteries raw
 Batteries.Classes.Cast
 Batteries.Classes.Order raw
@@ -127,9 +128,9 @@ Batteries.Data.String.Legacy
 Batteries.Data.String.Lemmas raw
 Batteries.Data.String.Matcher
 Batteries.Data.UInt raw
-Batteries.Data.UnionFind
-Batteries.Data.UnionFind.Basic
-Batteries.Data.UnionFind.Lemmas
+Batteries.Data.UnionFind raw
+Batteries.Data.UnionFind.Basic raw
+Batteries.Data.UnionFind.Lemmas raw
 Batteries.Data.Vector raw
 Batteries.Data.Vector.Basic raw
 Batteries.Data.Vector.Lemmas raw
@@ -201,7 +202,7 @@ Batteries.Tactic.PermuteGoals
 Batteries.Tactic.PrintDependents
 Batteries.Tactic.PrintOpaques
 Batteries.Tactic.PrintPrefix raw
-Batteries.Tactic.SeqFocus
+Batteries.Tactic.SeqFocus raw
 Batteries.Tactic.ShowUnused
 Batteries.Tactic.SqueezeScope
 Batteries.Tactic.Trans
@@ -275,7 +276,7 @@ BatteriesTest.print_opaques
 BatteriesTest.print_prefix raw
 BatteriesTest.register_label_attr raw
 BatteriesTest.rfl
-BatteriesTest.seq_focus
+BatteriesTest.seq_focus raw
 BatteriesTest.show_term
 BatteriesTest.show_unused
 BatteriesTest.simp_trace
@@ -285,7 +286,7 @@ BatteriesTest.theorem_wanted raw
 BatteriesTest.trans
 BatteriesTest.tryThis
 BatteriesTest.vector raw
-BatteriesTest.where
+BatteriesTest.where raw
 CheckImports
 DumpPortingData
 Iris throwIPMError throwIPMErrorAt raw
