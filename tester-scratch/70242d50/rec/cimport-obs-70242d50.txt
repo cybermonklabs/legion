@@ -1,0 +1,4 @@
+For the head 70242d5045a51eb43d2fe4944e4918d496a1b4cf of cybermonklabs/legion#12926 (tree 9bf04427), against Verification v51 and spec v38, 2026-12-28. The last head of it with a record is a508c79b. Since then: main 8705a3ad, with #15338; the bound of a KV key by its request, as on #15475's a504ad61; one line of a test; and main 7469342e, which holds #14935, so the old fallback copies are out of the outbox. internal/bus, natsgrant, internal/dispatch/duty and internal/textcheck are the same files as #15475's a504ad61.
+
+AT THIS HEAD: bazel test --config=ci of //packages/envoy/internal/textcheck:textcheck_orbit_imports_test in a full checkout, unedited: PASSED (TestOnlyTheBusImportsOrbit, uncached).
+gs://theorem-build-io/out/legion/20261228T195528Z-70242d5045a5-d81d/artifacts.tar.gz, sha256 00efb4bbae114b7fd84e8987c2a0eeee5bd67ffe025b099f0184fcdbf78c214a.

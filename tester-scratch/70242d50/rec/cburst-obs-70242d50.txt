@@ -1,0 +1,10 @@
+For the head 70242d5045a51eb43d2fe4944e4918d496a1b4cf of cybermonklabs/legion#12926 (tree 9bf04427), against Verification v51 and spec v38, 2026-12-28. The last head of it with a record is a508c79b. Since then: main 8705a3ad, with #15338; the bound of a KV key by its request, as on #15475's a504ad61; one line of a test; and main 7469342e, which holds #14935, so the old fallback copies are out of the outbox. internal/bus, natsgrant, internal/dispatch/duty and internal/textcheck are the same files as #15475's a504ad61.
+
+AT THIS HEAD: TestACommitOfManyEventsInOneLaneReachesTheBusWithinASecond, with real Postgres, a real NATS server whose file store lies on a memory file system, and the proxy's round trip of 10 ms, in turn with a508c79b on one machine. The limits are 1 s for T(200) and 750 ms for T(200)-T(50).
+- Alone, 20 rounds a side. 70242d50: T(1) median 29 ms (max 33), T(50) 69 ms (max 88), T(200) 208 ms (max 260), T(200)-T(50) 140 ms (max 185). a508c79b: T(1) 29 ms (max 31), T(50) 68 ms (max 83), T(200) 210 ms (max 250), T(200)-T(50) 140 ms (max 183).
+- In the group of the outbox's cases, right after its database template is built, 5 rounds a side, with -race. 70242d50: T(200) median 201 ms (max 209). a508c79b: 199 ms (max 201).
+- Once more in c-order's run: T(1) = 28 ms, T(50) = 68 ms, T(200) = 209 ms. gs://theorem-build-io/out/legion/20261228T195025Z-70242d5045a5-f73e/artifacts.tar.gz, sha256 7b5ac7dc35440b8f5f8ec060b7de49d1abfeff6b0648fa91c4aec633c8badfae.
+No round failed on either side. The commits of 50 and of 200 went as fast batches, with every event stored once and in order.
+gs://theorem-build-io/out/legion/20261228T195413Z-70242d5045a5-9de3/artifacts.tar.gz, sha256 fe6f1e1031a5d9743f00d70574ee3bca7d4129c74a084d4c0de3b5f04c04ed55.
+
+WHERE THE FILES LAY, AND WHY: with NATS's files on the machine's disk this test fails now and then, since a slow disk alone can take a commit of 200 past 1 s; result 04a742d1, at 550e12db, holds the experiment that shows it. The whole path on real disks is c-burst-load's, after the merge.
