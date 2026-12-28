@@ -373,7 +373,7 @@ func (block *issueBlock) scan(rows pgx.Rows, run *issueRun, from, to int, into *
 		run.fill(from+place+1, block.project, &block.row)
 		issue, err := block.row.resolveWith(block.actors)
 		if err != nil {
-			return err
+			continue
 		}
 		issues[place] = issue
 	}
@@ -384,6 +384,7 @@ func (block *issueBlock) scan(rows pgx.Rows, run *issueRun, from, to int, into *
 		return fmt.Errorf("a block of an issue listing read %d issues for %d keys", read, len(keys))
 	}
 	run.drop(to)
+	*into = slices.DeleteFunc(issues, func(issue displaymodel.IssueSummary) bool { return issue.Key == "" })
 	return nil
 }
 
