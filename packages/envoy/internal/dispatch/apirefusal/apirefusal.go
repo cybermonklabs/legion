@@ -1,7 +1,6 @@
 // Package apirefusal constructs Dispatch's JSON refusals from declared apicode.Code values.
 // HTTP writers own the response status, Content-Type and refusal access-log code; Form selects
-// the version's names and response shape without reading a mount. Socket refusals use their own
-// declared code names and compact wire representations, with no HTTP statuses or RFC 9457 members.
+// the version's names and response shape without reading a mount.
 //
 // This package imports no refusal-producing package. LogFields records an error's structured
 // facts in place of its text.
@@ -31,9 +30,7 @@ type Form int
 const (
 	// V1 answers /api/v1's names, in an ErrorBody of application/json.
 	V1 Form = 1
-	// V2 answers /api/v2's names, in an ErrorBody of application/json: the refusals of the own
-	// layers of the rows package api marks OfINFRA979 and of the test hooks under /api/v2/_test/, whose
-	// bodies keep that shape.
+	// V2 answers /api/v2's names, in an ErrorBody of application/json.
 	V2 Form = 2
 	// V2Problem answers /api/v2's names in an RFC 9457 problem of application/problem+json: the
 	// body's members behind type, title, status and detail (ProblemOf).
@@ -65,9 +62,8 @@ func (f Form) String() string {
 // ProblemContentType is the Content-Type of a refusal written in the form V2Problem.
 const ProblemContentType = "application/problem+json"
 
-// ErrorBody is the body of every plain refusal: the code's name for the version the refusal is
-// written under, and the message. It is the one body of the API that the OpenAPI documents name
-// as a schema, ErrorBody.
+// ErrorBody is the body of a plain refusal: the code's name for the version the refusal is
+// written under, and the message.
 type ErrorBody struct {
 	Code  string `json:"code"`
 	Error string `json:"error"`
@@ -210,7 +206,7 @@ func ProblemHeaderMembers() [4]string {
 	return [4]string{"type", "title", "status", "detail"}
 }
 
-// ProblemOf is the RFC 9457 problem a refusal body becomes on /api/v2: body is the encoded JSON
+// ProblemOf is the RFC 9457 problem of a refusal body: body is the encoded JSON
 // object a writer made (an ErrorBody, or a richer body), name the code's /api/v2 name, title the
 // problem's title (Title) and status the HTTP status. The problem is the members of its header
 // (ProblemHeaderMembers): type (dispatchwire.ProblemType of name), title, status and detail, and
@@ -242,10 +238,9 @@ func problemOf(name, title string, status int, members []Member) ([]byte, error)
 	return problemBytes(append(problem, members...))
 }
 
-// RestatedProblem is body, a problem ProblemOf made whose members a replay has rewritten since,
-// with its detail made again from its error member as ProblemOf makes it, and every other member
-// as body holds it, in its place: so a problem's detail never repeats text that a rewrite took out
-// of its error. A body that does not begin with the members of a problem's header
+// RestatedProblem is body, a problem ProblemOf made whose members were rewritten since, with its
+// detail made again from its error member as ProblemOf makes it, and every other member as body
+// holds it, in its place. A body that does not begin with the members of a problem's header
 // (ProblemHeaderMembers), in their order, is no problem, and is answered as it is. It refuses a
 // problem whose error member is missing or no string.
 func RestatedProblem(body []byte) ([]byte, error) {
@@ -297,8 +292,8 @@ func SplitProblem(status int, body []byte) ([]byte, ProblemRepresentation, error
 	return canonical, ProblemRepresentation{Name: name, Title: title}, nil
 }
 
-// Restore makes the problem of a canonical refusal after its current visibility and recipients
-// have been applied, retaining the original type and title.
+// Restore makes the problem of a canonical refusal SplitProblem split off, with the name and title
+// of its representation.
 func (representation ProblemRepresentation) Restore(status int, body []byte) ([]byte, error) {
 	members, err := representation.members(status, body)
 	if err != nil {
@@ -307,7 +302,7 @@ func (representation ProblemRepresentation) Restore(status int, body []byte) ([]
 	return problemOf(representation.Name, representation.Title, status, members)
 }
 
-// Validate checks a stored canonical refusal before replay can project or rewrite its members.
+// Validate reports the error Restore would return for status and body, without making the problem.
 func (representation ProblemRepresentation) Validate(status int, body []byte) error {
 	_, err := representation.members(status, body)
 	return err
@@ -428,16 +423,30 @@ func JoinMembers(members []Member) []byte {
 }
 
 func codeProblem(encoded []byte, name string) string {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(encoded, &members); err != nil {
+	members, err := ObjectMembers(encoded)
+	if err != nil {
 		return "the body is no JSON object"
 	}
-	raw, ok := members["code"]
-	if !ok {
+	var codes []json.RawMessage
+	messages := 0
+	for _, member := range members {
+		switch member.Name {
+		case "code":
+			codes = append(codes, member.Value)
+		case "error":
+			messages++
+		}
+	}
+	switch {
+	case len(codes) == 0:
 		return "the body has no code member"
+	case len(codes) > 1:
+		return "the body has more than one code member"
+	case messages > 1:
+		return "the body has more than one error member"
 	}
 	var named string
-	if err := json.Unmarshal(raw, &named); err != nil || named != name {
+	if err := json.Unmarshal(codes[0], &named); err != nil || named != name {
 		return "the body's code is another than the one rendered"
 	}
 	return ""
@@ -458,10 +467,9 @@ func refuseBody(r *http.Request, form Form, code apicode.Code, problem string, e
 
 // Render is the status and the bytes Write would answer in the form V1 or V2, without a response
 // writer, and with no trailing newline: json.Marshal's bytes, for a body that travels inside
-// another message, such as a test hook's acknowledgement from a peer process, where no request
-// exists. It records and checks nothing, and notes nothing on an access-log line, since no request
-// carries a route's policy or a line, and a code the form does not answer is rendered as RenderCode
-// renders it.
+// another message, where no request exists. It records and checks nothing, and notes nothing on
+// an access-log line, since no request carries a route's policy or a line, and a code the form
+// does not answer is rendered as RenderCode renders it.
 func Render(form Form, code apicode.Code, message string) (int, []byte) {
 	name, status, _, _ := RenderCode(form, code, 0)
 	body, _ := json.Marshal(newBody(name, message))
@@ -483,9 +491,8 @@ func Relay(w http.ResponseWriter, status int, body []byte) {
 
 // NoteBodyCode names the code body carries on the access-log line of the request w answers, as a
 // writer of this package notes the code it writes (accesslog.NoteRefusal), for an answer sent to w
-// from bytes another writer made: a body relayed from a peer process (Relay) or a kept refusal
-// replayed from its idempotency key. The code is the top-level code string of body; a body with no
-// code string, or none that decodes, is noted as no refusal.
+// from bytes another writer made, as Relay sends. The code is the top-level code string of body; a
+// body with no code string, or none that decodes, is noted as no refusal.
 func NoteBodyCode(w http.ResponseWriter, body []byte) {
 	var stored struct {
 		Code string `json:"code"`

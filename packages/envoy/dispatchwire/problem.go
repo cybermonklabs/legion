@@ -8,8 +8,8 @@ import "strings"
 // ProblemTypeBase is the base of a problem type URI (ProblemType).
 const ProblemTypeBase = "https://cybermonklabs.github.io/legion/dispatch/reference/problems/"
 
-// ProblemType is the type URI of the /api/v2 refusal code named code: ProblemTypeBase and the
-// anchor of the code's heading, its name in lower case (QUERY_KEY_UNKNOWN is #query_key_unknown).
+// ProblemType is the type URI of the /api/v2 refusal code named code: ProblemTypeBase, then # and
+// the code's name in lower case (QUERY_KEY_UNKNOWN is #query_key_unknown).
 func ProblemType(code string) string {
 	return ProblemTypeBase + "#" + strings.ToLower(code)
 }

@@ -533,7 +533,13 @@ func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
 		{"a code that is null", apirefusal.V2, func(string) any { return map[string]any{"code": nil, "error": canary} }, "another", ""},
 		{"a code with the name's letters in another case", apirefusal.V2, func(name string) any { return map[string]any{"code": strings.ToLower(name), "error": canary} }, "another", ""},
 		{"a body that is no object", apirefusal.V2, func(string) any { return []string{canary} }, "no JSON object", ""},
-		{"a nil body", apirefusal.V2, func(string) any { return nil }, "no code member", ""},
+		{"a nil body", apirefusal.V2, func(string) any { return nil }, "no JSON object", ""},
+		{"a body whose last of two codes is the name", apirefusal.V2, func(name string) any {
+			return json.RawMessage(`{"code":"OTHER_CODE","code":"` + name + `","error":"` + canary + `"}`)
+		}, "more than one code member", ""},
+		{"a body with two errors", apirefusal.V2, func(name string) any {
+			return json.RawMessage(`{"code":"` + name + `","error":"m","error":"` + canary + `"}`)
+		}, "more than one error member", ""},
 		{"a body that does not encode", apirefusal.V2, func(string) any { return map[string]any{"code": "ACCEPT_FAILED", "error": make(chan int)} }, "does not encode", ""},
 		{"a problem naming another code", apirefusal.V2Problem, func(string) any { return edit{Code: "OTHER_CODE", Error: canary} }, "another", ""},
 		{"a problem's type member", apirefusal.V2Problem, func(name string) any { return map[string]any{"code": name, "error": "m", "type": canary} }, "header",
@@ -761,9 +767,8 @@ func TestAProblemKeepsEachMemberOfItsBody(t *testing.T) {
 	}
 }
 
-// ProblemOf is the one maker of a problem's bytes, for the live writer and for the replay of a
-// refusal an earlier build kept: a body is a JSON object with an error string and none of the
-// header's members, and nothing after it but white space.
+// ProblemOf takes a body that is a JSON object with an error string and none of the header's
+// members, and nothing after it but white space.
 func TestProblemOfTurnsARefusalBodyIntoAProblem(t *testing.T) {
 	t.Parallel()
 	const prefix = `{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#state_stale","title":"Conflict","status":409,"detail":"m"`

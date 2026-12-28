@@ -230,10 +230,13 @@ func frame(name string) Code {
 	return declare(1, Code{kind: frameKind, otherName: name})
 }
 
+// Relayed is the code named name that another system answered with status and Dispatch passes
+// on; it is in no list of this package, so a writer judges its shape (IsValidCodeShape).
 func Relayed(name string, status int) Code {
 	return Code{kind: relayedKind, otherName: name, otherStatus: status}
 }
 
+// ByName is the code /api/v2 answers under name, and false where it answers none.
 func ByName(name string) (Code, bool) {
 	code, found := byName[name]
 	return code, found

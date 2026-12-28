@@ -933,9 +933,7 @@ func NoteCut(ctx context.Context, source CutSource) {
 // of its request's answer and not that answer, and nor does a writer this package did not wrap
 // and that hides what it wraps (a buffer, httptest.ResponseRecorder), whose answer is not sent as
 // the request's. A RefusalHolder is handed the name and the walk goes no further. The last call
-// wins: a body drain's 413 that replaces a refusal the handler wrote, and an answer a key kept that
-// is replaced by ANSWER_NOT_KEPT, are the codes the line names. The line cuts name to fieldBytes
-// (Clip).
+// wins. The line cuts name to fieldBytes (Clip).
 func NoteRefusal(w http.ResponseWriter, name string) {
 	for {
 		switch layer := w.(type) {
@@ -1252,6 +1250,9 @@ type Part interface {
 	PartOf() http.ResponseWriter
 }
 
+// RefusalHolder is a writer that holds back the answer it wraps, such as a keyed write's answer
+// before the key settles: NoteRefusal hands it the refusal's name and walks no further, and it
+// names the refusal on the request's line once its answer goes out.
 type RefusalHolder interface {
 	HoldRefusal(name string)
 }

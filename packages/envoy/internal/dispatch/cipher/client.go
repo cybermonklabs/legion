@@ -61,6 +61,8 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("agent-secrets: broker returned %d", e.Status)
 }
 
+// RefusalLogFields is the broker's status and, where it named one, its code, the fields a
+// refusal's log line holds of this error, and never the broker's body.
 func (e *Error) RefusalLogFields() []any {
 	if e.Code == "" {
 		return []any{"upstream_status", e.Status}

@@ -397,6 +397,8 @@ func (e *StatusError) Message() string {
 	return responseMessage([]byte(e.Body))
 }
 
+// RefusalLogFields is the status GitHub answered, the one field a refusal's log line holds of
+// this error, and never GitHub's body.
 func (e *StatusError) RefusalLogFields() []any {
 	return []any{"upstream_status", e.Status}
 }

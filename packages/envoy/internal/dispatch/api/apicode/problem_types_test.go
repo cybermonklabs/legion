@@ -58,7 +58,7 @@ func TestJoinedMeaningsHoldEachSentenceOnce(t *testing.T) {
 	}
 }
 
-// The page of problem types takes a code's meaning from the doc comment of the var that declares
+// ProblemTypes takes a code's meaning from the doc comment of the var that declares
 // it, from the sentence that begins with the code's identifier to the end of that paragraph: a
 // comment that describes a run of codes, a group's comment, a later paragraph and a sentence that
 // begins with a longer identifier are not its meaning.
