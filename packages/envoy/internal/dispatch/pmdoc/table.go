@@ -84,10 +84,12 @@ type WriteBudget struct {
 	limit    int
 	scope    string
 	elements elementCount
+
+	linkBytes, linkLimit int
 }
 
 func NewWriteBudget() *WriteBudget {
-	return &WriteBudget{limit: maxTablePaddingCells, scope: "this write", elements: newElementCount(MaxDocumentElements)}
+	return &WriteBudget{limit: maxTablePaddingCells, scope: "this write", elements: newElementCount(MaxDocumentElements), linkLimit: MaxDisplayLinkBytes}
 }
 
 func readBackBudget() *WriteBudget {
