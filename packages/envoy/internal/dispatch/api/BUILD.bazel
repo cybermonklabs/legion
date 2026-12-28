@@ -35,6 +35,7 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire/live",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/fileerr",
@@ -338,6 +339,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/commitid",
+        "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",
@@ -675,19 +677,17 @@ go_test_part(
         anchored(_TEST_MEMBERSHIP["dispatch_cli"]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",  # keep
-    data = [
-        "//packages/contracts:srcs",
-        "//packages/envoy-client:dispatch_cli",
-        "//packages/envoy-client:srcs",
-    ],
+    data = ["//packages/envoy-client:dispatch_cli_bundle"],
     deadline = 60,
+    env = dict(
+        _API_ENV,
+        DISPATCH_TEST_CLI = "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+    ),
     shared = True,
     tags = _API_PART_TAGS,
     tools = [
         "bun",
-        "bun_checkout",
         "git",
-        "source_tree",
     ],
 )
 

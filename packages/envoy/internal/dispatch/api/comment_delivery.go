@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -22,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -75,6 +75,7 @@ type sendOutcome struct {
 	refused     *ResolvedMention
 	reached     string
 	roleNotKept bool
+	sendMade    bool
 }
 
 func refusedWith(answer *ResolvedMention) sendOutcome {
@@ -123,6 +124,12 @@ func (s *server) sendResolvedDelivery(ctx context.Context, d resolvedDelivery) s
 	}
 	input.DirectSend = d.directSend
 	send, err := s.deps.Envoy.Send(ctx, input)
+	outcome := sendAnswer(target, send, err)
+	outcome.sendMade = true
+	return outcome
+}
+
+func sendAnswer(target ResolvedMention, send dispatchenvoy.SendResult, err error) sendOutcome {
 	if target.redirect != nil && errors.Is(err, dispatchenvoy.ErrNotFound) {
 		return refusedWith(&target.redirect.listenerAnswer)
 	}
@@ -212,9 +219,9 @@ func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOut
 		ExpectsReply:   deliveryExpectsReply(d.target.Delivery, d.wanted),
 	})
 	if err != nil {
-		return sendOutcome{failure: listenerFailureText(err)}
+		return sendOutcome{failure: listenerFailureText(err), sendMade: true}
 	}
-	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session}
+	return sendOutcome{envelopeID: &published.EnvelopeID, queued: published.Kept, reached: published.Session, sendMade: true}
 }
 
 func keptRoleAttempt(target, sessionID, state string) bool {
@@ -819,7 +826,7 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Body != nil {
-		body := pmdoc.LineFeeds(*input.Body)
+		body := lineending.ToLF(*input.Body)
 		input.Body = &body
 		if strings.TrimSpace(*input.Body) == "" {
 			writeError(w, r, apicode.MentionInput, "comment body is required")

@@ -13,7 +13,7 @@ import { expect } from "@playwright/test";
 
 import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
 import { control, controlRow } from "./filters";
-import { inboxList, inboxPane } from "./inbox-pane";
+import { columnWidths, expectOpeningWidths, inboxPane } from "./inbox-pane";
 import {
   bandHeadings,
   bandLabel,
@@ -119,9 +119,8 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
   expect(designOf(reading), `the bar, ${Math.round(reading.width)}px wide`).toEqual(
     barDesign("Inbox", narrow)
   );
-  expect(reading.controls[1]?.shown, "Blocked on you's words").toBe(
-    narrow ? "You · 5" : "Blocked on you 5"
-  );
+  const blocked = reading.controls.find((each) => /^(Blocked on you|You ·)/.test(each.shown ?? ""));
+  expect(blocked?.shown, "Blocked on you's words").toBe(narrow ? "You · 5" : "Blocked on you 5");
   await control(bar, CONTROL.moreMenu).click();
   const more = page.getByRole("menu", { name: "More" });
   for (const item of narrow ? ["View", "Mark all read"] : ["Mark all read"]) {
@@ -240,31 +239,19 @@ test("a band folds and stays folded, and a thread the reader has read stays in t
   await expect(listed).toHaveCount(rows.length);
 });
 
-test("the divider resizes the two columns, the width survives a reload, and the pane opens at about 60%", async ({
+test("the divider resizes the two columns, the width survives a reload, and the list opens at most 520 px wide beside a pane of at least 480 px", async ({
   page,
   scene,
 }) => {
   const { rows } = scene;
   await page.goto(INBOX);
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
-  const list = inboxList(page);
-  const pane = inboxPane(page);
-  await expect(pane).toBeVisible();
+  await expect(inboxPane(page)).toBeVisible();
 
-  const widths = async (): Promise<{ list: number; pane: number }> => {
-    const [listBox, paneBox, reach] = await Promise.all([
-      list.boundingBox(),
-      pane.boundingBox(),
-      list.evaluate((element) => Number.parseFloat(getComputedStyle(element).marginLeft)),
-    ]);
-    if (listBox === null || paneBox === null) throw new Error("the Inbox drew one column");
-    return { list: listBox.width + reach, pane: paneBox.width };
-  };
-  const opened = await widths();
-  expect(opened.pane / (opened.pane + opened.list)).toBeCloseTo(0.6, 2);
+  const opened = await expectOpeningWidths(page);
 
   const divider = page.getByTestId("inbox-pane-divider");
-  await expect(divider).toHaveAttribute("aria-label", "Resize reading pane");
+  await expect(divider).toHaveAttribute("aria-label", "Resize the list");
   await expect(divider).toBeVisible();
   const handle = await divider.boundingBox();
   if (handle === null) throw new Error("the divider drew no box");
@@ -272,12 +259,12 @@ test("the divider resizes the two columns, the width survives a reload, and the 
   await page.mouse.down();
   await page.mouse.move(handle.x - 120, handle.y + handle.height / 2, { steps: 8 });
   await page.mouse.up();
-  const dragged = await widths();
+  const dragged = await columnWidths(page);
   expect(dragged.pane).toBeGreaterThan(opened.pane + 50);
   expect(dragged.list).toBeLessThan(opened.list - 50);
 
   await page.reload();
   await expect(page.locator("[data-inbox-row]")).toHaveCount(rows.length);
-  const reloaded = await widths();
+  const reloaded = await columnWidths(page);
   expect(Math.abs(reloaded.pane - dragged.pane)).toBeLessThanOrEqual(2);
 });
