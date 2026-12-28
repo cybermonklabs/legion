@@ -99,6 +99,7 @@ func init() {
 	}
 	read("/agents", "/agents", `\bfrom\s+agent_roster\s+r\b`)
 	read("/agents/{session_id}/artifacts", "/agents/$session/artifacts", `\bfrom\s+artifacts\s+where\b`)
+	read("/agents/{session_id}/unsubscribe-requests", "/agents/$session/unsubscribe-requests", `\bfrom\s+events\b`)
 	read("/artifacts/{id}/versions", "/artifacts/$notes/versions", `\bfrom\s+artifact_versions\s+v\s+where\b`)
 	read("/asks", "/asks?project=$project&include=thread&limit=10", `\bfrom\s+asks\s+a\b`)
 	asks := readRowDrives["GET /api/v2/asks"]

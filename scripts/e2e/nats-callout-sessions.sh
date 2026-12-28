@@ -102,7 +102,8 @@ require_loopback_env db_host pg_dsn "this run creates and drops databases there"
 for tool in bun psql curl jq python3; do
   command -v "$tool" >/dev/null || refuse "$tool is not on PATH"
 done
-[ -f "$root/packages/pi-envoy/node_modules/nats/package.json" ] || refuse "$root/packages/pi-envoy/node_modules has no nats package: run bun install"
+[ -f "$root/packages/pi-envoy/node_modules/@nats-io/transport-node/package.json" ] ||
+  refuse "$root/packages/pi-envoy/node_modules has no @nats-io/transport-node package: run bun install"
 note() { echo "   $*"; }
 fail() { refuse "$*"; }
 if [ "$hosts" = real ]; then
