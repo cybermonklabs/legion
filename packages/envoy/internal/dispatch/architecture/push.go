@@ -138,7 +138,7 @@ func (i *Importer) markDue(ctx context.Context, repo, branch string, claim func(
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 		if claim != nil {
-			if claimed, err := claim(ctx, tx); err != nil || !claimed {
+			if _, err := claim(ctx, tx); err != nil {
 				return nil, false, err
 			}
 		}
