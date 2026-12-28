@@ -104,6 +104,11 @@ func (c *Counter) strongestLocked(installation, resource string) (observation, b
 			best, found = o, true
 		}
 	}
+	for _, o := range c.live[window{installation: installation, counter: resource}] {
+		if o.at.After(best.at) {
+			best.at = o.at
+		}
+	}
 	return best, found
 }
 
