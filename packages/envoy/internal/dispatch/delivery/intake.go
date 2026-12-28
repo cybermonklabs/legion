@@ -519,6 +519,8 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 			"dispatch delivery: the CI runs of a merged pull request's final head could not be kept in the deliveries allowed; acknowledging the envelope",
 			mergedHeadHandBackLine)
 		return
+	case errors.Is(err, errWindowNotRecorded):
+		return
 	case err != nil:
 		in.tuning.log.Warn("dispatch delivery: process event", "subject", msg.Subject, "error", err)
 		return
