@@ -376,12 +376,6 @@ func (q *taskIssueQueue) existingHoldOf(ctx context.Context, key string) (proven
 	return hold, nil
 }
 
-// applyStopReached applies the stop another issue's stop sent to this one. It reads the event its
-// notification named back from Dispatch and applies it in the transaction the regular consumer
-// gives a StopReached fact: the workflow marks the issue and the members the stop reaches, releases
-// their claims with the old-start fence, and claims the (issue, source, sequence) fence, which
-// refuses a replay of the same or an older stop. The issue's own snapshot apply follows in
-// reconcile; each other issue the stop marked is read again so its task custody follows the mark.
 func (q *taskIssueQueue) applyStopReached(ctx context.Context, hint intake.IssueHint) error {
 	fact, found, err := intake.ReadTaskStopReached(ctx, q.work.dispatch.IssueEvent, hint)
 	if err != nil {
@@ -396,24 +390,14 @@ func (q *taskIssueQueue) applyStopReached(ctx context.Context, hint intake.Issue
 }
 
 func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact intake.StopReached) error {
+	id := intake.DispatchEventID(event)
+	taken, err := intake.Applied(ctx, q.work.pool, "dispatch", []string{id})
+	if err != nil || taken[id] {
+		return err
+	}
 	recipient, err := q.readTaskIssue(ctx, "read the recipient of a stop notice", fact.Issue)
 	if err != nil {
 		return err
-	}
-	applyCtx := ctx
-	var beneath []string
-	if recipient != nil && recipient.StoppedBy == "" {
-		_, _, joined, readErr := q.lifecycleIssues(ctx, fact.Issue, false, event)
-		if readErr != nil {
-			if beneath, err = q.recordedBeneath(ctx, fact.Issue); err != nil {
-				return err
-			}
-			q.work.log.Warn("issue worker: a stop notice applies to its recipient alone while a history beneath it cannot be read",
-				"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "event_id", intake.DispatchEventID(event),
-				"beneath", len(beneath), "err", readErr)
-			joined = beneath
-		}
-		applyCtx = workflow.WithStopJoinedAfter(ctx, fact.Issue, joined)
 	}
 	// The notice's own sequence orders the hold against the issue's todos (HoldStopSeq), also where
 	// the walk of the same stop took its fence first and the workflow applied nothing. Where another
@@ -439,38 +423,11 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 		_, err = q.work.records.HoldStopSeq(ctx, tx, stop.Issue, by, stop.Seq)
 		return err
 	})
-	marked := func() ([]string, error) {
-		return store.ReadOnly(ctx, q.work.pool, "read the issues a received stop marked", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-			rows, err := tx.Query(ctx, `select key from issues where project = $1 and stopped_by = $2 and key <> $3 order by key`,
-				q.work.dispatchProject, fact.By, fact.Issue)
-			if err != nil {
-				return nil, err
-			}
-			return pgx.CollectRows(rows, pgx.RowTo[string])
-		})
-	}
-	before, err := marked()
-	if err != nil {
+	result, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", id, fact, append(slices.Clone(q.lifecycleHandlers), holdSeq)...)
+	if err != nil || recipient == nil || result.Duplicate {
 		return err
 	}
-	if _, err := intake.ApplyFact(applyCtx, q.work.pool, "dispatch", intake.DispatchEventID(event), fact, append(slices.Clone(q.lifecycleHandlers), holdSeq)...); err != nil {
-		return err
-	}
-	after, err := marked()
-	if err != nil {
-		return err
-	}
-	reached := slices.DeleteFunc(after, func(key string) bool { return slices.Contains(before, key) })
-	for _, key := range reached {
-		q.wakeLifecycleIssue(ctx, key)
-	}
-	for _, key := range beneath {
-		q.wakeLifecycleIssue(ctx, key)
-	}
-	if recipient != nil {
-		return q.wakeProvenRunsBeneath(ctx, fact.Issue, fact.By)
-	}
-	return nil
+	return q.wakeUnheldBeneath(ctx, fact.Issue, fact.By)
 }
 
 func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]string, error) {
@@ -1702,6 +1659,23 @@ func (q *taskIssueQueue) wakeProvenRunsBeneath(ctx context.Context, key, source 
 			return err
 		}
 		if issue != nil && issue.Readmitted() != nil && issue.StoppedBy != source {
+			q.wakeLifecycleIssue(ctx, member)
+		}
+	}
+	return nil
+}
+
+func (q *taskIssueQueue) wakeUnheldBeneath(ctx context.Context, key, source string) error {
+	beneath, err := q.recordedBeneath(ctx, key)
+	if err != nil {
+		return err
+	}
+	for _, member := range beneath {
+		issue, err := q.readTaskIssue(ctx, "read whether a stop holds an issue beneath a stop notice's recipient", member)
+		if err != nil {
+			return err
+		}
+		if issue != nil && issue.StoppedBy != source {
 			q.wakeLifecycleIssue(ctx, member)
 		}
 	}
