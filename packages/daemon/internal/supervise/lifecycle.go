@@ -72,7 +72,7 @@ func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
 	return nil
 }
 
-func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, newSession string, admitted func()) error {
+func (m *Machine) revive(ctx context.Context, request string, exempt, requested bool, place *wakepace.Place, start StartWork, newSession string, releasesStop bool, admitted func()) error {
 	another := m.claim.SessionOfAnotherAgent(start.Agent)
 	leave := another || newSession != ""
 	if leave {
@@ -81,7 +81,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		}
 	}
 	if until, waits := m.writesWait(); waits {
-		m.reviveAfterWindow(until, request, exempt, requested, start, newSession, admitted)
+		m.reviveAfterWindow(until, request, exempt, requested, start, newSession, releasesStop, admitted)
 		return nil
 	}
 	if err := m.writeCarried(ctx); err != nil {
@@ -90,6 +90,10 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	c := m.stored()
 	c.Start = start.kept()
 	c.ProjectReleaseStopped = false
+	var released int64
+	if releasesStop {
+		released, c.StoppedStartRow = c.StoppedStartRow, 0
+	}
 	held := m.claim.SessionAgent
 	var abandoned AbandonedSession
 	if leave {
@@ -139,10 +143,19 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 	if start.Agent != "" {
 		m.claim.SessionAgent = start.Agent
 	}
+	if released != 0 {
+		m.log.Info("supervise: the asked start released the stop that fenced the claim's launches",
+			"request", request, "stoppedStartRow", released)
+		m.claim.StoppedStartRow = 0
+	}
 	if admitted != nil {
 		admitted()
 	}
-	return m.launchAfter(ctx, false, exempt, requested, place, noEnd)
+	err = m.launchAfter(ctx, false, exempt, requested, place, noEnd)
+	if released != 0 && err != nil {
+		return fmt.Errorf("the %s released the stop at outbox row %d, so no later launch of the claim is refused for it: %w", request, released, err)
+	}
+	return err
 }
 
 func (c Claim) SessionOfAnotherAgent(agent plan.AgentID) bool {
@@ -153,7 +166,7 @@ func otherAgent(held, agent plan.AgentID) bool {
 	return agent != "" && held != "" && held != agent
 }
 
-func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, requested bool, start StartWork, newSession string, admitted func()) {
+func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, requested bool, start StartWork, newSession string, releasesStop bool, admitted func()) {
 	found := m.claim.State
 	m.log.Info("supervise: the launch waits out the window after a refused claim write; it is made at the window's end",
 		"request", request, "state", found, "writesWaitUntil", until)
@@ -167,10 +180,10 @@ func (m *Machine) reviveAfterWindow(until time.Time, request string, exempt, req
 		case err != nil:
 			m.log.Warn("supervise: the read of the work of the start whose launch waited out the window failed; it is read again at the probe interval",
 				"state", found, "error", err)
-			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, admitted)
+			m.reviveAfterWindow(m.deps.Clock.Now().Add(m.deps.Timeouts.Probe), request, exempt, requested, start, newSession, releasesStop, admitted)
 			return nil
 		}
-		return m.revive(ctx, request, exempt, requested, nil, start, newSession, admitted)
+		return m.revive(ctx, request, exempt, requested, nil, start, newSession, releasesStop, admitted)
 	})
 }
 

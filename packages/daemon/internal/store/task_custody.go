@@ -269,13 +269,25 @@ func (s *Store) reserveTaskTake(ctx context.Context, teamIssue, teamRun, issue, 
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		return tx.QueryRow(ctx, `insert into task_take_requests (issue, task_key, team_run, readiness_revision, take_basis)
-			values ($1, $2, $3::uuid, $4, nullif($5, '')::jsonb)
+		return tx.QueryRow(ctx, `insert into task_take_requests (issue, task_key, team_run, readiness_revision, take_basis, start_row)
+			values ($1, $2, $3::uuid, $4, nullif($5, '')::jsonb, nextval(pg_get_serial_sequence('outbox', 'id')::regclass))
 			returning request_id::text, readiness_revision, coalesce(take_basis::text, '')`,
 			issue, task, saved.TeamRun, revision, basis).
 			Scan(&saved.RequestID, &saved.ReadinessRevision, &saved.TakeBasis)
 	})
 	return saved, err
+}
+
+// TaskTakeStartRow answers the outbox sequence value the take of the attempt drew when the daemon
+// reserved it (supervise.Machine.TaskStartHandedOver), 0 for an attempt no take of this daemon
+// asked for, or one reserved before the upgrade repair.
+func (s *Store) TaskTakeStartRow(ctx context.Context, issue, attempt string) (int64, error) {
+	return ReadOnly(ctx, s.pool, "read the start row of a task take", func(ctx context.Context, tx pgx.Tx) (int64, error) {
+		var row int64
+		err := tx.QueryRow(ctx, `select coalesce(max(start_row), 0) from task_take_requests
+			where issue = $1 and attempt = $2::uuid and not refused`, issue, attempt).Scan(&row)
+		return row, err
+	})
 }
 
 type TaskTeam struct {

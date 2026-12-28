@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -226,8 +227,11 @@ func TestADuplicateResumeAnswersTheFirstConsumptionAndAStaleOneIsRefused(t *test
 		_, _, first := consumptionOf(t, h, held)
 		spawns := len(h.runtime.CallsOf("Spawn"))
 
-		if recorder := resumeByOperator(h, held); recorder.Code != http.StatusOK {
-			t.Fatalf("the second resume = %d; body %s", recorder.Code, recorder.Body)
+		said := refused(t, resumeByOperator(h, held), http.StatusConflict, holdConsumedCode)
+		for _, want := range []string{string(held), "consumed by the " + string(store.HoldByOperator), first, "consumed nothing and started nothing"} {
+			if !strings.Contains(said, want) {
+				t.Fatalf("the second resume says %q, want it to name %q", said, want)
+			}
 		}
 		if _, _, again := consumptionOf(t, h, held); again != first {
 			t.Fatalf("the second resume recorded consumption %q, want the first, %q", again, first)
@@ -321,6 +325,158 @@ func TestAResumeAfterAParkedLaunchOfAHeldClaimConsumesTheHoldAndLaunchesOnce(t *
 			m.Wait()
 			if got := len(h.runtime.CallsOf("Spawn")); got != spawns+1 {
 				t.Fatalf("the resume made %d launches, want the one the hold parked", got-spawns)
+			}
+		})
+	}
+}
+
+const heldStopRow = 40
+
+func storedStopRow(t *testing.T, h *harness, token claim.Token) int64 {
+	t.Helper()
+	var row int64
+	if err := h.store.Pool().QueryRow(h.ctx, `select stopped_start_row from claims where token = $1`, string(token)).Scan(&row); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+func TestAResumeOfAHeldClaimAStopFencesConsumesTheHoldAndNamesTheStop(t *testing.T) {
+	t.Parallel()
+	for _, door := range []struct {
+		name   string
+		resume func(t *testing.T, h *harness, token claim.Token) (*httptest.ResponseRecorder, func() string)
+	}{
+		{"the operator's resume", func(t *testing.T, h *harness, token claim.Token) (*httptest.ResponseRecorder, func() string) {
+			recorder := resumeByOperator(h, token)
+			return recorder, func() string {
+				var answer OperatorClaim
+				decodeInto(t, recorder, &answer)
+				return answer.PhaseNotRestarted
+			}
+		}},
+		{"the controller's resume", func(t *testing.T, h *harness, token claim.Token) (*httptest.ResponseRecorder, func() string) {
+			recorder := resumeByController(t, h, token)
+			return recorder, func() string {
+				var answer AgentActionResponse
+				decodeInto(t, recorder, &answer)
+				return answer.PhaseNotRestarted
+			}
+		}},
+	} {
+		for _, tc := range []struct {
+			name     string
+			stopped  int64
+			park     bool
+			launches int
+		}{
+			{name: "a stop, no parked launch", stopped: heldStopRow},
+			{name: "a stop, a parked launch", stopped: heldStopRow, park: true},
+			{name: "control: no stop, no parked launch", launches: 1},
+			{name: "control: no stop, a parked launch", park: true, launches: 1},
+		} {
+			t.Run(door.name+", "+tc.name, func(t *testing.T) {
+				t.Parallel()
+				h := freshSessionHarness(t, &phaseRestarter{})
+				held, _ := stoppedPair(t, h)
+				holdOf(t, h, held, store.HoldByController)
+				if _, err := h.store.Pool().Exec(h.ctx, `update claims set last_start_row = $2, stopped_start_row = $3 where token = $1`,
+					string(held), int64(heldStopRow), tc.stopped); err != nil {
+					t.Fatal(err)
+				}
+				m := h.supervisor.restart(t, held)
+				spawns := len(h.runtime.CallsOf("Spawn"))
+				if tc.park {
+					if err := m.Handle(h.ctx, supervise.RequestSpawn{Claim: held}); err != nil {
+						t.Fatalf("the launch the hold parks answered %v", err)
+					}
+				}
+
+				recorder, notStarted := door.resume(t, h, held)
+				m.Wait()
+
+				if recorder.Code != http.StatusOK {
+					t.Fatalf("the resume = %d; body %s", recorder.Code, recorder.Body)
+				}
+				if heldNow(t, h, held) {
+					t.Fatal("the resume left the hold standing")
+				}
+				if got := len(h.runtime.CallsOf("Spawn")); got != spawns+tc.launches {
+					t.Fatalf("the resume made %d launches, want %d", got-spawns, tc.launches)
+				}
+				if got := storedStopRow(t, h, held); got != tc.stopped {
+					t.Fatalf("the store records the stop at row %d after the resume, want %d", got, tc.stopped)
+				}
+				said := notStarted()
+				if tc.stopped == 0 {
+					if said != "" {
+						t.Fatalf("the resume of the claim no stop fences says %q, want nothing", said)
+					}
+					return
+				}
+				for _, want := range []string{fmt.Sprintf("the stop at outbox row %d", heldStopRow), "consumed the hold",
+					"legion claims retry --claim " + string(held)} {
+					if !strings.Contains(said, want) {
+						t.Fatalf("the resume says %q, want it to name %q", said, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestALaunchThatFailsAfterAHoldsConsumptionSaysTheHoldWasConsumed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		reserved bool
+	}{
+		{name: "the tree's cleanup is reserved after the hold was kept", reserved: true},
+		{name: "control: the tree stands"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := freshSessionHarness(t, &phaseRestarter{})
+			held, _ := stoppedPair(t, h)
+			holdOf(t, h, held, store.HoldByOperator)
+			c, _, err := h.store.ReadClaim(h.ctx, held)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.reserved {
+				var generation int64
+				if err := h.store.Pool().QueryRow(h.ctx, `update issues set linger_until = now() where key = $1 returning generation`, c.Issue).Scan(&generation); err != nil {
+					t.Fatal(err)
+				}
+				if _, reserved, err := h.store.ReserveWorkflowTreeCleanup(h.ctx, c.Project, c.Tree, uint64(generation)); err != nil || !reserved {
+					t.Fatalf("reserve the cleanup of tree %s = %t, %v", c.Tree, reserved, err)
+				}
+			}
+			m := h.supervisor.restart(t, held)
+			spawns := len(h.runtime.CallsOf("Spawn"))
+
+			recorder := resumeByOperator(h, held)
+			m.Wait()
+
+			if heldNow(t, h, held) {
+				t.Fatalf("the resume left the hold standing; it answered %d %s", recorder.Code, recorder.Body)
+			}
+			if !tc.reserved {
+				if recorder.Code != http.StatusOK || len(h.runtime.CallsOf("Spawn")) != spawns+1 {
+					t.Fatalf("the resume = %d, %d launches; body %s", recorder.Code, len(h.runtime.CallsOf("Spawn"))-spawns, recorder.Body)
+				}
+				return
+			}
+			if recorder.Code == http.StatusOK {
+				t.Fatalf("the resume whose launch the tree refused answered 200; body %s", recorder.Body)
+			}
+			_, _, consumption := consumptionOf(t, h, held)
+			var failure Failure
+			decodeInto(t, recorder, &failure)
+			for _, want := range []string{"consumed the hold of " + string(held), consumption, "legion claims retry --claim " + string(held)} {
+				if !strings.Contains(failure.Error, want) {
+					t.Fatalf("the failed resume says %q, want it to name %q", failure.Error, want)
+				}
 			}
 		})
 	}
