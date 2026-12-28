@@ -40,3 +40,7 @@ Run each command from `packages/envoy`, unless it names another directory.
 - A transaction that appends events for more than one owner calls `events.Broker.LockOwners` on all of them before its first `Append`, or two writers can deadlock (`internal/dispatch/events/broker.go`).
 
 - A Dispatch route whose answer holds a credential goes in `answerHoldsSecret` (`internal/dispatch/api/request_keys.go`), or the keyed-write layer persists the credential in its cached answer.
+
+- No tool finds these in a change to Dispatch's writes, so look for them in review:
+
+  - an advisory lock taken outside its row in the registry (`internal/dispatch/store/advisorystore`), in Go or in a migration's SQL, or a wait for a lock that keeps the default statement timeout;

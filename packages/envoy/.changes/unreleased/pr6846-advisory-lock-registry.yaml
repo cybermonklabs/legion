@@ -4,8 +4,8 @@ body: |-
   `internal/dispatch/store/advisorystore`: its name, key form, modes, scopes, what it guards and,
   for a lock of the whole deployment, why one lock serves it. Each Go call takes its lock through
   its row with the statement text and keys of the build before, so the two builds of a roll share
-  every lock; a test refuses two rows with one key, a migration lock that no row names, and a
-  `pg_advisory`/`pg_try_advisory` call outside the registry.
+  every lock; a test refuses two rows with one key, and a test runs each migration function that
+  takes an advisory lock and compares the keys it holds with the keys its rows declare.
   The search-index builder has its own session-lock row, held until its build ends even when the
   build outlives its caller's cancellation.
   Observation-history seeds and admission measurements wait for their observation lock under the
