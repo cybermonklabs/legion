@@ -464,13 +464,36 @@ test("a page of a retired build keeps its refused write, its kept write and its 
 
     await restoreRetiredBuilds();
     retired = false;
+    let down = true;
     page.on("request", (request) => {
-      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) network.end();
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        down = false;
+        network.end();
+      }
     });
     const prompts: string[] = [];
     page.on("dialog", (dialog) => {
       prompts.push(dialog.type());
       void dialog.accept();
+    });
+    let held = false;
+    let stored = false;
+    await page.route(`**${path}`, async (route) => {
+      if (!held || down || route.request().method() !== "PATCH") return route.fallback();
+      await route.fetch();
+      stored = true;
+    });
+    await page.route(`**${conversation}`, async (route) => {
+      if (!route.request().isNavigationRequest()) return route.fallback();
+      held = true;
+      const seen = writes.length;
+      const until = Date.now() + 15_000;
+      while (Date.now() < until && !stored && !(down && writes.length > seen)) {
+        await new Promise((done) => setTimeout(done, 20));
+      }
+      held = false;
+      console.error(`PLANT held: stored from the old page ${stored}, tries ${seen} -> ${writes.length}`);
+      await route.fallback();
     });
     await Promise.all([
       page.waitForEvent("load"),
