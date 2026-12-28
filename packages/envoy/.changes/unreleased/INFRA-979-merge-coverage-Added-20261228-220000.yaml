@@ -1,0 +1,5 @@
+kind: Added
+body: "`event-jobs git-facts` can publish, for each repository that `EVENT_JOBS_COVERAGE_REPOSITORIES` names, the times for which the event store holds every merge to its default branch, with the proof result of each merge from `events.git_merge_proofs`. The setting is empty by default, and the job then reads and writes nothing for it."
+time: 2026-12-28T22:00:00Z
+custom:
+  Issue: INFRA-979

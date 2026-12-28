@@ -9,6 +9,7 @@ import (
 
 type clickhouseGitStore struct {
 	client      *telemetry.Client
+	replicas    []replicaClient
 	mergeQuorum int
 }
 
@@ -17,7 +18,7 @@ func newClickhouseGitStore(ctx context.Context, endpoint string, login telemetry
 	if err != nil {
 		return nil, err
 	}
-	return &clickhouseGitStore{client: pinned.client}, nil
+	return &clickhouseGitStore{client: pinned.client, replicas: pinned.replicas}, nil
 }
 
 const (

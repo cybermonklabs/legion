@@ -134,10 +134,10 @@ func TestCodeSurvivalSettlesTheStoreBeforeTheRunStamps(t *testing.T) {
 	if err := store.settle(ctx); err != nil || store.quorum != 2 {
 		t.Fatalf("settle = %v with quorum %d, want success and quorum 2", err, store.quorum)
 	}
-	if want := []string{replicaNames, runningStatements, "KILL QUERY WHERE user = currentUser() AND query_id IN ('left-insert') SYNC", runningStatements}; !slices.Equal(other.sent, want) {
+	if want := []string{replicaNames("code_tips"), runningStatements, "KILL QUERY WHERE user = currentUser() AND query_id IN ('left-insert') SYNC", runningStatements}; !slices.Equal(other.sent, want) {
 		t.Errorf("the other replica got %q, want %q", other.sent, want)
 	}
-	if want := []string{replicaNames, runningStatements, "SYSTEM SYNC REPLICA events.code_removals", "SYSTEM SYNC REPLICA events.code_line_versions",
+	if want := []string{replicaNames("code_tips"), runningStatements, "SYSTEM SYNC REPLICA events.code_removals", "SYSTEM SYNC REPLICA events.code_line_versions",
 		"SYSTEM SYNC REPLICA events.code_tips"}; !slices.Equal(pinned.sent, want) {
 		t.Errorf("the pinned replica got %q, want %q", pinned.sent, want)
 	}
@@ -204,7 +204,7 @@ func TestCodeSurvivalRefusesToStampUnlessItReachesEveryReplica(t *testing.T) {
 				t.Fatalf("settle = %v with quorum %d, want a refusal naming %q", err, store.quorum, want)
 			}
 			for _, replica := range replicas {
-				if sent := slices.DeleteFunc(slices.Clone(replica.sent), func(s string) bool { return s == replicaNames }); len(sent) > 0 {
+				if sent := slices.DeleteFunc(slices.Clone(replica.sent), func(s string) bool { return s == replicaNames("code_tips") }); len(sent) > 0 {
 					t.Errorf("settle sent %q to %s after it found the replicas do not match", sent, replica.name)
 				}
 			}

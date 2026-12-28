@@ -413,14 +413,80 @@ A repository that fails on its own, at its fetch, a git command, or a read from 
 A reviewed commit the clone lacks is fetched; the job skips its fix only where the remote answers that it does not have the commit, and any other failed fetch fails the repository.
 The job checks the columns it uses at startup, and sends every statement to one replica, the first address the store's host resolves to.
 
-It reads the settings that code survival reads, with its own login, and one more.
+It reads the settings that code survival reads, with its own login, and two more.
 It reads the GitHub token again before each git fetch and at each GitHub request, as code survival does.
 
 | Setting | Value |
 | --- | --- |
 | `EVENT_JOBS_GIT_BACKFILL_PRS` | Optional list of more pull requests for a repository's first run to read, as `owner/name#number` entries separated by commas or white space. |
+| `EVENT_JOBS_COVERAGE_REPOSITORIES` | Optional list of repositories whose merge coverage the job publishes, as `owner/name` entries separated by commas or white space. Empty, the default, turns merge coverage off. |
 
 An isolated test can set `GITHUB_API_URL` and `GIT_FACTS_GIT_BASE` to its own endpoints instead of `https://api.github.com` and `https://github.com`.
+
+### Merge coverage
+
+Merge coverage says for which times the store holds every merge to a repository's default branch.
+A reader needs it before it may say that an interval had no proof merge: an empty answer without it can also mean that nobody looked.
+After its other facts, the job publishes coverage for each repository that `EVENT_JOBS_COVERAGE_REPOSITORIES` names.
+With the setting empty, the job sends no GitHub request for coverage and does not read the coverage tables.
+
+A publication is one row of `events.git_merge_publications`: the exact facts it names, from `events.git_merge_fact_versions`, and its time intervals.
+Each interval is `complete`, `partial`, `invalidated` or `unknown`, and each one that is not complete has a reason.
+`events.git_merge_newest` says whether the newest publication of a repository may be served, and `events.git_merge_coverage` lists its intervals.
+
+Unlike the job's other facts, coverage reads GitHub on every run:
+
+- **Repository:** its numeric ID, its current name and its default branch.
+  The time of this answer, less 15 minutes, is the settled limit; later merges wait for the next run.
+
+- **Branch:** the first-parent commits of the default branch, from a git fetch.
+
+- **Pull requests:** every one, in creation order.
+  When there is more than one page, two whole passes must agree on the merges before the settled limit.
+
+- **Ref log:** the branch's updates (`GET /repos/{owner}/{name}/activity`).
+  Each one must start at the commit where the one before it ended.
+  The job accepts an update only if its type is in the `verified` list of `mergeCoverage`.
+  That list is empty, because no update type has been verified on a scratch repository, so today the job publishes no complete interval.
+
+- **Stored closes:** `events.github_pull_items`, only to find a disagreement.
+
+The job never merges facts of two publications to fill a hole.
+It starts from the newest publication, checks each of its complete intervals against this run's reads, and extends the last one.
+A merge that appeared, moved or disappeared in a complete interval invalidates the whole interval, and a later run proves it again.
+An interval that is not complete is read again on every run, back to the commit where it starts, at one request for each 100 ref-log entries.
+
+The job continues the newest publication only when that one is sound: it has its own claim, it names the publication with the number before it, and each publication that wrote one of its facts has a claim too.
+Otherwise it publishes one `invalidated` interval, `publication_unusable`, with no fact and an empty `base_version`, and the next run proves everything again.
+
+A fact names the commits of a pull request's change, from the commit before the first one to the last one.
+The job takes that range only from a ref-log update of that pull request, a queue entry whose every commit is one pull request's, or a pushed merge commit of the pull request's head.
+Any other merge is a fact with an unknown range, and its time is not complete.
+
+The proof result of each fact comes from `events.git_merge_proofs`; coverage reads no proof file itself.
+The job reads the table on every replica and copies the newest row whose `first_parent` is the fact's.
+It refuses a table without the v5 `files`, before any GitHub request.
+
+| What the replicas hold for a merge | What the job publishes |
+| --- | --- |
+| The same v5 result | The result, with the row's `run_at` |
+| The same result again, with a later `run_at` | A new fact with the later `run_at`; its intervals stay `complete` |
+| Another result, with a later `run_at` | A new fact; its intervals are `invalidated`, `proof_changed`, for one run |
+| Another result without a later `run_at` than the latest one published for that commit, or two results at one `run_at` | `unknown`, `proofs_conflict` |
+| Different results, for a merge already published | `unknown`, `proofs_replicas_differ` |
+| No row on every replica yet, for a merge not yet published | Nothing for it: the last interval ends before that merge |
+| No row, and a later commit has one | An unknown result with a null `source_run_at` |
+| A result that is not v5 | `unknown`, `proofs_unsupported` |
+
+A row for the last commit of a rebase of several commits covers only that commit, so the result of that pull request is unknown.
+
+The job writes in this order: the new facts, a claim of the next publication number, then the publication.
+Each insert needs every replica, and the job reads it back from each replica at its own address before it goes on.
+It stops, and publishes nothing, when a replica cannot be read or holds a publication that the other replicas do not confirm.
+An insert that the store reports as stored can be another attempt's, so only the read back decides.
+A claim that no publication followed does not block the next run, but the repository's coverage is not served until then.
+
+The job exits non-zero when it publishes nothing for a repository, and when the proof results have a fault that it names in its log: a conflict, a difference between replicas, a missing row or an unsupported result.
 
 ## The edge listener's deployment
 

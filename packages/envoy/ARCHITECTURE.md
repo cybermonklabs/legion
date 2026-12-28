@@ -29,7 +29,8 @@ The three share one module, which pins their dependency versions, and one image;
 - `event-jobs code-survival` runs apart from the servers, reads GitHub pull request facts through the event store's scoped views, and from GitHub where the store lacks them, and writes counts from a replay of the default branch, not its patches.
 
 - `event-jobs git-facts`, in the same binary, also runs apart from the servers: it fetches each listed repository's default branch and pull request heads into a clone that its runs keep, and writes the merge, proof-file, conflict, review-fix and approval facts that only git answers.
-  After a repository's first run, it reads pull request facts from the event store alone.
+  After a repository's first run, it reads pull request facts from the event store alone, except for merge coverage.
+  For each repository that `EVENT_JOBS_COVERAGE_REPOSITORIES` names, it reads the pull requests and the branch's updates from GitHub on every run, and publishes the times for which the store holds every merge.
 
 ### The Dispatch server
 
