@@ -1,8 +1,8 @@
-import { afterEach } from "bun:test";
-import { cleanupRow, testDirectReply } from "../test/card-subagent-replies-omp-fixture";
+import { afterEach, test } from "bun:test";
+import { cleanupRow, directReply, skip } from "../test/card-subagent-replies-omp-fixture";
 
 afterEach(cleanupRow);
 
 for (const scenario of ["active", "parked", "legacy listener"] as const) {
-  testDirectReply(scenario);
+  test.skipIf(skip)(`task subagent direct reply: ${scenario}`, () => directReply(scenario));
 }
