@@ -1372,9 +1372,23 @@ func (q *taskIssueQueue) readRoster(ctx context.Context) error {
 		orderErr = q.work.readRankOrder(ctx)
 	}
 	kept := make(map[string]int64, len(listed))
+	listedSeq := make(map[string]int64, len(listed))
 	for _, issue := range listed {
+		listedSeq[issue.Key] = issue.LastSeq
 		if issue.HandedOver && issue.Status != "done" && !dispatch.Parked(issue.Status) {
 			kept[issue.Key] = issue.LastSeq
+		}
+	}
+	held, err := q.heldHandedOverIssues(ctx)
+	if err != nil {
+		return err
+	}
+	for _, key := range held {
+		if _, exists := kept[key]; !exists {
+			if _, shown := listedSeq[key]; !shown {
+				listed = append(listed, dispatch.IssueSummary{Key: key})
+			}
+			kept[key] = listedSeq[key]
 		}
 	}
 	if q.retained != nil {
@@ -1415,6 +1429,22 @@ func (q *taskIssueQueue) readRoster(ctx context.Context) error {
 		q.offerRosterIssue(ctx, issue.Key, revision)
 	}
 	return errors.Join(ctx.Err(), err, orderErr)
+}
+
+// heldHandedOverIssues names the open issues of the project that the daemon still holds as handed over
+// and that no stop holds. The gap's roster read offers them besides the listing's: the listing no
+// longer shows an issue whose legion label was removed as handed over, and a waiting root holds no
+// slot, so when that removal's event is lost nothing else reads the issue, and it would start on the
+// next free slot (R36 spec.md:293, R53 :417). It names no issue the daemon does not hold.
+func (q *taskIssueQueue) heldHandedOverIssues(ctx context.Context) ([]string, error) {
+	return store.ReadOnly(ctx, q.work.pool, "read the issues the daemon holds as handed over", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+		rows, err := tx.Query(ctx, `select key from issues
+			where project = $1 and handed_over and status <> 'done' and stopped_by = '' order by key`, q.work.dispatchProject)
+		if err != nil {
+			return nil, err
+		}
+		return pgx.CollectRows(rows, pgx.RowTo[string])
+	})
 }
 
 func (q *taskIssueQueue) outsideGrants(ctx context.Context) ([]dispatch.OutsideTaskGrant, error) {

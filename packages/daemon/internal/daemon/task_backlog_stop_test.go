@@ -583,34 +583,45 @@ func TestBacklogStopATodoClearsOnlyAStopItsWriterMayClear(t *testing.T) {
 
 // Cause 2: the gap's roster read (DispatchGap is requestRoster) reconciled the running root as a
 // reload, and no case of taskIssueQueue.reconcile applied the backlog it showed.
+//
+// Cause 4: the roster read offered only the issues the listing shows as handed over and the slotted
+// ones, so a waiting root whose legion label was removed (no slot) was not read at all.
 func TestBacklogStopTheGapsRosterReadTakesALostBacklog(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		by     dispatch.Actor
-		people bool
-		actor  string
+		name    string
+		key     string
+		changed string
+		change  func(*dispatch.IssueSummary)
+		by      dispatch.Actor
+		people  bool
+		actor   string
 	}{
-		{name: "a person's backlog, its mover named by the workflow", by: backlogStopPerson, people: true, actor: "user:a-person"},
-		{name: "a session's backlog, its mover named by the workflow", by: backlogStopSession, people: true, actor: "session:ses_worker"},
-		{name: "a person's backlog, its mover not named", by: backlogStopPerson, actor: "dispatch"},
+		{name: "a person's backlog, its mover named by the workflow", key: backlogStopRoot, changed: "status", change: backlogStopTo("backlog"),
+			by: backlogStopPerson, people: true, actor: "user:a-person"},
+		{name: "a session's backlog, its mover named by the workflow", key: backlogStopRoot, changed: "status", change: backlogStopTo("backlog"),
+			by: backlogStopSession, people: true, actor: "session:ses_worker"},
+		{name: "a person's backlog, its mover not named", key: backlogStopRoot, changed: "status", change: backlogStopTo("backlog"),
+			by: backlogStopPerson, actor: "dispatch"},
+		{name: "a person's removal of the legion label from a waiting root with no slot", key: backlogStopWaiting, changed: "labels",
+			change: func(summary *dispatch.IssueSummary) { summary.HandedOver = false }, by: backlogStopPerson, people: true, actor: "dispatch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			want, _ := backlogStopPath(t, "the control, the backlog delivered", backlogStopRoot, tc.people, func(t *testing.T, rig *backlogStopRig) {
-				rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
+			want, _ := backlogStopPath(t, "the control, the change delivered", tc.key, tc.people, func(t *testing.T, rig *backlogStopRig) {
+				rig.receive(t, rig.client.move(t, tc.key, tc.changed, backlogStopPerson, tc.change))
 				rig.pass(t)
 			})
-			if want.DispatchStatus != "backlog" || want.Phase == phase.Implementing || want.StoppedBy != backlogStopRoot {
-				t.Fatalf("the delivered backlog leaves %s at %+v, want it stopped: the control cannot fail", backlogStopRoot, want)
+			if want.StoppedBy != tc.key || tc.changed == "status" && (want.DispatchStatus != "backlog" || want.Phase == phase.Implementing) {
+				t.Fatalf("the delivered change leaves %s at %+v, want it stopped: the control cannot fail", tc.key, want)
 			}
-			got, actor := backlogStopPath(t, "the gap's roster read", backlogStopRoot, tc.people, func(t *testing.T, rig *backlogStopRig) {
-				rig.client.move(t, backlogStopRoot, "status", tc.by, backlogStopTo("backlog"))
+			got, actor := backlogStopPath(t, "the gap's roster read", tc.key, tc.people, func(t *testing.T, rig *backlogStopRig) {
+				rig.client.move(t, tc.key, tc.changed, tc.by, tc.change)
 				rig.rosterRead(t)
 				rig.client.noWrites(t)
 			})
 			if got != want {
-				t.Fatalf("%s after the gap's roster read = %+v, want it as the delivered backlog leaves it, %+v", backlogStopRoot, got, want)
+				t.Fatalf("%s after the gap's roster read = %+v, want it as the delivered change leaves it, %+v", tc.key, got, want)
 			}
 			if actor != tc.actor {
 				t.Fatalf("the stop the roster read took keeps the actor %q, want %q", actor, tc.actor)
