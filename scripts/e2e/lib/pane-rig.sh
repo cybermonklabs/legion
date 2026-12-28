@@ -327,8 +327,10 @@ pane_rig_launch_daemon() {
   command+=" $(printf '%q' "$legion") start --config $(printf '%q' "$work/legion.yaml")"
   command+=" >>$(printf '%q' "$evidence/logs/daemon.log") 2>&1"
   read_exec_env
+  # A command given as one string runs through the login shell, which tmux takes from the account
+  # because this environment names no SHELL; an account's shell can refuse -c. Words run as given.
   (exec_with_env "${pane_rig_environment[@]}" -- \
-    tmux -L "$outer_socket" -f /dev/null new-session -d -s daemon "$command") ||
+    tmux -L "$outer_socket" -f /dev/null new-session -d -s daemon /bin/sh -c "$command") ||
     fail "the outer tmux server did not start the daemon's session"
   daemon_pid=$(TMUX_TMPDIR=$outer_tmpdir tmux -L "$outer_socket" display-message -p -t daemon '#{pane_pid}') ||
     fail "the outer tmux server names no process for the daemon's session"
