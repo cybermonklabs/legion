@@ -1,33 +1,45 @@
 package joblogrefusals
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/testcheckout"
 	"gopkg.in/yaml.v3"
 )
 
-// standInGH is a gh whose first `gh api` call meets one refused answer: the GH_DEBUG log of its
-// status and headers, as gh writes it under GH_DEBUG=api (which gh-read.sh reads), with GitHub's
-// request ID, then gh's words for it on stderr, and for GraphQL the answer on stdout; gh fails on it.
-// GET /rate_limit (gh-read.sh's read of a spent budget's reset) shows no budget at 0, and every later
-// call is answered.
+// standInRequest is the request ID GitHub names in the stand-in's refused answer, where the case
+// names none of its own.
+const standInRequest = "1D2C:3B4A:5E6F:7A8B:9C0D"
+
+// standInGH is a gh whose first `gh api` calls, one for each request ID of STAND_IN_REQUESTS, each
+// meet one refused answer: the GH_DEBUG log of its status and headers, as gh writes it under
+// GH_DEBUG=api (which gh-read.sh reads), with that request ID, then gh's words for it on stderr, and
+// for GraphQL the answer on stdout; gh fails on it. GET /rate_limit (gh-read.sh's read of a spent
+// budget's reset) shows no budget at 0, and every later call is answered.
 const standInGH = `#!/usr/bin/env bash
 if [ "$1 $2" = "api rate_limit" ]; then echo 0; exit 0; fi
 calls=$(( $(cat "$STAND_IN/calls" 2> /dev/null || echo 0) + 1 ))
 echo "$calls" > "$STAND_IN/calls"
-if [ "$calls" -gt 1 ]; then echo '{}'; exit 0; fi
+read -ra requests <<< "$STAND_IN_REQUESTS"
+if [ "$calls" -gt "${#requests[@]}" ]; then echo '{}'; exit 0; fi
 {
   printf '* Request at 2026-12-28 03:59:59.000000000 +0000 UTC\n'
   printf '* Request to https://api.github.com/%s\n' "$STAND_IN_ROUTE"
   printf '< HTTP/2.0 %s\n' "$STAND_IN_STATUS"
-  printf '< X-Github-Request-Id: 1D2C:3B4A:5E6F:7A8B:9C0D\n'
+  printf '< X-Github-Request-Id: %s\n' "${requests[calls - 1]}"
   [ "$STAND_IN_REMAINING" = - ] || printf '< X-Ratelimit-Remaining: %s\n' "$STAND_IN_REMAINING"
   [ "$STAND_IN_RETRY_AFTER" = - ] || printf '< Retry-After: %s\n' "$STAND_IN_RETRY_AFTER"
   printf '< Content-Type: application/json\n\n{}\n* Request took 1ms\n'
@@ -48,8 +60,11 @@ type producerRun struct {
 	log     string
 }
 
-// runProducer runs one gh_wait_reset call of the case's answer in a job whose RUNNER_TEMP is temp.
-func runProducer(t *testing.T, c refusalCase, temp string) producerRun {
+// runProducer runs gh_wait_reset in a job whose RUNNER_TEMP is temp: one call that meets the case's
+// answer, or, with requests, one call for each, each meeting the case's answer under that request
+// ID. The job's environment file (GITHUB_ENV) passes what the calls set to the count step, as the
+// runner does.
+func runProducer(t *testing.T, c refusalCase, temp string, requests ...string) producerRun {
 	t.Helper()
 	root := testcheckout.RepositoryRoot(t)
 	bin := t.TempDir()
@@ -72,14 +87,22 @@ func runProducer(t *testing.T, c refusalCase, temp string) producerRun {
 	if route == "graphql" {
 		command = "gh api graphql -f query=q"
 	}
+	script := `source "$1" && gh_wait_reset ` + command
+	if len(requests) == 0 {
+		requests = []string{standInRequest}
+	} else {
+		script = `source "$1"; status=0; for call in ` + strings.Repeat("x ", len(requests)) + `; do gh_wait_reset ` + command + ` || status=$?; done; exit "$status"`
+	}
+	environment := filepath.Join(t.TempDir(), "github-env")
 	call := exec.Command("bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c",
-		`source "$1" && gh_wait_reset `+command, "_", filepath.Join(root, ".github/scripts/gh-read.sh"))
+		script, "_", filepath.Join(root, ".github/scripts/gh-read.sh"))
 	call.Env = []string{
 		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(), "RUNNER_TEMP=" + temp,
+		"HOME=" + t.TempDir(), "TMPDIR=" + t.TempDir(), "RUNNER_TEMP=" + temp, "GITHUB_ENV=" + environment,
 		"GITHUB_ACTIONS=true", "GH_TOKEN=fixture-actions-token", "STAND_IN=" + bin,
 		"STAND_IN_ROUTE=" + route, "STAND_IN_STATUS=" + status, "STAND_IN_REMAINING=" + c.remaining,
 		"STAND_IN_RETRY_AFTER=" + c.retryAfter, "STAND_IN_WORDS=" + words, "STAND_IN_ANSWER=" + answer,
+		"STAND_IN_REQUESTS=" + strings.Join(requests, " "),
 	}
 	stepOutput, err := call.CombinedOutput()
 	run := producerRun{}
@@ -95,6 +118,11 @@ func runProducer(t *testing.T, c refusalCase, temp string) producerRun {
 	output := filepath.Join(t.TempDir(), "output")
 	counting := exec.Command("bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", count)
 	counting.Env = append(os.Environ(), "RUNNER_TEMP="+temp, "GITHUB_OUTPUT="+output)
+	if set, err := os.ReadFile(environment); err == nil {
+		for line := range strings.Lines(string(set)) {
+			counting.Env = append(counting.Env, strings.TrimRight(line, "\n"))
+		}
+	}
 	countOutput, err := counting.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the count step failed: %v\n%s", err, countOutput)
@@ -169,11 +197,12 @@ func receiptCount(t *testing.T, root string) string {
 
 // Each case-file row gh-read.sh can meet, as the one refused answer of a job's script: gh-read.sh
 // marks it under the row's producer_class (the reader's one rule, remaining 0 before Retry-After),
-// or, for none, not at all; the job's receipt counts that mark; and the job's whole log, gh's words,
-// the mark's copy, gh-read.sh's own lines and the count step's print of the mark, scans to that one
-// record and no lost mark, or to no record. One refused answer is one record whatever its prints.
-// Mutant m-R3c (gh-read.sh reads Retry-After before remaining 0): the row remaining 0 with
-// Retry-After marks secondary; fails.
+// with GitHub's whole request ID, or, for none, not at all; the job's receipt counts that mark; and
+// the job's whole log, gh's words, the mark's copy, gh-read.sh's own lines and the count step's
+// print of the mark, scans to that one record, under that request ID, and no lost mark, or to no
+// record. One refused answer is one record whatever its prints. Mutants: m-R3c (gh-read.sh reads
+// Retry-After before remaining 0): the row remaining 0 with Retry-After marks secondary; fails.
+// m-M1 (the header line split at every colon): the mark names request=1D2C; fails.
 func TestGhReadsPrintsOfOneRefusedAnswerScanAsOneRecord(t *testing.T) {
 	ran := 0
 	for _, c := range refusalCases(t) {
@@ -192,6 +221,9 @@ func TestGhReadsPrintsOfOneRefusedAnswerScanAsOneRecord(t *testing.T) {
 			if kept != wantMarks || wantMarks == 1 && !strings.HasPrefix(run.marks, "github-rate-refusal class="+c.producerClass+" ") {
 				t.Fatalf("gh-read.sh kept the marks %q; want %d of class %s\n%s", run.marks, wantMarks, c.producerClass, run.log)
 			}
+			if wantMarks == 1 && !strings.Contains(run.marks, " request="+standInRequest+" ") {
+				t.Errorf("gh-read.sh kept the mark %q; want it to name the request %s whole", run.marks, standInRequest)
+			}
 			if run.receipt != wantReceipt {
 				t.Errorf("the count step's receipt is %q, want %q", run.receipt, wantReceipt)
 			}
@@ -199,8 +231,8 @@ func TestGhReadsPrintsOfOneRefusedAnswerScanAsOneRecord(t *testing.T) {
 			if err != nil {
 				t.Errorf("Scan: %v", err)
 			}
-			if len(records) != wantMarks || wantMarks == 1 && records[0].Class != c.producerClass {
-				t.Errorf("the job's log scans to %+v; want %d record of class %s\n%s", records, wantMarks, c.producerClass, run.log)
+			if len(records) != wantMarks || wantMarks == 1 && (records[0].Class != c.producerClass || records[0].Request != standInRequest) {
+				t.Errorf("the job's log scans to %+v; want %d record of class %s, request %s\n%s", records, wantMarks, c.producerClass, standInRequest, run.log)
 			}
 		})
 	}
@@ -209,16 +241,96 @@ func TestGhReadsPrintsOfOneRefusedAnswerScanAsOneRecord(t *testing.T) {
 	}
 }
 
-// A mark gh-read.sh cannot keep is said, on stderr and in the loss file where that can be written,
-// and fails the step (exit 74), so the reader downloads the job's log: the log scans to the refusal's
-// record and a lost mark, and the receipt says lost where the loss file was kept.
+// Two refused answers whose request IDs share their first part are two marks, each with its whole
+// request ID, and two records. Mutant m-M1 (the header line split at every colon): both marks name
+// request=1D2C, and the log scans to one record; fails.
+func TestTwoAnswersWhoseRequestIDsShareAFirstPartAreTwoRecords(t *testing.T) {
+	t.Parallel()
+	ids := []string{standInRequest, "1D2C:4C5B:6F70:8B9C:AD1E"}
+	run := runProducer(t, forbiddenBare, t.TempDir(), ids...)
+	for i, id := range ids {
+		if mark := fmt.Sprintf(" request=%s answer=%d ", id, i+1); !strings.Contains(run.marks, mark) {
+			t.Errorf("gh-read.sh kept the marks %q; want one naming%q", run.marks, mark)
+		}
+	}
+	if run.receipt != "2 whole" {
+		t.Errorf("the count step's receipt is %q, want 2 whole", run.receipt)
+	}
+	records, err := Scan(strings.NewReader(run.log))
+	var requests []string
+	for _, r := range records {
+		requests = append(requests, r.Request)
+	}
+	if err != nil || !slices.Equal(requests, ids) {
+		t.Errorf("the job's log scans to the requests %q, %v; want %q\n%s", requests, err, ids, run.log)
+	}
+}
+
+// forbiddenBare is the case-file row of a 403 whose words name no limit.
+var forbiddenBare = refusalCase{name: "forbidden_bare", status: "403", remaining: "-", retryAfter: "-",
+	message: "Forbidden", line: "gh: Forbidden (HTTP 403)", logClass: Unclassified, producerClass: Unclassified}
+
+// owedResult answers the result Dispatch gives the log of a job that ran the producer run and
+// completed with conclusion: the job's completion, its steps the script's, the count and the
+// receipt named as GitHub expands it from the count's output, applied by cievents'
+// JobLogOwedHandler, then one Reader pass whose GitHub serves the run's log; "" where the job is
+// owed no row. It is the job's eligibility and read, not a scan of the log alone.
+func owedResult(t *testing.T, run producerRun, conclusion string) string {
+	t.Helper()
+	pool := storetest.Open(t).Pool
+	const job = 501
+	receipt := cievents.RefusalReceiptStep + " " + run.receipt
+	if run.receipt == "" {
+		receipt = cievents.RefusalReceiptStep + " unknown"
+	}
+	body, err := json.Marshal(map[string]any{
+		"action": "completed", "repository": map[string]any{"full_name": "example/widgets"},
+		"workflow_job": map[string]any{"id": job, "run_id": 601, "run_attempt": 1, "head_sha": strings.Repeat("c", 40),
+			"status": "completed", "conclusion": conclusion, "started_at": "2026-12-28T03:59:00Z", "completed_at": "2026-12-28T04:01:00Z",
+			"steps": []map[string]any{
+				{"name": "Set up job", "conclusion": "success"},
+				{"name": "Read through gh_wait_reset", "conclusion": "success"},
+				{"name": "Count the GitHub rate refusals this job's scripts marked", "conclusion": "success"},
+				{"name": receipt, "conclusion": "success"},
+			}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := cievents.Message{Kind: contracts.GithubWorkflowJob, ID: "delivery-501", Envelope: contracts.Envelope{Payload: string(body)}}
+	if _, err := cievents.JobLogOwedHandler().Apply(t.Context(), tx, msg); err != nil {
+		_ = tx.Rollback(t.Context())
+		t.Fatalf("apply the job's completion: %v", err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	reader := &Reader{DB: pool, GitHub: &countedLogs{text: map[int64]string{job: run.log}}, Log: slog.New(slog.NewJSONHandler(io.Discard, nil))}
+	reader.Pass(t.Context())
+	var rows int
+	var result string
+	if err := pool.QueryRow(t.Context(), `select count(*), coalesce(max(coalesce(result, 'no result')), '')
+		from ci_job_logs_owed where job_id = $1`, job).Scan(&rows, &result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
+// A mark gh-read.sh cannot keep is said on stderr and fails the step (exit 74), and gh-read.sh
+// flags it for the job (the loss file where it can be written, and GITHUB_RATE_REFUSAL_MARKS_LOST
+// in the job's environment), so the job's receipt says lost whatever the caller made of the exit:
+// a job that passed because its script swallowed the exit, as front-door's and main-cache's do, is
+// owed its log, and the reader reads it as marks_lost (unknown), never clean. Mutant m-RULEp (the
+// count step reads the loss file alone): with a RUNNER_TEMP that cannot be written the receipt is
+// "0 whole", the passing job is owed no row; fails.
 func TestAMarkGhReadCannotKeepFailsTheStepAndItsLogScansAsLost(t *testing.T) {
-	forbidden := refusalCase{name: "forbidden_bare", status: "403", remaining: "-", retryAfter: "-",
-		message: "Forbidden", line: "gh: Forbidden (HTTP 403)", logClass: Unclassified, producerClass: Unclassified}
 	for _, c := range []struct {
-		name    string
-		temp    func(t *testing.T) string
-		receipt string
+		name string
+		temp func(t *testing.T) string
 	}{
 		{"a marks file that cannot be written", func(t *testing.T) string {
 			temp := t.TempDir()
@@ -226,30 +338,29 @@ func TestAMarkGhReadCannotKeepFailsTheStepAndItsLogScansAsLost(t *testing.T) {
 				t.Fatal(err)
 			}
 			return temp
-		}, "0 lost"},
+		}},
 		{"a RUNNER_TEMP that cannot be written", func(t *testing.T) string {
 			file := filepath.Join(t.TempDir(), "file")
 			if err := os.WriteFile(file, nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
 			return filepath.Join(file, "temp")
-		}, "0 whole"},
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			run := runProducer(t, forbidden, c.temp(t))
+			run := runProducer(t, forbiddenBare, c.temp(t))
 			if run.status != 74 {
 				t.Errorf("gh_wait_reset exited %d, want 74\n%s", run.status, run.log)
 			}
 			if !strings.Contains(run.log, " github-rate-refusal lost=marks answer=1\n") {
 				t.Errorf("the log says no loss\n%s", run.log)
 			}
-			if run.receipt != c.receipt {
-				t.Errorf("the count step's receipt is %q, want %q", run.receipt, c.receipt)
+			if run.receipt != "0 lost" {
+				t.Errorf("the count step's receipt is %q, want 0 lost", run.receipt)
 			}
-			records, err := Scan(strings.NewReader(run.log))
-			if !errors.Is(err, ErrMarksLost) || len(records) != 1 || records[0].Class != Unclassified {
-				t.Errorf("the job's log scans to %+v, %v; want one unclassified record and ErrMarksLost\n%s", records, err, run.log)
+			if result := owedResult(t, run, "success"); result != ResultMarksLost {
+				t.Errorf("the passing job's log reads %q, want %s (\"\" is no row)\n%s", result, ResultMarksLost, run.log)
 			}
 		})
 	}
