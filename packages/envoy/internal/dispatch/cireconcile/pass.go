@@ -3,7 +3,6 @@ package cireconcile
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"time"
 
@@ -352,9 +351,7 @@ func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unread
 	return row.repo == head.repo && row.state == "open" && row.sha == head.sha, nil
 }
 
-var errWriteMetConnectionDown = errors.New("ci reconcile: a write under a pull request's head lock met its NATS connection down")
-
-func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(locked context.Context) (down error)) (bool, error) {
+func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(locked context.Context) error) (wrote bool, err error) {
 	tx, err := r.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -370,12 +367,12 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
 		hooks.headLocked(repo, number, sha)
 	}
-	if down := write(underHeadLock(ctx)); down != nil {
+	err = write(underHeadLock(ctx))
+	if connectionDown(err) {
 		r.Logger.Warn("ci reconcile ends its pass: a write under a pull request's head lock met its NATS connection down; the next pass reads the head again",
-			"repository", repo, "pr", number, "sha", sha, "error", down)
-		return true, fmt.Errorf("%w: %w", errWriteMetConnectionDown, down)
+			"repository", repo, "pr", number, "sha", sha, "error", err)
 	}
-	return true, nil
+	return true, err
 }
 
 const headLockRelease = 2 * time.Second
@@ -424,10 +421,10 @@ type passHooks struct {
 	beforeClear   func(head unreadHead)
 }
 
-const leaveUnreadTimeout = 2 * time.Second
+const rowWriteTimeout = 2 * time.Second
 
 func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
-	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveUnreadTimeout)
+	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), rowWriteTimeout)
 	defer cancel()
 	if _, err := r.Pool.Exec(write, `
 		update pull_request_heads set ci_read_sha = null, ci_read_version = null
@@ -435,6 +432,15 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 		  and ci_head_version is not distinct from $4::bigint
 	`, head.repo, head.number, head.sha, head.headVersion); err != nil {
 		r.Logger.Warn("ci reconcile did not leave unread a head it stamped", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+	}
+}
+
+func (r *Reconciler) askWholeRead(ctx context.Context, head unreadHead) {
+	clock := r.deadlineClock()
+	write, cancel := clock.WithDeadline(context.WithoutCancel(ctx), clock.Now().Add(rowWriteTimeout))
+	defer cancel()
+	if err := delivery.RequestCIWholeReads(write, r.Pool, []delivery.CIWholeRead{{Repo: head.repo, Number: head.number, SHA: head.sha}}); err != nil {
+		r.Logger.Warn("ci reconcile did not ask a whole read of a head whose writes did not all land", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
 }
 
@@ -645,15 +651,27 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	}
 	c.heads++
 	c.mark(pull)
-	var changed, landed bool
+	var changed bool
 	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
 		return r.stillCurrent(ctx, tx, head)
-	}, func(locked context.Context) (down error) {
-		changed, landed, down = r.record(locked, writer, pull, answer)
-		return down
+	}, func(locked context.Context) (err error) {
+		changed, err = r.record(locked, writer, pull, answer)
+		return err
 	})
-	if err != nil {
-		c.disconnected = errors.Is(err, errWriteMetConnectionDown)
+	if changed {
+		c.records++
+	}
+	switch {
+	case wrote && err != nil:
+		r.askWholeRead(ctx, head)
+		if c.disconnected = connectionDown(err); c.disconnected {
+			return nil
+		}
+		c.failed++
+		r.headFailed(head, r.clock())
+		r.leftUnstamped(ctx, writer, head, false)
+		return nil
+	case err != nil:
 		if !r.cutShort(ctx, c) {
 			c.failed++
 			retry := r.headFailed(head, r.clock())
@@ -662,19 +680,9 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			r.leftUnstamped(ctx, writer, head, false)
 		}
 		return nil
-	}
-	if !wrote {
+	case !wrote:
 		r.Logger.Info("ci reconcile wrote nothing of a head it read: its pull request moved on while GitHub answered",
 			"repository", head.repo, "pr", head.number, "sha", head.sha)
-		return nil
-	}
-	if changed {
-		c.records++
-	}
-	if !landed {
-		c.failed++
-		r.headFailed(head, r.clock())
-		r.leftUnstamped(ctx, writer, head, false)
 		return nil
 	}
 	var clearRefused bool
@@ -835,29 +843,30 @@ func (r *Reconciler) takeUpWholeReadVia(ctx context.Context, writer Writer, head
 	}
 	c.heads++
 	c.mark(pull)
-	var changed, landed bool
+	var changed bool
 	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
 		return r.stillCurrent(ctx, tx, head)
-	}, func(locked context.Context) (down error) {
-		changed, landed, down = r.record(locked, writer, pull, answer)
-		return down
+	}, func(locked context.Context) (err error) {
+		changed, err = r.record(locked, writer, pull, answer)
+		return err
 	})
+	if changed {
+		c.records++
+	}
 	switch {
+	case wrote && err != nil:
+		if c.disconnected = connectionDown(err); c.disconnected {
+			return nil
+		}
+		c.failed++
+		r.headFailed(head, r.clock())
+		return nil
 	case err != nil:
-		c.disconnected = errors.Is(err, errWriteMetConnectionDown)
 		if !r.cutShort(ctx, c) {
 			fail(err)
 		}
 		return nil
 	case !wrote:
-		return nil
-	}
-	if changed {
-		c.records++
-	}
-	if !landed {
-		c.failed++
-		r.headFailed(head, r.clock())
 		return nil
 	}
 	if answer.workflowsUnread {

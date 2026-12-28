@@ -180,18 +180,43 @@ func (p *armingOnce) Publish(e contracts.Envelope) error {
 	return p.published.Publish(e)
 }
 
+const gaveUpLine = "checks verify gave up; the head is not announced until Dispatch answers a later episode"
+
+type loss struct {
+	name   string
+	prefix string
+	read   bool
+}
+
+func lossesOf(h head) (read, update loss) {
+	return loss{name: "its record read", prefix: ciGet(h.key()), read: true}, loss{name: "its update", prefix: ciWrites + h.key()}
+}
+
+func (r *recoveryRig) loseGiveUp(t *testing.T, h head, lost loss) verifyWait {
+	t.Helper()
+	r.ready(t, h)
+	r.fake.Advance(recoveryDebounce)
+	r.pass(r.pub)
+	wait, waiting := r.z.waitOf(h.key())
+	if !waiting || wait.requested == 0 {
+		t.Fatalf("the pass that claimed the head holds the wait %+v (%v), want one with its request written", wait, waiting)
+	}
+	if err := r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), verifyKey(h.owner, h.repo, h.number, h.sha)); err != nil {
+		t.Fatalf("delete the verify request as Dispatch deletes one it gave up: %v", err)
+	}
+	r.fake.Advance(verifyTimeout)
+	r.lose(t, "the give-up's "+lost.name, r.holding(lost.prefix), func() { r.pass(r.pub) })
+	r.requireWarnedLoss(t, "checks verify give-up not written")
+	if lines := warnings(r.logs, gaveUpLine); len(lines) != 0 {
+		t.Fatalf("the pass whose stop the drop lost logged %d give-ups, want none yet", len(lines))
+	}
+	return wait
+}
+
 func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPassSettlesTheHead(t *testing.T) {
 	t.Parallel()
 	h := head{"example-org", "example-repo", "47", "4747474747474747474747474747474747474747"}
-	type loss struct {
-		name   string
-		prefix string
-		read   bool
-	}
-	losses := []loss{
-		{name: "its record read", prefix: ciGet(h.key()), read: true},
-		{name: "its update", prefix: ciWrites + h.key()},
-	}
+	lostRead, lostUpdate := lossesOf(h)
 	window := 2 * recoveryDebounce
 	refusedSettles := func(t *testing.T, r *recoveryRig, claimedAt time.Time, refusals int) {
 		t.Helper()
@@ -207,6 +232,53 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 				len(lines), settled.Overflowed, settled.Claim, refusals, r.logs)
 		}
 		requirePublished(t, r.pub, 0, "of a settlement NATS refuses")
+	}
+	refreshed := func(what string, after, readAgain, lookAgain time.Duration) func(t *testing.T, r *recoveryRig, lost loss) {
+		return func(t *testing.T, r *recoveryRig, lost loss) {
+			r.ready(t, h)
+			r.fake.Advance(recoveryDebounce)
+			r.pass(r.pub)
+			asked, waiting := r.z.waitOf(h.key())
+			if !waiting || asked.requested == 0 {
+				t.Fatalf("the pass that claimed the head holds the wait %+v (%v), want one with its request written", asked, waiting)
+			}
+			r.fake.Set(time.UnixMilli(asked.claimedAt).Add(after))
+			r.lose(t, "the "+what+"'s "+lost.name, r.holding(lost.prefix), func() { r.pass(r.pub) })
+			r.requireWarnedLoss(t, "checks verify claim not refreshed")
+			stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if lost.read {
+				if stored.Claim == nil || stored.Claim.ClaimedAt != asked.claimedAt {
+					t.Fatalf("a %s whose read the drop lost left the claim %+v, want it as the wait wrote it at %d", what, stored.Claim, asked.claimedAt)
+				}
+				r.fake.Advance(readAgain)
+				r.pass(r.pub)
+				taken := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+				wait, waiting := r.z.waitOf(h.key())
+				if now := r.fake.Now().UnixMilli(); taken.Claim == nil || taken.Claim.ClaimedAt != now || !waiting || wait.claimedAt != now || wait.requested != asked.requested {
+					t.Fatalf("the look %s after the lost read left the claim %+v and the wait %+v (%v), want the claim taken again at %d and the wait on request %d",
+						readAgain, taken.Claim, wait, waiting, now, asked.requested)
+				}
+				return
+			}
+			if stored.Claim == nil || stored.Claim.ClaimedAt == asked.claimedAt {
+				t.Fatalf("the %s whose reply the drop lost left the claim %+v, want it landed past %d", what, stored.Claim, asked.claimedAt)
+			}
+			landed := *stored.Claim
+			waitCached(t, r.store, h.key(), func(cached State) bool { return cached.Claim != nil && cached.Claim.ClaimedAt == landed.ClaimedAt })
+			r.fake.Advance(lookAgain)
+			r.pass(r.pub)
+			if wait, waiting := r.z.waitOf(h.key()); waiting {
+				t.Fatalf("the look %s after the landed %s kept the wait %+v, which no longer names the claim the record carries", lookAgain, what, wait)
+			}
+			r.fake.Set(time.UnixMilli(landed.ClaimedAt).Add(verifyClaimWindow + time.Millisecond))
+			r.pass(r.pub)
+			taken := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			wait, waiting := r.z.waitOf(h.key())
+			if taken.Claim == nil || taken.Claim.ID != landed.ID || taken.Claim.ClaimedAt <= landed.ClaimedAt || !waiting || wait.requested != asked.requested {
+				t.Fatalf("once the landed %s's window had passed the loop left the claim %+v and the wait %+v (%v), want the claim taken over and the wait on request %d:\n%s",
+					what, taken.Claim, wait, waiting, asked.requested, r.logs)
+			}
+		}
 	}
 	for _, caller := range []struct {
 		name   string
@@ -337,45 +409,21 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 				t.Fatalf("the passes after the lost mark left the record settled %v with the claim %+v, want it marked settled", settled.SettledEmitted, settled.Claim)
 			}
 		}},
-		{"the release of a claim whose settlement NATS refuses (Store.ReleaseClaim)", false, func(t *testing.T, r *recoveryRig, lost loss) {
-			r.ready(t, h)
-			r.fake.Advance(recoveryDebounce)
-			claimedAt := r.fake.Now()
-			r.pub.setErr(bus.ErrTooLarge)
-			refusing := &armingOnce{r: r, prefix: lost.prefix, held: make(chan *testnats.HeldReplies, 1), published: r.pub}
-			r.lose(t, "the release's "+lost.name, refusing.held, func() { r.pass(refusing) })
-			r.requireWarnedLoss(t, "checks release failed")
-			stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-			if (stored.Claim != nil) != lost.read || stored.Overflowed {
-				t.Fatalf("a release whose %s the drop lost left the claim %+v and overflowed %v, want the claim held only where the read was lost, and the record not marked", lost.name, stored.Claim, stored.Overflowed)
-			}
-			waitCached(t, r.store, h.key(), func(cached State) bool { return (cached.Claim != nil) == lost.read })
-			refusedSettles(t, r, claimedAt, 2)
-		}},
 		{"the overflow mark of a settlement NATS refuses (Store.markOverflowed)", false, func(t *testing.T, r *recoveryRig, lost loss) {
 			r.ready(t, h)
 			r.fake.Advance(recoveryDebounce)
 			claimedAt := r.fake.Now()
 			r.pub.setErr(bus.ErrTooLarge)
-			arm := 3
-			if lost.read {
-				arm = 2
-			}
-			held := make(chan *testnats.HeldReplies, 1)
-			swaps := 0
-			r.store.casHook = func(string) {
-				if swaps++; swaps == arm {
-					held <- r.hold.Hold(lost.prefix)
-				}
-			}
-			r.lose(t, "the overflow mark's "+lost.name, held, func() { r.pass(r.pub) })
-			r.store.casHook = nil
+			refusing := &armingOnce{r: r, prefix: lost.prefix, held: make(chan *testnats.HeldReplies, 1), published: r.pub}
+			r.lose(t, "the overflow mark's "+lost.name, refusing.held, func() { r.pass(refusing) })
 			r.requireWarnedLoss(t, "checks overflow not recorded")
 			stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-			if stored.Claim != nil || stored.Overflowed == lost.read {
-				t.Fatalf("an overflow mark whose %s the drop lost left the claim %+v and overflowed %v, want the claim let go and the record overflowed only where the mark landed", lost.name, stored.Claim, stored.Overflowed)
+			if (stored.Claim != nil) != lost.read || stored.Overflowed == lost.read {
+				t.Fatalf("an overflow mark whose %s the drop lost left the claim %+v and overflowed %v, want both written in one swap or neither", lost.name, stored.Claim, stored.Overflowed)
 			}
-			waitCached(t, r.store, h.key(), func(cached State) bool { return cached.Claim == nil && cached.Overflowed == stored.Overflowed })
+			waitCached(t, r.store, h.key(), func(cached State) bool {
+				return (cached.Claim != nil) == lost.read && cached.Overflowed == stored.Overflowed
+			})
 			refusals := 1
 			if lost.read {
 				refusals = 2
@@ -383,20 +431,7 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 			refusedSettles(t, r, claimedAt, refusals)
 		}},
 		{"the give-up's stop (Store.stopVerify)", true, func(t *testing.T, r *recoveryRig, lost loss) {
-			r.ready(t, h)
-			r.fake.Advance(recoveryDebounce)
-			r.pass(r.pub)
-			wait, waiting := r.z.waitOf(h.key())
-			if !waiting || wait.requested == 0 {
-				t.Fatalf("the pass that claimed the head holds the wait %+v (%v), want one with its request written", wait, waiting)
-			}
-			if err := r.store.watcher.KV().WatchHandle().Delete(testnats.Context(t), verifyKey(h.owner, h.repo, h.number, h.sha)); err != nil {
-				t.Fatalf("delete the verify request as Dispatch deletes one it gave up: %v", err)
-			}
-			r.fake.Advance(verifyTimeout)
-			r.lose(t, "the give-up's "+lost.name, r.holding(lost.prefix), func() { r.pass(r.pub) })
-			r.requireWarnedLoss(t, "checks verify give-up not written")
-			const gaveUp = "checks verify gave up; the head is not announced until Dispatch answers a later episode"
+			r.loseGiveUp(t, h, lost)
 			stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
 			if lost.read {
 				if stored.Claim == nil || stored.VerifyStops != 0 {
@@ -408,109 +443,18 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 				}
 				waitCached(t, r.store, h.key(), func(cached State) bool { return cached.Claim == nil })
 			}
-			if lines := warnings(r.logs, gaveUp); len(lines) != 0 {
-				t.Fatalf("the pass whose stop the drop lost logged %d give-ups, want none yet", len(lines))
-			}
 			r.fake.Advance(authorizationRetry)
 			r.pass(r.pub)
 			r.fake.Advance(authorizationRetry)
 			r.pass(r.pub)
 			stopped := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-			if lines := warnings(r.logs, gaveUp); len(lines) != 1 || stopped.Claim != nil || stopped.VerifyStops != 1 {
+			if lines := warnings(r.logs, gaveUpLine); len(lines) != 1 || stopped.Claim != nil || stopped.VerifyStops != 1 {
 				t.Fatalf("the looks after a stop that lost %s with its connection logged %d give-ups and left the claim %+v and %d stops, want one give-up, no claim and one stop:\n%s",
 					lost.name, len(lines), stopped.Claim, stopped.VerifyStops, r.logs)
 			}
 		}},
-		{"the refresh at a request's timeout (Store.refreshClaim)", true, func(t *testing.T, r *recoveryRig, lost loss) {
-			r.ready(t, h)
-			r.fake.Advance(recoveryDebounce)
-			r.pass(r.pub)
-			asked, waiting := r.z.waitOf(h.key())
-			if !waiting || asked.requested == 0 {
-				t.Fatalf("the pass that claimed the head holds the wait %+v (%v), want one with its request written", asked, waiting)
-			}
-			r.fake.Advance(verifyTimeout)
-			r.lose(t, "the refresh's "+lost.name, r.holding(lost.prefix), func() { r.pass(r.pub) })
-			r.requireWarnedLoss(t, "checks verify claim not refreshed")
-			stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-			if lost.read {
-				if stored.Claim == nil || stored.Claim.ClaimedAt != asked.claimedAt {
-					t.Fatalf("a refresh whose read the drop lost left the claim %+v, want it as the wait wrote it at %d", stored.Claim, asked.claimedAt)
-				}
-				r.fake.Advance(verifyTimeout)
-				r.pass(r.pub)
-				taken := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-				wait, waiting := r.z.waitOf(h.key())
-				if now := r.fake.Now().UnixMilli(); taken.Claim == nil || taken.Claim.ClaimedAt != now || !waiting || wait.claimedAt != now || wait.requested != asked.requested {
-					t.Fatalf("the look at the next timeout left the claim %+v and the wait %+v (%v), want the claim taken again at %d and the wait on request %d",
-						taken.Claim, wait, waiting, now, asked.requested)
-				}
-				return
-			}
-			if stored.Claim == nil || stored.Claim.ClaimedAt == asked.claimedAt {
-				t.Fatalf("the refresh whose reply the drop lost left the claim %+v, want it landed past %d", stored.Claim, asked.claimedAt)
-			}
-			landed := *stored.Claim
-			waitCached(t, r.store, h.key(), func(cached State) bool { return cached.Claim != nil && cached.Claim.ClaimedAt == landed.ClaimedAt })
-			r.fake.Advance(time.Millisecond)
-			r.pass(r.pub)
-			if wait, waiting := r.z.waitOf(h.key()); waiting {
-				t.Fatalf("the look after the landed refresh kept the wait %+v, which no longer names the claim the record carries", wait)
-			}
-			r.fake.Set(time.UnixMilli(landed.ClaimedAt).Add(verifyClaimWindow + time.Millisecond))
-			r.pass(r.pub)
-			taken := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-			wait, waiting := r.z.waitOf(h.key())
-			if taken.Claim == nil || taken.Claim.ID != landed.ID || taken.Claim.ClaimedAt <= landed.ClaimedAt || !waiting || wait.requested != asked.requested {
-				t.Fatalf("once the landed claim's window had passed the loop left the claim %+v and the wait %+v (%v), want the claim taken over and the wait on request %d:\n%s",
-					taken.Claim, wait, waiting, asked.requested, r.logs)
-			}
-		}},
-		{"the take of a run-out claim (Store.refreshClaim)", true, func(t *testing.T, r *recoveryRig, lost loss) {
-			r.ready(t, h)
-			r.fake.Advance(recoveryDebounce)
-			r.pass(r.pub)
-			asked, waiting := r.z.waitOf(h.key())
-			if !waiting || asked.requested == 0 {
-				t.Fatalf("the pass that claimed the head holds the wait %+v (%v), want one with its request written", asked, waiting)
-			}
-			r.fake.Set(time.UnixMilli(asked.claimedAt).Add(verifyClaimWindow - claimMargin + 15*time.Second))
-			r.lose(t, "the take's "+lost.name, r.holding(lost.prefix), func() { r.pass(r.pub) })
-			r.requireWarnedLoss(t, "checks verify claim not refreshed")
-			stored := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-			if lost.read {
-				if stored.Claim == nil || stored.Claim.ClaimedAt != asked.claimedAt {
-					t.Fatalf("a take whose read the drop lost left the claim %+v, want it as the wait wrote it at %d", stored.Claim, asked.claimedAt)
-				}
-				r.fake.Advance(authorizationRetry)
-				r.pass(r.pub)
-				taken := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-				wait, waiting := r.z.waitOf(h.key())
-				if now := r.fake.Now().UnixMilli(); taken.Claim == nil || taken.Claim.ClaimedAt != now || !waiting || wait.claimedAt != now || wait.requested != asked.requested {
-					t.Fatalf("the look a second after the lost read left the claim %+v and the wait %+v (%v), want the claim taken again at %d and the wait on request %d",
-						taken.Claim, wait, waiting, now, asked.requested)
-				}
-				return
-			}
-			if stored.Claim == nil || stored.Claim.ClaimedAt == asked.claimedAt {
-				t.Fatalf("the take whose reply the drop lost left the claim %+v, want it landed past %d", stored.Claim, asked.claimedAt)
-			}
-			landed := *stored.Claim
-			waitCached(t, r.store, h.key(), func(cached State) bool { return cached.Claim != nil && cached.Claim.ClaimedAt == landed.ClaimedAt })
-			r.fake.Advance(authorizationRetry)
-			r.pass(r.pub)
-			if wait, waiting := r.z.waitOf(h.key()); waiting {
-				t.Fatalf("the look a second after the landed take kept the wait %+v, which no longer names the claim the record carries", wait)
-			}
-			r.fake.Set(time.UnixMilli(landed.ClaimedAt).Add(verifyClaimWindow + time.Millisecond))
-			r.pass(r.pub)
-			taken := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
-			wait, waiting := r.z.waitOf(h.key())
-			if taken.Claim == nil || taken.Claim.ID != landed.ID || taken.Claim.ClaimedAt <= landed.ClaimedAt || !waiting || wait.requested != asked.requested {
-				t.Fatalf("once the landed take's window had passed the loop left the claim %+v and the wait %+v (%v), want the claim taken over and the wait on request %d:\n%s",
-					taken.Claim, wait, waiting, asked.requested, r.logs)
-			}
-		}},
+		{"the refresh at a request's timeout (Store.refreshClaim)", true, refreshed("refresh", verifyTimeout, verifyTimeout, time.Millisecond)},
+		{"the take of a run-out claim (Store.refreshClaim)", true, refreshed("take", verifyClaimWindow-claimMargin+15*time.Second, authorizationRetry, authorizationRetry)},
 		{"the takeover of a verify claim a stopped loop left (Store.TakeOverClaim)", true, func(t *testing.T, r *recoveryRig, lost loss) {
 			r.ready(t, h)
 			r.fake.Advance(recoveryDebounce)
@@ -560,9 +504,7 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 			if wait, waiting := r.z.waitOf(h.key()); !waiting || wait.requested == 0 {
 				t.Fatalf("the pass that claimed the head holds the wait %+v (%v), want one with its request written", wait, waiting)
 			}
-			if err := r.store.markOverflowed(h.key()); err != nil {
-				t.Fatalf("mark the record overflowed under its claim: %v", err)
-			}
+			overflow(t, r.store, h.key())
 			waitCached(t, r.store, h.key(), func(cached State) bool { return cached.Overflowed })
 			r.fake.Advance(time.Millisecond)
 			lostAt := r.fake.Now()
@@ -588,12 +530,57 @@ func TestASummaryPassWhoseRecordCompareAndSwapLostItsConnectionWarnsAndALaterPas
 			}
 		}},
 	} {
-		for _, lost := range losses {
+		for _, lost := range []loss{lostRead, lostUpdate} {
 			t.Run(caller.name+", "+lost.name, func(t *testing.T) {
 				t.Parallel()
 				caller.run(t, newRecoveryRig(t, caller.verify), lost)
 			})
 		}
+	}
+}
+
+func TestARetirementAfterALostGiveUpLogsNoGiveUp(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "70", "7070707070707070707070707070707070707070"}
+	r := newRecoveryRig(t, true)
+	lostRead, _ := lossesOf(h)
+	wait := r.loseGiveUp(t, h, lostRead)
+
+	w := dispatchWriter(t, r.conn)
+	outcome, _, err := w.RetireVerify(testwait.Context(t), contracts.CIVerifyRequest{
+		Head:     contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
+		Revision: wait.requested, Episode: wait.generation, ClaimID: wait.claimID, Stream: streamOf(t, w),
+	})
+	if err != nil || outcome != RetirementStopped {
+		t.Fatalf("Dispatch's retirement of the episode answered %v (%v), want the episode stopped", outcome, err)
+	}
+	waitCached(t, r.store, h.key(), func(cached State) bool { return cached.Claim == nil })
+	r.fake.Advance(authorizationRetry)
+	r.pass(r.pub)
+	if kept, waiting := r.z.waitOf(h.key()); waiting {
+		t.Fatalf("the look after the retirement kept the wait %+v, want it dropped", kept)
+	}
+	if lines := warnings(r.logs, gaveUpLine); len(lines) != 0 {
+		t.Fatalf("the look after Dispatch's retirement logged the give-ups %v, want none: the listener's stop never landed", lines)
+	}
+}
+
+func TestALostGiveUpThatTheListenersCopyDoesNotShowYetIsLogged(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "71", "7171717171717171717171717171717171717171"}
+	r := newRecoveryRig(t, true)
+	_, lostUpdate := lossesOf(h)
+	r.loseGiveUp(t, h, lostUpdate)
+	kept, waiting := r.z.waitOf(h.key())
+	if !waiting {
+		t.Fatal("the pass whose stop the drop lost dropped its wait")
+	}
+	stale, _ := r.store.cached(h.key())
+
+	r.z.giveUp(context.Background(), r.logger, h.key(), stale, kept, r.fake.Now().UnixMilli(), "Dispatch deleted the verify request unanswered")
+	stopped := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+	if lines := warnings(r.logs, gaveUpLine); len(lines) != 1 || stopped.VerifyStops != 1 {
+		t.Fatalf("the give-up made again over the stop that had landed logged %d give-ups and left %d stops, want one of each:\n%s", len(lines), stopped.VerifyStops, r.logs)
 	}
 }
 

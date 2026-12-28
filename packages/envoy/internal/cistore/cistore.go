@@ -2863,12 +2863,13 @@ func resettles(settledHash, hash string) bool {
 	return settledHash != "" && settledHash == hash
 }
 
-func (s *Store) markOverflowed(key string) error {
+func (s *Store) markOverflowed(key string, generation uint64, claimID string, claimedAt int64) error {
 	_, _, err := s.casState(key, func(state *State) (bool, error) {
-		if state.Overflowed {
+		if !state.Claim.sameHolder(claimID, generation, claimedAt) {
 			return false, nil
 		}
-		state.Overflowed = true
+		state.Claim, state.Overflowed = nil, true
+		bumpGeneration(state)
 		return true, nil
 	})
 	return err

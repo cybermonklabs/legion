@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -71,20 +73,32 @@ func TestANoteOfAPendingJobThatTheDropLostLandsOnceTheConnectionIsBack(t *testin
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			h := head{"example-org", "example-repo", "67", "6767676767676767676767676767676767676767"}
-			r := newRecoveryRig(t, false)
+			steps := make(chan writeStep, 1)
+			r := newRecoveryRigOn(t, false, func(fake *clocktest.Fake) clock.Clock { return backoffClock{Fake: fake, steps: steps} })
+			ctx, budget := testwait.Context(t), r.fake.Now().Add(recordBudget)
 			held := r.hold.Hold(row.held(h))
 			noted := make(chan error, 1)
 			go func() {
-				noted <- r.store.notePending(testwait.Context(t), contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6701, Attempt: 2})
+				noted <- r.store.notePending(ctx, contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6701, Attempt: 2})
 			}()
 			testwait.Receive(t, "the hold to withhold the reply of the note, "+row.name, held.Withheld())
 			r.hold.Cut()
-			testwait.Until(t, "nats.go to read the connection down through the cut", func() (string, bool) {
-				return r.conn.Status().String(), !r.conn.IsConnected()
-			})
+			armed := r.fake.AwaitArmedWhere(t, "the note whose reply the drop lost to wait for its connection, or to back off", func(armed []time.Time) bool { return len(armed) > 0 })
+			if !armed[0].Equal(budget) {
+				t.Fatalf("the note whose reply the drop lost waits until %s, want it waiting for its connection until its budget ends at %s", armed[0], budget)
+			}
 			r.hold.Restore()
-			if err := testwait.Receive(t, "the note to land once the connection was back", noted); err != nil {
-				t.Fatalf("the note whose reply the drop lost = %v, want it landed once the connection was back", err)
+			for landed := false; !landed; {
+				select {
+				case step := <-steps:
+					r.fake.Set(step.backoff)
+				case err := <-noted:
+					if landed = err == nil; !landed {
+						t.Fatalf("the note whose reply the drop lost = %v, want it landed once the connection was back", err)
+					}
+				case <-ctx.Done():
+					t.Fatalf("wait for the note to land once the connection was back: %v", ctx.Err())
+				}
 			}
 			requirePending(t, r.store, h, map[checkRunID]int{6701: 2})
 		})

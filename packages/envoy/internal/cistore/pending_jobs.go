@@ -21,8 +21,6 @@ import (
 
 const pendingJobsKind = "pending-jobs"
 
-const pendingJobsNote = "pending job attempts"
-
 const pendingJobsCap = 1000
 
 const pendingJobsAttempts = 20
@@ -131,7 +129,7 @@ func (s *Store) takePendingJobs(ctx context.Context, owner, repo, number, sha st
 			return changed
 		}
 		_, err = s.updateWith(ctx, owner, repo, number, sha,
-			&pendingMutation{mutate: s.marked(byHeld, mutate), note: pendingJobsNote, heldOnly: true, done: make(chan combineOutcome, 1)})
+			&pendingMutation{mutate: s.marked(byHeld, mutate), note: "pending job attempts", pendingJobs: true, heldOnly: true, done: make(chan combineOutcome, 1)})
 	}
 	if err == nil {
 		return nil

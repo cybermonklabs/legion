@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -92,7 +94,7 @@ func TestAHeadReadIsNotHeldByAnotherThatOpensTheBucket(t *testing.T) {
 	openStore(t, direct)
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	reader := NewClientReader(bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond)))
+	reader := NewClientReader(bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond)), WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
 	read := func() (opening <-chan struct{}, answered chan error) {
 		opening, answered = hold.Hold(ciStreamRead).Withheld(), make(chan error, 1)
 		go func() {

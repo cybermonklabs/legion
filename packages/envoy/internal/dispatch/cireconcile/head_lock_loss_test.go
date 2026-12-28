@@ -2,6 +2,7 @@ package cireconcile
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -82,6 +84,7 @@ type cutWriter struct {
 	sha    string
 	at     string
 	reach  func()
+	lost   func()
 	writes []string
 }
 
@@ -117,7 +120,11 @@ func (w *cutWriter) RecordWorkflowRuns(ctx context.Context, head contracts.CIHea
 
 func (w *cutWriter) RecordHeadRuns(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) (bool, error) {
 	w.wrote(head.SHA, checkRunsWrite)
-	return w.Writer.RecordHeadRuns(ctx, head, runs)
+	changed, err := w.Writer.RecordHeadRuns(ctx, head, runs)
+	if err != nil && w.lost != nil {
+		w.lost()
+	}
+	return changed, err
 }
 
 func (w *cutWriter) RecordSuite(ctx context.Context, suite contracts.CIObservation) (bool, error) {
@@ -265,22 +272,58 @@ func TestARecordWriteThatMeetsItsConnectionDownEndsThePassAndFreesItsLease(t *te
 	}
 }
 
+func (h *harness) wholeAsked(repository string, number int64) bool {
+	h.t.Helper()
+	var stands bool
+	if err := h.pool.QueryRow(h.ctx, `select coalesce(ci_read_whole_sha = head_sha, false) from pull_request_heads where repo = $1 and number = $2`,
+		repository, number).Scan(&stands); err != nil {
+		h.t.Fatalf("read the whole-read request of %s#%d: %v", repository, number, err)
+	}
+	return stands
+}
+
+func (h *harness) workflowRunDelivered(pull fakePull) {
+	h.t.Helper()
+	if err := h.listener.RecordSuiteEvent(h.giveUp, contracts.SuiteEventObservation{
+		Owner: gitHubOwner, Repo: gitHubName, Number: strconv.FormatInt(pull.number, 10), SHA: pull.sha, SuiteID: "900", Event: "pull_request",
+		Path: ".github/workflows/ci.yaml", RunID: "4866812969001", Attempt: 1, RunStartedAt: "2026-11-05T02:59:00Z",
+	}); err != nil {
+		h.t.Fatalf("the workflow_run delivery of #%d: %v", pull.number, err)
+	}
+}
+
+func (h *harness) answersTwoSuites(pull fakePull) {
+	h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 1, "ci-ok"))
+	h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
+	h.github.setCheckSuites(gitHubRepository, pull.sha,
+		atHead(gitHubRepository, pull.sha, checkSuite(900, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")),
+		atHead(gitHubRepository, pull.sha, checkSuite(901, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")))
+}
+
 func TestAHeadsWritesStopAtTheOneThatMetItsConnectionDown(t *testing.T) {
 	t.Parallel()
 	refused, lost := connectionCuts[0], connectionCuts[1]
 	pull := head(47)
 	for _, row := range []struct {
-		at     string
-		cut    connectionCut
-		writes []string
+		at        string
+		cut       connectionCut
+		delivered bool
+		writes    []string
+		records   float64
 	}{
 		{at: workflowRunsWrite, cut: refused, writes: []string{workflowRunsWrite}},
 		{at: workflowRunsWrite, cut: lost, writes: []string{workflowRunsWrite}},
-		{at: checkRunsWrite, cut: lost, writes: []string{workflowRunsWrite, checkRunsWrite}},
-		{at: suiteWrite, cut: lost, writes: []string{workflowRunsWrite, checkRunsWrite, suiteWrite}},
-		{at: statusWrite, cut: lost, writes: []string{workflowRunsWrite, checkRunsWrite, suiteWrite, suiteWrite, statusWrite}},
+		{at: checkRunsWrite, cut: lost, writes: []string{workflowRunsWrite, checkRunsWrite}, records: 1},
+		{at: suiteWrite, cut: lost, writes: []string{workflowRunsWrite, checkRunsWrite, suiteWrite}, records: 1},
+		{at: statusWrite, cut: lost, writes: []string{workflowRunsWrite, checkRunsWrite, suiteWrite, suiteWrite, statusWrite}, records: 1},
+		{at: suiteWrite, cut: lost, delivered: true, writes: []string{checkRunsWrite, suiteWrite}, records: 1},
+		{at: statusWrite, cut: lost, delivered: true, writes: []string{checkRunsWrite, suiteWrite, suiteWrite, statusWrite}, records: 1},
 	} {
-		t.Run(row.at+", "+row.cut.name, func(t *testing.T) {
+		name := row.at + ", " + row.cut.name
+		if row.delivered {
+			name += ", of a record a workflow_run delivery made"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			l := newHeadLockCut(t)
 			h := l.h
@@ -289,11 +332,10 @@ func TestAHeadsWritesStopAtTheOneThatMetItsConnectionDown(t *testing.T) {
 			h.besideAListenerThatMarksRecords()
 			h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
 			h.listHeads(pull)
-			h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 1, "ci-ok"))
-			h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
-			h.github.setCheckSuites(gitHubRepository, pull.sha,
-				atHead(gitHubRepository, pull.sha, checkSuite(900, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")),
-				atHead(gitHubRepository, pull.sha, checkSuite(901, "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")))
+			h.answersTwoSuites(pull)
+			if row.delivered {
+				h.workflowRunDelivered(pull)
+			}
 			h.github.setStatuses(gitHubRepository, pull.sha,
 				object{"id": 1, "context": "ci/lint", "state": "success", "created_at": "2026-11-05T03:01:00Z"},
 				object{"id": 2, "context": "ci/docs", "state": "success", "created_at": "2026-11-05T03:01:00Z"})
@@ -312,12 +354,130 @@ func TestAHeadsWritesStopAtTheOneThatMetItsConnectionDown(t *testing.T) {
 			if wait, held := h.reconciler.headWaits[headKey{repo: gitHubRepository, number: int(pull.number), sha: pull.sha}]; held {
 				t.Fatalf("the pass whose write met its connection down left the head the wait %+v, want none", wait)
 			}
+			if lines := h.lines("ci reconcile pass"); len(lines) == 0 || lines[len(lines)-1]["records"] != row.records {
+				t.Fatalf("the pass whose write of %s met its connection down logged the lines %v, want the last to count %v changed records", row.at, lines, row.records)
+			}
+			if read := h.ciReadSHA(gitHubRepository, pull.number); read != "" || !h.wholeAsked(gitHubRepository, pull.number) {
+				t.Fatalf("the pass whose write of %s met its connection down left the head read at %q and a whole read asked %t, want it unread and asked",
+					row.at, read, h.wholeAsked(gitHubRepository, pull.number))
+			}
 
 			l.restore(t)
 			h.reconciler.Pass(h.ctx)
 			state := h.stateAt(gitHubRepository, pull.number, pull.sha)
 			if state == nil || state.Checks["ci-ok"].Conclusion != "success" || !state.SuiteFacts["900"].Known() || len(state.Suites) != 2 || len(state.Statuses) != 2 {
 				t.Fatalf("the head's record is %+v, want its run, its workflow run's facts, both suites and both statuses written by the pass after the connection was back", state)
+			}
+			if h.wholeAsked(gitHubRepository, pull.number) {
+				t.Fatal("the pass that wrote the head whole left its whole-read request standing")
+			}
+		})
+	}
+}
+
+type failingOnce struct {
+	Writer
+	sha    string
+	failed bool
+}
+
+func (w *failingOnce) RecordSuite(ctx context.Context, suite contracts.CIObservation) (bool, error) {
+	if suite.SHA == w.sha && !w.failed {
+		w.failed = true
+		return false, errors.New("the row's bucket failed this write")
+	}
+	return w.Writer.RecordSuite(ctx, suite)
+}
+
+func TestAHeadOneOfWhoseWritesFailedIsReadWholeAgain(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.reconciler.passClock = clocktest.New(harnessStart)
+	h.besideAListenerThatMarksRecords()
+	pull := head(55)
+	h.listHeads(pull)
+	h.answersTwoSuites(pull)
+	h.workflowRunDelivered(pull)
+	failing, open := &failingOnce{sha: pull.sha}, h.reconciler.Open
+	h.reconciler.Open = func() (Writer, error) {
+		writer, err := open()
+		failing.Writer = writer
+		return failing, err
+	}
+
+	h.pass()
+	if state := h.stateAt(gitHubRepository, pull.number, pull.sha); !failing.failed || state == nil || len(state.Checks) != 1 || len(state.Suites) != 1 {
+		t.Fatalf("after the pass whose suite write failed (%t) the head's record is %+v, want its run and the one suite that landed", failing.failed, state)
+	}
+	h.advanceSummaryTo(h.ciClock.Now().Add(verifyRetryAfter(1)))
+	h.pass()
+	if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || len(state.Suites) != 2 || h.wholeAsked(gitHubRepository, pull.number) {
+		t.Fatalf("after the pass at the failed head's wait its record is %+v and a whole read stands asked %t, want both suites and no request", state, h.wholeAsked(gitHubRepository, pull.number))
+	}
+}
+
+func TestALossBeforeTheEndOfItsRequestsTimeEndsTheVerifyPassAndCountsNoFailedAnswer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, unanswered string
+		ask              func(h *harness, pull fakePull)
+		failed           func(r *Reconciler) map[string]verifyFailure
+	}{
+		{
+			"a verify request", "ci verify did not answer a verify request",
+			func(h *harness, pull fakePull) {
+				h.requestVerify(contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: strconv.FormatInt(pull.number, 10), SHA: pull.sha})
+			},
+			func(r *Reconciler) map[string]verifyFailure { return r.verifyFailed },
+		},
+		{
+			"a read request", "ci verify did not answer a read request", (*harness).writeReadRequest,
+			func(r *Reconciler) map[string]verifyFailure { return r.readFailed },
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			l := newHeadLockCut(t)
+			h := l.h
+			h.startListener()
+			h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+			pull, behind := head(53), head(54)
+			for _, at := range []fakePull{pull, behind} {
+				h.seedHead(gitHubRepository, at.number, at.sha, "open", longAgo)
+				h.github.setCheckRuns(gitHubRepository, at.sha, runAt(at, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
+				row.ask(h, at)
+			}
+			l.armAt(checkRunsWrite, connectionCuts[1], pull, recordReadOf(pull)).lost = func() { h.bound.Advance(verifyRequestTimeout) }
+			verified := make(chan struct{})
+			go func() {
+				defer close(verified)
+				h.reconciler.Verify(h.ctx)
+			}()
+
+			l.cut(t)
+			testwait.Receive(t, "the verify pass whose write met its connection down to end", verified)
+			if now := h.bound.Now(); !now.Equal(harnessStart.Add(verifyRequestTimeout)) {
+				t.Fatalf("the pass's clock stands at %s, want the request's end at %s, moved there between the loss and its return", now, harnessStart.Add(verifyRequestTimeout))
+			}
+			for key, failed := range row.failed(h.reconciler) {
+				if failed.failures != 0 {
+					t.Fatalf("the verify pass counted the write that met its connection down as %d failed answers of %s", failed.failures, key)
+				}
+			}
+			if h.logged(row.unanswered) {
+				t.Fatalf("the verify pass logged %q of a request whose write met its connection down:\n%s", row.unanswered, h.logs)
+			}
+			if reads := h.github.sincePath(0, runsOf(behind)); len(reads) != 0 {
+				t.Fatalf("the verify pass whose write met its connection down went on and read the head behind it %d times, want the pass ended", len(reads))
+			}
+
+			l.restore(t)
+			h.advanceSummaryTo(h.ciClock.Now().Add(ReadRequestInterval))
+			h.reconciler.Verify(h.ctx)
+			for _, at := range []fakePull{pull, behind} {
+				if state := h.stateAt(gitHubRepository, at.number, at.sha); state == nil || state.Checks["ci-ok"].Conclusion != "success" {
+					t.Fatalf("after the verify pass once the connection was back the record of #%d is %+v, want ci-ok's success", at.number, state)
+				}
 			}
 		})
 	}
@@ -346,12 +506,7 @@ func TestAWholeReadThroughAForkThatMeetsItsConnectionDownKeepsItsRequestAndCount
 			}
 			asked := func() bool {
 				t.Helper()
-				var stands bool
-				if err := h.pool.QueryRow(h.ctx, `select coalesce(ci_read_whole_sha = head_sha, false) from pull_request_heads where repo = $1 and number = $2`,
-					parent, pull.number).Scan(&stands); err != nil {
-					t.Fatalf("read the whole-read request of %s#%d: %v", parent, pull.number, err)
-				}
-				return stands
+				return h.wholeAsked(parent, pull.number)
 			}
 			l.arm(cut, pull)
 			passed := make(chan struct{})

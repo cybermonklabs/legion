@@ -141,11 +141,16 @@ func (s *Store) stopVerify(key string, generation uint64, hash, claimID string, 
 			return false, nil
 		}
 		stopEpisode(state)
-		if s.ttl <= 0 || now-state.LastEventAt < s.ttl.Milliseconds() {
-			state.VerifyRetryAt = now + verifyBackoffAfter(state.VerifyStops).Milliseconds()
-		}
+		state.VerifyRetryAt = s.stopRetryAt(now, state.LastEventAt, state.VerifyStops)
 		return true, nil
 	})
+}
+
+func (s *Store) stopRetryAt(now, lastEventAt int64, stops int) int64 {
+	if s.ttl > 0 && now-lastEventAt >= s.ttl.Milliseconds() {
+		return 0
+	}
+	return now + verifyBackoffAfter(stops).Milliseconds()
 }
 
 func stopEpisode(state *State) {
@@ -356,6 +361,7 @@ type verifyWait struct {
 	heldAt     int64
 	retryAt    int64
 	givingUp   string
+	gaveUpAt   int64
 }
 
 func waitFor(state State, now int64) verifyWait {
@@ -412,8 +418,8 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 	st, cached := z.store.cached(key)
 	if !cached || !claimHeldFor(st, wait) {
 		z.dropWait(ctx, key, wait)
-		if cached && wait.givingUp != "" && stopLanded(st, wait) {
-			logGaveUp(logger, st.CIHead, st.VerifiedRev, st.VerifyStops, st.VerifyRetryAt, wait, now, wait.givingUp)
+		if cached && z.store.stopLanded(st, wait) {
+			logGaveUp(logger, st, wait, now, wait.givingUp)
 		}
 		return
 	}
@@ -523,36 +529,38 @@ func (z *summarizer) giveUp(ctx context.Context, logger *logging.Logger, key str
 	stopped, marked, err := z.store.stopVerify(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt, now)
 	if err != nil {
 		logger.Warn("checks verify give-up not written", slog.String("sha", st.SHA), slog.String("error", err.Error()))
-		wait.retryAt, wait.givingUp = now+authorizationRetry.Milliseconds(), reason
+		wait.retryAt, wait.givingUp, wait.gaveUpAt = now+authorizationRetry.Milliseconds(), reason, now
 		z.keepWait(key, wait)
 		return
 	}
 	z.dropWait(ctx, key, wait)
-	if !marked {
+	left := cachedOf(stopped, 0, z.store.verdictApp)
+	if !marked && !z.store.stopLanded(left, wait) {
 		return
 	}
-	logGaveUp(logger, stopped.head(), stopped.VerifiedRev, stopped.VerifyStops, stopped.VerifyRetryAt, wait, now, reason)
+	logGaveUp(logger, left, wait, now, reason)
 }
 
-func stopLanded(st cachedRecord, wait verifyWait) bool {
-	return st.Claim == nil && st.Generation == wait.generation+1 && st.stopped && st.Hash() == wait.hash
+func (s *Store) stopLanded(st cachedRecord, wait verifyWait) bool {
+	return wait.givingUp != "" && st.Claim == nil && st.Generation == wait.generation+1 && st.stopped && st.Hash() == wait.hash &&
+		st.VerifyRetryAt == s.stopRetryAt(wait.gaveUpAt, st.LastEventAt, st.VerifyStops)
 }
 
-func logGaveUp(logger *logging.Logger, head contracts.CIHead, verified uint64, stops int, retryAt int64, wait verifyWait, now int64, reason string) {
+func logGaveUp(logger *logging.Logger, st cachedRecord, wait verifyWait, now int64, reason string) {
 	next := "at its next observation"
-	if retryAt != 0 {
-		next = "in " + (time.Duration(retryAt-now) * time.Millisecond).String() + " or at its next observation"
+	if st.VerifyRetryAt != 0 {
+		next = "in " + (time.Duration(st.VerifyRetryAt-now) * time.Millisecond).String() + " or at its next observation"
 	}
 	logger.Error("checks verify gave up; the head is not announced until Dispatch answers a later episode",
-		slog.String("owner", head.Owner),
-		slog.String("repo", head.Repo),
-		slog.String("number", head.Number),
-		slog.String("sha", head.SHA),
+		slog.String("owner", st.Owner),
+		slog.String("repo", st.Repo),
+		slog.String("number", st.Number),
+		slog.String("sha", st.SHA),
 		slog.String("reason", reason),
 		slog.Uint64("request", wait.requested),
-		slog.Uint64("verified", verified),
+		slog.Uint64("verified", st.VerifiedRev),
 		slog.String("waited", (time.Duration(now-wait.since)*time.Millisecond).String()),
-		slog.Int("given_up", stops),
+		slog.Int("given_up", st.VerifyStops),
 		slog.String("next_episode", next))
 }
 

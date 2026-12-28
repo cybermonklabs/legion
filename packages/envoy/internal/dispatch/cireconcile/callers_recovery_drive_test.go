@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -21,14 +22,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// newLossHarness is a harness whose reconcile alone sends requests on the connection at uri, so
-// the request a test holds back there is the reconcile's: the listener has a connection of its
-// own, and the writer's verify watch checks its stream on no timer.
 func newLossHarness(t *testing.T, uri string) *harness {
 	t.Helper()
 	h := newHarnessOn(t, verdictAppID, uri, bustest.Held(t, bus.WithReconnectWait(10*time.Millisecond))...)
 	h.listenerBus = bustest.HeldClient(t, testnats.URL(t))
 	h.reconciler.Open = h.openWriter(h.ciClock.Now, kvwatch.WithStreamProbeInterval(0))
+	h.bound = clocktest.New(harnessStart)
+	h.reconciler.passClock = h.bound
 	return h
 }
 

@@ -10,6 +10,9 @@ body: |-
   head waited for the connection in turn while the lock held up a push to the same pull request,
   and the lost answer of a verify request counted as a failed one.
   Such a pass reads `cancelled` in `ci_reconcile_passes`, as one that a shutdown ended does.
+  When only some of a head's writes land, for a lost connection or any other failure, the pass asks a
+  whole read of the head. Before, a pass could take a head as read once its record held a check run,
+  although its check suites or commit statuses were missing.
   A record made just before the drop could stay without the attempts of its re-run jobs, and its head
   was then never announced. Now any later write of a record whose completed suite is short of its
   re-run's jobs reads those attempts again, also after a restart.
@@ -17,7 +20,8 @@ body: |-
   go first. A re-run job's attempt that GitHub reports before its commit has a record is noted once
   the connection is back, if that takes no more than 2 s, and the commit's other deliveries do not
   wait for it. Before, the listener answered that delivery with a 503, or kept the others waiting.
-  A settlement that NATS refuses lets its claim go even when the overflow mark that follows is lost.
+  A settlement that NATS refuses lets its claim go in the same write that marks its record
+  overflowed. Before, the claim stayed on the record until it ran out.
   When the listener loses the release of a claim on a head that is no longer ready to settle, it
   releases the claim a second later. `checks verify gave up` is now logged when the write that gives
   up landed but its reply was lost, and its `verified` field comes from the record that write left,

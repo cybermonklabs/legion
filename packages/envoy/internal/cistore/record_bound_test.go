@@ -108,31 +108,60 @@ func (p *failingPub) count() int {
 	return p.attempts
 }
 
+func overflow(t *testing.T, s *Store, key string) {
+	t.Helper()
+	if _, _, err := s.casState(key, func(st *State) (bool, error) {
+		st.Overflowed = true
+		return true, nil
+	}); err != nil {
+		t.Fatalf("mark the record %s overflowed: %v", key, err)
+	}
+}
+
 func TestASettlementNATSRefusesIsNotPublishedAgain(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
-	store := openStore(t, conn)
-	pub := &failingPub{err: fmt.Errorf("publish: %w", bus.ErrTooLarge)}
+	fake := verifyFake()
+	open := func() *Store { return openStore(t, conn, WithClock(stampsOn(t, fake))) }
+	first, second := open(), open()
+	refused := fmt.Errorf("publish: %w", bus.ErrTooLarge)
+	pub, other := &failingPub{err: refused}, &failingPub{err: refused}
 	const (
 		owner  = "example-org"
 		repo   = "example-repo"
 		number = "43"
 		sha    = "1234567890abcdef1234567890abcdef12345678"
 	)
-	if err := recordCheck(store, owner, repo, number, sha, "build", "900", "https://github.com/example-org/example-repo/runs/900", "completed", "success", "2026-09-27T00:00:00Z"); err != nil {
+	if err := recordCheck(first, owner, repo, number, sha, "build", "900", "https://github.com/example-org/example-repo/runs/900", "completed", "success", "2026-09-27T00:00:00Z"); err != nil {
 		t.Fatalf("record check: %v", err)
 	}
-	waitCacheChecks(t, store, owner, repo, number, sha, 1)
+	waitCacheChecks(t, first, owner, repo, number, sha, 1)
+	waitCacheChecks(t, second, owner, repo, number, sha, 1)
+	fake.Advance(recoveryDebounce)
+	secondPass := func() {
+		t.Helper()
+		st := getState(t, first, owner, repo, number, sha)
+		waitCached(t, second, Key(owner, repo, number, sha), func(cached State) bool {
+			return cached.Generation == st.Generation && cached.Overflowed == st.Overflowed && (cached.Claim == nil) == (st.Claim == nil)
+		})
+		runSummaryTick(second, other, recoveryDebounce, logging.New("second"))
+	}
+	swaps := 0
+	first.casHook = func(string) {
+		if pub.count() != 0 {
+			swaps++
+			secondPass()
+		}
+	}
 
-	runSummaryTick(store, pub, 0, logging.New("test"))
-	if pub.count() != 1 {
-		t.Fatalf("the first tick attempted %d settlements, want one", pub.count())
+	runSummaryTick(first, pub, recoveryDebounce, logging.New("first"))
+	secondPass()
+	runSummaryTick(first, pub, recoveryDebounce, logging.New("first"))
+	if pub.count() != 1 || other.count() != 0 || swaps == 0 {
+		t.Fatalf("a settlement NATS refused was attempted %d times by the first listener and %d times by the second, whose passes ran before each of the %d swaps after the refusal, want 1 and 0 over at least one swap",
+			pub.count(), other.count(), swaps)
 	}
-	if got := getState(t, store, owner, repo, number, sha); !got.Overflowed {
-		t.Fatal("the record of a settlement NATS refused is not marked overflowed")
-	}
-	runSummaryTick(store, pub, 0, logging.New("test"))
-	if pub.count() != 1 {
-		t.Fatalf("a settlement NATS refused was attempted %d times, want once", pub.count())
+	if got := getState(t, first, owner, repo, number, sha); !got.Overflowed || got.Claim != nil {
+		t.Fatalf("the settlement NATS refused left the record overflowed %v with the claim %+v, want it marked overflowed and its claim let go", got.Overflowed, got.Claim)
 	}
 }

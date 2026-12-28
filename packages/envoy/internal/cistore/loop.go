@@ -621,11 +621,7 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 				slog.String("topic", env.Topic),
 				slog.String("sha", state.SHA),
 			)
-			if _, err := store.ReleaseClaim(key, state.Generation, claimID, claimedAt); err != nil {
-				logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", state.SHA))
-				return publishEnded
-			}
-			if err := store.markOverflowed(key); err != nil {
+			if err := store.markOverflowed(key, state.Generation, claimID, claimedAt); err != nil {
 				logger.Warn("checks overflow not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 			}
 			return publishEnded
