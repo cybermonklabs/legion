@@ -150,41 +150,50 @@ test("a refresh after a full one reads only the experiment members that changed 
 // ones, are kept with the generation; a writer from before them publishes without them, so the
 // next refresh reads every member. Fails if the writer keys its read on a generation whose writer
 // kept no keys or no waiting rows.
-test.each([
-  "experiment_keys_generation_id",
-  "waiting_rows_generation_id",
-])("a generation without %s makes the next refresh read every member", async (stamp) => {
-  const model = openModel(":memory:");
-  const { sources, asked, whole } = store();
-  try {
-    await model.refresh(sources, c0, signal());
-    model.db.run(`UPDATE generation SET ${stamp} = NULL`);
-    await model.refresh(sources, c1, signal());
-    expect(asked).toEqual(["every member", "every member"]);
-    expect(published(model)).toEqual(await whole({ ...c1, previous: null }));
-  } finally {
-    model.close();
+test.each(["experiment_keys_generation_id", "waiting_rows_generation_id"])(
+  "a generation without %s makes the next refresh read every member",
+  async (stamp) => {
+    const model = openModel(":memory:");
+    const { sources, asked, whole } = store();
+    try {
+      await model.refresh(sources, c0, signal());
+      model.db.run(`UPDATE generation SET ${stamp} = NULL`);
+      await model.refresh(sources, c1, signal());
+      expect(asked).toEqual(["every member", "every member"]);
+      expect(published(model)).toEqual(await whole({ ...c1, previous: null }));
+    } finally {
+      model.close();
+    }
   }
-});
+);
 
 // A source that reads another legacy host, or another legacy root on the same host, reads members
 // the last generation never asked for, so the refresh after the change reads every member. Fails
 // if the writer keeps the last members across a change of the source's legacy host or root.
 test.each([
   [{ legacy: "legacy-host", root: "/trials/old" }, { legacy: null }],
-  [{ legacy: "legacy-host", root: "/trials/old" }, { legacy: "other-host", root: "/trials/old" }],
-  [{ legacy: "legacy-host", root: "/trials/old" }, { legacy: "legacy-host", root: "/trials/new" }],
-])("a change of the legacy source from %j to %j makes the next refresh read every member", async (first, second) => {
-  const model = openModel(":memory:");
-  try {
-    await model.refresh(store(first).sources, c0, signal());
-    const configured = store(second);
-    await model.refresh(configured.sources, c1, signal());
-    expect(configured.asked).toEqual(["every member"]);
-  } finally {
-    model.close();
+  [
+    { legacy: "legacy-host", root: "/trials/old" },
+    { legacy: "other-host", root: "/trials/old" },
+  ],
+  [
+    { legacy: "legacy-host", root: "/trials/old" },
+    { legacy: "legacy-host", root: "/trials/new" },
+  ],
+])(
+  "a change of the legacy source from %j to %j makes the next refresh read every member",
+  async (first, second) => {
+    const model = openModel(":memory:");
+    try {
+      await model.refresh(store(first).sources, c0, signal());
+      const configured = store(second);
+      await model.refresh(configured.sources, c1, signal());
+      expect(configured.asked).toEqual(["every member"]);
+    } finally {
+      model.close();
+    }
   }
-});
+);
 
 // A service that restarts with another legacy root serves the saved generation until its first
 // refresh, so it refreshes at once when the saved experiment rows came from another definition.

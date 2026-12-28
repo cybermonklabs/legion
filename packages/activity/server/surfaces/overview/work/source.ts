@@ -157,9 +157,7 @@ export const workCommentChangesSql = `SELECT * FROM (
 ORDER BY key, id, at, toUInt64(event), observedAt`;
 
 /** The issue lives, as of the cut, of the issues filed by the cut whose key is not in `exclusion`. */
-const livesExcept = (
-  exclusion: string
-) => `WITH fromUnixTimestamp64Milli({to:Int64}, 'UTC') AS cut
+const livesExcept = (exclusion: string) => `WITH fromUnixTimestamp64Milli({to:Int64}, 'UTC') AS cut
 SELECT issue_key AS key, toString(project) AS project, nullIf(title, '') AS title, labels,
   toUnixTimestamp64Milli(filed_at) AS filedAt,
   arrayMap(t -> toUnixTimestamp64Milli(t), arrayFilter(t -> t <= cut, status_at)) AS statusAt,

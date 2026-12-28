@@ -151,7 +151,11 @@ export function workRefresh(store: StoreReader): readonly RefreshStep[] {
           .get();
         const changes =
           last?.observedAt != null && kept?.observed === last.observedAt && kept.cut_to <= cut.to
-            ? { ...params, lower: last.observedAt - storeVisibilityMarginMs, previousTo: kept.cut_to }
+            ? {
+                ...params,
+                lower: last.observedAt - storeVisibilityMarginMs,
+                previousTo: kept.cut_to,
+              }
             : null;
         const estimates =
           changes === null

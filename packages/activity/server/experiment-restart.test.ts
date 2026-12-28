@@ -1,5 +1,5 @@
-import { expect } from "bun:test";
 import { Database } from "bun:sqlite";
+import { expect } from "bun:test";
 import { copyFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -55,7 +55,10 @@ processRow(
         new AbortController().signal
       )
       .finally(() => writer.close());
-    const paths = { changed: join(directory, "changed.sqlite"), same: join(directory, "same.sqlite") };
+    const paths = {
+      changed: join(directory, "changed.sqlite"),
+      same: join(directory, "same.sqlite"),
+    };
     for (const path of Object.values(paths)) copyFileSync(saved, path);
     const start = (path: string, root: string) =>
       Bun.spawn({
