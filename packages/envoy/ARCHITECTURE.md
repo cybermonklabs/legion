@@ -396,6 +396,11 @@ The three share one module, which pins their dependency versions, and one image;
   An operator ends one, or writes `complete`, for an owner that does not do it itself (`envoy-infra fanout marks`).
   Each writer of an answer to a mark keeps it in its own store: fan-out in `envoy_fanout`, and the role service beside its suspended roles.
 
+- `internal/fanout/marks` is fan-out's part: for each mark it answers whether mail waits for the session, and it writes that answer again when mail comes, which wakes the agent.
+  It reaches the slice that copies for the session through the interface `Slice` alone, and works beside it, so a store of marks without a leader holds up no copy.
+  It says that mail waits wherever it cannot know that none does, since an agent started for nothing costs a start, and an agent that sleeps on its mail costs the mail.
+  `marks/markcheck` runs it on three servers, with a stand-in for each other part.
+
 - The store of marks has no backup: after a loss it starts empty under a new `envoy_stream_id`, and the owners write their marks again from their own records.
   Until `complete.<owner>` names the present store, a missing mark is unknown, and an unknown mark counts as standing: a session that keeps a role too long can be freed, and a role that another session took from a sleeping agent cannot be given back.
   A mark that a release cannot decode, or that the server cannot return, is unknown too.
