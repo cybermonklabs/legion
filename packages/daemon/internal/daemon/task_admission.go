@@ -143,6 +143,9 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 		reconcile := w.admission.Recover
 		if boot {
+			if err := w.holdForCatchUp(ctx, tx); err != nil {
+				return err
+			}
 			reconcile = w.admission.Reconcile
 		}
 		if _, err := reconcile(ctx, tx, candidates, 0, intake.DispatchConsumerPosition{}); err != nil {
