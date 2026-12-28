@@ -818,7 +818,6 @@ func (c *HTTPClient) NoticeBodiesSince(ctx context.Context, key string, since ti
 				if err != nil {
 					return nil, err
 				}
-				// Only the original, unedited post can complete a cut creation event.
 				byWriter = byWriter && read.ID == post.ID && read.EditedAt == nil &&
 					strings.HasPrefix(read.Body, post.Body)
 				body = read.Body
