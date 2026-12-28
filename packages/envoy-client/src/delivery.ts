@@ -499,6 +499,14 @@ export function directReplyCommand(commentId: string): string {
   return commandLine("dispatch_comment", { reply_to: commentId, body: "..." });
 }
 
+export function messageReplyCommand(messageId: string, issueKey: string | null): string {
+  return commandLine("dispatch_message", {
+    ...(issueKey === null ? {} : { issue: issueKey }),
+    in_reply_to: messageId,
+    body: "...",
+  });
+}
+
 const DISPATCH_PAYLOAD_SCHEMAS: Readonly<Record<string, z.ZodType>> = {
   "issue.created": IssuePayloadSchema,
   "issue.updated": IssuePayloadSchema,
@@ -1256,11 +1264,7 @@ export function targetedDelivery(
           : {}),
       },
       reply: {
-        command: commandLine("dispatch_message", {
-          ...(event.issue_key === null ? {} : { issue: event.issue_key }),
-          in_reply_to: message.data.id,
-          body: "...",
-        }),
+        command: messageReplyCommand(message.data.id, event.issue_key),
       },
     };
   }
