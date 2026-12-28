@@ -12,6 +12,7 @@ import {
   MOVED_ACCEPTED_SEND_REPLY,
   normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
+  UNKNOWN_TRANSCRIPT_SOURCES,
   zodSchemaApi,
 } from "@legion/contracts"
 import { forgetBrokerSession } from "@legion/envoy-client/broker-credential"
@@ -2865,6 +2866,7 @@ function installRelay(
           selfSubscribed: true,
           clientInstanceID: options.clientInstanceID,
           plugin: { name: options.pluginName, version: options.pluginVersion },
+          transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
           delivery: deliveryRequest,
           fenced: sent.fenced,
         }),

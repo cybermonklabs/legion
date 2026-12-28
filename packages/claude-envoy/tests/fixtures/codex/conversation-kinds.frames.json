@@ -3,7 +3,11 @@
     "reported": false,
     "kind": "settings",
     "seq": 1794614360000001,
-    "v": 1
+    "v": 1,
+    "transcriptSources": {
+      "kind": "incomplete",
+      "sessions": []
+    }
   },
   {
     "kind": "message",
@@ -100,7 +104,11 @@
     "thinking": null,
     "kind": "settings",
     "seq": 1794614360000006,
-    "v": 1
+    "v": 1,
+    "transcriptSources": {
+      "kind": "incomplete",
+      "sessions": []
+    }
   },
   {
     "kind": "message",

@@ -62,6 +62,7 @@ _OMP_NATS = [
     "extensions/session-surface-context-omp.test.ts",
     "extensions/session-surface-omp.test.ts",
     "extensions/tmux-place-omp.test.ts",
+    "extensions/transcript-sources-omp.test.ts",
 ]
 
 _OMP_PARTS = {

@@ -57,6 +57,17 @@ claude-envoy is the same design for Claude Code.
 - The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.
   The first watch's projection of the branch is made as the stream's walk of the whole transcript reads it, so the walk's slices of the event loop hold its work too.
 
+- The sessions that a transcript comes from are read from Oh My Pi's session headers (`src/transcript-sources.ts`): `parentSession` holds the parent's id or its path, and each parent's own header names the next.
+  The headers are read through the host's own readers (`pi.pi`), since the host can keep sessions in a database; a host that lacks them leaves the list at the parent, as `incomplete`.
+  Two cases are not in the header.
+  A branch of a session that the host keeps in memory has no `parentSession`, so the plugin takes the session that it left at `session_branch`.
+  A session imported from another agent names that agent's session in an entry, and what that one came from is unknown, so its list is always `incomplete`.
+
+- The first registration of a session with a parent waits for that chain, at most `TRANSCRIPT_SOURCES_WAIT_MS` and once for each session.
+  A parent that cannot be read must not keep a session from being reached: the registration then says `incomplete`, and the next two try the chain again without waiting.
+  They try no further, since a parent that is gone would be searched for in the whole session store at every heartbeat.
+  Whenever a longer list comes after a shorter one was stated, the session sends its state again and registers again.
+
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.
 

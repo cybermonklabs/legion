@@ -1,4 +1,8 @@
-import { type AgentStreamControlMessage, agentStreamFramesSubject } from "@legion/contracts"
+import {
+  type AgentStreamControlMessage,
+  agentStreamFramesSubject,
+  UNKNOWN_TRANSCRIPT_SOURCES,
+} from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
 import { redactFields } from "../claude-transcript-events"
@@ -184,6 +188,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
   })
   let rollout: CodexRollout | undefined
   let allocated = 0

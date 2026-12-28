@@ -8,6 +8,7 @@ import {
   type AgentStreamInterruptAnswer,
   agentStreamFramesSubject,
   parseAgentStreamInterruptAnswer,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
@@ -143,6 +144,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
+    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
   })
   const placement = new ClaudePlacement({
     framesSubject,

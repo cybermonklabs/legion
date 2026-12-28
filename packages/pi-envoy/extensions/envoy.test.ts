@@ -6519,6 +6519,7 @@ describe("envoy OMP extension", () => {
           host: machineID(),
           plugin: "@sjawhar/pi-envoy",
           plugin_version: packageVersion,
+          transcript_sources: { kind: "incomplete", sessions: [] },
         },
       },
       {
@@ -16053,6 +16054,7 @@ describe("envoy OMP extension", () => {
         host: machineID(),
         plugin: "@sjawhar/pi-envoy",
         plugin_version: packageVersion,
+        transcript_sources: { kind: "incomplete", sessions: [] },
       },
     });
   });
@@ -21591,6 +21593,7 @@ describe("envoy OMP extension", () => {
           kind: "context",
           seq: expect.any(Number),
           tokens: 50_000,
+          transcriptSources: { kind: "incomplete", sessions: [] },
           v: 1,
         },
       ]);
@@ -21717,6 +21720,7 @@ describe("envoy OMP extension", () => {
             seq: expect.any(Number),
             v: 1,
             interval: 1,
+            transcriptSources: { kind: "incomplete", sessions: [] },
             at: expect.any(Number),
             readAt: expect.any(Number),
           },
@@ -21766,7 +21770,10 @@ describe("envoy OMP extension", () => {
       const kinds = replayed.map((frame) => frame.kind);
       expect(kinds.slice(-2)).toEqual(["settings", "context-cleared"]);
       expect(kinds).not.toContain("context");
-      expect(replayed.at(-1)).toEqual(publishedContext().at(-1));
+      expect({
+        ...replayed.at(-1),
+        transcriptSources: { kind: "incomplete", sessions: [] },
+      }).toEqual(publishedContext().at(-1));
     });
 
     test("sends nothing on a host too old to report one, and replays none", async () => {

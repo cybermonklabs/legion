@@ -6,7 +6,11 @@
       "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
       "kind": "turn",
       "seq": 1794614360000001,
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     },
     {
       "commands": [
@@ -308,7 +312,11 @@
       ],
       "kind": "commands",
       "seq": 1794614360000002,
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     },
     {
       "model": "anthropic/claude-opus-5-5",
@@ -331,7 +339,11 @@
       },
       "kind": "settings",
       "seq": 1794614360000003,
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     },
     {
       "kind": "message",
@@ -358,7 +370,11 @@
       "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
       "kind": "turn",
       "seq": 1794614360000005,
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     },
     {
       "kind": "message",
@@ -395,7 +411,11 @@
       },
       "kind": "settings",
       "seq": 1794614360000007,
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     },
     {
       "kind": "message",
@@ -667,7 +687,11 @@
       "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
       "kind": "turn",
       "seq": 1794614360000021,
-      "v": 1
+      "v": 1,
+      "transcriptSources": {
+        "kind": "incomplete",
+        "sessions": []
+      }
     }
   ],
   "replay": {
@@ -1100,6 +1124,10 @@
       }
     ],
     "session_id": "81654ded-6405-46e0-9c8e-e176dc7ef126",
-    "v": 1
+    "v": 1,
+    "transcriptSources": {
+      "kind": "incomplete",
+      "sessions": []
+    }
   }
 }

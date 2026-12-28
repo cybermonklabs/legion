@@ -111,6 +111,9 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - No permission relay: no reply path here authenticates its sender, so one would let an unauthenticated Envoy payload approve tool use.
 
+- Every registration and agent stream answer of a Claude Code or Codex session says that the plugin cannot tell from which sessions the transcript comes (`UNKNOWN_TRANSCRIPT_SOURCES`), first sessions included.
+  It must not say `none` before it can tell a fork from a first session, since a reader takes `none` as proof.
+
 - `.omp-plugin/plugin.json` declares an empty `mcpServers`, so Oh My Pi starts no server from this plugin: the server needs Claude Code's session identity, and Oh My Pi gets Envoy from pi-envoy.
 
 - A Codex plugin server copies its installed version out of Codex's plugin cache into the plugin's state directory and runs its children from the copy (`src/codex/codex-runtime.ts`): Codex deletes an old version's directory when it installs a new one, also under running servers.

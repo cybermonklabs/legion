@@ -1,4 +1,5 @@
 import { DISPATCH_EVENT_BODY_MAX } from "./dispatch-tools-constants";
+import type { TranscriptSources } from "./transcript-sources";
 
 export const AGENT_STREAM_SUBJECT_PREFIX = "agentstream." as const;
 
@@ -223,6 +224,7 @@ export interface AgentStreamSettingsReported {
     readonly level: string | null;
     readonly levels: readonly string[];
   } | null;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export interface AgentStreamSettingsUnreported {
@@ -230,6 +232,7 @@ export interface AgentStreamSettingsUnreported {
   readonly kind: "settings";
   readonly seq: number;
   readonly reported: false;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export type AgentStreamSettings = AgentStreamSettingsReported | AgentStreamSettingsUnreported;
@@ -240,18 +243,21 @@ export interface AgentStreamConversationFrame {
   readonly seq: number;
   readonly id: string;
   readonly changed?: true;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export interface AgentStreamReplayNeededFrame {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly kind: "replay-needed";
   readonly seq: number;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export type AgentStreamTurnFrame = {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly kind: "turn";
   readonly seq: number;
+  readonly transcriptSources?: TranscriptSources;
 } & (
   | { readonly running: true; readonly turnId: string }
   | { readonly running: false; readonly turnId?: never }
@@ -354,6 +360,7 @@ export type AgentStreamFrame =
       readonly kind: "commands";
       readonly seq: number;
       readonly commands: readonly AgentStreamCommand[];
+      readonly transcriptSources?: TranscriptSources;
     }
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
@@ -364,6 +371,7 @@ export type AgentStreamFrame =
       readonly interval?: number;
       readonly at?: number;
       readonly readAt?: number;
+      readonly transcriptSources?: TranscriptSources;
     }
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
@@ -372,6 +380,7 @@ export type AgentStreamFrame =
       readonly interval?: number;
       readonly at?: number;
       readonly readAt?: number;
+      readonly transcriptSources?: TranscriptSources;
     };
 
 export interface AgentStreamControlMessage {
@@ -510,6 +519,7 @@ export interface AgentStreamReplay {
   readonly conversation?: AgentStreamConversationFrame;
   readonly earlier?: string | null;
   readonly unwatchedThrough?: number;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export interface AgentStreamHistoryPage {
@@ -518,6 +528,7 @@ export interface AgentStreamHistoryPage {
   readonly session_id: string;
   readonly frames: readonly AgentStreamFrame[];
   readonly earlier?: string;
+  readonly transcriptSources?: TranscriptSources;
 }
 
 export function capAgentStreamText(text: string, limit: number): string {

@@ -22,6 +22,7 @@ export interface SessionContext {
     readonly getHeader?: () => {
       readonly title?: string;
       readonly titleSource?: "auto" | "user";
+      readonly parentSession?: string;
     } | null;
     readonly getSessionFile: () => string | undefined;
     readonly ensureOnDisk: () => Promise<void>;
@@ -432,8 +433,20 @@ export interface HostSlashCommand {
   readonly description?: string;
   readonly source: "extension" | "prompt" | "skill";
 }
+
+export interface HostSessionHead {
+  readonly id: string;
+  readonly parentSessionPath?: string | undefined;
+}
+
+export interface HostSessionFiles {
+  readonly readSessionInfo: (file: string) => Promise<HostSessionHead | undefined>;
+  readonly findSessionFiles: (id: string, sessionsRoot?: string) => Promise<readonly string[]>;
+}
+
 export interface PiApi {
   readonly zod: PiZod;
+  readonly pi?: Partial<HostSessionFiles>;
   readonly agents?: ExtensionAgentsApi;
   readonly sendMessage: (
     message:

@@ -402,6 +402,7 @@ import {
   type UserTurnOriginRecord,
   UserTurnOrigins,
 } from "../src/transcript-messages";
+import { createTranscriptSources } from "../src/transcript-sources";
 import { TypedPictures } from "../src/typed-pictures";
 import {
   runShellCommand,
@@ -1210,6 +1211,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ...inboundDialPart,
       ...unwrittenFramesPart,
       ...deliveryPart,
+      ...agentStreamPublishersPart,
       ...hostSessionPart,
     },
     vars,
@@ -5174,7 +5176,7 @@ function installAgentStreamPublishers(
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
-  const { logger } = scope;
+  const { logger, pi } = scope;
   const agentStreams = new Map<string, AgentStreamPublisher>();
   const restoredAgentStreams = new Map<string, TranscriptBranchPosition>();
   const agentStreamTip = new WeakMap<AgentStreamPublisher, string>();
@@ -5187,6 +5189,19 @@ function installAgentStreamPublishers(
       restoredAgentStreams.delete(session);
     }
   };
+  const transcriptSources = createTranscriptSources({
+    changed: (session) => {
+      agentStreams.get(session)?.publishState(agentStreamFramesSubject(session));
+      if (vars.sessionID !== session) return;
+      later.registerSession().catch((error: unknown) => {
+        logger.warn("envoy: could not register again with the sessions the transcript comes from", {
+          error: messageFor(error),
+        });
+      });
+    },
+    files: () => pi.pi,
+    session: () => vars.activeSessionContext?.sessionManager,
+  });
   const agentStreamOf = (session: string): AgentStreamPublisher => {
     let ring = agentStreams.get(session);
     if (ring === undefined) {
@@ -5195,6 +5210,7 @@ function installAgentStreamPublishers(
         now: () => Date.now(),
         journalOrder: true,
         publish: (subject, payload) => publishOnConnection({ vars, subject, payload }),
+        transcriptSources: () => transcriptSources.current(session),
         failed: (error) =>
           logger.warn("envoy: the agent stream could not order the whole transcript", {
             error: messageFor(error),
@@ -5214,6 +5230,7 @@ function installAgentStreamPublishers(
     agentStreamUserOrigins,
     agentStreamDispatchFirst,
     pruneAgentStreams,
+    transcriptSources,
     agentStreamOf,
   };
 }
@@ -6532,6 +6549,7 @@ function installRegistration(
     InboundDialPart &
     UnwrittenFramesPart &
     DeliveryPart &
+    AgentStreamPublishersPart &
     HostSessionPart,
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
@@ -6562,6 +6580,7 @@ function installRegistration(
     takesFollowedBase,
     ledgerFollowedChanged,
     takeDeliveryAnswer,
+    transcriptSources,
     sessionOpen,
   } = scope;
   const ensureHeartbeat: EnvoyExtensionLater["ensureHeartbeat"] = (...args) =>
@@ -6803,6 +6822,7 @@ function installRegistration(
           driving: false,
           selfSubscribed: true,
           plugin: { name: packageName, version: packageVersion },
+          transcriptSources: transcriptSources.current(registeringFor),
           delivery,
           ...(place === undefined ? {} : { place }),
           fenced: sent.fenced,
@@ -6866,8 +6886,11 @@ function installRegistration(
   ): Promise<SubscribeResult> => {
     const id = vars.sessionID;
     const removing = childRemovalsOnWire.get(id);
-    if (removing === undefined) return sendRegistrationNow(send, sent, relayMissing);
-    return removing.then(() => {
+    const reading = transcriptSources.reading();
+    if (removing === undefined && reading === undefined) {
+      return sendRegistrationNow(send, sent, relayMissing);
+    }
+    return Promise.all([removing, reading]).then(() => {
       if (vars.shuttingDown || !sessionOpen(id)) throw new RegistrationStoppingError();
       sent.check();
       return sendRegistrationNow(send, sent, relayMissing);
@@ -8436,6 +8459,7 @@ function installSessionLifecycle(
     closeRelay,
     agentStreams,
     restoredAgentStreams,
+    transcriptSources,
     refreshAgentStreamBranch,
     recordStreamBranchEvents,
     forgetAgentStreamContext,
@@ -8588,10 +8612,14 @@ function installSessionLifecycle(
     await rebind(reason, context, subagent);
   };
   pi.on("session_switch", (event, context) => {
+    transcriptSources.moved(false);
     cardWake.noteIfIdle(context);
     return rebindDispatch(event.reason, context);
   });
-  pi.on("session_branch", (_event, context) => rebindDispatch(undefined, context));
+  pi.on("session_branch", (_event, context) => {
+    transcriptSources.moved(true);
+    return rebindDispatch(undefined, context);
+  });
   pi.on("session_tree", (_event, context) => {
     refreshAgentStreamOnTree({
       vars,

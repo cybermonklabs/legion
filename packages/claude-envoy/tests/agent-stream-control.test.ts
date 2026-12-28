@@ -14,6 +14,7 @@ import {
   compareAgentStreamHistoryPosition,
   isAgentStreamTurnFrame,
   parseAgentStreamInterruptAnswer,
+  UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
@@ -2311,6 +2312,7 @@ test("a replay before any viewer attached answers an empty history", async () =>
   expect(live.answered("_INBOX.first")).toEqual({
     frames: [],
     session_id: SESSION,
+    transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
     v: AGENT_STREAM_PROTOCOL,
   })
   live.runner.stop()
@@ -2577,7 +2579,12 @@ test("queued controls from a replaced connection or a cleared session cannot sto
     swapped.emit(cleared, JSON.stringify(replayRequest), "_INBOX.unarmed")
     await settle()
     expect(swapped.repliesOn("_INBOX.unarmed").map((answer) => JSON.parse(answer))).toEqual([
-      { frames: [], session_id: CLEARED, v: AGENT_STREAM_PROTOCOL },
+      {
+        frames: [],
+        session_id: CLEARED,
+        transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
+        v: AGENT_STREAM_PROTOCOL,
+      },
     ])
     stop.report({ running: true, turn: TURN })
     swapped.emit(cleared, JSON.stringify(replayRequest), "_INBOX.reset")
@@ -2879,7 +2886,9 @@ test("a native clear announces an empty chain on a fixed route without waiting f
     expect(live.nats.subscribes).toBe(subscriptions)
     await live.control(route, historyRequest(resumed.earlier), "_INBOX.fixed-old")
     const cleared = await attachedReplay(live, "_INBOX.fixed-cleared")
-    expect(cleared.conversation).toEqual(notice)
+    const { transcriptSources, ...chain } = notice
+    expect(cleared.conversation).toEqual(chain)
+    expect(cleared.transcriptSources).toEqual(transcriptSources)
     expect(cleared.earlier).toBeNull()
     expect(conversationFrames(cleared.frames)).toEqual([])
     expect(live.answered("_INBOX.fixed-old")).toBeUndefined()
