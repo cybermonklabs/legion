@@ -368,7 +368,8 @@
 // and observed_timestamp_seconds gauges describe one upstream response: the highest used/limit
 // fraction seen for that exact reset. Each gauge name starts with github_api_rate_limit_.
 // latest_response_timestamp_seconds advances on a valid response even when the peak stays put.
-// The labels are installation (numeric), resource, source="response", and window_slot. Slots are
+// The labels are installation (numeric), app (the App that minted the installation's token, where
+// the process knows it), resource, source="response", and window_slot. Slots are
 // local to this process. Pair them with the reset value and the scrape target, never with a slot
 // from another process. Each reset stays for five minutes after it ends. window_overflow is 1
 // by installation, resource and source when a reset did not fit; the observed peak is then only
@@ -376,22 +377,30 @@
 // cannot open a slot. An unrecognized installation, unknown resource, or incomplete set of rate
 // headers supplies no budget measurement.
 //
-// last_refusal_timestamp_seconds records only actual upstream refusals, by installation,
-// resource, source and class (primary or secondary), independent of the window slots, and
-// refusals_total counts them under the same labels from the process's start, served at 0 for
-// primary and secondary from a source's first observed answer, so its first refusal counts in
-// increase(). A refusal in a source's first answer, or before the first scrape, still opens its
-// series above 0, so a check that reads zero refusals also reads the github_quota_refusal lines
-// or last_refusal_timestamp_seconds, which no refusal-free source holds. The
-// installation label is omitted when unknown, and is app-<id> for a call signed with the App's
-// JSON Web Token, which no installation's budget pays for and no window slot holds; an unknown
+// last_refusal_timestamp_seconds records only actual upstream refusals, by installation, app,
+// resource, source and class, independent of the window slots, and refusals_total counts them
+// under the same labels from the process's start, served at 0 for every class from a source's
+// first observed answer, so its first refusal counts in increase(). A refusal in a source's first
+// answer, or before the first scrape, still opens its series above 0, so a check that reads zero
+// refusals also reads the github_quota_refusal lines or last_refusal_timestamp_seconds, which no
+// refusal-free source holds. inspection_gaps_total counts, under the same labels but class, the
+// answers whose body the refusal rule needed and could not read whole. The installation label is
+// unknown for a credential the process cannot name, and is app-<id> for a call signed with the
+// App's JSON Web Token, which no installation's budget pays for and no window slot holds; app is
+// the App that minted the token or signed the call, where the process knows it; an unknown
 // resource is labelled unknown.
+// The class follows the refusal rule (githubrate.ReadAnswer). A 429 is a refusal. A 403 is one
+// unless its body's message is "Resource not accessible by integration" or "Must have admin
+// rights", whatever its headers say. A GraphQL HTTP 200 is one when its errors name a rate limit,
+// by type RATE_LIMITED or by a documented rate message. The class is primary for
+// X-RateLimit-Remaining 0, else secondary for any Retry-After, else the limit the body's
+// documented message names, else unclassified, which a reader counts as unknown. A successful
+// reply or an existing hold is not a refusal.
 // Each refusal also writes a github_quota_refusal record without request or response contents.
-// A GraphQL HTTP 200 needs a typed error or affirmative wording in the complete error
-// envelope. A GraphQL HTTP 403 or 429 can carry that envelope or a REST error message.
-// A successful reply or an existing hold is not a refusal.
-// github_quota_inspection_gap records response identity and time when the body cannot be
-// classified. The observation still retains independently valid header evidence.
+// github_quota_inspection_gap records response identity and time when the body cannot be read
+// whole; the refusal is then classed by its headers alone. The first answer of each source in each
+// clock hour writes github_quota_seen, so a reader can tell an hour with no refusal from an hour
+// the process never saw the credential.
 // A new process has no refusal timestamp until it sees one, not a zero series.
 //
 // envoy_dispatch_github_rate_publications_total{result} counts each github_rate message the
