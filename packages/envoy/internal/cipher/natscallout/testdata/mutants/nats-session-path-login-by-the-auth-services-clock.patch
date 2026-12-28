@@ -1,0 +1,15 @@
+# nats-session-path-login-by-the-auth-services-clock: a session's login ends by the auth service's clock alone, whatever time the hub's request names.
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionsLoginLastsTenMinutesByTheHubsClock/a_hub_whose_clock_is_5_minutes_behind
+# must fail: TestTheServerEndsALoginOnTheOldPathInTime/the_clocks_of_the_auth_service_and_of_the_client_5_minutes_ahead
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -464,7 +464,7 @@
+ 			expires = deadline
+ 		}
+ 	}
+-	if longest := loginEnd(now, req.IssuedAt); expires.After(longest) {
++	if longest := loginEnd(now, time.Time{}); expires.After(longest) {
+ 		expires = longest
+ 	}
+ 	decision, err := outsideTheHold(ctx, deps, Decision{Name: sessionNamePrefix + caller.Session, Grant: grant, Expires: expires})
