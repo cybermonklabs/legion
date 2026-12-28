@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer(t *testing.T) {
@@ -60,20 +61,18 @@ func leaderReadListenerState(t *testing.T, cluster *testnats.Cluster) bus.KeyVal
 	t.Helper()
 	conn := testnats.Connect(t, cluster.Servers[0].URL())
 	t.Cleanup(conn.Close)
-	opened, err := openListenerState(t.Context(), conn, 3, listenerStateRequestWait)
-	if err != nil {
-		t.Fatalf("open the listener state bucket with three copies: %v", err)
-	}
-	js, err := conn.JetStream(nats.MaxWait(listenerStateRequestWait))
+	var opened bus.KeyValue
+	testwait.Until(t, "the listener state bucket to open with three copies", func() (string, bool) {
+		var err error
+		opened, err = openListenerState(t.Context(), conn, 3, listenerStateRequestWait)
+		return fmt.Sprint(err), err == nil
+	})
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	stream := "KV_" + bus.ListenerStateBucket
-	info, err := js.StreamInfo(stream)
-	if err != nil {
-		t.Fatalf("read the bucket's stream: %v", err)
-	}
-	undirected := info.Config
+	undirected := testnats.AwaitSettledStream(t, js, stream).Config
 	undirected.AllowDirect = false
 	testnats.UpdateStream(t, js, undirected)
 	cluster.MoveStreamLeader(t, stream, 0)
@@ -100,7 +99,17 @@ func TestALeaseTakeOverADeletedRecordThatLosesToAReplicatingWriteIsALostRace(t *
 		t.Fatalf("delete the lease record: %v", err)
 	}
 	cluster.AwaitReplicated(t, "KV_"+bus.ListenerStateBucket)
-	race := cluster.RaceKeyValue(t, kv.Legacy(), 1)
+	bounded, err := kv.Conn().JetStream(nats.MaxWait(listenerStateRequestWait))
+	if err != nil {
+		t.Fatalf("open JetStream with the lease's call limit: %v", err)
+	}
+	var leased nats.KeyValue
+	testwait.Until(t, "the bucket to open for the lease", func() (string, bool) {
+		var err error
+		leased, err = bounded.KeyValue(bus.ListenerStateBucket)
+		return fmt.Sprint(err), err == nil
+	})
+	race := cluster.RaceKeyValue(t, leased, 1)
 	var logs lockedBuffer
 	a := newLease(boundedLegacyLeaseKV(kv, race), leaseTestMachine, "pod-a", productionLeaseConfig(), newFakeLeaseClock().now, logging.NewWithWriter(leaseTestMachine, &logs), nil)
 
