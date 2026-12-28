@@ -132,6 +132,118 @@ describe("a session's to-do list and subagents together", () => {
     session.restore(finished, true);
     expect(published.slice(count)).toEqual([{ plan: published[0]?.plan ?? [], subagents: [] }]);
   });
+
+  test("a list opened again after it was cleared shows its finish until the next turn starts", () => {
+    const { published, session } = work();
+    const open = todoResult([
+      phase(
+        "Plan",
+        { content: "Done", status: "pending" },
+        { content: "Dropped", status: "pending" }
+      ),
+    ]);
+    session.restore(finished, true);
+    session.turnStarted(finished);
+    session.messageEnded(open.message);
+    session.messageEnded(finished[0]?.message);
+    expect(published.at(-1)?.plan).toHaveLength(2);
+    session.restore([...finished, open, ...finished], false);
+    expect(published.at(-1)?.plan).toHaveLength(2);
+    session.turnStarted([...finished, open, ...finished]);
+    expect(published.at(-1)?.plan).toEqual([]);
+  });
+
+  test("a finished list a later turn followed on the branch is read as cleared, and one no turn followed is shown", () => {
+    const person = { type: "message", message: { role: "user", content: "Next." } };
+    const reply = { type: "message", message: { role: "assistant", content: [] } };
+    const { published, session } = work();
+    session.restore([...finished, reply], true);
+    expect(published.at(-1)?.plan).toHaveLength(2);
+    session.restore([...finished, reply, person], true);
+    expect(published.at(-1)?.plan).toEqual([]);
+
+    const open = todoResult([phase("Plan", { content: "Open", status: "in_progress" })]);
+    session.restore([open, person], true);
+    expect(published.at(-1)?.plan).toHaveLength(1);
+  });
+
+  test("a subagent whose end an earlier turn took leaves when the next turn starts, and running ones stay", () => {
+    const { published, session } = work();
+    const ids = () => published.at(-1)?.subagents.map(({ id, state }) => `${id}:${state}`);
+    session.turnStarted([]);
+    for (const id of ["ended-in-turn", "running", "ended-idle"]) {
+      session.lifecycle(lifecycle(id, "started"));
+    }
+    session.lifecycle(lifecycle("ended-in-turn", "completed"));
+    session.turnEnded();
+    session.lifecycle(lifecycle("ended-idle", "failed"));
+    expect(ids()).toEqual(["ended-in-turn:completed", "running:running", "ended-idle:failed"]);
+
+    session.turnStarted([]);
+    expect(ids()).toEqual(["running:running", "ended-idle:failed"]);
+    session.turnEnded();
+    session.turnStarted([]);
+    expect(ids()).toEqual(["running:running"]);
+  });
+
+  test("a subagent that runs again after its end stays until an end of the new run is behind a turn", () => {
+    const { published, session } = work();
+    session.turnStarted([]);
+    session.lifecycle(lifecycle("Wren", "started"));
+    session.lifecycle(lifecycle("Wren", "completed"));
+    session.lifecycle(lifecycle("Wren", "started"));
+    session.turnEnded();
+    session.turnStarted([]);
+    expect(published.at(-1)?.subagents.map(({ state }) => state)).toEqual(["running"]);
+  });
+
+  test("a fork keeps the subagents that still run, their later frames, and its own new ones", () => {
+    let sessionFile = PARENT;
+    const published: AgentStreamSubagent[][] = [];
+    const session = new SessionWork({
+      publish: (_plan, subagents) => published.push([...subagents]),
+      sessionFile: () => sessionFile,
+    });
+    session.restore([], true);
+    session.lifecycle(lifecycle("Scout", "started"));
+    session.switching("fork");
+    sessionFile = "/sessions/2026-12-28T21-00-00-000Z_fork.jsonl";
+    session.restore(finished, true);
+    expect(published.at(-1)?.map(({ id }) => id)).toEqual(["Scout"]);
+
+    session.lifecycle(lifecycle("Scout", "completed"));
+    session.lifecycle(lifecycle("Scout", "started"));
+    session.lifecycle(lifecycle("Stranger", "started"));
+    session.lifecycle(
+      lifecycle("Own", "started", {
+        sessionFile: "/sessions/2026-12-28T21-00-00-000Z_fork/Own.jsonl",
+      })
+    );
+    expect(published.at(-1)?.map(({ id, state }) => `${id}:${state}`)).toEqual([
+      "Scout:running",
+      "Own:running",
+    ]);
+
+    session.restore([], true);
+    expect(published.at(-1)).toEqual([]);
+  });
+
+  test("a move announced with another reason, or none, lists no subagents", () => {
+    for (const reason of ["new", "resume", undefined]) {
+      const { published, session } = work();
+      session.lifecycle(lifecycle("Scout", "started"));
+      session.switching(reason);
+      session.restore([], true);
+      expect(published.at(-1)?.subagents).toEqual([]);
+    }
+  });
+
+  test("stopping publishes the unfinished subagents as incomplete", () => {
+    const { published, session } = work();
+    session.lifecycle(lifecycle("Scout", "started"));
+    session.stop();
+    expect(published.at(-1)?.subagents.map(({ state }) => state)).toEqual(["incomplete"]);
+  });
 });
 
 function lifecycle(id: string, status: string, extra: Record<string, unknown> = {}) {
@@ -285,14 +397,36 @@ describe("a session's subagents", () => {
     expect(published).toHaveLength(2);
   });
 
-  test("stopping drops the progress waiting", () => {
+  test("stopping marks each unfinished subagent incomplete, publishes once, and drops the progress waiting", () => {
     jest.useFakeTimers();
     const { published, subagents } = tracker();
+    subagents.lifecycle(lifecycle("done", "started"));
+    subagents.lifecycle(lifecycle("done", "completed"));
     subagents.lifecycle(lifecycle("s", "started"));
-    subagents.progress(progress("s", { toolCount: 1 }));
+    subagents.progress(progress("s", { currentTool: "bash", toolCount: 1 }));
+    jest.advanceTimersByTime(5);
     subagents.stop();
+    const stoppedAt = Date.now();
     jest.advanceTimersByTime(2_000);
-    expect(published).toHaveLength(1);
+    expect(published).toHaveLength(4);
+    expect(
+      published
+        .at(-1)
+        ?.map(({ activity, endedAt, id, state }) => ({ activity, endedAt, id, state }))
+    ).toEqual([
+      { activity: undefined, endedAt: stoppedAt - 5, id: "done", state: "completed" },
+      { activity: undefined, endedAt: stoppedAt, id: "s", state: "incomplete" },
+    ]);
+  });
+
+  test("a tool count that is not a whole number of zero or more keeps the count before it", () => {
+    const { subagents } = tracker();
+    subagents.lifecycle(lifecycle("s", "started"));
+    subagents.progress(progress("s", { toolCount: 2 }));
+    for (const toolCount of [-1, 1.5, "3", null]) {
+      subagents.progress(progress("s", { toolCount }));
+      expect(subagents.list()[0]?.toolCount).toBe(2);
+    }
   });
 
   test("the progress waiting does not keep the process alive", () => {
