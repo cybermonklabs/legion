@@ -357,7 +357,7 @@ type RelaySettlement = "done" | "nak"
 type ReplyOnClose = () => Promise<RelaySettlement>
 type ChannelDeliveryResult =
   | ChannelDeliveryOutcome
-  | { readonly settlement: Promise<RelaySettlement> }
+  | { readonly settlement: Promise<RelaySettlement | ChannelDeliveryOutcome> }
 type PreparedChannelHandoffOf<Handoff> =
   | { readonly handoff: Handoff }
   | { readonly settle: ReplyOnClose }
@@ -1357,6 +1357,15 @@ export function createChannelDelivery(input: ChannelDeliveryInput): ChannelDeliv
                   : input.notifier.notification(card, deliveryKey)
               })
             : await write.handoff()
+        if (typeof outcome === "object" && "settlement" in outcome) {
+          return {
+            settlement: outcome.settlement.then((end) => {
+              if (end === "withdrawn") return end
+              list(rendered)
+              return true
+            }),
+          }
+        }
         if (typeof outcome === "object") {
           const withdrawn = withdrawnPersonMessage({ rendered, write, outcome })
           return await bridgeWithdrew(withdrawn, recipient, outcome.reason)
