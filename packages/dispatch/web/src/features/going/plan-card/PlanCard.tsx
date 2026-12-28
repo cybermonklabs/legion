@@ -320,7 +320,7 @@ function PlanList({
       next?.focus();
     } else if (event.key === "Enter" && (at !== -1 || event.target instanceof HTMLInputElement)) {
       event.preventDefault();
-      model.approve();
+      if (!event.repeat) model.approve();
     }
   };
   const header =
