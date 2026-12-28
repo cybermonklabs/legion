@@ -115,8 +115,7 @@ func ProblemFor(ctx context.Context, operation string, err error) *routing.Probl
 	if request, ok := routing.RequestOf(ctx); ok && request.Problem != nil {
 		return request.Problem(ctx, operation, err)
 	}
-	logProblem(ctx, problemFacts{log: slog.Default()}, operation, slog.LevelError, "dispatch: an operation's error reached no error mapping of its server", err)
-	return codeProblem(ctx, apicode.InternalError, 0, "internal server error", nil)
+	panic("api.ProblemFor: " + operation + " failed on a context with no request value")
 }
 
 // problemFor maps err through each error-only writer's own part of the mapping, writeHandlerError's
