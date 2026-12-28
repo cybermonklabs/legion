@@ -37,3 +37,4 @@ packages/envoy/docker/loadtest.Dockerfile.dockerignore
 packages/envoy/infra/
 
 packages/*/.changes/
+plugins/*/.changes/
