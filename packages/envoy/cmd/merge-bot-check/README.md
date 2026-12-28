@@ -494,15 +494,20 @@ Both help forms accept `-h` and exit successfully without reading an API.
   GitHub lists. A decision is met in a place where the label already matches its verdict, or where
   a write of the needed kind by App 5341240 follows that place before the pull request's next
   decision that wants the other state, is in a gap in another pull request's facts, or is on another
-  head. One write can meet several decisions. A decision met in every place passes. One met in no
-  place fails, and the failure names the decision that closed its window. Otherwise the day is
-  UNKNOWN. A later decision whose head is not read may close the window, so a place met only by a
-  write after it is not met. A label event with no label name can be `merge-window:held`'s: where it
-  can change the label a decision reads, or is App 5341240's after a decision that needs a write,
-  the day is UNKNOWN. An `unread` decision before its `peer_read_until`, in a gap in another pull
-  request's facts, needs no write and keeps the label: a write by App 5341240 that GitHub shows
-  after it and that came before the pull request's next decision fails, even where another write in
-  that gap cannot be ordered against the decision.
+  head. One write can meet several decisions. A person who puts the label back before a decision
+  leaves the decision nothing to repair, so it owes no App write; the same change after the decision
+  does not meet it. A decision met in every place passes. One met in no place fails, and the failure
+  names the decision that closed its window. Otherwise the day is UNKNOWN. The check judges the
+  day's decisions only, but every decision it reads, from the day before to the day after, closes
+  windows and ends gaps. A later decision whose head is not read may close the window, and so may a
+  decision after the day after, which the check does not read: a place that only a write after such
+  a decision can meet leaves the day UNKNOWN. A label event with no label name can be
+  `merge-window:held`'s: where it can change the label a decision reads, or is App 5341240's after a
+  decision that needs a write, the day is UNKNOWN. An `unread` decision before its
+  `peer_read_until`, in a gap in another pull request's facts, needs no write and keeps the label
+  until the pull request's next decision or that `peer_read_until`, whichever comes first: a write by
+  App 5341240 that GitHub shows after the decision and before both fails, even where another write
+  in that gap cannot be ordered against the decision.
 
 ## Measure how the bot lands a stack
 

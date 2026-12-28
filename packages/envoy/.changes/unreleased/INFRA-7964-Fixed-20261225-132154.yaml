@@ -20,13 +20,18 @@ body: |-
   the other state, is in a gap in another pull request's facts, or is on another head. It passes when
   met in every place, fails when met in none, and reads UNKNOWN otherwise; before, any later write
   answered every decision before it, however late. One write can meet several decisions, and a later
-  decision whose head is not read can close the window.
+  decision whose head is not read can close the window. Every decision the check reads, from the day
+  before to the day after, closes windows and ends gaps, though only the day's decisions are judged;
+  before, a decision after midnight was left out, so a write after it could meet an earlier one. A
+  place that only a write after the day after can meet reads UNKNOWN, as the check reads no decision
+  then.
   A label event with no label name can be the held label's and now leaves the decision it can affect
   UNKNOWN; before, it was left out. A day on which the labels route answers with no write is checked
   too; before, it passed with no look at the timeline. An `unread` decision before its
-  `peer_read_until`, in a gap in another pull request's facts, needs no write and keeps the label:
-  before, the check demanded its removal; now a write of App 5341240 that GitHub shows inside the gap
-  fails, even where another write in the gap cannot be ordered.
+  `peer_read_until`, in a gap in another pull request's facts, needs no write and keeps the label
+  until the pull request's next decision or that `peer_read_until`: before, the check demanded its
+  removal; now a write of App 5341240 that GitHub shows inside the gap fails, even where another
+  write in the gap cannot be ordered, and one at or after the `peer_read_until` is outside it.
 time: 2026-12-25T13:21:54Z
 custom:
     Issue: INFRA-7964

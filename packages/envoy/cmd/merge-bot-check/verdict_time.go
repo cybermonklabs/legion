@@ -689,15 +689,17 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 		number int
 		at     time.Time
 	}
-	var due, gaps []journalRow
+	var due, gaps, other []journalRow
 	decisions := map[int][]time.Time{}
 	for _, row := range r.Decisions {
-		if row.DecidedAt == nil || row.Number == 0 || !within(row.EventAt, day, end) {
+		if row.DecidedAt == nil || row.Number == 0 {
 			continue
 		}
 		decisions[row.Number] = append(decisions[row.Number], *row.DecidedAt)
 		switch {
 		case row.Verdict == "":
+		case !within(row.EventAt, day, end):
+			other = append(other, row)
 		case row.inPeerGap():
 			gaps = append(gaps, row)
 		default:
@@ -708,12 +710,13 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 	slices.SortStableFunc(due, byDecision)
 	slices.SortStableFunc(gaps, byDecision)
 	ordered := map[int][]journalRow{}
-	for _, row := range slices.Concat(due, gaps) {
+	for _, row := range slices.Concat(due, gaps, other) {
 		ordered[row.Number] = append(ordered[row.Number], row)
 	}
 	for _, rows := range ordered {
 		slices.SortStableFunc(rows, byDecision)
 	}
+	read := end.AddDate(0, 0, 1)
 	seen, checked := map[pass]bool{}, map[pass]bool{}
 	own := map[int][]journalRow{}
 	for _, row := range r.Decisions {
@@ -763,6 +766,9 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 		rows := ordered[row.Number]
 		from, _ := slices.BinarySearchFunc(rows, decided.at, func(r journalRow, t time.Time) int { return r.DecidedAt.Compare(t) })
 		for _, next := range rows[from:] {
+			if !next.DecidedAt.Before(read) {
+				break
+			}
 			if !next.DecidedAt.After(decided.at) {
 				continue
 			}
@@ -778,6 +784,9 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 				stop, closed = h, text
 				break
 			}
+		}
+		if closed == "" && early == "" {
+			soon, early = placeOf(row.Number, read), fmt.Sprintf(" before the decisions from %s on, which it does not read", read.Format(time.RFC3339Nano))
 		}
 		write := "unlabeled"
 		if held {
@@ -813,7 +822,7 @@ func (r *verdictTimeRecord) checkLabelWrites(day, end time.Time, pulls map[int]*
 			out.unread("#%d has a decision at %s but is not among the day's pull requests", row.Number, decided.at.Format(time.RFC3339Nano))
 			continue
 		}
-		next := end
+		next := *row.PeerReadUntil
 		for _, at := range decisions[row.Number] {
 			if at.After(decided.at) && at.Before(next) {
 				next = at
