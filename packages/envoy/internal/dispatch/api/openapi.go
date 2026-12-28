@@ -1412,14 +1412,7 @@ func ResponseSet(set AnswerSet, facts RouteFacts) []ResponseEntry {
 		at(http.StatusNotModified).Description = "The answer the caller holds under the ETag it sent in " +
 			"If-None-Match stands: this answer carries that ETag and no body."
 	}
-	refusals := set.Refusals
-	if facts.Decoded {
-		refusals = append(slices.Clip(refusals), StatusBody{Status: http.StatusBadRequest, Body: QueryKeyUnknownBody{}})
-	}
-	if facts.AmbiguousID {
-		refusals = append(slices.Clip(refusals), StatusBody{Status: http.StatusConflict, Body: ambiguousIDError{}})
-	}
-	for _, refusal := range refusals {
+	for _, refusal := range withLayerRefusals(set.Refusals, facts.Decoded, facts.AmbiguousID) {
 		if entry := add(refusal); !entry.Plain {
 			entry.Plain, entry.PlainAt = true, len(entry.Bodies)
 		}
@@ -1589,13 +1582,17 @@ func openAPIResponse(object map[string]any) (*openapi31.Response, error) {
 	return response, nil
 }
 
-func (route apiRoute) richRefusals(shape routeShape) []routeAnswer {
-	refusals := slices.Clip(shape.Refusals)
-	if route.decoded() {
-		refusals = append(refusals, routeAnswer{Status: http.StatusBadRequest, Body: QueryKeyUnknownBody{}})
+func (route apiRoute) richRefusals(shape routeShape) []StatusBody {
+	return withLayerRefusals(shape.Refusals, route.decoded(), route.answersAmbiguousID())
+}
+
+func withLayerRefusals(refusals []StatusBody, decoded, ambiguousID bool) []StatusBody {
+	refusals = slices.Clip(refusals)
+	if decoded {
+		refusals = append(refusals, StatusBody{Status: http.StatusBadRequest, Body: QueryKeyUnknownBody{}})
 	}
-	if route.answersAmbiguousID() {
-		refusals = append(refusals, routeAnswer{Status: http.StatusConflict, Body: ambiguousIDError{}})
+	if ambiguousID {
+		refusals = append(refusals, StatusBody{Status: http.StatusConflict, Body: ambiguousIDError{}})
 	}
 	return refusals
 }

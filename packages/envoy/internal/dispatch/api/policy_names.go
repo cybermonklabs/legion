@@ -14,8 +14,6 @@ type (
 	//go:fix inline
 	readWrites = ReadWrites
 	//go:fix inline
-	asOfKind = AsOfKind
-	//go:fix inline
 	readEntry = Read
 	//go:fix inline
 	routeVersions = Versions
@@ -231,8 +229,6 @@ const (
 	//go:fix inline
 	projectPathMarkedDocument = ProjectPathMarkedDocument
 
-	//go:fix inline
-	noScopeRule = NoScopeRule
 	//go:fix inline
 	controllerRule = ControllerRule
 	//go:fix inline

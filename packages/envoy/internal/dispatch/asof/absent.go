@@ -28,7 +28,8 @@ import (
 // review with no event (DocumentFields), the place of an anchored block, and of the blocks that
 // the text route gives, the anchored counts and the ids of a table's rows and cells, which the
 // block routes leave out too (BlockFields), whether a result counts where that depends on the
-// current deploy or workflow (not_counted, ReasonResultQualification), and the rewrite of each ask
+// current deploy or workflow (not_counted, ReasonResultQualification), the repository that a
+// check's issue resolved to (ReasonCheckRepository), and the rewrite of each ask
 // (AskFields, ReasonRewrite). The list's snippet tree of a search result is in a search route's
 // list for an ask hit alone (SearchFields); the comment beside that list says why. A route
 // that the plan lists with no field states an empty list. A past-time answer names a member in

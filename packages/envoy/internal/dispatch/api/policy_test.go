@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -20,9 +21,10 @@ import (
 // TestARowsPolicyKeepsEachGate holds, for every row and every route file's declaration, each field
 // of each apiRoute the table mounts for it, before applyApprovePolicy stamps the approve-only
 // admission and applyDelegationPolicy the delegation grant, to the field routeFromPolicy builds
-// from the declaration's Policy: a gate fact the Policy does not carry would be lost to every
-// route built from one. Each field of apiRoute is either compared or excluded by name, so a field
-// added later fails here until it is one or the other.
+// from the route's Policy: a gate fact the Policy does not carry would be lost to every route built
+// from one. It holds each fact a route file's declaration states to the field the table mounts too,
+// so v1Route cannot leave one out. Each field of apiRoute is either compared or excluded by name, so
+// a field added later fails here until it is one or the other.
 func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	t.Parallel()
 	compared := map[string]bool{
@@ -91,13 +93,27 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 			t.Errorf("%s: its Policy builds a success answer of %T, and the table answers %T", name, built.Shape.Response, response)
 		}
 	}
+	renamed := map[string]string{"WriteClass": "Scope", "ID": "IDs"}
+	mountsAsStated := func(mounted apiRoute, declaration routeDecl) {
+		stated, got := reflect.ValueOf(declaration), reflect.ValueOf(mounted)
+		for field := range reflect.TypeFor[routeDecl]().Fields() {
+			name, value := cmp.Or(renamed[field.Name], field.Name), stated.FieldByIndex(field.Index)
+			if name == "Pattern" || !compared[name] || value.IsZero() {
+				continue
+			}
+			if states, mounts := value.Interface(), got.FieldByName(name).Interface(); !reflect.DeepEqual(states, mounts) {
+				t.Errorf("%s %s: its declaration states %s %#v, and the table mounts %#v", mounted.Method, mounted.Pattern, field.Name, states, mounts)
+			}
+		}
+	}
 	for _, declaration := range packageRegistries().declarations() {
 		mounted := []apiRoute{v1Route(served, declaration)}
 		if declaration.TestHook {
 			mounted = testHookRoutes(served, declaration)
 		}
 		for _, route := range mounted {
-			hold(route, declaration.policy(), nil, requestBody{}, declaration.Shape.Response)
+			mountsAsStated(route, declaration)
+			hold(route, route.policy(), nil, requestBody{}, declaration.Shape.Response)
 		}
 	}
 	for _, row := range served.routeRows() {
@@ -226,7 +242,7 @@ func TestTheStatusChangeAndAnswersLatencyComeFromPolicy(t *testing.T) {
 // without it runs its handler at the cut.
 func TestTheLiveSocketRefusesACutByItsPolicy(t *testing.T) {
 	t.Parallel()
-	if socket := liveSocketRoute(); !socket.RefusesCut || socket.Method+" "+socket.Pattern != "GET /ws/live" {
+	if socket := socketRoute(liveSocketPattern); !socket.RefusesCut || socket.Method+" "+socket.Pattern != "GET /ws/live" {
 		t.Fatalf("the live socket passes the gate %s %s refusing a cut %v, want GET /ws/live refusing it", socket.Method, socket.Pattern, socket.RefusesCut)
 	}
 	rig := newBrokerTokenRigOn(t, testServerOptions{})

@@ -106,7 +106,6 @@ const (
 // project-free credential calls only the GET routes that state one, and the limited-token gate
 // answers it 401 on every other route.
 type JudgeAdmission struct {
-	// Slug, when set, admits the judge only where the request's {slug} is Slug.
 	Slug string
 }
 
@@ -160,32 +159,6 @@ func (row routeRow) policy() Policy {
 		SeenTarget:     row.SeenTarget,
 		OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 	}
-}
-
-func (declaration routeDecl) policy() Policy {
-	policy := Policy{
-		Caller: declaration.Caller, Sight: declaration.Sight, Read: declaration.Read,
-		Scope: declaration.WriteClass, ProjectOf: projectPathOf(declaration.ProjectOf, declaration.Pattern),
-		DocumentOwner: documentOwnerOf(declaration.Pattern), IDs: declaration.ID,
-		ApproveOnly: declaration.ApproveOnly, ApproveState: declaration.ApproveState,
-		ApproveApprovalAsks: declaration.ApproveApprovalAsks, ResultsScope: declaration.ResultsScope,
-		Delegation: declaration.Delegation, DelegationState: declaration.DelegationState,
-		CreatesCredential: declaration.CreatesCredential, VariesOnAsks: declaration.VariesOnAsks,
-		BodyLimit: declaration.bodyLimit(), Resumes: declaration.Resumes,
-		AnswerHoldsSecret: declaration.AnswerHoldsSecret, Freshness: declaration.Freshness,
-		Deadline: declaration.Deadline, StatusChangeForm: declaration.StatusChangeForm,
-		AnswersLatency: declaration.AnswersLatency, RefusesClosedOwner: declaration.RefusesClosedOwner,
-		AbsentFields: declaration.AbsentFields, DelegationRead: declaration.DelegationRead,
-		Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
-		SeenTarget: declaration.SeenTarget,
-	}
-	if strings.Contains(declaration.Pattern, "{session_id}") {
-		policy.SessionPath = "session_id"
-	}
-	if declaration.ResolvesQueryIDPrefix {
-		policy.Refusals = []apicode.Refusal{refPrefixAmbiguousRefusal}
-	}
-	return policy
 }
 
 func (p Policy) admitsDelegation(method string) bool {

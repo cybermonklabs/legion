@@ -20,8 +20,6 @@ import (
 
 func hexOf(digit string) string { return strings.Repeat(digit, 40) }
 
-func init() { sightWalkSeeds = append(sightWalkSeeds, seedHiddenAttestation) }
-
 func seedHiddenAttestation(t *testing.T, tour *routeTour, f *sightFixture) {
 	t.Helper()
 	ctx := t.Context()

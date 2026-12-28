@@ -167,17 +167,9 @@ type Deps struct {
 	// ended, 410 API_V1_ENDED. The router sets it as it registers the API; nil, as a test that
 	// mounts the API with no router leaves it, wraps nothing.
 	ReferenceReadGate func(http.Handler) http.Handler
-	// Routes is the routes of every module the composition composed (app.MountAPI), which the
-	// route indexes and the going catalogue read; nil, on a server built without the composition,
-	// reads the server's own table.
-	Routes []Route
-	// Reads is the read class of a route by "<method> <pattern>" over the composed routes, which a
-	// row that shares a /api/v1 route's core takes that route's class through (declaredRead); nil
-	// reads the package's own registries.
-	Reads func(name string) Read
-	// BoundHandlers is the handler of each v1legacy declaration whose handler a module serves, by
-	// the key the declaration names it by (routeDecl.HandlerKey), which the composition binds.
-	BoundHandlers map[HandlerKey]http.HandlerFunc
+	Routes            []Route
+	Reads             func(name string) Read
+	BoundHandlers     map[HandlerKey]http.HandlerFunc
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
@@ -1451,8 +1443,6 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	return registerWith(mux, lifetime, deps, packageRegistries())
 }
 
-// registerWith is register over registries, the package's own or the fresh ones a negative
-// control installs (withRouteRegistry).
 func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries routeRegistries) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
@@ -1562,8 +1552,6 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
 		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
 	}
-	// The route indexes and the going catalogue list every route the composition composed, which
-	// holds the operations of modules beside this table's rows.
 	composed := composedRoutes(s.deps.Routes, routes)
 	for _, version := range []apiVersion{apiV1, apiV2} {
 		going, err := buildGoingCatalogue(composed, version)
@@ -1610,27 +1598,6 @@ func (s *server) mountDocumentSocket(mux RouteMux) {
 	}
 }
 
-// startRefusals is every refusal of routes that stops a server from starting, each in its own
-// words: the table's mounting (mountRouteTable) refuses a table any of them names rather than
-// mount it, and so does the composition of the modules over the routes it composes.
-//
-//   - A module default that sets what only a route's own declaration states would admit callers
-//     to routes no declaration decided for (defaultRefusals).
-//   - A mutating row the project check cannot decide would serve a project-scoped caller a write
-//     nothing judged (project_scope.go).
-//   - A GET route with no class is one nobody has read for what it writes, a GET route stating no
-//     as_of kind is one nobody has decided an as_of for, a route that is not a GET stating one
-//     would open a write to a token minted only to read, and a caller-introspection mark on any
-//     route but the three callerIntrospectionRoutes names would let every limited token past the
-//     gate there (routeDecl.Read, routeRow.Read, routeRow.CallerIntrospection).
-//   - A row with no shape is a row the generated OpenAPI document would leave out, so the one
-//     definition of the API would stop being one (routes_shapes.go).
-//   - A route whose id wildcard says neither what it names nor why no prefix is resolved there
-//     would answer a short id as no id at all (routeDecl.ID, a routeRow's IDs).
-//   - A route whose query or body the decoder cannot read, an authority rule that could never
-//     hold, or authorities declared on a route the decoder does not read, which no gate holds a
-//     request to, would refuse, admit or drop requests by a declaration nothing reads as written
-//     (decode_v2.go).
 func (s *server) startRefusals(routes []apiRoute) []string {
 	var refused []string
 	refuse := func(words string, faults []string) {
@@ -1828,7 +1795,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 const liveSocketPattern = accesslog.LiveSocketRoute
 
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	admitted := s.refuseLimitedToken(liveSocketRoute(), trackTransactions(s.socketGate(liveSocketPattern,
+	admitted := s.refuseLimitedToken(socketRoute(liveSocketPattern), trackTransactions(s.socketGate(liveSocketPattern,
 		s.holdUntilPrivate("GET "+liveSocketPattern, s.liveSocketViewer, s.writeAuthenticationError,
 			s.refuseUnstorableParameters(liveSocketPattern, serve)))))
 	return accesslog.HandlerOn(liveSocketPattern, s.trackBrokerSocketKept(awaitLiveUpgrade(s.whileCallerResolves(
@@ -2976,17 +2943,9 @@ func callerIntrospectionRefusalSuffix(routes []apiRoute) string {
 // would be stale the day a row joins it.
 const readOnlyRefusal = "this request's credential is a read-only token, which may call only the GET routes Dispatch classes as reads: nothing ran"
 
-// liveSocketRoute is the route GET /ws/live passes the limited-token gate: it holds no past
-// answer, so it refuses every credential that carries a cut.
-func liveSocketRoute() apiRoute {
-	return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: liveSocketPattern, RefusesCut: true}}
-}
-
-// documentSocketRoute is the route refuseDocumentSocketCredential passes the limited-token gate
-// for GET /ws/doc/{room}: it holds no past answer either, so it refuses every credential that
-// carries a cut, as the live socket's route does.
-func documentSocketRoute() apiRoute {
-	return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: documentSocketPattern, RefusesCut: true}}
+// socketRoute is a socket as refuseLimitedToken reads it: it holds no past answer to serve at a cut.
+func socketRoute(pattern string) apiRoute {
+	return apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: pattern, RefusesCut: true}}
 }
 
 // cutText is a cut (model.Credential.Cut) as Dispatch writes it, in the answers of GET

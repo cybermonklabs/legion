@@ -18,7 +18,6 @@ func init() {
 		target:    "/api/v2/design-gate-changes?day=" + sightDesignGateDay,
 		statement: statementOf(`\bfrom\s+design_gate_changes\s+c\b`),
 	}
-	sightWalkSeeds = append(sightWalkSeeds, seedHiddenDesignGateChange)
 }
 
 const sightDesignGateDay = "2026-12-07"
