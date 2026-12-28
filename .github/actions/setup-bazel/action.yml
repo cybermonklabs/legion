@@ -204,6 +204,10 @@ runs:
             echo "build --sandbox_writable_path=$cache" >> "$HOME/.bazelrc"
           fi
         done
+        # Each sandbox has a /tmp of its own, where Zig keeps its cache when HOME is unset, so each Go
+        # link through Zig would build Zig's runtime files again. Zig keys each entry by its inputs.
+        mkdir -p /tmp/zig-cache
+        echo "build --sandbox_add_mount_pair=/tmp/zig-cache --sandbox_writable_path=/tmp/zig-cache" >> "$HOME/.bazelrc"
         echo "setup-bazel: user namespaces allowed for linux-sandbox"
 
     # GitHub runs a JavaScript action's post: at the end of the job, after its other steps, and

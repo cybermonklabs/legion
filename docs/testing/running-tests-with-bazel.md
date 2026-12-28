@@ -22,6 +22,7 @@ Bazel reuses results where every declared input matches.
 
 What a test needs beyond `bazel test --config=ci` is an attribute of its target: `race = "on"`, a Go build tag (`gotags`, or `go_tagged_test`), a `deadline`, and the variables it reads in `env_inherit`, as the top of `.bazelrc` says.
 On Linux, when Go needs an external linker, it uses the pinned Zig toolchain.
+In a GitHub job, `setup-bazel` keeps one Zig cache for all of the job's sandboxes, so that only the first link builds Zig's runtime files.
 Go links do not build the C++ standard library unless a dependency requests it explicitly with `-lc++`.
 This keeps Go's small linker feature probes from compiling an unused C++ runtime in each fresh sandbox.
 
