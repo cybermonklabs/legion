@@ -1,6 +1,6 @@
 //go:build natslive
 
-package markcheck_test
+package markcheck
 
 import (
 	"cmp"

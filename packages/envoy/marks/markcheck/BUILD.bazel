@@ -1,32 +1,20 @@
-load("//bazel/go:defs.bzl", "go_test")
+load("//bazel:controls.bzl", "control_inventory_test", "go_control_run_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 # gazelle:build_tags natslive
 
-# keep
-go_test(
-    name = "markcheck_test",
-    size = "medium",
+go_library(
+    name = "markcheck",
     srcs = [
-        "case_test.go",
-        "ends_test.go",
-        "fanout_test.go",
-        "loss_test.go",
-        "overview_test.go",
-        "owner_test.go",
-        "reads_test.go",
-        "roles_test.go",
-        "suspend_test.go",
-        "world_test.go",
+        "case.go",
+        "fanout.go",
+        "owner.go",
+        "reads.go",
+        "roles.go",
+        "world.go",
     ],
-    data = ["//packages/envoy/infra/cmd/envoy-infra"],  # keep
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "envoy-infra",
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
-        }],
-    })},  # keep
-    tagged = "natslive",
+    importpath = "github.com/sjawhar/envoy/marks/markcheck",
+    visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
@@ -44,4 +32,324 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_stretchr_testify//require",
     ],
+)
+
+_ENV = {"ENVOY_TEST_BINARIES": json.encode({
+    "command": "envoy-infra",
+    "binaries": [{
+        "flags": [],
+        "path": "$(rlocationpath //packages/envoy/infra/cmd/envoy-infra)",
+    }],
+})}
+
+# keep
+go_test(
+    name = "markcheck_test",
+    size = "medium",
+    srcs = [
+        "ends_test.go",
+        "loss_test.go",
+        "overview_test.go",
+        "suspend_test.go",
+    ],
+    data = ["//packages/envoy/infra/cmd/envoy-infra"],  # keep
+    embed = [":markcheck"],
+    env = _ENV,  # keep
+    tagged = "natslive",
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/marks",
+        "//packages/envoy/marks/markstore",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
+)
+
+# Each fault is one negative control of the live checks: the case that it names fails with that message.
+_FAULTS = [
+    (
+        "all-keys-only-at-the-start",
+        ":markcheck",
+        "TestLoss9TheServersLoseAMarkWhileNoMachineHasRoom",
+        "the mark stands again",
+    ),
+    (
+        "answer-without-the-logs-last-number",
+        "//packages/envoy/internal/fanout/marks",
+        "TestSuspend2AMessageFromBeforeTheMarkComesBeforeTheFreeze",
+        "a message from before the mark is not copied yet",
+    ),
+    (
+        "answer-without-the-slices-condition",
+        ":markcheck",
+        "TestSuspend3TheAnswerOfAFormerOwnerOfTheSliceIsRefused",
+        "the store refuses the former owner's answer",
+    ),
+    (
+        "answered-mark-is-not-compared",
+        "//packages/envoy/internal/fanout/marks",
+        "TestLoss10ASliceIsTakenOverRightAfterTheFreeze",
+        "a1 has its message",
+    ),
+    (
+        "complete-before-the-marks",
+        ":markcheck",
+        "TestLoss1TheMarksAreLostWhileEveryPartRuns",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "end-at-the-agents-connection",
+        ":markcheck",
+        "TestEnds9AStartedAgentWhosePresenceIsNotStoredYet",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "end-from-before-the-restore",
+        "//packages/envoy/internal/fanout/marks",
+        "TestLoss6TheLogComesBackWithTheEndOfAnEarlierAgent",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "end-of-another-sign-in",
+        ":markcheck",
+        "TestEnds3And4TheEndOfAnEarlierAgentOfTheSession",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "end-on-an-answer-from-before-the-freeze",
+        ":markcheck",
+        "TestEnds9AStartedAgentWhosePresenceIsNotStoredYet",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "end-that-is-no-longer-the-last-entry",
+        "//packages/envoy/internal/fanout/marks",
+        "TestEnds3And4TheEndOfAnEarlierAgentOfTheSession",
+        "the new agent is frozen",
+    ),
+    (
+        "fan-out-ends-once",
+        "//packages/envoy/internal/fanout/marks",
+        "TestEnds6AnEndThatAFullStoreRefusesOnce",
+        "the mark of a1 has ended",
+    ),
+    (
+        "gap-counts-as-keys-that-did-not-come",
+        "//packages/envoy/marks/markstore",
+        "TestSuspend12TwoProcessesOfAnOwnerReadSideBySide",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "list-of-another-log",
+        "//packages/envoy/internal/fanout/marks",
+        "TestLoss6TheLogComesBackWithoutATopic",
+        "the owner gives the suspend of a1 up",
+    ),
+    (
+        "loss-is-not-compared",
+        "//packages/envoy/internal/fanout/marks",
+        "TestLoss4TheMailboxUnderItsOldIdentity",
+        "is started",
+    ),
+    (
+        "missing-answer-says-that-nothing-waits",
+        ":markcheck",
+        "TestSuspend4NoAgentIsFrozenWhileAPartDoesNotServe",
+        "no agent is frozen while a part does not serve",
+    ),
+    (
+        "missing-answer-wakes-nobody",
+        ":markcheck",
+        "TestLoss12TheRoleServicesStoreIsLostAlone",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "missing-list-is-an-end",
+        "//packages/envoy/internal/fanout/marks",
+        "TestEnds2ASessionsOwnEndWhileFanOutIsStopped",
+        "nobody knows of the end any more",
+    ),
+    (
+        "missing-mark-is-absent",
+        "//packages/envoy/marks",
+        "TestLoss2TheMarksAreLostWhileTheOwnerIsStopped",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "no-count-of-what-waits",
+        "//packages/envoy/marks/markstore",
+        "TestLoss8AMarkThatTheLeaderOfTheOwnersReaderCannotRead",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "no-mark-before-the-store-answers",
+        "//packages/envoy/internal/fanout/marks",
+        "TestSuspend10ASliceThatStartsWithoutTheStoreOfMarksWakes",
+        "the answer turns",
+    ),
+    (
+        "no-message-is-the-end-of-the-marks",
+        "//packages/envoy/marks/markstore",
+        "TestLoss8AMarkThatTheStoresLeaderCannotRead",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "no-record-at-the-start-of-a-slice",
+        "//packages/envoy/internal/fanout/marks",
+        "TestSuspend8AHeldSliceAndAReplacedSessionThatWakes",
+        "the successor is started and has the later copy",
+    ),
+    (
+        "no-word-of-an-incomplete-owner",
+        "//packages/envoy/internal/fanout/marks",
+        "TestLoss3TheMarksAreLostAndTheOwnerNeverComesBack",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "only-the-list-says-who-serves",
+        "//packages/envoy/internal/fanout/marks",
+        "TestSuspend11NoAgentIsFrozenWhileTheListenerServesItsSession",
+        "the owner gives the suspend of a1 up",
+    ),
+    (
+        "only-the-sessions-own-mailbox",
+        "//packages/envoy/internal/fanout/marks",
+        "TestSuspend8NoAgentIsFrozenWhileMailOfASessionThatItReplacedCanCome",
+        "the owner gives the suspend of a1 up",
+    ),
+    (
+        "only-the-word-of-an-answer",
+        "//packages/envoy/internal/fanout/marks",
+        "TestLoss4TheMailboxUnderItsOldIdentity",
+        "a3 is started",
+    ),
+    (
+        "only-what-the-other-mailbox-holds-now",
+        ":markcheck",
+        "TestSuspend8AHeldSliceAndAReplacedSessionThatWakes",
+        "the owner gives the suspend of a1 up",
+    ),
+    (
+        "only-what-the-reader-sent",
+        ":markcheck",
+        "TestLoss7TheOwnersReaderBreaksDuringAWake",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "owner-ends-once",
+        ":markcheck",
+        "TestSuspend6AFullStoreRefusesAMarkAndAnEndAndNoWake",
+        "the mark of a1 has ended",
+    ),
+    (
+        "owner-reads-at-the-leader",
+        ":markcheck",
+        "TestSuspend9AnOwnerReadsNothingOfAnotherOwner",
+        "STREAM.MSG.GET",
+    ),
+    (
+        "owner-reads-the-state",
+        ":markcheck",
+        "TestSuspend9AnOwnerReadsNothingOfAnotherOwner",
+        "STREAM.INFO",
+    ),
+    (
+        "projects-from-the-mark",
+        ":markcheck",
+        "TestOverview",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "read-error-is-a-missing-key",
+        "//packages/envoy/marks/markstore",
+        "TestLoss8AMarkThatTheStoresLeaderCannotRead",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "read-service-stops-at-an-absent-list",
+        ":markcheck",
+        "TestSuspend5ASuspendedAgentKeepsItsListAndHearsOfWhatWasLost",
+        "has the last message and hears that mail may be missing",
+    ),
+    (
+        "record-before-the-key",
+        ":markcheck",
+        "TestEnds8AnOldProcessOfTheOwnerBetweenItsTwoReads",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "role-is-free-at-the-end",
+        ":markcheck",
+        "TestEnds1EndsWhileFanOutIsStopped",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "role-waits-for-fan-out",
+        ":markcheck",
+        "TestEnds1EndsWhileFanOutIsStopped",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "sessions-of-every-owner-wait",
+        ":markcheck",
+        "TestLoss2TheMarksAreLostWhileTheOwnerIsStopped",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "undecodable-value-is-left-standing",
+        ":markcheck",
+        "TestLoss11AnAnswerOfTheServerLandsOnAKey",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "undecodable-value-is-no-mark",
+        "//packages/envoy/marks",
+        "TestLoss11AnAnswerOfTheServerLandsOnAKey",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "unknown-projects-are-shown",
+        "//packages/envoy/marks",
+        "TestOverview",
+        "nobody sees the session without a list",
+    ),
+    (
+        "unreadable-complete-names-another-store",
+        "//packages/envoy/marks/markstore",
+        "TestLoss8ACompleteThatTheLeaderOfTheOwnersReaderCannotRead",
+        "NO MESSAGE IS NAMED YET",
+    ),
+    (
+        "write-without-the-revision",
+        "//packages/envoy/marks/markstore",
+        "TestEnds5AHeldWriteOfAnOwnersProcessAfterItsSuccessorsEnd",
+        "the store refuses the held write",
+    ),
+]
+
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_"),
+        size = "medium",
+        deadline = 60,
+        env = _ENV,
+        filter = case,
+        library = library,
+        message = message,
+        patch = "faults/%s.patch" % fault,
+        test = ":markcheck_test",
+    )
+    for fault, library, case, message in _FAULTS
+]
+
+control_inventory_test(
+    name = "control_inventory_test",
+    size = "small",
+    controls = [":control_" + fault[0].replace("-", "_") for fault in _FAULTS],
+    patches = glob(["faults/*.patch"]),
+    roots = [package_name() + "/"],
 )

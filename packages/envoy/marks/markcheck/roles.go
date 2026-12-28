@@ -1,12 +1,9 @@
-//go:build natslive
-
-package markcheck_test
+package markcheck
 
 import (
 	"context"
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -276,5 +273,3 @@ func (r *roles) pass(ctx context.Context) error {
 	}
 	return errors.Join(failures...)
 }
-
-func numbered(text string, number int) string { return text + "-" + strconv.Itoa(number) }

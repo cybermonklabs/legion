@@ -1,6 +1,4 @@
-//go:build natslive
-
-package markcheck_test
+package markcheck
 
 import (
 	"fmt"
@@ -65,7 +63,7 @@ func (c *rigCase) describe() {
 		c.t.Logf("the owner failed with:\n%s", c.owner.process)
 		for _, session := range c.owner.book.sessions() {
 			entry := c.owner.book.see(session)
-			standing, mark := c.standing(c.owner.name, session)
+			standing, mark := c.standing(c.owner.owner, session)
 			c.t.Logf("%s: %s under %s, wants %t, froze on %s and %s; its mark %v %+v, fan-out answered %s, the role service %s",
 				session, entry.state, entry.id, entry.wants, entry.mail.Data, entry.roles.Data, standing, mark,
 				c.answerIn(fanoutStore, native.MailKey, session), c.answerIn(rolesStore, native.RolesKey, session))
@@ -198,7 +196,7 @@ func (c *rigCase) mail(owner, session string) *native.Answer {
 func (c *rigCase) answerIn(store string, keyOf func(owner, session string) (string, error), session string) string {
 	ctx, cancel := c.context()
 	defer cancel()
-	name, err := keyOf(c.owner.name, session)
+	name, err := keyOf(c.owner.owner, session)
 	require.NoError(c.t, err)
 	stored, err := bus.LastValue(ctx, c.api, store, key{store, name}.subject(), "markcheck")
 	require.NoError(c.t, err)
@@ -414,4 +412,27 @@ func (c *rigCase) spoils(at key) {
 
 func markKey(owner, session string) key {
 	return key{marksStore, native.MarkKindMark + "." + owner + "." + session}
+}
+
+// shown is what the overview has of a suspended session: its mark, and its projects where they are known.
+func (c *rigCase) shown(owner, session string) (native.Mark, []string, bool) {
+	c.t.Helper()
+	standing, mark := c.standing(owner, session)
+	if standing != marks.Stands {
+		return mark, nil, false
+	}
+	ctx, cancel := c.context()
+	defer cancel()
+	name, err := native.ProjectsKey(owner, session)
+	require.NoError(c.t, err)
+	stored, err := bus.LastValue(ctx, c.api, fanoutStore, key{fanoutStore, name}.subject(), "markcheck")
+	require.NoError(c.t, err)
+	var known *native.Projects
+	if stored.Data != nil {
+		decoded, err := native.DecodeProjects(stored.Data)
+		require.NoError(c.t, err)
+		known = &decoded
+	}
+	projects, isKnown := marks.Viewers(mark, known)
+	return mark, projects, isKnown
 }

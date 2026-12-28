@@ -1,6 +1,6 @@
 //go:build natslive
 
-package markcheck_test
+package markcheck
 
 import (
 	"encoding/json"
@@ -10,7 +10,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
@@ -36,29 +35,6 @@ func (v viewer) sees(projects []string) bool {
 		}
 		return slices.Contains(v.projects, project)
 	})
-}
-
-// shown is what the overview has of a suspended session: its mark, and its projects where they are known.
-func (c *rigCase) shown(owner, session string) (native.Mark, []string, bool) {
-	c.t.Helper()
-	standing, mark := c.standing(owner, session)
-	if standing != marks.Stands {
-		return mark, nil, false
-	}
-	ctx, cancel := c.context()
-	defer cancel()
-	name, err := native.ProjectsKey(owner, session)
-	require.NoError(c.t, err)
-	stored, err := bus.LastValue(ctx, c.api, fanoutStore, key{fanoutStore, name}.subject(), "markcheck")
-	require.NoError(c.t, err)
-	var known *native.Projects
-	if stored.Data != nil {
-		decoded, err := native.DecodeProjects(stored.Data)
-		require.NoError(c.t, err)
-		known = &decoded
-	}
-	projects, isKnown := marks.Viewers(mark, known)
-	return mark, projects, isKnown
 }
 
 func TestOverview(t *testing.T) {
