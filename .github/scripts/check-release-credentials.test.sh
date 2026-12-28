@@ -205,7 +205,7 @@ jobs:
           persist-credentials: false
       - run: echo hello
   publish:
-    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, codex_envoy_build, pi_cipher_build, claude_code_cipher_build, codex_cipher_build, worker_image, pi_legion_publish]
+    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, codex_envoy_build, pi_cipher_build, claude_code_cipher_build, codex_cipher_build, claude_code_dispatch_build, codex_dispatch_build, worker_image, pi_legion_publish]
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.pi_legion_publish.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
     permissions:
@@ -334,6 +334,18 @@ jobs:
   codex_cipher_build:
     needs: plan_and_reserve
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_cipher_state == 'reserved'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
+  claude_code_dispatch_build:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.claude_code_dispatch_state == 'reserved'
+    runs-on: ubuntu-24.04
+    permissions: *read_only
+    steps: *plain_build
+  codex_dispatch_build:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.codex_dispatch_state == 'reserved'
     runs-on: ubuntu-24.04
     permissions: *read_only
     steps: *plain_build

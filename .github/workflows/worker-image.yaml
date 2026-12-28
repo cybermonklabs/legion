@@ -38,6 +38,8 @@ jobs:
       PI_CIPHER: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_cipher.version }}
       CLAUDE_CODE_CIPHER: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_code_cipher.version }}
       CODEX_CIPHER: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).codex_cipher.version }}
+      CLAUDE_CODE_DISPATCH: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_code_dispatch.version }}
+      CODEX_DISPATCH: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).codex_dispatch.version }}
       LEGION: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion.version }}
       PI_ENVOY_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.state }}
       PI_LEGION_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_legion.state }}
@@ -48,6 +50,8 @@ jobs:
       PI_CIPHER_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_cipher.state }}
       CLAUDE_CODE_CIPHER_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_code_cipher.state }}
       CODEX_CIPHER_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).codex_cipher.state }}
+      CLAUDE_CODE_DISPATCH_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_code_dispatch.state }}
+      CODEX_DISPATCH_STATE: ${{ fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).codex_dispatch.state }}
       WORKER_IMAGE: ${{ fromJSON(inputs.builds).worker_image.outputs.image }}
       WORKER_DIGEST: ${{ fromJSON(inputs.builds).worker_image.outputs.digest }}
     steps:
@@ -68,13 +72,13 @@ jobs:
             def job: type == "object" and
               (.result == "success" or .result == "failure" or .result == "cancelled" or .result == "skipped") and
               (.outputs | type == "object");
-            all(["legion", "pi_envoy", "pi_legion", "pi_dispatch", "claude_envoy", "codex_envoy", "pi_cipher", "claude_code_cipher", "codex_cipher"][]; $plan[.] |
+            all(["legion", "pi_envoy", "pi_legion", "pi_dispatch", "claude_envoy", "codex_envoy", "pi_cipher", "claude_code_cipher", "codex_cipher", "claude_code_dispatch", "codex_dispatch"][]; $plan[.] |
               (.previous | semver) and
               (.notes == "true" or .notes == "false") and
               (.state == "skipped" or .state == "superseded" or .state == "reserved" or .state == "deferred") and
               (if .state == "reserved" or .state == "deferred" then (.version | semver)
                else .version == "" end)) and
-            all(["pi_envoy", "pi_legion", "pi_dispatch", "claude_envoy", "codex_envoy", "pi_cipher", "claude_code_cipher", "codex_cipher"][]; $plan[.] |
+            all(["pi_envoy", "pi_legion", "pi_dispatch", "claude_envoy", "codex_envoy", "pi_cipher", "claude_code_cipher", "codex_cipher", "claude_code_dispatch", "codex_dispatch"][]; $plan[.] |
               (if .state == "superseded" then .resolved_version == ""
                else (.resolved_version | semver) end)) and
             ($plan.legion_embed_ready ==
@@ -82,7 +86,8 @@ jobs:
                 all((.state == "reserved" or .state == "skipped") and (.resolved_version | semver)))) and
             all(["plan_and_reserve", "legion_build", "pi_envoy_build", "pi_legion_build",
                  "pi_dispatch_build", "claude_envoy_build", "codex_envoy_build",
-                 "pi_cipher_build", "claude_code_cipher_build", "codex_cipher_build", "worker_image"][]; $builds[.] | job) and
+                 "pi_cipher_build", "claude_code_cipher_build", "codex_cipher_build",
+                 "claude_code_dispatch_build", "codex_dispatch_build", "worker_image"][]; $builds[.] | job) and
             $builds.plan_and_reserve.result == "success" and
             ($builds.worker_image.result != "success" or
               ($plan.legion_embed_ready and
@@ -131,6 +136,8 @@ jobs:
           check pi_cipher pi-cipher-v pi_cipher
           check claude_code_cipher claude-code-cipher-v claude_code_cipher
           check codex_cipher codex-cipher-v codex_cipher
+          check claude_code_dispatch claude-code-dispatch-v claude_code_dispatch
+          check codex_dispatch codex-dispatch-v codex_dispatch
       - id: npm
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: >-
@@ -142,7 +149,9 @@ jobs:
            (env.CODEX_STATE == 'reserved' && steps.source.outputs.codex == 'true') ||
            (env.PI_CIPHER_STATE == 'reserved' && steps.source.outputs.pi_cipher == 'true') ||
            (env.CLAUDE_CODE_CIPHER_STATE == 'reserved' && steps.source.outputs.claude_code_cipher == 'true') ||
-           (env.CODEX_CIPHER_STATE == 'reserved' && steps.source.outputs.codex_cipher == 'true'))
+           (env.CODEX_CIPHER_STATE == 'reserved' && steps.source.outputs.codex_cipher == 'true') ||
+           (env.CLAUDE_CODE_DISPATCH_STATE == 'reserved' && steps.source.outputs.claude_code_dispatch == 'true') ||
+           (env.CODEX_DISPATCH_STATE == 'reserved' && steps.source.outputs.codex_dispatch == 'true'))
         with:
           node-version: '24'
           registry-url: https://registry.npmjs.org
@@ -179,22 +188,34 @@ jobs:
           path: ${{ runner.temp }}/packages/codex-envoy-tarball
       - id: pi_cipher_package
         if: ${{ !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' && steps.source.outputs.pi_cipher == 'true' && fromJSON(inputs.builds).pi_cipher_build.result == 'success' && env.PI_CIPHER_STATE == 'reserved' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pi-cipher-tarball
           path: ${{ runner.temp }}/packages/pi-cipher-tarball
       - id: claude_code_cipher_package
         if: ${{ !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' && steps.source.outputs.claude_code_cipher == 'true' && fromJSON(inputs.builds).claude_code_cipher_build.result == 'success' && env.CLAUDE_CODE_CIPHER_STATE == 'reserved' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: claude-code-cipher-tarball
           path: ${{ runner.temp }}/packages/claude-code-cipher-tarball
       - id: codex_cipher_package
         if: ${{ !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' && steps.source.outputs.codex_cipher == 'true' && fromJSON(inputs.builds).codex_cipher_build.result == 'success' && env.CODEX_CIPHER_STATE == 'reserved' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: codex-cipher-tarball
           path: ${{ runner.temp }}/packages/codex-cipher-tarball
+      - id: claude_code_dispatch_package
+        if: ${{ !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' && steps.source.outputs.claude_code_dispatch == 'true' && fromJSON(inputs.builds).claude_code_dispatch_build.result == 'success' && env.CLAUDE_CODE_DISPATCH_STATE == 'reserved' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: claude-code-dispatch-tarball
+          path: ${{ runner.temp }}/packages/claude-code-dispatch-tarball
+      - id: codex_dispatch_package
+        if: ${{ !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' && steps.source.outputs.codex_dispatch == 'true' && fromJSON(inputs.builds).codex_dispatch_build.result == 'success' && env.CODEX_DISPATCH_STATE == 'reserved' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: codex-dispatch-tarball
+          path: ${{ runner.temp }}/packages/codex-dispatch-tarball
       - id: download_pi_envoy_notes
         if: ${{ !cancelled() && steps.pi_envoy_package.outcome == 'success' && fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_envoy.notes == 'true' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -361,19 +382,19 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "codex-envoy-v$CODEX" "$notes" "$RUNNER_TEMP"/packages/codex-envoy-tarball/*.tgz
       - id: download_pi_cipher_notes
         if: ${{ !cancelled() && steps.pi_cipher_package.outcome == 'success' && fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).pi_cipher.notes == 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pi-cipher-notes
           path: ${{ runner.temp }}/notes/pi-cipher-notes
       - id: download_claude_code_cipher_notes
         if: ${{ !cancelled() && steps.claude_code_cipher_package.outcome == 'success' && fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_code_cipher.notes == 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: claude-code-cipher-notes
           path: ${{ runner.temp }}/notes/claude-code-cipher-notes
       - id: download_codex_cipher_notes
         if: ${{ !cancelled() && steps.codex_cipher_package.outcome == 'success' && fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).codex_cipher.notes == 'true' }}
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: codex-cipher-notes
           path: ${{ runner.temp }}/notes/codex-cipher-notes
@@ -431,6 +452,54 @@ jobs:
           touch "$notes"
           "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-cipher "$CODEX_CIPHER" "$RUNNER_TEMP"/packages/codex-cipher-tarball/*.tgz
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "codex-cipher-v$CODEX_CIPHER" "$notes" "$RUNNER_TEMP"/packages/codex-cipher-tarball/*.tgz
+      - id: download_claude_code_dispatch_notes
+        if: ${{ !cancelled() && steps.claude_code_dispatch_package.outcome == 'success' && fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_code_dispatch.notes == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: claude-code-dispatch-notes
+          path: ${{ runner.temp }}/notes/claude-code-dispatch-notes
+      - id: download_codex_dispatch_notes
+        if: ${{ !cancelled() && steps.codex_dispatch_package.outcome == 'success' && fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).codex_dispatch.notes == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: codex-dispatch-notes
+          path: ${{ runner.temp }}/notes/codex-dispatch-notes
+      - name: Publish Claude Code Dispatch
+        id: claude_code_dispatch
+        if: >-
+          !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.claude_code_dispatch == 'true' &&
+          steps.npm.outcome == 'success' && steps.claude_code_dispatch_package.outcome == 'success' &&
+          (fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).claude_code_dispatch.notes != 'true' || steps.download_claude_code_dispatch_notes.outcome == 'success')
+        env: *release_token
+        run: |
+          exists=$("$GITHUB_WORKSPACE/.github/scripts/release-npm-package-exists.sh" @sjawhar/claude-code-dispatch)
+          if [ "$exists" != true ]; then
+            echo "::notice::@sjawhar/claude-code-dispatch is not on npm: its first version is published by hand, so this release publishes nothing (it planned $CLAUDE_CODE_DISPATCH)"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/notes/claude-code-dispatch-notes"
+          notes="$RUNNER_TEMP/notes/claude-code-dispatch-notes/release-notes.md"
+          touch "$notes"
+          "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/claude-code-dispatch "$CLAUDE_CODE_DISPATCH" "$RUNNER_TEMP"/packages/claude-code-dispatch-tarball/*.tgz
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "claude-code-dispatch-v$CLAUDE_CODE_DISPATCH" "$notes" "$RUNNER_TEMP"/packages/claude-code-dispatch-tarball/*.tgz
+      - name: Publish Codex Dispatch
+        id: codex_dispatch
+        if: >-
+          !cancelled() && steps.source.outcome == 'success' && steps.source.outputs.codex_dispatch == 'true' &&
+          steps.npm.outcome == 'success' && steps.codex_dispatch_package.outcome == 'success' &&
+          (fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).codex_dispatch.notes != 'true' || steps.download_codex_dispatch_notes.outcome == 'success')
+        env: *release_token
+        run: |
+          exists=$("$GITHUB_WORKSPACE/.github/scripts/release-npm-package-exists.sh" @sjawhar/codex-dispatch)
+          if [ "$exists" != true ]; then
+            echo "::notice::@sjawhar/codex-dispatch is not on npm: its first version is published by hand, so this release publishes nothing (it planned $CODEX_DISPATCH)"
+            exit 0
+          fi
+          mkdir -p "$RUNNER_TEMP/notes/codex-dispatch-notes"
+          notes="$RUNNER_TEMP/notes/codex-dispatch-notes/release-notes.md"
+          touch "$notes"
+          "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-dispatch "$CODEX_DISPATCH" "$RUNNER_TEMP"/packages/codex-dispatch-tarball/*.tgz
+          "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "codex-dispatch-v$CODEX_DISPATCH" "$notes" "$RUNNER_TEMP"/packages/codex-dispatch-tarball/*.tgz
       - id: worker_registry
         if: >-
           !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' &&

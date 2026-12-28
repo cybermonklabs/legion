@@ -10,6 +10,8 @@ export const PLUGINS = [
   "codex-envoy",
   "claude-code-cipher",
   "codex-cipher",
+  "claude-code-dispatch",
+  "codex-dispatch",
 ] as const;
 
 export type Plugin = (typeof PLUGINS)[number];
