@@ -103,12 +103,17 @@ func admitsDelegation(p Policy, method string) bool {
 		(method == http.MethodGet && p.Read.Writes == ReadWritesNothing)
 }
 
-func routeFromPolicy(method, pattern string, p Policy, query any, body requestBody, out reflect.Type) apiRoute {
+// routeFromPolicy is the route a module operation is mounted as, from its facts at one version's
+// path (Registration): the route of the row it replaces, mounted as a row is (columns), and
+// storing nothing where it is a computation, as routes() marks the row, so it reports no write
+// recipients.
+func routeFromPolicy(facts routing.OperationFacts) apiRoute {
+	method, pattern, p, answers := facts.Huma.Method, facts.Huma.Path, facts.Policy, facts.Answers
 	row := routeRow{
 		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, VariesOnAsks: p.VariesOnAsks,
 		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
-		Query: query, Body: body, Refusals: p.Refusals, List: p.List,
+		Query: facts.Query, Body: facts.Body, Refusals: p.Refusals, List: p.List,
 		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach,
 		Authorities: p.Authorities, CreatesCredential: p.CreatesCredential,
 		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
@@ -120,14 +125,17 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
 		Judge: p.Judge, PublisherReads: p.PublisherReads, DeploysScope: p.DeploysScope,
 		OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
-	}
-	if out != nil {
-		row.Shape.Response = reflect.New(out).Elem().Interface()
+		Shape: routeShape{
+			Status: answers.Status, Response: answers.Response, Headers: answers.Headers, Nullable: answers.Nullable,
+			Also: answers.Also, Advice: answers.Advice, OtherAdvice: answers.OtherAdvice, Refusals: answers.Refusals,
+			Opaque: answers.Opaque, OpaqueContentTypes: answers.OpaqueContentTypes, NoETag: answers.NoETag,
+			TaggedAtV1: answers.TaggedAtV1,
+		},
 	}
 	row.BodyLimit = row.bodyLimit()
 	version := apiV1
 	if strings.HasPrefix(pattern, versionPrefix(apiV2)+"/") || pattern == versionPrefix(apiV2) {
 		version = apiV2
 	}
-	return apiRoute{routeRow: row, Version: version, ResultsScope: p.ResultsScope}
+	return apiRoute{routeRow: row, Version: version, ResultsScope: p.ResultsScope, columns: true, storesNothing: p.Kind == kindComputation}
 }
