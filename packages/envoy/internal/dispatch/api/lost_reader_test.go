@@ -91,3 +91,17 @@ func TestAReaderNobodyResolvedIsReadOnceNoConnectionIsHeld(t *testing.T) {
 		t.Fatalf("the reader sees nothing once no connection is held (reported %v), want what alice sees: every public project", reported.Load())
 	}
 }
+
+func TestALostReaderIsLoggedOnceForEachPlaceThatAsks(t *testing.T) {
+	// Not parallel: it reads the process's default log, and starts the record of the places logged anew.
+	logged := captureLog(t)
+	loggedLostReaders.Clear()
+	ctx := context.WithValue(t.Context(), expectsLostReader{}, new(atomic.Pointer[string]))
+	for range 2 {
+		viewerHidesRows(ctx)
+	}
+	line := logged.String()
+	if strings.Count(line, "an answer has no reader") != 1 || !strings.Contains(line, "level=ERROR") || !strings.Contains(line, "TestALostReaderIsLoggedOnceForEachPlaceThatAsks") {
+		t.Errorf("two answers with no reader, asked at one place, log %q, want one error that names the place", line)
+	}
+}

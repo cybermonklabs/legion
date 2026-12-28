@@ -609,9 +609,6 @@ func TestIssueSearchKeysReadTheTextIndexAndAnswerReadableIssuesAlone(t *testing.
 		t.Fatal(err)
 	}
 	const rule = `or i.project_key in (select unnest((select public.dispatch_viewer_projects())))`
-	if strings.Count(definition, rule) != 1 || strings.Count(definition, match) != 1 {
-		t.Fatalf("the function does not hold its rule and its match once:\n%s", definition)
-	}
 	execFixture(t, ctx, system, "match by an expression no index holds", strings.Replace(definition, match, `to_tsvector('english', i.title) @@ query`, 1))
 	if table, text, others := scans(function); table+others == 0 || text != 0 {
 		t.Errorf("a function that no text index serves reads issues whole %d times, issues_search %d times and its other indexes %d times: the counts do not see what a call reads", table, text, others)

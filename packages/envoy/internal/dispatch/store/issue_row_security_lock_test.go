@@ -7,13 +7,15 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const issueRowSecurityMigration = "20261225194950_issue_row_security.up.sql"
 
 // The runner's own bound is an hour here, so only the migration's ends its wait for the held read. Control: without
-// its lock_timeout the second read waits behind it until the test's end.
+// its lock_timeout the second read gives up behind it.
 func TestTheIssueRowSecurityMigrationHoldsNoReadBackForLong(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -85,7 +87,12 @@ func TestTheIssueRowSecurityMigrationHoldsNoReadBackForLong(t *testing.T) {
 		return reached, reached
 	})
 	var second string
-	if err := db.Pool.QueryRow(ctx, `select key from public.issues where key='kept'`).Scan(&second); err != nil || second != held {
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `set local lock_timeout = '30s'`); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select key from public.issues where key='kept'`).Scan(&second)
+	}); err != nil || second != held {
 		t.Fatalf("a second read of issues beside the waiting migration: row=%q err=%v", second, err)
 	}
 	fake.AwaitArmedAt(t, "the runner's pause after the migration gave up its first try", pause)

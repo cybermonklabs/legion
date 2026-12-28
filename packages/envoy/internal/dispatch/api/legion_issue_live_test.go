@@ -646,6 +646,8 @@ func TestALegionIssueViewSharedWhileEverythingWasPublicSplitsOnceAProjectIsPriva
 	for login := range readers {
 		pages[login] = world.open(t, login, world.held)
 		world.requireBlocker(t, login+"'s view while everything is public", pages[login].snapshot(t, legionIssueSub).Body, true)
+		world.rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
+		settleLegionHub(t, world.rig)
 	}
 	makeProjectPrivateTo(t, world.rig.database, world.rig.deps.Events, "HIDE", "alice")
 	seedLegionObservation(t, world.rig.database, "SEEN", world.held, legion.ClaimFieldPrefix+"architect", `"working"`, time.Date(2026, 12, 20, 9, 5, 0, 0, time.UTC))

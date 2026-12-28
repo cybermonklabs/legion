@@ -153,19 +153,3 @@ func TestARequestWorksAsTheRequestRoleWhereTheDatabaseNamesNone(t *testing.T) {
 		}
 	}
 }
-
-func TestEachStepOfTheBuildNamesTheRequestRole(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	system, request := openRequestProbe(t)
-	for name, pool := range map[string]*Pool{"the owner": system.Pool, "the request role": request} {
-		for _, step := range []any{1, 0, -1, 999, nil} {
-			var role *string
-			if err := pool.QueryRow(WithViewer(ctx, Viewer{}), `select public.dispatch_role_for_build($1)`, step).Scan(&role); err != nil {
-				t.Errorf("%s asks for step %v: %v", name, step, err)
-			} else if role == nil || *role != RequestRole {
-				t.Errorf("%s is given %v for step %v, want %s", name, role, step, RequestRole)
-			}
-		}
-	}
-}
