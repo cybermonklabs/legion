@@ -760,9 +760,7 @@ func (s *Store) wholeListing(runs []contracts.CIObservation) func(*State) bool {
 func (w *Writer) recordOtherSpellings(ctx context.Context, head contracts.CIHead, runs []contracts.CIObservation) error {
 	s := w.store
 	own := Key(head.Owner, head.Repo, head.Number, head.SHA)
-	scanned, err := underLock(ctx, s.kv(), func() ([]jetstream.KeyValueEntry, error) {
-		return headKeys(ctx, s.clock, s.kv(), head.Number, head.SHA, own)
-	})
+	scanned, err := headKeys(ctx, s.clock, s.kv(), head.Number, head.SHA, own)
 	if err != nil {
 		return fmt.Errorf("cistore: list the CI records of %s/%s#%s at %s under other spellings: %w", head.Owner, head.Repo, head.Number, head.SHA, err)
 	}
@@ -772,7 +770,7 @@ func (w *Writer) recordOtherSpellings(ctx context.Context, head contracts.CIHead
 		if key == own {
 			continue
 		}
-		entry, err := underLock(ctx, s.kv(), func() (nats.KeyValueEntry, error) { return s.kv().GetFromLeader(ctx, key) })
+		entry, err := s.kv().GetFromLeader(ctx, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -2557,12 +2555,13 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 	deadline := s.clock.Now().Add(recordBudget)
 	fromLeader := false
 	for attempt := 0; ; attempt++ {
-		entry, err := underLock(ctx, kv, func() (nats.KeyValueEntry, error) {
-			if fromLeader {
-				return kv.GetFromLeader(ctx, key)
-			}
-			return kv.Get(key)
-		})
+		var entry nats.KeyValueEntry
+		var err error
+		if fromLeader {
+			entry, err = kv.GetFromLeader(ctx, key)
+		} else {
+			entry, err = kv.Get(key)
+		}
 		if errors.Is(err, nats.ErrKeyNotFound) && !fromLeader {
 			fromLeader = true
 			continue
@@ -2592,7 +2591,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 		if s.casHook != nil {
 			s.casHook(key)
 		}
-		revision, err := underLock(ctx, kv, func() (uint64, error) { return update(key, buf, entry.Revision()) })
+		revision, err := update(key, buf, entry.Revision())
 		if err == nil {
 			return state, revision, true, nil
 		}

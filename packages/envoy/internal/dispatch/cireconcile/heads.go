@@ -69,10 +69,6 @@ func streamChanged(err error) bool {
 	return cistore.IsStreamChanged(err)
 }
 
-func underHeadLock(ctx context.Context) context.Context {
-	return bus.WithLockHeld(ctx)
-}
-
 type pullHead struct {
 	token    string
 	scope    string
@@ -230,29 +226,24 @@ func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held h
 	return nil
 }
 
-func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool, down error) {
+func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool) {
 	if answer.listed {
-		changed, landed, down := r.recordWorkflowRuns(ctx, writer, head, answer.workflowRuns, actionsSuites(answer.runs))
+		changed, landed := r.recordWorkflowRuns(ctx, writer, head, answer.workflowRuns, actionsSuites(answer.runs))
 		if !landed {
-			return changed, false, down
+			return changed, false
 		}
 		changedRecord = changed
 	}
-	changedRuns, runsOK, down := r.recordRuns(ctx, writer, head, answer.runs)
-	changedRecord = changedRecord || changedRuns
+	changedRuns, runsOK := r.recordRuns(ctx, writer, head, answer.runs)
 	if !runsOK {
-		return changedRecord, false, down
+		return changedRecord || changedRuns, false
 	}
-	changedSuites, suitesOK, down := r.recordSuites(ctx, writer, head, answer.suites)
-	changedRecord = changedRecord || changedSuites
-	if down != nil {
-		return changedRecord, false, down
-	}
-	changedStatuses, statusesOK, down := r.recordStatuses(ctx, writer, head, answer.statuses)
-	return changedRecord || changedStatuses, suitesOK && statusesOK, down
+	changedSuites, suitesOK := r.recordSuites(ctx, writer, head, answer.suites)
+	changedStatuses, statusesOK := r.recordStatuses(ctx, writer, head, answer.statuses)
+	return changedRecord || changedRuns || changedSuites || changedStatuses, suitesOK && statusesOK
 }
 
-func (r *Reconciler) recordWorkflowRuns(ctx context.Context, writer Writer, head pullHead, listed []githubapp.HeadWorkflowRun, suites []string) (changedRecord, ok bool, down error) {
+func (r *Reconciler) recordWorkflowRuns(ctx context.Context, writer Writer, head pullHead, listed []githubapp.HeadWorkflowRun, suites []string) (changedRecord, ok bool) {
 	runs := make([]contracts.SuiteEventObservation, 0, len(listed))
 	for _, run := range listed {
 		suite := restGitHubID(run.CheckSuiteID)
@@ -270,9 +261,9 @@ func (r *Reconciler) recordWorkflowRuns(ctx context.Context, writer Writer, head
 		r.Logger.Warn("ci reconcile did not record the workflow runs of a head",
 			"runs", len(runs), "repository", head.repository(),
 			"pr", head.number, "sha", head.sha, "error", err)
-		return false, refused(err), connectionDown(err)
+		return false, refused(err)
 	}
-	return changed, true, nil
+	return changed, true
 }
 
 func actionsSuites(runs []github.CheckRun) []string {
@@ -286,7 +277,7 @@ func actionsSuites(runs []github.CheckRun) []string {
 	return suites
 }
 
-func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []github.RepoStatus) (changedRecord, ok bool, down error) {
+func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pullHead, items []github.RepoStatus) (changedRecord, ok bool) {
 	ok = true
 	for i := range items {
 		observation, mapped := githubRepoStatusObservation(&items[i], head.owner, head.repo, head.number, head.sha)
@@ -299,17 +290,14 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 			r.Logger.Warn("ci reconcile did not record a commit status",
 				"context", observation.Context, "repository", head.repository(),
 				"pr", head.number, "sha", head.sha, "error", err)
-			if down := connectionDown(err); down != nil {
-				return changedRecord, false, down
-			}
 			continue
 		}
 		changedRecord = changedRecord || changed
 	}
-	return changedRecord, ok, nil
+	return changedRecord, ok
 }
 
-func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun) (changedRecord, ok bool, down error) {
+func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun) (changedRecord, ok bool) {
 	runs := make([]contracts.CIObservation, 0, len(items))
 	for i := range items {
 		observation, mapped := githubCheckRunObservation(&items[i], head.owner, head.repo, head.number)
@@ -323,12 +311,12 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 		r.Logger.Warn("ci reconcile did not land every write of a head's check runs",
 			"runs", len(runs), "repository", head.repository(),
 			"pr", head.number, "sha", head.sha, "record_changed", changed, "error", err)
-		return changed, refused(err), connectionDown(err)
+		return changed, refused(err)
 	}
-	return changed, true, nil
+	return changed, true
 }
 
-func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []github.CheckSuite) (changedRecord, ok bool, down error) {
+func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullHead, items []github.CheckSuite) (changedRecord, ok bool) {
 	ok = true
 	for i := range items {
 		observation, mapped := githubCheckSuiteObservation(&items[i], head.owner, head.repo, head.number)
@@ -344,14 +332,11 @@ func (r *Reconciler) recordSuites(ctx context.Context, writer Writer, head pullH
 			r.Logger.Warn("ci reconcile did not record a check suite",
 				"suite", observation.SuiteID, "repository", head.repository(),
 				"pr", head.number, "sha", head.sha, "error", err)
-			if down := connectionDown(err); down != nil {
-				return changedRecord, false, down
-			}
 			continue
 		}
 		changedRecord = changedRecord || changed
 	}
-	return changedRecord, ok, nil
+	return changedRecord, ok
 }
 
 func (r *Reconciler) recordVerdict(observation contracts.CIObservation, head pullHead) bool {
@@ -377,13 +362,6 @@ func (r *Reconciler) recordVerdict(observation contracts.CIObservation, head pul
 
 func refused(err error) bool {
 	return errors.Is(err, bus.ErrTooLarge)
-}
-
-func connectionDown(err error) error {
-	if cistore.IsConnectionDown(err) {
-		return err
-	}
-	return nil
 }
 
 func githubCheckRunObservation(run *github.CheckRun, owner, repo, number string) (contracts.CIObservation, bool) {
