@@ -141,7 +141,15 @@ func TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := app.RenderOpenAPI()
+	modules := app.Modules()
+	for index, module := range modules {
+		modules[index].Build = func(deps api.Deps) app.Built {
+			built := module.Build(deps)
+			built.Operations = nil
+			return built
+		}
+	}
+	files, err := app.BuildSets(modules, nil, api.Deps{TestHooksEnabled: true}).RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
