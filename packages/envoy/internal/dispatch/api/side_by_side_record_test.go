@@ -27,6 +27,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -100,7 +102,7 @@ func TestSideBySideRecord(t *testing.T) {
 	mounts := callerMounts(t)
 	requests := callerRequests(t, mounts)
 	record := sidebyside.Record{Form: sidebyside.Form, Keys: map[string]string{}}
-	steps, unsentSteps := sideBySideSteps(selection, building, writtenSteps())
+	steps, unsentSteps := sideBySideSteps(selection, building, withinRuns(writtenSteps()))
 	record.Unbuilt = append(record.Unbuilt, unsentSteps...)
 	sent, unsent := sideBySideSends(selection, building.server, building.reads, mounts)
 	for _, mount := range slices.Sorted(maps.Keys(unsent)) {
@@ -163,12 +165,16 @@ func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, s
 	for _, route := range slices.Sorted(maps.Keys(steps)) {
 		for _, step := range steps[route] {
 			note("%s step %s", route, step.Name)
+			answered := 0
 			if !t.Run(name+": "+step.name(), func(t *testing.T) {
 				rec.drive(t, route, step.Name, step.Method != http.MethodGet)
-				rec.sendStep(t, world.tour, step)
+				answered = rec.sendStep(t, world.tour, step)
 			}) {
 				record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: route, Step: step.Name,
 					Reason: "its tour step failed: the recorder's log names the failure", Failed: true})
+			} else if step.Status == 0 && answered/100 != 2 {
+				record.Unbuilt = append(record.Unbuilt, sidebyside.Unbuilt{World: name, Mount: route, Step: step.Name,
+					Reason: fmt.Sprintf("the write is refused with %d to the person whose run it is, so nothing it leaves names the run", answered)})
 			}
 			rec.end(t)
 		}
@@ -544,15 +550,42 @@ func (rec *sideBySideRecording) callers(t *testing.T, w *callerWorld, mount call
 }
 
 // sendStep sends a v2 tour step's request after its Setup, as the caller its request names.
-func (rec *sideBySideRecording) sendStep(t *testing.T, tour *routeTour, step tourStep) {
+func (rec *sideBySideRecording) sendStep(t *testing.T, tour *routeTour, step tourStep) int {
 	t.Helper()
 	route := tour.stepRoute(t, step)
 	rec.setup("")
 	request := step.Setup(t, tour)
 	rec.sends(tourCallerName(request.As))
-	if answered := tour.send(t, route, request, "").Code; answered != step.Status {
+	answered := tour.send(t, route, request, "").Code
+	if step.Status != 0 && answered != step.Status {
 		t.Errorf("the step is answered %d, and it expects %d", answered, step.Status)
 	}
+	return answered
+}
+
+// withinRuns adds, for each write, its route's first step sent for a run of the command bar
+// (contracts.GoingRunHeader) by the credential that made the run: only such a write names the run on
+// what it changed. Its Status is 0, any answer, since a route can refuse that credential.
+func withinRuns(steps []tourStep) []tourStep {
+	all, held := slices.Clone(steps), map[string]bool{}
+	for _, step := range steps {
+		if step.Method == http.MethodGet || step.hook() || step.SetupIsolated != nil || held[step.route()] {
+			continue
+		}
+		held[step.route()] = true
+		setup := step.Setup
+		step.Name, step.Status = strings.TrimPrefix(step.Name+", within a run", ", "), 0
+		step.Setup = func(t *testing.T, tour *routeTour) tourRequest {
+			request := setup(t, tour)
+			request.As = tourBearer(tour.personToken)
+			header := http.Header{contracts.GoingRunHeader: {tour.goingRun(t)}}
+			maps.Copy(header, request.Header)
+			request.Header = header
+			return request
+		}
+		all = append(all, step)
+	}
+	return all
 }
 
 func tourCallerName(as tourCaller) string {
@@ -827,5 +860,26 @@ func TestTheRecordingNamesThePartsItsServerIsBuiltWithout(t *testing.T) {
 	deps.SpecForm = *specFormOn(t, "ACME-1", testOrigins, deps.Docs)
 	if formed := sideBySideUnset(deps); slices.Contains(formed, "SpecForm") {
 		t.Errorf("a server with a spec's root names SpecForm among what it has unset, %q", formed)
+	}
+}
+
+// A relation that names the run a write was made for is stored only by a write sent within a run,
+// which no step of the tour is.
+func TestTheRecorderSendsAWriteWithinARunToo(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	steps := withinRuns(writtenSteps())
+	at := slices.IndexFunc(steps, func(step tourStep) bool { return step.name() == "POST /api/v2/issues/{key}/comments: within a run" })
+	if at < 0 {
+		t.Fatal("no step sends a comment within a run")
+	}
+	request := steps[at].Setup(t, tour)
+	response := tour.send(t, tour.stepRoute(t, steps[at]), request, "")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("the comment within a run: %d %s, want 201", response.Code, response.Body.String())
+	}
+	comment, run := decodeBody[writtenRecord](t, response).ID, request.Header.Get(contracts.GoingRunHeader)
+	if marks := changedByRunCount(t, tour.database, graphstore.KindComment, comment, run); marks != 1 {
+		t.Errorf("%d relations name the run %s on the comment %s, want 1", marks, run, comment)
 	}
 }
