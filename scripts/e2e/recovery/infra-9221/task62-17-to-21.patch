@@ -1,0 +1,481 @@
+diff --git a/packages/daemon/internal/answerloop/loop_test.go b/packages/daemon/internal/answerloop/loop_test.go
+--- a/packages/daemon/internal/answerloop/loop_test.go
++++ b/packages/daemon/internal/answerloop/loop_test.go
+@@ -2763,3 +2763,76 @@
+ 		})
+ 	}
+ }
++
++// The listener's holder changes after the gate check, as the loop loads
++// completed tool results. Check the recipient before any post is accepted.
++type switchForwardStore struct {
++	Store
++	switchHolder func()
++}
++
++func (s switchForwardStore) AnswerToolCalls(ctx context.Context, question string) ([]store.AnswerToolCall, error) {
++	calls, err := s.Store.AnswerToolCalls(ctx, question)
++	if err == nil && len(calls) != 0 {
++		s.switchHolder()
++	}
++	return calls, err
++}
++
++func TestInterruptedAnswerCannotFollowAChangedRole(t *testing.T) {
++	r := newRig(t)
++	const original, successor = "ses_tester", "ses_successor"
++	r.conversation(original, testerToken, 0)
++	var switched bool
++	r.holder = original
++	r.cfg.Store = switchForwardStore{r.st, func() {
++		r.mu.Lock()
++		defer r.mu.Unlock()
++		if !switched && r.gate.Running(testerToken, original) {
++			r.holder, switched = successor, true
++		}
++	}}
++	r.answer = func(req answer.Request) (answer.Reply, error) {
++		zero := 0
++		if err := r.st.StartAnswerToolCall(r.ctx, store.AnswerToolCall{Question: req.Question.ID, Seq: 1,
++			Tool: store.ToolDispatch, Args: []string{"comment", "--issue", "LEGION-12", "--body", "Done."}, StartedAt: testNow}); err != nil {
++			t.Error(err)
++		}
++		if err := r.st.FinishAnswerToolCall(r.ctx, req.Question.ID, 1, "private result 914", &zero, testNow); err != nil {
++			t.Error(err)
++		}
++		r.gate.set(r.gate.started, original, true)
++		return answer.Reply{Kind: answer.NotAnswered, Fault: answer.Ended, Calls: 1}, nil
++	}
++	r.restart()
++	r.receive(messageHandoff(original, "m-99", 1, "Private question 914?"))
++	r.drain()
++	requests := r.listener.posts()
++	if !switched || len(requests) == 0 {
++		t.Fatal("the forward missed the holder switch")
++	}
++	for _, req := range requests {
++		if req.Path == "/v1/messages/publish" || req.Body["target_session"] == successor {
++			t.Fatalf("the successor received the interrupted question and tool result: %v", req.Body["payload"])
++		}
++		if req.Path != "/v1/messages/send" || req.Body["target_session"] != original || req.Body["connected_only"] != true {
++			t.Fatalf("the interrupted question was not bound to the original live session: %+v", req)
++		}
++	}
++	if r.only().ForwardDelivered {
++		t.Fatal("the listener refused the former holder but the question was marked delivered")
++	}
++	r.mu.Lock()
++	r.holder = original
++	r.mu.Unlock()
++	r.restart()
++	r.drain()
++	posts := r.listener.posts()
++	last := posts[len(posts)-1]
++	if !r.only().ForwardDelivered || r.answerCount() != 1 || len(posts) != len(requests)+1 || last.Body["target_session"] != original ||
++		last.Body["idempotency_key"] != requests[0].Body["idempotency_key"] || !strings.Contains(fmt.Sprint(last.Body["payload"]), "private result 914") ||
++		!strings.Contains(fmt.Sprint(last.Body["payload"]), "Private question 914?") {
++		t.Fatalf("original forward did not recover once with the same key, question and tools: %s", describe(posts))
++	}
++	t.Log("successor copies=0, original received question and tool result once after reclaim")
++}
+diff --git a/packages/daemon/internal/answerloop/rig_test.go b/packages/daemon/internal/answerloop/rig_test.go
+--- a/packages/daemon/internal/answerloop/rig_test.go
++++ b/packages/daemon/internal/answerloop/rig_test.go
+@@ -369,6 +369,14 @@
+ 		unknown := req.Path == "/v1/messages/send" && r.unknown[fmt.Sprint(req.Body["target_session"])]
+ 		r.mu.Unlock()
+ 		switch {
++		case req.Path == "/v1/messages/send" && req.Body["connected_only"] == true:
++			target := fmt.Sprint(req.Body["target_session"])
++			if held || (holder != "" && holder != target) {
++				w.WriteHeader(http.StatusConflict)
++				return
++			}
++			_, _ = fmt.Fprintf(w, `{"recipient":%q,"state":"connected","recipient_state":"live"}`, target)
++			return
+ 		case req.Path == "/v1/messages/publish" && held:
+ 			w.WriteHeader(http.StatusNotFound)
+ 			_, _ = w.Write([]byte(`{"error":"no holder","reason":"unclaimed"}`))
+diff --git a/packages/daemon/internal/daemon/BUILD.bazel b/packages/daemon/internal/daemon/BUILD.bazel
+--- a/packages/daemon/internal/daemon/BUILD.bazel
++++ b/packages/daemon/internal/daemon/BUILD.bazel
+@@ -248,6 +248,7 @@
+         "//packages/daemon/internal/ghconfig",
+         "//packages/daemon/internal/ghrepo",
+         "//packages/daemon/internal/ghroute",
++        "//packages/daemon/internal/ghtool",
+         "//packages/daemon/internal/githubrest",
+         "//packages/daemon/internal/githubtest",
+         "//packages/daemon/internal/intake",
+diff --git a/packages/daemon/internal/daemon/pause_held_role_message_test.go b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+--- a/packages/daemon/internal/daemon/pause_held_role_message_test.go
++++ b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+@@ -3,9 +3,12 @@
+ import (
+ 	"context"
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
+ 	"net/http"
+ 	"net/http/httptest"
++	"os"
++	"os/exec"
+ 	"slices"
+ 	"strings"
+ 	"testing"
+@@ -17,6 +20,8 @@
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/config"
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch"
++	"github.com/sjawhar/legion/daemon/internal/ghrepo"
++	"github.com/sjawhar/legion/daemon/internal/ghtool"
+ 	"github.com/sjawhar/legion/daemon/internal/intake"
+ 	"github.com/sjawhar/legion/daemon/internal/phase"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+@@ -756,3 +761,309 @@
+ 		t.Fatal("temporary absence passed on the original session's decision")
+ 	}
+ }
++
++// TestPauseAcrossSupervisorUpgrade runs the writer in a separate binary
++// with the previous supervisor. Only the test's own database crosses over.
++func TestPauseAcrossSupervisorUpgrade(t *testing.T) {
++	type fixture struct{ Project, Database string }
++	if os.Getenv("LEGION_TEST_PAUSE_WRITER") == "1" {
++		var f fixture
++		if err := json.NewDecoder(os.Stdin).Decode(&f); err != nil || f.Database == "" || f.Project == "" {
++			t.Fatal("missing scratch pause fixture")
++		}
++		r := pauseRigOn(t, nil, f.Project, f.Database)
++		issue := r.issue(1)
++		working := r.running(issue, claim.RoleArchitect, supervise.StateWorking)
++		idle := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
++		queued := r.stopped(issue, claim.RoleTester)
++		r.seed(r.root(issue, phase.Implementing), working, idle, queued)
++		r.boot()
++		if got := r.claim(queued.Token); got.State != supervise.StateQueued || got.Session != queued.Session {
++			t.Fatal("missing the already queued peer")
++		}
++		held := r.pauseProject()
++		r.awaitState(idle.Token, supervise.StateQueued, "the previous supervisor to stop the idle agent")
++		if r.claim(working.Token).State != supervise.StateWorking || r.count(`select count(*) from project_pause_stops where pause_id=$1 and claim=$2 and ended_at is null`, held.ID, string(working.Token)) != 1 {
++			t.Fatal("the working agent must have a pending stop before it exits")
++		}
++		r.handle(working.Token, supervise.RequestExit{Claim: working.Token, Generation: working.Generation, Session: working.Session, Reason: "worker completed independently"})
++		r.awaitState(working.Token, supervise.StateQueued, "independent exit before the pause retries")
++		r.restart()
++		r.eventually("both stop requests to settle under the previous build", func() bool {
++			return r.count(`select count(*) from project_pause_stops where pause_id=$1 and issue=$2 and ended_as='stopped'`, held.ID, issue) == 2
++		})
++		t.Logf("legacy stop writer: pause=%d paused=%s independent=%s", held.ID, idle.Session, working.Session)
++		return
++	}
++	writer := os.Getenv("LEGION_TEST_PREVIOUS_SUPERVISOR")
++	if writer == "" {
++		t.Skip("the cross-version proof needs the previous supervisor binary")
++	}
++	// Each binary takes the exclusive NATS fixture lease on its first boot.
++	// Allocate the scratch database now and acquire NATS only after the old
++	// binary exits and releases its lease.
++	pool := isolatedOutboxPool(t)
++	f := fixture{"T" + randomSuffix(t)[:9], pool.Config().ConnString()}
++	cmd := exec.CommandContext(t.Context(), writer, "-test.v", "-test.run=^TestPauseAcrossSupervisorUpgrade$")
++	cmd.Env = append(os.Environ(), "LEGION_TEST_PAUSE_WRITER=1")
++	input, err := json.Marshal(f)
++	if err != nil {
++		t.Fatal(err)
++	}
++	cmd.Stdin = strings.NewReader(string(input))
++	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
++	if err := cmd.Run(); err != nil {
++		t.Fatal(err)
++	}
++	r := pauseRigOn(t, nil, f.Project, f.Database)
++	issue := r.issue(1)
++	if n := r.count(`select count(*) from claims c join project_pause_stops s on s.claim=c.token join project_pauses p on s.pause_id=p.id
++		where c.issue=$1 and c.state='queued' and c.locator is null and not (c.session_run ? 'pauseEnd')
++		and p.ended_at is null and s.ended_as='stopped'`, issue); n != 2 {
++		t.Fatalf("legacy stop writer left %d ambiguous claims, want two", n)
++	}
++	r.board.show(issue, "in_progress")
++	r.rt.holdPod(issue)
++	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
++		writePrompt(t, r.cfg, r.token(issue, role))
++	}
++	r.boot()
++	for _, stage := range []string{"upgrade", "restart"} {
++		if stage == "restart" {
++			r.restart()
++		}
++		prior := r.claim(r.token(issue, claim.RoleTester))
++		paused, err := r.st.PauseStoppedSession(r.ctx, prior.Token, prior.Session)
++		if prior.Session == "" || prior.State != supervise.StateQueued || paused || err != nil ||
++			r.count(`select count(*) from project_pause_stops where claim = $1`, string(prior.Token)) != 0 {
++			t.Fatalf("legacy stop after %s claimed the already queued peer: %t %v", stage, paused, err)
++		}
++		t.Logf("legacy stop after %s: already queued tester excluded", stage)
++		for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
++			c := r.claim(r.token(issue, role))
++			if c.Session == "" || c.State != supervise.StateQueued || r.state().Paused == nil {
++				t.Fatalf("legacy stop after %s: missing the paused %s", stage, role)
++			}
++			paused, err := r.st.PauseStoppedSession(r.ctx, c.Token, c.Session)
++			if paused || err == nil || !strings.Contains(err.Error(), "pause cause") {
++				t.Errorf("legacy stop after %s: %s lacks a cause but returned paused=%t err=%v", stage, role, paused, err)
++			} else {
++				t.Logf("legacy stop after %s: %s: %v", stage, role, err)
++			}
++		}
++	}
++	r.resumeProject()
++	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
++		c := r.claim(r.token(issue, role))
++		if paused, err := r.st.PauseStoppedSession(r.ctx, c.Token, c.Session); paused || err != nil {
++			t.Errorf("legacy stop after resume still blocks %s: paused=%t err=%v", role, paused, err)
++		}
++	}
++}
++
++func TestAnEarlierAbandonmentSurvivesTwoReplacements(t *testing.T) {
++	testReplacementAfterWake(t, false)
++}
++
++func TestAnAcceptedWakeIsNotRelayedAfterRestart(t *testing.T) {
++	testReplacementAfterWake(t, true)
++}
++
++func testReplacementAfterWake(t *testing.T, accepted bool) {
++	r := newPauseDaemonRig(t, nil)
++	issue := r.issue(1)
++	worker := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
++	original := worker.Session
++	r.seed(r.root(issue, phase.Implementing), worker)
++	decision := &record.AgentMessageDecision{ID: "dispatch:pending", Asker: "user:person@example.com", Text: "Keep B.", Ref: "dispatch://" + issue + "/ask/pending"}
++	message := record.AgentMessage{Claim: worker.Token, Role: worker.Role, Session: original, Text: "Act on B.", Decision: decision}
++	if accepted {
++		// Fail only the completion transaction, after the listener's response
++		// and the separate worker notice transaction have both committed.
++		if _, err := r.pool.Exec(r.ctx, `create function interrupt_completion() returns trigger language plpgsql as $$
++		begin
++			if old.kind='agent_message' and exists (select from claims where token=old.payload->>'claim' and abandoned_session is null) then
++				raise exception 'interrupted after listener acceptance';
++			end if;
++			return old;
++		end $$`); err != nil {
++			t.Fatal(err)
++		}
++		if _, err := r.pool.Exec(r.ctx, `create trigger interrupt_completion before delete on outbox for each row execute function interrupt_completion()`); err != nil {
++			t.Fatal(err)
++		}
++		r.envoy.registered(worker.Token, original)
++		r.boot()
++	}
++	id := r.enqueue(issue, message)
++	if accepted {
++		r.eventually("durable listener receipt before row completion", func() bool {
++			return r.count(`select count(*) from outbox where id=$1 and first_publish->>'notice_recorded'='true'`, id) == 1
++		})
++		r.d.stop()
++		sent := r.envoy.sentDirect()
++		if len(sent) != 1 || sent[0].Target != original || r.count(`select count(*) from outbox where id=$1 and first_publish->>'dedupe_key'=$2 and payload->>'session'=$3`, id, sent[0].Key, original) != 1 {
++			t.Fatalf("need acceptance of this row by its original session: %+v", sent)
++		}
++		t.Logf("durable notice_recorded=true on row %d recipient %s key %s", id, original, sent[0].Key)
++		rebindHeldPorts(t, &r.cfg)
++	} else if n := r.count(`select count(*) from outbox where id=$1 and attempts=0 and lease_token='' and first_publish is null`, id); n != 1 {
++		t.Fatal("A's row was already claimed")
++	}
++	replace := func(next string) {
++		t.Helper()
++		worker.Abandoned = supervise.AbandonedSession{Session: worker.Session, SessionFile: worker.SessionFile, At: r.clock.Now(), Why: "fresh session requested"}
++		worker.Session, worker.SessionFile = next, "/sessions/"+next+".jsonl"
++		if _, err := r.st.PutClaim(r.ctx, worker); err != nil {
++			t.Fatal(err)
++		}
++	}
++	replace("ses_second")
++	if !accepted {
++		replace("ses_third")
++	}
++	if _, err := r.pool.Exec(r.ctx, `update outbox set lease_token='', lease_until=null, attempts=0, next_at=now()-interval '1 minute' where id=$1`, id); err != nil {
++		t.Fatal(err)
++	}
++	r.envoy.registered(worker.Token, worker.Session)
++	r.boot()
++	r.controllerUp()
++	r.envoy.registered(r.controller(), r.claim(r.controller()).Session)
++	got := r.claim(worker.Token)
++	if got.Session != worker.Session || got.Abandoned.Session != worker.Abandoned.Session {
++		t.Fatalf("replacement was not persisted: %+v", got)
++	}
++	attempts := heldRowAttempts(t, r, id)
++	r.eventually("claim the original session's pending wake", func() bool { return attempts() != 0 })
++	if attempts() != -1 {
++		t.Fatalf("after A to B to C the original decision is still retrying: attempts=%d", attempts())
++	}
++	count := r.count(`select count(*) from processed_events where source='agent-decision' and event_id=$1`, decision.ID)
++	if accepted {
++		if count != 0 || len(r.envoy.sentDirect()) != 1 {
++			t.Fatalf("accepted wake relayed after restart: decisions=%d sends=%d", count, len(r.envoy.sentDirect()))
++		}
++		t.Log("accepted wake completed after restart with one direct send and zero decision relays")
++		return
++	}
++	if count != 1 || len(r.envoy.sentDirect()) != 0 {
++		t.Fatalf("after A to B to C got %d decision passes, direct sends=%d", count, len(r.envoy.sentDirect()))
++	}
++	r.eventually("the original decision to reach the controller", func() bool {
++		for _, post := range r.envoy.publishedTo(r.controller()) {
++			var notice record.Notice
++			if json.Unmarshal([]byte(post.payload), &notice) == nil && notice.AgentDecision != nil && notice.AgentDecision.Session == original && notice.AgentDecision.ID == decision.ID {
++				return true
++			}
++		}
++		return false
++	})
++	t.Log("after A to B to C, one decision pass for A, zero direct sends")
++}
++
++// The answer callback supplies the missing-exit fault. The real answer loop,
++// gate, question store and controller outbox handle both incoming questions.
++type exitFixture struct{ answerloop.Tool }
++
++func (exitFixture) Facts(context.Context, string) (answerloop.IssueFacts, error) {
++	return answerloop.IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done", Repository: ghrepo.MustParse("acme/widgets")}, nil
++}
++
++func (f exitFixture) Open(context.Context, ghtool.Agent, string) (answerloop.Tool, error) {
++	return f, nil
++}
++
++func (exitFixture) Close() error { return nil }
++
++func TestOneControllerNoticePerUnresolvedRunnerExit(t *testing.T) {
++	r := newPauseDaemonRig(t, nil)
++	issue := r.issue(1)
++	worker := r.stopped(issue, claim.RoleArchitect)
++	r.seed(r.root(issue, phase.Implementing), worker, r.running(issue, claim.RoleImplementer, supervise.StateIdle))
++	file := t.TempDir() + "/session.jsonl"
++	if err := os.WriteFile(file, []byte("{}\n"), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	stamp := r.clock.Now().UTC()
++	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{Session: worker.Session, Project: r.project, Issue: issue,
++		Role: worker.Role, Token: worker.Token, Harness: runtime.BackendOmp, Location: file, StartedAt: stamp, RecordedAt: stamp}); err != nil {
++		t.Fatal(err)
++	}
++	r.boot()
++	register := func() {
++		r.controllerUp()
++		r.envoy.registered(r.controller(), r.claim(r.controller()).Session)
++	}
++	register()
++	var starts int
++	question := func(event string) *answerGate {
++		t.Helper()
++		gate := newAnswerGate(r.st, func(token claim.Token) (supervise.ClaimView, bool) { return r.machine(token).View(), true })
++		gate.remoteAnswers, gate.exits = true, r.st
++		loop, err := answerloop.New(answerloop.Config{
++			Project: r.project, Store: r.st, Gate: gate, Issues: exitFixture{}, Tools: exitFixture{}, Now: r.dueNow, Log: quietLogger(),
++			Answers: config.Answers{Bounds: config.AnswerBounds{DailyUSD: 50}},
++			PassOn: controllerPassOn{pool: r.pool, records: r.records, now: r.dueNow, log: quietLogger()},
++			Answer: func(context.Context, answer.Request) (answer.Reply, error) {
++				starts++
++				return answer.Reply{}, answer.ErrRunnerExitUnknown
++			},
++		})
++		if err != nil {
++			t.Fatal(err)
++		}
++		topic := "notifications.agent." + worker.Session
++		h := intake.Handoff{Project: r.project, OriginalTopic: topic, TargetSession: worker.Session, RoleToken: string(worker.Token),
++			Envelope: intake.HandoffEnvelope{Source: "agent", SourceSession: "ses_asker", EventID: event, DedupeKey: event, Topic: topic, PayloadSummary: "Which answer for " + event + "?"}}
++		raw, err := json.Marshal(h)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if dropped, err := loop.Receive(r.ctx, h, raw); dropped || err != nil {
++			t.Fatalf("incoming %s: dropped=%t err=%v", event, dropped, err)
++		}
++		ctx, stop := context.WithCancel(r.ctx)
++		done := make(chan struct{})
++		go func() { defer close(done); loop.Run(ctx) }()
++		defer func() { stop(); <-done }()
++		id := answerloop.QuestionID(r.project, event, string(worker.Token))
++		r.eventually("the blocked question to be retained for the controller", func() bool {
++			q, found, err := r.st.Question(r.ctx, id)
++			return err == nil && found && q.State == store.QuestionPassedOn && q.PassReason == string(answer.RunnerExitUnknown)
++		})
++		if err := gate.CheckLaunch(r.ctx, worker); !errors.Is(err, answer.ErrRunnerExitUnknown) {
++			t.Fatalf("automatic launch escaped the unresolved runner exit: %v", err)
++		}
++		return gate
++	}
++	notices := func() int {
++		n := 0
++		for _, post := range r.envoy.publishedTo(r.controller()) {
++			var notice record.Notice
++			if json.Unmarshal([]byte(post.payload), &notice) == nil && notice.Question != nil && notice.Question.Claim == string(worker.Token) && notice.Reason == string(answer.RunnerExitUnknown) {
++				n++
++			}
++		}
++		return n
++	}
++	question("runner-first")
++	r.eventually("the first missing-exit notice to reach the controller", func() bool { return notices() == 1 })
++	r.restart()
++	register()
++	gate := question("runner-second")
++	r.eventually("both questions' notice transactions to finish", func() bool {
++		return r.count(`select count(*) from outbox where issue=$1 and payload->>'reason'=$2`, issue, string(answer.RunnerExitUnknown)) == 0
++	})
++	if marks := r.count(`select count(*) from processed_events where source=$1`, store.QuestionPassedSource); marks != 2 || starts != 1 || notices() != 1 {
++		t.Fatalf("one unresolved invocation across restart: retained=%d starts=%d controller notices=%d", marks, starts, notices())
++	}
++	if err := gate.clearRunnerExitFence(r.ctx, worker.Token); err != nil {
++		t.Fatal(err)
++	}
++	question("runner-next-invocation")
++	r.eventually("a distinct missing exit to get its own notice", func() bool { return notices() == 2 })
++	if starts != 2 {
++		t.Fatalf("after explicit clearance: %d starts, want two", starts)
++	}
++	t.Log("two questions across restart: one blocked invocation, one controller notice; a second invocation received its own notice after clearance")
++}
+diff --git a/packages/daemon/internal/daemon/pause_rig_test.go b/packages/daemon/internal/daemon/pause_rig_test.go
+--- a/packages/daemon/internal/daemon/pause_rig_test.go
++++ b/packages/daemon/internal/daemon/pause_rig_test.go
+@@ -492,10 +492,21 @@
+ 
+ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig {
+ 	t.Helper()
++	return pauseRigOn(t, tune, "", "")
++}
++
++func pauseRigOn(t *testing.T, tune func(*config.Config), name, database string) *pauseDaemonRig {
++	t.Helper()
+ 	ctx := context.Background()
+-	pool := isolatedOutboxPool(t)
+ 	cfg := workflowConfig(t, workflowNATS(t))
+-	cfg.PostgresDSN = pool.Config().ConnString()
++	var pool *store.Pool
++	if database == "" {
++		pool = isolatedOutboxPool(t)
++		cfg.PostgresDSN = pool.Config().ConnString()
++	} else {
++		cfg.Project, cfg.PostgresDSN = name, database
++		cfg.Projects = map[string]config.Project{name: {}}
++	}
+ 	board := newLiveDispatch(t, cfg.Project)
+ 	board.lists = true
+ 	cfg.DispatchURL = board.url
+@@ -525,6 +536,9 @@
+ 		t.Fatalf("open the rig's store: %v", err)
+ 	}
+ 	t.Cleanup(st.Close)
++	if pool == nil {
++		pool = st.Pool()
++	}
+ 	r := &pauseDaemonRig{t: t, ctx: ctx, cfg: cfg, pool: pool, st: st, records: record.NewStore(), clock: clock,
+ 		rt: newPauseRuntime(clock), envoy: envoy, board: board, logs: &syncBuffer{}, project: project, built: &built{}}
+ 	r.o = fakeRuntime(r.rt, r.built)

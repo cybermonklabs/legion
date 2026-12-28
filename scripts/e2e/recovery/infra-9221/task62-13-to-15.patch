@@ -1,0 +1,209 @@
+diff --git a/packages/daemon/internal/daemon/pause_held_role_message_test.go b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+--- a/packages/daemon/internal/daemon/pause_held_role_message_test.go
++++ b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+@@ -553,6 +553,9 @@
+ 	if role == claim.RoleArchitect && (!strings.Contains(sent[0].Text, "pause-decision") || strings.Contains(sent[0].Text, "Why not A?") || len(posted) != 0) {
+ 		t.Fatalf("resume lost the decision or repeated the answered question: %+v", sent)
+ 	}
++	if !sent[0].Live {
++		t.Fatal("the wake did not require a connected session")
++	}
+ 	t.Logf("resume delivered once to %s from %s: %s", sent[0].Target, sent[0].Source, sent[0].Text)
+ }
+ 
+@@ -614,3 +617,77 @@
+ 		t.Fatalf("a failure to restore should keep the original handoff open: %t, %v", dropped, err)
+ 	}
+ }
++
++func TestPauseDoesNotClaimAnAgentsOwnExitAfterRestart(t *testing.T) {
++	r := newPauseDaemonRig(t, nil)
++	issue := r.issue(1)
++	active := r.running(issue, claim.RoleArchitect, supervise.StateWorking)
++	peer := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
++	r.seed(r.root(issue, phase.Implementing), active, peer)
++	r.boot()
++	held := r.pauseProject()
++	r.awaitState(peer.Token, supervise.StateQueued, "the pause stops the idle peer")
++	const open = `select count(*) from project_pause_stops where pause_id = $1 and claim = $2 and ended_at is null`
++	if r.claim(active.Token).State != supervise.StateWorking || r.count(open, held.ID, string(active.Token)) != 1 {
++		t.Fatal("need an open pause stop of an agent still in its turn")
++	}
++	r.handle(active.Token, supervise.RequestExit{Claim: active.Token, Generation: active.Generation, Session: active.Session, Reason: "the agent finished its work"})
++	r.awaitState(active.Token, supervise.StateQueued, "the agent's own exit commits before the pause retries")
++	check := func(stage string) {
++		t.Helper()
++		for _, c := range []supervise.Claim{peer, active} {
++			if got := r.claim(c.Token); got.Session != c.Session || got.State != supervise.StateQueued {
++				t.Fatalf("%s: lost queued session %s: %+v", stage, c.Session, got)
++			}
++			paused, err := r.st.PauseStoppedSession(r.ctx, c.Token, c.Session)
++			if err != nil || paused != (c.Token == peer.Token) {
++				t.Errorf("%s: wrong pause attribution for %s: paused=%t err=%v", stage, c.Role, paused, err)
++			}
++		}
++	}
++	check("after natural exit")
++	r.restart()
++	r.eventually("the rebooted daemon to settle the outstanding stop", func() bool {
++		return r.count(open, held.ID, string(active.Token)) == 0
++	})
++	check("after restart")
++}
++
++func TestAbandonedSessionFinishesItsWakeAndPassesItsDecision(t *testing.T) {
++	testUndeliverableWake(t, true)
++}
++
++func TestRefusedSessionWakePassesItsDecision(t *testing.T) {
++	testUndeliverableWake(t, false)
++}
++
++func testUndeliverableWake(t *testing.T, abandoned bool) {
++	r := newPauseDaemonRig(t, nil)
++	issue := r.issue(1)
++	worker := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
++	target := worker.Session
++	if abandoned {
++		worker.Abandoned = supervise.AbandonedSession{Session: target, SessionFile: worker.SessionFile, At: r.clock.Now(), Why: "fresh session requested"}
++		worker.Session, worker.SessionFile = "replacement-session", "/sessions/replacement-session.jsonl"
++	} else {
++		r.envoy.sendStatus = http.StatusForbidden
++	}
++	r.seed(r.root(issue, phase.Implementing), worker)
++	r.envoy.registered(worker.Token, worker.Session)
++	r.boot()
++	decision := &record.AgentMessageDecision{ID: "dispatch:paused-choice", Asker: "user:person@example.com", Text: "Proceed with B.", Ref: "dispatch://" + issue + "/ask/paused-choice"}
++	for range 2 {
++		id := r.enqueue(issue, record.AgentMessage{Claim: worker.Token, Role: worker.Role, Session: target, Text: "Act on the saved decision.", Decision: decision})
++		attempts := heldRowAttempts(t, r, id)
++		r.eventually("the daemon to try the decision", func() bool { return attempts() != 0 })
++		if attempts() != -1 {
++			t.Fatalf("undeliverable wake still retrying: abandoned=%t rows=%v", abandoned, r.outboxRows(issue))
++		}
++	}
++	if count := r.count(`select count(*) from processed_events where source = 'agent-decision' and event_id = $1`, decision.ID); count != 1 {
++		t.Fatalf("the undelivered decision was passed %d times", count)
++	}
++	if abandoned && len(r.envoy.sentDirect()) != 0 {
++		t.Fatal("the replacement received a wake for an abandoned session")
++	}
++}
+diff --git a/packages/daemon/internal/daemon/pause_rig_test.go b/packages/daemon/internal/daemon/pause_rig_test.go
+--- a/packages/daemon/internal/daemon/pause_rig_test.go
++++ b/packages/daemon/internal/daemon/pause_rig_test.go
+@@ -335,6 +335,7 @@
+ 	goneTopics map[string]bool
+ 	sent       []pauseEnvoyPublish
+ 	direct     []pauseDirectSend
++	sendStatus int
+ 	holder     map[string]string
+ }
+ 
+@@ -344,6 +345,7 @@
+ 	Text    string `json:"message"`
+ 	Key     string `json:"idempotency_key"`
+ 	Handoff *bool  `json:"handoff"`
++	Live    bool   `json:"connected_only"`
+ }
+ 
+ func (e *pauseEnvoy) sentDirect() []pauseDirectSend {
+@@ -397,7 +399,12 @@
+ 		e.mu.Lock()
+ 		defer e.mu.Unlock()
+ 		e.direct = append(e.direct, body)
+-		_, _ = io.WriteString(w, `{}`)
++		if e.sendStatus != 0 {
++			w.WriteHeader(e.sendStatus)
++			_, _ = io.WriteString(w, `{"error":"send refused"}`)
++			return
++		}
++		_, _ = fmt.Fprintf(w, `{"recipient":%q,"state":"connected","recipient_state":"live"}`, body.Target)
+ 	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
+ 		var body struct {
+ 			Topic   string `json:"topic"`
+diff --git a/packages/envoy/cmd/listener/role_takeover_handover_gate_test.go b/packages/envoy/cmd/listener/role_takeover_handover_gate_test.go
+--- a/packages/envoy/cmd/listener/role_takeover_handover_gate_test.go
++++ b/packages/envoy/cmd/listener/role_takeover_handover_gate_test.go
+@@ -1193,3 +1193,81 @@
+ 		})
+ 	}
+ }
++
++func daemonWakeRequest(t *testing.T, rig *gateRig, key string) *httptest.ResponseRecorder {
++	t.Helper()
++	const token = "the-daemons-own-token"
++	rig.broker.Says(token, daemonAnswer("INFRA", gatePerson, rig.caller.JKT()))
++	body, err := json.Marshal(map[string]any{
++		"target_session": gateReplaced, "source": "agent", "source_session": "legion-daemon:INFRA",
++		"message": "A decision for the original session.", "idempotency_key": key,
++		"handoff": false, "connected_only": true,
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	return rig.postOn(t, token, "/v1/messages/send", string(body))
++}
++
++func TestUnreadDaemonWakeStaysWithItsOriginalSession(t *testing.T) {
++	rig := newGateRig(t)
++	entry := legionAgentEntry(gateReplaced, "INFRA-204", "architect")
++	withLegionAgent(t, rig.deps, entry)
++	standIn := rig.registerReplaced(t)
++	grantRoleClaim(t, rig.mux, gateReplaced, entry.RoleToken, replacedProcess, false)
++	read := rig.sendDirect(t, gateReplaced, "dispatch", copiesReadMark+"read before the interruption")
++	send := func(key string) string {
++		response := daemonWakeRequest(t, rig, key)
++		var result listenerwire.SendResponse
++		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &result) != nil || result.Recipient != gateReplaced || result.EventID == "" {
++			t.Fatalf("send to original live session: %d %s", response.Code, response.Body.String())
++		}
++		return result.EventID
++	}
++	wake := send("legion-outbox:71:1731000000000000")
++	ordinary := send("ordinary-correspondence")
++	seqs := copiesSeqs(t, receiveFrames(t, standIn, 3), read, wake, ordinary)
++	awaitAckState(t, rig.consumers, gateReplaced, 2, seqs[read])
++	rig.crash(t, gateReplaced, standIn)
++	rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
++	taker := startCopiesStandIn(t, rig.url, gateClaimant, answerDone)
++	token := rig.personToken(gateClaimant, gatePerson)
++	rig.registerOn(t, token, gateClaimant)
++	warnings := rig.claimNaming(t, token, gateClaimant, entry.RoleToken, gateReplaced)
++	received := rig.watch(t, taker, gateClaimant, entry.RoleToken, ordinary)
++	rig.sweepPass()
++	for event, n := range rig.watch(t, taker, gateClaimant, entry.RoleToken) {
++		received[event] += n
++	}
++	if warning, denied := gateWarning(warnings); denied {
++		t.Fatal(warning)
++	}
++	copiesRequireEach(t, received, gateClaimant, ordinary)
++	copiesRequireNone(t, received, gateClaimant, read)
++	if n := rig.handedOverCopies(t, gateClaimant, wake); n != 0 || received[wake] != 0 {
++		t.Fatalf("unread session wake followed ordinary mail to the successor: stored=%d received=%d ordinary=%d", n, received[wake], received[ordinary])
++	}
++	t.Logf("explicit predecessor %s: successor %s received ordinary=%d wake=%d", gateReplaced, gateClaimant, received[ordinary], received[wake])
++}
++
++func TestDaemonWakeRequiresTheCurrentHolder(t *testing.T) {
++	rig := newGateRig(t)
++	entry := legionAgentEntry(gateReplaced, "INFRA-204", "architect")
++	withLegionAgent(t, rig.deps, entry)
++	standIn := rig.registerReplaced(t)
++	grantRoleClaim(t, rig.mux, gateReplaced, entry.RoleToken, replacedProcess, false)
++	releaseRoleThrough(t, rig.mux, rig.harness.registry, gateReplaced, entry.RoleToken, replacedProcess)
++	const key = "legion-outbox:72:1731000000000000"
++	if res := daemonWakeRequest(t, rig, key); res.Code != http.StatusConflict {
++		t.Errorf("a connected session that lost its role accepted a wake: %d %s", res.Code, res.Body.String())
++	}
++	grantRoleClaim(t, rig.mux, gateReplaced, entry.RoleToken, replacedProcess, false)
++	if res := daemonWakeRequest(t, rig, key); res.Code != http.StatusOK {
++		t.Fatalf("the original holder could not take the retry: %d %s", res.Code, res.Body.String())
++	}
++	rig.crash(t, gateReplaced, standIn)
++	rig.sessionClock.advance(session.LiveWindow + 30*time.Second)
++	if res := daemonWakeRequest(t, rig, "legion-outbox:73:1731000000000000"); res.Code != http.StatusConflict {
++		t.Fatalf("a stopped original session accepted a wake: %d %s", res.Code, res.Body.String())
++	}
++}

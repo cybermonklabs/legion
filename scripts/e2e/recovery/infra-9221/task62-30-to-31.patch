@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/daemon/test_parts.bzl b/packages/daemon/internal/daemon/test_parts.bzl
+--- a/packages/daemon/internal/daemon/test_parts.bzl
++++ b/packages/daemon/internal/daemon/test_parts.bzl
+@@ -90,7 +90,7 @@
+                 "LEGION_TEST_DISPATCH_JS": "$(rlocationpath //packages/envoy-client:dispatch_js)/dispatch.js",
+                 "LEGION_TEST_GHSHIM": "$(rlocationpath //packages/daemon/internal/githubtest/cmd/ghshim)",
+             },
+-            services = ["nats_jetstream", "postgres"],
++            services = ["nats_jetstream", "postgres_bun"],
+             shared = True,
+             tags = ["x86_64"],
+             tools = ["bun", "gh", "jj", "omp", "tmux"],

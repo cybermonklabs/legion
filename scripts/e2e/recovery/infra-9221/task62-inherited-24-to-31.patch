@@ -1,0 +1,1254 @@
+diff --git a/packages/daemon/ARCHITECTURE.md b/packages/daemon/ARCHITECTURE.md
+--- a/packages/daemon/ARCHITECTURE.md
++++ b/packages/daemon/ARCHITECTURE.md
+@@ -24,7 +24,7 @@
+   When a pause stops a session, the supervisor records its suspension and the pause stop together. An independent exit keeps its prior routing even if a pause had already requested a stop.
+   For a session stopped by the pause, the outbox holds decisions and unanswered work until resume.
+   A posted answer leaves only the decision selection and a reference to the saved exchange for the worker. The daemon sends the wake notice to the recorded session after it holds the role again.
+-  A temporary loss of the holder keeps the row pending. An explicit abandonment marks the outstanding messages in the claim transaction, so another replacement cannot erase the evidence. An undelivered decision follows its existing route once.
++  A temporary loss of the holder keeps the row pending. The claim transaction records each explicit abandonment by claim, issue, role and session. A decision queued after another replacement can still find its original session. Before sending, the daemon saves the notification stream position. When the response is lost, it reconciles the stored sender, recipient and outbox key before another attempt or decision relay. A gap in the retained history keeps the row pending. An undelivered decision follows its existing route once.
+   The listener's acceptance survives in the outbox row. On restart the daemon checks the stored send key and recipient before it can relay a decision or send again. An interrupted answer and its completed calls go directly to the live original session.
+   Every question blocked by a missing runner exit stays visible in state. The reservation records the first notice in its enqueue transaction, so later questions share that notice until explicit controller clearance.
+   An unexpected active tool sends the fault to the controller without waking the worker.
+diff --git a/packages/daemon/internal/answer/BUILD.bazel b/packages/daemon/internal/answer/BUILD.bazel
+--- a/packages/daemon/internal/answer/BUILD.bazel
++++ b/packages/daemon/internal/answer/BUILD.bazel
+@@ -1,4 +1,4 @@
+-load("//bazel/go:defs.bzl", "go_library", "go_test")
++load("//bazel/go:defs.bzl", "go_library", "go_tagged_inner", "go_test")
+ 
+ go_library(
+     name = "answer",
+@@ -89,3 +89,11 @@
+         "//conditions:default": [],
+     }),
+ )
++
++# keep
++go_tagged_inner(
++    name = "answer_proof_engine_binary",
++    of = "answer_test",
++    tag = "e2e",
++    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
++)
+diff --git a/packages/daemon/internal/answerloop/BUILD.bazel b/packages/daemon/internal/answerloop/BUILD.bazel
+--- a/packages/daemon/internal/answerloop/BUILD.bazel
++++ b/packages/daemon/internal/answerloop/BUILD.bazel
+@@ -1,4 +1,4 @@
+-load("//bazel/go:defs.bzl", "go_library", "go_test")
++load("//bazel/go:defs.bzl", "go_library", "go_tagged_inner", "go_test")
+ 
+ go_library(
+     name = "answerloop",
+@@ -39,6 +39,7 @@
+         "engine_test.go",
+         "loop_test.go",
+         "pause_test.go",
++        "registered_architect_live_test.go",
+         "released_test.go",
+         "rig_test.go",
+         "websearch_test.go",
+@@ -81,3 +82,11 @@
+         "@com_github_jackc_pgx_v5//:pgx",
+     ],
+ )
++
++# keep
++go_tagged_inner(
++    name = "answer_proof_binary",
++    of = "answerloop_test",
++    tag = "e2e",
++    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
++)
+diff --git a/packages/daemon/internal/daemon/agent_message.go b/packages/daemon/internal/daemon/agent_message.go
+--- a/packages/daemon/internal/daemon/agent_message.go
++++ b/packages/daemon/internal/daemon/agent_message.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"context"
++	"encoding/json"
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
+@@ -12,6 +13,7 @@
+ 	"github.com/sjawhar/legion/daemon/internal/answerloop"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch"
++	"github.com/sjawhar/legion/daemon/internal/intake"
+ 	"github.com/sjawhar/legion/daemon/internal/notify"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+ 	"github.com/sjawhar/legion/daemon/internal/store"
+@@ -97,7 +99,33 @@
+ 	if prior, sent := r.sentBefore(ctx, row); sent && prior.holder == payload.Session {
+ 		return finish(ctx, true, 0)
+ 	}
+-	if payload.Abandoned {
++	if first := row.FirstPublish; first != nil && payload.Session != "" {
++		if first.DedupeKey != record.OutboxPublishKey(row.ID, row.CreatedAt) || r.wakeHistory == nil {
++			return fmt.Errorf("agent message %d: cannot reconcile its original key", row.ID)
++		}
++		stored, err := r.wakeHistory().StoredWake(ctx, *first, r.project, payload.Session, dispatch.DaemonSession(r.dispatchProject))
++		if err != nil {
++			return fmt.Errorf("reconcile wake %d: %w", row.ID, err)
++		}
++		if stored {
++			r.recordRoleNotice(ctx, row, notify.RoleTopicPrefix+string(token), first.Message, payload.Session, false,
++				json.RawMessage(first.Payload), first.DedupeKey, []claim.Role{payload.Role})
++			return finish(ctx, true, 0)
++		}
++	}
++	abandoned := payload.Abandoned // Rows written before the session history migration.
++	if !abandoned && payload.Session != "" {
++		abandoned, err = store.ReadOnly(ctx, r.pool, "look up the abandoned session of a wake", func(ctx context.Context, tx pgx.Tx) (bool, error) {
++			var found bool
++			err := tx.QueryRow(ctx, `select exists (select from abandoned_answer_sessions
++				where claim=$1 and issue=$2 and role=$3 and session=$4)`, string(token), row.Issue, string(payload.Role), payload.Session).Scan(&found)
++			return found, err
++		})
++		if err != nil {
++			return fmt.Errorf("look up abandonment of %s: %w", payload.Session, err)
++		}
++	}
++	if abandoned {
+ 		return finish(ctx, false, 0)
+ 	}
+ 	finishedUndelivered := func(why string, fields ...any) error {
+diff --git a/packages/daemon/internal/daemon/answer_proof_broker_test.go b/packages/daemon/internal/daemon/answer_proof_broker_test.go
+new file mode 100644
+--- /dev/null
++++ b/packages/daemon/internal/daemon/answer_proof_broker_test.go
+@@ -0,0 +1,16 @@
++package daemon
++
++import "testing"
++
++func TestAnswerProofBroker(t *testing.T) {
++	p := newAnswerProof(t, "broker")
++	p.architect("files", "B1")
++	p.cases("B-renew", "session write scopes and renewal on delegated routes", p.inner,
++		"TestAnswerDelegationScopesAndRenewsSessionWrites")
++	p.cases("B-refused", "a refused or timed out trade cannot write with another identity", p.inner,
++		"TestAnswerDelegationRefusalAndTimeoutSendNothing", "TestDelegatedEnvoyReplyDistinguishesPolicyFromAuthRollout")
++	p.cases("B2", "refusal keeps the asker handoff open and authorized delivery reaches the running asker", p.loop,
++		"TestARefusedSenderLeavesTheAskersHandoffUnacknowledged", "TestTheLoopsOwnAnswerReachesARunningAskerLive")
++	p.cases("B22", "a terminal refusal is recorded without reposting on controller retry", p.loop,
++		"TestARefusedReplyIsPassedOnWithItsReasonWrittenFirst", "TestControllerRetryNeverRepostsATerminalRefusal")
++}
+diff --git a/packages/daemon/internal/daemon/answer_proof_rig_test.go b/packages/daemon/internal/daemon/answer_proof_rig_test.go
+new file mode 100644
+--- /dev/null
++++ b/packages/daemon/internal/daemon/answer_proof_rig_test.go
+@@ -0,0 +1,205 @@
++package daemon
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"regexp"
++	"strings"
++	"testing"
++	"time"
++)
++
++type proofResult struct {
++	Row       string  `json:"row"`
++	Verdict   string  `json:"verdict"`
++	Assertion string  `json:"assertion"`
++	Seconds   float64 `json:"seconds"`
++	Evidence  string  `json:"evidence"`
++}
++
++type answerProof struct {
++	Variant string        `json:"variant"`
++	Scope   string        `json:"scope"`
++	Rows    []proofResult `json:"rows"`
++	t       *testing.T
++	dir     string
++	inner   string
++	loop    string
++	engine  string
++}
++
++func newAnswerProof(t *testing.T, variant string) *answerProof {
++	t.Helper()
++	p := &answerProof{t: t, Variant: variant, Scope: "targeted isolated assertions only; live acceptance and complete plan matrix not established"}
++	p.dir = os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
++	if p.dir == "" {
++		p.dir = t.TempDir()
++	}
++	if err := os.MkdirAll(p.dir, 0700); err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() {
++		if len(p.Rows) == 0 {
++			t.Error("UNKNOWN: no proof assertion executed")
++		}
++		data, err := json.MarshalIndent(p, "", "  ")
++		if err != nil {
++			t.Fatal(err)
++		}
++		file, err := os.OpenFile(filepath.Join(p.dir, "answer-proof-summary.json"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if _, err := file.Write(append(data, '\n')); err != nil {
++			t.Error(err)
++		}
++		if err := file.Close(); err != nil {
++			t.Error(err)
++		}
++	})
++	locate := func(name string) string {
++		value := os.Getenv(name)
++		if value == "" {
++			t.Fatalf("%s must name the tagged test binary", name)
++		}
++		if !filepath.IsAbs(value) {
++			value = filepath.Join(os.Getenv("TEST_SRCDIR"), value)
++		}
++		if info, err := os.Stat(value); err != nil || !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
++			t.Fatalf("%s is not an executable file: %v", name, err)
++		}
++		return value
++	}
++	p.inner = locate("LEGION_TEST_ANSWER_DAEMON")
++	p.loop = locate("LEGION_E2E_ANSWER_PROOF_BINARY")
++	if variant != "broker" {
++		p.engine = locate("LEGION_TEST_ANSWER_ENGINE")
++	}
++	return p
++}
++
++func (p *answerProof) check(row, assertion string, run func(*testing.T) string) {
++	p.t.Helper()
++	p.t.Run(row, func(t *testing.T) {
++		start := time.Now()
++		t.Log("==", row, assertion)
++		result := proofResult{Row: row, Assertion: assertion, Verdict: "FAIL"}
++		defer func() {
++			result.Seconds = time.Since(start).Seconds()
++			if t.Skipped() {
++				p.t.Errorf("UNKNOWN: proof row %s skipped", row)
++			}
++			p.Rows = append(p.Rows, result)
++		}()
++		result.Evidence = run(t)
++		if t.Failed() || result.Evidence == "" {
++			t.Fatalf("%s: no successful assertion", assertion)
++		}
++		result.Verdict = "PASS"
++		t.Log("ok", row, result.Evidence)
++	})
++}
++
++// These binaries own separate temporary databases. The tagged daemon runs
++// the scratch broker, and starts the tagged loop as the original agent.
++func (p *answerProof) execute(t *testing.T, binary string, tests ...string) string {
++	t.Helper()
++	if len(tests) == 0 {
++		t.Fatal("no named proof cases")
++	}
++	pattern := "^(" + strings.Join(tests, "|") + ")$"
++	if len(tests) == 1 && strings.Contains(tests[0], "/") {
++		pattern = "^" + strings.ReplaceAll(tests[0], "/", "$/^") + "$"
++	}
++	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
++	defer cancel()
++	cmd := exec.CommandContext(ctx, binary, "-test.v", "-test.count=1", "-test.run="+pattern)
++	if binary == p.loop {
++		cmd.Dir = "../answerloop"
++	} else if binary == p.engine {
++		cmd.Dir = "../answer"
++	}
++	cmd.Env = append(os.Environ(), "BROKER_TEST_DATABASE_URL="+os.Getenv("LEGION_TEST_PG_DSN"), "LEGION_E2E_ANSWER_PROOF_BINARY="+p.loop)
++	data, err := cmd.CombinedOutput()
++	log := string(data)
++	if err != nil || strings.Contains(log, "--- SKIP:") || strings.Contains(log, "--- FAIL:") {
++		t.Fatalf("proof %s: %v\n%s", pattern, err, log)
++	}
++	for _, name := range tests {
++		if strings.Count(log, "--- PASS: "+name+" (") != 1 {
++			t.Fatalf("UNKNOWN: expected one result for %s\n%s", name, log)
++		}
++	}
++	return log
++}
++
++func (p *answerProof) architect(backend, row string) {
++	var trace string
++	p.check(row, "one delegated answer in the original ask, stopped session and saved fact after replay", func(t *testing.T) string {
++		trace = p.execute(t, p.inner, "TestStoppedArchitectAtTheBroker/"+backend)
++		for _, required := range []string{"foreign registrar denied twice; neither delivery acknowledged or sent upstream", "worker starts=0 all descendants exited", "process short-lived start rejected", "answer child pid=", "A03 valid 241-second stored control rejected by timestamp"} {
++			if strings.Count(trace, required) != 1 {
++				t.Fatalf("missing or repeated architect evidence: %s", required)
++			}
++		}
++		waits := regexp.MustCompile(`task starts=([0-9]+) terminal waits=([0-9]+)`).FindAllStringSubmatch(trace, -1)
++		if len(waits) != 2 || waits[0][1] != "1" || waits[1][1] == "1" {
++			t.Fatal("missing worker control or answer descendant tree")
++		}
++		for _, pair := range waits {
++			if pair[1] != pair[2] {
++				t.Fatal("a traced task is missing its terminal wait")
++			}
++		}
++		lines := regexp.MustCompile(`(?m)^.*A03 comments issue=.*$`).FindAllString(trace, -1)
++		if len(lines) != 1 {
++			t.Fatal("missing or ambiguous submission and answer timestamps")
++		}
++		for _, line := range strings.Split(trace, "\n") {
++			if strings.Contains(line, "A03 ") || strings.Contains(line, "A04 ") || strings.Contains(line, "watch rejected silent loss") || strings.Contains(line, "foreign registrar") || strings.Contains(line, "negative control") {
++				t.Log(line)
++			}
++		}
++		return strings.TrimSpace(lines[0])
++	})
++	p.check("F/"+row, "wrong fact, nondelegated actor and duplicate answer fail the same readers", func(t *testing.T) string {
++		if trace == "" {
++			if p.t.Failed() {
++				t.Fatal("no successful original delivery to check")
++			}
++			trace = p.execute(t, p.inner, "TestStoppedArchitectAtTheBroker/"+backend)
++		}
++		const control = "negative control: wrong fact, own daemon identity and duplicate answer rejected"
++		if strings.Count(trace, control) != 1 {
++			t.Fatal("the identity and thread controls did not run")
++		}
++		return control
++	})
++	p.check("A04", "a complete simulated Pod and Sandbox watch rejects lost interior events and catches ephemeral starts", func(t *testing.T) string {
++		if trace == "" {
++			trace = p.execute(t, p.inner, "TestArchitectResourceWatchContinuity")
++		}
++		for _, kind := range []string{"Pod", "Sandbox"} {
++			for _, n := range []int{1, 2} {
++				if !strings.Contains(trace, fmt.Sprintf("%s watch rejected silent loss of %d interior events", kind, n)) {
++					t.Fatalf("%s: incomplete watch evidence", kind)
++				}
++			}
++			if !strings.Contains(trace, "client-go fake "+kind+": short-lived start caught between identical snapshots, gap unknown, clean watch 7 to 8") {
++				t.Fatalf("%s: missing ephemeral or clean interval", kind)
++			}
++		}
++		return "two simulated resource kinds, four lost-event controls, both ephemeral starts observed"
++	})
++}
++
++func (p *answerProof) cases(row, assertion string, binary string, tests ...string) {
++	p.check(row, assertion, func(t *testing.T) string {
++		p.execute(t, binary, tests...)
++		return strings.Join(tests, ", ")
++	})
++}
+diff --git a/packages/daemon/internal/daemon/answer_proof_test.go b/packages/daemon/internal/daemon/answer_proof_test.go
+new file mode 100644
+--- /dev/null
++++ b/packages/daemon/internal/daemon/answer_proof_test.go
+@@ -0,0 +1,48 @@
++package daemon
++
++import "testing"
++
++func TestAnswerProofFiles(t *testing.T) {
++	answerStoreProof(t, "files")
++}
++
++func TestAnswerProofPostgres(t *testing.T) {
++	answerStoreProof(t, "postgres")
++}
++
++func answerStoreProof(t *testing.T, backend string) {
++	p := newAnswerProof(t, backend)
++	p.architect(backend, "A1")
++	// The native child above owns the selected conversation store. These
++	// component cases exercise the loop's separate PostgreSQL question store.
++	p.cases("A2", "saved session routing and title discovery for earlier sessions", p.loop,
++		"TestASessionAnswersFromItsOwnConversationAndARoleFromItsNewest", "TestA2PreChangeAnswerRequiresTitleDiscoveryButIndexedAnswersDoNot")
++	p.cases("A3", "thread routing, author and wrong-conversation refusal", p.loop,
++		"TestA3DispatchReplyKeepsItsRouteAndAuthorWhenGivenTheWrongSavedConversation", "TestAWrongResumedConversationCannotReceiveTheQuestion")
++	p.cases("A4-A5", "reply kinds determine what the loop posts and passes to the controller", p.loop,
++		"TestTheReplyKindDecidesWhatIsPostedAndPassedOn")
++	p.cases("A6", "mixed answer retains the decision without repeating the question", p.loop,
++		"TestIdleReleasedAgentsDecisionThatAlsoAsksIsGivenOnceItsAnswerIsIn", "TestPauseStoppedSessionKeepsItsDecisionAndUnansweredWork")
++	p.cases("A7", "interrupted question stays with its original session; a changed holder receives nothing", p.loop,
++		"TestAStartDuringTheAnswerForwardsTheQuestionAndPostsNothing", "TestInterruptedAnswerCannotFollowAChangedRole")
++	p.cases("A8", "restart after post, duplicate handoff and loop-originated mail do not duplicate an answer", p.loop,
++		"TestA8RestartAtSuccessfulPostBeforeCompletion", "TestAQuestionHandedOffTwiceAndAcrossARestartIsAnsweredOnce", "TestA8DoesNotAnswerItsOwnReplyEditResolutionOrNotice")
++	p.cases("A9", "one conversation admits its questions in order", p.loop,
++		"TestTwoQuestionsToOneConversationAreAnsweredInOrder", "TestA9SecondAnswerCannotStartWhileFirstIsHeld")
++	p.cases("A10", "scripted Anthropic Messages, OpenAI Responses and Completions contracts and refusal fallback", p.engine,
++		"TestAnswerContractOnEachAPI", "TestARefusedCallMovesTheAnswerToTheNextModelOfItsChain", "TestARefusedCallWithNoChainIsAProviderError")
++	p.cases("A12", "final tool call, malformed reply, provider failure and call bounds", p.engine,
++		"TestAnswerLastCallThatCallsAToolAndStopsIsModelCalls", "TestAnswerModelCallsBound", "TestAnswerReplyOutOfFormOnTheLastCallIsMalformed", "TestAnswerProviderFailureAfterAReplyCallOnTheLastCall")
++	p.cases("A14", "admission and spend are isolated by project and UTC day", p.loop,
++		"TestA14AnswerSpendIsIsolatedByProjectAndUTCDay", "TestA14OhMyPiAdmissionAt49AndAtOrAbove50")
++	p.cases("A15", "the agent's repository and role head reach the GitHub tool", p.loop,
++		"TestTheGhToolRunsAsTheAgentWithItsRolesRecordedHead", "TestTheAnswerAndItsGhToolNameTheRecordsRepositoryAndPullRequest")
++	p.cases("A20", "thread mentions, questions and nonquestions", p.loop,
++		"TestA20MentionedThreadRepliesCanAskNothingOrGetAnAnswer")
++	p.cases("A22", "Dispatch tool posting route and replay of uncertain writes", p.loop,
++		"TestAnAnswerThatCallsDispatchPostsItsReply", "TestTheDispatchToolIsHandedWhereTheAnswerIsPosted", "TestARestartRecordsAnUnknownDispatchCallAndLooksNothingUp")
++	p.cases("A23", "web search spend and restart before recording its result", p.loop,
++		"TestAnAnswerThatCallsWebSearchPostsItsReplyAndTheDaysSpendHoldsTheFee", "TestARestartRecordsAnUnknownSearchAndLooksNothingUp")
++	p.cases("A26", "tool preflight stays with the controller and paused writes are refused", p.loop,
++		"TestStoppedClaimsKeepPreflightAtTheController", "TestDuringAPauseTheToolsRunEachReadAndRefuseEachWrite")
++}
+diff --git a/packages/daemon/internal/daemon/dispatch_broker_live_test.go b/packages/daemon/internal/daemon/dispatch_broker_live_test.go
+--- a/packages/daemon/internal/daemon/dispatch_broker_live_test.go
++++ b/packages/daemon/internal/daemon/dispatch_broker_live_test.go
+@@ -139,7 +139,9 @@
+ 	var dispatchCLI, brokerClients string
+ 	if os.Getenv("LEGION_TEST_BUILD_BAZEL") != "" {
+ 		dispatchCLI = dispatchBrokerBundle(t, "LEGION_E2E_BROKER_CLI")
+-		brokerClients = dispatchBrokerBundle(t, "LEGION_E2E_BROKER_CLIENTS")
++		if os.Getenv("LEGION_E2E_ANSWER_PROOF_BINARY") == "" {
++			brokerClients = dispatchBrokerBundle(t, "LEGION_E2E_BROKER_CLIENTS")
++		}
+ 		if binary == "" {
+ 			// Each Bazel target boots one Dispatch, so there is no second server to reuse a template.
+ 			binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+@@ -2670,19 +2672,55 @@
+ 					t.Fatal(err)
+ 				}
+ 			})
+-			posts := 0
++			delegated := func(got rigToken) bool {
++				return got.Active && got.Session == session && got.Subject == session && got.Act != nil && got.Act.Subject == dispatch.DaemonSession(project)
++			}
++			own, posts := 0, 0
++			for _, record := range records {
++				if record.Method == http.MethodGet && record.Scheme == "DPoP" {
++					actual := r.introspect(record.Token)
++					if !actual.Active || actual.Session != dispatch.DaemonSession(project) || delegated(actual) {
++						t.Fatalf("expected a distinct active read identity, got %s", actual.Session)
++					}
++					own++
++				}
++			}
++			if own == 0 {
++				t.Fatal("no daemon credential read to exercise the delegated-author check")
++			}
+ 			for _, record := range records {
+ 				if record.Method == http.MethodPost {
+ 					posts++
+ 					got := r.introspect(record.Token)
+-					if record.Scheme != "DPoP" || record.Status != http.StatusCreated || !got.Active || got.Session != session || got.Subject != session || got.Act == nil || got.Act.Subject != dispatch.DaemonSession(project) {
++					if record.Scheme != "DPoP" || record.Status != http.StatusCreated || !delegated(got) {
+ 						t.Fatalf("stopped actor not proven: status %d, author %s, delegation %v", record.Status, got.Session, got.Act)
+ 					}
+ 				}
+ 			}
+ 			var thread struct{ Replies []dispatch.Comment }
+ 			r.call(http.MethodGet, "/api/v1/asks/"+ask, true, nil, http.StatusOK, &thread)
+-			if posts != 1 || len(thread.Replies) != 2 || thread.Replies[0].ID != comment.ID || thread.Replies[1].Author.ID != session || !strings.Contains(thread.Replies[1].Body, "FACT-architect") {
++			readThread := func(replies []dispatch.Comment) string {
++				if len(replies) != 2 {
++					return "a8-one-answer"
++				}
++				if replies[0].ID != comment.ID || replies[1].Author.ID != session {
++					return "a1-actor"
++				}
++				if !strings.Contains(replies[1].Body, "FACT-architect") {
++					return "a1-holds-fact"
++				}
++				return ""
++			}
++			if len(thread.Replies) < 2 {
++				t.Fatal("the stored reply is missing")
++			}
++			wrong := slices.Clone(thread.Replies)
++			wrong[1].Body = "The fact belongs to a different session."
++			if readThread(wrong) != "a1-holds-fact" || readThread(append(slices.Clone(thread.Replies), thread.Replies[1])) != "a8-one-answer" {
++				t.Fatal("a wrong fact or a duplicated stored reply bypassed the thread reader")
++			}
++			t.Log("negative control: wrong fact, own daemon identity and duplicate answer rejected")
++			if posts != 1 || readThread(thread.Replies) != "" {
+ 				t.Fatalf("original ask %s got %d writes, %d visible replies", ask, posts, len(thread.Replies))
+ 			}
+ 			elapsed := r.auditArchitectTime(issue, ask, comment.ID, thread.Replies[1].ID, session, body)
+@@ -2838,6 +2876,14 @@
+ 		t.Cleanup(stream.Stop)
+ 		// The tracker has no concurrent writers. Give each created fixture
+ 		// object a version, and require its actual watch event in that order.
++		// In this isolated tracker the writer can inventory every mutation.
++		// Kubernetes resource versions are opaque, not consecutive integers.
++		type mutation struct {
++			kind                watch.EventType
++			name, version, tree string
++		}
++		var written []mutation
++		objects := map[string]mutation{}
+ 		create := func(name, target, version string) string {
+ 			item := new(unstructured.Unstructured)
+ 			item.SetAPIVersion(gvr.GroupVersion().String())
+@@ -2850,19 +2896,25 @@
+ 			if err != nil || created.GetResourceVersion() == "" {
+ 				t.Fatalf("UNKNOWN %s create with no resource version: %v", kind, err)
+ 			}
++			objects[name] = mutation{watch.Added, name, created.GetResourceVersion(), target}
++			written = append(written, objects[name])
+ 			return created.GetResourceVersion()
+ 		}
+ 		remove := func(name string) {
+ 			if err := res.Delete(t.Context(), name, metav1.DeleteOptions{}); err != nil {
+ 				t.Fatal(err)
+ 			}
++			removed := objects[name]
++			removed.kind = watch.Deleted
++			written = append(written, removed)
++			delete(objects, name)
+ 		}
+ 		// Drain the actual watch through a closing sentinel. A deletion never
+ 		// cancels a start. The same reader checks both intervals below.
+ 		observe := func(events <-chan watch.Event, first, last string) (int, error) {
+ 			deadline := time.NewTimer(5 * time.Second)
+ 			defer deadline.Stop()
+-			starts, opened := 0, false
++			starts, opened, eventsRead := 0, false, 0
+ 			for {
+ 				select {
+ 				case ev, ok := <-events:
+@@ -2870,6 +2922,11 @@
+ 					if !ok || !valid || ev.Type == watch.Error || item.GetKind() != kind || item.GetResourceVersion() == "" {
+ 						return 0, errors.New("UNKNOWN: resource watch interrupted")
+ 					}
++					got := mutation{ev.Type, item.GetName(), item.GetResourceVersion(), item.GetLabels()["legion.dev/tree"]}
++					if eventsRead >= len(written) || written[eventsRead] != got {
++						return 0, fmt.Errorf("UNKNOWN: %s mutation %d missing or changed", kind, eventsRead+1)
++					}
++					eventsRead++
+ 					if !opened {
+ 						if ev.Type != watch.Added || item.GetName() != "watch-start" || item.GetResourceVersion() != first {
+ 							return 0, errors.New("UNKNOWN: missing opening resource version")
+@@ -2880,7 +2937,7 @@
+ 						starts++
+ 					}
+ 					if ev.Type == watch.Added && item.GetName() == "watch-end" {
+-						if first == last || item.GetResourceVersion() != last {
++						if first == last || item.GetResourceVersion() != last || eventsRead != len(written) {
+ 							return 0, errors.New("UNKNOWN: missing closing resource version")
+ 						}
+ 						return starts, nil
+@@ -2898,7 +2955,35 @@
+ 			t.Fatal("the short worker changed the final anchor snapshot")
+ 		}
+ 		last := create("watch-end", "OTHER-1", "4")
+-		if n, err := observe(stream.ResultChan(), first, last); n != 1 || err != nil {
++		var observed []watch.Event
++		for range 4 {
++			select {
++			case ev, ok := <-stream.ResultChan():
++				if !ok {
++					t.Fatal("UNKNOWN: control watch ended early")
++				}
++				observed = append(observed, ev)
++			case <-time.After(5 * time.Second):
++				t.Fatal("UNKNOWN: control watch stalled")
++			}
++		}
++		replay := func(events []watch.Event) (int, error) {
++			ch := make(chan watch.Event, len(events))
++			for _, event := range events {
++				ch <- event
++			}
++			close(ch)
++			return observe(ch, first, last)
++		}
++		for _, omitted := range []int{1, 2} {
++			short := append(slices.Clone(observed[:1]), observed[1+omitted:]...)
++			if n, err := replay(short); err == nil || !strings.Contains(err.Error(), "UNKNOWN") {
++				t.Errorf("%s watch lost %d interior events with both endpoints intact: starts=%d err=%v", kind, omitted, n, err)
++			} else {
++				t.Logf("%s watch rejected silent loss of %d interior events despite intact endpoints", kind, omitted)
++			}
++		}
++		if n, err := replay(observed); n != 1 || err != nil {
+ 			t.Fatalf("short-lived %s escaped the reader: %d %v", kind, n, err)
+ 		}
+ 		gap := make(chan watch.Event, 2)
+@@ -2920,6 +3005,7 @@
+ 				t.Fatalf("UNKNOWN: missing %s control cleanup", kind)
+ 			}
+ 		}
++		written = nil
+ 		start := create("watch-start", "OTHER-1", "7")
+ 		checks = append(checks, func() {
+ 			end := create("watch-end", "OTHER-1", "8")
+@@ -2935,3 +3021,7 @@
+ 		}
+ 	}
+ }
++
++func TestArchitectResourceWatchContinuity(t *testing.T) {
++	watchArchitectResources(t, "ACME-1")()
++}
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -109,6 +109,7 @@
+ 	openPullRequestsOn      func(ctx context.Context, repo, branch string) ([]githubrest.PullRequest, error)
+ 	heardSpelling           func(repo string) string
+ 	streamAt                func(ctx context.Context) (intake.StreamPoint, error)
++	wakeHistory             func() *intake.Consumers
+ 	podEnded                func(context.Context, []string)
+ 	prepareHandover         func(context.Context, intake.Handover) (intake.Handover, error)
+ 	now                     func() time.Time
+@@ -254,6 +255,14 @@
+ 		return "", nil, "", fmt.Errorf("encode the payload of outbox row %d: %w", row.ID, err)
+ 	}
+ 	composed := record.FirstPublish{Message: message, Payload: string(encoded), DedupeKey: dedupeKey}
++	if row.Kind == record.OutboxKindAgentMessage && r.streamAt != nil {
++		point, err := r.streamAt(ctx)
++		if err != nil {
++			return "", nil, "", fmt.Errorf("record stream position before wake %d: %w", row.ID, err)
++		}
++		composed.StreamCreated = point.Created.UTC().Format(time.RFC3339Nano)
++		composed.StreamSeq = point.Seq
++	}
+ 	var kept record.FirstPublish
+ 	keeping, cancel := pg.BoundAfterAcquire(ctx, firstPublishAcquire, firstPublishWrite)
+ 	defer cancel()
+diff --git a/packages/daemon/internal/daemon/pause_held_role_message_test.go b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+--- a/packages/daemon/internal/daemon/pause_held_role_message_test.go
++++ b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+@@ -12,6 +12,8 @@
+ 	"strings"
+ 	"testing"
+ 	"time"
++
++	"github.com/nats-io/nats.go/jetstream"
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/answer"
+ 	"github.com/sjawhar/legion/daemon/internal/answerloop"
+@@ -788,14 +790,28 @@
+ }
+ 
+ func TestAnEarlierAbandonmentSurvivesTwoReplacements(t *testing.T) {
+-	testReplacementAfterWake(t, false)
++	testReplacementAfterWake(t, "queued")
+ }
+ 
+ func TestAnAcceptedWakeIsNotRelayedAfterRestart(t *testing.T) {
+-	testReplacementAfterWake(t, true)
+-}
+-
+-func testReplacementAfterWake(t *testing.T, accepted bool) {
++	testReplacementAfterWake(t, "recorded")
++}
++
++func TestDelayedDecisionAfterTwoReplacements(t *testing.T) {
++	testReplacementAfterWake(t, "delayed")
++}
++
++func TestStoredWakeBeforeNoticeCommit(t *testing.T) {
++	testReplacementAfterWake(t, "stored")
++}
++
++func TestUnstoredWakeAfterLostResponse(t *testing.T) {
++	testReplacementAfterWake(t, "unstored")
++}
++
++func testReplacementAfterWake(t *testing.T, boundary string) {
++	accepted := boundary == "recorded" || boundary == "stored"
++	interrupted := boundary == "stored" || boundary == "unstored"
+ 	r := newPauseDaemonRig(t, nil)
+ 	issue := r.issue(1)
+ 	worker := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+@@ -803,7 +819,44 @@
+ 	r.seed(r.root(issue, phase.Implementing), worker)
+ 	decision := &record.AgentMessageDecision{ID: "dispatch:pending", Asker: "user:person@example.com", Text: "Keep B.", Ref: "dispatch://" + issue + "/ask/pending"}
+ 	message := record.AgentMessage{Claim: worker.Token, Role: worker.Role, Session: original, Text: "Act on B.", Decision: decision}
+-	if accepted {
++	var delivered jetstream.Consumer
++	if interrupted {
++		js := workflowJetStream(t, r.cfg.NatsURLs[0])
++		topic := "notifications.agent." + original
++		r.envoy.registered(worker.Token, original)
++		r.envoy.sendStatus = http.StatusServiceUnavailable
++		r.envoy.storeDirect = func(body pauseDirectSend) error {
++			// The response is lost in both runs. Read the original recipient's
++			// consumer before stopping the daemon, including a different key.
++			envelope := intake.HandoffEnvelope{Source: "agent", SourceSession: body.Source, EventID: "unrelated", Topic: topic,
++				DedupeKey: "agent." + original + ".unrelated", PayloadSummary: body.Text}
++			for _, event := range []string{"unrelated", "original"} {
++				if event == "original" {
++					if boundary == "unstored" {
++						break
++					}
++					envelope.EventID, envelope.DedupeKey = event, "agent."+body.Target+"."+body.Key
++				}
++				raw, err := json.Marshal(envelope)
++				if err != nil {
++					return err
++				}
++				if _, err := js.Publish(r.ctx, topic, raw); err != nil {
++					return err
++				}
++			}
++			return nil
++		}
++		r.boot()
++		var err error
++		delivered, err = js.CreateConsumer(r.ctx, "ENVOY_NOTIFICATIONS", jetstream.ConsumerConfig{
++			FilterSubject: topic, DeliverPolicy: jetstream.DeliverNewPolicy, AckPolicy: jetstream.AckExplicitPolicy,
++		})
++		if err != nil {
++			t.Fatal(err)
++		}
++	}
++	if boundary == "recorded" {
+ 		// Fail only the completion transaction, after the listener's response
+ 		// and the separate worker notice transaction have both committed.
+ 		if _, err := r.pool.Exec(r.ctx, `create function interrupt_completion() returns trigger language plpgsql as $$
+@@ -821,8 +874,40 @@
+ 		r.envoy.registered(worker.Token, original)
+ 		r.boot()
+ 	}
+-	id := r.enqueue(issue, message)
+-	if accepted {
++	var id int64
++	if boundary != "delayed" {
++		id = r.enqueue(issue, message)
++	}
++	if interrupted {
++		r.eventually("lost response before notice commit", func() bool {
++			return r.count(`select count(*) from outbox where id=$1 and attempts>0 and first_publish is not null and not first_publish ? 'notice_recorded'`, id) == 1
++		})
++		r.d.stop()
++		sent := r.envoy.sentDirect()
++		if len(sent) != 1 || sent[0].Target != original || sent[0].Key == "" {
++			t.Fatalf("wrong first send: %+v", sent)
++		}
++		want := []string{"unrelated"}
++		if accepted {
++			want = append(want, "original")
++		}
++		for _, event := range want {
++			item, err := delivered.Next(jetstream.FetchMaxWait(3 * time.Second))
++			if err != nil {
++				t.Fatal(err)
++			}
++			var got intake.HandoffEnvelope
++			if err := json.Unmarshal(item.Data(), &got); err != nil || got.EventID != event || got.Topic != "notifications.agent."+original || got.SourceSession != dispatch.DaemonSession(r.cfg.Project) ||
++				(got.DedupeKey == "agent."+original+"."+sent[0].Key) != (event == "original") || got.PayloadSummary != message.Text {
++				t.Fatalf("wrong consumer receipt: %+v %v", got, err)
++			}
++			if err := item.DoubleAck(r.ctx); err != nil {
++				t.Fatal(err)
++			}
++			t.Logf("pre-marker consumer %s acknowledged %s key %s", got.Topic, event, got.DedupeKey)
++		}
++		rebindHeldPorts(t, &r.cfg)
++	} else if boundary == "recorded" {
+ 		r.eventually("durable listener receipt before row completion", func() bool {
+ 			return r.count(`select count(*) from outbox where id=$1 and first_publish->>'notice_recorded'='true'`, id) == 1
+ 		})
+@@ -831,9 +916,13 @@
+ 		if len(sent) != 1 || sent[0].Target != original || r.count(`select count(*) from outbox where id=$1 and first_publish->>'dedupe_key'=$2 and payload->>'session'=$3`, id, sent[0].Key, original) != 1 {
+ 			t.Fatalf("need acceptance of this row by its original session: %+v", sent)
+ 		}
+-		t.Logf("durable notice_recorded=true on row %d recipient %s key %s", id, original, sent[0].Key)
++		var recipient string
++		if err := r.pool.QueryRow(r.ctx, `select first_publish->>'notice_recipient' from outbox where id=$1`, id).Scan(&recipient); err != nil || recipient != original || recipient != sent[0].Target {
++			t.Fatalf("persisted notice recipient %q, expected %q: %v", recipient, original, err)
++		}
++		t.Logf("durable notice_recorded=true on row %d recipient %s key %s", id, recipient, sent[0].Key)
+ 		rebindHeldPorts(t, &r.cfg)
+-	} else if n := r.count(`select count(*) from outbox where id=$1 and attempts=0 and lease_token='' and first_publish is null`, id); n != 1 {
++	} else if n := r.count(`select count(*) from outbox where id=$1 and attempts=0 and lease_token='' and first_publish is null`, id); boundary != "delayed" && n != 1 {
+ 		t.Fatal("A's row was already claimed")
+ 	}
+ 	replace := func(next string) {
+@@ -848,6 +937,19 @@
+ 	if !accepted {
+ 		replace("ses_third")
+ 	}
++	if boundary == "delayed" {
++		box := &outbox{pool: r.pool, records: r.records, project: r.project, dispatchProject: r.cfg.Project}
++		wakes := releasedWakes{outbox: box, now: r.dueNow, log: quietLogger()}
++		for range 2 {
++			if err := wakes.Wake(r.ctx, answerloop.Wake{Key: "mixed-after-post", Issue: issue, Role: worker.Role, Token: worker.Token, Session: original, Text: message.Text, Decision: decision}); err != nil {
++				t.Fatal(err)
++			}
++		}
++		if err := r.pool.QueryRow(r.ctx, `select id from outbox where kind='agent_message' and issue=$1 and payload->>'session'=$2`, issue, original).Scan(&id); err != nil {
++			t.Fatal(err)
++		}
++		t.Logf("delayed wake for %s queued after A to B to C, row %d", original, id)
++	}
+ 	if _, err := r.pool.Exec(r.ctx, `update outbox set lease_token='', lease_until=null, attempts=0, next_at=now()-interval '1 minute' where id=$1`, id); err != nil {
+ 		t.Fatal(err)
+ 	}
+@@ -865,26 +967,39 @@
+ 		t.Fatalf("after A to B to C the original decision is still retrying: attempts=%d", attempts())
+ 	}
+ 	count := r.count(`select count(*) from processed_events where source='agent-decision' and event_id=$1`, decision.ID)
+-	if accepted {
+-		if count != 0 || len(r.envoy.sentDirect()) != 1 {
+-			t.Fatalf("accepted wake relayed after restart: decisions=%d sends=%d", count, len(r.envoy.sentDirect()))
+-		}
+-		t.Log("accepted wake completed after restart with one direct send and zero decision relays")
+-		return
+-	}
+-	if count != 1 || len(r.envoy.sentDirect()) != 0 {
+-		t.Fatalf("after A to B to C got %d decision passes, direct sends=%d", count, len(r.envoy.sentDirect()))
+-	}
+-	r.eventually("the original decision to reach the controller", func() bool {
++	publications := func() int {
++		n := 0
+ 		for _, post := range r.envoy.publishedTo(r.controller()) {
+ 			var notice record.Notice
+ 			if json.Unmarshal([]byte(post.payload), &notice) == nil && notice.AgentDecision != nil && notice.AgentDecision.Session == original && notice.AgentDecision.ID == decision.ID {
+-				return true
+-			}
+-		}
+-		return false
+-	})
+-	t.Log("after A to B to C, one decision pass for A, zero direct sends")
++				n++
++			}
++		}
++		return n
++	}
++	if accepted {
++		if count != 0 || publications() != 0 || len(r.envoy.sentDirect()) != 1 {
++			t.Fatalf("accepted wake relayed after restart: decisions=%d sends=%d", count, len(r.envoy.sentDirect()))
++		}
++		t.Log("accepted wake completed after restart with one direct send and zero decision relays")
++		return
++	}
++	wantDirect := 0
++	if interrupted {
++		wantDirect = 1
++	}
++	if count != 1 || len(r.envoy.sentDirect()) != wantDirect {
++		t.Fatalf("after A to B to C got %d decision passes, direct sends=%d", count, len(r.envoy.sentDirect()))
++	}
++	r.eventually("the original decision to reach the controller", func() bool { return publications() != 0 })
++	if got := publications(); got != 1 {
++		t.Fatalf("original decision published %d times", got)
++	}
++	if interrupted {
++		t.Log("lost response without a matching receipt: one controller decision, no additional send")
++	} else {
++		t.Log("after A to B to C, one decision pass for A, zero direct sends")
++	}
+ }
+ 
+ // The answer callback supplies the missing-exit fault. The real answer loop,
+diff --git a/packages/daemon/internal/daemon/pause_rig_test.go b/packages/daemon/internal/daemon/pause_rig_test.go
+--- a/packages/daemon/internal/daemon/pause_rig_test.go
++++ b/packages/daemon/internal/daemon/pause_rig_test.go
+@@ -329,7 +329,8 @@
+ 	goneTopics map[string]bool
+ 	sent       []pauseEnvoyPublish
+ 	direct     []pauseDirectSend
+-	sendStatus int
++	storeDirect func(pauseDirectSend) error
++	sendStatus  int
+ 	sendReply  string
+ 	holder     map[string]string
+ }
+@@ -394,6 +395,12 @@
+ 		e.mu.Lock()
+ 		defer e.mu.Unlock()
+ 		e.direct = append(e.direct, body)
++		if e.storeDirect != nil {
++			if err := e.storeDirect(body); err != nil {
++				http.Error(w, err.Error(), http.StatusInternalServerError)
++				return
++			}
++		}
+ 		if e.sendStatus != 0 {
+ 			w.WriteHeader(e.sendStatus)
+ 			_, _ = io.WriteString(w, `{"error":"send refused"}`)
+diff --git a/packages/daemon/internal/daemon/test_parts.bzl b/packages/daemon/internal/daemon/test_parts.bzl
+--- a/packages/daemon/internal/daemon/test_parts.bzl
++++ b/packages/daemon/internal/daemon/test_parts.bzl
+@@ -50,10 +50,45 @@
+     "TestAProjectMovesToAnotherClusterAndBack",
+ ]
+ 
+-PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE
++ANSWER_PROOF = {
++    "daemon_answer_proof_files_test": "TestAnswerProofFiles",
++    "daemon_answer_proof_postgres_test": "TestAnswerProofPostgres",
++    "daemon_answer_proof_broker_test": "TestAnswerProofBroker",
++}
++
++PART_TESTS = _PLUGIN_PACK + _KEPT_PROPERTY + _NATS_GRANT_SERVERS + _PROJECT_MOVE + ANSWER_PROOF.values()
+ 
+ def daemon_test_parts(daemon_test_env):
+     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
++    for name, test in ANSWER_PROOF.items():
++        go_test_part(
++            name = name,
++            size = "large",
++            timeout = "long",
++            of = "daemon_test",
++            args = ["-test.run", anchored([test]), "-test.v"],
++            data = [
++                ":rig_binary",
++                "//packages/daemon/internal/answer:answer_proof_engine_binary",
++                "//packages/daemon/internal/answerloop:answer_proof_binary",
++                "//packages/daemon/internal/githubtest/cmd/ghshim",
++                "//packages/envoy-client:dispatch_js",
++            ],
++            deadline = 540,
++            env = daemon_test_env | {
++                "LEGION_E2E_ANSWER_PROOF_BINARY": "$(rlocationpath //packages/daemon/internal/answerloop:answer_proof_binary)",
++                "LEGION_E2E_BROKER_CLI": "$(rlocationpath //packages/envoy-client:dispatch_js)/dispatch.js",
++                "LEGION_TEST_ANSWER_DAEMON": "$(rlocationpath :rig_binary)",
++                "LEGION_TEST_ANSWER_ENGINE": "$(rlocationpath //packages/daemon/internal/answer:answer_proof_engine_binary)",
++                "LEGION_TEST_DISPATCH_JS": "$(rlocationpath //packages/envoy-client:dispatch_js)/dispatch.js",
++                "LEGION_TEST_GHSHIM": "$(rlocationpath //packages/daemon/internal/githubtest/cmd/ghshim)",
++            },
++            services = ["nats_jetstream", "postgres_bun"],
++            shared = True,
++            tags = ["x86_64"],
++            tools = ["bun", "gh", "jj", "omp", "tmux"],
++        )
++
+     go_test_part(
+         name = "daemon_kept_property_test",
+         case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",
+diff --git a/packages/daemon/internal/daemon/testdata/observe_answer_process.py b/packages/daemon/internal/daemon/testdata/observe_answer_process.py
+--- a/packages/daemon/internal/daemon/testdata/observe_answer_process.py
++++ b/packages/daemon/internal/daemon/testdata/observe_answer_process.py
+@@ -1,5 +1,5 @@
+ # Observe only this fixture's own child tree. No attach to existing processes.
+-import ctypes, os, signal, sys
++import ctypes, errno, os, signal, sys
+ libc = ctypes.CDLL(None, use_errno=True)
+ def ptrace(op, pid, data=0):
+     if libc.ptrace(op, pid, 0, data) == -1:
+@@ -10,6 +10,82 @@
+     if not cond:
+         raise RuntimeError('UNKNOWN process observation: ' + why)
+ 
++class Tasks:
++    # A thread can be killed while its first SIGSTOP and its parent's
++    # creation event are both pending. Account for the two wait queues
++    # separately. No exit or failed continue suffices without its pair.
++    def __init__(self, root):
++        self.live = {root}
++        self.stopped = set()
++        self.ended = set()
++        self.disappearing = set()
++        self.starts = 1
++        self.exits = 0
++
++    def created(self, pid):
++        require(pid > 0 and pid not in self.live, 'duplicate creation %d' % pid)
++        self.starts += 1
++        if pid in self.ended:
++            self.ended.remove(pid)
++            return False
++        self.live.add(pid)
++        if pid in self.stopped:
++            self.stopped.remove(pid)
++            return True
++        return False
++
++    def exited(self, pid):
++        require(pid not in self.ended, 'duplicate unpaired exit %d' % pid)
++        self.exits += 1
++        if pid in self.live:
++            self.live.remove(pid)
++            self.disappearing.discard(pid)
++        else:
++            self.stopped.discard(pid)
++            self.ended.add(pid)
++
++    def resume(self, pid, sig=0, request=ptrace):
++        require(pid in self.live and pid not in self.disappearing, 'invalid continue %d' % pid)
++        try:
++            request(7, pid, sig)
++        except ProcessLookupError as exc:
++            if exc.errno != errno.ESRCH:
++                raise
++            # PTRACE_CONT can lose a race to group exit. Only an observed
++            # terminal wait status for this exact task resolves that race.
++            self.disappearing.add(pid)
++
++    def complete(self):
++        require(not (self.live or self.stopped or self.ended or self.disappearing) and self.starts == self.exits,
++                'unpaired lifecycle: live=%r initial=%r exits=%r lost=%r' %
++                (self.live, self.stopped, self.ended, self.disappearing))
++
++def check_ordering():
++    def disappeared(*_):
++        raise ProcessLookupError(errno.ESRCH, 'task exiting')
++    tasks = Tasks(1)
++    tasks.stopped.add(2)
++    tasks.exited(2)
++    tasks.exited(1)
++    try:
++        tasks.complete()
++    except RuntimeError:
++        pass
++    else:
++        raise RuntimeError('unmatched child exit accepted')
++    require(not tasks.created(2), 'resumed an already dead child')
++    tasks.complete()
++    tasks = Tasks(1)
++    tasks.resume(1, request=disappeared)
++    try:
++        tasks.complete()
++    except RuntimeError:
++        pass
++    else:
++        raise RuntimeError('missing wait after ESRCH accepted')
++    tasks.exited(1)
++    tasks.complete()
++
+ def observe(argv):
+     child = os.fork()
+     if not child:
+@@ -19,7 +95,7 @@
+     require(os.WIFSTOPPED(status) and os.WSTOPSIG(status)==signal.SIGTRAP, 'initial exec')
+     # Follow forks, vforks, clones and execs continuously until every child exits.
+     ptrace(0x4200, pid, 2|4|8|16|0x100000)
+-    trace, children, early, end = [], {pid}, set(), None
++    trace, tasks, end = [], Tasks(pid), None
+     def read_exec(pid):
+         with open('/proc/%d/cmdline' % pid,'rb') as f:
+             args = f.read().rstrip(b'\0').split(b'\0')
+@@ -39,36 +115,34 @@
+             kind = 'other'
+         trace.append((kind,pid))
+     read_exec(pid)
+-    ptrace(7, pid)
+-    while children:
++    tasks.resume(pid)
++    while tasks.live:
+         pid, status = os.waitpid(-1, 0x40000000)
+         if not os.WIFSTOPPED(status):
+-            require(pid in children, 'exit without tracked start')
+-            children.remove(pid)
++            require(os.WIFEXITED(status) or os.WIFSIGNALED(status), 'missing terminal status %d' % pid)
++            tasks.exited(pid)
+             if pid == child:
+                 end = os.waitstatus_to_exitcode(status)
+             continue
+         event, sig = status >> 16, os.WSTOPSIG(status)
+-        # Linux can report a new task's initial stop before its parent's
+-        # fork event. Keep that task stopped until both sides are paired.
+-        if pid not in children:
+-            require(sig == signal.SIGSTOP and not event and pid not in early,
++        if pid not in tasks.live:
++            require(sig == signal.SIGSTOP and not event and pid not in tasks.stopped and pid not in tasks.ended,
+                     'unpaired stop pid=%d signal=%d event=%d' % (pid, sig, event))
+-            early.add(pid)
++            tasks.stopped.add(pid)
+             continue
++        require(pid not in tasks.disappearing, 'nonterminal stop after failed continue %d' % pid)
+         if event in (1,2,3):
+             new = ctypes.c_ulong()
+             ptrace(0x4201, pid, ctypes.byref(new))
+-            children.add(new.value)
+-            if new.value in early:
+-                early.remove(new.value)
+-                ptrace(7, new.value)
++            if tasks.created(new.value):
++                tasks.resume(new.value)
+         elif event == 4:
+             read_exec(pid)
+         elif event:
+             raise RuntimeError('UNKNOWN process event %d' % event)
+-        ptrace(7, pid, 0 if event or sig==signal.SIGSTOP else sig)
+-    require(not early, 'a child stop has no matching parent event')
++        tasks.resume(pid, 0 if event or sig==signal.SIGSTOP else sig)
++    tasks.complete()
++    print('A04 %s task starts=%d terminal waits=%d' % (issue,tasks.starts,tasks.exits),flush=True)
+     require(end==0, 'traced fixture exit %s' % end)
+     return trace
+ 
+@@ -83,6 +157,7 @@
+         raise ValueError('worker started')
+ 
+ issue = sys.argv[1]
++check_ordering()
+ # The short-lived worker double is gone by the time the positive fixture starts.
+ short = observe(['/bin/true', 'worker-shim', '--tree', issue])
+ all_execs = observe(sys.argv[2:])
+@@ -102,4 +177,5 @@
+ else:
+     raise RuntimeError('absent process watch passed')
+ audit(trace)
++print('A04 %s exec classes and PIDs: %r' % (issue,trace),flush=True)
+ print('A04 %s process execs=%d native_rpc=%d worker starts=0 all descendants exited' % (issue,len(trace),sum(k=='rpc' for k,p in trace)),flush=True)
+diff --git a/packages/daemon/internal/daemon/worker_events.go b/packages/daemon/internal/daemon/worker_events.go
+--- a/packages/daemon/internal/daemon/worker_events.go
++++ b/packages/daemon/internal/daemon/worker_events.go
+@@ -138,8 +138,15 @@
+ 	r.owedMu.Lock()
+ 	defer r.owedMu.Unlock()
+ 	notice, ok := r.owed[row.ID]
+-	if !ok || (notice.lease != row.LeaseToken && (row.FirstPublish == nil || *row.FirstPublish != notice.sent)) {
++	if !ok {
+ 		return roleNotice{}, false
++	}
++	if notice.lease != row.LeaseToken {
++		first := row.FirstPublish
++		if first == nil || first.NoticeRecorded || first.DedupeKey != notice.sent.DedupeKey ||
++			first.Message != notice.sent.Message || first.Payload != notice.sent.Payload {
++			return roleNotice{}, false
++		}
+ 	}
+ 	return notice, true
+ }
+diff --git a/packages/daemon/internal/daemon/workflow_supervision_attach.go b/packages/daemon/internal/daemon/workflow_supervision_attach.go
+--- a/packages/daemon/internal/daemon/workflow_supervision_attach.go
++++ b/packages/daemon/internal/daemon/workflow_supervision_attach.go
+@@ -8,6 +8,7 @@
+ 	"github.com/jackc/pgx/v5"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/config"
++	"github.com/sjawhar/legion/daemon/internal/intake"
+ 	"github.com/sjawhar/legion/daemon/internal/pods"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+ 	"github.com/sjawhar/legion/daemon/internal/runtime"
+@@ -85,6 +86,7 @@
+ 	w.outbox.releaseStopped = w.releaseStopped
+ 	w.outbox.readLinkedPullRequest, w.outbox.linkHead = w.readLinkedPullRequest, w.setLinkHead
+ 	w.outbox.openPullRequestsOn, w.outbox.heardSpelling, w.outbox.streamAt = w.openPullRequestsOn, w.heardSpelling, w.streamAt
++	w.outbox.wakeHistory = func() *intake.Consumers { return w.consumers }
+ 	w.outbox.gitOrigin = supervision.cfg.GitOrigin
+ 	w.outbox.alerts = w.alerts
+ 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
+diff --git a/packages/daemon/internal/intake/handoff.go b/packages/daemon/internal/intake/handoff.go
+--- a/packages/daemon/internal/intake/handoff.go
++++ b/packages/daemon/internal/intake/handoff.go
+@@ -6,6 +6,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"strings"
++	"time"
+ 
+ 	"github.com/nats-io/nats.go/jetstream"
+ 	"golang.org/x/sync/errgroup"
+@@ -15,6 +16,7 @@
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+ 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
++	"github.com/sjawhar/legion/daemon/internal/record"
+ 	"github.com/sjawhar/legion/daemon/internal/store"
+ )
+ 
+@@ -274,3 +276,55 @@
+ func handoffConsumerName(token string) string {
+ 	return "legion-go-" + token + "-answers"
+ }
++
++// StoredWake reconciles a lost HTTP response against the same retained
++// notification stream. Only a complete interval can establish non-delivery.
++func (c *Consumers) StoredWake(ctx context.Context, first record.FirstPublish, project, session, sender string) (bool, error) {
++	if c == nil {
++		return false, errors.New("wake receipt: no notification reader")
++	}
++	stream, err := c.js.Stream(ctx, notificationStream)
++	if err != nil {
++		return false, fmt.Errorf("open wake receipt stream: %w", err)
++	}
++	info := stream.CachedInfo()
++	legacy := "notifications.agent." + session
++	key := "agent." + session + "." + first.DedupeKey
++	start := first.StreamSeq + 1
++	if first.StreamCreated != "" && info.Created.UTC().Format(time.RFC3339Nano) != first.StreamCreated {
++		return false, errors.New("wake receipt: notification stream was replaced")
++	}
++	for _, topic := range []string{legacy, "notifications.agent." + project + "." + session} {
++		for seq := start; seq <= info.State.LastSeq; {
++			msg, err := stream.GetMsg(ctx, seq, jetstream.WithGetMsgSubject(topic))
++			if errors.Is(err, jetstream.ErrMsgNotFound) {
++				break
++			}
++			if err != nil {
++				return false, fmt.Errorf("read stored wake: %w", err)
++			}
++			if msg.Subject != topic || msg.Sequence < seq {
++				return false, errors.New("wake receipt: wrong subject or sequence")
++			}
++			var got HandoffEnvelope
++			if err := json.Unmarshal(msg.Data, &got); err != nil {
++				return false, fmt.Errorf("decode stored wake: %w", err)
++			}
++			if got.DedupeKey == key && got.SourceSession == sender && got.Source == "agent" && got.Role == "" &&
++				(got.Topic == legacy || got.Topic == topic) && got.EventID != "" {
++				return true, nil
++			}
++			seq = msg.Sequence + 1
++		}
++	}
++	// The first sequence can advance while the subject reads are in flight.
++	end, err := stream.Info(ctx)
++	if err != nil {
++		return false, fmt.Errorf("verify wake receipt interval: %w", err)
++	}
++	if first.StreamCreated == "" || !end.Created.Equal(info.Created) || end.State.FirstSeq > start ||
++		end.State.LastSeq < first.StreamSeq || end.State.NumDeleted != 0 {
++		return false, errors.New("wake receipt: incomplete notification history")
++	}
++	return false, nil
++}
+diff --git a/packages/daemon/internal/record/outbox.go b/packages/daemon/internal/record/outbox.go
+--- a/packages/daemon/internal/record/outbox.go
++++ b/packages/daemon/internal/record/outbox.go
+@@ -295,6 +295,8 @@
+ 	Message         string `json:"message"`
+ 	Payload         string `json:"payload"`
+ 	DedupeKey       string `json:"dedupe_key"`
++	StreamCreated   string `json:"stream_created,omitempty"`
++	StreamSeq       uint64 `json:"stream_seq,omitempty"`
+ 	NoticeRecorded  bool   `json:"notice_recorded,omitempty"`
+ 	NoticeRecipient string `json:"notice_recipient,omitempty"`
+ }
+diff --git a/packages/daemon/internal/store/claims.go b/packages/daemon/internal/store/claims.go
+--- a/packages/daemon/internal/store/claims.go
++++ b/packages/daemon/internal/store/claims.go
+@@ -639,14 +639,12 @@
+ 	if err != nil {
+ 		return fmt.Errorf("put claim %s: %w", c.Token, err)
+ 	}
+-	// The claim remembers only the latest abandonment. Keep the evidence on
+-	// the outstanding wakes themselves before a second replacement erases it.
++	// The decision may still be waiting for its answer when the claim
++	// changes again. The new claim remembers only its latest predecessor.
+ 	if session := c.Abandoned.Session; session != "" && c.Issue != "" && !c.HoldsSession(session) {
+-		if _, err := tx.Exec(ctx, `update outbox set payload = payload || '{"abandoned":true}'::jsonb
+-			where issue = $1 and kind = 'agent_message' and payload->>'session' = $2
+-			and payload->>'role' = $3 and coalesce(payload->>'claim', $4) = $4
+-			and not payload ? 'abandoned'`, c.Issue, session, string(c.Role), string(c.Token)); err != nil {
+-			return fmt.Errorf("record pending wakes of abandoned session %s: %w", session, err)
++		if _, err := tx.Exec(ctx, `insert into abandoned_answer_sessions (claim, issue, role, session)
++			values ($1, $2, $3, $4) on conflict do nothing`, string(c.Token), c.Issue, string(c.Role), session); err != nil {
++			return fmt.Errorf("record abandoned session %s: %w", session, err)
+ 		}
+ 	}
+ 	return nil
+diff --git a/packages/daemon/internal/store/migrations/20261228060616_abandoned_answer_sessions.up.sql b/packages/daemon/internal/store/migrations/20261228060616_abandoned_answer_sessions.up.sql
+new file mode 100644
+--- /dev/null
++++ b/packages/daemon/internal/store/migrations/20261228060616_abandoned_answer_sessions.up.sql
+@@ -0,0 +1,15 @@
++-- A mixed answer can finish after another two sessions held the claim.
++-- Keep the last known abandonment on upgrade and all subsequent ones.
++-- This migration carries no way back.
++CREATE TABLE abandoned_answer_sessions (
++    claim text NOT NULL,
++    issue text NOT NULL,
++    role text NOT NULL,
++    session text NOT NULL,
++    PRIMARY KEY (claim, issue, role, session)
++);
++
++INSERT INTO abandoned_answer_sessions (claim, issue, role, session)
++SELECT token, issue, role, abandoned_session->>'session' FROM claims
++WHERE issue <> '' AND abandoned_session->>'session' <> ''
++    AND session IS DISTINCT FROM abandoned_session->>'session';

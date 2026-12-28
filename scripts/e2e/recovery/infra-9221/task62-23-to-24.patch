@@ -1,0 +1,246 @@
+diff --git a/packages/daemon/internal/answerloop/registered_architect_live_test.go b/packages/daemon/internal/answerloop/registered_architect_live_test.go
+--- a/packages/daemon/internal/answerloop/registered_architect_live_test.go
++++ b/packages/daemon/internal/answerloop/registered_architect_live_test.go
+@@ -5,6 +5,8 @@
+ import (
+ 	"encoding/json"
+ 	"os"
++	"os/exec"
++	"strconv"
+ 	"strings"
+ 	"testing"
+ 
+@@ -41,6 +43,11 @@
+ 		t.Fatal(err)
+ 	}
+ 	session, _ := e.agentSessionFor("architect", e.cfg.Project, seed.Issue, claim.RoleArchitect, token)
++	// The observer must see this boundary before the parent can submit the
++	// question. Native setup above launches its own RPC processes.
++	if err := exec.CommandContext(t.Context(), "/bin/true", "begin-architect-delivery", seed.Issue).Run(); err != nil {
++		t.Fatal(err)
++	}
+ 	if err := json.NewEncoder(parent).Encode(session); err != nil {
+ 		t.Fatal(err)
+ 	}
+@@ -63,12 +70,21 @@
+ 	h.RoleToken, h.Project = string(token), e.cfg.Project
+ 	h.Envelope.Payload = strings.Replace(h.Envelope.Payload, `"project":"LEGION"`, `"project":"`+seed.Project+`"`, 1)
+ 	h.Envelope.EventID, h.Envelope.DedupeKey = turn.Comment, turn.Comment
++	var child *exec.Cmd
++	e.beforeStart = func(cmd *exec.Cmd) { child = cmd }
+ 	before := len(e.endpoint.requestBodies())
+ 	e.receive(h)
+ 	e.drain()
+ 	e.restart()
+ 	e.receive(h)
+ 	e.drain()
++	if child == nil || child.ProcessState == nil {
++		t.Fatal("the answer did not leave child exit evidence")
++	}
++	t.Logf("A04 %s answer child pid=%d exit=%s", seed.Issue, child.ProcessState.Pid(), child.ProcessState.String())
++	if err := exec.CommandContext(t.Context(), "/bin/true", "completed-architect-answer", strconv.Itoa(child.ProcessState.Pid())).Run(); err != nil {
++		t.Fatal(err)
++	}
+ 	calls, q := e.endpoint.requestBodies()[before:], e.only()
+ 	if q.State != "posted" || q.Session != session || e.starts.Load() != 1 || len(e.rec.wakes) != 0 || len(calls) != 1 ||
+ 		!strings.Contains(calls[0], "The release answer belongs only to this architect: FACT-architect.") || !strings.Contains(calls[0], turn.Body) {
+diff --git a/packages/daemon/internal/daemon/dispatch_broker_live_test.go b/packages/daemon/internal/daemon/dispatch_broker_live_test.go
+--- a/packages/daemon/internal/daemon/dispatch_broker_live_test.go
++++ b/packages/daemon/internal/daemon/dispatch_broker_live_test.go
+@@ -2854,58 +2854,76 @@
+ 				t.Fatal(err)
+ 			}
+ 		}
+-		read := func(name, version string, typ watch.EventType) watch.Event {
++		// Drain the actual watch through a closing sentinel. A deletion never
++		// cancels a start. The same reader checks both intervals below.
++		observe := func(events <-chan watch.Event, first, last string) (int, error) {
++			deadline := time.NewTimer(5 * time.Second)
++			defer deadline.Stop()
++			starts, opened := 0, false
++			for {
++				select {
++				case ev, ok := <-events:
++					item, valid := ev.Object.(*unstructured.Unstructured)
++					if !ok || !valid || ev.Type == watch.Error || item.GetKind() != kind || item.GetResourceVersion() == "" {
++						return 0, errors.New("UNKNOWN: resource watch interrupted")
++					}
++					if !opened {
++						if ev.Type != watch.Added || item.GetName() != "watch-start" || item.GetResourceVersion() != first {
++							return 0, errors.New("UNKNOWN: missing opening resource version")
++						}
++						opened = true
++					}
++					if ev.Type == watch.Added && item.GetLabels()["legion.dev/tree"] == tree {
++						starts++
++					}
++					if ev.Type == watch.Added && item.GetName() == "watch-end" {
++						if first == last || item.GetResourceVersion() != last {
++							return 0, errors.New("UNKNOWN: missing closing resource version")
++						}
++						return starts, nil
++					}
++				case <-deadline.C:
++					return 0, errors.New("UNKNOWN: watch stalled")
++				}
++			}
++		}
++		first := create("watch-start", "OTHER-1", "1")
++		anchor := list().Items
++		create("short-worker", tree, "2")
++		remove("short-worker")
++		if len(anchor) != 1 || !reflect.DeepEqual(anchor, list().Items) {
++			t.Fatal("the short worker changed the final anchor snapshot")
++		}
++		last := create("watch-end", "OTHER-1", "4")
++		if n, err := observe(stream.ResultChan(), first, last); n != 1 || err != nil {
++			t.Fatalf("short-lived %s escaped the reader: %d %v", kind, n, err)
++		}
++		gap := make(chan watch.Event, 2)
++		gap <- watch.Event{Type: watch.Added, Object: &anchor[0]}
++		gap <- watch.Event{Type: watch.Error}
++		close(gap)
++		if _, err := observe(gap, first, last); err == nil || !strings.Contains(err.Error(), "interrupted") {
++			t.Fatalf("a broken %s stream returned %v", kind, err)
++		}
++		remove("watch-start")
++		remove("watch-end")
++		for range 2 {
+ 			select {
+-			case ev, ok := <-stream.ResultChan():
+-				item, valid := ev.Object.(*unstructured.Unstructured)
+-				if !ok || !valid || ev.Type != typ || item.GetName() != name || item.GetKind() != kind ||
+-					(version != "" && item.GetResourceVersion() != version) {
+-					t.Fatalf("UNKNOWN %s watch gap at %s version %s: %+v", kind, name, version, ev)
++			case event := <-stream.ResultChan():
++				if event.Type != watch.Deleted {
++					t.Fatalf("unexpected %s watch event between intervals: %v", kind, event.Type)
+ 				}
+-				return ev
+ 			case <-time.After(5 * time.Second):
+-				t.Fatalf("UNKNOWN %s watch stalled before %s", kind, name)
+-				return watch.Event{}
+-			}
+-		}
+-		control := create("short-worker", tree, "1")
+-		remove("short-worker")
+-		if len(before.Items) != 0 || len(list().Items) != 0 {
+-			t.Fatal("need identical empty snapshots around the short worker")
+-		}
+-		added := read("short-worker", control, watch.Added)
+-		removed := read("short-worker", "", watch.Deleted)
+-		first := create("watch-start", "OTHER-1", "3")
+-		opening := read("watch-start", first, watch.Added)
++				t.Fatalf("UNKNOWN: missing %s control cleanup", kind)
++			}
++		}
++		start := create("watch-start", "OTHER-1", "7")
+ 		checks = append(checks, func() {
+-			last := create("watch-end", "OTHER-1", "4")
+-			closing := read("watch-end", last, watch.Added)
+-			starts := func(events ...watch.Event) (int, error) {
+-				if len(events) < 2 || events[0].Object != opening.Object || events[len(events)-1].Object != closing.Object || first == last {
+-					return 0, errors.New("UNKNOWN: incomplete observation interval")
+-				}
+-				n := 0
+-				for _, event := range events {
+-					obj, valid := event.Object.(*unstructured.Unstructured)
+-					if !valid || event.Type == watch.Error || obj.GetResourceVersion() == "" {
+-						return 0, errors.New("UNKNOWN: resource stream interrupted")
+-					}
+-					if event.Type == watch.Added && obj.GetLabels()["legion.dev/tree"] == tree {
+-						n++
+-					}
+-				}
+-				return n, nil
+-			}
+-			if n, err := starts(opening, added, removed, closing); n != 1 || err != nil {
+-				t.Fatalf("short-lived %s escaped the reader: %d %v", kind, n, err)
+-			}
+-			if _, err := starts(opening, watch.Event{Type: watch.Error}, closing); err == nil {
+-				t.Fatal("an interrupted watch passed")
+-			}
+-			if n, err := starts(opening, closing); n != 0 || err != nil {
++			end := create("watch-end", "OTHER-1", "8")
++			if n, err := observe(stream.ResultChan(), start, end); n != 0 || err != nil {
+ 				t.Fatalf("unexpected %s start for %s: %d %v", kind, tree, n, err)
+ 			}
+-			t.Logf("A04 %s client-go fake %s: short-lived start caught between empty snapshots, gap unknown, clean watch %s to %s", tree, kind, first, last)
++			t.Logf("A04 %s client-go fake %s: short-lived start caught between identical snapshots, gap unknown, clean watch %s to %s", tree, kind, start, end)
+ 		})
+ 	}
+ 	return func() {
+diff --git a/packages/daemon/internal/daemon/testdata/observe_answer_process.py b/packages/daemon/internal/daemon/testdata/observe_answer_process.py
+--- a/packages/daemon/internal/daemon/testdata/observe_answer_process.py
++++ b/packages/daemon/internal/daemon/testdata/observe_answer_process.py
+@@ -19,14 +19,19 @@
+     require(os.WIFSTOPPED(status) and os.WSTOPSIG(status)==signal.SIGTRAP, 'initial exec')
+     # Follow forks, vforks, clones and execs continuously until every child exits.
+     ptrace(0x4200, pid, 2|4|8|16|0x100000)
+-    trace, children, end = [], {pid}, None
++    trace, children, early, end = [], {pid}, set(), None
+     def read_exec(pid):
+         with open('/proc/%d/cmdline' % pid,'rb') as f:
+             args = f.read().rstrip(b'\0').split(b'\0')
+         require(bool(args[0]), 'empty exec record')
+         # Record the executable class and PID only. Never save the argument list.
+         base = os.path.basename(args[0])
+-        if b'worker-shim' in args or b'worker-launcher' in args or base in (b'tmux', b'worker-shim'):
++        if args[1:] == [b'begin-architect-delivery', os.fsencode(issue)]:
++            kind = 'begin'
++        elif len(args)==3 and args[1]==b'completed-architect-answer':
++            trace.append(('answered',int(args[2])))
++            return
++        elif b'worker-shim' in args or b'worker-launcher' in args or base in (b'tmux', b'worker-shim'):
+             kind = 'worker'
+         elif b'--mode' in args and b'rpc' in args:
+             kind = 'rpc'
+@@ -44,27 +49,46 @@
+                 end = os.waitstatus_to_exitcode(status)
+             continue
+         event, sig = status >> 16, os.WSTOPSIG(status)
++        # Linux can report a new task's initial stop before its parent's
++        # fork event. Keep that task stopped until both sides are paired.
++        if pid not in children:
++            require(sig == signal.SIGSTOP and not event and pid not in early,
++                    'unpaired stop pid=%d signal=%d event=%d' % (pid, sig, event))
++            early.add(pid)
++            continue
+         if event in (1,2,3):
+             new = ctypes.c_ulong()
+             ptrace(0x4201, pid, ctypes.byref(new))
+             children.add(new.value)
++            if new.value in early:
++                early.remove(new.value)
++                ptrace(7, new.value)
+         elif event == 4:
+             read_exec(pid)
+         elif event:
+             raise RuntimeError('UNKNOWN process event %d' % event)
+         ptrace(7, pid, 0 if event or sig==signal.SIGSTOP else sig)
++    require(not early, 'a child stop has no matching parent event')
+     require(end==0, 'traced fixture exit %s' % end)
+     return trace
+ 
+ def audit(trace):
+-    require(trace and any(k=='rpc' for k,p in trace), 'no native RPC process')
++    require(trace and trace[0][0]=='begin', 'missing delivery boundary')
++    completed = [p for k,p in trace if k=='answered']
++    rpc = {p for k,p in trace if k=='rpc'}
++    require(len(completed)==1 and completed[0] in rpc, 'missing answer RPC process: %r' % trace)
++    if rpc != set(completed):
++        raise ValueError('another RPC process started: %r' % trace)
+     if any(k=='worker' for k,p in trace):
+         raise ValueError('worker started')
+ 
+ issue = sys.argv[1]
+ # The short-lived worker double is gone by the time the positive fixture starts.
+ short = observe(['/bin/true', 'worker-shim', '--tree', issue])
+-trace = observe(sys.argv[2:])
++all_execs = observe(sys.argv[2:])
++boundaries = [i for i, (kind,_) in enumerate(all_execs) if kind == 'begin']
++require(len(boundaries)==1, 'expected one pre-submission boundary')
++trace = all_execs[boundaries[0]:]
+ try:
+     audit(trace[:1]+short+trace[1:])
+ except ValueError:

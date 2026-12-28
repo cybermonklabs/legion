@@ -1,0 +1,96 @@
+diff --git a/packages/daemon/internal/answer/BUILD.bazel b/packages/daemon/internal/answer/BUILD.bazel
+--- a/packages/daemon/internal/answer/BUILD.bazel
++++ b/packages/daemon/internal/answer/BUILD.bazel
+@@ -1,4 +1,4 @@
+-load("//bazel/go:defs.bzl", "go_library", "go_test")
++load("//bazel/go:defs.bzl", "go_library", "go_tagged_inner", "go_test")
+ 
+ go_library(
+     name = "answer",
+@@ -89,3 +89,11 @@
+         "//conditions:default": [],
+     }),
+ )
++
++# keep
++go_tagged_inner(
++    name = "answer_proof_engine_binary",
++    of = "answer_test",
++    tag = "e2e",
++    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
++)
+diff --git a/packages/daemon/internal/daemon/answer_proof_rig_test.go b/packages/daemon/internal/daemon/answer_proof_rig_test.go
+--- a/packages/daemon/internal/daemon/answer_proof_rig_test.go
++++ b/packages/daemon/internal/daemon/answer_proof_rig_test.go
+@@ -29,6 +29,7 @@
+ 	dir     string
+ 	inner   string
+ 	loop    string
++	engine  string
+ }
+ 
+ func newAnswerProof(t *testing.T, variant string) *answerProof {
+@@ -75,6 +76,9 @@
+ 	}
+ 	p.inner = locate("LEGION_TEST_ANSWER_DAEMON")
+ 	p.loop = locate("LEGION_E2E_ANSWER_PROOF_BINARY")
++	if variant != "broker" {
++		p.engine = locate("LEGION_TEST_ANSWER_ENGINE")
++	}
+ 	return p
+ }
+ 
+@@ -116,6 +120,8 @@
+ 	cmd := exec.CommandContext(ctx, binary, "-test.v", "-test.count=1", "-test.run="+pattern)
+ 	if binary == p.loop {
+ 		cmd.Dir = "../answerloop"
++	} else if binary == p.engine {
++		cmd.Dir = "../answer"
+ 	}
+ 	cmd.Env = append(os.Environ(), "BROKER_TEST_DATABASE_URL="+os.Getenv("LEGION_TEST_PG_DSN"), "LEGION_E2E_ANSWER_PROOF_BINARY="+p.loop)
+ 	data, err := cmd.CombinedOutput()
+diff --git a/packages/daemon/internal/daemon/answer_proof_test.go b/packages/daemon/internal/daemon/answer_proof_test.go
+--- a/packages/daemon/internal/daemon/answer_proof_test.go
++++ b/packages/daemon/internal/daemon/answer_proof_test.go
+@@ -29,6 +29,10 @@
+ 		"TestA8RestartAtSuccessfulPostBeforeCompletion", "TestAQuestionHandedOffTwiceAndAcrossARestartIsAnsweredOnce", "TestA8DoesNotAnswerItsOwnReplyEditResolutionOrNotice")
+ 	p.cases("A9", "one conversation admits its questions in order", p.loop,
+ 		"TestTwoQuestionsToOneConversationAreAnsweredInOrder", "TestA9SecondAnswerCannotStartWhileFirstIsHeld")
++	p.cases("A10", "scripted Anthropic Messages, OpenAI Responses and Completions contracts and refusal fallback", p.engine,
++		"TestAnswerContractOnEachAPI", "TestARefusedCallMovesTheAnswerToTheNextModelOfItsChain", "TestARefusedCallWithNoChainIsAProviderError")
++	p.cases("A12", "final tool call, malformed reply, provider failure and call bounds", p.engine,
++		"TestAnswerLastCallThatCallsAToolAndStopsIsModelCalls", "TestAnswerModelCallsBound", "TestAnswerReplyOutOfFormOnTheLastCallIsMalformed", "TestAnswerProviderFailureAfterAReplyCallOnTheLastCall")
+ 	p.cases("A14", "admission and spend are isolated by project and UTC day", p.loop,
+ 		"TestA14AnswerSpendIsIsolatedByProjectAndUTCDay", "TestA14OhMyPiAdmissionAt49AndAtOrAbove50")
+ 	p.cases("A15", "the agent's repository and role head reach the GitHub tool", p.loop,
+diff --git a/packages/daemon/internal/daemon/pause_held_role_message_test.go b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+--- a/packages/daemon/internal/daemon/pause_held_role_message_test.go
++++ b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+@@ -881,7 +881,7 @@
+ 	c := r.claim(r.token(issue, claim.RoleImplementer))
+ 	box := &outbox{pool: r.pool, records: r.records, project: r.project, dispatchProject: r.cfg.Project}
+ 	gate := newAnswerGate(r.st, func(token claim.Token) (supervise.ClaimView, bool) { return r.machine(token).View(), true })
+-	loop, err := answerloop.New(answerloop.Config{Project: r.project, Store: r.st, Gate: gate, Log: quietLogger(),
++	loop, err := answerloop.New(answerloop.Config{Project: r.project, Store: r.st, Gate: gate, Now: r.dueNow, Log: quietLogger(),
+ 		Wakes: releasedWakes{outbox: box, now: r.dueNow, log: quietLogger()},
+ 		Paused: func() bool { return r.state().Paused != nil }, PauseStopped: r.st.PauseStoppedSession})
+ 	if err != nil {
+diff --git a/packages/daemon/internal/daemon/test_parts.bzl b/packages/daemon/internal/daemon/test_parts.bzl
+--- a/packages/daemon/internal/daemon/test_parts.bzl
++++ b/packages/daemon/internal/daemon/test_parts.bzl
+@@ -76,6 +76,7 @@
+             args = ["-test.run", anchored([test]), "-test.v"],
+             data = [
+                 ":rig_binary",
++                "//packages/daemon/internal/answer:answer_proof_engine_binary",
+                 "//packages/daemon/internal/answerloop:answer_proof_binary",
+                 "//packages/daemon/internal/githubtest/cmd/ghshim",
+                 "//packages/envoy-client:dispatch_js",
+@@ -85,6 +86,7 @@
+                 "LEGION_E2E_ANSWER_PROOF_BINARY": "$(rlocationpath //packages/daemon/internal/answerloop:answer_proof_binary)",
+                 "LEGION_E2E_BROKER_CLI": "$(rlocationpath //packages/envoy-client:dispatch_js)/dispatch.js",
+                 "LEGION_TEST_ANSWER_DAEMON": "$(rlocationpath :rig_binary)",
++                "LEGION_TEST_ANSWER_ENGINE": "$(rlocationpath //packages/daemon/internal/answer:answer_proof_engine_binary)",
+                 "LEGION_TEST_DISPATCH_JS": "$(rlocationpath //packages/envoy-client:dispatch_js)/dispatch.js",
+                 "LEGION_TEST_GHSHIM": "$(rlocationpath //packages/daemon/internal/githubtest/cmd/ghshim)",
+             },

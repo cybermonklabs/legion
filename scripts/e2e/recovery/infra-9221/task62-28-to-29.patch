@@ -1,0 +1,202 @@
+diff --git a/packages/daemon/internal/daemon/answer_proof_rig_test.go b/packages/daemon/internal/daemon/answer_proof_rig_test.go
+--- a/packages/daemon/internal/daemon/answer_proof_rig_test.go
++++ b/packages/daemon/internal/daemon/answer_proof_rig_test.go
+@@ -140,12 +140,21 @@
+ 				t.Fatalf("missing or repeated architect evidence: %s", required)
+ 			}
+ 		}
++		waits := regexp.MustCompile(`task starts=([0-9]+) terminal waits=([0-9]+)`).FindAllStringSubmatch(trace, -1)
++		if len(waits) != 2 || waits[0][1] != "1" || waits[1][1] == "1" {
++			t.Fatal("missing worker control or answer descendant tree")
++		}
++		for _, pair := range waits {
++			if pair[1] != pair[2] {
++				t.Fatal("a traced task is missing its terminal wait")
++			}
++		}
+ 		lines := regexp.MustCompile(`(?m)^.*A03 comments issue=.*$`).FindAllString(trace, -1)
+ 		if len(lines) != 1 {
+ 			t.Fatal("missing or ambiguous submission and answer timestamps")
+ 		}
+ 		for _, line := range strings.Split(trace, "\n") {
+-			if strings.Contains(line, "A03 ") || strings.Contains(line, "A04 ") || strings.Contains(line, "foreign registrar") || strings.Contains(line, "negative control") {
++			if strings.Contains(line, "A03 ") || strings.Contains(line, "A04 ") || strings.Contains(line, "watch rejected silent loss") || strings.Contains(line, "foreign registrar") || strings.Contains(line, "negative control") {
+ 				t.Log(line)
+ 			}
+ 		}
+@@ -153,6 +162,9 @@
+ 	})
+ 	p.check("F/"+row, "wrong fact, nondelegated actor and duplicate answer fail the same readers", func(t *testing.T) string {
+ 		if trace == "" {
++			if p.t.Failed() {
++				t.Fatal("no successful original delivery to check")
++			}
+ 			trace = p.execute(t, p.inner, "TestStoppedArchitectAtTheBroker/"+backend)
+ 		}
+ 		const control = "negative control: wrong fact, own daemon identity and duplicate answer rejected"
+diff --git a/packages/daemon/internal/daemon/testdata/observe_answer_process.py b/packages/daemon/internal/daemon/testdata/observe_answer_process.py
+--- a/packages/daemon/internal/daemon/testdata/observe_answer_process.py
++++ b/packages/daemon/internal/daemon/testdata/observe_answer_process.py
+@@ -1,5 +1,5 @@
+ # Observe only this fixture's own child tree. No attach to existing processes.
+-import ctypes, os, signal, sys
++import ctypes, errno, os, signal, sys
+ libc = ctypes.CDLL(None, use_errno=True)
+ def ptrace(op, pid, data=0):
+     if libc.ptrace(op, pid, 0, data) == -1:
+@@ -10,6 +10,82 @@
+     if not cond:
+         raise RuntimeError('UNKNOWN process observation: ' + why)
+ 
++class Tasks:
++    # A thread can be killed while its first SIGSTOP and its parent's
++    # creation event are both pending. Account for the two wait queues
++    # separately. No exit or failed continue suffices without its pair.
++    def __init__(self, root):
++        self.live = {root}
++        self.stopped = set()
++        self.ended = set()
++        self.disappearing = set()
++        self.starts = 1
++        self.exits = 0
++
++    def created(self, pid):
++        require(pid > 0 and pid not in self.live, 'duplicate creation %d' % pid)
++        self.starts += 1
++        if pid in self.ended:
++            self.ended.remove(pid)
++            return False
++        self.live.add(pid)
++        if pid in self.stopped:
++            self.stopped.remove(pid)
++            return True
++        return False
++
++    def exited(self, pid):
++        require(pid not in self.ended, 'duplicate unpaired exit %d' % pid)
++        self.exits += 1
++        if pid in self.live:
++            self.live.remove(pid)
++            self.disappearing.discard(pid)
++        else:
++            self.stopped.discard(pid)
++            self.ended.add(pid)
++
++    def resume(self, pid, sig=0, request=ptrace):
++        require(pid in self.live and pid not in self.disappearing, 'invalid continue %d' % pid)
++        try:
++            request(7, pid, sig)
++        except ProcessLookupError as exc:
++            if exc.errno != errno.ESRCH:
++                raise
++            # PTRACE_CONT can lose a race to group exit. Only an observed
++            # terminal wait status for this exact task resolves that race.
++            self.disappearing.add(pid)
++
++    def complete(self):
++        require(not (self.live or self.stopped or self.ended or self.disappearing) and self.starts == self.exits,
++                'unpaired lifecycle: live=%r initial=%r exits=%r lost=%r' %
++                (self.live, self.stopped, self.ended, self.disappearing))
++
++def check_ordering():
++    def disappeared(*_):
++        raise ProcessLookupError(errno.ESRCH, 'task exiting')
++    tasks = Tasks(1)
++    tasks.stopped.add(2)
++    tasks.exited(2)
++    tasks.exited(1)
++    try:
++        tasks.complete()
++    except RuntimeError:
++        pass
++    else:
++        raise RuntimeError('unmatched child exit accepted')
++    require(not tasks.created(2), 'resumed an already dead child')
++    tasks.complete()
++    tasks = Tasks(1)
++    tasks.resume(1, request=disappeared)
++    try:
++        tasks.complete()
++    except RuntimeError:
++        pass
++    else:
++        raise RuntimeError('missing wait after ESRCH accepted')
++    tasks.exited(1)
++    tasks.complete()
++
+ def observe(argv):
+     child = os.fork()
+     if not child:
+@@ -19,7 +95,7 @@
+     require(os.WIFSTOPPED(status) and os.WSTOPSIG(status)==signal.SIGTRAP, 'initial exec')
+     # Follow forks, vforks, clones and execs continuously until every child exits.
+     ptrace(0x4200, pid, 2|4|8|16|0x100000)
+-    trace, children, early, end = [], {pid}, set(), None
++    trace, tasks, end = [], Tasks(pid), None
+     def read_exec(pid):
+         with open('/proc/%d/cmdline' % pid,'rb') as f:
+             args = f.read().rstrip(b'\0').split(b'\0')
+@@ -39,36 +115,34 @@
+             kind = 'other'
+         trace.append((kind,pid))
+     read_exec(pid)
+-    ptrace(7, pid)
+-    while children:
++    tasks.resume(pid)
++    while tasks.live:
+         pid, status = os.waitpid(-1, 0x40000000)
+         if not os.WIFSTOPPED(status):
+-            require(pid in children, 'exit without tracked start')
+-            children.remove(pid)
++            require(os.WIFEXITED(status) or os.WIFSIGNALED(status), 'missing terminal status %d' % pid)
++            tasks.exited(pid)
+             if pid == child:
+                 end = os.waitstatus_to_exitcode(status)
+             continue
+         event, sig = status >> 16, os.WSTOPSIG(status)
+-        # Linux can report a new task's initial stop before its parent's
+-        # fork event. Keep that task stopped until both sides are paired.
+-        if pid not in children:
+-            require(sig == signal.SIGSTOP and not event and pid not in early,
++        if pid not in tasks.live:
++            require(sig == signal.SIGSTOP and not event and pid not in tasks.stopped and pid not in tasks.ended,
+                     'unpaired stop pid=%d signal=%d event=%d' % (pid, sig, event))
+-            early.add(pid)
++            tasks.stopped.add(pid)
+             continue
++        require(pid not in tasks.disappearing, 'nonterminal stop after failed continue %d' % pid)
+         if event in (1,2,3):
+             new = ctypes.c_ulong()
+             ptrace(0x4201, pid, ctypes.byref(new))
+-            children.add(new.value)
+-            if new.value in early:
+-                early.remove(new.value)
+-                ptrace(7, new.value)
++            if tasks.created(new.value):
++                tasks.resume(new.value)
+         elif event == 4:
+             read_exec(pid)
+         elif event:
+             raise RuntimeError('UNKNOWN process event %d' % event)
+-        ptrace(7, pid, 0 if event or sig==signal.SIGSTOP else sig)
+-    require(not early, 'a child stop has no matching parent event')
++        tasks.resume(pid, 0 if event or sig==signal.SIGSTOP else sig)
++    tasks.complete()
++    print('A04 %s task starts=%d terminal waits=%d' % (issue,tasks.starts,tasks.exits),flush=True)
+     require(end==0, 'traced fixture exit %s' % end)
+     return trace
+ 
+@@ -83,6 +157,7 @@
+         raise ValueError('worker started')
+ 
+ issue = sys.argv[1]
++check_ordering()
+ # The short-lived worker double is gone by the time the positive fixture starts.
+ short = observe(['/bin/true', 'worker-shim', '--tree', issue])
+ all_execs = observe(sys.argv[2:])
+@@ -102,4 +177,5 @@
+ else:
+     raise RuntimeError('absent process watch passed')
+ audit(trace)
++print('A04 %s exec classes and PIDs: %r' % (issue,trace),flush=True)
+ print('A04 %s process execs=%d native_rpc=%d worker starts=0 all descendants exited' % (issue,len(trace),sum(k=='rpc' for k,p in trace)),flush=True)

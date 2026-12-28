@@ -1,0 +1,56 @@
+diff --git a/packages/daemon/internal/daemon/pause_held_role_message_test.go b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+--- a/packages/daemon/internal/daemon/pause_held_role_message_test.go
++++ b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+@@ -1304,3 +1304,52 @@
+ 	}
+ 	t.Log("two questions across restart: one blocked invocation, one controller notice; a second invocation received its own notice after clearance")
+ }
++
++func TestSessionWakeRecordsItsOwedNoticeBeforeDeletion(t *testing.T) {
++	r := newPauseDaemonRig(t, nil)
++	issue := r.issue(1)
++	worker := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
++	r.seed(r.root(issue, phase.Implementing), worker)
++	r.envoy.registered(worker.Token, worker.Session)
++	r.boot()
++	// Sequence advances survive rollback. Only the first marker write fails.
++	// The audit records the actual worker event and permits every deletion.
++	for _, ddl := range []string{
++		`create sequence notice_write_attempt`,
++		`create table notice_witness (kind text, recipient text, publish_key text)`,
++		`create function fail_first_marker() returns trigger language plpgsql as $$
++		begin
++			if tg_op='DELETE' then
++				if old.kind='agent_message' then
++					insert into notice_witness values ('deleted',old.first_publish->>'notice_recipient',old.first_publish->>'dedupe_key');
++				end if;
++				return old;
++			elsif tg_op='INSERT' and new.kind='worker_event' then
++				insert into notice_witness select 'event', e->>'session', null from jsonb_array_elements(new.payload->'events') e
++					where e->>'notice'='agent_message';
++			elsif tg_op='UPDATE' and new.kind='agent_message' and new.first_publish ? 'notice_recorded' and not old.first_publish ? 'notice_recorded' then
++				if nextval('notice_write_attempt')=1 then raise exception 'first marker write interrupted'; end if;
++			end if;
++			return new;
++		end $$`,
++		`create trigger first_marker before insert or delete or update of first_publish on outbox for each row execute function fail_first_marker()`,
++	} {
++		if _, err := r.pool.Exec(r.ctx, ddl); err != nil {
++			t.Fatal(err)
++		}
++	}
++	id := r.enqueue(issue, record.AgentMessage{Claim: worker.Token, Role: worker.Role, Session: worker.Session, Text: "Apply the saved decision."})
++	r.eventually("deletion of the sent row", func() bool { return r.count(`select count(*) from outbox where id=$1`, id) == 0 })
++	sent := r.envoy.sentDirect()
++	if len(sent) != 1 || sent[0].Target != worker.Session || sent[0].Key == "" {
++		t.Fatalf("expected one original direct send, got %+v", sent)
++	}
++	writes := r.count(`select case when is_called then last_value else 0 end from notice_write_attempt`)
++	deleted := r.count(`select count(*) from notice_witness where kind='deleted'`)
++	matched := r.count(`select count(*) from notice_witness where kind='deleted' and recipient=$1 and publish_key=$2`, worker.Session, sent[0].Key)
++	events := r.count(`select count(*) from notice_witness where kind='event' and recipient=$1`, worker.Session)
++	t.Logf("marker writes=%d deletes=%d marked deletes=%d worker events=%d original sends=%d recipient=%s key=%s", writes, deleted, matched, events, len(sent), worker.Session, sent[0].Key)
++	if writes != 2 || deleted != 1 || matched != 1 || events != 1 {
++		t.Fatal("the row was deleted without its owed worker notice")
++	}
++}

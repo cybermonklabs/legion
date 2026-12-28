@@ -1,0 +1,105 @@
+diff --git a/packages/daemon/internal/answer/run.go b/packages/daemon/internal/answer/run.go
+--- a/packages/daemon/internal/answer/run.go
++++ b/packages/daemon/internal/answer/run.go
+@@ -284,6 +284,9 @@
+ 	if err != nil {
+ 		return omprpc.State{}, r.broke(ctx, parent, "get_state", err)
+ 	}
++	if state.SessionID != r.req.Agent.Session {
++		return omprpc.State{}, faulted(OmpFailed, "Oh My Pi resumed session %q, not the addressed session %q", state.SessionID, r.req.Agent.Session)
++	}
+ 	return state, ending{}
+ }
+ 
+diff --git a/packages/daemon/internal/answerloop/engine_test.go b/packages/daemon/internal/answerloop/engine_test.go
+--- a/packages/daemon/internal/answerloop/engine_test.go
++++ b/packages/daemon/internal/answerloop/engine_test.go
+@@ -397,6 +397,27 @@
+ 			}
+ 			t.Logf("%s session %s: posted once at %s after %v, no wake", backend, session, post.Path, elapsed)
+ 		})
++	}
++}
++
++func TestAMislabelledConversationCannotReceiveTheQuestion(t *testing.T) {
++	e := newEngineRig(t, agentNoted, replyCall("toolu_other", "answered", "Wrong conversation"))
++	session, file := e.agentSession()
++	original := fileContent(t, file)
++	mismatched := strings.Replace(original, session, "00000000-0000-4000-8000-000000000002", 1)
++	if original == mismatched {
++		t.Fatal("the native session file did not contain its ID")
++	}
++	writeTestFile(t, file, mismatched)
++	before := len(e.endpoint.requestBodies())
++	const question = "Which conversation was addressed?"
++	e.receive(messageHandoff(session, "m-mismatch", 1, question))
++	e.drain()
++	if len(e.endpoint.requestBodies()) != before || strings.Contains(fileContent(t, file), question) {
++		t.Fatal("a question for a different session reached the model or the resumed history")
++	}
++	if q := e.only(); e.starts.Load() != 1 || q.PassReason != string(answer.OmpFailed) {
++		t.Fatalf("mislabelled session: %d starts, %s/%s", e.starts.Load(), q.State, q.PassReason)
+ 	}
+ }
+ 
+diff --git a/packages/daemon/internal/answerloop/loop_test.go b/packages/daemon/internal/answerloop/loop_test.go
+--- a/packages/daemon/internal/answerloop/loop_test.go
++++ b/packages/daemon/internal/answerloop/loop_test.go
+@@ -2229,7 +2229,7 @@
+ 	}{
+ 		{"REPLY_FORBIDDEN", http.StatusForbidden, 1, ReasonPostRefused},
+ 		{"ACTOR_SESSION_MISMATCH", http.StatusForbidden, 1, ReasonPostRefused},
+-		{"NO_ROUTE", http.StatusNotFound, 4, ReasonPostNoRoute},
++		{"NOT_FOUND", http.StatusNotFound, 4, ReasonPostNoRoute},
+ 	} {
+ 		t.Run(row.code, func(t *testing.T) {
+ 			r := newRig(t)
+@@ -2238,7 +2238,11 @@
+ 				w.Header().Set("Content-Type", "application/json")
+ 				if req.Path == "/api/v1/messages/first/reply" {
+ 					w.WriteHeader(row.status)
+-					_, _ = fmt.Fprintf(w, `{"code":%q,"error":"reply refused"}`, row.code)
++					message := "reply refused"
++					if row.status == http.StatusNotFound {
++						message = "no route for POST " + req.Path
++					}
++					_, _ = fmt.Fprintf(w, `{"code":%q,"error":%q}`, row.code, message)
+ 					return
+ 				}
+ 				w.WriteHeader(http.StatusCreated)
+diff --git a/packages/daemon/internal/answerloop/registered_architect_live_test.go b/packages/daemon/internal/answerloop/registered_architect_live_test.go
+--- a/packages/daemon/internal/answerloop/registered_architect_live_test.go
++++ b/packages/daemon/internal/answerloop/registered_architect_live_test.go
+@@ -19,7 +19,7 @@
+ // Only the parent has the fixture's signing keys. The pipe supplies its loopback proxy
+ // and the identifiers from the actual Dispatch thread after the native process exits.
+ func TestRegisteredArchitectProcess(t *testing.T) {
+-	if os.Getenv("LEGION_ANSWER_PROOF_CHILD") != "1" {
++	if os.Getenv("LEGION_E2E_ANSWER_PROOF_CHILD") != "1" {
+ 		t.Skip("run with TestStoppedArchitectAtTheBroker")
+ 	}
+ 	parent := os.NewFile(3, "native-session")
+diff --git a/packages/daemon/internal/daemon/dispatch_broker_live_test.go b/packages/daemon/internal/daemon/dispatch_broker_live_test.go
+--- a/packages/daemon/internal/daemon/dispatch_broker_live_test.go
++++ b/packages/daemon/internal/daemon/dispatch_broker_live_test.go
+@@ -2538,9 +2538,9 @@
+ // TestStoppedArchitectAtTheBroker supplies the real broker and Dispatch to the
+ // answerloop test process. Only the fixture can register the native session.
+ func TestStoppedArchitectAtTheBroker(t *testing.T) {
+-	bin := os.Getenv("LEGION_ANSWER_PROOF_BINARY")
++	bin := os.Getenv("LEGION_E2E_ANSWER_PROOF_BINARY")
+ 	if bin == "" {
+-		t.Fatal("LEGION_ANSWER_PROOF_BINARY must name the answerloop test binary built with the e2e tag")
++		t.Fatal("LEGION_E2E_ANSWER_PROOF_BINARY must name the answerloop test binary built with the e2e tag")
+ 	}
+ 	const project = ciphertest.DelegationProject
+ 	r := newDispatchBrokerRigWith(t, 15*time.Minute, func(r *dispatchBrokerRig) {
+@@ -2560,7 +2560,7 @@
+ 			defer writer.Close()
+ 			cmd := exec.CommandContext(ctx, bin, "-test.v", "-test.run=^TestRegisteredArchitectProcess$")
+ 			cmd.Dir = "../answerloop"
+-			cmd.Env = append(os.Environ(), "LEGION_ANSWER_PROOF_CHILD=1")
++			cmd.Env = append(os.Environ(), "LEGION_E2E_ANSWER_PROOF_CHILD=1")
+ 			cmd.ExtraFiles = []*os.File{writer}
+ 			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+ 			input, err := cmd.StdinPipe()

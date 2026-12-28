@@ -1,0 +1,37 @@
+diff --git a/packages/envoy/cmd/listener/api.go b/packages/envoy/cmd/listener/api.go
+--- a/packages/envoy/cmd/listener/api.go
++++ b/packages/envoy/cmd/listener/api.go
+@@ -512,6 +512,8 @@
+ 	return true
+ }
+ 
++var tryAdmission func(context.Context,contracts.Envelope)error
++
+ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
+ 	return func(w http.ResponseWriter, r *http.Request) {
+ 		record, w := beginMessageRoute(w, r, logger, sendRoute)
+@@ -854,6 +856,7 @@
+ 				return original, err
+ 			}
+ 			if body.IdempotencyKey != "" {
++				if tryAdmission!=nil && legionSessionWake(item,targetSession) {if err:=tryAdmission(ctx,item);err!=nil{return bus.StoredAck{},err}}
+ 				return d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep)
+ 			}
+ 			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
+diff --git a/packages/daemon/internal/daemon/agent_message.go b/packages/daemon/internal/daemon/agent_message.go
+--- a/packages/daemon/internal/daemon/agent_message.go
++++ b/packages/daemon/internal/daemon/agent_message.go
+@@ -129,6 +129,7 @@
+ 		}
+ 	}
+ 	if abandoned {
++		if beforeRelay!=nil && row.FirstPublish!=nil {if err:=beforeRelay(ctx,payload.Session,row.FirstPublish.DedupeKey);err!=nil{return err}}
+ 		return finish(ctx, false, 0)
+ 	}
+ 	return r.deliverHeld(ctx, row, heldMessage{token: token, role: payload.Role, session: payload.Session,
+@@ -236,3 +237,5 @@
+ 	}
+ 	return routedDecisions{outbox: r, now: r.now, log: r.log}.Pass(ctx, *decision)
+ }
++
++var beforeRelay func(context.Context,string,string)error

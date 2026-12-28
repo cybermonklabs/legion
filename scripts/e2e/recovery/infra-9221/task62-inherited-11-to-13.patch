@@ -1,0 +1,828 @@
+diff --git a/packages/daemon/ARCHITECTURE.md b/packages/daemon/ARCHITECTURE.md
+--- a/packages/daemon/ARCHITECTURE.md
++++ b/packages/daemon/ARCHITECTURE.md
+@@ -21,7 +21,9 @@
+   The broker-backed daemon uses PostgreSQL and a verified pod registration. It leaves answers off under tmux; the file exercise uses fixture registrations.
+   Controller sessions are ineligible, including direct and previously queued messages. A role handoff keeps the session selected by the listener.
+   Both the subscription and operator replay wait for conversation restoration and backfill. A failed restore leaves the delivery retryable rather than treating it as an unknown session.
+-  A pause-stopped worker's decision or unanswered delivery waits in the outbox until resume. An unexpected active tool instead sends the fault to the controller without waking the worker.
++  A session already queued before a pause keeps its previous routing. For a session stopped by the pause, the outbox holds decisions and unanswered work until resume.
++  A posted answer leaves only the decision selection and a reference to the saved exchange for the worker. The daemon sends the wake notice to the recorded session after it holds the role again.
++  An unexpected active tool sends the fault to the controller without waking the worker.
+   A pod needs the answer runner socket and a matching Oh My Pi release.
+   The daemon records a runner write before it starts and will not launch a worker on that claim without evidence of exit or explicit controller clearance.
+   A delegated reply uses the stopped session's identity; a refusal never falls back to the daemon's credentials.
+diff --git a/packages/daemon/internal/agenthistory/backfill.go b/packages/daemon/internal/agenthistory/backfill.go
+--- a/packages/daemon/internal/agenthistory/backfill.go
++++ b/packages/daemon/internal/agenthistory/backfill.go
+@@ -51,11 +51,7 @@
+ 		content, found, err := ompsessions.Read(ctx, conn, session.Path)
+ 		switch {
+ 		case err != nil:
+-			if ctx.Err() != nil {
+-				return ctx.Err()
+-			}
+-			b.skip(session.Path, fmt.Sprintf("its content could not be read: %v", err))
+-			continue
++			return fmt.Errorf("backfill conversation %s: %w", session.Path, err)
+ 		case !found:
+ 			b.skip(session.Path, "the session table no longer holds it")
+ 			continue
+@@ -80,8 +76,7 @@
+ 			if errors.Is(err, fs.ErrNotExist) && path == dir {
+ 				return filepath.SkipDir
+ 			}
+-			b.skip(path, fmt.Sprintf("it could not be listed: %v", err))
+-			return nil
++			return fmt.Errorf("list %s: %w", path, err)
+ 		}
+ 		if ctx.Err() != nil {
+ 			return ctx.Err()
+@@ -95,13 +90,11 @@
+ 			b.skip(path, subagentSession(parent))
+ 			return nil
+ 		case err != nil && !errors.Is(err, fs.ErrNotExist):
+-			b.skip(path, fmt.Sprintf("whether it is a subagent's session could not be checked: %v", err))
+-			return nil
++			return fmt.Errorf("check enclosing session of %s: %w", path, err)
+ 		}
+ 		head, err := ompsessions.DescribeFile(path, false)
+ 		if err != nil {
+-			b.skip(path, fmt.Sprintf("it could not be read: %v", err))
+-			return nil
++			return fmt.Errorf("read %s: %w", path, err)
+ 		}
+ 		role, issue, why := b.qualify(head)
+ 		if why != "" {
+@@ -110,16 +103,14 @@
+ 		}
+ 		switch source, err := fileSeanceSource(path); {
+ 		case err != nil:
+-			b.skip(path, fmt.Sprintf("it could not be read: %v", err))
+-			return nil
++			return fmt.Errorf("read %s: %w", path, err)
+ 		case source != "":
+ 			b.skip(path, seanceConsult(source))
+ 			return nil
+ 		}
+ 		whole, err := ompsessions.DescribeFile(path, true)
+ 		if err != nil {
+-			b.skip(path, fmt.Sprintf("it could not be read: %v", err))
+-			return nil
++			return fmt.Errorf("read %s: %w", path, err)
+ 		}
+ 		return b.recordOMP(ctx, path, whole, role, issue)
+ 	})
+diff --git a/packages/daemon/internal/agenthistory/backfill_test.go b/packages/daemon/internal/agenthistory/backfill_test.go
+--- a/packages/daemon/internal/agenthistory/backfill_test.go
++++ b/packages/daemon/internal/agenthistory/backfill_test.go
+@@ -370,3 +370,58 @@
+ 		t.Errorf("seanceSource of a reader that fails = %q, %v; want %v", got, err, failed)
+ 	}
+ }
++
++func TestBackfillDoesNotLoseASessionWhoseFullReadFails(t *testing.T) {
++	st, dsn := migratedStore(t)
++	ctx := t.Context()
++	admin, err := pgx.Connect(ctx, dsn)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = admin.Close(context.Background()) })
++	// The title scan reads the header. A deliberately unreadable part after
++	// that boundary makes the full-session scan fail on a different query.
++	const path = "/sessions/ses-tester.jsonl"
++	if _, err := admin.Exec(ctx, `create table public.omp_session_files (
++		path text, title text, title_source text, content text);
++		create table public.omp_session_files_parts (path text, start_offset bigint, content text);
++		insert into public.omp_session_files_parts values ('/sessions/ses-tester.jsonl', 1073741824, null)`); err != nil {
++		t.Fatal(err)
++	}
++	c := ompCases(t)[0]
++	if _, err := admin.Exec(ctx, `insert into public.omp_session_files values ($1, $2, 'auto', $3)`,
++		path, c.title, ompSession(c.id, c.title, "", c.claimed)); err != nil {
++		t.Fatal(err)
++	}
++	conn, err := ompsessions.ConnectURL(ctx, dsn)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = conn.Close(context.Background()) })
++	if listed, err := ompsessions.Titles(ctx, conn); err != nil || len(listed) != 1 || listed[0].Path != path {
++		t.Fatalf("want a successful title scan of the eligible session: %+v, %v", listed, err)
++	}
++	_, _, readErr := ompsessions.Read(ctx, conn, path)
++	if readErr == nil || !strings.Contains(strings.ToLower(readErr.Error()), "null") {
++		t.Fatalf("expected the full-session scan to reject the null part: %v", readErr)
++	}
++	b := Backfill{Project: legionProject, Store: st, Now: time.Now, Log: (&logs{}).logger()}
++	if err := b.Table(ctx, conn); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), readErr.Error()) {
++		t.Fatalf("backfill hid the failed full session read: %v", err)
++	}
++	if _, found, err := st.AgentConversation(ctx, c.id); err != nil || found {
++		t.Fatalf("unreadable history was indexed: found=%t, error=%v", found, err)
++	}
++}
++
++func TestBackfillDoesNotLoseAnUnreadableSessionFile(t *testing.T) {
++	root := t.TempDir()
++	path := filepath.Join(root, "unreadable.jsonl")
++	if err := os.Symlink(filepath.Join(root, "missing"), path); err != nil {
++		t.Fatal(err)
++	}
++	b := Backfill{Project: legionProject, Now: time.Now, Log: (&logs{}).logger()}
++	if err := b.Files(t.Context(), root); !errors.Is(err, os.ErrNotExist) || !strings.Contains(err.Error(), path) {
++		t.Fatalf("backfill ignored an unreadable session file: %v", err)
++	}
++}
+diff --git a/packages/daemon/internal/answerloop/answerloop.go b/packages/daemon/internal/answerloop/answerloop.go
+--- a/packages/daemon/internal/answerloop/answerloop.go
++++ b/packages/daemon/internal/answerloop/answerloop.go
+@@ -424,11 +424,6 @@
+ 	return env.DedupeKey, fmt.Sprintf("%s sent you, in %s, while you were stopped:\n%s", sender, where, words)
+ }
+ 
+-func answeredNote(o Origin) string {
+-	return fmt.Sprintf("\n\nThe Legion daemon already answered the question in this message for you, from your conversation, which holds the answer, "+
+-		"and posted that answer in your name in %s (%s): do not answer it again.", o.Where, o.Ref)
+-}
+-
+ func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.AgentConversation, d Origin) (dropped bool, err error) {
+ 	err = l.replyEnvoy(d.Sender).Send(ctx, notify.Message{
+ 		Target: conv.Session, SourceSession: d.Sender, Text: d.Text, InReplyTo: h.Envelope.InReplyTo,
+diff --git a/packages/daemon/internal/answerloop/question.go b/packages/daemon/internal/answerloop/question.go
+--- a/packages/daemon/internal/answerloop/question.go
++++ b/packages/daemon/internal/answerloop/question.go
+@@ -33,9 +33,9 @@
+ 	if err != nil {
+ 		return l.drop(ctx, &q, fmt.Sprintf("its recorded hand-off cannot be read: %v", err))
+ 	}
+-	}
+ 	if outsideAnswerLoop(q.Role, q.Token, h) {
+ 		return l.drop(ctx, &q, "the stored question belongs to the controller")
++	}
+ 	origin, err := ReadOrigin(h)
+ 	if err != nil {
+ 		return l.drop(ctx, &q, fmt.Sprintf("its recorded hand-off is no question: %v", err))
+@@ -360,7 +360,7 @@
+ 	return l.post(ctx, q, origin)
+ }
+ 
+-func heldDecision(q store.AnswerQuestion) (record.AgentMessageDecision, error) {
++func heldDecision(q store.AnswerQuestion, posted bool) (record.AgentMessageDecision, error) {
+ 	h, err := intake.DecodeHandoff(q.Handoff)
+ 	if err != nil {
+ 		return record.AgentMessageDecision{}, err
+@@ -372,6 +372,14 @@
+ 	decision, err := readDecision(event)
+ 	if err != nil {
+ 		return record.AgentMessageDecision{}, err
++	}
++	if posted {
++		// The resumed conversation already has the complete exchange. Only
++		// selections are separate from the person's free-form question.
++		decision.Text = "Act on the decision in your saved conversation at " + decision.Ref + ". The daemon already answered the question there."
++		if a := event.Payload.Answer; a != nil && len(a.Selected) > 0 {
++			decision.Text = "Selected: " + strings.Join(a.Selected, "; ") + "\n" + decision.Text
++		}
+ 	}
+ 	decision.Relayed = q.DecisionRelayed
+ 	return decision, nil
+@@ -545,7 +553,7 @@
+ 	// owed to the agent after the answer reached its original thread.
+ 	q.Wake = q.HoldsDecision
+ 	if q.Wake {
+-		if err := l.wakeFor(ctx, q, wakeMessage(origin)+answeredNote(origin)); err != nil {
++		if err := l.wakeFor(ctx, q, origin, "", true); err != nil {
+ 			return err
+ 		}
+ 	}
+@@ -670,21 +678,25 @@
+ 	if err != nil {
+ 		return fmt.Errorf("read the writes of the question %s, to name them to the released %s: %w", q.ID, q.Session, err)
+ 	}
+-	if err := l.wakeFor(ctx, q, wakeMessage(origin)+writesNote(writes, dispatchWrites)); err != nil {
++	if err := l.wakeFor(ctx, q, origin, writesNote(writes, dispatchWrites), false); err != nil {
+ 		return err
+ 	}
+ 	return l.move(ctx, &q, store.QuestionWoken, store.QuestionAppended)
+ }
+ 
+-func (l *Loop) wakeFor(ctx context.Context, q store.AnswerQuestion, text string) error {
+-	wake := Wake{Key: q.ID, Issue: q.Issue, Role: q.Role, Token: q.Token, Session: q.Session, Text: text}
++func (l *Loop) wakeFor(ctx context.Context, q store.AnswerQuestion, origin Origin, note string, posted bool) error {
++	wake := Wake{Key: q.ID, Issue: q.Issue, Role: q.Role, Token: q.Token, Session: q.Session}
+ 	if q.HoldsDecision {
+-		decision, err := heldDecision(q)
++		decision, err := heldDecision(q, posted)
+ 		if err != nil {
+ 			return fmt.Errorf("read the decision %s holds for its agent's wake: %w", q.ID, err)
+ 		}
+ 		wake.Decision = &decision
+-	}
++		if posted {
++			origin.Text = decision.Text
++		}
++	}
++	wake.Text = wakeMessage(origin) + note
+ 	if err := l.cfg.Wakes.Wake(ctx, wake); err != nil {
+ 		return fmt.Errorf("give the question %s to the released %s: %w", q.ID, q.Session, err)
+ 	}
+diff --git a/packages/daemon/internal/answerloop/released_test.go b/packages/daemon/internal/answerloop/released_test.go
+--- a/packages/daemon/internal/answerloop/released_test.go
++++ b/packages/daemon/internal/answerloop/released_test.go
+@@ -93,7 +93,7 @@
+ 		wake.Session != numberedImplementerSession || wake.Issue != "LEGION-9" || wake.Decision == nil || wake.Decision.ID != "dispatch:34" {
+ 		t.Fatalf("wake = %+v; want the held decision addressed to implementer-2's own claim", wake)
+ 	}
+-	if !strings.Contains(wake.Text, "already answered the question in this message") || !strings.Contains(r.rec.atWake[0], "Plum, from Selected: B") {
++	if !strings.Contains(wake.Text, "already answered the question") || !strings.Contains(r.rec.atWake[0], "Plum, from Selected: B") {
+ 		t.Fatalf("wake text = %q, posts at wake = %s; want the answer posted before its wake", wake.Text, r.rec.atWake[0])
+ 	}
+ 	if len(r.rec.decisions) != 0 || len(r.rec.passed) != 0 || len(r.listener.posts()) != 0 {
+@@ -168,8 +168,10 @@
+ 	if wake.Key != q.ID || wake.Session != "ses_tester" || wake.Issue != "LEGION-9" {
+ 		t.Fatalf("wake = %+v; want the question's own, for ses_tester on LEGION-9", wake)
+ 	}
+-	for _, want := range []string{"Selected: B\n\nUse B. Why did you test A?", "already answered the question in this message",
+-		"dispatch://LEGION-9/ask/" + askID, "do not answer it again"} {
++	if wake.Decision == nil || strings.Contains(wake.Text, "Why did you test A?") || strings.Contains(wake.Decision.Text, "Why did you test A?") {
++		t.Fatalf("answered question reached the wake a second time: %+v", wake)
++	}
++	for _, want := range []string{"Selected: B", "already answered the question", "dispatch://LEGION-9/ask/" + askID} {
+ 		if !strings.Contains(wake.Text, want) {
+ 			t.Errorf("the wake tells the agent %q; want it to hold %q", wake.Text, want)
+ 		}
+@@ -679,6 +681,12 @@
+ 			}
+ 			if wantWake {
+ 				wake := r.rec.wakes[0]
++				if tc.answered && tc.decision {
++					if wake.Decision == nil || !strings.Contains(wake.Text, "Selected: B") || !strings.Contains(wake.Text, askID) ||
++						strings.Contains(wake.Text, "Why plum?") || strings.Contains(wake.Decision.Text, "Why plum?") {
++						t.Fatalf("paused wake repeated the question or lost its decision: %+v", wake)
++					}
++				}
+ 				if wake.Token != testerToken || wake.Session != "ses_tester" || (wake.Decision != nil) != tc.decision {
+ 					t.Fatalf("wake addressed to wrong recipient: %+v", wake)
+ 				}
+diff --git a/packages/daemon/internal/daemon/BUILD.bazel b/packages/daemon/internal/daemon/BUILD.bazel
+--- a/packages/daemon/internal/daemon/BUILD.bazel
++++ b/packages/daemon/internal/daemon/BUILD.bazel
+@@ -214,6 +214,7 @@
+     deps = [
+         "//packages/daemon/internal/admit",
+         "//packages/daemon/internal/alertline",
++        "//packages/daemon/internal/answer",
+         "//packages/daemon/internal/answerloop",
+         "//packages/daemon/internal/api",
+         "//packages/daemon/internal/apifixture",
+diff --git a/packages/daemon/internal/daemon/agent_message.go b/packages/daemon/internal/daemon/agent_message.go
+--- a/packages/daemon/internal/daemon/agent_message.go
++++ b/packages/daemon/internal/daemon/agent_message.go
+@@ -11,34 +11,18 @@
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/answerloop"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
++	"github.com/sjawhar/legion/daemon/internal/dispatch"
++	"github.com/sjawhar/legion/daemon/internal/notify"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+ 	"github.com/sjawhar/legion/daemon/internal/store"
++	"github.com/sjawhar/legion/daemon/internal/wait"
+ )
+ 
+-// releasedAgentSource is the processed_events source the daemon marks a message for a released
+-// agent given under, by the message's key (answerloop.Wake.Key), in the transaction that queues
+-// its row: the mark is what gives a message once, across redeliveries and restarts.
++// The deduplication mark and the pending delivery commit together.
+ const releasedAgentSource = string(record.OutboxKindAgentMessage)
+ 
+-// releasedWakes gives a message to an agent whose claim the daemon released (answerloop.Wakes):
+-// in one transaction it marks the message given by its key and queues one agent_message row on
+-// the agent's issue (record.AgentMessage). The row names the agent's own claim, which the wake
+-// names (answerloop.Wake.Token), a numbered agent's such as `…-implementer-2` included.
+-// The outbox delivers the row as it delivers a merge-queue removal: it wakes that claim, and
+-// publishes the message to that claim's role topic once its woken session holds the role
+-// (agentMessage). A project's pause holds the row until the resume.
+-// A redelivery, and a restart's, finds the mark and queues nothing more. The outbox's records
+-// wake the outbox once the transaction commits (projectRecords). A decision the message carries
+-// (answerloop.Wake.Decision) rides on the row (record.AgentMessage.Decision), so that it reaches
+-// the architect or the controller if no session takes the message (agentMessage).
+-//
+-// The message is the agent's own: a person's decision on its ask; every other Dispatch event that
+-// reached it, asks it nothing and is no act of its own session, such as a message, comment or
+-// reply, an edit or resolution of one, or the answer to, a reply on, or the resolution or edit of
+-// an ask it follows but did not open (the answer loop's verdict wakes the agent for each); a
+-// message of a source no agent answers; a question whose reply the loop does not post; or the
+-// loop's own answer to it as an asker. So the architect and the controller are told nothing of
+-// it, and the woken agent acts on it.
++// releasedWakes keeps the target session on the outbox row through a pause,
++// a retry or a restart. The claim token alone can name a later conversation.
+ type releasedWakes struct {
+ 	outbox *outbox
+ 	now    func() time.Time
+@@ -71,27 +55,8 @@
+ 	return nil
+ }
+ 
+-// agentMessage publishes the message of an agent_message row (record.AgentMessage), one the
+-// answer loop does not answer for an agent whose claim the daemon released (releasedWakes), to
+-// the Envoy role topic of the claim the row names (record.AgentMessage.Claim), a numbered agent's
+-// included, and to nothing else. A row that names no claim, as a daemon before that field queued
+-// it, is for its role's own claim on the row's issue (record.ClaimOrOwn). The row is delivered
+-// as deliverHeld delivers a held message: that claim is woken where it is released, and the row
+-// waits on its backoff, or for the turn of a launch the wake pacing holds (parkedWait), until a
+-// session holds the role, and then publishes once. The row and not the listener keeps the
+-// message: a kept copy lives one hour from its publish, which a wake the pacing or a pause holds
+-// can outlast. A project's pause holds the row (record.pauseHolds), and the row's first attempt
+-// after the resume wakes the role with that pause's held wake (record.OutboxRow.HeldByPause).
+-//
+-// Each attempt first finishes the row undelivered, with one log line naming why, once no wake can
+-// bring the claim back: the issue is not recorded, or it has left the workflow or its tree
+-// lingers (wakeable), where a close stops the claim rather than a wake resuming it. What
+-// follows — a claim that failed or retired, the design gate, the wake and the publish — is
+-// deliverHeld's. A person's decision on the agent's ask that the row carries
+-// (record.AgentMessage.Decision) goes on, at each of those undelivered ends and before the row
+-// finishes, as the decision of an agent that is not released does (passUndelivered), for the
+-// agent's conversation the row names: no session of the claim takes the message any more, and the
+-// decision would reach nobody.
++// A pause holds this row until resume. Only the session on the row may
++// receive it. A claim that has ended uses the undelivered decision route.
+ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, payload record.AgentMessage) error {
+ 	if r.notices == nil {
+ 		return errors.New("agent message executor has no Envoy publisher")
+@@ -125,7 +90,7 @@
+ 		return finishedUndelivered("the issue has left the workflow or its tree lingers",
+ 			"status", issue.Status, "phase", issue.Phase)
+ 	}
+-	return r.deliverHeld(ctx, row, heldMessage{issue: issue, token: token, role: payload.Role,
++	return r.deliverHeld(ctx, row, heldMessage{issue: issue, token: token, role: payload.Role, session: payload.Session,
+ 		what: fmt.Sprintf("the message for the released %s of %s", payload.Role, row.Issue), message: payload.Text,
+ 		attributes: attributes,
+ 		end: func(ctx context.Context, delivered bool, _ uint64) error {
+@@ -138,8 +103,45 @@
+ 				return r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
+ 			})
+ 		},
+-		claimEnded: "outbox message for a released agent finished undelivered: the role's claim has failed or retired",
++		claimEnded: "outbox message for a released agent finished undelivered: the role's claim has failed or ended",
+ 		delivered:  "outbox message for a released agent delivered"})
++}
++
++// Checking the role holder alone leaves a race with a fresh-session retry.
++// The daemon sends its own notice directly to the recorded session. It is
++// never a delegated answer, and must not re-enter the answer loop.
++func (r *outbox) sendSessionNotice(ctx context.Context, row record.OutboxRow, m heldMessage, message string) (string, error) {
++	publisher, ok := r.notices.(answerloop.Envoy)
++	if !ok {
++		return "", errors.New("the agent message publisher cannot send to a session")
++	}
++	topic := notify.RoleTopicPrefix + string(m.token)
++	key := record.OutboxPublishKey(row.ID, row.CreatedAt)
++	if err := r.heldBack(ctx, topic, key); err != nil {
++		return "", err
++	}
++	if before, sent := r.sentBefore(ctx, row); sent {
++		return before.holder, nil
++	}
++	holder, state, err := r.notices.RoleHolder(ctx, string(m.token))
++	if err != nil {
++		return "", err
++	}
++	if holder != m.session || state != notify.StateLive {
++		return "", wait.Errorf("%s waits for %s to hold %s live, found %s", m.what, m.session, m.token, holderNamed(holder, state))
++	}
++	message, payload, key, err := r.firstPublish(ctx, row, message, message, key)
++	if err != nil {
++		return "", err
++	}
++	if err := publisher.Send(ctx, notify.Message{
++		Target: m.session, SourceSession: dispatch.DaemonSession(r.dispatchProject), Text: message,
++		IdempotencyKey: key, LiveOnly: true,
++	}); err != nil {
++		return "", err
++	}
++	r.recordRoleNotice(ctx, row, topic, message, m.session, false, payload, key, []claim.Role{m.role})
++	return m.session, nil
+ }
+ 
+ // carriedDecision is the person's decision an agent_message row carries
+diff --git a/packages/daemon/internal/daemon/merge_queue_removal.go b/packages/daemon/internal/daemon/merge_queue_removal.go
+--- a/packages/daemon/internal/daemon/merge_queue_removal.go
++++ b/packages/daemon/internal/daemon/merge_queue_removal.go
+@@ -101,6 +101,7 @@
+ 	issue      record.Issue
+ 	phase      phase.Phase
+ 	token      claim.Token
++	session    string
+ 	role       claim.Role
+ 	what       string
+ 	message    string
+@@ -125,6 +126,9 @@
+ 		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
+ 		r.releaseReviewHold(row.Issue, m.token, row.ID)
+ 		return nil
++	}
++	if m.session != "" && !held.HoldsSession(m.session) {
++		return wait.Errorf("%s is for session %s, but %s now records %s", m.what, m.session, m.token, held.Session)
+ 	}
+ 	var reviewWait error
+ 	if r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
+@@ -170,7 +174,16 @@
+ 			return err
+ 		}
+ 	}
+-	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
++	var holder string
++	var published error
++	if m.session != "" {
++		if !launch.HoldsSession(m.session) || supervise.Unregistered(launch.State) {
++			return wait.Errorf("%s waits for session %s to register", m.what, m.session)
++		}
++		holder, published = r.sendSessionNotice(ctx, row, m, m.message)
++	} else {
++		holder, published = r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), m.message, m.message, record.OutboxPublishKey(row.ID, row.CreatedAt), m.role)
++	}
+ 	switch {
+ 	case published == nil && holder != "" && launch.Session != "" && !launch.HoldsSession(holder):
+ 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
+diff --git a/packages/daemon/internal/daemon/pause.go b/packages/daemon/internal/daemon/pause.go
+--- a/packages/daemon/internal/daemon/pause.go
++++ b/packages/daemon/internal/daemon/pause.go
+@@ -426,7 +426,7 @@
+ }
+ 
+ func pausable(c supervise.Claim) bool {
+-	return !c.Gone() && !claim.IsController(c.Role, c.Issue, c.Tree)
++	return !c.RunsNothing() && !claim.IsController(c.Role, c.Issue, c.Tree)
+ }
+ 
+ func stopTokens(stops []store.PauseStopClaim) []string {
+diff --git a/packages/daemon/internal/daemon/pause_held_role_message_test.go b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+--- a/packages/daemon/internal/daemon/pause_held_role_message_test.go
++++ b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+@@ -2,17 +2,25 @@
+ 
+ import (
+ 	"context"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"slices"
+ 	"strings"
+ 	"testing"
+ 	"time"
+ 
++	"github.com/sjawhar/legion/daemon/internal/answer"
+ 	"github.com/sjawhar/legion/daemon/internal/answerloop"
+ 	"github.com/sjawhar/legion/daemon/internal/api"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/config"
++	"github.com/sjawhar/legion/daemon/internal/dispatch"
+ 	"github.com/sjawhar/legion/daemon/internal/intake"
+ 	"github.com/sjawhar/legion/daemon/internal/phase"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
++	"github.com/sjawhar/legion/daemon/internal/runtime"
+ 	"github.com/sjawhar/legion/daemon/internal/store"
+ 	"github.com/sjawhar/legion/daemon/internal/supervise"
+ 	"github.com/sjawhar/legion/daemon/internal/testwait"
+@@ -407,10 +415,16 @@
+ }
+ 
+ func TestPausedAnswerWakeStaysWithTheStoppedSessionUntilResume(t *testing.T) {
+-	r := newPauseDaemonRig(t, nil)
+-	issue := r.issue(1)
+-	worker := r.token(issue, claim.RoleImplementer)
+-	active := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
++	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
++		t.Run(string(role), func(t *testing.T) { pausedAnswerWake(t, role) })
++	}
++}
++
++func pausedAnswerWake(t *testing.T, role claim.Role) {
++	r := newPauseDaemonRig(t, nil)
++	issue := r.issue(1)
++	worker := r.token(issue, role)
++	active := r.running(issue, role, supervise.StateIdle)
+ 	r.seed(r.root(issue, phase.Implementing), active)
+ 	r.envoy.gone(worker)
+ 	trace := r.traced()
+@@ -424,39 +438,186 @@
+ 	}
+ 	check(active.Session, false)
+ 	r.pauseProject()
+-	stopped := r.awaitState(worker, supervise.StateQueued, "the pause stops the running implementer")
++	stopped := r.awaitState(worker, supervise.StateSuspended, "the pause stops the running agent")
+ 	if stopped.ProjectReleased() || stopped.Session != active.Session {
+ 		t.Fatalf("want a pause stop of %s, not a release or replacement: %+v", active.Session, stopped)
+ 	}
+ 	check(stopped.Session, true)
+ 	check("older-session", false)
+ 	before := len(r.rt.launchesOf(worker))
+-	wakes := releasedWakes{outbox: &outbox{pool: r.pool, records: r.records}, now: r.dueNow, log: quietLogger()}
+-	wake := answerloop.Wake{Issue: issue, Role: stopped.Role, Token: worker, Session: stopped.Session,
+-		Key: "pause-stopped-delivery", Text: "The question still needs the worker."}
++	stamp := r.clock.Now().UTC()
++	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{
++		Session: stopped.Session, Project: r.project, Issue: issue, Role: role, Token: worker,
++		Harness: runtime.BackendOmp, Location: stopped.SessionFile, StartedAt: stamp, RecordedAt: stamp,
++	}); err != nil {
++		t.Fatal(err)
++	}
++	gate := newAnswerGate(nil, func(token claim.Token) (supervise.ClaimView, bool) {
++		return r.machine(token).View(), true
++	})
++	box := &outbox{pool: r.pool, records: r.records, project: r.project, dispatchProject: r.cfg.Project}
++	cfg := answerloop.Config{
++		Project: r.project, Store: r.st, Gate: gate, Now: r.dueNow, Log: quietLogger(),
++		Paused: func() bool { return r.state().Paused != nil }, PauseStopped: r.st.PauseStoppedSession,
++		Wakes:     releasedWakes{outbox: box, now: r.dueNow, log: quietLogger()},
++		Decisions: routedDecisions{outbox: box, now: r.dueNow, log: quietLogger()},
++	}
++	want := "The check completed while you were stopped."
++	topic := "notifications.role." + string(worker)
++	h := intake.Handoff{Project: r.project, OriginalTopic: topic, TargetSession: stopped.Session, RoleToken: string(worker),
++		Envelope: intake.HandoffEnvelope{Source: "github", EventID: "check-completed", DedupeKey: "check-key", Topic: topic, Payload: want}}
++	posted := make(chan string, 2)
++	if role == claim.RoleArchitect {
++		want = "Selected: B"
++		h.Envelope.Source, h.Envelope.EventID, h.Envelope.DedupeKey = "dispatch", "dispatch-34", "dispatch-34"
++		h.Envelope.Payload = fmt.Sprintf(`{"id":34,"type":"ask.answered","issue_key":%q,"actor":{"kind":"user","id":"person@example.com"},
++			"payload":{"id":"pause-decision","kind":"question","issue_key":%q,"answer":{"selected":["B"],"text":"Use B. Why not A?"}}}`, issue, issue)
++		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
++			w.Header().Set("Content-Type", "application/json")
++			switch {
++			case req.Method == http.MethodGet && req.URL.Path == "/api/v1/asks/pause-decision":
++				_, _ = fmt.Fprintf(w, `{"ask":{"id":"pause-decision","issue_key":%q,"author":{"kind":"session","id":%q}},"replies":[]}`, issue, stopped.Session)
++			case req.Method == http.MethodPost && req.URL.Path == "/api/v1/issues/"+issue+"/comments":
++				var post struct {
++					Actor dispatch.Actor `json:"actor"`
++					AskID string         `json:"ask_id"`
++					Body  string         `json:"body"`
++				}
++				if err := json.NewDecoder(req.Body).Decode(&post); err != nil || post.AskID != "pause-decision" || post.Actor.Kind != "session" || post.Actor.ID != stopped.Session {
++					t.Errorf("wrong reply on the paused ask: %+v, %v", post, err)
++				}
++				posted <- post.Body
++				w.WriteHeader(http.StatusCreated)
++			default:
++				t.Errorf("unexpected request %s %s", req.Method, req.URL.Path)
++				w.WriteHeader(http.StatusBadRequest)
++			}
++		}))
++		t.Cleanup(server.Close)
++		cfg.Dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), server.Client().Transport)
++	}
++	loop, err := answerloop.New(cfg)
++	if err != nil {
++		t.Fatal(err)
++	}
++	raw, err := json.Marshal(h)
++	if err != nil {
++		t.Fatal(err)
++	}
+ 	for range 2 {
+-		if err := wakes.Wake(r.ctx, wake); err != nil {
++		if dropped, err := loop.Receive(r.ctx, h, raw); dropped || err != nil {
++			t.Fatalf("original delivery or retry lost: dropped=%t err=%v", dropped, err)
++		}
++	}
++	if role == claim.RoleArchitect {
++		open, err := r.st.OpenQuestions(r.ctx, r.project)
++		if err != nil || len(open) != 1 || !open[0].HoldsDecision || open[0].Session != stopped.Session {
++			t.Fatalf("want one mixed decision in the stopped session: %+v, %v", open, err)
++		}
++		// Resume at the durable boundary after the model appended its answer.
++		q := open[0]
++		q.State, q.ReplyKind, q.ReplyText = store.QuestionAppended, string(answer.Answered), "A failed the checks."
++		if err := r.st.UpdateQuestion(r.ctx, q, store.QuestionReceived); err != nil {
+ 			t.Fatal(err)
++		}
++		ctx, stop := context.WithCancel(r.ctx)
++		done := make(chan struct{})
++		go func() { defer close(done); loop.Run(ctx) }()
++		t.Cleanup(func() { stop(); <-done })
++		r.eventually("the answer posted to the original ask before the resume", func() bool {
++			stored, found, err := r.st.Question(r.ctx, q.ID)
++			return err == nil && found && stored.State == store.QuestionPosted
++		})
++		if len(posted) != 1 || !strings.HasPrefix(<-posted, q.ReplyText) {
++			t.Fatal("the mixed decision's answer did not post once before resume")
+ 		}
+ 	}
+ 	r.awaitLanePass(trace, issue, record.OutboxKindAgentMessage)
+ 	const rows = `select count(*) from outbox where issue = $1 and kind = 'agent_message'`
+-	if n := r.count(rows, issue); n != 1 || len(r.envoy.publishedTo(worker)) != 0 || len(r.rt.launchesOf(worker)) != before {
++	if n := r.count(rows, issue); n != 1 || len(r.envoy.publishedTo(worker)) != 0 || len(r.envoy.sentDirect()) != 0 || len(r.rt.launchesOf(worker)) != before {
+ 		t.Fatalf("wake not held once during the pause: rows=%d published=%d launches=%d", n, len(r.envoy.publishedTo(worker)), len(r.rt.launchesOf(worker))-before)
+ 	}
++	var row int64
++	var created time.Time
++	if err := r.pool.QueryRow(r.ctx, `select id, created_at from outbox where issue = $1 and kind = 'agent_message'`, issue).Scan(&row, &created); err != nil {
++		t.Fatal(err)
++	}
++	key := record.OutboxPublishKey(row, created)
++	// A resumed architect also receives a catch-up notice from the workflow.
++	// Look for the held row itself and any copy of its payload on the role.
++	publishedToRole := func() bool {
++		return slices.ContainsFunc(r.envoy.publishedTo(worker), func(p pauseEnvoyPublish) bool {
++			return p.key == key || strings.Contains(p.message, want) || strings.Contains(p.message, "pause-decision") || strings.Contains(p.message, "Why not A?")
++		})
++	}
+ 	r.resumeProject()
+ 	check(stopped.Session, false)
+-	r.applyFact("listener", "paused-answer-wake", intake.ListenerWake{Kind: intake.ListenerWakeRole,
+-		Role: string(worker), At: r.clock.Now(), Report: "held delivery to the stopped agent"})
+ 	r.awaitLaunch(worker, before+1)
+ 	r.ready(worker)
+-	r.envoy.hold(worker)
+-	r.eventually("the queued wake delivered exactly once after resume", func() bool {
+-		return len(r.envoy.publishedTo(worker)) > 0 && r.count(rows, issue) == 0
++	if got := r.claim(worker).Session; got != stopped.Session {
++		t.Fatalf("resume replaced %s with %s", stopped.Session, got)
++	}
++	r.envoy.registered(worker, "different-holder")
++	r.makeDue(record.OutboxKindAgentMessage, issue)
++	r.awaitLanePass(trace, issue, record.OutboxKindAgentMessage)
++	if publishedToRole() || len(r.envoy.sentDirect()) != 0 || r.count(rows, issue) != 1 {
++		t.Fatal("the daemon sent a held message before its original session held the role")
++	}
++	r.envoy.registered(worker, stopped.Session)
++	r.makeDue(record.OutboxKindAgentMessage, issue)
++	r.eventually("the held delivery to finish after the role registers", func() bool {
++		return r.count(rows, issue) == 0
+ 	})
+ 	r.settled(worker)
+-	if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != wake.Text || len(r.rt.launchesOf(worker)) != before+1 {
+-		t.Fatalf("wake on resume: deliveries=%+v, launches=%d", sent, len(r.rt.launchesOf(worker))-before)
++	sent := r.envoy.sentDirect()
++	if len(sent) != 1 || sent[0].Target != stopped.Session || strings.Count(sent[0].Text, want) != 1 || sent[0].Key != key ||
++		sent[0].Source != "legion-daemon:"+r.cfg.Project || sent[0].Handoff == nil || *sent[0].Handoff ||
++		publishedToRole() || len(r.rt.launchesOf(worker)) != before+1 {
++		t.Fatalf("resume did not address the original session exactly once: direct=%+v role=%+v", sent, r.envoy.publishedTo(worker))
++	}
++	if role == claim.RoleArchitect && (!strings.Contains(sent[0].Text, "pause-decision") || strings.Contains(sent[0].Text, "Why not A?") || len(posted) != 0) {
++		t.Fatalf("resume lost the decision or repeated the answered question: %+v", sent)
++	}
++	t.Logf("resume delivered once to %s from %s: %s", sent[0].Target, sent[0].Source, sent[0].Text)
++}
++
++func TestPauseCatchUpDoesNotTakeAnAlreadyQueuedSession(t *testing.T) {
++	r := newPauseDaemonRig(t, nil)
++	issue := r.issue(1)
++	prior := r.running(issue, claim.RoleArchitect, supervise.StateQueued)
++	prior.Locator = nil
++	r.seed(r.root(issue, phase.Implementing), prior, r.running(issue, claim.RoleImplementer, supervise.StateIdle))
++	r.boot()
++	if c := r.claim(prior.Token); c.State != supervise.StateQueued || c.Session != prior.Session || c.Locator != nil {
++		t.Fatalf("need an already queued supervised session before the pause: %+v", c)
++	}
++	held := r.pauseProject()
++	r.awaitState(r.token(issue, claim.RoleImplementer), supervise.StateSuspended, "a running peer stops for this pause")
++	if n := r.count(`select count(*) from claims where token = $1 and not retired and session = $2`, string(prior.Token), prior.Session); n != 1 {
++		t.Fatalf("expected the original non-over queued claim, got %d", n)
++	}
++	stopped, err := r.st.PauseStoppedSession(r.ctx, prior.Token, prior.Session)
++	if n := r.count(`select count(*) from project_pause_stops where pause_id = $1 and claim = $2`, held.ID, string(prior.Token)); n != 0 || err != nil || stopped {
++		t.Fatalf("catch-up claimed an already queued session: stops=%d paused=%t err=%v", n, stopped, err)
++	}
++}
++
++func TestAnOldWakeNeverReachesTheReplacementSession(t *testing.T) {
++	r := newPauseDaemonRig(t, nil)
++	issue := r.issue(1)
++	current := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
++	current.Session = "replacement-session"
++	r.seed(r.root(issue, phase.Implementing), current)
++	r.envoy.registered(current.Token, current.Session)
++	r.boot()
++	if got := r.claim(current.Token).Session; got != current.Session {
++		t.Fatalf("want the replacement registered before the row runs: %s", got)
++	}
++	id := r.enqueue(issue, record.AgentMessage{Claim: current.Token, Role: current.Role, Session: "earlier-session", Text: "Only for the earlier session."})
++	attempts := heldRowAttempts(t, r, id)
++	r.eventually("the outbox to try the old session's wake", func() bool { return attempts() != 0 })
++	if got := attempts(); got < 1 || len(r.envoy.publishedTo(current.Token)) != 0 || len(r.envoy.sentDirect()) != 0 {
++		t.Fatalf("the replacement took the old session's wake: attempts=%d role=%+v direct=%+v", got, r.envoy.publishedTo(current.Token), r.envoy.sentDirect())
+ 	}
+ }
+ 
+diff --git a/packages/daemon/internal/daemon/pause_rig_test.go b/packages/daemon/internal/daemon/pause_rig_test.go
+--- a/packages/daemon/internal/daemon/pause_rig_test.go
++++ b/packages/daemon/internal/daemon/pause_rig_test.go
+@@ -328,11 +328,37 @@
+ 	held       map[string]bool
+ 	goneTopics map[string]bool
+ 	sent       []pauseEnvoyPublish
++	direct     []pauseDirectSend
++	holder     map[string]string
++}
++
++type pauseDirectSend struct {
++	Target  string `json:"target_session"`
++	Source  string `json:"source_session"`
++	Text    string `json:"message"`
++	Key     string `json:"idempotency_key"`
++	Handoff *bool  `json:"handoff"`
++}
++
++func (e *pauseEnvoy) sentDirect() []pauseDirectSend {
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	return slices.Clone(e.direct)
++}
++
++func (e *pauseEnvoy) registered(token claim.Token, session string) {
++	e.mu.Lock()
++	defer e.mu.Unlock()
++	if e.holder == nil {
++		e.holder = make(map[string]string)
++	}
++	e.holder[string(token)] = session
++	e.held[notify.RoleTopicPrefix+string(token)] = true
+ }
+ 
+ type pauseEnvoyPublish struct {
+-	topic, message string
+-	at             time.Time
++	topic, message, key string
++	at                  time.Time
+ }
+ 
+ func newPauseEnvoy(t *testing.T, clock *waveClock) *pauseEnvoy {
+@@ -347,10 +373,30 @@
+ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
+ 	w.Header().Set("Content-Type", "application/json")
+ 	switch {
++	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/"):
++		e.mu.Lock()
++		defer e.mu.Unlock()
++		if holder := e.holder[strings.TrimPrefix(r.URL.Path, "/v1/roles/")]; holder != "" {
++			_, _ = fmt.Fprintf(w, `{"holder":%q,"holder_state":"live"}`, holder)
++			return
++		}
++		w.WriteHeader(http.StatusNotFound)
++		_, _ = io.WriteString(w, `{"error":"no holder","reason":"unclaimed"}`)
++	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
++		var body pauseDirectSend
++		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
++			w.WriteHeader(http.StatusBadRequest)
++			return
++		}
++		e.mu.Lock()
++		defer e.mu.Unlock()
++		e.direct = append(e.direct, body)
++		_, _ = io.WriteString(w, `{}`)
+ 	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
+ 		var body struct {
+ 			Topic   string `json:"topic"`
+ 			Message string `json:"message"`
++			Key     string `json:"dedupe_key"`
+ 		}
+ 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+ 			w.WriteHeader(http.StatusBadRequest)
+@@ -368,8 +414,8 @@
+ 			_, _ = fmt.Fprintf(w, `{"error":"the role's holder is not live","reason":"holder_lapsed","holder":"a-stopped-session","holder_state":%q}`, state)
+ 			return
+ 		}
+-		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, at: e.clock.Now()})
+-		_, _ = io.WriteString(w, `{}`)
++		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, key: body.Key, at: e.clock.Now()})
++		_, _ = fmt.Fprintf(w, `{"holder":%q}`, e.holder[strings.TrimPrefix(body.Topic, notify.RoleTopicPrefix)])
+ 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
+ 		_, _ = io.WriteString(w, `{"deleted":true}`)
+ 	default:
+diff --git a/packages/daemon/internal/store/pause.go b/packages/daemon/internal/store/pause.go
+--- a/packages/daemon/internal/store/pause.go
++++ b/packages/daemon/internal/store/pause.go
+@@ -475,7 +475,7 @@
+ 		return nil, err
+ 	}
+ 	rows, err := tx.Query(ctx, `select token, tree, issue, role, generation from claims
+-		where project = $1 and not retired and state <> all($2) order by token`, project, goneStates())
++		where project = $1 and not retired and state <> all($2) order by token`, project, runsNothingStates())
+ 	if err != nil {
+ 		return nil, fmt.Errorf("read the live claims of %s: %w", project, err)
+ 	}
+diff --git a/packages/daemon/internal/store/pause_stops.go b/packages/daemon/internal/store/pause_stops.go
+--- a/packages/daemon/internal/store/pause_stops.go
++++ b/packages/daemon/internal/store/pause_stops.go
+@@ -392,7 +392,7 @@
+ }
+ 
+ // PauseStoppedSession checks the addressed session, not any older session of
+-// a claim or a claim already stopped before this pause. The queue transition
++// a claim or a claim already stopped before this pause. The suspension
+ // and the outbox's stop acknowledgement are distinct commits.
+ func (s *Store) PauseStoppedSession(ctx context.Context, token claim.Token, session string) (bool, error) {
+ 	return ReadOnly(ctx, s.pool, "identify a pause-stopped conversation", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+@@ -401,7 +401,7 @@
+ 			select 1 from claims c
+ 			join project_pause_stops s on s.claim = c.token
+ 			join project_pauses p on p.id = s.pause_id
+-			where c.token = $1 and c.session = $2 and c.state = 'queued' and c.locator is null
++			where c.token = $1 and c.session = $2 and c.state = 'suspended' and c.locator is null
+ 			and p.ended_at is null and (s.ended_at is null or s.ended_as = 'stopped')
+ 		)`, string(token), session).Scan(&held)
+ 		return held, err

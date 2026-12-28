@@ -1,0 +1,378 @@
+diff --git a/packages/daemon/internal/answerloop/registered_architect_live_test.go b/packages/daemon/internal/answerloop/registered_architect_live_test.go
+--- a/packages/daemon/internal/answerloop/registered_architect_live_test.go
++++ b/packages/daemon/internal/answerloop/registered_architect_live_test.go
+@@ -3,7 +3,9 @@
+ package answerloop
+ 
+ import (
++	"context"
+ 	"encoding/json"
++	"errors"
+ 	"os"
+ 	"os/exec"
+ 	"strconv"
+@@ -14,13 +16,14 @@
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+ 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
++	"github.com/sjawhar/legion/daemon/internal/store"
+ 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+ )
+ 
+ // TestRegisteredArchitectProcess runs as the child of TestStoppedArchitectAtTheBroker.
+ // Only the parent has the fixture's signing keys. The pipe supplies its loopback proxy
+ // and the identifiers from the actual Dispatch thread after the native process exits.
+-func TestRegisteredArchitectProcess(t *testing.T) {
++func TestRegisteredPausedArchitectProcess(t *testing.T) {
+ 	if os.Getenv("LEGION_E2E_ANSWER_PROOF_CHILD") != "1" {
+ 		t.Skip("run with TestStoppedArchitectAtTheBroker")
+ 	}
+@@ -42,7 +45,54 @@
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+-	session, _ := e.agentSessionFor("architect", e.cfg.Project, seed.Issue, claim.RoleArchitect, token)
++	session, file := e.agentSessionFor("architect", e.cfg.Project, seed.Issue, claim.RoleArchitect, token)
++	// Have the pre-witness supervisor end this exact native session with a
++	// pause already pending. Only this test's scratch database crosses over.
++	writer := exec.CommandContext(t.Context(), os.Getenv("LEGION_TEST_PREVIOUS_SUPERVISOR"), "-test.v", "-test.run=^TestPauseAcrossSupervisorUpgrade$")
++	writer.Dir = "../daemon"
++	writer.Env = append(os.Environ(), "LEGION_TEST_PAUSE_WRITER=1")
++	seedData, err := json.Marshal(map[string]string{"Project": seed.Project, "Database": e.st.Pool().Config().ConnString(), "Issue": seed.Issue, "Session": session, "SessionFile": file})
++	if err != nil { t.Fatal(err) }
++	writer.Stdin = strings.NewReader(string(seedData))
++	writer.Stdout, writer.Stderr = os.Stdout, os.Stderr
++	if err := writer.Run(); err != nil { t.Fatal(err) }
++	if on, err := e.st.PauseStoppedSession(t.Context(), token, session+"-other"); on || err != nil {
++		t.Fatalf("unselected session marked paused: %v %v", on, err)
++	}
++	pauseState := func(ctx context.Context, who claim.Token, id string) (bool,error) {
++		on, err := e.st.PauseStoppedSession(ctx, who, id)
++		if id != session || who != token || on || !errors.Is(err,store.ErrPauseCauseUnknown) {
++			t.Fatalf("expected unresolved legacy cause for %s session %s: %v %v", who, id, on, err)
++		}
++		return on, err
++	}
++	pauseState(t.Context(), token, session)
++	reads := 0
++	e.cfg.Paused = func() bool { return true }
++	e.cfg.PauseStopped = func(ctx context.Context, who claim.Token, id string) (bool,error) {
++		reads++
++		return pauseState(ctx, who, id)
++	}
++	t.Logf("verified unselected control and ambiguous legacy SQL row before submission: %s %s", seed.Issue,session)
++	// Start the production outbox under the new daemon before submission.
++	bridge := exec.CommandContext(t.Context(),os.Getenv("LEGION_TEST_CURRENT_PAUSE"),"-test.v","-test.run=^TestRegisteredPauseBridge$")
++	bridge.Env=append(os.Environ(),"LEGION_PAUSE_BRIDGE=1")
++	bridge.Dir="../daemon"
++	bridge.Stdout,bridge.Stderr=os.Stdout,os.Stderr
++	replies,sendReplies,err:=os.Pipe()
++	if err!=nil {t.Fatal(err)}
++	defer replies.Close()
++	defer sendReplies.Close()
++	bridge.ExtraFiles=[]*os.File{sendReplies}
++	requestPipe,err:=bridge.StdinPipe()
++	if err!=nil {t.Fatal(err)}
++	if err:=bridge.Start();err!=nil{t.Fatal(err)}
++	sendReplies.Close()
++	defer func(){requestPipe.Close();if bridge.ProcessState==nil{_ = bridge.Wait()}}()
++	requests,responses:=json.NewEncoder(requestPipe),json.NewDecoder(replies)
++	if err:=requests.Encode(json.RawMessage(seedData));err!=nil{t.Fatal(err)}
++	var response string
++	if err:=responses.Decode(&response);err!=nil||response!="paused"{t.Fatalf("no paused daemon: %v",err)}
+ 	// The observer must see this boundary before the parent can submit the
+ 	// question. Native setup above launches its own RPC processes.
+ 	if err := exec.CommandContext(t.Context(), "/bin/true", "begin-architect-delivery", seed.Issue).Run(); err != nil {
+@@ -62,6 +112,8 @@
+ 	e.cfg.ReplyDispatch = func(id string) Dispatch {
+ 		return dispatch.New(turn.Address, dispatchtest.Contract, dispatch.BearerTransport("fixture-write-"+id, nil))
+ 	}
++	forward:=&bridgeWakes{requests:requests,responses:responses,comment:turn.Comment,body:turn.Body,person:turn.Person}
++	e.cfg.Wakes=forward
+ 	e.restart()
+ 	caller := person
+ 	caller.ID = turn.Person
+@@ -74,6 +126,110 @@
+ 	e.beforeStart = func(cmd *exec.Cmd) { child = cmd }
+ 	before := len(e.endpoint.requestBodies())
+ 	e.receive(h)
++	beforeRestart := e.only()
++	if beforeRestart.State != store.QuestionReceived || !beforeRestart.Wake || beforeRestart.Session != session || e.starts.Load() != 0 {
++		t.Fatal("the legacy question did not persist before the worker ran")
++	}
++	if !beforeRestart.HoldsDecision {t.Fatal("the person's reply was not held")}
++	forward.question=beforeRestart.ID
++	e.restart()
++	e.drain()
++	e.restart()
++	e.receive(h)
++	e.drain()
++	if child == nil || child.ProcessState == nil {
++		t.Fatal("the answer did not leave child exit evidence")
++	}
++	t.Logf("A04 %s answer child pid=%d exit=%s", seed.Issue, child.ProcessState.Pid(), child.ProcessState.String())
++	if err := exec.CommandContext(t.Context(), "/bin/true", "completed-architect-answer", strconv.Itoa(child.ProcessState.Pid())).Run(); err != nil {
++		t.Fatal(err)
++	}
++	calls, q := e.endpoint.requestBodies()[before:], e.only()
++	pauseState(t.Context(), token, session)
++	if reads != 2 || beforeRestart.ID != q.ID { t.Fatalf("legacy replay mismatch reads=%d", reads) }
++	t.Logf("legacy completion store=%s issue=%s session=%s question=%s state=%s pause reads=%d answer starts=%d held requests=%d", seed.Store, seed.Issue, session, q.ID, q.State, reads, e.starts.Load(),forward.calls)
++	if forward.calls!=1 || !q.HoldsDecision || len(e.rec.passed)!=0 || len(e.rec.decisions)!=0 {t.Fatalf("wrong held decision count=%d, passes=%d decisions=%d",forward.calls,len(e.rec.passed),len(e.rec.decisions))}
++	if q.State != "posted" || q.Session != session || e.starts.Load() != 1 || len(e.rec.wakes) != 0 || len(calls) != 1 ||
++		!strings.Contains(calls[0], "The release answer belongs only to this architect: FACT-architect.") || !strings.Contains(calls[0], turn.Body) {
++		t.Fatalf("registered architect: state=%s, reason=%s, actor=%s, starts=%d, wakes=%d, calls=%d", q.State, q.PassReason, q.Session, e.starts.Load(), len(e.rec.wakes), len(calls))
++	}
++	if err:=requests.Encode("posted");err!=nil{t.Fatal(err)}
++	if err:=responses.Decode(&response);err!=nil||response!="delivered"{t.Fatalf("no delivery proof: %v",err)}
++	if err:=bridge.Wait();err!=nil{t.Fatal(err)}
++	t.Logf("A25 %s completion ask=%s person-comment=%s session=%s bridge requests=%d",seed.Issue,turn.Ask,turn.Comment,session,forward.calls)
++}
++
++type bridgeWakes struct {
++	requests *json.Encoder
++	responses *json.Decoder
++	comment,body,person,question string
++	calls int
++}
++
++func (b *bridgeWakes) Wake(_ context.Context, w Wake) error {
++	b.calls++
++	if b.calls!=1 { return errors.New("duplicate native wake") }
++	if err:=b.requests.Encode(struct{Question,Comment,Body,Person string;Wake Wake}{b.question,b.comment,b.body,b.person,w});err!=nil{return err}
++	var got string
++	if err:=b.responses.Decode(&got);err!=nil{return err}
++	if got!="recorded" {return errors.New("wake was not durably held")}
++	return nil
++}
++
++func TestRegisteredArchitectProcess(t *testing.T) {
++	if os.Getenv("LEGION_E2E_ANSWER_PROOF_CHILD") != "1" {
++		t.Skip("run with TestStoppedArchitectAtTheBroker")
++	}
++	parent := os.NewFile(3, "native-session")
++	defer parent.Close()
++	input := json.NewDecoder(os.Stdin)
++	var seed struct{ Project, Issue, Store string }
++	if err := input.Decode(&seed); err != nil {
++		t.Fatal(err)
++	}
++	const text = "It was FACT-architect."
++	noted := anthropicEvents("end_turn", 10, 5, map[string]any{"type": "text", "text": "Noted."})
++	e := newEngineRig(t, noted, replyCall("toolu_answer", "answered", text))
++	e.cfg.Project = strings.ToLower(seed.Project)
++	if seed.Store == "postgres" {
++		_, e.cfg.Answers.ConversationStore.DSNFile = testdb.DSNFile(t, "legion_registered_architect")
++	}
++	token, err := claim.NewToken(e.cfg.Project, seed.Issue, claim.RoleArchitect)
++	if err != nil {
++		t.Fatal(err)
++	}
++	session, _ := e.agentSessionFor("architect", e.cfg.Project, seed.Issue, claim.RoleArchitect, token)
++	// The observer must see this boundary before the parent can submit the
++	// question. Native setup above launches its own RPC processes.
++	if err := exec.CommandContext(t.Context(), "/bin/true", "begin-architect-delivery", seed.Issue).Run(); err != nil {
++		t.Fatal(err)
++	}
++	if err := json.NewEncoder(parent).Encode(session); err != nil {
++		t.Fatal(err)
++	}
++	var turn struct{ Address, Ask, Comment, Person, Body string }
++	if err := input.Decode(&turn); err != nil || !strings.HasPrefix(turn.Address, "http://127.0.0.1:") {
++		t.Fatalf("expected the local fixture's address: %v", err)
++	}
++	e.cfg.Issues = issuesFunc(func(string) IssueFacts {
++		return IssueFacts{Recorded: true, DispatchStatus: "done", Phase: "done", Repository: ghrepo.MustParse("acme/widgets")}
++	})
++	e.cfg.Dispatch = dispatch.New(turn.Address, dispatchtest.Contract, dispatch.BearerTransport("fixture-reads", nil))
++	e.cfg.ReplyDispatch = func(id string) Dispatch {
++		return dispatch.New(turn.Address, dispatchtest.Contract, dispatch.BearerTransport("fixture-write-"+id, nil))
++	}
++	e.restart()
++	caller := person
++	caller.ID = turn.Person
++	h := dispatchHandoff(session, bare("comment.created", caller, &seed.Issue,
++		map[string]any{"id": turn.Comment, "issue_key": seed.Issue, "body": turn.Body, "ask_id": turn.Ask}))
++	h.RoleToken, h.Project = string(token), e.cfg.Project
++	h.Envelope.Payload = strings.Replace(h.Envelope.Payload, `"project":"LEGION"`, `"project":"`+seed.Project+`"`, 1)
++	h.Envelope.EventID, h.Envelope.DedupeKey = turn.Comment, turn.Comment
++	var child *exec.Cmd
++	e.beforeStart = func(cmd *exec.Cmd) { child = cmd }
++	before := len(e.endpoint.requestBodies())
++	e.receive(h)
+ 	e.drain()
+ 	e.restart()
+ 	e.receive(h)
+diff --git a/packages/daemon/internal/daemon/pause_held_role_message_test.go b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+--- a/packages/daemon/internal/daemon/pause_held_role_message_test.go
++++ b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+@@ -769,7 +769,7 @@
+ // TestPauseAcrossSupervisorUpgrade runs the writer in a separate binary
+ // with the previous supervisor. Only the test's own database crosses over.
+ func TestPauseAcrossSupervisorUpgrade(t *testing.T) {
+-	type fixture struct{ Project, Database string }
++	type fixture struct{ Project, Database, Issue, Session, SessionFile string }
+ 	if os.Getenv("LEGION_TEST_PAUSE_WRITER") == "1" {
+ 		var f fixture
+ 		if err := json.NewDecoder(os.Stdin).Decode(&f); err != nil || f.Database == "" || f.Project == "" {
+@@ -777,7 +777,16 @@
+ 		}
+ 		r := pauseRigOn(t, nil, f.Project, f.Database)
+ 		issue := r.issue(1)
++		if f.Issue != "" {
++			issue = f.Issue
++		}
+ 		working := r.running(issue, claim.RoleArchitect, supervise.StateWorking)
++		if f.Issue != "" {
++			if f.Session == "" || f.SessionFile == "" {
++				t.Fatal("missing registered native fixture")
++			}
++			working.Session, working.SessionFile = f.Session, f.SessionFile
++		}
+ 		idle := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+ 		queued := r.stopped(issue, claim.RoleTester)
+ 		r.seed(r.root(issue, phase.Implementing), working, idle, queued)
+@@ -807,7 +816,7 @@
+ 	// Allocate the scratch database now and acquire NATS only after the old
+ 	// binary exits and releases its lease.
+ 	pool := isolatedOutboxPool(t)
+-	f := fixture{"T" + randomSuffix(t)[:9], pool.Config().ConnString()}
++	f := fixture{Project: "T" + randomSuffix(t)[:9], Database: pool.Config().ConnString()}
+ 	cmd := exec.CommandContext(t.Context(), writer, "-test.v", "-test.run=^TestPauseAcrossSupervisorUpgrade$")
+ 	cmd.Env = append(os.Environ(), "LEGION_TEST_PAUSE_WRITER=1")
+ 	input, err := json.Marshal(f)
+@@ -1391,3 +1400,122 @@
+ 		t.Fatal("the row was deleted without its owed worker notice")
+ 	}
+ }
++
++
++// This test runs as the daemon half of a registered pause delivery. Its only
++// input is the private pipe from the answer process using the same scratch DB.
++func TestRegisteredPauseBridge(t *testing.T) {
++    if os.Getenv("LEGION_PAUSE_BRIDGE") != "1" { t.Skip("requires the native answer child") }
++    reply := os.NewFile(3, "bridge-response")
++    defer reply.Close()
++    out := json.NewEncoder(reply)
++    input := json.NewDecoder(os.Stdin)
++    var seed struct{ Project, Database, Issue, Session, SessionFile string }
++    if err := input.Decode(&seed); err != nil || seed.Session == "" || seed.Database == "" { t.Fatal("missing private fixture") }
++    issue := seed.Issue
++    r := pauseRigOn(t,nil,seed.Project,seed.Database)
++    r.board.show(issue,"in_progress")
++    r.rt.holdPod(issue)
++    roles := []claim.Role{claim.RoleArchitect,claim.RoleImplementer,claim.RoleTester}
++    for _,role := range roles { writePrompt(t,r.cfg,r.token(issue,role)) }
++    worker := r.token(issue,claim.RoleArchitect)
++    trace := r.traced()
++    r.boot()
++    if r.state().Paused==nil || r.claim(worker).Session!=seed.Session { t.Fatal("missing legacy pause") }
++    if err:=out.Encode("paused");err!=nil {t.Fatal(err)}
++    var msg struct { Question, Comment, Body, Person string; Wake answerloop.Wake }
++    if err:=input.Decode(&msg);err!=nil{t.Fatal(err)}
++    w:=msg.Wake
++    ref:="dispatch://"+issue+"/comment/"+msg.Comment
++    id:="dispatch:"+msg.Comment
++    if msg.Comment=="" || msg.Body=="" || msg.Person=="" || msg.Question=="" || w.Key!=msg.Question || w.Token!=worker || w.Session!=seed.Session || w.Role!=claim.RoleArchitect || w.Issue!=issue { t.Fatal("the registered question targeted another conversation") }
++    // Use the daemon's real outbox twice. A repeated wake at this boundary
++    // must not give the runtime a second decision after restart.
++    box:=&outbox{pool:r.pool,records:r.records,project:r.project,dispatchProject:r.cfg.Project}
++    dispatchWake:=releasedWakes{outbox:box,now:r.dueNow,log:quietLogger()}
++    for range 2 {if err:=dispatchWake.Wake(r.ctx,w);err!=nil{t.Fatal(err)}}
++    r.awaitLanePass(trace,issue,record.OutboxKindAgentMessage)
++    const rows=`select count(*) from outbox where issue=$1 and kind='agent_message'`
++    get:=func()(record.AgentMessage,string){
++        var raw string
++        var row int64
++        var created time.Time
++        if r.count(rows,issue)!=1 { t.Fatal("one durable decision was required") }
++        if err:=r.pool.QueryRow(r.ctx,`select id,created_at,payload::text from outbox where issue=$1 and kind='agent_message'`,issue).Scan(&row,&created,&raw);err!=nil{t.Fatal(err)}
++        var m record.AgentMessage
++        if err:=json.Unmarshal([]byte(raw),&m);err!=nil{t.Fatal(err)}
++        return m,record.OutboxPublishKey(row,created)
++    }
++    held,key:=get()
++    verifyRow:=func(m record.AgentMessage)string{
++        if m.Claim!=worker || m.Role!=claim.RoleArchitect || m.Session!=seed.Session {return "wrong claim or session"}
++        d:=m.Decision
++        if d==nil || d.ID!=id || d.Ref!=ref || d.AskIssue!=issue || d.Asker!="user:"+msg.Person || d.Relayed {return "wrong decision"}
++        if strings.Contains(m.Text,msg.Body)||strings.Contains(d.Text,msg.Body){return "question replay"}
++        if !strings.Contains(m.Text,ref)||!strings.Contains(d.Text,ref)||!strings.Contains(m.Text,d.Text){return "missing decision reference"}
++        return ""
++    }
++    reject:=func(want,got string){t.Helper();if got!=want {t.Fatalf("control %q got %q",want,got)};t.Logf("A25 %s rejected %s",issue,want)}
++    if held.Decision==nil {t.Fatal("missing durable decision")}
++    changed:=held;changed.Session="replacement";reject("wrong claim or session",verifyRow(changed))
++    changed=held;copyDecision:=*held.Decision;copyDecision.ID="another";changed.Decision=&copyDecision;reject("wrong decision",verifyRow(changed))
++    changed=held;changed.Text+=msg.Body;reject("question replay",verifyRow(changed))
++    if why:=verifyRow(held);why!=""{t.Fatalf("durable row: %s %+v %+v",why,held,held.Decision)}
++    relays:=func()int{
++        n:=r.count(`select count(*) from processed_events where source='agent-decision' and event_id=$1`,id)
++        for _,token:=range []claim.Token{worker,r.controller()} {
++            for _,post:=range r.envoy.publishedTo(token){
++                if post.key==key||strings.Contains(post.payload,msg.Comment)||strings.Contains(post.message,msg.Comment)||strings.Contains(post.message,msg.Body){n++}
++            }
++        }
++        return n
++    }
++    noEarly:=func(launches []waveLaunch,sent []pauseDirectSend,forwarded int)string{
++        for _,run:=range launches {if run.claim!=r.controller(){return "early worker"}}
++        if len(sent)!=0{return "early delivery"}
++        if forwarded!=0{return "early relay"}
++        return ""
++    }
++    reject("early worker",noEarly([]waveLaunch{{claim:worker}},nil,0))
++    reject("early delivery",noEarly(nil,[]pauseDirectSend{{Target:seed.Session}},0))
++    reject("early relay",noEarly(nil,nil,1))
++    checkHeld:=func(when string){
++        if r.state().Paused==nil{t.Fatal("lost pause")}
++        m,actual:=get()
++        if actual!=key||verifyRow(m)!=""||m.Text!=held.Text||*m.Decision!=*held.Decision {t.Fatal("changed held decision")}
++        if why:=noEarly(r.rt.launches(),r.envoy.sentDirect(),relays());why!=""{t.Fatal(why)}
++        t.Logf("A25 %s %s claim=%s session=%s question=%s decision=%s ref=%s key=%s durable=1 tree starts=0 direct=0 relays=0",issue,when,worker,seed.Session,w.Key,id,ref,key)
++    }
++    checkHeld("before-restart")
++    if err:=out.Encode("recorded");err!=nil {t.Fatal(err)}
++    var done string
++    if err:=input.Decode(&done);err!=nil||done!="posted"{t.Fatalf("no posted reply: %v",err)}
++    q,ok,err:=r.st.Question(r.ctx,w.Key)
++    if err!=nil||!ok||q.State!=store.QuestionPosted||!q.HoldsDecision||q.Session!=seed.Session||q.Token!=worker{t.Fatalf("question did not post before resume: %s %v",q.State,err)}
++    r.restart()
++    checkHeld("after-restart")
++    r.resumeProject()
++    r.awaitLaunch(worker,1)
++    r.ready(worker)
++    if r.claim(worker).Session!=seed.Session {t.Fatal("resume replaced native session")}
++    r.envoy.registered(worker,seed.Session)
++    r.makeDue(record.OutboxKindAgentMessage,issue)
++    r.eventually("original decision completed after resume",func()bool{return r.count(rows,issue)==0})
++    r.settled(worker)
++    sent:=r.envoy.sentDirect()
++    checkSent:=func(items []pauseDirectSend)string{
++        if len(items)!=1{return "delivery count"}
++        got:=items[0]
++        if got.Target!=seed.Session||got.Source!="legion-daemon:"+seed.Project||got.Key!=key||!got.Live||got.Handoff==nil||*got.Handoff{return "wrong recipient"}
++        if strings.Contains(got.Text,msg.Body){return "repeated answerable question"}
++        if got.Text!=held.Text||!strings.Contains(got.Text,ref){return "lost decision"}
++        return ""
++    }
++    if len(sent)!=1{t.Fatalf("expected one direct send, got %d",len(sent))}
++    reject("delivery count",checkSent(append(slices.Clone(sent),sent[0])))
++    other:=slices.Clone(sent);other[0].Target="replacement";reject("wrong recipient",checkSent(other))
++    repeated:=slices.Clone(sent);repeated[0].Text+=msg.Body;reject("repeated answerable question",checkSent(repeated))
++    if why:=checkSent(sent);why!=""||relays()!=0||len(r.rt.launchesOf(worker))!=1 {t.Fatalf("resume check %q: %+v",why,sent)}
++    t.Logf("A25 %s resumed session=%s decision=%s ref=%s key=%s direct=1 relays=0 architect launches=1 repeated question=0",issue,sent[0].Target,id,ref,sent[0].Key)
++    if err:=out.Encode("delivered");err!=nil{t.Fatal(err)}
++}
+diff --git a/packages/daemon/internal/daemon/dispatch_broker_live_test.go b/packages/daemon/internal/daemon/dispatch_broker_live_test.go
+--- a/packages/daemon/internal/daemon/dispatch_broker_live_test.go
++++ b/packages/daemon/internal/daemon/dispatch_broker_live_test.go
+@@ -2577,7 +2577,7 @@
+ 			if err != nil {
+ 				t.Fatal(err)
+ 			}
+-			cmd := exec.CommandContext(ctx, "python3", observer, issue, bin, "-test.v", "-test.run=^TestRegisteredArchitectProcess$")
++			cmd := exec.CommandContext(ctx, "python3", observer, issue, bin, "-test.v", "-test.run=^TestRegisteredPausedArchitectProcess$")
+ 			cmd.Dir = "../answerloop"
+ 			cmd.Env = append(os.Environ(), "LEGION_E2E_ANSWER_PROOF_CHILD=1")
+ 			cmd.ExtraFiles = []*os.File{writer}

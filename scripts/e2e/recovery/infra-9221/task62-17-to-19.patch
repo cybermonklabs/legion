@@ -1,0 +1,112 @@
+diff --git a/packages/daemon/internal/daemon/pause_held_role_message_test.go b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+--- a/packages/daemon/internal/daemon/pause_held_role_message_test.go
++++ b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+@@ -6,6 +6,8 @@
+ 	"fmt"
+ 	"net/http"
+ 	"net/http/httptest"
++	"os"
++	"os/exec"
+ 	"slices"
+ 	"strings"
+ 	"testing"
+@@ -756,3 +758,99 @@
+ 		t.Fatal("temporary absence passed on the original session's decision")
+ 	}
+ }
++
++// TestPauseAcrossSupervisorUpgrade runs the writer in a separate binary
++// with the previous supervisor. Only the test's own database crosses over.
++func TestPauseAcrossSupervisorUpgrade(t *testing.T) {
++	type fixture struct{ Project, Database string }
++	if os.Getenv("LEGION_TEST_PAUSE_WRITER") == "1" {
++		var f fixture
++		if err := json.NewDecoder(os.Stdin).Decode(&f); err != nil || f.Database == "" || f.Project == "" {
++			t.Fatal("missing scratch pause fixture")
++		}
++		r := newPauseDaemonRig(t, func(cfg *config.Config) {
++			cfg.Project, cfg.PostgresDSN = f.Project, f.Database
++			cfg.Projects = map[string]config.Project{f.Project: {}}
++		})
++		r.pool = r.st.Pool()
++		issue := r.issue(1)
++		working := r.running(issue, claim.RoleArchitect, supervise.StateWorking)
++		idle := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
++		r.seed(r.root(issue, phase.Implementing), working, idle)
++		r.boot()
++		held := r.pauseProject()
++		r.awaitState(idle.Token, supervise.StateQueued, "the previous supervisor to stop the idle agent")
++		if r.claim(working.Token).State != supervise.StateWorking || r.count(`select count(*) from project_pause_stops where pause_id=$1 and claim=$2 and ended_at is null`, held.ID, string(working.Token)) != 1 {
++			t.Fatal("the working agent must have a pending stop before it exits")
++		}
++		r.handle(working.Token, supervise.RequestExit{Claim: working.Token, Generation: working.Generation, Session: working.Session, Reason: "worker completed independently"})
++		r.awaitState(working.Token, supervise.StateQueued, "independent exit before the pause retries")
++		r.restart()
++		r.eventually("both stop requests to settle under the previous build", func() bool {
++			return r.count(`select count(*) from project_pause_stops where pause_id=$1 and issue=$2 and ended_as='stopped'`, held.ID, issue) == 2
++		})
++		t.Logf("legacy stop writer: pause=%d paused=%s independent=%s", held.ID, idle.Session, working.Session)
++		return
++	}
++	writer := os.Getenv("LEGION_TEST_PREVIOUS_SUPERVISOR")
++	if writer == "" {
++		t.Skip("the cross-version proof needs the previous supervisor binary")
++	}
++	// Each binary takes the exclusive NATS fixture lease on its first boot.
++	// Allocate the scratch database now and acquire NATS only after the old
++	// binary exits and releases its lease.
++	pool := isolatedOutboxPool(t)
++	f := fixture{"T" + randomSuffix(t)[:9], pool.Config().ConnString()}
++	cmd := exec.CommandContext(t.Context(), writer, "-test.v", "-test.run=^TestPauseAcrossSupervisorUpgrade$")
++	cmd.Env = append(os.Environ(), "LEGION_TEST_PAUSE_WRITER=1")
++	input, err := json.Marshal(f)
++	if err != nil {
++		t.Fatal(err)
++	}
++	cmd.Stdin = strings.NewReader(string(input))
++	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
++	if err := cmd.Run(); err != nil {
++		t.Fatal(err)
++	}
++	r := newPauseDaemonRig(t, func(cfg *config.Config) {
++		cfg.Project, cfg.PostgresDSN = f.Project, f.Database
++		cfg.Projects = map[string]config.Project{f.Project: {}}
++	})
++	r.pool = r.st.Pool()
++	issue := r.issue(1)
++	if n := r.count(`select count(*) from claims c join project_pause_stops s on s.claim=c.token join project_pauses p on s.pause_id=p.id
++		where c.issue=$1 and c.state='queued' and c.locator is null and not (c.session_run ? 'pauseEnd')
++		and p.ended_at is null and s.ended_as='stopped'`, issue); n != 2 {
++		t.Fatalf("legacy stop writer left %d ambiguous claims, want two", n)
++	}
++	r.board.show(issue, "in_progress")
++	r.rt.holdPod(issue)
++	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
++		writePrompt(t, r.cfg, r.token(issue, role))
++	}
++	r.boot()
++	for _, stage := range []string{"upgrade", "restart"} {
++		if stage == "restart" {
++			r.restart()
++		}
++		for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
++			c := r.claim(r.token(issue, role))
++			if c.Session == "" || c.State != supervise.StateQueued || r.state().Paused == nil {
++				t.Fatalf("legacy stop after %s: missing the paused %s", stage, role)
++			}
++			paused, err := r.st.PauseStoppedSession(r.ctx, c.Token, c.Session)
++			if paused || err == nil || !strings.Contains(err.Error(), "pause cause") {
++				t.Errorf("legacy stop after %s: %s lacks a cause but returned paused=%t err=%v", stage, role, paused, err)
++			} else {
++				t.Logf("legacy stop after %s: %s: %v", stage, role, err)
++			}
++		}
++	}
++	r.resumeProject()
++	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
++		c := r.claim(r.token(issue, role))
++		if paused, err := r.st.PauseStoppedSession(r.ctx, c.Token, c.Session); paused || err != nil {
++			t.Errorf("legacy stop after resume still blocks %s: paused=%t err=%v", role, paused, err)
++		}
++	}
++}

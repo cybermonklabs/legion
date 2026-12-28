@@ -1,0 +1,490 @@
+diff --git a/packages/daemon/internal/daemon/agent_message.go b/packages/daemon/internal/daemon/agent_message.go
+--- a/packages/daemon/internal/daemon/agent_message.go
++++ b/packages/daemon/internal/daemon/agent_message.go
+@@ -84,6 +84,9 @@
+ 			}
+ 		}
+ 		return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
++			if err := r.recordOwedNotice(ctx, tx, row); err != nil {
++				return err
++			}
+ 			return r.records.FinishLeasedOutbox(ctx, tx, row.ID, row.LeaseToken)
+ 		})
+ 	}
+diff --git a/packages/daemon/internal/daemon/answer_proof_broker_test.go b/packages/daemon/internal/daemon/answer_proof_broker_test.go
+--- a/packages/daemon/internal/daemon/answer_proof_broker_test.go
++++ b/packages/daemon/internal/daemon/answer_proof_broker_test.go
+@@ -13,4 +13,5 @@
+ 		"TestARefusedSenderLeavesTheAskersHandoffUnacknowledged", "TestTheLoopsOwnAnswerReachesARunningAskerLive")
+ 	p.cases("B22", "a terminal refusal is recorded without reposting on controller retry", p.loop,
+ 		"TestARefusedReplyIsPassedOnWithItsReasonWrittenFirst", "TestControllerRetryNeverRepostsATerminalRefusal")
++	p.runCases()
+ }
+diff --git a/packages/daemon/internal/daemon/answer_proof_rig_test.go b/packages/daemon/internal/daemon/answer_proof_rig_test.go
+--- a/packages/daemon/internal/daemon/answer_proof_rig_test.go
++++ b/packages/daemon/internal/daemon/answer_proof_rig_test.go
+@@ -1,6 +1,7 @@
+ package daemon
+ 
+ import (
++	"bufio"
+ 	"context"
+ 	"encoding/json"
+ 	"fmt"
+@@ -30,6 +31,7 @@
+ 	inner   string
+ 	loop    string
+ 	engine  string
++	groups  []proofGroup
+ }
+ 
+ func newAnswerProof(t *testing.T, variant string) *answerProof {
+@@ -83,13 +85,20 @@
+ }
+ 
+ func (p *answerProof) check(row, assertion string, run func(*testing.T) string) {
++	p.checkMeasured(row, assertion, 0, run)
++}
++
++func (p *answerProof) checkMeasured(row, assertion string, elapsed time.Duration, run func(*testing.T) string) {
+ 	p.t.Helper()
+ 	p.t.Run(row, func(t *testing.T) {
+ 		start := time.Now()
+ 		t.Log("==", row, assertion)
+ 		result := proofResult{Row: row, Assertion: assertion, Verdict: "FAIL"}
+ 		defer func() {
+-			result.Seconds = time.Since(start).Seconds()
++			if elapsed == 0 {
++				elapsed = time.Since(start)
++			}
++			result.Seconds = elapsed.Seconds()
+ 			if t.Skipped() {
+ 				p.t.Errorf("UNKNOWN: proof row %s skipped", row)
+ 			}
+@@ -107,6 +116,15 @@
+ // These binaries own separate temporary databases. The tagged daemon runs
+ // the scratch broker, and starts the tagged loop as the original agent.
+ func (p *answerProof) execute(t *testing.T, binary string, tests ...string) string {
++	t.Helper()
++	return p.executeTimed(t, binary, nil, tests...)
++}
++
++// Observe each selected Go test's run and pass lines. The timestamp span
++// includes any pause while a parallel test waited for a slot.
++type proofSpan struct{ start, end time.Time }
++
++func (p *answerProof) executeTimed(t *testing.T, binary string, spans map[string]proofSpan, tests ...string) string {
+ 	t.Helper()
+ 	if len(tests) == 0 {
+ 		t.Fatal("no named proof cases")
+@@ -124,8 +142,36 @@
+ 		cmd.Dir = "../answer"
+ 	}
+ 	cmd.Env = append(os.Environ(), "BROKER_TEST_DATABASE_URL="+os.Getenv("LEGION_TEST_PG_DSN"), "LEGION_E2E_ANSWER_PROOF_BINARY="+p.loop)
+-	data, err := cmd.CombinedOutput()
+-	log := string(data)
++	cmd.Args = append(cmd.Args, "-test.parallel=2")
++	pipe, err := cmd.StdoutPipe()
++	if err != nil {
++		t.Fatal(err)
++	}
++	cmd.Stderr = cmd.Stdout
++	if err := cmd.Start(); err != nil {
++		t.Fatal(err)
++	}
++	var output strings.Builder
++	reader := bufio.NewReader(pipe)
++	for {
++		line, readErr := reader.ReadString('\n')
++		output.WriteString(line)
++		if spans != nil {
++			if name, ok := strings.CutPrefix(line, "=== RUN   "); ok {
++				spans[strings.TrimSpace(name)] = proofSpan{start: time.Now()}
++			} else if result, ok := strings.CutPrefix(line, "--- PASS: "); ok {
++				name, _, _ := strings.Cut(result, " ")
++				span := spans[name]
++				span.end = time.Now()
++				spans[name] = span
++			}
++		}
++		if readErr != nil {
++			break
++		}
++	}
++	err = cmd.Wait()
++	log := output.String()
+ 	if err != nil || strings.Contains(log, "--- SKIP:") || strings.Contains(log, "--- FAIL:") {
+ 		t.Fatalf("proof %s: %v\n%s", pattern, err, log)
+ 	}
+@@ -197,9 +243,50 @@
+ 	})
+ }
+ 
++type proofGroup struct {
++	row, assertion, binary string
++	tests                  []string
++}
++
+ func (p *answerProof) cases(row, assertion string, binary string, tests ...string) {
+-	p.check(row, assertion, func(t *testing.T) string {
+-		p.execute(t, binary, tests...)
+-		return strings.Join(tests, ", ")
+-	})
+-}
++	p.groups = append(p.groups, proofGroup{row, assertion, binary, tests})
++}
++
++// Each package shares one invocation and one database template. Individual
++// rows still require exactly one success per named case and their own timing.
++func (p *answerProof) runCases() {
++	for _, binary := range []string{p.loop, p.engine, p.inner} {
++		var tests []string
++		for _, g := range p.groups {
++			if g.binary == binary {
++				tests = append(tests, g.tests...)
++			}
++		}
++		if len(tests) == 0 {
++			continue
++		}
++		spans := make(map[string]proofSpan)
++		p.executeTimed(p.t, binary, spans, tests...)
++		for _, g := range p.groups {
++			if g.binary != binary {
++				continue
++			}
++			var first, last time.Time
++			for _, test := range g.tests {
++				s := spans[test]
++				if s.start.IsZero() || !s.end.After(s.start) {
++					p.t.Fatalf("missing measured run for %s", test)
++				}
++				if first.IsZero() || s.start.Before(first) {
++					first = s.start
++				}
++				if s.end.After(last) {
++					last = s.end
++				}
++			}
++			p.checkMeasured(g.row, g.assertion, last.Sub(first), func(*testing.T) string {
++				return strings.Join(g.tests, ", ")
++			})
++		}
++	}
++}
+diff --git a/packages/daemon/internal/daemon/answer_proof_test.go b/packages/daemon/internal/daemon/answer_proof_test.go
+--- a/packages/daemon/internal/daemon/answer_proof_test.go
++++ b/packages/daemon/internal/daemon/answer_proof_test.go
+@@ -45,4 +45,5 @@
+ 		"TestAnAnswerThatCallsWebSearchPostsItsReplyAndTheDaysSpendHoldsTheFee", "TestARestartRecordsAnUnknownSearchAndLooksNothingUp")
+ 	p.cases("A26", "tool preflight stays with the controller and paused writes are refused", p.loop,
+ 		"TestStoppedClaimsKeepPreflightAtTheController", "TestDuringAPauseTheToolsRunEachReadAndRefuseEachWrite")
++	p.runCases()
+ }
+diff --git a/packages/daemon/internal/daemon/pause_held_role_message_test.go b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+--- a/packages/daemon/internal/daemon/pause_held_role_message_test.go
++++ b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+@@ -1006,9 +1006,22 @@
+ 	testReplacementAfterWake(t, "unstored")
+ }
+ 
++func TestMissingWakeStreamIdentityDoesNotProveAbsence(t *testing.T) {
++	testReplacementAfterWake(t, "legacy")
++}
++
++func TestReplacedWakeStreamDoesNotProveAbsence(t *testing.T) {
++	testReplacementAfterWake(t, "replaced")
++}
++
++func TestTruncatedWakeStreamDoesNotProveAbsence(t *testing.T) {
++	testReplacementAfterWake(t, "truncated")
++}
++
+ func testReplacementAfterWake(t *testing.T, boundary string) {
++	unknown := boundary == "legacy" || boundary == "replaced" || boundary == "truncated"
+ 	accepted := boundary == "recorded" || boundary == "stored"
+-	interrupted := boundary == "stored" || boundary == "unstored"
++	interrupted := boundary == "stored" || boundary == "unstored" || unknown
+ 	r := newPauseDaemonRig(t, nil)
+ 	issue := r.issue(1)
+ 	worker := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+@@ -1029,7 +1042,7 @@
+ 				DedupeKey: "agent." + original + ".unrelated", PayloadSummary: body.Text}
+ 			for _, event := range []string{"unrelated", "original"} {
+ 				if event == "original" {
+-					if boundary == "unstored" {
++					if boundary == "unstored" || unknown {
+ 						break
+ 					}
+ 					envelope.EventID, envelope.DedupeKey = event, "agent."+body.Target+"."+body.Key
+@@ -1103,6 +1116,16 @@
+ 			}
+ 			t.Logf("pre-marker consumer %s acknowledged %s key %s", got.Topic, event, got.DedupeKey)
+ 		}
++		if unknown {
++			// Keep the actual messages. Mutate only the saved receipt cursor
++			// to represent the information still present after each failure.
++			if _, err := r.pool.Exec(r.ctx, `update outbox set first_publish = case $2::text
++				when 'legacy' then first_publish - 'stream_created' - 'stream_seq'
++				when 'replaced' then first_publish || jsonb_build_object('stream_created','previous-stream')
++				else first_publish || jsonb_build_object('stream_seq',9000000000) end where id=$1`, id, boundary); err != nil {
++				t.Fatal(err)
++			}
++		}
+ 		rebindHeldPorts(t, &r.cfg)
+ 	} else if boundary == "recorded" {
+ 		r.eventually("durable listener receipt before row completion", func() bool {
+@@ -1160,9 +1183,6 @@
+ 	}
+ 	attempts := heldRowAttempts(t, r, id)
+ 	r.eventually("claim the original session's pending wake", func() bool { return attempts() != 0 })
+-	if attempts() != -1 {
+-		t.Fatalf("after A to B to C the original decision is still retrying: attempts=%d", attempts())
+-	}
+ 	count := r.count(`select count(*) from processed_events where source='agent-decision' and event_id=$1`, decision.ID)
+ 	publications := func() int {
+ 		n := 0
+@@ -1173,6 +1193,24 @@
+ 			}
+ 		}
+ 		return n
++	}
++	if unknown {
++		want := "incomplete notification history"
++		if boundary == "replaced" {
++			want = "notification stream was replaced"
++		}
++		var why string
++		if err := r.pool.QueryRow(r.ctx, `select last_error from outbox where id=$1 and attempts>0 and first_publish is not null`, id).Scan(&why); err != nil {
++			t.Fatalf("lost uncertain wake: %v", err)
++		}
++		if !strings.Contains(why, want) || count != 0 || publications() != 0 || len(r.envoy.sentDirect()) != 1 {
++			t.Fatalf("%s history: %q decisions=%d publications=%d sends=%d", boundary, why, count, publications(), len(r.envoy.sentDirect()))
++		}
++		t.Logf("%s history: original wake pending, no relay or resend: %s", boundary, why)
++		return
++	}
++	if attempts() != -1 {
++		t.Fatalf("after A to B to C the original decision is still retrying: attempts=%d", attempts())
+ 	}
+ 	if accepted {
+ 		if count != 0 || publications() != 0 || len(r.envoy.sentDirect()) != 1 {
+@@ -1304,3 +1342,52 @@
+ 	}
+ 	t.Log("two questions across restart: one blocked invocation, one controller notice; a second invocation received its own notice after clearance")
+ }
++
++func TestSessionWakeRecordsItsOwedNoticeBeforeDeletion(t *testing.T) {
++	r := newPauseDaemonRig(t, nil)
++	issue := r.issue(1)
++	worker := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
++	r.seed(r.root(issue, phase.Implementing), worker)
++	r.envoy.registered(worker.Token, worker.Session)
++	r.boot()
++	// Sequence advances survive rollback. Only the first marker write fails.
++	// The audit records the actual worker event and permits every deletion.
++	for _, ddl := range []string{
++		`create sequence notice_write_attempt`,
++		`create table notice_witness (kind text, recipient text, publish_key text)`,
++		`create function fail_first_marker() returns trigger language plpgsql as $$
++		begin
++			if tg_op='DELETE' then
++				if old.kind='agent_message' then
++					insert into notice_witness values ('deleted',old.first_publish->>'notice_recipient',old.first_publish->>'dedupe_key');
++				end if;
++				return old;
++			elsif tg_op='INSERT' and new.kind='worker_event' then
++				insert into notice_witness select 'event', e->>'session', null from jsonb_array_elements(new.payload->'events') e
++					where e->>'notice'='agent_message';
++			elsif tg_op='UPDATE' and new.kind='agent_message' and new.first_publish ? 'notice_recorded' and not old.first_publish ? 'notice_recorded' then
++				if nextval('notice_write_attempt')=1 then raise exception 'first marker write interrupted'; end if;
++			end if;
++			return new;
++		end $$`,
++		`create trigger first_marker before insert or delete or update of first_publish on outbox for each row execute function fail_first_marker()`,
++	} {
++		if _, err := r.pool.Exec(r.ctx, ddl); err != nil {
++			t.Fatal(err)
++		}
++	}
++	id := r.enqueue(issue, record.AgentMessage{Claim: worker.Token, Role: worker.Role, Session: worker.Session, Text: "Apply the saved decision."})
++	r.eventually("deletion of the sent row", func() bool { return r.count(`select count(*) from outbox where id=$1`, id) == 0 })
++	sent := r.envoy.sentDirect()
++	if len(sent) != 1 || sent[0].Target != worker.Session || sent[0].Key == "" {
++		t.Fatalf("expected one original direct send, got %+v", sent)
++	}
++	writes := r.count(`select case when is_called then last_value else 0 end from notice_write_attempt`)
++	deleted := r.count(`select count(*) from notice_witness where kind='deleted'`)
++	matched := r.count(`select count(*) from notice_witness where kind='deleted' and recipient=$1 and publish_key=$2`, worker.Session, sent[0].Key)
++	events := r.count(`select count(*) from notice_witness where kind='event' and recipient=$1`, worker.Session)
++	t.Logf("marker writes=%d deletes=%d marked deletes=%d worker events=%d original sends=%d recipient=%s key=%s", writes, deleted, matched, events, len(sent), worker.Session, sent[0].Key)
++	if writes != 2 || deleted != 1 || matched != 1 || events != 1 {
++		t.Fatal("the row was deleted without its owed worker notice")
++	}
++}
+diff --git a/packages/daemon/internal/daemon/test_parts.bzl b/packages/daemon/internal/daemon/test_parts.bzl
+--- a/packages/daemon/internal/daemon/test_parts.bzl
++++ b/packages/daemon/internal/daemon/test_parts.bzl
+@@ -92,7 +92,13 @@
+             },
+             services = ["nats_jetstream", "postgres_bun"],
+             shared = True,
+-            tags = ["x86_64"],
++            # These targets run the native answer engine. Use answer_test's
++            # scheduling costs when they share a worker with other proofs.
++            tags = [
++                "cpu:4",
++                "resources:memory:2100",
++                "x86_64",
++            ],
+             tools = ["bun", "gh", "jj", "omp", "tmux"],
+         )
+ 
+diff --git a/packages/daemon/internal/daemon/testdata/observe_answer_process.py b/packages/daemon/internal/daemon/testdata/observe_answer_process.py
+--- a/packages/daemon/internal/daemon/testdata/observe_answer_process.py
++++ b/packages/daemon/internal/daemon/testdata/observe_answer_process.py
+@@ -47,11 +47,11 @@
+     def resume(self, pid, sig=0, request=ptrace):
+         require(pid in self.live and pid not in self.disappearing, 'invalid continue %d' % pid)
+         try:
+-            request(7, pid, sig)
++            request(24, pid, sig)  # PTRACE_SYSCALL
+         except ProcessLookupError as exc:
+             if exc.errno != errno.ESRCH:
+                 raise
+-            # PTRACE_CONT can lose a race to group exit. Only an observed
++            # Restarting a traced syscall can lose a race to group exit. Only an observed
+             # terminal wait status for this exact task resolves that race.
+             self.disappearing.add(pid)
+ 
+@@ -60,7 +60,64 @@
+                 'unpaired lifecycle: live=%r initial=%r exits=%r lost=%r' %
+                 (self.live, self.stopped, self.ended, self.disappearing))
+ 
++
++# Linux can kill a thread reporting a clone before its PTRACE_EVENT_CLONE
++# reaches the parent tracer. Hold exit_group while the kernel is creating
++# a task. Every start still needs the kernel's creation event and a wait.
++class Births:
++    def __init__(self):
++        self.creating = set()
++        self.exiting = set()
++        self.deferred = 0
++        self.calls = 0
++
++    def syscall(self, pid, nr):
++        if nr in (56, 57, 58, 435):  # x86-64 clone, fork, vfork, clone3
++            self.creating.add(pid)
++            self.calls += 1
++        elif nr == 231 and self.creating:  # exit_group
++            self.exiting.add(pid)
++            self.deferred += 1
++            return False
++        return True
++
++    def settled(self, pid, resume):
++        self.creating.discard(pid)
++        self.exiting.discard(pid)
++        if not self.creating:
++            while self.exiting:
++                resume(self.exiting.pop())
++
++    def observe(self, pid, tasks):
++        # PTRACE_GET_SYSCALL_INFO exposes the operation and architecture
++        # before the syscall number. Never save arguments or return buffers.
++        info = (ctypes.c_uint64 * 4)()
++        n = libc.ptrace(0x420e, pid, ctypes.sizeof(info), ctypes.byref(info))
++        if n == -1 and ctypes.get_errno() == errno.ESRCH:
++            # The kernel can already be terminating this thread. As for a
++            # failed resume, require a terminal wait for this exact live PID.
++            # Do not restart it or accept any further nonterminal stop.
++            require(pid in tasks.live, 'syscall of an untracked task')
++            tasks.disappearing.add(pid)
++            return False
++        require(n >= 24 and (info[0] >> 32) == 0xc000003e,
++                'expected an x86-64 syscall stop: pid=%d size=%d arch=%x errno=%d' %
++                (pid, n, info[0] >> 32, ctypes.get_errno()))
++        op = info[0] & 255
++        if op == 2:
++            self.settled(pid, tasks.resume)  # a failed clone sends no creation event
++            return True
++        require(op == 1 and n >= 32, 'missing syscall entry')
++        return self.syscall(pid, info[3])
++
+ def check_ordering():
++    births, resumed = Births(), []
++    require(births.syscall(1, 435) and births.syscall(2, 56), 'clone entry')
++    require(not births.syscall(3, 231), 'group exit overtook creation')
++    births.settled(1, resumed.append)
++    require(not resumed, 'group exit released too soon')
++    births.settled(2, resumed.append)
++    require(resumed == [3], 'group exit never released')
+     def disappeared(*_):
+         raise ProcessLookupError(errno.ESRCH, 'task exiting')
+     tasks = Tasks(1)
+@@ -94,7 +151,8 @@
+     pid, status = os.waitpid(child, 0)
+     require(os.WIFSTOPPED(status) and os.WSTOPSIG(status)==signal.SIGTRAP, 'initial exec')
+     # Follow forks, vforks, clones and execs continuously until every child exits.
+-    ptrace(0x4200, pid, 2|4|8|16|0x100000)
++    ptrace(0x4200, pid, 1|2|4|8|16|0x100000)  # TRACESYSGOOD and EXITKILL
++    births = Births()
+     trace, tasks, end = [], Tasks(pid), None
+     def read_exec(pid):
+         with open('/proc/%d/cmdline' % pid,'rb') as f:
+@@ -121,6 +179,7 @@
+         if not os.WIFSTOPPED(status):
+             require(os.WIFEXITED(status) or os.WIFSIGNALED(status), 'missing terminal status %d' % pid)
+             tasks.exited(pid)
++            births.settled(pid, tasks.resume)
+             if pid == child:
+                 end = os.waitstatus_to_exitcode(status)
+             continue
+@@ -131,17 +190,24 @@
+             tasks.stopped.add(pid)
+             continue
+         require(pid not in tasks.disappearing, 'nonterminal stop after failed continue %d' % pid)
++        if sig == (signal.SIGTRAP | 0x80) and not event:
++            if births.observe(pid, tasks):
++                tasks.resume(pid)
++            continue
+         if event in (1,2,3):
+             new = ctypes.c_ulong()
+             ptrace(0x4201, pid, ctypes.byref(new))
+             if tasks.created(new.value):
+                 tasks.resume(new.value)
++            births.settled(pid, tasks.resume)
+         elif event == 4:
+             read_exec(pid)
+         elif event:
+             raise RuntimeError('UNKNOWN process event %d' % event)
+         tasks.resume(pid, 0 if event or sig==signal.SIGSTOP else sig)
+     tasks.complete()
++    require(not births.creating and not births.exiting, 'unfinished clone or group exit')
++    print('A04 %s creation syscalls=%d deferred exits=%d' % (issue, births.calls, births.deferred),flush=True)
+     print('A04 %s task starts=%d terminal waits=%d' % (issue,tasks.starts,tasks.exits),flush=True)
+     require(end==0, 'traced fixture exit %s' % end)
+     return trace
+diff --git a/packages/daemon/internal/intake/handoff.go b/packages/daemon/internal/intake/handoff.go
+--- a/packages/daemon/internal/intake/handoff.go
++++ b/packages/daemon/internal/intake/handoff.go
+@@ -317,7 +317,9 @@
+ 			seq = msg.Sequence + 1
+ 		}
+ 	}
+-	// The first sequence can advance while the subject reads are in flight.
++	// Retention can remove messages and an earlier listener request can
++	// commit while these subject reads are in flight. Neither interval
++	// proves absence. Retry from the saved cursor on the next lease.
+ 	end, err := stream.Info(ctx)
+ 	if err != nil {
+ 		return false, fmt.Errorf("verify wake receipt interval: %w", err)
+@@ -326,5 +328,8 @@
+ 		end.State.LastSeq < first.StreamSeq || end.State.NumDeleted != 0 {
+ 		return false, errors.New("wake receipt: incomplete notification history")
+ 	}
++	if end.State.LastSeq != info.State.LastSeq {
++		return false, fmt.Errorf("wake receipt: stream changed during lookup from %d to %d", info.State.LastSeq, end.State.LastSeq)
++	}
+ 	return false, nil
+ }

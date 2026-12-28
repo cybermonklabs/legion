@@ -1,0 +1,250 @@
+diff --git a/packages/daemon/internal/answerloop/loop_test.go b/packages/daemon/internal/answerloop/loop_test.go
+--- a/packages/daemon/internal/answerloop/loop_test.go
++++ b/packages/daemon/internal/answerloop/loop_test.go
+@@ -2763,3 +2763,76 @@
+ 		})
+ 	}
+ }
++
++// The listener's holder changes after the gate check, as the loop loads
++// completed tool results. Check the recipient before any post is accepted.
++type switchForwardStore struct {
++	Store
++	switchHolder func()
++}
++
++func (s switchForwardStore) AnswerToolCalls(ctx context.Context, question string) ([]store.AnswerToolCall, error) {
++	calls, err := s.Store.AnswerToolCalls(ctx, question)
++	if err == nil && len(calls) != 0 {
++		s.switchHolder()
++	}
++	return calls, err
++}
++
++func TestInterruptedAnswerCannotFollowAChangedRole(t *testing.T) {
++	r := newRig(t)
++	const original, successor = "ses_tester", "ses_successor"
++	r.conversation(original, testerToken, 0)
++	var switched bool
++	r.holder = original
++	r.cfg.Store = switchForwardStore{r.st, func() {
++		r.mu.Lock()
++		defer r.mu.Unlock()
++		if !switched && r.gate.Running(testerToken, original) {
++			r.holder, switched = successor, true
++		}
++	}}
++	r.answer = func(req answer.Request) (answer.Reply, error) {
++		zero := 0
++		if err := r.st.StartAnswerToolCall(r.ctx, store.AnswerToolCall{Question: req.Question.ID, Seq: 1,
++			Tool: store.ToolDispatch, Args: []string{"comment", "--issue", "LEGION-12", "--body", "Done."}, StartedAt: testNow}); err != nil {
++			t.Error(err)
++		}
++		if err := r.st.FinishAnswerToolCall(r.ctx, req.Question.ID, 1, "private result 914", &zero, testNow); err != nil {
++			t.Error(err)
++		}
++		r.gate.set(r.gate.started, original, true)
++		return answer.Reply{Kind: answer.NotAnswered, Fault: answer.Ended, Calls: 1}, nil
++	}
++	r.restart()
++	r.receive(messageHandoff(original, "m-99", 1, "Private question 914?"))
++	r.drain()
++	requests := r.listener.posts()
++	if !switched || len(requests) == 0 {
++		t.Fatal("the forward missed the holder switch")
++	}
++	for _, req := range requests {
++		if req.Path == "/v1/messages/publish" || req.Body["target_session"] == successor {
++			t.Fatalf("the successor received the interrupted question and tool result: %v", req.Body["payload"])
++		}
++		if req.Path != "/v1/messages/send" || req.Body["target_session"] != original || req.Body["connected_only"] != true {
++			t.Fatalf("the interrupted question was not bound to the original live session: %+v", req)
++		}
++	}
++	if r.only().ForwardDelivered {
++		t.Fatal("the listener refused the former holder but the question was marked delivered")
++	}
++	r.mu.Lock()
++	r.holder = original
++	r.mu.Unlock()
++	r.restart()
++	r.drain()
++	posts := r.listener.posts()
++	last := posts[len(posts)-1]
++	if !r.only().ForwardDelivered || r.answerCount() != 1 || len(posts) != len(requests)+1 || last.Body["target_session"] != original ||
++		last.Body["idempotency_key"] != requests[0].Body["idempotency_key"] || !strings.Contains(fmt.Sprint(last.Body["payload"]), "private result 914") ||
++		!strings.Contains(fmt.Sprint(last.Body["payload"]), "Private question 914?") {
++		t.Fatalf("original forward did not recover once with the same key, question and tools: %s", describe(posts))
++	}
++	t.Log("successor copies=0, original received question and tool result once after reclaim")
++}
+diff --git a/packages/daemon/internal/answerloop/rig_test.go b/packages/daemon/internal/answerloop/rig_test.go
+--- a/packages/daemon/internal/answerloop/rig_test.go
++++ b/packages/daemon/internal/answerloop/rig_test.go
+@@ -369,6 +369,14 @@
+ 		unknown := req.Path == "/v1/messages/send" && r.unknown[fmt.Sprint(req.Body["target_session"])]
+ 		r.mu.Unlock()
+ 		switch {
++		case req.Path == "/v1/messages/send" && req.Body["connected_only"] == true:
++			target := fmt.Sprint(req.Body["target_session"])
++			if held || (holder != "" && holder != target) {
++				w.WriteHeader(http.StatusConflict)
++				return
++			}
++			_, _ = fmt.Fprintf(w, `{"recipient":%q,"state":"connected","recipient_state":"live"}`, target)
++			return
+ 		case req.Path == "/v1/messages/publish" && held:
+ 			w.WriteHeader(http.StatusNotFound)
+ 			_, _ = w.Write([]byte(`{"error":"no holder","reason":"unclaimed"}`))
+diff --git a/packages/daemon/internal/daemon/pause_held_role_message_test.go b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+--- a/packages/daemon/internal/daemon/pause_held_role_message_test.go
++++ b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+@@ -6,6 +6,8 @@
+ 	"fmt"
+ 	"net/http"
+ 	"net/http/httptest"
++	"os"
++	"os/exec"
+ 	"slices"
+ 	"strings"
+ 	"testing"
+@@ -756,3 +758,102 @@
+ 		t.Fatal("temporary absence passed on the original session's decision")
+ 	}
+ }
++
++// TestPauseAcrossSupervisorUpgrade runs the writer in a separate binary
++// with the previous supervisor. Only the test's own database crosses over.
++func TestPauseAcrossSupervisorUpgrade(t *testing.T) {
++	type fixture struct{ Project, Database string }
++	if os.Getenv("LEGION_TEST_PAUSE_WRITER") == "1" {
++		var f fixture
++		if err := json.NewDecoder(os.Stdin).Decode(&f); err != nil || f.Database == "" || f.Project == "" {
++			t.Fatal("missing scratch pause fixture")
++		}
++		r := pauseRigOn(t, nil, f.Project, f.Database)
++		issue := r.issue(1)
++		working := r.running(issue, claim.RoleArchitect, supervise.StateWorking)
++		idle := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
++		queued := r.stopped(issue, claim.RoleTester)
++		r.seed(r.root(issue, phase.Implementing), working, idle, queued)
++		r.boot()
++		if got := r.claim(queued.Token); got.State != supervise.StateQueued || got.Session != queued.Session {
++			t.Fatal("missing the already queued peer")
++		}
++		held := r.pauseProject()
++		r.awaitState(idle.Token, supervise.StateQueued, "the previous supervisor to stop the idle agent")
++		if r.claim(working.Token).State != supervise.StateWorking || r.count(`select count(*) from project_pause_stops where pause_id=$1 and claim=$2 and ended_at is null`, held.ID, string(working.Token)) != 1 {
++			t.Fatal("the working agent must have a pending stop before it exits")
++		}
++		r.handle(working.Token, supervise.RequestExit{Claim: working.Token, Generation: working.Generation, Session: working.Session, Reason: "worker completed independently"})
++		r.awaitState(working.Token, supervise.StateQueued, "independent exit before the pause retries")
++		r.restart()
++		r.eventually("both stop requests to settle under the previous build", func() bool {
++			return r.count(`select count(*) from project_pause_stops where pause_id=$1 and issue=$2 and ended_as='stopped'`, held.ID, issue) == 2
++		})
++		t.Logf("legacy stop writer: pause=%d paused=%s independent=%s", held.ID, idle.Session, working.Session)
++		return
++	}
++	writer := os.Getenv("LEGION_TEST_PREVIOUS_SUPERVISOR")
++	if writer == "" {
++		t.Skip("the cross-version proof needs the previous supervisor binary")
++	}
++	// Each binary takes the exclusive NATS fixture lease on its first boot.
++	// Allocate the scratch database now and acquire NATS only after the old
++	// binary exits and releases its lease.
++	pool := isolatedOutboxPool(t)
++	f := fixture{"T" + randomSuffix(t)[:9], pool.Config().ConnString()}
++	cmd := exec.CommandContext(t.Context(), writer, "-test.v", "-test.run=^TestPauseAcrossSupervisorUpgrade$")
++	cmd.Env = append(os.Environ(), "LEGION_TEST_PAUSE_WRITER=1")
++	input, err := json.Marshal(f)
++	if err != nil {
++		t.Fatal(err)
++	}
++	cmd.Stdin = strings.NewReader(string(input))
++	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
++	if err := cmd.Run(); err != nil {
++		t.Fatal(err)
++	}
++	r := pauseRigOn(t, nil, f.Project, f.Database)
++	issue := r.issue(1)
++	if n := r.count(`select count(*) from claims c join project_pause_stops s on s.claim=c.token join project_pauses p on s.pause_id=p.id
++		where c.issue=$1 and c.state='queued' and c.locator is null and not (c.session_run ? 'pauseEnd')
++		and p.ended_at is null and s.ended_as='stopped'`, issue); n != 2 {
++		t.Fatalf("legacy stop writer left %d ambiguous claims, want two", n)
++	}
++	r.board.show(issue, "in_progress")
++	r.rt.holdPod(issue)
++	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
++		writePrompt(t, r.cfg, r.token(issue, role))
++	}
++	r.boot()
++	for _, stage := range []string{"upgrade", "restart"} {
++		if stage == "restart" {
++			r.restart()
++		}
++		prior := r.claim(r.token(issue, claim.RoleTester))
++		paused, err := r.st.PauseStoppedSession(r.ctx, prior.Token, prior.Session)
++		if prior.Session == "" || prior.State != supervise.StateQueued || paused || err != nil ||
++			r.count(`select count(*) from project_pause_stops where claim = $1`, string(prior.Token)) != 0 {
++			t.Fatalf("legacy stop after %s claimed the already queued peer: %t %v", stage, paused, err)
++		}
++		t.Logf("legacy stop after %s: already queued tester excluded", stage)
++		for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
++			c := r.claim(r.token(issue, role))
++			if c.Session == "" || c.State != supervise.StateQueued || r.state().Paused == nil {
++				t.Fatalf("legacy stop after %s: missing the paused %s", stage, role)
++			}
++			paused, err := r.st.PauseStoppedSession(r.ctx, c.Token, c.Session)
++			if paused || err == nil || !strings.Contains(err.Error(), "pause cause") {
++				t.Errorf("legacy stop after %s: %s lacks a cause but returned paused=%t err=%v", stage, role, paused, err)
++			} else {
++				t.Logf("legacy stop after %s: %s: %v", stage, role, err)
++			}
++		}
++	}
++	r.resumeProject()
++	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer} {
++		c := r.claim(r.token(issue, role))
++		if paused, err := r.st.PauseStoppedSession(r.ctx, c.Token, c.Session); paused || err != nil {
++			t.Errorf("legacy stop after resume still blocks %s: paused=%t err=%v", role, paused, err)
++		}
++	}
++}
+diff --git a/packages/daemon/internal/daemon/pause_rig_test.go b/packages/daemon/internal/daemon/pause_rig_test.go
+--- a/packages/daemon/internal/daemon/pause_rig_test.go
++++ b/packages/daemon/internal/daemon/pause_rig_test.go
+@@ -492,10 +492,21 @@
+ 
+ func newPauseDaemonRig(t *testing.T, tune func(*config.Config)) *pauseDaemonRig {
+ 	t.Helper()
++	return pauseRigOn(t, tune, "", "")
++}
++
++func pauseRigOn(t *testing.T, tune func(*config.Config), name, database string) *pauseDaemonRig {
++	t.Helper()
+ 	ctx := context.Background()
+-	pool := isolatedOutboxPool(t)
+ 	cfg := workflowConfig(t, workflowNATS(t))
+-	cfg.PostgresDSN = pool.Config().ConnString()
++	var pool *store.Pool
++	if database == "" {
++		pool = isolatedOutboxPool(t)
++		cfg.PostgresDSN = pool.Config().ConnString()
++	} else {
++		cfg.Project, cfg.PostgresDSN = name, database
++		cfg.Projects = map[string]config.Project{name: {}}
++	}
+ 	board := newLiveDispatch(t, cfg.Project)
+ 	board.lists = true
+ 	cfg.DispatchURL = board.url
+@@ -525,6 +536,9 @@
+ 		t.Fatalf("open the rig's store: %v", err)
+ 	}
+ 	t.Cleanup(st.Close)
++	if pool == nil {
++		pool = st.Pool()
++	}
+ 	r := &pauseDaemonRig{t: t, ctx: ctx, cfg: cfg, pool: pool, st: st, records: record.NewStore(), clock: clock,
+ 		rt: newPauseRuntime(clock), envoy: envoy, board: board, logs: &syncBuffer{}, project: project, built: &built{}}
+ 	r.o = fakeRuntime(r.rt, r.built)

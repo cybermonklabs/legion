@@ -1,0 +1,52 @@
+diff --git a/late_daemon_test.go b/late_daemon_test.go
+--- a/late_daemon_test.go
++++ b/late_daemon_test.go
+@@ -114,7 +114,21 @@
+     }
+     r.boot()
+     js:=workflowJetStream(t,r.cfg.NatsURLs[0])
+-    delivered,err:=js.CreateConsumer(ctx,"ENVOY_NOTIFICATIONS",jetstream.ConsumerConfig{FilterSubject:topic,DeliverPolicy:jetstream.DeliverNewPolicy,AckPolicy:jetstream.AckExplicitPolicy});if err!=nil{t.Fatal(err)}
++    watchCfg:=jetstream.ConsumerConfig{FilterSubject:topic,DeliverPolicy:jetstream.DeliverNewPolicy,AckPolicy:jetstream.AckExplicitPolicy}
++    var short jetstream.Consumer
++    if mode=="crash" {
++        short,err=js.CreateConsumer(ctx,"ENVOY_NOTIFICATIONS",watchCfg);if err!=nil{t.Fatal(err)}
++        actual,err:=short.Info(ctx);if err!=nil{t.Fatal(err)}
++        if actual.Config.InactiveThreshold<=0 || actual.Config.FilterSubject!=topic{t.Fatalf("missing default observer lifetime %+v",actual.Config)}
++        t.Logf("default observer name=%s ttl=%s",actual.Name,actual.Config.InactiveThreshold)
++    }
++    watchCfg.InactiveThreshold=time.Minute
++    watchCfg.MaxAckPending,watchCfg.MaxWaiting=1,1
++    delivered,err:=js.CreateConsumer(ctx,"ENVOY_NOTIFICATIONS",watchCfg);if err!=nil{t.Fatal(err)}
++    initial,err:=delivered.Info(ctx);if err!=nil{t.Fatal(err)}
++    witness:=initial.Name
++    if witness=="" || initial.Config.InactiveThreshold!=time.Minute || initial.Config.FilterSubject!=topic || initial.Delivered.Consumer!=0 {t.Fatal("wrong initial observer")}
++    t.Logf("bounded observer name=%s ttl=%s initial delivered=%d",witness,initial.Config.InactiveThreshold,initial.Delivered.Consumer)
+     decision:=&record.AgentMessageDecision{ID:"dispatch:late",Asker:"user:test@example.com",Text:"Apply B.",Ref:"dispatch://INFRA-1/ask/late"}
+     message:=record.AgentMessage{Claim:worker.Token,Role:worker.Role,Session:original,Text:"Apply B.",Decision:decision}
+     id:=r.enqueue(issue,message)
+@@ -219,9 +233,24 @@
+         if err!=nil || msg.Sequence!=sequence || json.Unmarshal(msg.Data,&item)!=nil || item.EventID!=event {t.Fatalf("receipt lost at expiry: %v",err)}
+         if _,err:=stream.GetMsg(ctx,sequence+1,jetstream.WithGetMsgSubject(topic));!errors.Is(err,jetstream.ErrMsgNotFound){t.Fatalf("extra wake: %v",err)}
+     }else if !errors.Is(err,jetstream.ErrMsgNotFound) {t.Fatalf("unexpected publication: %v",err)}
+-    stats,err:=delivered.Info(ctx);if err!=nil{t.Fatal(err)}
++    if mode=="crash" {
++        testwait.WithinPolling(t,12*time.Second,100*time.Millisecond,"the default probe to expire independently",func()bool{
++            _,err:=short.Info(ctx)
++            if err!=nil && !errors.Is(err,jetstream.ErrConsumerNotFound){t.Fatalf("default observer read: %v",err)}
++            return errors.Is(err,jetstream.ErrConsumerNotFound)
++        })
++        t.Log("default observer disappeared, unknown without the bounded witness")
++    }
++    stats,err:=delivered.Info(ctx);if err!=nil{t.Fatalf("final independent observer %s: %v",witness,err)}
++    if stats.Name!=witness || stats.Config.FilterSubject!=topic || !stats.Created.Equal(initial.Created) || stats.Config.MaxWaiting!=1 || stats.Config.MaxAckPending!=1 {t.Fatal("observer identity or bounds changed")}
+     if stats.NumAckPending!=0 || stats.NumPending!=0 || (deliveredWake && stats.AckFloor.Stream!=sequence) || (!deliveredWake && stats.Delivered.Consumer!=0){t.Fatalf("independent consumer: %+v",stats)}
+     t.Logf("after cleanup mode=%s delivered=%v event=%s sequence=%d ack_floor=%d stream retained=%v",mode,deliveredWake,event,sequence,stats.AckFloor.Stream,deliveredWake)
++    // Only the fixture that created this ephemeral observation consumer deletes it.
++    // The daemon and listener rely exclusively on automatic expiry of their reservation.
++    if err:=stream.DeleteConsumer(ctx,witness);err!=nil{t.Fatalf("remove own observer %s: %v",witness,err)}
++    if _,err:=stream.Consumer(ctx,witness);!errors.Is(err,jetstream.ErrConsumerNotFound){t.Fatalf("observer cleanup unknown: %v",err)}
++    if _,err:=stream.Consumer(ctx,name);!errors.Is(err,jetstream.ErrConsumerNotFound){t.Fatalf("reservation cleanup unknown: %v",err)}
++    t.Logf("observer cleanup confirmed %s, reservation absent %s",witness,name)
+     if mode=="crash" {
+         if count()!=0 || remaining()!=1 || len(r.envoy.sentDirect())!=1{t.Fatal("crash should be pending")}
+         t.Log("crashed before storage: replay held, then admission expired, no durable distinction from absence, outcome unknown")

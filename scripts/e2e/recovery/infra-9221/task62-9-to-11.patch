@@ -1,0 +1,944 @@
+diff --git a/packages/daemon/ARCHITECTURE.md b/packages/daemon/ARCHITECTURE.md
+--- a/packages/daemon/ARCHITECTURE.md
++++ b/packages/daemon/ARCHITECTURE.md
+@@ -35,8 +35,11 @@
+ 
+ - Clients carry the daemon's own writes out to other services, among them Dispatch, the Envoy listener and GitHub.
+ 
+-- A stopped Oh My Pi session can answer from its own file or PostgreSQL conversation without launching a tree worker.
+-  `internal/daemon/answers.go` connects the handoff consumer to the answer loop after the host probe.
++- A stopped Oh My Pi worker can answer from its own conversation without starting a tree worker.
++  The broker-backed daemon uses PostgreSQL and a verified pod registration. It leaves answers off under tmux; the file exercise uses fixture registrations.
++  Controller sessions are ineligible, including direct and previously queued messages. A role handoff keeps the session selected by the listener.
++  Both the subscription and operator replay wait for conversation restoration and backfill. A failed restore leaves the delivery retryable rather than treating it as an unknown session.
++  A pause-stopped worker's decision or unanswered delivery waits in the outbox until resume. An unexpected active tool instead sends the fault to the controller without waking the worker.
+   A pod needs the answer runner socket and a matching Oh My Pi release.
+   The daemon records a runner write before it starts and will not launch a worker on that claim without evidence of exit or explicit controller clearance.
+   A delegated reply uses the stopped session's identity; a refusal never falls back to the daemon's credentials.
+diff --git a/packages/daemon/internal/agenthistory/agenthistory.go b/packages/daemon/internal/agenthistory/agenthistory.go
+--- a/packages/daemon/internal/agenthistory/agenthistory.go
++++ b/packages/daemon/internal/agenthistory/agenthistory.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"context"
++	"fmt"
+ 	"log/slog"
+ 	"time"
+ 
+@@ -58,17 +59,14 @@
+ 	}
+ }
+ 
+-func (r Recorder) Restore(ctx context.Context, project string, claims []supervise.Claim) {
++func (r Recorder) Restore(ctx context.Context, project string, claims []supervise.Claim) error {
+ 	rows, err := r.Store.AgentConversations(ctx, project)
+ 	if err != nil {
+-		if ctx.Err() == nil {
+-			r.Log.Error("legion daemon could not read its conversation history to restore its claims' sessions", "error", err)
+-		}
+-		return
++		return fmt.Errorf("read conversation history for %s: %w", project, err)
+ 	}
+ 	held, err := r.Store.HeldSessions(ctx, project)
+-	if err != nil && ctx.Err() == nil {
+-		r.Log.Error("legion daemon could not read the sessions its claims recorded to restore them", "error", err)
++	if err != nil {
++		return fmt.Errorf("read held sessions for %s: %w", project, err)
+ 	}
+ 	started := make(map[string]time.Time, len(rows))
+ 	registeredToken := map[claim.Token]bool{}
+@@ -149,12 +147,12 @@
+ 			restore(c, h.Session, "", earliest(before(c), h.RecordedAt).UTC())
+ 		}
+ 	}
+-	if len(restored) == 0 {
+-		return
++	if len(restored) > 0 {
++		if _, err := r.Store.ScanConversations(ctx, restored); err != nil {
++			return fmt.Errorf("restore %d recorded conversations for %s: %w", len(restored), project, err)
++		}
+ 	}
+-	if _, err := r.Store.ScanConversations(ctx, restored); err != nil && ctx.Err() == nil {
+-		r.Log.Error("legion daemon could not record the sessions of the claims it loaded", "sessions", len(restored), "error", err)
+-	}
++	return nil
+ }
+ 
+ func claimOfToken(project string, token claim.Token) (supervise.Claim, bool) {
+diff --git a/packages/daemon/internal/agenthistory/restored_test.go b/packages/daemon/internal/agenthistory/restored_test.go
+--- a/packages/daemon/internal/agenthistory/restored_test.go
++++ b/packages/daemon/internal/agenthistory/restored_test.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"reflect"
+ 	"testing"
+ 	"time"
+@@ -349,3 +350,41 @@
+ 		t.Fatalf("the registered conversation = %+v; want it as its registration wrote it, %+v", got, registered)
+ 	}
+ }
++
++type brokenHistory struct {
++	stage string
++	cause error
++}
++
++func (s brokenHistory) RegisterConversation(context.Context, store.AgentConversation) (store.AgentConversation, error) {
++	panic("unexpected registration")
++}
++
++func (s brokenHistory) AgentConversations(context.Context, string) ([]store.AgentConversation, error) {
++	if s.stage == "read" {
++		return nil, s.cause
++	}
++	return nil, nil
++}
++
++func (s brokenHistory) HeldSessions(context.Context, string) ([]store.HeldSession, error) {
++	if s.stage == "held" {
++		return nil, s.cause
++	}
++	return nil, nil
++}
++
++func (s brokenHistory) ScanConversations(context.Context, []store.AgentConversation) (int, error) {
++	return 0, s.cause
++}
++
++func TestRestorationReturnsEveryIncompleteHistory(t *testing.T) {
++	for _, stage := range []string{"read", "held", "scan"} {
++		cause := errors.New(stage + " unavailable")
++		r := Recorder{Store: brokenHistory{stage, cause}, Harness: ompHarness, Now: time.Now, Log: (&logs{}).logger()}
++		claims := []supervise.Claim{{Role: claim.RoleTester, Session: "stopped", Project: legionProject}}
++		if err := r.Restore(t.Context(), legionProject, claims); !errors.Is(err, cause) {
++			t.Fatalf("history appeared ready despite %s failure: %v", stage, err)
++		}
++	}
++}
+diff --git a/packages/daemon/internal/answerloop/answerloop.go b/packages/daemon/internal/answerloop/answerloop.go
+--- a/packages/daemon/internal/answerloop/answerloop.go
++++ b/packages/daemon/internal/answerloop/answerloop.go
+@@ -167,6 +167,7 @@
+ 	AppID func(ctx context.Context, issue string, role claim.Role) string
+ 	Answer          func(ctx context.Context, req answer.Request) (answer.Reply, error)
+ 	Paused          func() bool
++	PauseStopped    func(context.Context, claim.Token, string) (bool, error)
+ 	Now             func() time.Time
+ 	Sleep           func(ctx context.Context, d time.Duration) error
+ 	Rand            func() float64
+@@ -317,11 +318,22 @@
+ 			"targetSession", h.TargetSession, "roleToken", h.RoleToken, "topic", h.OriginalTopic)
+ 		return true, nil
+ 	}
++	if outsideAnswerLoop(conv.Role, conv.Token, h) {
++		l.cfg.Log.Info("answers: the controller is outside the answer loop", "session", conv.Session, "event", h.Envelope.EventID)
++		return true, nil
++	}
+ 	verdict, err := Classify(ctx, h, conv, l.cfg.Dispatch)
+ 	if err != nil {
+ 		return false, err
+ 	}
+-	released := l.cfg.Gate.Released(conv.Token, conv.Session)
++	pausedStop := false
++	if l.cfg.PauseStopped != nil && l.paused() {
++		pausedStop, err = l.cfg.PauseStopped(ctx, conv.Token, conv.Session)
++		if err != nil {
++			return false, fmt.Errorf("check the pause stop of %s: %w", conv.Session, err)
++		}
++	}
++	released := pausedStop || l.cfg.Gate.Released(conv.Token, conv.Session)
+ 	switch {
+ 	case verdict.Delivery != nil && released:
+ 		return false, l.wakeAgent(ctx, conv, verdict.Delivery.Identity, wakeMessage(*verdict.Delivery), nil, "the loop's own answer to the agent")
+@@ -355,7 +367,7 @@
+ 	q, inserted, err := l.cfg.Store.ReceiveQuestion(ctx, store.AnswerQuestion{
+ 		ID: QuestionID(l.cfg.Project, origin.Identity, string(conv.Token)), Project: l.cfg.Project, Identity: origin.Identity,
+ 		Session: conv.Session, Token: conv.Token, Issue: conv.Issue, Role: conv.Role, Kind: string(origin.Kind),
+-		MayAskNothing: origin.MayAskNothing, Handoff: raw, Wake: held != nil,
++		MayAskNothing: origin.MayAskNothing, Handoff: raw, Wake: pausedStop || held != nil,
+ 		HoldsDecision: held != nil, DecisionRelayed: held != nil && held.Relayed, ReceivedAt: now,
+ 	})
+ 	if err != nil {
+@@ -442,6 +454,10 @@
+ 	return l.cfg.Envoy
+ }
+ 
++func outsideAnswerLoop(role claim.Role, token claim.Token, h intake.Handoff) bool {
++	return role == claim.RoleController || token.IsController() || claim.Token(h.RoleToken).IsController()
++}
++
+ func (l *Loop) conversationFor(ctx context.Context, h intake.Handoff) (store.AgentConversation, bool, error) {
+ 	// The listener resolved the role before it recorded this delivery. A later
+ 	// registration cannot transfer that attempt or grant access to its history.
+diff --git a/packages/daemon/internal/answerloop/delivery_test.go b/packages/daemon/internal/answerloop/delivery_test.go
+--- a/packages/daemon/internal/answerloop/delivery_test.go
++++ b/packages/daemon/internal/answerloop/delivery_test.go
+@@ -85,20 +85,10 @@
+ 			}
+ 			return rejectedAnswerSender{err: failure}
+ 		}
+-		if dropped, err := r.loop.Receive(r.ctx, h, nil); dropped || !errors.Is(err, failure) || len(r.listener.posts()) != 0 {
+-			t.Fatalf("sender refusal was acknowledged or retried as the daemon: dropped=%t, error=%v", dropped, err)
+-		}
+-		r.loop.cfg.ReplyEnvoy = func(session string) Envoy {
+-			if session != "ses_tester" {
+-				t.Fatalf("changed sender on redelivery to %s", session)
++		for attempt := 1; attempt <= 2; attempt++ {
++			if dropped, err := r.loop.Receive(r.ctx, h, nil); dropped || !errors.Is(err, failure) || len(r.listener.posts()) != 0 || r.answerCount() != 0 {
++				t.Fatalf("sender refusal was acknowledged or retried as the daemon on attempt %d: dropped=%t, error=%v", attempt, dropped, err)
+ 			}
+-			return r.cfg.Envoy
+-		}
+-		if dropped, err := r.loop.Receive(r.ctx, h, nil); dropped || err != nil {
+-			t.Fatalf("redelivery after authorization: dropped=%t, error=%v", dropped, err)
+-		}
+-		if sends := r.listener.posts(); len(sends) != 1 || !reflect.DeepEqual(sends[0], keptSend(answer, key)) || r.answerCount() != 0 {
+-			t.Fatalf("redelivery changed the original reply: %s", describe(sends))
+ 		}
+ 	}
+ }
+diff --git a/packages/daemon/internal/answerloop/loop_test.go b/packages/daemon/internal/answerloop/loop_test.go
+--- a/packages/daemon/internal/answerloop/loop_test.go
++++ b/packages/daemon/internal/answerloop/loop_test.go
+@@ -43,6 +43,35 @@
+ 	"github.com/sjawhar/legion/daemon/internal/testwait"
+ 	"github.com/sjawhar/legion/daemon/internal/workerevent"
+ )
++
++func TestQueuedControllerWorkNeverEntersTheModel(t *testing.T) {
++	r := newRig(t)
++	token := claim.ControllerToken(project)
++	const session = "ses_controller"
++	if _, err := r.st.RegisterConversation(r.ctx, store.AgentConversation{Token: token, Session: session, Role: claim.RoleController,
++		Project: project, Harness: runtime.BackendOmp, Location: "/sessions/controller.jsonl", StartedAt: testNow, RecordedAt: testNow}); err != nil {
++		t.Fatal(err)
++	}
++	h := messageHandoff(session, "controller-message", 1, "Which release?")
++	h.RoleToken = string(token)
++	raw, err := json.Marshal(h)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if dropped, err := r.loop.Receive(r.ctx, h, raw); err != nil || !dropped || len(r.questions()) != 0 {
++		t.Fatalf("controller received a direct question: dropped=%t err=%v", dropped, err)
++	}
++	q := store.AnswerQuestion{ID: QuestionID(project, "legacy-controller", string(token)), Identity: "legacy-controller", Session: session,
++		Token: token, Project: project, Role: claim.RoleController, Kind: string(KindMessage), Handoff: raw, ReceivedAt: testNow}
++	if _, created, err := r.st.ReceiveQuestion(r.ctx, q); err != nil || !created {
++		t.Fatalf("seed queued controller row: created=%t, error=%v", created, err)
++	}
++	r.restart()
++	r.drain()
++	if got := r.only(); got.State != store.QuestionDropped || r.answerCount() != 0 || len(r.dispatch.posts()) != 0 || len(r.rec.wakes) != 0 || len(r.rec.passed) != 0 {
++		t.Fatalf("queued controller work survived intake: state=%s, calls=%d", got.State, r.answerCount())
++	}
++}
+ 
+ func TestAQuestionHandedOffTwiceAndAcrossARestartIsAnsweredOnce(t *testing.T) {
+ 	r := newRig(t)
+diff --git a/packages/daemon/internal/answerloop/question.go b/packages/daemon/internal/answerloop/question.go
+--- a/packages/daemon/internal/answerloop/question.go
++++ b/packages/daemon/internal/answerloop/question.go
+@@ -33,6 +33,9 @@
+ 	if err != nil {
+ 		return l.drop(ctx, &q, fmt.Sprintf("its recorded hand-off cannot be read: %v", err))
+ 	}
++	if outsideAnswerLoop(q.Role, q.Token, h) {
++		return l.drop(ctx, &q, "the stored question belongs to the controller")
++	}
+ 	origin, err := ReadOrigin(h)
+ 	if err != nil {
+ 		return l.drop(ctx, &q, fmt.Sprintf("its recorded hand-off is no question: %v", err))
+@@ -174,12 +177,12 @@
+ 	switch {
+ 	case reply.Fault == answer.Lease || reply.Fault == answer.Ended:
+ 		return l.keep(q, reply)
+-	case reply.Fault == answer.ProviderError && l.paused():
++	case reply.Fault == answer.ProviderError && l.paused() && !l.wakes(q):
+ 		return l.keepForResume(ctx, q, reply)
+ 	}
+ 	switch {
+ 	case reply.Fault == answer.ToolList:
+-		q.ReplyKind, q.ReplyText, q.PassReason = "", "", string(reply.Fault)
++		q.ReplyKind, q.ReplyText, q.PassReason, q.Wake = "", "", string(reply.Fault), false
+ 	case reply.Fault != "":
+ 		text, err := l.faultText(ctx, q.ID, Reason(reply.Fault))
+ 		if err != nil {
+@@ -195,7 +198,7 @@
+ 			q.PassReason = string(ReasonNeedsWork)
+ 		}
+ 	}
+-	if unposted(q) && l.wakes(q) {
++	if reply.Fault != answer.ToolList && unposted(q) && l.wakes(q) {
+ 		q.Wake = true
+ 		if err := l.move(ctx, &q, store.QuestionAppended, store.QuestionGenerating); err != nil {
+ 			return err
+@@ -538,6 +541,9 @@
+ 	if err != nil {
+ 		return fmt.Errorf("post the reply: %w", err)
+ 	}
++	// A pause stop holds an unanswered delivery. Only a decision is still
++	// owed to the agent after the answer reached its original thread.
++	q.Wake = q.HoldsDecision
+ 	if q.Wake {
+ 		if err := l.wakeFor(ctx, q, wakeMessage(origin)+answeredNote(origin)); err != nil {
+ 			return err
+diff --git a/packages/daemon/internal/answerloop/released_test.go b/packages/daemon/internal/answerloop/released_test.go
+--- a/packages/daemon/internal/answerloop/released_test.go
++++ b/packages/daemon/internal/answerloop/released_test.go
+@@ -207,9 +207,6 @@
+ 			reply.Kind, reply.Fault = answer.NotAnswered, answer.ModelCalls
+ 			return reply
+ 		}},
+-		{"the tool list refused", func(answer.Request) answer.Reply {
+-			return answer.Reply{Kind: answer.NotAnswered, Fault: answer.ToolList}
+-		}},
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+ 			r, path := releasedRig(t)
+@@ -623,3 +620,69 @@
+ 		t.Errorf("the wake tells the agent %q; want %q", got, want)
+ 	}
+ }
++
++func TestStoppedClaimsKeepPreflightAtTheController(t *testing.T) {
++	for _, paused := range []bool{false, true} {
++		r := newRig(t)
++		r.conversation("ses_tester", testerToken, 0)
++		r.gate.set(r.gate.released, "ses_tester", !paused)
++		r.cfg.Paused = func() bool { return paused }
++		r.cfg.PauseStopped = func(context.Context, claim.Token, string) (bool, error) { return paused, nil }
++		r.restart()
++		r.answer = func(answer.Request) (answer.Reply, error) { return answer.Reply{Fault: answer.ToolList}, nil }
++		r.receive(messageHandoff("ses_tester", "preflight", 1, "Why plum?"))
++		r.drain()
++		if q := r.only(); q.State != store.QuestionPassedOn || len(r.rec.passed) != 1 || len(r.rec.wakes) != 0 || len(r.dispatch.posts()) != 0 {
++			t.Fatalf("tool preflight diverted from controller: paused=%t state=%s notices=%d wakes=%d", paused, q.State, len(r.rec.passed), len(r.rec.wakes))
++		}
++	}
++}
++
++func TestPauseStoppedSessionKeepsItsDecisionAndUnansweredWork(t *testing.T) {
++	for _, tc := range []struct {
++		name string
++		result answer.Reply
++		answered, decision, question bool
++	}{
++		{"decision", answer.Reply{}, false, true, false},
++		{"mixed decision", answer.Reply{Kind: answer.Answered, Text: "Plum."}, true, true, true},
++		{"answer", answer.Reply{Kind: answer.Answered, Text: "Plum."}, true, false, true},
++		{"provider failed", answer.Reply{Fault: answer.ProviderError}, false, false, true},
++		{"bound", answer.Reply{Fault: answer.ModelCalls}, false, false, true},
++		{"nothing asked", answer.Reply{Kind: answer.None}, false, false, true},
++		{"work request", answer.Reply{Kind: answer.NeedsWork, Text: "Run it."}, false, false, true},
++		{"unanswerable", answer.Reply{Kind: answer.NotAnswered, Text: "I cannot tell."}, false, false, true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			r := newRig(t)
++			r.conversation("ses_tester", testerToken, 0)
++			r.cfg.Paused = func() bool { return true }
++			r.cfg.PauseStopped = func(_ context.Context, token claim.Token, session string) (bool, error) {
++				return token == testerToken && session == "ses_tester", nil
++			}
++			r.answer = func(answer.Request) (answer.Reply, error) { return tc.result, nil }
++			r.restart()
++			h := messageHandoff("ses_tester", "pause", 1, "Why plum?")
++			if tc.decision {
++				var text *string
++				if tc.question {
++					text = new("Use B. Why plum?")
++				}
++				h = dispatchHandoff("ses_tester", answeredEvent(34, person, askID, "question", []string{"B"}, text))
++			}
++			r.receive(h)
++			r.restart()
++			r.drain()
++			wantWake := tc.decision || !tc.answered
++			if (len(r.dispatch.posts()) == 1) != tc.answered || len(r.dispatch.posts()) > 1 || (len(r.rec.wakes) == 1) != wantWake || len(r.rec.wakes) > 1 || len(r.rec.decisions) != 0 || len(r.rec.passed) != 0 {
++				t.Fatalf("pause-stop misrouted: posts=%d wakes=%d relayed=%d controller=%d", len(r.dispatch.posts()), len(r.rec.wakes), len(r.rec.decisions), len(r.rec.passed))
++			}
++			if wantWake {
++				wake := r.rec.wakes[0]
++				if wake.Token != testerToken || wake.Session != "ses_tester" || (wake.Decision != nil) != tc.decision {
++					t.Fatalf("wake addressed to wrong recipient: %+v", wake)
++				}
++			}
++		})
++	}
++}
+diff --git a/packages/daemon/internal/daemon/answers.go b/packages/daemon/internal/daemon/answers.go
+--- a/packages/daemon/internal/daemon/answers.go
++++ b/packages/daemon/internal/daemon/answers.go
+@@ -49,9 +49,10 @@
+ 	start  procgroup.Starter
+ 	engine *answer.Engine
+ 
++	incoming *intake.HandoffGate
++
+ 	// serve binds the existing API submission service before closing reviewReady.
+-	historyReady <-chan struct{}
+-	reviewReady  chan struct{}
++	reviewReady chan struct{}
+ 	reviews     api.StoppedApprovalSubmitter
+ 
+ 	runMu  sync.Mutex
+@@ -111,12 +112,7 @@
+ 	defer stop()
+ 	group, running := errgroup.WithContext(running)
+ 	group.Go(func() error {
+-		select {
+-		case <-running.Done():
+-			return nil
+-		case <-a.historyReady:
+-		}
+-		if err := a.handoffs.Run(pg.Worker(running, pg.ClassSupervise), a.loop.Receive); err != nil {
++		if err := a.handoffs.Run(pg.Worker(running, pg.ClassSupervise), a.incoming.Receive); err != nil {
+ 			return fmt.Errorf("the answer loop's hand-offs stopped: %w", connError(err))
+ 		}
+ 		return nil
+@@ -176,6 +172,7 @@
+ 		return nil, fmt.Errorf("the answer loop: %w", err)
+ 	}
+ 	a.loop = loop
++	a.incoming = intake.NewHandoffGate(loop.Receive)
+ 	a.engine = engine
+ 	a.ctx, a.cancel = context.WithCancel(ctx)
+ 	s.answerGate.engine = engine
+@@ -228,7 +225,7 @@
+ 				return cfg.GitHubApps.Review.AppID
+ 			}
+ 		},
+-		Answer: runAnswer, Paused: paused, Now: time.Now, Log: w.log,
++		Answer: runAnswer, Paused: paused, PauseStopped: st.PauseStoppedSession, Now: time.Now, Log: w.log,
+ 	}
+ 	if cfg.DispatchTokenBroker {
+ 		loop.ReplyDispatch = func(session string) answerloop.Dispatch {
+diff --git a/packages/daemon/internal/daemon/conversations.go b/packages/daemon/internal/daemon/conversations.go
+--- a/packages/daemon/internal/daemon/conversations.go
++++ b/packages/daemon/internal/daemon/conversations.go
+@@ -17,8 +17,7 @@
+ 	"github.com/sjawhar/legion/daemon/internal/store"
+ )
+ 
+-func (s *supervision) enableAnswers(cfg config.Config, p plan, st *store.Store, environ []string) <-chan struct{} {
+-	ready := make(chan struct{})
++func (s *supervision) enableAnswers(cfg config.Config, p plan, st *store.Store, environ []string, restored func(error)) {
+ 	s.recorder.Mirror = agenthistory.NewMirror(agenthistory.MirrorConfig{
+ 		BaseURL: cfg.EnvoyURL, Token: p.listener.bearer, Project: p.project, Answering: true,
+ 		Store: st, Clock: agenthistory.RealClock{}, Log: s.log, Transport: p.listener.transport,
+@@ -26,14 +25,14 @@
+ 	s.supervisor.deps.Registered = s.recorder.Registered
+ 	backfill := agenthistory.Backfill{Project: p.project, Store: st, Now: p.clock.Now, Log: s.log}
+ 	restore := s.restoreRegistry
+-	s.restoreRegistry = func(ctx context.Context) {
+-		defer close(ready)
+-		restore(ctx)
+-		if err := backfillStoppedSessions(ctx, cfg, p, environ, backfill); err != nil && ctx.Err() == nil {
+-			s.log.Error("legion daemon could not backfill conversation history", "error", err)
++	s.restoreRegistry = func(ctx context.Context) error {
++		err := restore(ctx)
++		if err == nil {
++			err = backfillStoppedSessions(ctx, cfg, p, environ, backfill)
+ 		}
++		restored(err)
++		return err
+ 	}
+-	return ready
+ }
+ 
+ func backfillStoppedSessions(ctx context.Context, cfg config.Config, p plan, environ []string, backfill agenthistory.Backfill) error {
+diff --git a/packages/daemon/internal/daemon/daemon.go b/packages/daemon/internal/daemon/daemon.go
+--- a/packages/daemon/internal/daemon/daemon.go
++++ b/packages/daemon/internal/daemon/daemon.go
+@@ -604,7 +604,7 @@
+ 		wakePacer.SetBoot(bootID)
+ 	}
+ 	if workflow != nil && workflow.answers != nil {
+-		workflow.answers.historyReady = s.enableAnswers(cfg, plan, st, environ)
++		s.enableAnswers(cfg, plan, st, environ, workflow.answers.incoming.Restored)
+ 	}
+ 	starting, endStarting := context.WithCancel(pg.Track(context.WithoutCancel(ctx), pg.ClassBoot))
+ 	defer endStarting()
+diff --git a/packages/daemon/internal/daemon/daemon_api.go b/packages/daemon/internal/daemon/daemon_api.go
+--- a/packages/daemon/internal/daemon/daemon_api.go
++++ b/packages/daemon/internal/daemon/daemon_api.go
+@@ -76,7 +76,7 @@
+ 		replayRecords := workflow.consumers.Records()
+ 		replayRecords.Held = workflow.admission.HoldsIssue
+ 		if workflow.answers != nil {
+-			replayRecords.Handoff = workflow.answers.loop.Receive
++			replayRecords.Handoff = workflow.answers.incoming.Receive
+ 		}
+ 		replays, err := intake.NewGiveUps(replayRecords, workflow.handlers...)
+ 		if err != nil {
+diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
+--- a/packages/daemon/internal/daemon/daemon_supervision.go
++++ b/packages/daemon/internal/daemon/daemon_supervision.go
+@@ -48,7 +48,7 @@
+ 	refreshGate             supervise.RefreshAdmitter
+ 	planRole                planRoleReader
+ 	recorder                agenthistory.Recorder
+-	restoreRegistry         func(context.Context)
++	restoreRegistry         func(context.Context) error
+ 	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
+ 	pauses                  *projectPause
+ 	imageReport             bootprobe.ImageReport
+@@ -257,13 +257,17 @@
+ 	}
+ 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
+ 	recorder := registryRecorder(cfg, p, st, log)
+-	restoreRegistry := func(ctx context.Context) {
++	restoreRegistry := func(ctx context.Context) error {
+ 		// A session registered while the restore runs starts after this read, so no session the
+ 		// restore dates at the read can rank above it.
+ 		read := supervisionOf.recorder
+ 		readAt := read.Now()
+ 		read.Now = func() time.Time { return readAt }
+-		read.Restore(ctx, p.project, append(everyClaimOf(ctx, st, p.project, log), controllerOfRecord(ctx, st, p.project, log)...))
++		claims, err := recordedClaims(ctx, st, p.project)
++		if err != nil {
++			return err
++		}
++		return read.Restore(ctx, p.project, claims)
+ 	}
+ 	sup.deps.Registered = recorder.Registered
+ 	if pauses != nil {
+@@ -430,7 +434,12 @@
+ 	go func() {
+ 		defer s.wg.Done()
+ 		if s.restoreRegistry != nil {
+-			s.restoreRegistry(s.supervisor.ctx)
++			if err := s.restoreRegistry(s.supervisor.ctx); err != nil {
++				if s.supervisor.ctx.Err() == nil {
++					s.log.Error("conversation history could not be restored; the daemon will not advertise answering", "error", err)
++				}
++				return
++			}
+ 		}
+ 		if mirror := s.recorder.Mirror; mirror != nil {
+ 			mirror.Run(s.supervisor.ctx)
+diff --git a/packages/daemon/internal/daemon/dispatch_broker_live_test.go b/packages/daemon/internal/daemon/dispatch_broker_live_test.go
+--- a/packages/daemon/internal/daemon/dispatch_broker_live_test.go
++++ b/packages/daemon/internal/daemon/dispatch_broker_live_test.go
+@@ -52,6 +52,12 @@
+ 	"github.com/sjawhar/legion/daemon/internal/config"
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+ 	"github.com/sjawhar/legion/daemon/internal/intake"
++	"github.com/sjawhar/legion/daemon/internal/claim"
++	"github.com/sjawhar/legion/daemon/internal/notify"
++	"github.com/sjawhar/legion/daemon/internal/runtime"
++	"github.com/sjawhar/legion/daemon/internal/store"
++	"github.com/sjawhar/legion/daemon/internal/supervise"
++	"github.com/sjawhar/legion/daemon/internal/testpg"
+ 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+ 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+ 	"github.com/sjawhar/legion/daemon/internal/testwait"
+@@ -2619,6 +2625,7 @@
+ 			if _, err := foreign.answers.token(ctx, session); !errors.Is(err, answerloop.ErrDelegationRefused) || !strings.Contains(err.Error(), "DELEGATION_SUBJECT_NOT_REGISTERED") {
+ 				t.Fatalf("another registrar could trade the stopped actor or failed for the wrong reason: %v", err)
+ 			}
++			checkForeignAskerRedelivery(t, r, foreign, session)
+ 			creds := credentialsFor(ciphertest.DelegationDaemonAccount, project)
+ 			base, err := url.Parse(r.url)
+ 			if err != nil {
+@@ -2668,3 +2675,46 @@
+ 		})
+ 	}
+ }
++
++func checkForeignAskerRedelivery(t *testing.T, r *dispatchBrokerRig, foreign credentials, session string) {
++	t.Helper()
++	const asker = "other-asker"
++	st := testpg.CloneStore(t, "legion_foreign_asker")
++	token, err := claim.NewToken("other", "OTHER-1", claim.RoleTester)
++	if err != nil {
++		t.Fatal(err)
++	}
++	now := time.Now()
++	if _, err := st.RegisterConversation(t.Context(), store.AgentConversation{Token: token, Session: asker, Role: claim.RoleTester,
++		Issue: "OTHER-1", Project: "other", Harness: runtime.BackendOmp, StartedAt: now, RecordedAt: now}); err != nil {
++		t.Fatal(err)
++	}
++	gate := newAnswerGate(st, func(claim.Token) (supervise.ClaimView, bool) { return supervise.ClaimView{}, false })
++	loop, err := answerloop.New(answerloop.Config{Project: "other", Store: st, Gate: gate,
++		ReplyEnvoy: func(sender string) answerloop.Envoy {
++			if sender != session {
++				t.Fatalf("a denied delivery changed author from %s to %s", session, sender)
++			}
++			return notify.NewWithTransport(r.url, foreign.answers.transport(sender))
++		},
++	})
++	if err != nil {
++		t.Fatal(err)
++	}
++	topic := "notifications.agent." + asker
++	h := intake.Handoff{Project: "other", OriginalTopic: topic, TargetSession: asker, RoleToken: string(token),
++		Envelope: intake.HandoffEnvelope{EventID: "answer-pass", Topic: topic, Source: "agent", SourceSession: session,
++			SourceEventID: "source", InReplyTo: "asked", TraceID: "trace", DedupeKey: "agent.other-asker.ordered",
++			PayloadSummary: "The answer.\n\n" + intake.AnswerMarker + "ordered -->"}}
++	mark := r.proxy.count()
++	for attempt := 1; attempt <= 2; attempt++ {
++		dropped, err := loop.Receive(t.Context(), h, nil)
++		if dropped || !errors.Is(err, answerloop.ErrDelegationRefused) {
++			t.Fatalf("foreign registrar delivery %d: dropped=%t, err=%v", attempt, dropped, err)
++		}
++	}
++	if traffic := r.proxy.since(t, mark); len(traffic) != 0 {
++		t.Fatalf("a denied sender made %d upstream requests", len(traffic))
++	}
++	t.Log("foreign registrar denied twice; neither delivery acknowledged or sent upstream")
++}
+diff --git a/packages/daemon/internal/daemon/pause_held_role_message_test.go b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+--- a/packages/daemon/internal/daemon/pause_held_role_message_test.go
++++ b/packages/daemon/internal/daemon/pause_held_role_message_test.go
+@@ -8,8 +8,10 @@
+ 	"testing"
+ 	"time"
+ 
++	"github.com/sjawhar/legion/daemon/internal/answerloop"
+ 	"github.com/sjawhar/legion/daemon/internal/api"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
++	"github.com/sjawhar/legion/daemon/internal/config"
+ 	"github.com/sjawhar/legion/daemon/internal/intake"
+ 	"github.com/sjawhar/legion/daemon/internal/phase"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+@@ -380,3 +382,77 @@
+ 		}
+ 	}
+ }
++
++func TestPausedAnswerWakeStaysWithTheStoppedSessionUntilResume(t *testing.T) {
++	r := newPauseDaemonRig(t, nil)
++	issue := r.issue(1)
++	worker := r.token(issue, claim.RoleImplementer)
++	active := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
++	r.seed(r.root(issue, phase.Implementing), active)
++	r.envoy.gone(worker)
++	trace := r.traced()
++	r.boot()
++	check := func(session string, want bool) {
++		t.Helper()
++		held, err := r.st.PauseStoppedSession(r.ctx, worker, session)
++		if err != nil || held != want {
++			t.Fatalf("pause stop for %s = %t (%v), want %t", session, held, err, want)
++		}
++	}
++	check(active.Session, false)
++	r.pauseProject()
++	stopped := r.awaitState(worker, supervise.StateQueued, "the pause stops the running implementer")
++	if stopped.ProjectReleased() || stopped.Session != active.Session {
++		t.Fatalf("want a pause stop of %s, not a release or replacement: %+v", active.Session, stopped)
++	}
++	check(stopped.Session, true)
++	check("older-session", false)
++	before := len(r.rt.launchesOf(worker))
++	wakes := releasedWakes{outbox: &outbox{pool: r.pool, records: r.records}, now: r.dueNow, log: quietLogger()}
++	wake := answerloop.Wake{Issue: issue, Role: stopped.Role, Token: worker, Session: stopped.Session,
++		Key: "pause-stopped-delivery", Text: "The question still needs the worker."}
++	for range 2 {
++		if err := wakes.Wake(r.ctx, wake); err != nil {
++			t.Fatal(err)
++		}
++	}
++	r.awaitLanePass(trace, issue, record.OutboxKindAgentMessage)
++	const rows = `select count(*) from outbox where issue = $1 and kind = 'agent_message'`
++	if n := r.count(rows, issue); n != 1 || len(r.envoy.publishedTo(worker)) != 0 || len(r.rt.launchesOf(worker)) != before {
++		t.Fatalf("wake not held once during the pause: rows=%d published=%d launches=%d", n, len(r.envoy.publishedTo(worker)), len(r.rt.launchesOf(worker))-before)
++	}
++	r.resumeProject()
++	check(stopped.Session, false)
++	r.applyFact("listener", "paused-answer-wake", intake.ListenerWake{Kind: intake.ListenerWakeRole,
++		Role: string(worker), At: r.clock.Now(), Report: "held delivery to the stopped agent"})
++	r.awaitLaunch(worker, before+1)
++	r.ready(worker)
++	r.envoy.hold(worker)
++	r.eventually("the queued wake delivered exactly once after resume", func() bool {
++		return len(r.envoy.publishedTo(worker)) > 0 && r.count(rows, issue) == 0
++	})
++	r.settled(worker)
++	if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != wake.Text || len(r.rt.launchesOf(worker)) != before+1 {
++		t.Fatalf("wake on resume: deliveries=%+v, launches=%d", sent, len(r.rt.launchesOf(worker))-before)
++	}
++}
++
++func TestRestorationGateRejectsAHandOffAfterFailedBackfill(t *testing.T) {
++	r := newPauseRig(t)
++	sup, _ := r.supervisor()
++	p := plan{project: "legion", clock: supervise.RealClock{}, answers: answersReads{backfillDSN: "postgres://[invalid"}}
++	s := &supervision{supervisor: sup, log: quietLogger(), restoreRegistry: func(context.Context) error { return nil }}
++	gate := intake.NewHandoffGate(func(context.Context, intake.Handoff, []byte) (bool, error) {
++		t.Fatal("failed backfill made a missing history conclusive")
++		return true, nil
++	})
++	s.enableAnswers(config.Config{}, p, r.st, nil, gate.Restored)
++	if err := s.restoreRegistry(r.ctx); err == nil || !strings.Contains(err.Error(), "open the conversation store") {
++		t.Fatalf("the controlled invalid DSN did not fail backfill: %v", err)
++	}
++	ctx, cancel := context.WithTimeout(r.ctx, time.Second)
++	defer cancel()
++	if dropped, err := gate.Receive(ctx, intake.Handoff{}, nil); dropped || err == nil || !strings.Contains(err.Error(), "open the conversation store") {
++		t.Fatalf("a failure to restore should keep the original handoff open: %t, %v", dropped, err)
++	}
++}
+diff --git a/packages/daemon/internal/daemon/registry_mirror.go b/packages/daemon/internal/daemon/registry_mirror.go
+--- a/packages/daemon/internal/daemon/registry_mirror.go
++++ b/packages/daemon/internal/daemon/registry_mirror.go
+@@ -2,6 +2,7 @@
+ 
+ import (
+ 	"context"
++	"fmt"
+ 	"log/slog"
+ 	"time"
+ 
+@@ -24,28 +25,18 @@
+ 	return recorder
+ }
+ 
+-func everyClaimOf(ctx context.Context, st *store.Store, project string, log *slog.Logger) []supervise.Claim {
++func recordedClaims(ctx context.Context, st *store.Store, project string) ([]supervise.Claim, error) {
+ 	claims, err := st.EveryClaimOfProject(ctx, project)
+ 	if err != nil {
+-		if ctx.Err() == nil {
+-			log.Error("legion daemon could not read its claims to restore their sessions", "error", err)
+-		}
+-		return nil
++		return nil, fmt.Errorf("read the project's claims for conversation restore: %w", err)
+ 	}
+-	return claims
++	controller, found, err := st.Controller(ctx, project)
++	if err != nil {
++		return nil, fmt.Errorf("read the controller for conversation restore: %w", err)
++	}
++	if found && controller.Session != "" {
++		claims = append(claims, supervise.Claim{Token: claim.ControllerToken(project), Project: project,
++			Role: claim.RoleController, Session: controller.Session, LastReady: controller.RegisteredAt})
++	}
++	return claims, nil
+ }
+-
+-func controllerOfRecord(ctx context.Context, st *store.Store, project string, log *slog.Logger) []supervise.Claim {
+-	record, found, err := st.Controller(ctx, project)
+-	if err != nil {
+-		if ctx.Err() == nil {
+-			log.Error("legion daemon could not read its controller record to restore its controller's session", "error", err)
+-		}
+-		return nil
+-	}
+-	if !found || record.Session == "" {
+-		return nil
+-	}
+-	return []supervise.Claim{{Token: claim.ControllerToken(project), Project: project, Role: claim.RoleController,
+-		Session: record.Session, LastReady: record.RegisteredAt}}
+-}
+diff --git a/packages/daemon/internal/intake/handoff.go b/packages/daemon/internal/intake/handoff.go
+--- a/packages/daemon/internal/intake/handoff.go
++++ b/packages/daemon/internal/intake/handoff.go
+@@ -118,6 +118,36 @@
+ 
+ type HandoffHandler func(ctx context.Context, handoff Handoff, raw []byte) (dropped bool, err error)
+ 
++// HandoffGate gives the subscription and operator replay the same view of
++// restored history. Only a completed, successful restore makes a miss final.
++type HandoffGate struct {
++	ready   chan struct{}
++	err     error
++	receive HandoffHandler
++}
++
++func NewHandoffGate(receive HandoffHandler) *HandoffGate {
++	return &HandoffGate{ready: make(chan struct{}), receive: receive}
++}
++
++// Restored publishes the result once, after both registry restore and backfill.
++func (g *HandoffGate) Restored(err error) {
++	g.err = err
++	close(g.ready)
++}
++
++func (g *HandoffGate) Receive(ctx context.Context, h Handoff, raw []byte) (bool, error) {
++	select {
++	case <-ctx.Done():
++		return false, ctx.Err()
++	case <-g.ready:
++		if g.err != nil {
++			return false, fmt.Errorf("conversation history unavailable: %w", g.err)
++		}
++		return g.receive(ctx, h, raw)
++	}
++}
++
+ type Handoffs struct {
+ 	token    string
+ 	names    consumerNaming
+diff --git a/packages/daemon/internal/intake/handoff_test.go b/packages/daemon/internal/intake/handoff_test.go
+--- a/packages/daemon/internal/intake/handoff_test.go
++++ b/packages/daemon/internal/intake/handoff_test.go
+@@ -245,11 +245,27 @@
+ 	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayFailed || answer.Remaining != 1 {
+ 		t.Fatalf("a replay with the loop off = %+v, %v; want it failed, the record left open", answer, err)
+ 	}
++	blocked := NewHandoffGate(func(context.Context, Handoff, []byte) (bool, error) {
++		t.Error("restore failed but the replay reached an empty history")
++		return true, nil
++	})
++	blocked.Restored(errors.New("history scan failed"))
++	records.Handoff = blocked.Receive
++	notReady, err := NewGiveUps(records)
++	if err != nil {
++		t.Fatal(err)
++	}
++	answer, err = notReady.Replay(ctx, record.IntakeSelector{ID: given.ID}, "operator")
++	if err != nil || len(answer.Replayed) != 1 || answer.Replayed[0].Outcome != ReplayFailed || answer.Remaining != 1 || !strings.Contains(answer.Replayed[0].Error, "history scan failed") {
++		t.Fatalf("operator replay closed a handoff before history was available: %+v, %v", answer, err)
++	}
+ 	var replayed Handoff
+-	records.Handoff = func(_ context.Context, h Handoff, _ []byte) (bool, error) {
++	ready := NewHandoffGate(func(_ context.Context, h Handoff, _ []byte) (bool, error) {
+ 		replayed = h
+ 		return false, nil
+-	}
++	})
++	ready.Restored(nil)
++	records.Handoff = ready.Receive
+ 	on, err := NewGiveUps(records)
+ 	if err != nil {
+ 		t.Fatalf("NewGiveUps: %v", err)
+@@ -398,3 +414,43 @@
+ 		t.Fatal("a person's reply under a closed ask does not hand it back; want it to")
+ 	}
+ }
++
++func TestBothHandoffPathsWaitForSuccessfulRestoration(t *testing.T) {
++	ctx := t.Context()
++	pool := migratedPool(t)
++	now := time.Now().UTC()
++	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
++	consumer := handoffConsumerName(captureToken)
++	data := handoffJSON(t, captureToken, "ses_tester")
++	message := newDelivery(t, consumer, listenerwire.LegionHandoffSubject(captureToken, "ses_tester"), data, 49, now)
++	calls := 0
++	handle := func(_ context.Context, h Handoff, payload []byte) (bool, error) {
++		calls++
++		if h.TargetSession != "ses_tester" || !bytes.Equal(payload, data) {
++			t.Error("handoff changed during recovery")
++		}
++		return false, nil
++	}
++	failed := NewHandoffGate(handle)
++	pending, cancel := context.WithCancel(ctx)
++	cancel()
++	if dropped, err := failed.Receive(pending, Handoff{}, nil); err == nil || dropped || calls != 0 {
++		t.Fatalf("intake consulted history before restoration: calls=%d, dropped=%t, err=%v", calls, dropped, err)
++	}
++	failed.Restored(errors.New("failed to scan the stored sessions"))
++	if deliverHandoff(ctx, message, run, failed.Receive) || calls != 0 {
++		t.Fatal("intake acknowledged a failed restoration")
++	}
++	if acks, terms, naks := message.asked(); acks != 0 || terms != 0 || len(naks) != 1 {
++		t.Fatalf("while history was unavailable: ack=%d term=%d nak=%v", acks, terms, naks)
++	}
++	ready := NewHandoffGate(handle)
++	ready.Restored(nil)
++	redelivery := message.deliveredAgain(2)
++	if !deliverHandoff(ctx, redelivery, run, ready.Receive) || calls != 1 {
++		t.Fatalf("the restored intake did not receive the original payload once: %d", calls)
++	}
++	if acks, terms, naks := redelivery.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
++		t.Fatalf("after restoration: ack=%d term=%d nak=%v", acks, terms, naks)
++	}
++}
+diff --git a/packages/daemon/internal/store/pause_stops.go b/packages/daemon/internal/store/pause_stops.go
+--- a/packages/daemon/internal/store/pause_stops.go
++++ b/packages/daemon/internal/store/pause_stops.go
+@@ -124,6 +124,23 @@
+ 	return stops, nil
+ }
+ 
++// PauseStoppedSession checks the addressed session, not any older session of
++// a claim or a claim already stopped before this pause. The queue transition
++// and the outbox's stop acknowledgement are distinct commits.
++func (s *Store) PauseStoppedSession(ctx context.Context, token claim.Token, session string) (bool, error) {
++	return ReadOnly(ctx, s.pool, "identify a pause-stopped conversation", func(ctx context.Context, tx pgx.Tx) (bool, error) {
++		var held bool
++		err := tx.QueryRow(ctx, `select exists (
++			select 1 from claims c
++			join project_pause_stops s on s.claim = c.token
++			join project_pauses p on p.id = s.pause_id
++			where c.token = $1 and c.session = $2 and c.state = 'queued' and c.locator is null
++			and p.ended_at is null and (s.ended_at is null or s.ended_as = 'stopped')
++		)`, string(token), session).Scan(&held)
++		return held, err
++	})
++}
++
+ func (s *Store) StoppedByAPause(ctx context.Context, token claim.Token) (int64, error) {
+ 	var pause int64
+ 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+diff --git a/packages/envoy/cmd/listener/legion_handoff.go b/packages/envoy/cmd/listener/legion_handoff.go
+--- a/packages/envoy/cmd/listener/legion_handoff.go
++++ b/packages/envoy/cmd/listener/legion_handoff.go
+@@ -257,6 +257,9 @@
+ 	}
+ 	if err != nil {
+ 		return nil, false, err
++	}
++	if !workflowRoleToken(agent.RoleToken) {
++		return read.entry, false, nil
+ 	}
+ 	answers, err = legionProjectAnswers(ctx, agents, agent.LegionProject)
+ 	return read.entry, answers, err
+diff --git a/packages/envoy/cmd/listener/legion_handoff_test.go b/packages/envoy/cmd/listener/legion_handoff_test.go
+--- a/packages/envoy/cmd/listener/legion_handoff_test.go
++++ b/packages/envoy/cmd/listener/legion_handoff_test.go
+@@ -188,6 +188,46 @@
+ 	after, _, err := rig.agents.Project(context.Background(), "infra")
+ 	if err != nil || after != record {
+ 		t.Fatalf("the refusals left %#v, %v; want the first record untouched", after, err)
++	}
++}
++
++func TestControllerIsExcludedBySessionAndRoleBeforeTheHandoff(t *testing.T) {
++	rig := newHandoffRig(t, 0)
++	const controller = "ses-controller"
++	const controllerToken = "legion-infra-controller"
++	entry := strings.Replace(legionEntry(controller, "", "controller", "2026-10-26T03:00:00Z"), "legion-infra--controller", controllerToken, 1)
++	rig.want(t, http.StatusOK, http.MethodPut, "/v1/legion/agents/sessions/"+controller, entry)
++	rig.register(t, handoffArchitect, "INFRA-204", "architect", "2026-10-26T03:00:00Z")
++	rig.beat(t, true, time.Now())
++	for _, row := range []struct {
++		session, role string
++		eligible      bool
++	}{{controller, controllerToken, false}, {handoffArchitect, handoffRoleToken, true}} {
++		if got := rig.handoff.handsOffSession(t.Context(), row.session, session.Gone, nil); got != row.eligible {
++			t.Errorf("direct handoff lookup of %s = %t, want %t", row.session, got, row.eligible)
++		}
++		for _, byRole := range []bool{false, true} {
++			target := legionHandoffTarget{session: row.session}
++			topic := contracts.LegacyAgentSubject(row.session)
++			if byRole {
++				target.session, target.roleToken = "", row.role
++				topic = contracts.RoleTopicPrefix + row.role
++			}
++			target.envelope = envelopeFor(topic, "handoff."+row.session+fmt.Sprint(byRole), "agent")
++			h, err := rig.handoff.handOffToLegion(t.Context(), target)
++			if err != nil || (h != nil) != row.eligible {
++				t.Errorf("session %s by role=%t: handed off=%t, err=%v", row.session, byRole, h != nil, err)
++			}
++			if h != nil && (h.TargetSession != row.session || h.RoleToken != row.role) {
++				t.Errorf("listener changed recipient: session=%s, role=%s", h.TargetSession, h.RoleToken)
++			}
++		}
++	}
++	if n, _ := handoffs(t, rig.client, controller); n != 0 {
++		t.Errorf("controller entered the real handoff stream %d times", n)
++	}
++	if n, _ := handoffs(t, rig.client, handoffArchitect); n != 2 {
++		t.Errorf("original architect got %d handoffs, want both direct and role", n)
+ 	}
+ }
+ 
