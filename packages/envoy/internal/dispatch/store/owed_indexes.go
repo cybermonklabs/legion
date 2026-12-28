@@ -351,7 +351,7 @@ func (s *Store) BuildOwedIndexes(ctx context.Context, leftAlone func(IndexName) 
 	}()
 	round := owedRound{pooled: pooled, conn: pooled.Conn(), build: s.locking, drop: s.locking, set: set}
 	if _, err := round.conn.Exec(ctx, `select set_config('application_name', $1, false), set_config('statement_timeout', '0', false)`,
-		pgx.QueryExecModeExec, IndexBuildApplication); err != nil {
+		pgx.QueryExecModeExec, IndexBuildApplication+"-control"); err != nil {
 		return nil, fmt.Errorf("set the owed index build's session: %w", err)
 	}
 	round.build.WatchConn, round.drop.WatchConn = s.searchIndexWatchConn, s.searchIndexWatchConn
