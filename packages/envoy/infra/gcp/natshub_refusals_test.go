@@ -840,7 +840,7 @@ func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 					require.Error(t, err, "a user admitting %q registered", row.refused)
 					requireInputError(t, err, "users")
 					require.ErrorContains(t, err, "users[4]", "the refusal does not name the user by its index")
-					for _, subject := range four {
+					for _, subject := range subjects {
 						if slices.Contains(row.refused, subject) {
 							require.ErrorContains(t, err, subject, "the refusal does not name a subject the user admits")
 						} else {
