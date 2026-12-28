@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -38,7 +39,8 @@ func TestTheIssueReferencesReadRunsWithJITOffAndTheGenericPlan(t *testing.T) {
 		return read
 	}
 
-	if err := registered.inSettingsRead(asServer(t.Context()), closureSettings, func(tx pgx.Tx) error {
+	reader := withRequestViewer(registered.requestContext(t.Context()), model.BrowserActor("alice"))
+	if err := registered.inSettingsRead(reader, closureSettings, func(tx pgx.Tx) error {
 		if got, want := settings(tx), [2]string{"off", "force_generic_plan"}; got != want {
 			t.Errorf("the closure's settings leave jit and plan_cache_mode at %q in their transaction, want %q", got, want)
 		}
