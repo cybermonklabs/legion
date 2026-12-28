@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -54,8 +55,33 @@ func askGitHubPage(ctx context.Context, waits pageClock, ask func(context.Contex
 	})
 }
 
+// errCallBudgetSpent is the answer of a page whose next request the call budget of its read
+// (callMeter) cannot hold: the request is not sent, and the read stops for the next pass.
+var errCallBudgetSpent = errors.New("the pass's GitHub call budget holds no more requests")
+
+type callMeterKey struct{}
+
+// withCallMeter is ctx charging meter with every request its reads send to GitHub, each try of a
+// page a request (askRetryableGitHubPage). An installation's lookup and its token's mint are the
+// App's own requests and charge nothing.
+func withCallMeter(ctx context.Context, meter *callMeter) context.Context {
+	return context.WithValue(ctx, callMeterKey{}, meter)
+}
+
+// chargeGitHubCall charges ctx's meter, where it carries one, with one request before it is sent,
+// and answers errCallBudgetSpent where the meter's budget cannot hold it.
+func chargeGitHubCall(ctx context.Context) error {
+	if meter, ok := ctx.Value(callMeterKey{}).(*callMeter); ok && meter != nil && !meter.charge() {
+		return errCallBudgetSpent
+	}
+	return nil
+}
+
 func askRetryableGitHubPage(ctx context.Context, waits pageClock, ask func(context.Context) ([]byte, int, http.Header, bool, error)) ([]byte, int, http.Header, error) {
 	for attempt := 1; ; attempt++ {
+		if err := chargeGitHubCall(ctx); err != nil {
+			return nil, 0, nil, err
+		}
 		asked, held := githubreads.Hold(ctx)
 		body, status, header, canRetry, err := ask(asked)
 		if canRetry && retryGitHubPage(ctx, attempt, status, err) && waits.Sleep(ctx, githubPageBackoff.Ceiling(attempt)) == nil {

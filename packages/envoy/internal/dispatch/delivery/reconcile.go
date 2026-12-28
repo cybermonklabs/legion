@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -58,6 +59,7 @@ type Reconcile struct {
 	mergedHeadRecords CIRecords
 	clock             reconcileClock
 	parentReadEvery   time.Duration
+	parentStatesOwed  bool
 	buildCommit       string
 	warnedRuns        map[warnedProductionRun]struct{}
 	log               *slog.Logger
@@ -168,8 +170,9 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	ctx, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
-	headErr := r.reconcilePullRequestHeads(ctx, now)
-	parentErr := r.ReadParentPullRequests(ctx, now)
+	raise := withRuleRaiseBudget(ctx, newCallBudget(RuleRaiseCallsPerPass))
+	headErr := r.reconcilePullRequestHeads(raise, now)
+	parentErr := r.ReadParentPullRequests(raise, now)
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
 	}
@@ -359,25 +362,86 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 	return nil
 }
 
+// RuleRaiseCallsPerPass is the most GitHub requests one reconcile pass sends reading the rows a
+// raised AttributionRuleVersion offers (ListStalePullRequestHeads' rule half) and guarding the
+// moves of rows whose parent the App is installed on (moveParentPullRequests), which share it
+// (ruleRaiseBudget). Every try of a page is a request, charged before it is sent (callMeter); an
+// installation's lookup and its token's mint, which the App asks with its own key rather than an
+// installation's token, are not. It bounds a pass, not a clock: each pass runs for one 4.5-minute
+// due bucket (duty.LeasePeriod of ReconcileInterval), so the passes due in one UTC clock hour, 14
+// buckets, send at most 14 x 60 = 840 requests, and those due in any 60 minutes, 15 buckets, at
+// most 900, across every installation, where each bucket is served once. A pass cut short by
+// shutdown or by a later holder of the lease, or whose pass record does not commit, leaves its
+// bucket unserved, and another pass may serve it (duty.ExclusiveFenced); a pass's requests may also
+// fall after the hour its bucket is due in.
+const RuleRaiseCallsPerPass = 60
+
+// headRefreshCalls is the most pages one refresh of a head row asks for (readPullRequestHead):
+// the pull request, the copy of it the row's url names (readOwnRepository), and its commit list and
+// the comparison of its base and head (CommitMessageReads.readAt), each at most maxCommitPages
+// pages. Each row of the rule half reserves it before its first request (callBudget.meter); a try
+// past the reservation takes a request from the rest of the budget, and a row whose next request
+// the budget cannot hold stops there, unwritten, for the next pass.
+const headRefreshCalls = 2 + 2*maxCommitPages
+
+// reconcilePullRequestHeads is the head pass: it stamps the rule-raise rows their stored inputs
+// settle (settleSameRepositoryHeads), refreshes every row a write left unread, and then refreshes
+// the rule half one row at a time under the pass's budget of RuleRaiseCallsPerPass requests
+// (ruleRaiseBudget): a row whose reservation or whose next request the budget cannot hold stays
+// unwritten under its old rule for the next pass. One row at a time, the pass's first row has the
+// whole budget, more than the githubPageAttempts tries of each of its pages; rows read side by side
+// could each hold a share too small to finish, and each be cut off, so that no row is read. It logs
+// the rule half's rows listed, settled from stored inputs, read and deferred, and the requests sent.
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
-	stale, err := ListStalePullRequestHeads(ctx, r.pool, PullRequestHeadBatch)
+	settled, err := settleSameRepositoryHeads(ctx, r.pool)
+	if err != nil {
+		return err
+	}
+	unread, rejudged, err := listStaleHeadHalves(ctx, r.pool, PullRequestHeadBatch)
 	if err != nil {
 		return err
 	}
 	refresh := func(ctx context.Context, head PullRequestHead) error {
-		_, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, head.Repo, head.Number, now, false)
+		_, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, head.Repo, head.Number, now, false, false)
 		if err == nil {
 			return nil
 		}
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			return limited
 		}
+		if errors.Is(err, errCallBudgetSpent) {
+			return err
+		}
 		slog.Warn("dispatch delivery: re-read a pull request head", "repo", head.Repo, "number", head.Number, "error", err)
 		githubreads.NoteFailuref(ctx, "re-read the head of %s PR #%d: %w", head.Repo, head.Number, err)
 		return nil
 	}
-	if err := boundedFanOut(ctx, reconcilePartialConcurrency, stale, refresh); err != nil {
+	if err := boundedFanOut(ctx, reconcilePartialConcurrency, unread, refresh); err != nil {
 		return fmt.Errorf("rate-limited re-reading pull request heads: %w", err)
+	}
+	budget := ruleRaiseBudget(ctx)
+	var read, deferred atomic.Int64
+	err = boundedFanOut(ctx, 1, rejudged, func(ctx context.Context, head PullRequestHead) error {
+		meter := budget.meter(headRefreshCalls)
+		if meter == nil {
+			deferred.Add(1)
+			return nil
+		}
+		err := refresh(withCallMeter(ctx, meter), head)
+		meter.settle()
+		if errors.Is(err, errCallBudgetSpent) {
+			deferred.Add(1)
+			return nil
+		}
+		read.Add(1)
+		return err
+	})
+	if settled > 0 || len(rejudged) > 0 {
+		slog.Info("dispatch delivery: re-judged pull request heads under a raised rule",
+			"listed", len(rejudged), "settled", settled, "read", read.Load(), "deferred", deferred.Load(), "calls", budget.spent)
+	}
+	if err != nil {
+		return fmt.Errorf("rate-limited re-reading pull request heads under a raised rule: %w", err)
 	}
 	return nil
 }
@@ -423,6 +487,67 @@ func (b *callBudget) settle(reserved, used int) {
 	b.reserved -= reserved
 	b.spent += used
 	b.changed.Broadcast()
+}
+
+// callMeter is one read's share of a callBudget: the requests reserved for it, and a request past
+// them taken from the budget's rest while any is left (charge).
+type callMeter struct {
+	budget         *callBudget
+	reserved, sent int
+}
+
+// meter reserves n requests of b for one read, or answers nil where b cannot hold them.
+func (b *callBudget) meter(n int) *callMeter {
+	if !b.reserve(n) {
+		return nil
+	}
+	return &callMeter{budget: b, reserved: n}
+}
+
+// charge takes one request for m before it is sent, from m's reservation or else from the
+// budget's rest; it reports false, and takes nothing, where neither holds one.
+func (m *callMeter) charge() bool {
+	b := m.budget
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if m.sent == m.reserved {
+		if b.left == 0 {
+			return false
+		}
+		b.left--
+		b.reserved++
+		m.reserved++
+	}
+	m.sent++
+	return true
+}
+
+// settle gives the budget back what m reserved and did not send; a nil meter settles nothing.
+func (m *callMeter) settle() {
+	if m == nil {
+		return
+	}
+	m.budget.mu.Lock()
+	reserved, sent := m.reserved, m.sent
+	m.budget.mu.Unlock()
+	m.budget.settle(reserved, sent)
+}
+
+type ruleRaiseBudgetKey struct{}
+
+// withRuleRaiseBudget is ctx carrying the pass's budget of RuleRaiseCallsPerPass requests, which
+// the head pass's rule half and the guards of the parent rows' moves share (runOnce).
+func withRuleRaiseBudget(ctx context.Context, budget *callBudget) context.Context {
+	return context.WithValue(ctx, ruleRaiseBudgetKey{}, budget)
+}
+
+// ruleRaiseBudget is ctx's pass budget, or a budget of RuleRaiseCallsPerPass of its own for a step
+// called alone.
+func ruleRaiseBudget(ctx context.Context) *callBudget {
+	if budget, ok := ctx.Value(ruleRaiseBudgetKey{}).(*callBudget); ok {
+		return budget
+	}
+	return newCallBudget(RuleRaiseCallsPerPass)
 }
 
 func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {

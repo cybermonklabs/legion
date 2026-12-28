@@ -69,6 +69,7 @@ type pullRequestPayload struct {
 		SHA  string `json:"sha"`
 		Repo *struct {
 			FullName string `json:"full_name"`
+			ID       int64  `json:"id"`
 		} `json:"repo"`
 	} `json:"head"`
 	Base struct {

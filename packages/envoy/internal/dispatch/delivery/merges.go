@@ -81,7 +81,7 @@ func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey
 
 const mergeOfIssueQuery = `
 	select ` + mergedColumns + ` from pull_request_heads
-	where issue_key = $1 and state = 'merged' and read_via is null
+	where issue_key = $1 and state = 'merged' and lower(pull_request_head_repository(repo, head_repo, read_via)) = lower(repo)
 	order by ` + NewestMergeFirst
 
 const mergeOfIssueWriterRead = storedHeadsWith + mergeOfIssueQuery
@@ -117,6 +117,7 @@ func LandingOf(ctx context.Context, q store.Queryer, repo, branch string, answer
 const landingQuery = `
 	select ` + mergedColumns + ` from pull_request_heads
 	where lower(repo) = lower($1) and head_ref = $2 and state = 'merged'
+		and lower(pull_request_head_repository(repo, head_repo, read_via)) = lower(repo)
 	order by ` + NewestMergeFirst
 
 const landingWriterRead = storedHeadsWith + landingQuery
