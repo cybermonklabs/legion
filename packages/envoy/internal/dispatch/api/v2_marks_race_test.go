@@ -778,6 +778,21 @@ func TestAgentMarksKeepEqualOwnedStateForHiddenMissingAndVisibleSessions(t *test
 	}
 }
 
+func seedDirectReply(t *testing.T, database *store.Store, login, session, project string) {
+	t.Helper()
+	seedExec(t, database, "the caller's direct root and session reply", `
+		with root as (
+			insert into messages (issue_key, author, body, target, created_at)
+			values (null, jsonb_build_object('kind', 'user', 'id', $1::text, 'project', $3::text),
+				'A fixed direct question', 'session:' || $2::text, '2026-01-01T10:00:00Z')
+			returning id, target
+		)
+		insert into messages (issue_key, author, body, target, in_reply_to, created_at)
+		select null, jsonb_build_object('kind', 'session', 'id', $2::text, 'project', $3::text),
+			'A fixed direct answer', target, id, '2026-01-01T11:00:00Z' from root`,
+		login, session, project)
+}
+
 func TestAgentMarksFilterUnreadOnlySessionsWithoutReadingHiddenMessages(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -793,17 +808,7 @@ func TestAgentMarksFilterUnreadOnlySessionsWithoutReadingHiddenMessages(t *testi
 			('unread-other-caller', $2, true, 'alice')`, privateTestProject, brokerTestProject)
 	seedThread := func(login, session, project string) {
 		t.Helper()
-		seedExec(t, rig.database, "the caller's direct root and session reply", `
-			with root as (
-				insert into messages (issue_key, author, body, target, created_at)
-				values (null, jsonb_build_object('kind', 'user', 'id', $1::text, 'project', $3::text),
-					'A fixed direct question', 'session:' || $2::text, '2026-01-01T10:00:00Z')
-				returning id, target
-			)
-			insert into messages (issue_key, author, body, target, in_reply_to, created_at)
-			select null, jsonb_build_object('kind', 'session', 'id', $2::text, 'project', $3::text),
-				'A fixed direct answer', target, id, '2026-01-01T11:00:00Z' from root`,
-			login, session, project)
+		seedDirectReply(t, rig.database, login, session, project)
 	}
 	for _, login := range []string{full, limited} {
 		for _, row := range []struct{ session, project string }{
@@ -984,51 +989,19 @@ func TestAgentMarksFilterUnreadOnlySessionsWithoutReadingHiddenMessages(t *testi
 					"unread-private-identity", "unread-absent")
 			}
 			check(nil, 3)
-			var beforePin int64
-			if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&beforePin); err != nil {
-				t.Fatal(err)
+			const at = "2026-01-01T12:00:00Z"
+			pins := map[string]string{}
+			pin := func(session string) {
+				t.Helper()
+				seedExec(t, rig.database, "the reader's pin of an agent that they saw", `
+					insert into user_agent_pin (login, session_id, pinned_at) values ($1, $2, $3::timestamptz)`,
+					reader.login, session, at)
+				pins[session] = at
 			}
-			written := dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/me/marks", map[string]any{
-				"items": []map[string]any{
-					{"kind": "agent", "id": "unread-private-identity", "pinned": true},
-					{"kind": "agent", "id": "unread-absent", "pinned": true},
-				},
-			}, reader.login)
-			requireTaken(t, "pin equal readable hidden and absent threads", written, http.StatusOK)
-			rows, err := rig.database.Pool.Query(t.Context(), `select id from events
-				where id > $1 and type = 'user_agent_state.updated' and payload->>'login' = $2
-				and payload->>'session_id' = any($3::text[]) order by id`,
-				beforePin, reader.login, []string{"unread-private-identity", "unread-absent"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			eventIDs, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(eventIDs) != 2 {
-				t.Fatalf("pin write committed events %v, want one update for each pinned session", eventIDs)
-			}
-			requireAgentStateJSON(t, written, map[string]any{
-				"updated": float64(2),
-				"write_recipients": map[string]any{
-					"known": false, "items": []any{}, "event_ids": []any{float64(eventIDs[0]), float64(eventIDs[1])},
-				},
-			})
-			at := decodeBody[userAgentState](t, get("/api/v2/me/marks/agent/unread-private-identity")).PinnedAt
-			if at == nil {
-				t.Fatal("pin write omitted pinned_at")
-			}
-			pins := map[string]string{"unread-private-identity": *at, "unread-absent": *at}
+			pin("unread-private-identity")
+			pin("unread-absent")
 			check(pins, 3)
-			written = dispatchRequest(t, rig.handler, http.MethodPut, "/api/v1/me/agents/unread-private-words/state",
-				map[string]any{"pinned": true}, reader.login)
-			requireTaken(t, "pin without granting hidden messages", written, http.StatusOK)
-			hiddenState := decodeBody[userAgentState](t, written)
-			if hiddenState.PinnedAt == nil || hiddenState.UnreadReplies != 0 {
-				t.Fatalf("hidden-message pin answered %#v, want pinned state with unread0", hiddenState)
-			}
-			pins["unread-private-words"] = *hiddenState.PinnedAt
+			pin("unread-private-words")
 			check(pins, 4)
 			requireKnown(t, reader.login, "unread-visible")
 		})

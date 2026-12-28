@@ -19,9 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-// to. The record route takes such a commit (refuseUnknownCommit) and keeps the repository with
-
-// GitHub (refuseUnknownCommit, linkedRepositoryHolds). Each read is a GitHub call the record
+// linkedPullRequestReads bounds what one record can cost, since each linked pull request is a call to GitHub that the
+// record waits for.
 const linkedPullRequestReads = 10
 
 // refuseUnknownCommit resolves a result's repository before its transaction opens.
@@ -33,27 +32,32 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 	if at := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
 		return headRepositoryOther(heads[at], *repo), nil
 	}
-	held, err := delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), *repo, sha)
-	if err == nil && held {
+	held, readErr, err := s.askRepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), *repo, sha)
+	if err != nil {
+		return nil, err
+	}
+	if held {
 		return nil, nil
 	}
 	if headsErr != nil {
 		return nil, headsErr
 	}
-	unread := err != nil
+	unread := readErr != nil
 	if unread {
 		slog.Info("dispatch: GitHub could not say whether a recorded result's commit is held",
-			"repo", *repo, "commit", sha, "error", err)
+			"repo", *repo, "commit", sha, "error", readErr)
 	}
 	checked := []string{*repo}
 	asked := []string{*repo}
 	for _, other := range otherHeadRepositories(heads, *repo) {
 		asked = append(asked, other)
-		held, err := delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), other, sha)
+		held, readErr, err := s.askRepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), other, sha)
 		switch {
 		case err != nil:
+			return nil, err
+		case readErr != nil:
 			slog.Info("dispatch: GitHub could not say whether the repository of a pull request of the issue holds a recorded result's commit",
-				"issue", issueKey, "repo", other, "commit", sha, "error", err)
+				"issue", issueKey, "repo", other, "commit", sha, "error", readErr)
 			unread = true
 		case held:
 			return &other, nil
@@ -72,13 +76,15 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 		if slices.ContainsFunc(asked, func(name string) bool { return strings.EqualFold(name, link.repo) }) {
 			continue
 		}
-		counts, held, err := s.linkedRepositoryHolds(ctx, link, sha, &reads)
+		counts, held, readErr, err := s.linkedRepositoryHolds(ctx, link, sha, &reads)
 		switch {
 		case err != nil:
+			return nil, err
+		case readErr != nil:
 			slog.Info("dispatch: GitHub could not say whether a linked repository holds a recorded result's commit",
-				"issue", issueKey, "repo", link.repo, "commit", sha, "error", err)
+				"issue", issueKey, "repo", link.repo, "commit", sha, "error", readErr)
 			if failed == nil {
-				failed, failedRepo = err, link.repo
+				failed, failedRepo = readErr, link.repo
 			}
 		case held:
 			return &link.repo, nil
@@ -252,37 +258,42 @@ func (s *server) linkedRepositories(ctx context.Context, q store.Queryer, issueK
 	return linked, nil
 }
 
-// or merged, which refuseUnknownCommit refuses the record for, to be made again.
-func (s *server) linkedRepositoryHolds(ctx context.Context, link linkedRepository, sha string, reads *linkedReads) (counts, held bool, err error) {
+// linkedRepositoryHolds counts link's repository where one of its pull requests is open or merged, and says whether that
+// repository holds sha. unread is a read of GitHub that failed, which can hide an open pull request: refuseUnknownCommit
+// then refuses the record, to be made again. A pull request hidden from the caller uses up a read as a missing one does,
+// or the count of the links left unread would tell of it.
+func (s *server) linkedRepositoryHolds(ctx context.Context, link linkedRepository, sha string, reads *linkedReads) (counts, held bool, unread, err error) {
 	for index, number := range link.numbers {
 		if reads.left == 0 {
 			reads.unread += len(link.numbers) - index
-			return false, false, err
+			return false, false, unread, nil
 		}
 		reads.left--
-		open, readErr := delivery.PullRequestOpenOrMerged(ctx, s.deps.resultsGitHub(), link.repo, number)
+		open, readErr, err := s.askPullRequestOpenOrMerged(ctx, s.deps.resultsGitHub(), link.repo, number)
 		switch {
+		case err != nil:
+			return false, false, nil, err
 		case errors.Is(readErr, refs.ErrNotGitHubRepo):
 			reads.misnamedRepository(link)
-			return false, false, nil
+			return false, false, nil, nil
 		case delivery.RepositoryUnreadable(readErr):
 			reads.cannotRead(link)
-			return false, false, nil
+			return false, false, nil, nil
 		case errors.Is(readErr, delivery.ErrPullRequestNotFound):
 		case readErr != nil:
-			if err == nil {
-				err = readErr
+			if unread == nil {
+				unread = readErr
 			}
 		case open:
-			held, err = delivery.RepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), link.repo, sha)
-			if delivery.RepositoryUnreadable(err) {
+			held, unread, err = s.askRepositoryHoldsCommit(ctx, s.deps.resultsGitHub(), link.repo, sha)
+			if delivery.RepositoryUnreadable(unread) {
 				reads.cannotReadCommit(link, number)
-				return false, false, nil
+				return false, false, nil, nil
 			}
-			return true, held, err
+			return true, held, unread, err
 		}
 	}
-	return false, false, err
+	return false, false, unread, nil
 }
 
 type commitRepository struct {

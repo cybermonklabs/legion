@@ -1,6 +1,7 @@
 package api
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,21 +15,28 @@ type agentMarkWay struct {
 }
 
 func agentMarkWays() []agentMarkWay {
+	return agentMarkWaysOf(everyAgentMark())
+}
+
+func everyAgentMark() map[string]any {
 	const at = "2026-01-01T10:00:00Z"
-	mark := func() map[string]any {
-		return map[string]any{"pinned": true, "cleared_before": at, "read_through": at}
-	}
-	item := func(session string) map[string]any {
-		entry := mark()
-		entry["kind"], entry["id"] = "agent", session
-		return entry
-	}
-	own := func(string) any { return mark() }
+	return map[string]any{"pinned": true, "cleared_before": at, "read_through": at}
+}
+
+// agentMarkWaysOf sends mark for the session, and every mark for the visible agent beside it, so that a list which is
+// taken in part shows.
+func agentMarkWaysOf(mark map[string]any) []agentMarkWay {
+	own := func(string) any { return maps.Clone(mark) }
 	bulk := func(string) string { return "/api/v2/me/marks" }
 	items := func(sessions ...string) any {
 		entries := make([]map[string]any, len(sessions))
 		for index, session := range sessions {
-			entries[index] = item(session)
+			entry := maps.Clone(mark)
+			if session == seenUnmarked {
+				entry = everyAgentMark()
+			}
+			entry["kind"], entry["id"] = "agent", session
+			entries[index] = entry
 		}
 		return map[string]any{"items": entries}
 	}
@@ -63,7 +71,8 @@ func storedAgentMarks(t *testing.T, rig *privateProjectRig) string {
 }
 
 // TestAMarkOnAnAgentThatItsWriterDoesNotSeeIsRefused sends the same marks for a visible agent, which takes them. So what
-// refuses the others is their id alone, and a hidden id must not be told from one that Dispatch has never seen.
+// refuses the others is their id alone, and a hidden id must not be told from one that Dispatch has never seen. Nobody
+// here has pinned a hidden agent, so there is no pin of their own that an unpin could take off.
 func TestAMarkOnAnAgentThatItsWriterDoesNotSeeIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := newSeenSessionsRig(t, nil)
@@ -75,10 +84,10 @@ func TestAMarkOnAnAgentThatItsWriterDoesNotSeeIsRefused(t *testing.T) {
 
 	check := func(state, login string, unseen, visible []string) {
 		t.Helper()
-		for _, way := range agentMarkWays() {
-			t.Run(state+"/"+login+"/"+way.name, func(t *testing.T) {
+		run := func(marks string, way agentMarkWay, visible []string) {
+			t.Run(strings.Join([]string{state, login, marks, way.name}, "/"), func(t *testing.T) {
 				send := func(session, attempt string) *httptest.ResponseRecorder {
-					key := strings.ReplaceAll(strings.Join([]string{state, way.name, attempt, session}, "-"), " ", "-")
+					key := strings.ReplaceAll(strings.Join([]string{state, marks, way.name, attempt, session}, "-"), " ", "-")
 					return keyedRequest(t, rig.handler, way.method, way.path(session), way.body(session), login, key)
 				}
 				refuse := func(session, when string) *httptest.ResponseRecorder {
@@ -108,6 +117,12 @@ func TestAMarkOnAnAgentThatItsWriterDoesNotSeeIsRefused(t *testing.T) {
 					}
 				}
 			})
+		}
+		for _, way := range agentMarkWays() {
+			run("every mark", way, visible)
+		}
+		for _, way := range agentMarkWaysOf(map[string]any{"pinned": false}) {
+			run("an unpin", way, nil)
 		}
 	}
 

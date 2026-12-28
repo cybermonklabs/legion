@@ -64,6 +64,8 @@ const (
 		"a session that a credential used for a project that the caller does not see answers as one that is not there"
 	decisionHiddenPerson = "decided difference in R2 of dispatch://INFRA-10020/spec#b-r-answers: " +
 		"a person whom nothing that the caller sees names is answered as one whom nobody knows"
+	decisionUnseenAgentMark = "decided difference in R2 of dispatch://INFRA-10020/spec#b-r-answers: " +
+		"a person's mark on an agent is taken only where the writer can see that agent"
 )
 
 type callerOutcome struct {
@@ -164,8 +166,9 @@ var callerRowSecurityChanges = []struct {
 	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true,
 		mounts:   []string{"PATCH /api/v2/me/marks/{kind}/{id}"},
 		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound, code: apicode.IssueNotFound}},
-	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"PATCH /api/v2/me/marks"},
-		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusNotFound, code: apicode.IssueNotFound, keyed: true}},
+	{decision: decisionUnseenAgentMark, callers: []string{"restricted"}, whilePublic: true,
+		mounts:   []string{"PUT /api/v1/me/agents/{session_id}/state", "PATCH /api/v2/me/marks"},
+		answered: refusedLimitedMember, answers: callerOutcome{status: http.StatusBadRequest, code: apicode.InvalidState}},
 	{decision: decisionLimitedMember, callers: []string{"restricted"}, whilePublic: true, mounts: []string{"POST /api/v1/issues/{key}/comments"},
 		answered: []callerOutcome{{status: http.StatusNotFound, code: apicode.NotFound}},
 		answers:  callerOutcome{status: http.StatusNotFound, code: apicode.IssueNotFound}},

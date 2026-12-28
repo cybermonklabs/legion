@@ -28,7 +28,10 @@ const (
 )
 
 var sourcedRows = []sourcedRow{
-	{name: "a reference from an issue", table: "refs", link: true,
+	{name: "a reference from a comment", table: "refs", link: true,
+		insert: `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', ` + lateComment + `, 'issue', 'OPEN-1')`,
+		held:   `t.from_kind = 'comment' and t.from_id = ` + lateComment},
+	{name: "a reference from an issue", table: "refs",
 		insert: `insert into refs (from_kind, from_id, to_kind, to_id) values ('issue', ` + lateIssue + `, 'issue', 'OPEN-1')`,
 		held:   `t.from_kind = 'issue' and t.from_id = ` + lateIssue},
 	{name: "a reference that quotes a document", table: "refs",

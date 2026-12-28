@@ -379,7 +379,7 @@ Grant the role nothing else: no table privilege, no write, no sequence, no defau
 The cutover grants the named columns of earlier migrations, and an approved later column where a deployed database has it already.
 The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_run_starts` and `20261227104800_dispatch_reader_run_report_columns` among them, so a fresh database and a deployed one end with the same access and no grants Job runs after them.
 A rollback that runs the down files of `20261224090108_issue_folds` and `20261224163837_issues_never_appended` also deletes the `schema_migrations` row of `20261226015608`: that migration grants the columns of both tables, each of its grants can be repeated, and while its row stays the next deploy makes the tables unreadable to the role.
-For the same reason, a rollback that runs the down file of `20261226234600_pull_request_item_claims` also deletes the row of `20261227125900_dispatch_reader_item_columns`, which grants the columns of the three `pull_request_item` tables.
+For the same reason, a rollback that runs the down file of `20261226234600_pull_request_item_claims` also deletes the row of `20261228144500_relationship_reader_columns`, which grants the columns of the three `pull_request_item` tables.
 The message-ID companion grants its seven nonsecret columns only when `dispatch_reader` exists.
 The companion's private `event_message_ids.message_id_value` is never granted.
 
@@ -493,13 +493,13 @@ Its request-readable counterpart, `dispatch_issue_inherited_values`, accepts onl
 The request pool holds each statement that calls it to `OwnerReadsIssueInheritance`, and a read at a cut gives it the cut through `asof.CutArgument`.
 
 **`permission denied for table`: a request named a table that only the server's own work uses.**
-Where a table's policy admits `dispatch_app` to no row, that role also holds no `SELECT`, `INSERT`, `UPDATE` or `DELETE` on it.
+Where a table's policy admits `dispatch_app` to no row, that role also holds no `SELECT`, `INSERT`, `UPDATE` or `DELETE` on it, and no right on the sequence of its `id`.
 So a request's statement that names the table fails with SQLSTATE `42501`, where the policy alone would find no row and report nothing.
 Run the server's own work on the system pool.
 Where a request needs such a row, read or write it under an `OwnerRule` that the route declares, or through an owner-run function that answers only what the caller may know.
 A trigger that a request's write fires needs its owner's rights to use such a table.
 Never grant the right back: a request must not read the server's own work, and the policy would hide every row again without an error.
-A migration that makes such a table writes the policy and the revoke together.
+A migration that makes such a table writes the policy and the revoke together, and revokes the sequence by name too: a revoke on the table leaves it, and the default privileges give a new sequence to both request roles.
 
 **A view reads as its caller, and an owner-run function is closed to `PUBLIC`.**
 A view without `security_invoker` reads its tables as its owner, past every policy, so each view sets it, also one that a later migration replaces.

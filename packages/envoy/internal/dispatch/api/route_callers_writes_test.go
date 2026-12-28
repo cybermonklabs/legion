@@ -242,8 +242,26 @@ func callerWrites() map[string]callerRequest {
 		}}
 	})
 
-	add("PUT /api/v1/me/agents/{session_id}/state", func(*testing.T, *routeTour) callerSend {
-		return callerSend{target: "/api/v1/me/agents/" + tourSession + "/state", body: map[string]any{"pinned": true}}
+	// A caller that proves the session in the path places it in a project, so each request marks a session of its own.
+	markedSession := func(t *testing.T, tour *routeTour) string {
+		t.Helper()
+		session := "session-marked-" + uuid.NewString()
+		seedStoredSessions(t, tour.database, session)
+		return session
+	}
+	add("PUT /api/v1/me/agents/{session_id}/state", func(t *testing.T, tour *routeTour) callerSend {
+		return callerSend{target: "/api/v1/me/agents/" + markedSession(t, tour) + "/state", body: map[string]any{"pinned": true}}
+	})
+	const marksMount = "PATCH /api/v2/me/marks"
+	marks := callerTourWrites()[marksMount]
+	add(marksMount, func(t *testing.T, tour *routeTour) callerSend {
+		body := marks.Setup(t, tour).Body
+		for _, item := range body.(map[string]any)["items"].([]map[string]any) {
+			if item["kind"] == "agent" {
+				item["id"] = markedSession(t, tour)
+			}
+		}
+		return callerSend{target: "/api/v2/me/marks", body: body}
 	})
 	add("PUT /api/v1/me/asks/{id}/snooze", byID("/api/v1/me/asks/", "/snooze", ask, map[string]any{
 		"snoozed_until": time.Now().Add(pastTheRun).UTC().Format(time.RFC3339),

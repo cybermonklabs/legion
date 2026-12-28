@@ -169,7 +169,7 @@ func TestConstraintPointerAdmissionRequiresCompletePlacement(t *testing.T) {
 	for _, open := range []bool{true, false} {
 		viewer := store.Viewer{Sees: []string{"CORE"}, Person: "alice", Session: "placement-session", Open: open}
 		ctx := store.WithOwnerRules(store.WithViewer(t.Context(), viewer), "POST /constraint-pointer", []store.OwnerRule{store.OwnerChecksConstraintPlacement})
-		held := model.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: open, Restricted: !open}
+		held := model.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: open, Restricted: !open, AnyPrivate: true}
 		ctx = withHeldViewer(ctx, held)
 		reader := model.Actor{Kind: "user", ID: "alice", Viewer: &held}
 		for name, id := range map[string]string{"hidden": hiddenConstraint, "author": authorConstraint, "gone": goneConstraint, "absent": uuid.NewString()} {

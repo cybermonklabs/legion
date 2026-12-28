@@ -37,7 +37,7 @@ func TestCILaneEvidenceReadsHiddenCoversAndHoldsInTheRequestSnapshot(t *testing.
 	defer tx.Rollback(ctx)
 	assertLane := func(q store.Queryer, covered bool) {
 		t.Helper()
-		lane, err := laneOf(ctx, q, testRepo, sha)
+		lane, err := laneAt(ctx, q, sha)
 		if err != nil || lane.covered != covered || !lane.heldRow || !lane.heldByCheck || lane.activation != 1 {
 			t.Fatalf("lane = %+v, %v; want covered=%t with the check hold and activation 1", lane, err, covered)
 		}
@@ -54,13 +54,21 @@ func TestCILaneEvidenceReadsHiddenCoversAndHoldsInTheRequestSnapshot(t *testing.
 	}
 	assertLane(tx, false)
 	assertLane(request, true)
-	if _, err := laneOf(store.WithOwnerRules(viewer, t.Name(), nil), request, testRepo, sha); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+	if _, err := laneAt(store.WithOwnerRules(viewer, t.Name(), nil), request, sha); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 		t.Fatalf("undeclared lane read = %v; want owner-rule refusal", err)
 	}
-	other, err := laneOf(ctx, request, testRepo, headSHA(10023))
+	other, err := laneAt(ctx, request, headSHA(10023))
 	if err != nil || other.covered || other.heldRow || other.heldByCheck {
 		t.Fatalf("another head inherited lane evidence: %+v, %v", other, err)
 	}
+}
+
+func laneAt(ctx context.Context, q store.Queryer, sha string) (laneState, error) {
+	lanes, err := lanesOf(ctx, q, askHeads([]HeadRef{{Repo: testRepo, SHA: sha}}))
+	if err != nil {
+		return laneState{}, err
+	}
+	return lanes[0], nil
 }
 
 func TestCIReceiptGapsReadOnlyTheRequestedHeadAndKeepCoverageRules(t *testing.T) {
@@ -79,18 +87,19 @@ func TestCIReceiptGapsReadOnlyTheRequestedHeadAndKeepCoverageRules(t *testing.T)
 	request := storetest.Request(t, database).Pool
 	viewer := store.WithViewer(ctx, store.Viewer{Open: true})
 	ctx = store.WithOwnerRules(viewer, t.Name(), []store.OwnerRule{store.OwnerReadsCIReceiptGaps})
+	asked := askHeads([]HeadRef{{Repo: testRepo, SHA: sha}})
 	assertGaps := func(want bool) {
 		t.Helper()
-		var head Head
-		if err := head.readReceiptGaps(ctx, request, testRepo, sha); err != nil {
+		records := make([]headRecord, 1)
+		if err := readReceiptGaps(ctx, request, asked, records); err != nil {
 			t.Fatal(err)
 		}
 		expected := []Gap(nil)
 		if want {
 			expected = []Gap{{Name: "ci/required", FromStatus: true, Reason: GapCICopyNotApplied}}
 		}
-		if !slices.Equal(head.Missing, expected) {
-			t.Fatalf("receipt gaps = %+v; want %+v", head.Missing, expected)
+		if !slices.Equal(records[0].Missing, expected) {
+			t.Fatalf("receipt gaps = %+v; want %+v", records[0].Missing, expected)
 		}
 		if _, err := request.Exec(ctx, `select from ci_receipt_uncovered`); !store.ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			t.Fatalf("a raw read of the uncovered receipts answers %v; want SQLSTATE 42501", err)
@@ -119,13 +128,13 @@ func TestCIReceiptGapsReadOnlyTheRequestedHeadAndKeepCoverageRules(t *testing.T)
 		t.Fatal(err)
 	}
 	assertGaps(true)
-	var head Head
-	if err := head.readReceiptGaps(store.WithOwnerRules(viewer, t.Name(), nil), request, testRepo, sha); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+	records := make([]headRecord, 1)
+	if err := readReceiptGaps(store.WithOwnerRules(viewer, t.Name(), nil), request, asked, records); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 		t.Fatalf("undeclared receipt read = %v; want owner-rule refusal", err)
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if err := head.readReceiptGaps(canceled, request, testRepo, sha); !errors.Is(err, context.Canceled) {
+	if err := readReceiptGaps(canceled, request, asked, records); !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled receipt read = %v; want cancellation", err)
 	}
 }
@@ -146,7 +155,7 @@ func TestCIRecordOwnerEvidenceDoesNotElevateItsContent(t *testing.T) {
 	if err != nil || head.Known || len(head.Statuses) != 0 || len(head.Runs) != 0 {
 		t.Fatalf("CI record leaked hidden content: %+v, %v", head, err)
 	}
-	if lane, err := laneOf(ctx, request, testRepo, sha); err != nil || lane.op != contracts.LaneActivate {
+	if lane, err := laneAt(ctx, request, sha); err != nil || lane.op != contracts.LaneActivate {
 		t.Fatalf("the permitted operational lane read failed: %+v, %v", lane, err)
 	}
 }

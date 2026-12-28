@@ -376,7 +376,7 @@ func (s *Store) fillTable(ctx context.Context, log *slog.Logger, classes RowSecu
 	var unsourced func(ctx context.Context, tx pgx.Tx, first, past string) (int64, error)
 	if fill.unsourced != "" {
 		count := `select count(*) from ` + pgx.Identifier{"public", fill.over}.Sanitize() + ` t
-			where t.ctid >= $1::tid and t.ctid < $2::tid and ` + fill.unsourced
+			where t.ctid >= $1::tid and t.ctid < $2::tid and (` + fill.unsourced + `)`
 		unsourced = func(ctx context.Context, tx pgx.Tx, first, past string) (found int64, err error) {
 			err = tx.QueryRow(ctx, count, first, past).Scan(&found)
 			return found, err

@@ -83,7 +83,10 @@ control that unpins it. With nothing pinned, the list says where to make a pin.
 
 A pin is yours, not this browser's. Pin an agent on its row on this page, or in its live view,
 and it is in the sidebar of every browser you are signed in on, with no reload. Pins a browser
-kept for you before are moved over once, the first time you load Dispatch in it.
+kept for you before are moved over once, the first time you load Dispatch in it, without those of agents you cannot see.
+
+You can pin an agent only while you can see it. A pin that you made before the agent was hidden from you stays, and
+you can still take it away.
 
 ## Sending to one agent
 

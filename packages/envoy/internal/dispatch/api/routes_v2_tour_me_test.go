@@ -30,6 +30,10 @@ func meTourSteps() []tourStep {
 			return tourRequest{Path: map[string]string{"id": tour.agentToken(t)}, Body: body, As: alice}
 		}
 	}
+	agent := func(t *testing.T, tour *routeTour) string {
+		seedStoredSessions(t, tour.database, tourRecipient)
+		return tourRecipient
+	}
 	targets := []struct {
 		kind    string
 		target  func(*testing.T, *routeTour) string
@@ -38,7 +42,7 @@ func meTourSteps() []tourStep {
 		{"issue", func(t *testing.T, tour *routeTour) string { return tour.issue(t).Key }, []tourMissing{
 			{Param: "id", Value: "NOPE-1", Code: apicode.IssueNotFound},
 		}},
-		{"agent", func(*testing.T, *routeTour) string { return tourRecipient }, nil},
+		{"agent", agent, nil},
 		{"document", func(t *testing.T, tour *routeTour) string { return tour.document(t) }, []tourMissing{
 			{Param: "id", Value: uuid.NewString(), Code: apicode.ArtifactNotFound},
 		}},
@@ -151,7 +155,7 @@ func meTourSteps() []tourStep {
 				comment := thread(t, tour)
 				return tourRequest{Body: map[string]any{"items": []map[string]any{
 					{"kind": "issue", "id": tour.issue(t).Key, "pinned": true},
-					{"kind": "agent", "id": tourRecipient, "read_through": now()},
+					{"kind": "agent", "id": agent(t, tour), "read_through": now()},
 					{"kind": "thread", "id": comment, "dismissed": true, "version": tour.threadVersion(t, comment)},
 					{"kind": "ask", "id": ask(t, tour), "snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
 				}}, As: alice}

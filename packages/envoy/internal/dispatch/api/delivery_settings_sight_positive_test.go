@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -81,7 +82,6 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 		{name: "admitted-limited", login: sightRestricted},
 		{name: "full-control", login: "alice", full: true, control: true},
 	}
-	settingsReadSQL := "select " + delivery.SettingsColumns + " from delivery_settings where singleton"
 	for _, private := range []bool{false, true} {
 		phase := "public-projects"
 		if private {
@@ -92,18 +92,8 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 			for _, reader := range readers {
 				t.Run(reader.name, func(t *testing.T) {
 					observation := &relationshipSQLObservation{}
-					var requestContext context.Context
-					request := newDispatchRequest(t, route.Method, route.Pattern, nil, reader.login)
-					request = request.WithContext(store.WithRequestViewerObserverForTest(request.Context(), func(ctx context.Context, state store.RequestViewerStateForTest) {
-						observation.observe(ctx, state)
-						if state.SQL == settingsReadSQL {
-							observation.mu.Lock()
-							requestContext = ctx
-							observation.mu.Unlock()
-						}
-					}))
 					response := httptest.NewRecorder()
-					handler.ServeHTTP(response, request)
+					handler.ServeHTTP(response, relationshipObservedRequest(newDispatchRequest(t, route.Method, route.Pattern, nil, reader.login), observation))
 					if !reader.full {
 						if response.Code != http.StatusForbidden || gateRefusalOf(response).Code != "RESTRICTED_MEMBER" {
 							t.Fatalf("%s %s as limited member %s = %d %s, want 403 RESTRICTED_MEMBER", route.Method, route.Pattern, reader.login, response.Code, response.Body.String())
@@ -120,13 +110,10 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 					if !sameJSON(t, response.Body.Bytes(), []byte(want)) {
 						t.Fatalf("%s %s as %s returned %s, want the complete literal settings %s", route.Method, route.Pattern, reader.login, response.Body.String(), want)
 					}
-					observation.mu.Lock()
-					ctx := requestContext
-					observation.mu.Unlock()
-					if ctx == nil {
-						t.Fatal("the mounted settings read produced no observed request SQL")
-					}
-					ctx = store.WithRequestViewerObserverForTest(ctx, nil)
+					// Not the context that an observer gets with the settings read: that one carries the owner's mark, and a
+					// transaction begun on it runs as the owner.
+					ctx := served.requestContext(withRequestViewer(t.Context(), model.BrowserActor(reader.login)))
+					ctx = store.WithOwnerRules(ctx, route.Method+" "+route.Pattern, append(slices.Clone(everyRouteOwnerRules), route.OwnerRules...))
 					// The table's owner can read it, so the refusal also shows that the settings read gave the request role back.
 					requireClosedToPool := func() {
 						t.Helper()

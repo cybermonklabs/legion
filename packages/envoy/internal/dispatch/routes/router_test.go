@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -1090,6 +1092,40 @@ func TestGitHubProxyServesPeopleOnlyAndOnlyReads(t *testing.T) {
 	}
 	if response := serve(http.MethodPost, "/api/github/graphql", "sami@d.example"); response.Code != http.StatusNotFound {
 		t.Errorf("POST /api/github/graphql: status %d, want 404 (the GraphQL proxy is gone)", response.Code)
+	}
+
+	var asked atomic.Int64
+	_, key := githubtest.Key(t)
+	handler, _ = newTestRouterWith(t, func(options *AppContextOptions) {
+		options.AgentTokens = sharedAgentTokens(t, "agent-token")
+		options.App = &auth.AppConfig{ClientID: "Iv1.people", PEM: key}
+		options.GitHubAPIBase = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
+			asked.Add(1)
+			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+		}})
+	})
+	send := func(target, token string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+target, nil)
+		if token != "" {
+			request.Header.Set("Authorization", "Bearer "+token)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		return response
+	}
+	if response := send("/api/v1/limits", "agent-token"); response.Code != http.StatusOK {
+		t.Fatalf("control: the agent token is answered %d %s elsewhere, want 200: else the proxy refuses a token that nobody accepts", response.Code, response.Body.String())
+	}
+	for caller, token := range map[string]string{"an unsigned request": "", "a valid agent token": "agent-token"} {
+		if response := send("/api/github/rest/repos/acme/web/pulls/1", token); response.Code != http.StatusUnauthorized {
+			t.Errorf("GitHub read of %s: status %d body %s, want 401", caller, response.Code, response.Body.String())
+		}
+	}
+	if reads := asked.Load(); reads != 0 {
+		t.Errorf("the two refusals asked GitHub %d times, want never", reads)
+	}
+	if serve(http.MethodGet, "/api/github/rest/repos/acme/web/pulls/1", "sami@d.example"); asked.Load() == 0 {
+		t.Error("control: a signed-in person's read asked GitHub nothing, so the count above proves nothing")
 	}
 }
 

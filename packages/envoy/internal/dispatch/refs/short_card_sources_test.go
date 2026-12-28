@@ -74,9 +74,9 @@ func TestShortCardReplayChecksEveryRetainedArmUnderTheCallerRole(t *testing.T) {
 	requests := storetest.Request(t, database)
 	author := replayReader(t, ctx, database.Pool, model.BrowserActor("alice"))
 	type sourceCase struct {
-		name, arm, kind string
-		id              any
-		readable        bool
+		name, arm string
+		kind, id  any
+		readable  bool
 	}
 	cases := []sourceCase{
 		{"uncited issue", "source", "issue", "INPUT-1", true},
@@ -98,6 +98,7 @@ func TestShortCardReplayChecksEveryRetainedArmUnderTheCallerRole(t *testing.T) {
 		{"malformed comment", "source", "comment", "not-a-uuid", false},
 		{"malformed message", "source", "message", "not-a-uuid", false},
 		{"null citation id", "item", "document", nil, false},
+		{"null citation kind", "item", nil, document, false},
 		{"source free", "none", "", nil, true},
 	}
 	for _, one := range cases {

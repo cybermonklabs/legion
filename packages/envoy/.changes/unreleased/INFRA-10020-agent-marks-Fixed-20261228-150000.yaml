@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Dispatch refuses a person's mark on an agent (a pin, a clear or a read mark) when it has never seen that agent, or when the person cannot see it.
+  Both get `400 INVALID_STATE` with one text, also while every project is public, and nothing is written.
+  This holds in `PUT /api/v1/me/agents/{session_id}/state`, `PATCH /api/v2/me/marks/agent/{id}` and each agent item of `PATCH /api/v2/me/marks`, and for a repeat under the `Idempotency-Key` of a mark that was taken earlier.
+  A person can mark an agent that the agents list shows them, an agent that has used Dispatch and that they can see, or the agent that the request acts for.
+  A mark that a person made before the agent was hidden from them stays, and they still read it. They can take their own pin off with `pinned: false` and no other field, also from an agent that Dispatch does not know, and change nothing else until they see the agent again.
+  The web app moves the pins that an old browser kept without those of agents that the person cannot see, and does not send those again.
+  While the Envoy listener does not answer, a mark on an agent that only the listener's session list could show gets `503 ENVOY_UNAVAILABLE` or `503 ENVOY_REFILLING`, and the same request can be sent again.
+  After an upgrade, until the key fill has made a record of each session that ended before Dispatch kept one, a full member can mark an id that has no record, while every project is public.
+time: 2026-12-28T15:00:00Z
+custom:
+  Issue: INFRA-10020

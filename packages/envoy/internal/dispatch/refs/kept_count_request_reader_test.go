@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -203,14 +204,19 @@ func TestKeptCountRequestReaderRejectsAHiddenTargetBeforeItsStoredCount(t *testi
 
 // The ask stays visible while the graph's copy of one of its parts is restricted, so only the stored
 // count's own eligibility keeps the part's citation from a reader that copy refuses.
+// No ask and no part is ever reserved for its author, so nothing marks a stored count for that.
 func TestKeptCountRequestReaderExcludesRestrictedTargetParts(t *testing.T) {
+	for _, kind := range []string{string(ItemAsk), ItemAsk.BlockKind()} {
+		if err := graphstore.CheckVisibilityAdmitted(kind, uuid.NewString(), graphstore.VisibilityAuthor); !errors.Is(err, graphstore.ErrVisibilityNotAdmitted) {
+			t.Errorf("a write that reserves a node of kind %s for its author answers %v, want %v", kind, err, graphstore.ErrVisibilityNotAdmitted)
+		}
+	}
 	for _, row := range []struct {
 		name, protect string
 		alice, bob    int
 	}{
 		{"copied project", `target_project_keys = '{UNSEEN}', copied_project_keys = '{UNSEEN}'`, 1, 1},
 		{"copied party", `target_owner_required = true, target_parties = '{person:alice}', copied_owner_required = true, copied_parties = '{person:alice}'`, 2, 2},
-		{"author", `visibility = 'author'`, 2, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := newKeptRequestFixture(t)

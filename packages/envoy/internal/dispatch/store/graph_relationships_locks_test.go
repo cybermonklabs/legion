@@ -230,7 +230,7 @@ func TestGraphSourceLocksTakeEveryKindInOneOrder(t *testing.T) {
 	order := []source{
 		{"the first use of an absent session", fmt.Sprintf("select pg_advisory_xact_lock(%d, hashtext('0-absent'))", SessionLockNamespace)},
 		row("agent_sessions", held), row("artifacts", held), row("asks", held), row("comments", second), row("comments", held),
-		row("check_results", held), row("components", held), row("handoffs", held), row("messages", held), row("graph_nodes", held),
+		row("check_results", held), row("handoffs", held), row("messages", held), row("graph_nodes", held),
 	}
 	id := uuid.MustParse(held)
 	inputs := GraphSourceLockInputs{
@@ -284,6 +284,8 @@ func TestGraphSourceLocksTakeEveryKindInOneOrder(t *testing.T) {
 		for _, table := range []string{"agent_sessions", "artifacts", "asks", "comments", "check_results", "components", "handoffs", "messages", "graph_nodes"} {
 			requireTaken("after the function returned", row(table, unnamed), false)
 		}
+		// A component never changes its project (FixedKeys), and a lock on it would deadlock with an import of its architecture.
+		requireTaken("after the function returned", row("components", held), false)
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -317,12 +319,13 @@ func TestGraphSourceLocksTouchOnlyTheTablesThatTheirInputsName(t *testing.T) {
 		{"an ask node", node("ask", id), []string{"asks"}},
 		{"a comment node", node("comment", id), []string{"comments"}},
 		{"a result node", node("result", id), []string{"check_results"}},
-		{"a component node", node("component", "NAMED/"+id), []string{"components"}},
+		{"a component node, whose project is fixed", node("component", "NAMED/"+id), []string{}},
 		{"a handoff node", node("handoff", id), []string{"handoffs"}},
 		{"a message node", node("message", id), []string{"messages"}},
 		{"a block node of a comment", node("comment_block", "comment/"+id+"#b"), []string{"artifacts", "comments"}},
 		{"a value of an issue", tuple("issue", "value", "live"), []string{"graph_nodes"}},
-		{"a tuple to a component", tuple("issue", "component", "NAMED/"+id), []string{"components", "graph_nodes"}},
+		{"a tuple to a component, whose project is fixed", tuple("issue", "component", "NAMED/"+id), []string{"graph_nodes"}},
+		{"a tuple to a handoff, which moves with its issue", tuple("issue", "handoff", id), []string{"graph_nodes", "handoffs"}},
 		{"a reference to a handoff", GraphSourceLockInputs{
 			RefFromKinds: []string{"issue"}, RefFromIDs: []string{"NAMED-1"}, RefToKinds: []string{"handoff"}, RefToIDs: []string{id},
 		}, []string{"graph_nodes", "handoffs"}},

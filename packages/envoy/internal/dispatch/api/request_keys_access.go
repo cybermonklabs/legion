@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -100,15 +101,60 @@ func keyedPathSource(r *http.Request) (relation, id string) {
 	return "", ""
 }
 
+// keyedMarkWrites is the write of one mark, or the agent marks among the writes of several. An item that does not
+// decode counts as a mark that changes nothing: the handler refuses it.
+func keyedMarkWrites(r *http.Request) []markWrite {
+	if kind := r.PathValue("kind"); kind != "" {
+		return []markWrite{{kind: kind, id: r.PathValue("id"), arm: v2BodyArm(r)}}
+	}
+	var writes []markWrite
+	for _, item := range v2Body[marksPatchV2Input](r).Items {
+		if item.Kind != "agent" {
+			continue
+		}
+		write, err := markItemWrite(item)
+		if err != nil {
+			write = markWrite{kind: item.Kind, id: item.ID}
+		}
+		writes = append(writes, write)
+	}
+	return writes
+}
+
+// ownKeyRan reports whether a write under the caller's key is running or has succeeded.
+func (s *server) ownKeyRan(r *http.Request) (bool, error) {
+	login, _, ok := s.ownAgentMarkPerson(r)
+	key, _, err := requestKeyHeader(r)
+	if !ok || err != nil {
+		return false, nil
+	}
+	held, found, err := s.readHeldRequestKey(r.Context(), login, key)
+	if err != nil || !found || held.expired {
+		return false, err
+	}
+	if held.status == nil {
+		return held.committed || !held.lapsed, nil
+	}
+	return *held.status >= http.StatusOK && *held.status < http.StatusMultipleChoices, nil
+}
+
 // keyedMarksVisible judges the object that a write of one mark names, and the agents that a write of several names.
 // It runs before the key is read: an answer that was kept while the caller saw an agent would tell them that a hidden
-// agent exists.
+// agent exists. An unpin that ran took away the pin that admitted it, so its repeat is left to the key.
 func (s *server) keyedMarksVisible(w http.ResponseWriter, r *http.Request) bool {
-	if kind := r.PathValue("kind"); kind != "" {
-		return s.requireMarkTarget(w, r, kind, r.PathValue("id"))
+	writes := keyedMarkWrites(r)
+	if slices.ContainsFunc(writes, markWrite.onlyUnpins) {
+		ran, err := s.ownKeyRan(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
+		}
+		if ran {
+			writes = slices.DeleteFunc(writes, markWrite.onlyUnpins)
+		}
 	}
-	for _, session := range v2Body[marksPatchV2Input](r).sessionsAddressed(r) {
-		if !s.requireMarkedAgent(w, r, session) {
+	for _, write := range writes {
+		if !s.requireMarkTarget(w, r, write) {
 			return false
 		}
 	}

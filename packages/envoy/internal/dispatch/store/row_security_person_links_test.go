@@ -66,9 +66,11 @@ func TestALinkNamesAPersonToWhoReadsWhatItStartsAt(t *testing.T) {
 		slices.Sort(links)
 	}
 	const (
-		linksOfBob = `select from_id || ' ' || kind from graph_tuples where to_kind = 'person' and to_id = 'bob'`
-		keys       = `select from_id || ' ' || kind || ' ' || jsonb_build_array(project_key, owner, parties, target_project_keys, target_owner_required, target_parties,
-			copied_project_keys, copied_owner_required, copied_parties) from graph_tuples`
+		bobsLinks  = ` from graph_tuples where to_kind = 'person' and to_id = 'bob'`
+		linksOfBob = `select from_id || ' ' || kind` + bobsLinks
+		// The migrations store the tuples of the catalogue without keys, and the fill below gives them theirs, so those are left out.
+		keys = `select from_id || ' ' || kind || ' ' || jsonb_build_array(project_key, owner, parties, target_project_keys, target_owner_required, target_parties,
+			copied_project_keys, copied_owner_required, copied_parties)` + bobsLinks
 	)
 	stamped := readNames(t, database.Pool, keys)
 	check := func(when string) {

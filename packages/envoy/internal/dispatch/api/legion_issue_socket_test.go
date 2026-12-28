@@ -70,8 +70,8 @@ func TestASubscriptionToALegionIssueReadsItsCallersProjectsAgain(t *testing.T) {
 }
 
 // TestALegionPageIsAnsweredThoughNoNoticeToldOfAnAccessChange: another project turns private, and the hub is the first to
-// read it, when the page's issue changes. The page is sent the change. Control: take the call of hearAccessChange out of
-// writeDeliveryFrame, and the socket refuses the answer and asks for no other.
+// read it, when the page's issue changes. The page is sent the change. Control: let writeDeliveryFrame write no answer
+// before it compares the socket's own reader, which no notice has ended, and the socket throws the answer away.
 func TestALegionPageIsAnsweredThoughNoNoticeToldOfAnAccessChange(t *testing.T) {
 	t.Parallel()
 	fake := clocktest.New(time.Now().UTC())

@@ -217,15 +217,7 @@ func relationshipSeedReadControls(t *testing.T, tour *routeTour, f *sightFixture
 			on conflict (login, ask_id) do update set snoozed_until = excluded.snoozed_until`,
 			login, f.hidden.ask)
 		for _, session := range []string{f.hiddenSession, "00000000-0000-4000-8000-0000000000ff"} {
-			written := dispatchRequest(t, tour.handler, http.MethodPatch, "/api/v2/me/marks/agent/"+session,
-				map[string]any{"pinned": true}, login)
-			if written.Code != http.StatusOK {
-				t.Fatalf("seed %s's own session pin: %d %s", login, written.Code, written.Body.String())
-			}
-			mark := decodeBody[markV2](t, written)
-			if mark.Kind != "agent" || mark.ID != session || mark.Pinned == nil || !*mark.Pinned || mark.PinnedAt == nil {
-				t.Fatalf("seed %s's own session pin: %s", login, written.Body.String())
-			}
+			pinPastTheCheck(t, tour.served, login, session)
 			seedExec(t, tour.database, "the reader's equally authored session pins", `
 				insert into user_agent_pin (login, session_id, pinned_at)
 				values ($1, $2, '2026-12-07T10:00:00Z')

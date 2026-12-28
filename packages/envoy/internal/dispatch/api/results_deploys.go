@@ -206,7 +206,13 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if repeated {
 		return stored, false, nil
 	}
-	held, readErr := delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, repo, input.Commit)
+	var held bool
+	var readErr error
+	if recorder {
+		held, readErr = delivery.RepositoryHoldsCommit(ctx, s.deps.GitHub, repo, input.Commit)
+	} else if held, readErr, err = s.askRepositoryHoldsCommit(ctx, s.deps.GitHub, repo, input.Commit); err != nil {
+		return displaymodel.Deploy{}, false, err
+	}
 	if readErr == nil && !held {
 		return displaymodel.Deploy{}, false, errorf(apicode.DeployCommitUnknown, "the repository holds no such commit")
 	}
