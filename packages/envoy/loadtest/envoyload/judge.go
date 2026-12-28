@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"maps"
 	"math"
+	"math/rand/v2"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -103,6 +104,8 @@ type JudgeInput struct {
 	MergeCommit string
 	CopyOf      *EndRecord
 	cache       *judgeCache
+	positions   *readPositions
+	transcripts []readTranscripts
 }
 
 func (in *JudgeInput) profiles() (*ProfilesFile, error) {
@@ -713,7 +716,9 @@ func (v *judgeView) jobIssues(opts JudgeOptions) []string {
 
 func sharedVerdict(ctx context.Context, in *JudgeInput, v *judgeView, id string) ClauseVerdict {
 	if strings.HasSuffix(id, "."+notServedClause) {
-		return notServedVerdict(ctx, in, v, id)
+		verdict := notServedVerdict(ctx, in, v, id)
+		verdict.Detail += v.steppedRefusals() + in.madeAgain(ctx, v) + in.reloadedReceipts(v)
+		return verdict
 	}
 	return refusalsVerdict(v, id)
 }
@@ -2317,7 +2322,8 @@ func noLossVerdict(v *judgeView, id string) ClauseVerdict {
 
 func driveLossVerdict(v *judgeView) ClauseVerdict {
 	verdict := noLossVerdict(v, "drives.no-loss")
-	old := slices.IndexFunc(v.run.Builds, func(b BuildSpec) bool { return b.BeforeCounters })
+	// A build that a drive alone starts serves none of the load.
+	old := slices.IndexFunc(v.run.Builds, func(b BuildSpec) bool { return b.BeforeCounters && b.Drive == "" })
 	if old < 0 || verdict.Status == ClausePass {
 		return verdict
 	}
@@ -4274,6 +4280,14 @@ func judgeReplay(ctx context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	var out verdictList
 	replay := []string{"replay", "phases"}
 	corpus := v.run.Run.Corpus
+	var sent replayedDeliveries
+	if v.replay != nil {
+		refs := make([]*ObservationParts, len(v.phases))
+		for i, p := range v.phases {
+			refs[i] = p.RequestAnswers
+		}
+		sent = cached(in.cache, "replayed deliveries", in.partInput(refs...), func() replayedDeliveries { return readReplayedDeliveries(ctx, in, v.phases) })
+	}
 	out.from(v, "replay.corpus", replay, func() ([]string, string) {
 		var issues issueList
 		c := v.replay.Corpus
@@ -4291,17 +4305,11 @@ func judgeReplay(ctx context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 			issues.addf("the run file names no corpus")
 		case corpus.Name != c.Name || corpus.ManifestSHA256 != c.ManifestSHA256:
 			issues.addf("the run file names corpus %s (%s), the replay sent %s (%s)", corpus.Name, corpus.ManifestSHA256, c.Name, c.ManifestSHA256)
+		default:
+			issues = append(issues, sent.orderIssues(corpusDeliveries[c.Name], v.run.Run.Seed)...)
 		}
-		return issues, "the run names its corpus " + c.Name + ", each staged file checked against its manifest"
+		return issues, "the run names its corpus " + c.Name + ", each staged file checked against its manifest, and each delivery is the one that the run's seed puts there"
 	})
-	var sent replayedDeliveries
-	if v.replay != nil {
-		refs := make([]*ObservationParts, len(v.phases))
-		for i, p := range v.phases {
-			refs[i] = p.RequestAnswers
-		}
-		sent = cached(in.cache, "replayed deliveries", in.partInput(refs...), func() replayedDeliveries { return readReplayedDeliveries(ctx, in, v.phases) })
-	}
 	out.from(v, "replay.answers", replay, func() ([]string, string) {
 		issues := slices.Clone(sent.issues)
 		r := v.replay
@@ -4340,8 +4348,51 @@ func judgeReplay(ctx context.Context, in *JudgeInput) ([]ClauseVerdict, error) {
 	return out, nil
 }
 
+// corpusDeliveries are the sender and the event of each delivery of a committed corpus, in its
+// manifest's order.
+var corpusDeliveries = map[string][]string{
+	"fixtures-ea0093ba8dcec959294374276f9ad0811307d79a34dd2064f377a06ad9be3398": {
+		"github check_run", "github check_run", "github check_run", "github check_run", "github check_run", "github check_run",
+		"github check_suite", "github check_suite", "github workflow_run", "github workflow_run", "github workflow_run", "github issue_comment",
+		"github issue_comment", "github issue_comment", "github issue_comment", "github pull_request", "github pull_request", "github pull_request",
+		"github pull_request", "github pull_request_review_comment", "github pull_request_review", "github pull_request", "github push", "github repository",
+		"github status", "github sub_issues", "github workflow_run", "github workflow_run", "github workflow_run", "github workflow_run",
+		"github workflow_run", "github workflow_run", "github workflow_run", "slack event_callback", "slack app_rate_limited", "slack event_callback",
+		"slack event_callback", "slack url_verification",
+	},
+	"webhook-corpus-e0391df271d58b2e9cc165e7dbb9ee528a22b3dcd17c76e2f0d7f689a940d7d6": {
+		"github check_run", "github check_run", "github check_suite", "github push", "slack mention", "slack message",
+		"github check_suite", "github merge_group", "github merge_group",
+	},
+}
+
+// orderIssues holds each row to the delivery that ReplayCorpus sends in its place: it goes through the
+// corpus again and again, in one order that the run's seed gives.
+func (d replayedDeliveries) orderIssues(corpus []string, seed int64) []string {
+	var issues issueList
+	if len(corpus) == 0 {
+		return nil // the clause already refuses a corpus that this repository does not commit
+	}
+	order := rand.New(rand.NewPCG(uint64(seed), 0)).Perm(len(corpus))
+	wrong, first := 0, ""
+	for i := range d.count {
+		sent, want := d.kinds[i], corpus[order[i%len(order)]]
+		if len(sent) == 1 && sent[0] == want {
+			continue
+		}
+		if wrong++; wrong == 1 {
+			first = fmt.Sprintf("%d is %q, not %q", i, sent, want)
+		}
+	}
+	if wrong > 0 {
+		issues.addf("%d of the replay's %d deliveries are not those that its corpus and its seed put there: %s", wrong, d.count, first)
+	}
+	return issues
+}
+
 type replayedDeliveries struct {
 	issues                 issueList
+	kinds                  map[int][]string // the sender and the event of each row, by its place
 	count                  int
 	first, last            time.Time
 	ms                     []float64
@@ -4350,7 +4401,7 @@ type replayedDeliveries struct {
 }
 
 func readReplayedDeliveries(ctx context.Context, in *JudgeInput, phases []jvPhase) replayedDeliveries {
-	sent := replayedDeliveries{statuses: map[string]int{}}
+	sent := replayedDeliveries{statuses: map[string]int{}, kinds: map[int][]string{}}
 	for _, p := range phases {
 		sent.issues = append(sent.issues, visitTimingParts(ctx, in, p.RequestAnswers, func(kind string, _ time.Time, raw json.RawMessage) {
 			if kind != "webhook_delivery" {
@@ -4358,8 +4409,10 @@ func readReplayedDeliveries(ctx context.Context, in *JudgeInput, phases []jvPhas
 			}
 			var row struct {
 				workloadAnswer
-				HTTPStatus    *int `json:"status"`
-				ForeignSecret bool `json:"foreign_secret"`
+				Index         int    `json:"index"`
+				Event         string `json:"event"`
+				HTTPStatus    *int   `json:"status"`
+				ForeignSecret bool   `json:"foreign_secret"`
 			}
 			if err := json.Unmarshal(raw, &row); err != nil {
 				sent.issues.addf("the row of a replayed delivery does not read: %v", err)
@@ -4370,6 +4423,7 @@ func readReplayedDeliveries(ctx context.Context, in *JudgeInput, phases []jvPhas
 				status = strconv.Itoa(*row.HTTPStatus)
 			}
 			sent.count++
+			sent.kinds[row.Index] = append(sent.kinds[row.Index], strings.TrimPrefix(deref(row.Route), "/webhook/")+" "+row.Event)
 			sent.statuses[status]++
 			sent.ms = append(sent.ms, row.MS)
 			if sent.first.IsZero() || row.StartedAt.Before(sent.first) {

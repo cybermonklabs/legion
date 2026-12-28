@@ -91,10 +91,18 @@ func (f foundLines) issue(cited []DriveLogLine) string {
 }
 
 type lineFinder interface {
-	FindLines(ctx context.Context, refs []ObjectRef, cited map[string]bool) ([]DriveLogLine, error)
+	FindLines(ctx context.Context, refs []ObjectRef, wanted func(DriveLogLine) bool) ([]DriveLogLine, error)
 }
 
-func findLines(ctx context.Context, store ObjectReader, refs []ObjectRef, cited map[string]bool) ([]DriveLogLine, error) {
+// outputLines finds the lines of one program's output that are wanted.
+func (in *JudgeInput) outputLines(ctx context.Context, refs []ObjectRef, wanted func(DriveLogLine) bool) ([]DriveLogLine, error) {
+	if kept, whole := in.Attempt.(lineFinder); whole {
+		return kept.FindLines(ctx, refs, wanted)
+	}
+	return findLines(ctx, in.Attempt, refs, wanted)
+}
+
+func findLines(ctx context.Context, store ObjectReader, refs []ObjectRef, wanted func(DriveLogLine) bool) ([]DriveLogLine, error) {
 	var found []DriveLogLine
 	var rest []byte
 	number := 0
@@ -102,7 +110,7 @@ func findLines(ctx context.Context, store ObjectReader, refs []ObjectRef, cited 
 		var lines []DriveLogLine
 		lines, number = appendDriveLogLines(nil, number, data)
 		for _, line := range lines {
-			if line = line.cut(); cited[line.words()] {
+			if line = line.cut(); wanted(line) {
 				found = append(found, line)
 			}
 		}
@@ -142,13 +150,7 @@ func (in *JudgeInput) driveOutputs(ctx context.Context, v *judgeView) map[string
 		}
 		refs := in.Record.ProcessOutput[i].refs()
 		outputs[instance] = cached(in.cache, "output lines", inputOf(refs, slices.Sorted(maps.Keys(words))), func() foundLines {
-			find := func(ctx context.Context, refs []ObjectRef, cited map[string]bool) ([]DriveLogLine, error) {
-				return findLines(ctx, in.Attempt, refs, cited)
-			}
-			if kept, whole := in.Attempt.(lineFinder); whole {
-				find = kept.FindLines
-			}
-			lines, err := find(ctx, refs, words)
+			lines, err := in.outputLines(ctx, refs, func(line DriveLogLine) bool { return words[line.words()] })
 			if err != nil {
 				return foundLines{why: err.Error()}
 			}

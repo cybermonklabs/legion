@@ -1226,7 +1226,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 			{"a replay of another corpus than the run file's", fails("replay.corpus", "replay.public-input"), func(m jobj) {
 				replay(m)["corpus"].(jobj)["name"], replay(m)["corpus"].(jobj)["manifest_sha256"] = "fixtures-other", jsha('3')
 			}},
-			{"a delivery with no row", fails("replay.answers"), func(m jobj) {
+			{"a delivery with no row", fails("replay.answers", "replay.corpus"), func(m jobj) {
 				rewriteDeliveries(m, func(row jobj) bool { return row["index"] != 7.0 })
 			}},
 			{"one delivery answered 503", fails("replay.refusals"), func(m jobj) { answer(m, false, 503, "refused") }},
@@ -1249,6 +1249,35 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 				})
 				replay(m)["foreign_secret"] = jobj{"sent": 0, "refused": 0}
 			}},
+			{"every delivery a push", fails("replay.corpus"), func(m jobj) {
+				rewriteDeliveries(m, func(row jobj) bool {
+					row["route"], row["event"] = "/webhook/github", "push"
+					return true
+				})
+				offered := phaseOf(m, 0)["offered"].(jobj)
+				offered["webhook_deliveries_per_s"], offered["github_busiest_minute"] = jobj{"github": jobj{"push": 30}}, 1800
+			}},
+			{"two deliveries of different kinds exchanged", fails("replay.corpus"), func(m jobj) {
+				var from, to jobj
+				rewriteDeliveries(m, func(row jobj) bool {
+					if row["index"] == 0.0 {
+						from = maps.Clone(row)
+					}
+					if to == nil && from != nil && row["route"] == from["route"] && row["event"] != from["event"] {
+						to = maps.Clone(row)
+					}
+					return true
+				})
+				rewriteDeliveries(m, func(row jobj) bool {
+					switch row["index"] {
+					case from["index"]:
+						row["event"] = to["event"]
+					case to["index"]:
+						row["event"] = from["event"]
+					}
+					return true
+				})
+			}},
 			{"offered 20% under", fails("replay.rate"), func(m jobj) {
 				rewriteDeliveries(m, func(row jobj) bool {
 					sent := made(time.Parse(time.RFC3339Nano, row["started_at"].(string)))
@@ -1264,7 +1293,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		editRunFile(generated, func(file jobj) {
 			file["corpus"] = jobj{"name": corpus, "manifest_sha256": committedCorpora[corpus].manifestSHA256}
 		})
-		maps.Copy(replay(generated)["corpus"].(jobj), jobj{"name": corpus, "source": "webhook-corpus", "deliveries": 9, "manifest_sha256": committedCorpora[corpus].manifestSHA256, "manifest_object": "in/made/" + corpus + "/manifest.json"})
+		generated = madeReplayOf(generated[judgeTestRunFilesKey].(fstest.MapFS)).jobj()
 		if r := judgeOK(t, reg, "h-v-replay", generated, JudgeOptions{}); !r.Passed {
 			t.Errorf("a replay of the committed generator corpus reads %s (%s)\n%s", r.Status, r.Error, verdictText(r))
 		}

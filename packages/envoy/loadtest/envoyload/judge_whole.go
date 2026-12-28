@@ -959,9 +959,11 @@ func (in *JudgeInput) followIssues(ctx context.Context, v *judgeView) []string {
 	for _, stop := range stopped {
 		wrong.note(stop.Delete.Status == http.StatusOK, "stops that ended no following", stop.SessionID, stop.StartedAt)
 	}
-	away := map[string]SessionAbsence{}
+	away, made := map[string]SessionAbsence{}, v.madeAbsences()
 	for _, a := range v.changes.Absences {
 		last, twice := away[a.SessionID]
+		wrong.note(!slices.ContainsFunc(made[a.SessionID], func(m span) bool { return !a.From.Before(m.from) && !a.From.After(m.until) }),
+			"absences that no event and no planted fault made", a.SessionID, a.From)
 		wrong.note(clients[a.SessionID] == nil, "absences of a session that never registered", a.SessionID, a.From)
 		wrong.note(a.From.Before(v.rec.Attempt.StartedAt) || a.From.After(v.rec.Attempt.EndedAt) || a.Until != nil && !a.From.Before(*a.Until), "absences that are no time of the attempt", a.SessionID, a.From)
 		wrong.note(twice && (last.Until == nil || a.From.Before(*last.Until)), "absences that begin in another of their session", a.SessionID, a.From)
@@ -971,6 +973,45 @@ func (in *JudgeInput) followIssues(ctx context.Context, v *judgeView) []string {
 		issues.addf("the record holds %d %s, the first of %s", wrong[what].count, what, wrong[what].first)
 	}
 	return issues
+}
+
+type span struct{ from, until time.Time }
+
+// madeAbsences are the times at which the run took each session away, by the evidence of what took it:
+// absent_recipients until it stored the session's message, revoke_credential as it began the
+// session's reload, count_at_send until it was armed, and role_transfer_unread_mail until its first send.
+func (v *judgeView) madeAbsences() map[string][]span {
+	made := map[string][]span{}
+	for _, e := range v.events["absent_recipients"] {
+		var stored []PathMessage
+		_ = e.Evidence.read("messages_stored", &stored)
+		for _, m := range stored {
+			made[m.SessionID] = append(made[m.SessionID], span{e.StartedAt, m.Stored.StoredAt})
+		}
+	}
+	for _, e := range v.events["revoke_credential"] {
+		var revoked []R3RevokedSession
+		_ = json.Unmarshal(e.Sessions, &revoked)
+		for i, reload := range e.Reloads[:min(len(e.Reloads), len(revoked))] {
+			made[revoked[i].SessionID] = append(made[revoked[i].SessionID], span{reload.StartedAt.Add(-callReadWithin), reload.StartedAt})
+		}
+	}
+	for _, f := range v.faults["count_at_send"] {
+		var absent []string
+		if f.Evidence.read("absent_sessions", &absent) != nil || f.Boundaries.ArmedAt == nil {
+			continue
+		}
+		for _, session := range absent {
+			made[session] = append(made[session], span{f.StartedAt, *f.Boundaries.ArmedAt})
+		}
+	}
+	for _, f := range v.faults["role_transfer_unread_mail"] {
+		var act StoreFaultAct
+		if f.Evidence.read("fault_act", &act) == nil && len(act.Sends) > 0 {
+			made[act.Target] = append(made[act.Target], span{act.ActedAt, act.Sends[0].At})
+		}
+	}
+	return made
 }
 
 type readTranscripts struct {
@@ -983,6 +1024,7 @@ type readTranscripts struct {
 	keepAlives int
 	delivered  StreamReads
 	again      int // the receipts numbered 1 that were not their session's first of the message
+	reloaded   int // the receipts of a later delivery that a reload of the harness kept the earlier ones from
 }
 
 type sessionClient struct{ session, instance string }
@@ -1013,23 +1055,69 @@ func (v *judgeView) namelessInboxListeners() []programSpan {
 	return spans
 }
 
-func (in *JudgeInput) transcriptIssues(ctx context.Context, v *judgeView) []string {
-	var issues issueList
+// readTranscripts reads the transcripts of each phase once for a judgement.
+func (in *JudgeInput) readTranscripts(v *judgeView) []readTranscripts {
+	if in.transcripts != nil {
+		return in.transcripts
+	}
 	addresses := map[string]string{}
 	for _, p := range v.programs {
 		if p.Program == programListener {
 			addresses[p.InstanceID] = p.Address
 		}
 	}
-	plugins, err := sessionPlugins(v.run.Run.Knobs[sessionPluginsKnob])
-	if err != nil {
+	plugins, _ := sessionPlugins(v.run.Run.Knobs[sessionPluginsKnob])
+	nameless, reloads := v.namelessInboxListeners(), v.reloads()
+	in.transcripts = make([]readTranscripts, len(v.phases))
+	for i, p := range v.phases {
+		in.transcripts[i] = cached(in.cache, "transcripts", slices.Concat(inputOf(addresses, plugins, nameless, reloads, p.PhaseMeasures), p.StoredRows, p.Registrations, p.Frames, p.Stops), func() readTranscripts {
+			return p.readTranscripts(addresses, plugins, nameless, reloads)
+		})
+	}
+	return in.transcripts
+}
+
+// reloads are the harness's own reloads of the servers' authorization, which cut calls of a listener off.
+func (v *judgeView) reloads() []HarnessReload {
+	var all []HarnessReload
+	for _, name := range slices.Sorted(maps.Keys(v.events)) {
+		for _, e := range v.events[name] {
+			all = append(all, e.Reloads...)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(v.drives)) {
+		for _, d := range v.drives[name] {
+			all = append(all, d.Reloads...)
+		}
+	}
+	return all
+}
+
+// reloadedReceipts names the phases in which a session received a message only at a later delivery,
+// since the harness reloaded the servers' authorization while the message was on its way.
+func (in *JudgeInput) reloadedReceipts(v *judgeView) string {
+	var said []string
+	for i, read := range in.readTranscripts(v) {
+		if read.reloaded > 0 {
+			said = append(said, fmt.Sprintf("%d in %s", read.reloaded, stepKey(v.phases[i].Name, deref(v.phases[i].Step))))
+		}
+	}
+	if len(said) == 0 {
+		return ""
+	}
+	return "; receipts that came at a later delivery beside a reload of the harness: " + strings.Join(said, ", ")
+}
+
+func (in *JudgeInput) transcriptIssues(ctx context.Context, v *judgeView) []string {
+	var issues issueList
+	if _, err := sessionPlugins(v.run.Run.Knobs[sessionPluginsKnob]); err != nil {
 		issues.addf("the run file's plugins do not read: %v", err)
 	}
-	nameless, refused := v.namelessInboxListeners(), v.refusedKeptFrames()
+	refused := v.refusedKeptFrames()
 	streams, clients, stops := map[string]bool{}, map[sessionClient]bool{}, map[sessionClient]stopSpan{}
 	var before stepSessions
 	for i, p := range v.phases {
-		read := cached(in.cache, "transcripts", slices.Concat(inputOf(addresses, plugins, nameless, p.PhaseMeasures), p.StoredRows, p.Registrations, p.Frames, p.Stops), func() readTranscripts { return p.readTranscripts(addresses, plugins, nameless) })
+		read := in.readTranscripts(v)[i]
 		issues = append(issues, read.issues...)
 		for _, m := range p.StoredMessages {
 			if m.Unreadable && !refused[m.StreamSeq] {
@@ -1146,7 +1234,7 @@ func (p jvPhase) sessionConsumers(registered map[sessionClient]int, all map[sess
 	}
 	for client := range all {
 		if stop, stopped := stops[client]; !stopped || !stop.answered.Before(p.RampEndAt) {
-			shown.most++
+			shown.most += max(1, registered[client]) // a listener that made the consumer again gave it another start
 		}
 	}
 	return shown
@@ -1212,7 +1300,7 @@ func (p jvPhase) missedBytes() uint64 {
 	return sum
 }
 
-func (p jvPhase) readTranscripts(addresses map[string]string, plugins []sessionPlugin, nameless []programSpan) readTranscripts {
+func (p jvPhase) readTranscripts(addresses map[string]string, plugins []sessionPlugin, nameless []programSpan, reloads []HarnessReload) readTranscripts {
 	read := readTranscripts{streams: map[string]bool{}, clients: map[sessionClient]int{}, stops: map[sessionClient]stopSpan{}}
 	registrations, frames, err := p.transcripts()
 	if err != nil {
@@ -1281,11 +1369,15 @@ func (p jvPhase) readTranscripts(addresses map[string]string, plugins []sessionP
 	for _, m := range p.StoredMessages {
 		stored[m.StreamSeq] = append(stored[m.StreamSeq], m)
 	}
-	slices.SortStableFunc(frames, func(a, b FrameTranscript) int { return a.ReceivedAt.Compare(b.ReceivedAt) })
-	for _, f := range frames {
+	for _, f := range slices.SortedStableFunc(slices.Values(frames), func(a, b FrameTranscript) int { return a.ReceivedAt.Compare(b.ReceivedAt) }) {
 		receipt := faultDeliveryKey{f.SessionID, f.StreamSeq}
 		receipts[receipt]++
-		note(p.undisturbed() && f.Delivered > receipts[receipt], "receipts of a later delivery than their session had, with nothing that kept the others from it", f.SessionID, f.ReceivedAt)
+		later := p.undisturbed() && f.Delivered > receipts[receipt]
+		if later && slices.ContainsFunc(reloads, func(r HarnessReload) bool { return !r.EndedAt.Before(f.StoredAt) && !r.StartedAt.After(f.ReceivedAt) }) {
+			read.reloaded++
+			later = false
+		}
+		note(later, "receipts of a later delivery than their session had, with nothing that kept the others from it", f.SessionID, f.ReceivedAt)
 		_, started := addresses[f.ListenerInstance]
 		messages, settled := stored[f.StreamSeq], f.AnswerWord == bus.RelayReplyDone && f.ReceiptAt != nil && f.AnswerErr == ""
 		note(!started, "receipts from no listener of the run", f.SessionID, f.ReceivedAt)
@@ -1325,32 +1417,35 @@ func (p jvPhase) readTranscripts(addresses map[string]string, plugins []sessionP
 	return read
 }
 
+// sessionFaults counts each fault and names its earliest case, in whatever order they are noted.
 type sessionFaults map[string]struct {
 	count int
 	first string
+	at    time.Time
 }
 
 func (f sessionFaults) note(broken bool, what, session string, at time.Time) {
 	if !broken {
 		return
 	}
-	seen := f[what]
-	if seen.count++; seen.count == 1 {
-		seen.first = session + " at " + at.Format(time.RFC3339Nano)
+	seen, named := f[what], session+" at "+at.Format(time.RFC3339Nano)
+	if seen.count++; seen.count == 1 || at.Before(seen.at) || at.Equal(seen.at) && named < seen.first {
+		seen.first, seen.at = named, at
 	}
 	f[what] = seen
 }
 
 func (in *JudgeInput) answerIssues(ctx context.Context, v *judgeView) []string {
 	copies, forwards := v.forwardIssues()
-	issues, all := issueList(forwards), make([]phaseAnswers, len(v.phases))
+	issues := issueList(forwards)
+	failed, _ := v.failedBySteps(in.eventRows(ctx))
 	for i, p := range v.phases {
 		answers := in.phaseAnswers(ctx, p)
-		all[i] = answers
 		issues = append(issues, answers.issues...)
 		issues = append(issues, p.sentIssues(answers, copies)...)
+		issues = append(issues, v.registrationIssues(p, failed[i])...)
 		if owed := owedSteps(v.run); p.Load != nil && i < len(owed) {
-			issues = append(issues, in.crossedIssues(p, owed[i], v.run.Run.Seed, answers.sent)...)
+			issues = append(issues, in.crossedIssues(p, owed[i], v.run.Run.Seed, answers.sent, failed[i])...)
 		}
 		for _, s := range v.steps {
 			if s.Phase == p.Name && p.Step != nil && s.Index == *p.Step && !sameLatency(answers.acks, s.PublishAck) {
@@ -1358,7 +1453,7 @@ func (in *JudgeInput) answerIssues(ctx context.Context, v *judgeView) []string {
 			}
 		}
 	}
-	return append(issues, v.positionIssues(all)...)
+	return append(issues, in.readPositions(ctx, v).issues...)
 }
 
 func (in *JudgeInput) phaseAnswers(ctx context.Context, p jvPhase) phaseAnswers {

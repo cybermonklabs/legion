@@ -304,9 +304,6 @@ func (m *madeRecord) changes() RecipientChanges {
 				changes.Claims = append(changes.Claims, RoleClaim{Role: back.Role, Change: ChangeHandBack, SessionID: s.SessionID, AskedAt: s.StartedAt, AnsweredAt: new(back.AnsweredAt)})
 			}
 			changes.Follows = append(changes.Follows, FollowChange{SessionID: s.SessionID, Change: ChangeStop, Topics: []string{}, AskedAt: s.StartedAt, AnsweredAt: new(s.Delete.AnsweredAt)})
-			if s.SessionID == madeAbsent && p.Counts.Absent > 0 {
-				changes.Absences = append(changes.Absences, SessionAbsence{SessionID: s.SessionID, From: s.StartedAt})
-			}
 		}
 	}
 	return changes

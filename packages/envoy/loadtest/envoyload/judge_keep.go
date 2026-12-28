@@ -57,7 +57,7 @@ func (p keptParts) SumObject(_ context.Context, object, generation string) (Obje
 
 // FindLines finds what the archive kept of a process's output in place of the whole: the lines that
 // the judge which made the archive looked for.
-func (p keptParts) FindLines(_ context.Context, refs []ObjectRef, cited map[string]bool) ([]DriveLogLine, error) {
+func (p keptParts) FindLines(_ context.Context, refs []ObjectRef, wanted func(DriveLogLine) bool) ([]DriveLogLine, error) {
 	var kept map[string][]DriveLogLine
 	if data, held := p[keptLines]; held {
 		if err := json.Unmarshal(data, &kept); err != nil {
@@ -68,7 +68,7 @@ func (p keptParts) FindLines(_ context.Context, refs []ObjectRef, cited map[stri
 	if !held {
 		return nil, fmt.Errorf("%s: %w", outputName(refs), fs.ErrNotExist)
 	}
-	return slices.DeleteFunc(lines, func(l DriveLogLine) bool { return !cited[l.words()] }), nil
+	return slices.DeleteFunc(lines, func(l DriveLogLine) bool { return !wanted(l) }), nil
 }
 
 func outputName(refs []ObjectRef) string {
@@ -192,14 +192,15 @@ func (k *keptReads) SumObject(ctx context.Context, object, generation string) (O
 	return sum, nil
 }
 
-func (k *keptReads) FindLines(ctx context.Context, refs []ObjectRef, cited map[string]bool) ([]DriveLogLine, error) {
-	lines, err := findLines(ctx, k.ObjectReader, refs, cited)
+func (k *keptReads) FindLines(ctx context.Context, refs []ObjectRef, wanted func(DriveLogLine) bool) ([]DriveLogLine, error) {
+	lines, err := findLines(ctx, k.ObjectReader, refs, wanted)
 	if err != nil {
 		return nil, err
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.lines[outputName(refs)] = lines
+	all := slices.SortedStableFunc(slices.Values(slices.Concat(k.lines[outputName(refs)], lines)), func(a, b DriveLogLine) int { return a.Line - b.Line })
+	k.lines[outputName(refs)] = slices.CompactFunc(all, func(a, b DriveLogLine) bool { return a.Line == b.Line })
 	return lines, nil
 }
 

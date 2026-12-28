@@ -717,12 +717,14 @@ They explain a refusal and never excuse one.
 A 404 for a message to a session, or to the role it holds, counts the same where the system refused each registration the session made at that time: the session lapsed because of those refusals.
 A refused registration stays in `registration_transcripts` with its status, and the judge looks for the transcript of each such `load_error` line.
 The judge holds each registration to the topics that its session follows, and leaves out a refused one only where all of this is so:
-- its `load_error` line names an event, a drive or a planted fault that ran at the time of the call;
+- its `load_error` line names an event, a drive or a planted fault that ran at the time of the call. In the stepped schedule, in a phase with no event and no fault, a line that names none is enough, where `refused_actions` counts the refusal as `unexplained`: that schedule goes past what the system may serve, so a refusal is a result there;
 - the session's next follow asks for the same topics and was accepted;
 - its phase lists no lost and no undecided delivery to that session.
 
 So a session that was refused after a stop and never came back fails the run.
 A keep-alive that the listener did not accept counts in `refused_actions` whatever its status, and ends no run; its line names its session and its listener.
+One that the harness ended itself, because it stopped or disconnected the session during the call, is no refusal: it counts nowhere and has no line, and its transcript keeps the status 0.
+The judge accepts such a transcript only right before that stop, or in a phase whose event or fault disconnects sessions, and looks for the line of every other keep-alive that was not accepted.
 A step counts those from the last step's record to its own, so the few between two steps are the later step's, and none is counted after the last step's record, when the load has ended.
 An action that depends on a refused one is not made: the claim of a role whose kept send was refused, and a Slack retry whose original was refused.
 It counts as refused and not as sent; its line keeps the refused action's status and names that action in `cause`, and an event that explains the cause explains it too.
@@ -736,6 +738,7 @@ Outside the stepped schedule each check has a `refusals` clause, which fails on 
 In a run that replays a corpus it also fails on one replayed delivery that the listener refused or did not answer, but for a `foreign_secret` delivery answered 401.
 The judge gives that clause itself, for both sides' checks (`refusalsVerdict`), as it gives each check's `not-served` clause (`notServedVerdict`).
 `h-v-memory` and `h-v-api-audit` run the stepped schedule, past what the system may serve, so they judge which steps are load points instead.
+Their `not-served` clause says in its detail how many refusals of each step no event explains, by kind and status.
 
 `memory.points` counts only steps that are load points, and passes with five or more of them, one at one time and one at ten times.
 A step whose record leaves out an axis or a family of its profile, or that offered another load, is no load point.
@@ -903,7 +906,8 @@ While the pair runs, about three minutes, its listener is one more on the run's 
 Each selected drive still needs its complete made record and every required evidence read.
 The declaration does not excuse an unknown scheduled event, a missing scheduled drive record or incomplete evidence of another recorded drive; those fail `drives.event-exists`.
 `drives.no-loss` holds a drive run to the rule of `events.no-loss`.
-A run that starts an older build (`before_counters`) records its lost deliveries, and the clause does not judge them.
+A run whose load an older build serves (`before_counters`, with no `drive`) records its lost deliveries, and the clause does not judge them.
+A build that a drive alone starts serves none of the load, so beside it a lost delivery fails.
 The clause takes the schedule from the committed run file, not from the record's copy (`run.effective`): each event that a phase schedules must be in the recorded phase's list and have a record of that phase, as many times as it is scheduled.
 
 `TestEachDriveParsesItsCapturedLogLines` checks each drive's parse against lines written in each program's own format and against a real program's lines, `testdata/captured/drive-logs/<drive>.txt`: the lines that the drive's record named in a passing run of `runs/h-v-drive-events.yaml`, or, for `role_lane_refused_revoked`, in a passing test on a real listener (`testdata/captured/README.md`, "The drives' log lines").
@@ -1734,6 +1738,9 @@ What the event parts hold is a second source for the record:
 - each process of `processes` to the last `process_sample` line;
 - each consumer of a phase's `service_consumers` to the `consumers` and `profile_service_readers` lines of its window;
 - each hand-back in `role_claims` to a stop's `role_hand_backs` or a `profile_role_release` line, and each of those to a hand-back;
+- each of the `absences` to what took its session away at that moment: `absent_recipients`, which stored a message for it; `revoke_credential`, by the reload that it made for it; `count_at_send`, which names it in `absent_sessions`; or `role_transfer_unread_mail`, whose act names it;
+- each `load_error` line that names an event, a drive or a planted fault to the time at which that ran, from when the call was due until it ended. An action that was not made since another was refused is held to that refusal, which its `cause` names;
+- each delivery of a replay, by its route and its event, to the one that the corpus and the run's `seed` put in its place;
 - a phase's lag of messages and webhooks, its refusals, the messages that the stream took and the sender that each names to the `request_answer` lines.
 
 The lag of any other action, and what `load.waited` counts, has no line of its own: the record alone holds it.
@@ -1741,6 +1748,18 @@ The lag of any other action, and what `load.waited` counts, has no line of its o
 A drive is held to what the run stored of the same moments (`judge_drives.go`): its messages to the phase's `stored_messages` and `recipient_transcripts`, its calls to the `request_answer` lines, its claims to `recipient_changes`, and each log line that it cites to the output of the program that it names.
 The audit is held to itself and to the run file (`judge_audit.go`): each step's ratio and verdicts to its two totals, `by_program`, `observers` and `unknown_clients` to `by_client`, the whole run to `audit-subjects.json`, the pending limits to the run file's, and `nojs_requests` to its schedule, its share and its advisories.
 Each registration's `ConsumerStart` and `ResumeSeq` must follow from its client's first registration and from what its session received, and its topics from `recipient_changes`.
+A listener that deleted the consumer of a session which had just come back makes it again, so the session is told another `ConsumerStart`.
+In a run without events the judge takes such a move only where a listener's own output says so, in a line for that session and that start from between its two registrations, and where no stored message of the session lies between its old position and the new start.
+A phase lists only the messages of its measured window, so for the rest of the run the `request_answer` lines show this: a send that the session may have been owed in between, and that no receipt shows, fails the run.
+Only a 4xx shows that a send stored nothing: the listener also answers 503 where the stream may hold the message.
+A receipt shows a send by its sequence where the answer names one, and else by its subject and the time of its storing, and one receipt shows one send.
+The line of a webhook names only its route, so it may be for each session that follows a topic of that sender: a session that follows GitHub or Slack topics fails if one of that sender's webhooks falls in between and no receipt shows it.
+That is meant: where the record cannot show that nothing was jumped, the run fails.
+The `not-served` clause of the check says in its detail how many consumers were made again in each step.
+A session's start that was refused and made again is one action with two registrations; a claim that ended before it registered is one with none.
+In a phase without events a receipt shows a later delivery than its session had only where a reload in the `harness_reloads` of an event or a drive ran at some time between the message's storing and its receipt: the reload can keep a listener from what it needs to hand the message on, so that it gives the message back.
+A planted fault makes no reload, so one in a fault's record would explain nothing.
+The `not-served` clause also says how many receipts of each phase came so.
 In a run with no event and no fault, a session follows a role's messages exactly where it claimed the role.
 The stream's id must be the one in the last step's stored `/jsz` answers.
 

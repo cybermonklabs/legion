@@ -761,8 +761,9 @@ func (c *refusedRecord) follows(edit func(rows []any) []any) {
 	c.edit(&c.sections.Recipients, func(changes any) { changes.(jobj)["follows"] = edit(changes.(jobj)["follows"].([]any)) })
 }
 
-// refusalRow edits the load_error line of the refusal, in its stored part and in the part's sum.
-func (c *refusedRecord) refusalRow(r RegistrationTranscript, edit func(row jobj)) {
+// refusalRow edits the load_error line of the refusal, in its stored part and in the part's sum. An
+// edit that returns false takes the line away.
+func (c *refusedRecord) refusalRow(r RegistrationTranscript, edit func(row jobj) bool) {
 	c.t.Helper()
 	found := 0
 	for i := range c.record.EventParts {
@@ -775,8 +776,11 @@ func (c *refusedRecord) refusalRow(r RegistrationTranscript, edit func(row jobj)
 				continue
 			}
 			found++
-			c.edit(&row.Value, func(value any) { edit(value.(jobj)) })
-			lines[n] = append(workloadRaw(row), '\n')
+			keep := false
+			c.edit(&row.Value, func(value any) { keep = edit(value.(jobj)) })
+			if lines[n] = nil; keep {
+				lines[n] = append(workloadRaw(row), '\n')
+			}
 			data := slices.Concat(lines...)
 			c.parts[ref.Object], ref.Bytes, ref.SHA256 = data, uint64(len(data)), sha256Hex(data)
 		}
@@ -815,9 +819,14 @@ func shiftTimes(row jobj, by time.Duration) {
 // each refused start of the events run, one at a time.
 func TestARefusedStartOfARealRunIsLeftOutOnlyWhereItsSessionLostNothing(t *testing.T) {
 	t.Parallel()
-	const file, check = "runs/h-v-events.yaml", "h-v-event-faults"
 	recordsOf(t)
-	run := readShortRun(t, file)
+	refusedStartControls(t, readShortRun(t, "runs/h-v-events.yaml"), "h-v-event-faults")
+}
+
+const foreignTopics = "registrations of other topics than their session follows"
+
+func refusedStartControls(t *testing.T, run *shortRun, check string) {
+	t.Helper()
 	if report := run.toChange(t).judge(check); !report.Passed {
 		t.Fatalf("the unchanged record reads %s: %s", report.Status, report.Error)
 	}
@@ -829,76 +838,112 @@ func TestARefusedStartOfARealRunIsLeftOutOnlyWhereItsSessionLostNothing(t *testi
 			t.Fatal(err)
 		}
 		for _, r := range registrations {
-			at := func(row any, key string) time.Time {
-				return made(time.Parse(time.RFC3339Nano, row.(jobj)[key].(string)))
-			}
 			own := slices.DeleteFunc(slices.Clone(view.changes.Follows), func(c FollowChange) bool { return c.SessionID != r.SessionID })
 			next := slices.IndexFunc(own, func(c FollowChange) bool { return c.AskedAt.After(r.SentAt) })
 			if r.Status == http.StatusOK || r.KeepAlive || next < 1 || own[next].Change != ChangeFollow || own[next-1].Change != ChangeStop {
 				continue
 			}
 			starts++
-			stop, follow := own[next-1], own[next]
-			t.Logf("session %s stopped at %s, was refused %d at %s and followed again at %s", r.SessionID, stop.AskedAt, r.Status, r.SentAt, follow.AskedAt)
-			says := fmt.Sprintf("registrations of other topics than their session follows, the first of %s at %s", r.SessionID, r.SentAt.Format(time.RFC3339Nano))
-			var ended time.Time
-			var began time.Time
-			control := func(name, says string, change func(c *refusedRecord)) {
-				t.Run(r.SessionID+" "+name, func(t *testing.T) {
-					c := run.toChange(t)
-					change(c)
-					if report := c.judge(check); report.Passed || !strings.Contains(report.Error, says) {
-						t.Errorf("the record reads passed=%v and does not say %q: %.1500s", report.Passed, says, report.Error)
-					}
-				})
-			}
-			run.toChange(t).refusalRow(r, func(row jobj) {
-				ended = at(row, "ended_at")
-				for _, event := range view.events[row["event"].(string)] {
-					began = event.StartedAt
-				}
-			})
-			control("with its event taken off", says, func(c *refusedRecord) {
-				c.refusalRow(r, func(row jobj) { row["event"] = nil })
-			})
-			back := began.Sub(ended) - time.Second
-			moved := fmt.Sprintf("registrations of other topics than their session follows, the first of %s at %s", r.SessionID, r.SentAt.Add(back).Format(time.RFC3339Nano))
-			control("moved out of its event", moved, func(c *refusedRecord) {
-				shift := func(session, key string) func(rows []any) []any {
-					return func(rows []any) []any {
-						for _, row := range rows {
-							if when := at(row, key); row.(jobj)[session] == r.SessionID && !when.Before(stop.AskedAt.Add(-time.Second)) && !when.After(follow.AskedAt) {
-								shiftTimes(row.(jobj), back)
-							}
-						}
-						return rows
-					}
-				}
-				c.refusalRow(r, func(row jobj) { shiftTimes(row, back) })
-				c.follows(shift("session_id", "asked_at"))
-				c.each("session_stops", shift("session_id", "started_at"))
-				c.each("registration_transcripts", shift("SessionID", "SentAt"))
-			})
-			control("with the later follow taken away", says, func(c *refusedRecord) {
-				c.follows(func(rows []any) []any {
-					return slices.DeleteFunc(rows, func(row any) bool {
-						return row.(jobj)["session_id"] == r.SessionID && at(row, "asked_at").Equal(follow.AskedAt)
-					})
-				})
-			})
-			control("with one undecided delivery", says, func(c *refusedRecord) {
-				c.each("undecided_deliveries", func(rows []any) []any {
-					return append(rows, LostDelivery{SessionID: r.SessionID, StreamSeq: 1, Subject: r.Topics[0], StoredAt: r.SentAt, Reason: UndecidedRecipientLeft})
-				})
-			})
-			control("with its transcript taken away", fmt.Sprintf("of session %q at", r.SessionID), func(c *refusedRecord) {
-				c.each("registration_transcripts", func(rows []any) []any {
-					return slices.DeleteFunc(rows, func(row any) bool { return row.(jobj)["SessionID"] == r.SessionID && at(row, "SentAt").Equal(r.SentAt) })
-				})
-			})
+			t.Logf("session %s stopped at %s, was refused %d at %s and followed again at %s", r.SessionID, own[next-1].AskedAt, r.Status, r.SentAt, own[next].AskedAt)
+			refusedStartControl{run, check, view, r, own[next-1], own[next]}.each(t)
 		}
 	}
 	if starts == 0 {
 		t.Skip("no session of this record was refused at its start")
 	}
+}
+
+type refusedStartControl struct {
+	run          *shortRun
+	check        string
+	view         *judgeView
+	refused      RegistrationTranscript
+	stop, follow FollowChange
+}
+
+func (s refusedStartControl) fails(t *testing.T, name, says string, change func(c *refusedRecord)) {
+	t.Run(s.refused.SessionID+" "+name, func(t *testing.T) {
+		c := s.run.toChange(t)
+		change(c)
+		if report := c.judge(s.check); report.Passed || !strings.Contains(report.Error, says) {
+			t.Errorf("the record reads passed=%v and does not say %q: %.1500s", report.Passed, says, report.Error)
+		}
+	})
+}
+
+func timeOf(row any, key string) time.Time {
+	return made(time.Parse(time.RFC3339Nano, row.(jobj)[key].(string)))
+}
+
+func (s refusedStartControl) each(t *testing.T) {
+	r := s.refused
+	says := func(at time.Time) string {
+		return fmt.Sprintf("%s, the first of %s at %s", foreignTopics, r.SessionID, at.Format(time.RFC3339Nano))
+	}
+	var event *string
+	var ended time.Time
+	s.run.toChange(t).refusalRow(r, func(row jobj) bool {
+		if name, explained := row["event"].(string); explained {
+			event = &name
+		}
+		ended = timeOf(row, "ended_at")
+		return true
+	})
+	if event != nil {
+		s.fails(t, "with its event taken off", says(r.SentAt), func(c *refusedRecord) {
+			c.refusalRow(r, func(row jobj) bool { row["event"] = nil; return true })
+		})
+		back := s.view.events[*event][0].StartedAt.Sub(ended) - time.Second
+		s.fails(t, "moved out of its event", says(r.SentAt.Add(back)), func(c *refusedRecord) {
+			shift := func(session, key string) func(rows []any) []any {
+				return func(rows []any) []any {
+					for _, row := range rows {
+						if when := timeOf(row, key); row.(jobj)[session] == r.SessionID && !when.Before(s.stop.AskedAt.Add(-time.Second)) && !when.After(s.follow.AskedAt) {
+							shiftTimes(row.(jobj), back)
+						}
+					}
+					return rows
+				}
+			}
+			c.refusalRow(r, func(row jobj) bool { shiftTimes(row, back); return true })
+			c.follows(shift("session_id", "asked_at"))
+			c.each("session_stops", shift("session_id", "started_at"))
+			c.each("registration_transcripts", shift("SessionID", "SentAt"))
+		})
+	} else {
+		s.fails(t, "with its line taken away", says(r.SentAt), func(c *refusedRecord) {
+			c.refusalRow(r, func(jobj) bool { return false })
+		})
+		// It breaks each refused start of the step, so another one may be the first.
+		s.fails(t, "that its step counts as explained", foreignTopics, func(c *refusedRecord) {
+			c.edit(&c.sections.Phases, func(phases any) {
+				for _, phase := range phases.([]any) {
+					if churn, held := phase.(jobj)["load"].(jobj)["refused_actions"].(jobj)[actionChurn].(jobj); held {
+						churn["explained"], churn["unexplained"] = churn["unexplained"], churn["explained"]
+					}
+				}
+			})
+		})
+	}
+	s.fails(t, "with the later follow taken away", says(r.SentAt), func(c *refusedRecord) {
+		c.follows(func(rows []any) []any {
+			return slices.DeleteFunc(rows, func(row any) bool {
+				return row.(jobj)["session_id"] == r.SessionID && timeOf(row, "asked_at").Equal(s.follow.AskedAt)
+			})
+		})
+	})
+	for _, list := range []string{"undecided_deliveries", "lost_deliveries"} {
+		s.fails(t, "with one more in "+list, says(r.SentAt), func(c *refusedRecord) {
+			c.each(list, func(rows []any) []any {
+				return append(rows, LostDelivery{SessionID: r.SessionID, StreamSeq: 1, Subject: r.Topics[0], StoredAt: r.SentAt, Reason: UndecidedRecipientLeft})
+			})
+		})
+	}
+	s.fails(t, "with its transcript taken away", fmt.Sprintf("of session %q at", r.SessionID), func(c *refusedRecord) {
+		c.each("registration_transcripts", func(rows []any) []any {
+			return slices.DeleteFunc(rows, func(row any) bool {
+				return row.(jobj)["SessionID"] == r.SessionID && timeOf(row, "SentAt").Equal(r.SentAt)
+			})
+		})
+	})
 }

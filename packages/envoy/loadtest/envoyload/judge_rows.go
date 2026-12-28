@@ -2,15 +2,18 @@ package envoyload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
@@ -90,8 +93,9 @@ type eventRows struct {
 	// keptDone and keptFailed are when each kept claim that completed was due, and each that failed
 	// for another reason than its refused kept send, which leaves it unbegun.
 	keptDone, keptFailed []time.Time
-	// failed are the calls of the load that failed.
-	failed []LoadError
+	// failed are the calls of the load that failed, and failedIn those that each event part holds.
+	failed   []LoadError
+	failedIn map[string][]LoadError
 }
 
 const keptCompletionRow = "profile_kept_completion"
@@ -119,7 +123,7 @@ type consumerSighting struct {
 func (in *JudgeInput) eventRows(ctx context.Context) eventRows {
 	refs := in.Record.EventParts
 	return cached(in.cache, "event rows", inputOf(refs), func() eventRows {
-		all := eventRows{sightings: map[serviceConsumerKey][]consumerSighting{}, unclaimed: map[string]bool{}}
+		all := eventRows{sightings: map[serviceConsumerKey][]consumerSighting{}, unclaimed: map[string]bool{}, failedIn: map[string][]LoadError{}}
 		for _, part := range readAtOnce(refs, func(ref ObjectRef) eventRows {
 			return cached(in.cache, "event part", inputOf(ref), func() eventRows { return in.readEventPart(ctx, ref) })
 		}) {
@@ -129,6 +133,7 @@ func (in *JudgeInput) eventRows(ctx context.Context) eventRows {
 			all.keptDone = append(all.keptDone, part.keptDone...)
 			all.keptFailed = append(all.keptFailed, part.keptFailed...)
 			all.failed = append(all.failed, part.failed...)
+			maps.Copy(all.failedIn, part.failedIn)
 			maps.Copy(all.unclaimed, part.unclaimed)
 			if part.sampledAt.After(all.sampledAt) {
 				all.sampledAt, all.sampled = part.sampledAt, part.sampled
@@ -159,6 +164,7 @@ func (in *JudgeInput) readEventPart(ctx context.Context, ref ObjectRef) eventRow
 		}
 		err := decoder.Decode(&line)
 		if errors.Is(err, io.EOF) {
+			rows.failedIn = map[string][]LoadError{ref.Object: rows.failed}
 			return rows
 		}
 		if err == nil {
@@ -261,7 +267,11 @@ func (in *JudgeInput) eventRowIssues(ctx context.Context, v *judgeView) []string
 // that failed, and those that the schedule meant to the other refused answers of its kind.
 func (in *JudgeInput) failedCallIssues(ctx context.Context, v *judgeView, rows eventRows) []string {
 	var issues issueList
-	for _, p := range v.phases {
+	byStep, unplaced := v.failedBySteps(rows)
+	for _, failed := range unplaced {
+		issues.addf("the refusal %s of a %s at %s is stored before the answers of any phase", failed.Status, failed.Action, failed.StartedAt.Format(time.RFC3339Nano))
+	}
+	for i, p := range v.phases {
 		if p.Load == nil {
 			continue
 		}
@@ -280,30 +290,26 @@ func (in *JudgeInput) failedCallIssues(ctx context.Context, v *judgeView, rows e
 				count(expected, s.action(), s.status, 1)
 			}
 		}
-		for _, failed := range rows.failed {
-			if failed.Action == actionKeepAlive || failed.Action == actionRowRead || failed.ScheduledAt.Before(p.StartedAt) || !failed.ScheduledAt.Before(p.EndedAt) {
-				continue
-			}
+		apart, first := 0, ""
+		for _, failed := range byStep[i] {
 			to := unexplained
 			if failed.Event != nil {
 				to = explained
+				if !v.explained(failed, rows.failed) {
+					if apart++; apart == 1 {
+						first = fmt.Sprintf("a %s that ended at %s names %s", failed.Action, failed.EndedAt.Format(time.RFC3339Nano), *failed.Event)
+					}
+				}
 			}
 			count(to, failed.Action, failed.Status, 1)
 			if expected[failed.Action][failed.Status] > 0 {
 				count(expected, failed.Action, failed.Status, -1)
 			}
 		}
-		registrations, _, _ := p.transcripts()
-		var stops []StopTranscript
-		_ = json.Unmarshal(p.Stops, &stops)
-		for _, failed := range rows.failed {
-			if _, err := strconv.Atoi(failed.Status); err != nil || failed.Action != actionRegistration && failed.Action != actionChurn || failed.ScheduledAt.Before(p.StartedAt) || !failed.ScheduledAt.Before(p.EndedAt) {
-				continue
-			}
-			if !slices.ContainsFunc(registrations, failed.shownBy) && !slices.ContainsFunc(stops, failed.shownByStop) {
-				issues.addf("phase %s stored the refusal %s of session %q at %s, and no transcript shows it", p.Name, failed.Status, deref(failed.SessionID), failed.StartedAt.Format(time.RFC3339Nano))
-			}
+		if apart > 0 {
+			issues.addf("phase %s holds %d refusals that name an event which did not run at their time, the first: %s", phaseName(p), apart, first)
 		}
+		issues = append(issues, p.refusedCallIssues(byStep[i])...)
 		actions := map[string]bool{}
 		for _, by := range []map[string]map[string]float64{explained, unexplained, expected} {
 			for action := range by {
@@ -316,12 +322,96 @@ func (in *JudgeInput) failedCallIssues(ctx context.Context, v *judgeView, rows e
 		for _, action := range slices.Sorted(maps.Keys(actions)) {
 			held := p.Load.RefusedActions[action]
 			if !maps.Equal(held.Explained, explained[action]) || !maps.Equal(held.Unexplained, unexplained[action]) || !maps.Equal(held.Expected, expected[action]) {
-				issues.addf("phase %s counts %s refused of the kind %s, and its stored calls show %v explained, %v not, and %v that its schedule meant", p.Name, workloadRaw(held), action, explained[action], unexplained[action], expected[action])
+				issues.addf("phase %s counts %s refused of the kind %s, and its stored calls show %v explained, %v not, and %v that its schedule meant", phaseName(p), workloadRaw(held), action, explained[action], unexplained[action], expected[action])
 			}
 		}
 	}
 	return issues
 }
+
+// failedBySteps gives each phase the failed calls that it counted. A phase stores them once its answers
+// are stored and before the next phase has any, so the order of the event parts tells which are whose:
+// a keep-alive between two steps counts in the later one, and no time in its line says so.
+func (v *judgeView) failedBySteps(rows eventRows) (byStep [][]LoadError, unplaced []LoadError) {
+	at := make(map[string]int, len(v.rec.EventParts))
+	for i, ref := range v.rec.EventParts {
+		at[ref.Object] = i
+	}
+	byStep = make([][]LoadError, len(v.phases))
+	for _, ref := range v.rec.EventParts {
+		step := -1
+		for i, p := range v.phases {
+			if p.RequestAnswers == nil || len(p.RequestAnswers.Parts) == 0 {
+				continue
+			}
+			first := len(at)
+			for _, part := range p.RequestAnswers.Parts {
+				first = min(first, at[part])
+			}
+			if first <= at[ref.Object] {
+				step = i
+			}
+		}
+		if step < 0 {
+			unplaced = append(unplaced, rows.failedIn[ref.Object]...)
+			continue
+		}
+		byStep[step] = append(byStep[step], rows.failedIn[ref.Object]...)
+	}
+	return byStep, unplaced
+}
+
+// refusedCallIssues holds each stored refusal of a registration, a stop or a keep-alive to its own
+// transcript, and each keep-alive that was not accepted to its stored refusal.
+func (p jvPhase) refusedCallIssues(failures []LoadError) []string {
+	var issues issueList
+	registrations, _, _ := p.transcripts()
+	var stops []StopTranscript
+	_ = json.Unmarshal(p.Stops, &stops)
+	keepAlives := map[askedFollow]LoadError{}
+	for _, failed := range failures {
+		shown := true
+		switch _, err := strconv.Atoi(failed.Status); {
+		case failed.Action == actionKeepAlive:
+			keepAlives[askedFollow{deref(failed.SessionID), failed.StartedAt.UnixNano()}] = failed
+			// The phase takes its transcripts after it has settled, and drops those from before its preparation.
+			within := !failed.EndedAt.Before(p.PreparedAt) && !failed.EndedAt.After(cmp.Or(deref(p.SettledAt), p.EndedAt))
+			shown = !within || slices.ContainsFunc(registrations, failed.keptAliveBy)
+		case err == nil && (failed.Action == actionRegistration || failed.Action == actionChurn):
+			shown = slices.ContainsFunc(registrations, failed.shownBy) || slices.ContainsFunc(stops, failed.shownByStop)
+		}
+		if !shown {
+			issues.addf("phase %s stored the refusal %s of a %s of session %q at %s, and no transcript shows it", phaseName(p), failed.Status, failed.Action, deref(failed.SessionID), failed.StartedAt.Format(time.RFC3339Nano))
+		}
+	}
+	for _, r := range registrations {
+		if !r.KeepAlive || r.Status == http.StatusOK {
+			continue
+		}
+		if failed, held := keepAlives[askedFollow{r.SessionID, r.SentAt.UnixNano()}]; held && failed.keptAliveBy(r) {
+			continue
+		}
+		// A session's stop or disconnection ends the call that it is in, which the listener did not refuse.
+		stopped := slices.ContainsFunc(stops, func(s StopTranscript) bool {
+			return s.SessionID == r.SessionID && s.ClientInstanceID == r.ClientInstanceID && !s.StartedAt.Before(r.At) && s.StartedAt.Sub(r.At) <= callReadWithin
+		})
+		if !stopped && (p.undisturbed() && p.Fault == nil || !strings.Contains(r.Err, context.Canceled.Error())) {
+			issues.addf("phase %s holds a keep-alive of session %s at %s that was not accepted (%d %.120s), with no stored refusal and no stop that ended it", phaseName(p), r.SessionID, r.SentAt.Format(time.RFC3339Nano), r.Status, r.Err)
+		}
+	}
+	return issues
+}
+
+// keptAliveBy says that r is the keep-alive whose refusal the driver stored.
+func (e LoadError) keptAliveBy(r RegistrationTranscript) bool {
+	status := strconv.Itoa(r.Status)
+	if _, err := strconv.Atoi(e.Status); err != nil && r.Status == 0 {
+		status = e.Status // a call that got no answer has a word for its status, and its transcript none
+	}
+	return r.KeepAlive && deref(e.SessionID) == r.SessionID && e.Status == status && e.StartedAt.Equal(r.SentAt) && e.EndedAt.Equal(r.At)
+}
+
+func phaseName(p jvPhase) string { return stepKey(p.Name, deref(p.Step)) }
 
 // keptClaimIssues holds the claims of kept roles that a phase began to the stored end of each. A
 // claim whose kept send was refused never began.

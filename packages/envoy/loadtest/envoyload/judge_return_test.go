@@ -1,7 +1,9 @@
 package envoyload
 
 import (
+	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -394,6 +396,16 @@ func TestASendThatAsksForAConnectedSessionIsAnActionOfItsOwn(t *testing.T) {
 		{"a later start than its request's", func(load *StepLoad, _ *sentRequest) { load.Lag[actionRoleSend] = latencySummary([]float64{2}) }, "how late 1 actions of the kind role_send"},
 		{"a connected send answered 404", func(_ *StepLoad, connected *sentRequest) { connected.status = "404" }, "refused map[409:1] actions of the kind role_send, and its stored answers show map[404:1]"},
 		{"a connected send that was accepted", func(_ *StepLoad, connected *sentRequest) { connected.status = "200" }, "refused map[409:1] actions of the kind role_send, and its stored answers show map[]"},
+		{"a connected send that got no answer", func(load *StepLoad, connected *sentRequest) {
+			connected.status = "transport_error"
+			load.RefusedActions[actionRoleSend] = AxisRefusals{Unexplained: map[string]float64{loadTimeout: 1}}
+			load.Refused[roleSendsAxis] = AxisRefusals{Expected: map[string]float64{"404": 1}, Unexplained: map[string]float64{loadTimeout: 1}}
+		}, ""},
+		{"a connected send that got no answer, counted twice", func(load *StepLoad, connected *sentRequest) {
+			connected.status = "transport_error"
+			load.RefusedActions[actionRoleSend] = AxisRefusals{Unexplained: map[string]float64{loadTimeout: 1, loadReset: 1}}
+			load.Refused[roleSendsAxis] = AxisRefusals{Expected: map[string]float64{"404": 1}, Unexplained: map[string]float64{loadTimeout: 1}}
+		}, "actions of the kind role_send, and its stored answers show map[transport_error:1]"},
 		{"a connected send counted as a message", func(load *StepLoad, _ *sentRequest) {
 			delete(load.Lag, actionRoleSend)
 			load.Lag[actionMessage] = lags(3)
@@ -771,10 +783,19 @@ func TestARefusedRegistrationIsLeftOutOnlyWhereItsSessionLostNothing(t *testing.
 		asked   RegistrationTranscript
 		row     LoadError
 		phase   PhaseMeasures
+		steps   []float64
 	}
 	refused := func(follows []FollowChange, topics []string) *refusal {
 		return &refusal{follows: follows, asked: RegistrationTranscript{SessionID: session, Topics: topics, SentAt: at(13), At: at(14), Status: http.StatusServiceUnavailable},
 			row: LoadError{Event: new(event), Action: actionChurn, SessionID: new(session), Status: "503", StartedAt: at(13), EndedAt: at(14)}}
+	}
+	// In the stepped schedule no event explains a refusal, which the step counts so.
+	stepped := func(change func(r *refusal)) func(r *refusal) {
+		return func(r *refusal) {
+			r.steps, r.row.Event = []float64{1, 10}, nil
+			r.phase.Load = &StepLoad{RefusedActions: map[string]AxisRefusals{actionChurn: {Unexplained: map[string]float64{"503": 1}}}}
+			change(r)
+		}
 	}
 	restarted := []FollowChange{change(ChangeFollow, 1, own), change(ChangeStop, 12, nil), change(ChangeFollow, 15, own)}
 	delivery := []LostDelivery{{SessionID: session, StreamSeq: 1}}
@@ -802,7 +823,19 @@ func TestARefusedRegistrationIsLeftOutOnlyWhereItsSessionLostNothing(t *testing.
 		"with a lost message of its own role": {refused(restarted, own), func(r *refusal) {
 			r.phase.LostDeliveries = []LostDelivery{{SessionID: "load-session-00000002", OwedTo: session}}
 		}, foreign},
-		"with a lost delivery to another one": {refused(restarted, own), func(r *refusal) { r.phase.LostDeliveries = []LostDelivery{{SessionID: "load-session-00000002"}} }, ""},
+		"of the stepped schedule":                            {refused(restarted, own), stepped(func(*refusal) {}), ""},
+		"of the stepped schedule, with no line of its own":   {refused(restarted, own), stepped(func(r *refusal) { r.row.SessionID = new("load-session-00000002") }), foreign},
+		"of the stepped schedule, which its step leaves out": {refused(restarted, own), stepped(func(r *refusal) { r.phase.Load.RefusedActions = nil }), foreign},
+		"of the stepped schedule, counted as explained": {refused(restarted, own), stepped(func(r *refusal) {
+			r.phase.Load.RefusedActions[actionChurn] = AxisRefusals{Explained: map[string]float64{"503": 1}}
+		}), foreign},
+		"of the stepped schedule, by a session that never came back": {refused(restarted[:2], own), stepped(func(*refusal) {}), foreign},
+		"of the stepped schedule, with one undecided delivery":       {refused(restarted, own), stepped(func(r *refusal) { r.phase.UndecidedDeliveries = delivery }), foreign},
+		"of the stepped schedule, with one lost delivery":            {refused(restarted, own), stepped(func(r *refusal) { r.phase.LostDeliveries = delivery }), foreign},
+		"of the stepped schedule, beside an event":                   {refused(restarted, own), stepped(func(r *refusal) { r.phase.Events = []string{event} }), foreign},
+		"of the stepped schedule, beside a planted fault":            {refused(restarted, own), stepped(func(r *refusal) { r.phase.Fault = new("drop_after_storage") }), foreign},
+		"counted as unexplained in a phase that is not stepped":      {refused(restarted, own), stepped(func(r *refusal) { r.steps = nil }), foreign},
+		"with a lost delivery to another one":                        {refused(restarted, own), func(r *refusal) { r.phase.LostDeliveries = []LostDelivery{{SessionID: "load-session-00000002"}} }, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -811,7 +844,9 @@ func TestARefusedRegistrationIsLeftOutOnlyWhereItsSessionLostNothing(t *testing.
 			if row.change != nil {
 				row.change(r)
 			}
+			r.phase.Name = "made"
 			v := &judgeView{rec: &EndRecord{Attempt: AttemptRecord{StartedAt: at(0), EndedAt: at(60)}}, changes: &RecipientChanges{Follows: r.follows},
+				run:    &EffectiveRun{Run: RunFile{Phases: []RunPhase{{Name: "made", Steps: r.steps}}}},
 				events: map[string][]jvEvent{event: {{StartedAt: at(10), EndedAt: new(at(30))}}}, phases: []jvPhase{{PhaseMeasures: r.phase}}}
 			wrong := sessionFaults{}
 			v.noteTopics(map[askedFollow]RegistrationTranscript{{session, r.asked.SentAt.UnixNano()}: r.asked}, []LoadError{r.row}, wrong)
@@ -820,6 +855,257 @@ func TestARefusedRegistrationIsLeftOutOnlyWhereItsSessionLostNothing(t *testing.
 			}
 		})
 	}
+}
+
+// The start of a session that was refused and made again is one action with two registrations.
+func TestARefusedStartThatWasMadeAgainAddsNoAction(t *testing.T) {
+	t.Parallel()
+	const session = "load-session-00000001"
+	at := func(seconds int) time.Time { return judgeT0.Add(time.Duration(seconds) * time.Second) }
+	own := []string{contracts.AgentTopicPrefix + session}
+	for name, row := range map[string]struct {
+		change func(p *jvPhase, failed []LoadError, changes *RecipientChanges)
+		says   string
+	}{
+		"as it was made again": {func(*jvPhase, []LoadError, *RecipientChanges) {}, ""},
+		"with one action more": {func(p *jvPhase, _ []LoadError, _ *RecipientChanges) {
+			p.Load.Lag[actionChurn] = LatencySummary{Count: 2}
+		}, "holds 1 registrations that its schedule sent, and began 2 actions"},
+		"with no line of its own": {func(_ *jvPhase, failed []LoadError, _ *RecipientChanges) { failed[0].SessionID = new("another") }, "holds 2 registrations that its schedule sent, and began 1 actions"},
+		"by a session that lost one": {func(p *jvPhase, _ []LoadError, _ *RecipientChanges) {
+			p.LostDeliveries = []LostDelivery{{SessionID: session}}
+		}, "holds 2 registrations that its schedule sent, and began 1 actions"},
+		"beside a claim that ended before it registered": {func(p *jvPhase, failed []LoadError, _ *RecipientChanges) {
+			p.Load.Lag[actionKeepClaim] = LatencySummary{Count: 1}
+			failed[1] = LoadError{Action: actionKeepClaim, SessionID: new("another"), Status: loadTimeout, StartedAt: at(20), EndedAt: at(30)}
+		}, ""},
+		"beside a claim that registered and then failed": {func(p *jvPhase, failed []LoadError, _ *RecipientChanges) {
+			p.Load.Lag[actionKeepClaim] = LatencySummary{Count: 1}
+			failed[1] = LoadError{Action: actionKeepClaim, SessionID: new(session), Status: loadTimeout, StartedAt: at(15), EndedAt: at(30)}
+		}, "holds 1 registrations that its schedule sent, and began 2 actions"},
+		"of a running session, whose keep-alive tried again": {func(p *jvPhase, failed []LoadError, _ *RecipientChanges) {
+			failed[0].Action = actionRegistration
+			p.Load.Lag = map[string]LatencySummary{actionRegistration: {Count: 1}}
+			p.Registrations = workloadRaw([]RegistrationTranscript{{SessionID: session, Topics: own, SentAt: at(13), At: at(14), Status: http.StatusServiceUnavailable},
+				{SessionID: session, Topics: own, SentAt: at(15), At: at(15), Status: http.StatusOK, KeepAlive: true}})
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := jvPhase{PhaseMeasures: PhaseMeasures{Name: "stepped", PreparedAt: at(0), StartedAt: at(1), EndedAt: at(60), Load: &StepLoad{Lag: map[string]LatencySummary{actionChurn: {Count: 1}},
+				RefusedActions: map[string]AxisRefusals{actionChurn: {Unexplained: map[string]float64{"503": 1}}}}}, Frames: json.RawMessage("[]"), Stops: json.RawMessage("[]"),
+				Registrations: workloadRaw([]RegistrationTranscript{{SessionID: session, Topics: own, SentAt: at(13), At: at(14), Status: http.StatusServiceUnavailable}, {SessionID: session, Topics: own, SentAt: at(15), At: at(15), Status: http.StatusOK}})}
+			failed := []LoadError{{Action: actionChurn, SessionID: new(session), Status: "503", StartedAt: at(13), EndedAt: at(14)}, {Action: actionMessage}}
+			changes := &RecipientChanges{Follows: []FollowChange{{SessionID: session, Change: ChangeStop, AskedAt: at(12), AnsweredAt: new(at(12))}, {SessionID: session, Change: ChangeFollow, Topics: own, AskedAt: at(15), AnsweredAt: new(at(15))}}}
+			row.change(&p, failed, changes)
+			v := &judgeView{changes: changes, phases: []jvPhase{p}, run: &EffectiveRun{Run: RunFile{Phases: []RunPhase{{Name: "stepped", Steps: []float64{1, 10}}}}}}
+			said := strings.Join(v.registrationIssues(p, failed), "; ")
+			if (said == "") != (row.says == "") || !strings.Contains(said, row.says) {
+				t.Errorf("the phase reads %q, want it to say %q", said, row.says)
+			}
+		})
+	}
+}
+
+// A listener that deleted the consumer of a session which had come back makes it again, and says so.
+func TestAConsumerMadeAgainMovesTheStartOfItsSession(t *testing.T) {
+	t.Parallel()
+	const session, topic = "load-session-00000001", "notifications.team.one"
+	at := func(seconds int) time.Time { return judgeT0.Add(time.Duration(seconds) * time.Second) }
+	own := []string{contracts.AgentTopicPrefix + session, topic}
+	const unsaid, jumped = "which no listener says that it made again", "consumers made again past a message of their session"
+	const other = "load-session-00000002"
+	direct := func(to, status string, started, answered int) *workloadAnswer {
+		return &workloadAnswer{Kind: "send_direct", SessionID: &to, Status: status, StartedAt: at(started), At: at(answered)}
+	}
+	publish := func(seq uint64, started, answered int) *workloadAnswer {
+		return &workloadAnswer{Kind: "publish", Subject: new(topic), StreamSeq: &seq, Transport: answerJetStream, Status: answerPubAck, StartedAt: at(started), At: at(answered)}
+	}
+	webhook := func(route string) *workloadAnswer {
+		return &workloadAnswer{Kind: actionWebhook, Route: &route, Status: "200", StartedAt: at(6), At: at(7)}
+	}
+	sends := func(all ...*workloadAnswer) []*workloadAnswer { return all }
+	received := func(subject string, seqs ...uint64) (frames []FrameTranscript) {
+		for _, seq := range seqs {
+			frames = append(frames, FrameTranscript{Subject: subject, StreamSeq: seq, StoredAt: at(12)})
+		}
+		return frames
+	}
+	none := func(*DriveLogLine, *StoredMessage, []RegistrationTranscript) {}
+	for name, row := range map[string]struct {
+		change   func(line *DriveLogLine, stored *StoredMessage, registrations []RegistrationTranscript)
+		says     string
+		sends    []*workloadAnswer
+		receipts []FrameTranscript
+		follows  string
+	}{
+		"as its listener says":           {func(*DriveLogLine, *StoredMessage, []RegistrationTranscript) {}, "", nil, nil, ""},
+		"with no line of a listener":     {func(l *DriveLogLine, _ *StoredMessage, _ []RegistrationTranscript) { l.Msg = "another line" }, unsaid, nil, nil, ""},
+		"with a line of another session": {func(l *DriveLogLine, _ *StoredMessage, _ []RegistrationTranscript) { l.Attrs["session_id"] = "another" }, unsaid, nil, nil, ""},
+		"with a line of another start":   {func(l *DriveLogLine, _ *StoredMessage, _ []RegistrationTranscript) { l.Attrs["consumer_start"] = "400" }, unsaid, nil, nil, ""},
+		"with a line from before it came back": {func(l *DriveLogLine, _ *StoredMessage, _ []RegistrationTranscript) {
+			l.Attrs["time"] = at(4).Format(time.RFC3339Nano)
+		}, unsaid, nil, nil, ""},
+		"with a line from after it was told": {func(l *DriveLogLine, _ *StoredMessage, _ []RegistrationTranscript) {
+			l.Attrs["time"] = at(40).Format(time.RFC3339Nano)
+		}, unsaid, nil, nil, ""},
+		"past a message of its own":      {func(_ *DriveLogLine, m *StoredMessage, _ []RegistrationTranscript) { m.Subject = own[0] }, jumped, nil, nil, ""},
+		"past a message that it follows": {func(_ *DriveLogLine, m *StoredMessage, _ []RegistrationTranscript) { m.Subject = topic }, jumped, nil, nil, ""},
+		"at a message of its own": {func(_ *DriveLogLine, m *StoredMessage, _ []RegistrationTranscript) {
+			m.Subject, m.StreamSeq = own[0], 300
+		}, "", nil, nil, ""},
+		"and resumes where it was before":                   {func(_ *DriveLogLine, _ *StoredMessage, r []RegistrationTranscript) { r[2].ResumeSeq = 99 }, "resume elsewhere", nil, nil, ""},
+		"past a send of the ramp":                           {none, jumped, sends(direct(session, "200", 6, 7)), nil, ""},
+		"past a send of the ramp that got no answer":        {none, jumped, sends(direct(session, "transport_error", 6, 7)), nil, ""},
+		"past a send that the stream may hold":              {none, jumped, sends(direct(session, "503", 6, 7)), nil, ""},
+		"past a send that the listener refused":             {none, "", sends(direct(session, "404", 6, 7)), nil, ""},
+		"past a send of the ramp to another session":        {none, "", sends(direct(other, "200", 6, 7)), nil, ""},
+		"past a send that was on its way":                   {none, jumped, sends(direct(session, "200", 7, 13)), nil, ""},
+		"past no send that was made after the consumer":     {none, "", sends(direct(session, "200", 13, 70)), nil, ""},
+		"past a publish that it follows":                    {none, jumped, sends(publish(150, 6, 7)), nil, ""},
+		"beside a send that it received":                    {none, "", sends(direct(session, "200", 7, 13)), received(own[0], 300), ""},
+		"beside two sends that it received":                 {none, "", sends(direct(session, "200", 7, 13), direct(session, "200", 7, 13)), received(own[0], 300, 301), ""},
+		"past one of two sends":                             {none, jumped, sends(direct(session, "200", 7, 13), direct(session, "200", 7, 13)), received(own[0], 300), ""},
+		"past one of two sends, and the other came twice":   {none, jumped, sends(direct(session, "200", 7, 13), direct(session, "200", 7, 13)), received(own[0], 300, 300), ""},
+		"past a send, beside another topic's message":       {none, jumped, sends(direct(session, "200", 7, 13)), received(topic, 300), ""},
+		"past a publish, beside another of its topic":       {none, jumped, sends(publish(150, 7, 13)), received(topic, 300), ""},
+		"past a publish, beside a message of its own":       {none, jumped, sends(publish(150, 7, 13)), received(own[0], 300), ""},
+		"past a webhook that it does not follow":            {none, "", sends(webhook("/webhook/github")), nil, ""},
+		"past a webhook of GitHub, following GitHub topics": {none, jumped, sends(webhook("/webhook/github")), nil, contracts.GithubTopicPrefix + "example-org.>"},
+		"past a webhook of Slack, following GitHub topics":  {none, "", sends(webhook("/webhook/slack")), nil, contracts.GithubTopicPrefix + "example-org.>"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			own := own
+			if row.follows != "" {
+				own = append(slices.Clone(own), row.follows)
+			}
+			registration := func(seconds int, resume, start uint64) RegistrationTranscript {
+				return RegistrationTranscript{SessionID: session, ClientInstanceID: "made", ListenerInstance: "a", Topics: own, SentAt: at(seconds), At: at(seconds), Status: http.StatusOK, ResumeSeq: resume, ResumePresent: resume > 0, ConsumerStart: start}
+			}
+			registrations := []RegistrationTranscript{registration(5, 0, 100), registration(30, 99, 300), registration(50, 299, 300)}
+			line := DriveLogLine{Line: 1, Msg: consumerMadeAgain, Attrs: map[string]string{"session_id": session, "consumer_start": "300", "time": at(12).Format(time.RFC3339Nano)}}
+			stored := StoredMessage{StreamSeq: 200, Subject: contracts.AgentTopicPrefix + "load-session-00000002", StoredAt: at(9)}
+			row.change(&line, &stored, registrations)
+			cache := newJudgeCache()
+			frames, answers := []FrameTranscript{}, []byte{}
+			for _, frame := range row.receipts {
+				frame.SessionID, frame.ListenerInstance, frame.ReceivedAt = session, "a", at(55)
+				frames = append(frames, frame)
+			}
+			for i, send := range row.sends {
+				send.RequestID, send.Phase, send.Step = uint64(i+1), new("stepped"), new(0)
+				send.MS = float64(send.At.Sub(send.StartedAt)) / float64(time.Millisecond)
+				answers = append(append(answers, workloadRaw(workloadEventLine{send.At, "request_answer", send})...), '\n')
+			}
+			p := jvPhase{PhaseMeasures: PhaseMeasures{Name: "stepped", Step: new(0), PreparedAt: at(0), StartedAt: at(1), RampEndAt: at(8), EndedAt: at(60), RequestAnswers: &ObservationParts{Parts: []string{"answers"}}},
+				Frames: workloadRaw(frames), Stops: json.RawMessage("[]"), Registrations: workloadRaw(registrations),
+				StoredMessages: []StoredMessage{{StreamSeq: 99, StoredAt: at(4)}, stored, {StreamSeq: 500, StoredAt: at(55)}}, cache: cache}
+			in := &JudgeInput{Record: &EndRecord{EventParts: []ObjectRef{sumOf("answers", "", answers)}, ProcessOutput: []ProcessOutput{{Program: programListener, Streams: []OutputStream{{Parts: []OutputPart{{Object: "out"}}}}}}},
+				Attempt: keptParts{keptLines: encodedLine(map[string][]DriveLogLine{"out": {line}}), "answers": answers}, cache: cache}
+			read := in.newReadPositions(t.Context(), &judgeView{rec: in.Record, phases: []jvPhase{p}})
+			said := strings.Join(read.issues, "; ")
+			if (said == "") != (row.says == "") || !strings.Contains(said, row.says) {
+				t.Errorf("the session reads %q, want it to say %q", said, row.says)
+			}
+			if told := row.says != unsaid; (read.again[0] == 1) != told {
+				t.Errorf("the judge counts %v consumers made again, want one: %v", read.again, told)
+			}
+		})
+	}
+}
+
+// A step counts each keep-alive that was not accepted since the last step's record, and stores a line
+// for it. The harness's own end of a session's call is no refusal.
+func TestAKeepAliveThatWasNotAcceptedCountsInItsStep(t *testing.T) {
+	t.Parallel()
+	type keepAlives struct {
+		transcripts []RegistrationTranscript
+		lines       []LoadError
+		stops       []StopTranscript
+		counted     map[int]float64
+	}
+	const none = "and no transcript shows it"
+	last := len(madeFrom("runs/h-v-memory.yaml").phases) - 1
+	for name, row := range map[string]struct {
+		change func(k *keepAlives, before, own PhaseRecord)
+		says   string
+	}{
+		"as the driver stores it":             {func(*keepAlives, PhaseRecord, PhaseRecord) {}, ""},
+		"with its line taken away":            {func(k *keepAlives, _, _ PhaseRecord) { k.lines = nil }, "with no stored refusal and no stop that ended it"},
+		"with one more in the count":          {func(k *keepAlives, _, _ PhaseRecord) { k.counted[last] = 2 }, "refused of the kind keep_alive, and its stored calls show map[] explained, map[503:1] not"},
+		"with none in the count":              {func(k *keepAlives, _, _ PhaseRecord) { k.counted = nil }, "refused of the kind keep_alive, and its stored calls show map[] explained, map[503:1] not"},
+		"counted in the step before":          {func(k *keepAlives, _, _ PhaseRecord) { k.counted = map[int]float64{last - 1: 1} }, "refused of the kind keep_alive, and its stored calls show map[] explained, map[] not"},
+		"with no transcript":                  {func(k *keepAlives, _, _ PhaseRecord) { k.transcripts = nil }, none},
+		"with a transcript of another status": {func(k *keepAlives, _, _ PhaseRecord) { k.transcripts[0].Status = http.StatusGatewayTimeout }, none},
+		"with a transcript of another time": {func(k *keepAlives, _, _ PhaseRecord) {
+			k.transcripts[0].SentAt = k.transcripts[0].SentAt.Add(-time.Millisecond)
+		}, none},
+		"with an accepted registration in its place": {func(k *keepAlives, _, _ PhaseRecord) {
+			k.transcripts[0].KeepAlive, k.transcripts[0].KeepAliveLagMS = false, 0
+		}, none},
+		"between two steps, which no transcript shows": {func(k *keepAlives, before, own PhaseRecord) {
+			between := own.PreparedAt.Add(before.ComparisonCutAt.Sub(own.PreparedAt) / 2)
+			k.transcripts, k.lines[0].StartedAt, k.lines[0].EndedAt = nil, between, between.Add(10*time.Millisecond)
+		}, ""},
+		"that got no answer": {func(k *keepAlives, _, _ PhaseRecord) { k.transcripts[0].Status, k.lines[0].Status = 0, loadTimeout }, "counts"},
+		"that its session's stop ended": {func(k *keepAlives, _, _ PhaseRecord) {
+			k.lines, k.counted, k.transcripts[0].Status, k.transcripts[0].Err = nil, nil, 0, context.Canceled.Error()
+			k.stops = []StopTranscript{{StartedAt: k.transcripts[0].At.Add(time.Millisecond)}}
+		}, ""},
+		"that ended long before its session's stop": {func(k *keepAlives, _, _ PhaseRecord) {
+			k.lines, k.counted, k.transcripts[0].Status, k.transcripts[0].Err = nil, nil, 0, context.Canceled.Error()
+			k.stops = []StopTranscript{{StartedAt: k.transcripts[0].At.Add(time.Minute)}}
+		}, "with no stored refusal and no stop that ended it"},
+		"that ended with no stop": {func(k *keepAlives, _, _ PhaseRecord) {
+			k.lines, k.counted, k.transcripts[0].Status, k.transcripts[0].Err = nil, nil, 0, context.Canceled.Error()
+		}, "with no stored refusal and no stop that ended it"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := madeFrom("runs/h-v-memory.yaml")
+			p := &c.phases[last]
+			sent := p.RampEndAt.Add(time.Minute)
+			r := c.registration(madeSession(0), c.listeners()[0], sent, sent.Add(10*time.Millisecond))
+			r.KeepAlive, r.KeepAliveLagMS, r.Status, r.Err, r.ConsumerStart = true, 1, http.StatusServiceUnavailable, "the listener is full", 0
+			k := &keepAlives{transcripts: []RegistrationTranscript{r}, counted: map[int]float64{last: 1},
+				lines: []LoadError{{Action: actionKeepAlive, SessionID: &r.SessionID, Program: programListener, Listener: &r.ListenerInstance, Status: "503", Error: r.Err, ScheduledAt: sent, StartedAt: r.SentAt, EndedAt: r.At}}}
+			row.change(k, c.phases[last-1], *p)
+			for _, transcript := range k.transcripts {
+				p.Registrations = append(p.Registrations, transcript)
+				if transcript.KeepAlive {
+					p.Offered.KeepAlivesPerS += 1 / p.EndedAt.Sub(p.RampEndAt).Seconds()
+				}
+			}
+			for _, stop := range k.stops {
+				stop.SessionID, stop.ListenerInstance, stop.ClientInstanceID, stop.Deleted = r.SessionID, r.ListenerInstance, r.ClientInstanceID, new(true)
+				stop.RoleHandBacks = []RoleHandBack{}
+				stop.Delete = StopAnswer{Status: http.StatusOK, AnsweredAt: stop.StartedAt.Add(time.Millisecond), TookMS: 1}
+				p.Stops = append(p.Stops, stop)
+			}
+			for _, line := range k.lines {
+				c.part(workloadEventLine{line.EndedAt, loadErrorRow, line})
+			}
+			for step, n := range k.counted {
+				c.phases[step].Load.RefusedActions[actionKeepAlive] = AxisRefusals{Explained: map[string]float64{}, Unexplained: map[string]float64{"503": n}, Expected: map[string]float64{}}
+			}
+			said := c.refusedCalls(t)
+			if (said == "") != (row.says == "") || !strings.Contains(said, row.says) {
+				t.Errorf("the record reads %q, want it to say %q", said, row.says)
+			}
+		})
+	}
+}
+
+// refusedCalls is what the judge says of the record's refused calls.
+func (c *madeCase) refusedCalls(t *testing.T) string {
+	t.Helper()
+	record, opts, err := judgeInputs(c.jobj(), JudgeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := &JudgeInput{Record: record, Run: c.run, Attempt: opts.Attempt, cache: newJudgeCache()}
+	return strings.Join(in.failedCallIssues(t.Context(), readJudgeView(in), in.eventRows(t.Context())), "; ")
 }
 
 func TestOnlyAnActionThatCrossedTheWindowsEndMovesWhatWasSent(t *testing.T) {
@@ -866,6 +1152,10 @@ func TestOnlyAnActionThatCrossedTheWindowsEndMovesWhatWasSent(t *testing.T) {
 	toQuiet := crossing(actionWebhook, "burst", step.ramp+quiet*time.Minute)
 	raised := toBusiest.Axes["burst"]
 	hook := crossing(actionWebhook, push, end)
+	earlier := crossing(actionWebhook, push, step.ramp+step.duration/2)
+	unsent := func(c CrossedAction) []LoadError {
+		return []LoadError{{Action: c.Action, ScheduledAt: c.DueAt, Cause: &LoadCause{Action: c.Action}}}
+	}
 	request := func(c CrossedAction, started time.Time) sentRequest {
 		return sentRequest{kind: c.Action, scheduled: &c.DueAt, started: started, answered: started.Add(late)}
 	}
@@ -882,8 +1172,17 @@ func TestOnlyAnActionThatCrossedTheWindowsEndMovesWhatWasSent(t *testing.T) {
 		sent    []sentRequest
 		change  func(*jvPhase)
 		says    string
+		failed  []LoadError
 	}{
 		{name: "all in their window", axis: questionMapAxis},
+		{name: "a webhook that was not sent, since the one it depends on was refused", axis: push, more: -hook.Axes[push], failed: unsent(hook)},
+		{name: "a webhook that was not sent beside one that crossed", axis: push, more: -hook.Axes[push] - earlier.Axes[push], crossed: []CrossedAction{hook}, sent: shown(hook), failed: unsent(earlier),
+			change: func(p *jvPhase) {
+				p.Load.Lag[actionWebhook] = latencySummary(slices.Repeat([]float64{60_000}, counts[actionWebhook]-1))
+			}},
+		{name: "a webhook that was not sent and counts as sent", axis: push, failed: unsent(hook), says: "of " + push + ", and planned"},
+		{name: "two fewer beside one that was not sent", axis: push, more: -2 * hook.Axes[push], failed: unsent(hook), says: "of " + push + ", and planned"},
+		{name: "one fewer beside a refusal that depends on nothing", axis: push, more: -hook.Axes[push], failed: []LoadError{{Action: actionWebhook, ScheduledAt: hook.DueAt}}, says: "of " + push + ", and planned"},
 		{name: "one due before the window and started in it", axis: questionMapAxis, more: 1, crossed: []CrossedAction{came}},
 		{name: "one due in the window and started after it", axis: questionMapAxis, more: -1, crossed: []CrossedAction{went}},
 		{name: "one across each end", axis: questionMapAxis, crossed: []CrossedAction{came, went}},
@@ -935,7 +1234,7 @@ func TestOnlyAnActionThatCrossedTheWindowsEndMovesWhatWasSent(t *testing.T) {
 			if row.change != nil {
 				row.change(&p)
 			}
-			said := strings.Join((&JudgeInput{cache: newJudgeCache()}).crossedIssues(p, step, seed, row.sent), "; ")
+			said := strings.Join((&JudgeInput{cache: newJudgeCache()}).crossedIssues(p, step, seed, row.sent, row.failed), "; ")
 			if (said == "") != (row.says == "") || !strings.Contains(said, row.says) {
 				t.Errorf("the phase reads %q, want it to say %q", said, row.says)
 			}
@@ -951,5 +1250,133 @@ func TestOnlyAnActionThatCrossedTheWindowsEndMovesWhatWasSent(t *testing.T) {
 	p.Load.Steady["burst"] = LoadCounts{Planned: planned["burst"], Sent: planned["burst"], Accepted: planned["burst"]}
 	if report := judgeOK(t, sideAJudges(), "h-v-job", whole.jobj(), JudgeOptions{}); !report.Passed {
 		t.Errorf("a whole record with one action across the window's start reads %s: %s\n%s", report.Status, report.Error, verdictText(report))
+	}
+}
+
+func TestALaterDeliveryNeedsAReloadBetweenItsStoringAndItsReceipt(t *testing.T) {
+	t.Parallel()
+	at := func(ms int) time.Time { return judgeT0.Add(time.Duration(ms) * time.Millisecond) }
+	reload := func(from, until int) []HarnessReload {
+		return []HarnessReload{{StartedAt: at(from), EndedAt: at(until)}}
+	}
+	for _, row := range []struct {
+		name      string
+		delivered int
+		reloads   []HarnessReload
+		reloaded  int
+		fails     bool
+	}{
+		{"no reload", 2, nil, 0, true},
+		{"a reload that ran at the storing", 2, reload(900, 1100), 1, false},
+		{"a reload that ran at the receipt", 2, reload(1900, 2100), 1, false},
+		{"a reload that ran in between", 2, reload(1400, 1600), 1, false},
+		{"a reload that ended before the storing", 2, reload(500, 999), 0, true},
+		{"a reload that began after the receipt", 2, reload(2001, 2500), 0, true},
+		{"a first delivery beside a reload", 1, reload(1400, 1600), 0, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			p := jvPhase{Registrations: []byte(`[]`), Stops: []byte(`[]`), Frames: workloadRaw([]FrameTranscript{
+				{SessionID: "load-session-00000001", StreamSeq: 7, Delivered: row.delivered, StoredAt: at(1000), ReceivedAt: at(2000)},
+			})}
+			read := p.readTranscripts(nil, nil, nil, row.reloads)
+			said := strings.Join(read.issues, "; ")
+			if read.reloaded != row.reloaded || strings.Contains(said, "receipts of a later delivery") != row.fails {
+				t.Errorf("the phase leaves %d receipts out and reads %q", read.reloaded, said)
+			}
+		})
+	}
+}
+
+// Every reader of a phase's transcripts shares the rows that the cache holds, and the copies of an
+// event are held to their order.
+func TestReadingTheTranscriptsLeavesTheirRowsInTheRecordsOrder(t *testing.T) {
+	t.Parallel()
+	at := func(seconds int) time.Time { return judgeT0.Add(time.Duration(seconds) * time.Second) }
+	p := jvPhase{cache: newJudgeCache(), Registrations: []byte(`[]`), Stops: []byte(`[]`), Frames: workloadRaw([]FrameTranscript{
+		{SessionID: "load-session-00000001", StreamSeq: 7, Delivered: 1, StoredAt: at(1), ReceivedAt: at(3)},
+		{SessionID: "load-session-00000002", StreamSeq: 7, Delivered: 1, StoredAt: at(1), ReceivedAt: at(2)},
+	})}
+	_ = p.readTranscripts(nil, nil, nil, nil)
+	_, frames, err := p.transcripts()
+	if err != nil || len(frames) != 2 || !frames[0].ReceivedAt.Equal(at(3)) {
+		t.Fatalf("the phase's receipts read %+v (%v), not in the record's order", frames, err)
+	}
+}
+
+func TestAFaultNamesItsEarliestCaseInAnyOrder(t *testing.T) {
+	t.Parallel()
+	at := func(seconds int) time.Time { return judgeT0.Add(time.Duration(seconds) * time.Second) }
+	wrong := sessionFaults{}
+	wrong.note(true, "late", "load-session-00000002", at(2))
+	wrong.note(true, "late", "load-session-00000003", at(1))
+	wrong.note(true, "late", "load-session-00000001", at(1))
+	wrong.note(false, "late", "load-session-00000004", at(0))
+	if got, want := wrong["late"], "load-session-00000001 at "+at(1).Format(time.RFC3339Nano); got.count != 3 || got.first != want {
+		t.Errorf("the fault counts %d cases, the first of %s, want 3 and %s", got.count, got.first, want)
+	}
+}
+
+func TestARefusalMeetsTheTimeOfWhatItNames(t *testing.T) {
+	t.Parallel()
+	at := func(seconds int) time.Time { return judgeT0.Add(time.Duration(seconds) * time.Second) }
+	view := &judgeView{
+		events: map[string][]jvEvent{"kill_nats_server": {{StartedAt: at(10), EndedAt: new(at(20))}, {StartedAt: at(100), EndedAt: new(at(110))}}},
+		drives: map[string][]jvDrive{"role_holder_kill": {{StartedAt: at(30), EndedAt: new(at(40))}}},
+		faults: map[string][]jvFault{"count_at_send": {{StartedAt: at(50), EndedAt: new(at(60))}, {StartedAt: at(70)}}},
+	}
+	call := func(name string, due, started, ended int) LoadError {
+		return LoadError{Event: &name, Action: actionMessage, ScheduledAt: at(due), StartedAt: at(started), EndedAt: at(ended)}
+	}
+	unscheduled := call("kill_nats_server", 0, 21, 22)
+	unscheduled.ScheduledAt = time.Time{}
+	refused := call("kill_nats_server", 12, 12, 15)
+	depends := func(name, action string, from, until int) LoadError {
+		claim := call(name, 80, 80, 80)
+		claim.Action, claim.Cause = actionKeepClaim, &LoadCause{Action: action, StartedAt: at(from), EndedAt: at(until)}
+		return claim
+	}
+	for _, row := range []struct {
+		name string
+		call LoadError
+		want bool
+	}{
+		{"during an event", refused, true},
+		{"during its second time", call("kill_nats_server", 105, 105, 106), true},
+		{"due during an event and sent after it", call("kill_nats_server", 19, 21, 22), true},
+		{"begun before an event and ended during it", call("kill_nats_server", 5, 5, 11), true},
+		{"during a drive", call("role_holder_kill", 35, 35, 36), true},
+		{"during a planted fault", call("count_at_send", 55, 55, 56), true},
+		{"due after an event", call("kill_nats_server", 21, 21, 22), false},
+		{"with no due time, sent after an event", unscheduled, false},
+		{"ended before an event", call("kill_nats_server", 5, 5, 9), false},
+		{"beside a fault that did not end", call("count_at_send", 75, 75, 76), false},
+		{"by an event that the run does not have", call("reconnect_all", 12, 12, 15), false},
+		{"not made, since the event refused another", depends("kill_nats_server", actionMessage, 13, 14), true},
+		{"not made, for a refusal at another time", depends("kill_nats_server", actionMessage, 17, 18), false},
+		{"not made, for a refusal of another kind", depends("kill_nats_server", actionWebhook, 13, 14), false},
+		{"not made, for a refusal by another event", depends("role_holder_kill", actionMessage, 13, 14), false},
+	} {
+		if got := view.explained(row.call, []LoadError{refused, row.call}); got != row.want {
+			t.Errorf("a refusal %s is explained %v, want %v", row.name, got, row.want)
+		}
+	}
+}
+
+func TestTheJudgeKnowsEachCommittedCorpusInItsManifestsOrder(t *testing.T) {
+	t.Parallel()
+	_, fixtures := replayFixtureCorpus(t)
+	generated, _, err := LoadAndVerifyCorpus(copyGeneratorTestCorpus(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]string{}
+	for _, manifest := range []CorpusManifest{fixtures, generated} {
+		for _, d := range manifest.Deliveries {
+			want[manifest.Name] = append(want[manifest.Name], strings.TrimPrefix(d.Route, "/webhook/")+" "+d.Event)
+		}
+	}
+	if !maps.EqualFunc(corpusDeliveries, want, slices.Equal) {
+		t.Errorf("the judge knows the corpora as %v, and their manifests hold %v", corpusDeliveries, want)
 	}
 }

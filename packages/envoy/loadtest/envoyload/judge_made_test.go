@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -296,7 +297,7 @@ func madeEvents() *madeCase {
 		sessions, reloads = append(sessions, R3RevokedSession{SessionID: madeSession(id), RevokedAt: cut}), append(reloads, HarnessReload{StartedAt: cut.Add(-100 * time.Millisecond), EndedAt: cut})
 		shown = append(shown, madeShown("admitted_before", cut.Add(-revokeLead), jobj{"session_id": madeSession(id), "servers": jobServers}),
 			EventEvidence{Kind: "credential_revoked", At: cut, Detail: madeSession(id)}, madeShown("admitted_after", cut, jobj{"session_id": madeSession(id), "servers": []string{}}))
-		c.away = append(c.away, SessionAbsence{SessionID: madeSession(id), From: cut})
+		c.away = append(c.away, SessionAbsence{SessionID: madeSession(id), From: reloads[i].StartedAt})
 		c.claims = append(c.claims, RoleClaim{Role: "load-paths-" + madeSession(id), Change: ChangeClaim, SessionID: madeSession(id), AskedAt: cut.Add(-revokeLead), AnsweredAt: new(cut.Add(-revokeLead))})
 		for offset := -revokeLead; offset <= revokedWatch; offset += 500 * time.Millisecond {
 			for _, path := range sessionPathNames {
@@ -362,7 +363,7 @@ func madeEvents() *madeCase {
 		"evidence": slices.Concat([]EventEvidence{madeShown("messages_waiting", killed.Add(300*time.Millisecond), waited)}, moved, []EventEvidence{madeShown("post_move_stored", killed.Add(5100*time.Millisecond), after)},
 			c.copies(p, killed.Add(5200*time.Millisecond), movedCopies, 0, 2, 4, 6)[1:], []EventEvidence{c.ended("machine-1-a", killed.Add(5300*time.Millisecond), "killed")}, c.copies(p, killed.Add(5400*time.Millisecond), lastCopies, 0, 2, 4, 6))})
 
-	p.count(len(p.Frames) + 1)
+	p.count(len(p.Frames))
 	p.StoredMessages = slices.SortedFunc(slices.Values(append(p.StoredMessages, c.missed...)), func(a, b StoredMessage) int { return cmp.Compare(a.StreamSeq, b.StreamSeq) })
 	held := map[uint64]StoredMessage{}
 	for i := range p.StoredMessages {
@@ -522,6 +523,7 @@ func madeCountAtSend(excess int64) *madeCase {
 	p := &c.phases[0]
 	specs := make([]SessionSpec, peakNear(c.run.Phases[0].Profiles[0].Axes.LiveSessions.Value))
 	specs[0].ID = madeAbsent
+	c.away = append(c.away, SessionAbsence{SessionID: madeAbsent, From: p.StartedAt})
 	for n := 1; n < shareOf(len(specs), 0.1); n++ {
 		specs[n].ID = madeSession(madeSessions + n)
 		c.register(p, madeSessions+n, c.listeners()[n%2], p.StartedAt)
@@ -795,14 +797,20 @@ func madeAuditOf(file string) *madeCase {
 	return c
 }
 
-func madeReplay() *madeCase {
-	c := madeFrom("runs/h-v-replay.yaml")
+func madeReplay() *madeCase { return madeReplayOf(committedRunFiles) }
+
+func madeReplayOf(files fs.FS) *madeCase {
+	c := madeFromFiles(files, "runs/h-v-replay.yaml")
+	c.files, _ = files.(fstest.MapFS)
 	p := &c.phases[0]
 	rate := *c.run.Run.Phases[0].ReplayRatePerS
 	sent := int(rate * p.EndedAt.Sub(p.RampEndAt).Seconds())
 	lines := make([]workloadEventLine, 0, sent)
 	ms, fromSchedule, statuses := make([]float64, sent), []float64{}, map[string]int{"200": sent - 1, "401": 1}
 	window := &answerWindow{answerScope{p.Name, *p.Step}, p.StartedAt, p.RampEndAt, p.EndedAt}
+	corpus := c.run.Run.Corpus
+	kinds, github := map[string]map[string]float64{"github": {}, "slack": {}}, map[time.Duration]float64{}
+	order := rand.New(rand.NewPCG(uint64(c.run.Run.Seed), 0)).Perm(len(corpusDeliveries[corpus.Name]))
 	for i := range sent {
 		started := p.RampEndAt.Add(time.Duration(float64(i) / rate * float64(time.Second)))
 		status, outcome := 200, "accepted"
@@ -810,7 +818,12 @@ func madeReplay() *madeCase {
 			status, outcome = 401, "refused"
 		}
 		answer := c.answer(p, "webhook", uint64(i+1), started)
-		answer.Route = new("/webhook/github")
+		sender, event, _ := strings.Cut(corpusDeliveries[corpus.Name][order[i%len(order)]], " ")
+		kinds[sender][event]++
+		if sender == "github" {
+			github[started.Sub(p.RampEndAt)/time.Minute]++
+		}
+		answer.Route = new("/webhook/" + sender)
 		answer.Status, answer.ScheduledAt, ms[i] = fmt.Sprint(status), new(started.Add(-time.Millisecond)), answer.MS
 		if since, due := window.sinceScheduled(answer); due {
 			fromSchedule = append(fromSchedule, since)
@@ -822,25 +835,24 @@ func madeReplay() *madeCase {
 			HTTPStatus    int    `json:"status"`
 			Outcome       string `json:"outcome"`
 			ForeignSecret bool   `json:"foreign_secret"`
-		}{answer, i, "push", status, outcome, i == 0}
+		}{answer, i, event, status, outcome, i == 0}
 		lines = append(lines, workloadEventLine{started, "webhook_delivery", row})
 	}
 	published, publish := c.published(p, uint64(sent+1))
 	lines = append(lines, published)
-	c.replayedLoad(p, float64(sent), rate*60)
+	c.replayedLoad(p, kinds, slices.Max(slices.Collect(maps.Values(github))), rate*60)
 	p.RequestAnswers = &ObservationParts{Parts: []string{c.part(lines...)}, Count: len(lines)}
 	webhooks := AnswerSummary{LatencySummary: latencySummary(ms), ByStatus: statuses, FromSchedule: new(latencySummary(fromSchedule))}
 	none := AnswerSummary{ByStatus: map[string]int{}}
 	p.Answers = &R3Answers{SendDirect: none, SendRole: none, Publish: publish, Webhook: webhooks}
-	corpus := c.run.Run.Corpus
-	c.replay = jobj{"corpus": jobj{"name": corpus.Name, "source": "fixtures", "manifest_object": "in/made/" + corpus.Name + "/manifest.json", "manifest_sha256": corpus.ManifestSHA256, "manifest_object_generation": "1", "deliveries": 38, "files_verified": true},
+	c.replay = jobj{"corpus": jobj{"name": corpus.Name, "source": corpus.Name[:strings.LastIndex(corpus.Name, "-")], "manifest_object": "in/made/" + corpus.Name + "/manifest.json", "manifest_sha256": corpus.ManifestSHA256, "manifest_object_generation": "1", "deliveries": len(order), "files_verified": true},
 		"rate_per_s": rate, "offered_per_s": rate, "sent": sent, "answers": webhooks, "foreign_secret": jobj{"sent": 1, "refused": 1}}
 	return c
 }
 
 // replayedLoad gives a phase the load of its schedule without the profile's webhooks, and what the
 // replay offers beside it.
-func (c *madeCase) replayedLoad(p *PhaseRecord, deliveries, inAMinute float64) {
+func (c *madeCase) replayedLoad(p *PhaseRecord, deliveries map[string]map[string]float64, githubInAMinute, inAMinute float64) {
 	step := owedSteps(c.run)[0]
 	planned, _ := step.planned(made(step.actions(c.run.Run.Seed)))
 	held := p.Load.Steady
@@ -858,8 +870,14 @@ func (c *madeCase) replayedLoad(p *PhaseRecord, deliveries, inAMinute float64) {
 		}
 	}
 	offered := *p.Offered
-	offered.Burst, offered.GitHubBusiestMinute = planned["burst"]+inAMinute, inAMinute
-	offered.WebhookDeliveriesPerS = map[string]map[string]float64{"github": {"push": deliveries / seconds}}
+	offered.Burst, offered.GitHubBusiestMinute = planned["burst"]+inAMinute, githubInAMinute
+	offered.WebhookDeliveriesPerS = map[string]map[string]float64{}
+	for sender, events := range deliveries {
+		offered.WebhookDeliveriesPerS[sender] = map[string]float64{}
+		for event, n := range events {
+			offered.WebhookDeliveriesPerS[sender][event] = n / seconds
+		}
+	}
 	offered.RecipientsPerMessageByKind = map[string]float64{"session": planned["recipients_per_message_by_kind/session"] / stored}
 	if roles > 0 {
 		offered.RecipientsPerMessageByKind["role"] = roles / stored
@@ -896,6 +914,34 @@ func answerThrough(m jobj, inbox string) {
 	frames := phaseOf(m, 0)["recipient_transcripts"].([]any)
 	frame := frames[len(frames)-1].(jobj)
 	frame["ReplyInbox"], frame["ReplySubject"] = inbox, inbox+".1"
+}
+
+// giveBack makes the receipt of a message that was stored during a drive, after its last reload, the
+// second delivery of that message. Beside a reload, that reload ran until the storing.
+func giveBack(m jobj, beside bool) {
+	p := phaseOf(m, 0)
+	for _, name := range slices.Sorted(maps.Keys(m["drives"].(jobj))) {
+		drive := first(m["drives"].(jobj)[name])
+		reloads, _ := drive["harness_reloads"].([]any)
+		if len(reloads) == 0 {
+			continue
+		}
+		last := reloads[len(reloads)-1].(jobj)
+		for _, frame := range p["recipient_transcripts"].([]any) {
+			stored := madeJSON[time.Time](frame.(jobj)["StoredAt"])
+			if !stored.After(madeJSON[time.Time](last["ended_at"])) || !stored.Before(madeJSON[time.Time](drive["ended_at"])) {
+				continue
+			}
+			if beside {
+				last["ended_at"] = stored
+			}
+			frame.(jobj)["Delivered"] = 2
+			read := p["stream_reads"].(jobj)[StreamReadSession].(jobj)
+			read["deliveries"], read["redelivered"] = madeJSON[int](read["deliveries"])+1, madeJSON[int](read["redelivered"])+1
+			return
+		}
+	}
+	panic("the made drives hold no such receipt")
 }
 
 func first(list any) jobj { return list.([]any)[0].(jobj) }
@@ -942,13 +988,46 @@ func addRow(m jobj, kind string, value any) {
 	store[name], ref["bytes"], ref["sha256"], m[judgeTestStoreKey] = data, len(data), sha256Hex(data), store
 }
 
+// refusedKeptSend stores a kept send that kill_nats_server refused, and the claim that was due a minute
+// after the event and was not made for it. The claim leaves the role claims.
+func refusedKeptSend(m jobj, change func(message, claim *LoadError, began, ended time.Time)) {
+	event := first(m["events"].(jobj)["kill_nats_server"])
+	began, ended := madeJSON[time.Time](event["started_at"]), madeJSON[time.Time](event["ended_at"])
+	changes := m["recipient_changes"].(jobj)
+	role := changes["role_claims"].([]any)[0].(jobj)
+	changes["role_claims"] = changes["role_claims"].([]any)[1:]
+	message := LoadError{Event: new("kill_nats_server"), Action: actionMessage, SessionID: new(role["session_id"].(string)), Status: "503",
+		ScheduledAt: began.Add(time.Second), StartedAt: began.Add(time.Second), EndedAt: began.Add(4 * time.Second)}
+	claim := message
+	claim.Action, claim.ScheduledAt, claim.StartedAt, claim.EndedAt = actionKeepClaim, ended.Add(time.Minute), ended.Add(time.Minute), ended.Add(time.Minute)
+	claim.Cause = &LoadCause{Action: actionMessage}
+	change(&message, &claim, began, ended)
+	if claim.Cause != nil && claim.Cause.StartedAt.IsZero() {
+		claim.Cause.StartedAt, claim.Cause.EndedAt = message.StartedAt.Add(time.Microsecond), message.EndedAt.Add(-time.Microsecond)
+	}
+	once := map[string]AxisRefusals{}
+	for _, failed := range []LoadError{message, claim} {
+		once[failed.Action] = AxisRefusals{Explained: map[string]float64{"503": 1}, Unexplained: map[string]float64{}, Expected: map[string]float64{}}
+		addRow(m, loadErrorRow, failed)
+	}
+	phaseOf(m, 0)["load"].(jobj)["refused_actions"] = once
+	event["load_errors"] = jobj{actionMessage: jobj{"503": 1}, actionKeepClaim: jobj{"503": 1}}
+}
+
 // reloadCutOff stores a registration that failed at a time after the first reload of the drive
 // role_lane_refused_revoked began, and has the drive count n of them.
 func reloadCutOff(m jobj, after time.Duration, n int) {
 	const drive = "role_lane_refused_revoked"
 	record := first(m["drives"].(jobj)[drive])
 	at := made(time.Parse(time.RFC3339Nano, first(record["harness_reloads"])["started_at"].(string))).Add(after)
-	addRow(m, loadErrorRow, LoadError{Event: new(drive), Action: actionRegistration, Status: "503", Error: "nats: no responders available for request", StartedAt: at, EndedAt: at})
+	addRow(m, loadErrorRow, LoadError{Event: new(drive), Action: actionRegistration, SessionID: new(madeSession(0)), Status: "503", Error: "nats: no responders available for request", StartedAt: at, EndedAt: at})
+	p := phaseOf(m, 0)
+	p["load"].(jobj)["refused_actions"].(jobj)[actionRegistration] = AxisRefusals{Explained: map[string]float64{"503": 1}, Unexplained: map[string]float64{}, Expected: map[string]float64{}}
+	registrations := p["registration_transcripts"].([]any)
+	i := slices.IndexFunc(registrations, func(r any) bool { return r.(jobj)["SessionID"] == madeSession(0) })
+	refused := maps.Clone(registrations[i].(jobj))
+	refused["SentAt"], refused["At"], refused["Status"], refused["Err"], refused["ConsumerStart"] = at, at, http.StatusServiceUnavailable, "no responders", 0
+	p["registration_transcripts"] = append(slices.Clone(registrations), refused)
 	if n > 0 {
 		record["load_errors"] = map[string]map[string]int{actionRegistration: {"503": n}}
 	}
@@ -1119,13 +1198,10 @@ func TestEachCheckFailsARecordThatLacksItsEvidence(t *testing.T) {
 				changes := m["recipient_changes"].(jobj)
 				changes["role_claims"] = changes["role_claims"].([]any)[1:]
 			}},
-			{"a role claim that was not made, since its kept send was refused", "", "", func(m jobj) {
-				changes := m["recipient_changes"].(jobj)
-				claim := changes["role_claims"].([]any)[0].(jobj)
-				changes["role_claims"] = changes["role_claims"].([]any)[1:]
-				phaseOf(m, 0)["load"].(jobj)["refused_actions"] = map[string]AxisRefusals{actionKeepClaim: {Explained: map[string]float64{"503": 1}, Unexplained: map[string]float64{}, Expected: map[string]float64{}}}
-				addRow(m, loadErrorRow, LoadError{Event: new("kill_nats_server"), Action: actionKeepClaim, Status: "503", SessionID: new(claim["session_id"].(string)), Cause: &LoadCause{Action: actionMessage},
-					ScheduledAt: made(time.Parse(time.RFC3339Nano, phaseOf(m, 0)["ramp_end_at"].(string)))})
+			{"a refusal by an event that the run does not have", "whole", "phase one-times/0 holds 1 refusals that name an event which did not run at their time, the first: a message", func(m jobj) {
+				at := made(time.Parse(time.RFC3339Nano, phaseOf(m, 0)["ramp_end_at"].(string)))
+				phaseOf(m, 0)["load"].(jobj)["refused_actions"] = map[string]AxisRefusals{actionMessage: {Explained: map[string]float64{"503": 1}, Unexplained: map[string]float64{}, Expected: map[string]float64{}}}
+				addRow(m, loadErrorRow, LoadError{Event: new("kill_nats_server"), Action: actionMessage, Status: "503", SessionID: new(madeSession(0)), ScheduledAt: at, StartedAt: at, EndedAt: at})
 			}},
 			{"a claim of a role that another cause than its kept send stopped", "whole", "began 0 claims of a kept role, and its event parts show 0 that completed and 1 that failed", func(m jobj) {
 				addRow(m, loadErrorRow, LoadError{Action: actionKeepClaim, SessionID: new(madeSession(0)), Cause: &LoadCause{Action: actionRegistration},
@@ -1263,10 +1339,10 @@ func TestEachCheckFailsARecordThatLacksItsEvidence(t *testing.T) {
 			}},
 		}...)},
 		{"h-v-replay", madeReplay, JudgeOptions{}, []evidenceRow{
-			{"twice the webhooks that its rows show", "whole", "webhook_deliveries_per_s[github push] 60, not 30", func(m jobj) {
+			{"twice the webhooks that its rows show", "whole", "webhook_deliveries_per_s[github push] 60, not 0.79", func(m jobj) {
 				phaseOf(m, 0)["offered"].(jobj)["webhook_deliveries_per_s"].(jobj)["github"].(jobj)["push"] = 60
 			}},
-			{"no busiest minute", "whole", "webhook_deliveries_per_s[github/busiest_minute] 0, not 1800", func(m jobj) {
+			{"no busiest minute", "whole", "webhook_deliveries_per_s[github/busiest_minute] 0, not 1564", func(m jobj) {
 				delete(phaseOf(m, 0)["offered"].(jobj), "github_busiest_minute")
 			}},
 			{"recipients that no session was", "whole", "recipients_per_message_by_kind[session] 7", func(m jobj) {
@@ -1392,7 +1468,7 @@ func TestEachCheckFailsARecordThatLacksItsEvidence(t *testing.T) {
 				left := driveReadOf(m, "interest_registration", "interest_keys_after_deregister")
 				left["value"] = jlist("load-other", "load-other")
 			}},
-			{"a refused registration that no transcript shows", "whole", "stored the refusal 503 of session \"load-session-00000000\" at", func(m jobj) {
+			{"a refused registration that no transcript shows", "whole", "stored the refusal 503 of a registration of session \"load-session-00000000\" at", func(m jobj) {
 				at := made(time.Parse(time.RFC3339Nano, phaseOf(m, 0)["ramp_end_at"].(string)))
 				addRow(m, loadErrorRow, LoadError{Action: actionRegistration, Status: "503", SessionID: new(madeSession(0)), ScheduledAt: at, StartedAt: at, EndedAt: at})
 				phaseOf(m, 0)["load"].(jobj)["refused_actions"].(jobj)[actionRegistration] = AxisRefusals{Explained: map[string]float64{"503": 1}, Unexplained: map[string]float64{}, Expected: map[string]float64{}}
@@ -1480,6 +1556,31 @@ func TestEachCheckFailsARecordThatLacksItsEvidence(t *testing.T) {
 			}},
 			{"a move that does not say how many messages did not come", "events.timings", "times other deliveries of the messages stored during its move", func(m jobj) {
 				delete(first(m["events"].(jobj)["rolling_restart"]), "no_delivery")
+			}},
+			{"a refusal due after its event", "whole", "holds 2 refusals that name an event which did not run at their time, the first: a message", func(m jobj) {
+				refusedKeptSend(m, func(message, _ *LoadError, _, ended time.Time) {
+					message.ScheduledAt, message.StartedAt, message.EndedAt = ended.Add(time.Minute), ended.Add(time.Minute), ended.Add(2*time.Minute)
+				})
+			}},
+			{"a refusal that ended before its event", "whole", "holds 2 refusals that name an event which did not run at their time, the first: a message", func(m jobj) {
+				refusedKeptSend(m, func(message, _ *LoadError, began, _ time.Time) {
+					message.ScheduledAt, message.StartedAt, message.EndedAt = began.Add(-3*time.Second), began.Add(-3*time.Second), began.Add(-time.Second)
+				})
+			}},
+			{"a claim due after its event that names no cause", "whole", "holds 1 refusals that name an event which did not run at their time, the first: a keep_claim", func(m jobj) {
+				refusedKeptSend(m, func(_, claim *LoadError, _, _ time.Time) { claim.Cause = nil })
+			}},
+			{"a claim whose cause no stored refusal shows", "whole", "holds 1 refusals that name an event which did not run at their time, the first: a keep_claim", func(m jobj) {
+				refusedKeptSend(m, func(_, claim *LoadError, _, _ time.Time) {
+					claim.Cause.StartedAt = claim.Cause.StartedAt.Add(-time.Hour)
+				})
+			}},
+			{"an absence that nothing made", "whole", "the record holds 1 absences that no event and no planted fault made, the first of " + madeSession(2), func(m jobj) {
+				changes := m["recipient_changes"].(jobj)
+				changes["absences"] = append(changes["absences"].([]any), jobj{"session_id": madeSession(2), "from": phaseOf(m, 0)["ended_at"], "until": nil})
+			}},
+			{"an absence from long before the event that made it", "whole", "the record holds 1 absences that no event and no planted fault made", func(m jobj) {
+				first(m["recipient_changes"].(jobj)["absences"])["from"] = phaseOf(m, 0)["ramp_end_at"]
 			}},
 			{"slow_recipients removed", "events.timings", "schedules slow_recipients 1 time(s) in phase one-times: the phase's list names it 0 time(s)", func(m jobj) { withoutEvidenceOf(m, "slow_recipients") }},
 			{"absent_recipients removed", "events.timings", "schedules absent_recipients 1 time(s) in phase one-times: the phase's list names it 0 time(s)", func(m jobj) { withoutEvidenceOf(m, "absent_recipients") }},
@@ -1605,10 +1706,13 @@ func TestEachCheckFailsARecordThatLacksItsEvidence(t *testing.T) {
 					}
 				}
 			}},
-			{"a lost delivery, which the run of an old build records", "", "", func(m jobj) { unreceived(m, "lost_deliveries", "lost") }},
+			{"a lost delivery, beside an old build that the drive alone starts", "drives.no-loss", "lost 1 deliveries, and no fault planted there loses one", func(m jobj) { unreceived(m, "lost_deliveries", "lost") }},
 			{"another session's inbox, while the drive's own old listener runs", "whole", "receipts that another session's inbox answers", func(m jobj) {
 				answerThrough(m, "_INBOX.made.another-session")
 			}},
+		}},
+		{"an old listener that serves the load", "h-v-drive-events", func() *madeCase { return madeDrives("runs/h-v-drive-22a9041a.yaml") }, []evidenceRow{
+			{"a lost delivery, which the run records", "", "", func(m jobj) { unreceived(m, "lost_deliveries", "lost") }},
 		}},
 		{"the drives at the head", "h-v-drive-events", func() *madeCase { return madeDrives("runs/h-v-drive-events.yaml") }, []evidenceRow{
 			{"an inbox that names no session, while a drive's own listener of the head runs", "whole", "receipts that another session's inbox answers", func(m jobj) {
@@ -1625,6 +1729,8 @@ func TestEachCheckFailsARecordThatLacksItsEvidence(t *testing.T) {
 					}
 				}
 			}},
+			{"a message that came at its second delivery, beside a drive's reload", "", "", func(m jobj) { giveBack(m, true) }},
+			{"a message that came at its second delivery, beside no reload", "whole", "1 receipts of a later delivery than their session had", func(m jobj) { giveBack(m, false) }},
 			{"a message called unreadable that no listener refused", "whole", "unreadable, and no listener's line refuses it", func(m jobj) {
 				first(phaseOf(m, 0)["stored_messages"])["Unreadable"] = true
 			}},
