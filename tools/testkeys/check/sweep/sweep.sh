@@ -10,14 +10,18 @@ second) tree=${RT_SECOND_ROOT:?no second tree} ;;
 *) exit 64 ;;
 esac
 W=$(mktemp -d /work/tmp/sweep.XXXXXX) || exit 70
-mkdir -p "$W/keys" "$W/store" "$W/hook"
+mkdir -p "$W/keys" "$W/store"
+# One hook directory in every Job: a binary built with the hook holds its path (debug.ReadBuildInfo), and so does
+# each key of it, so a directory of its own in each Job would move every key of the odatrace programs.
+H=/work/tmp/sweep-hook
+rm -rf "$H" && mkdir -p "$H" || exit 70
 go version
 echo "MODE $1 tool $(git -C "$root" rev-parse HEAD 2>&1) tree $(git -C "$tree" rev-parse HEAD 2>&1)"
 (cd "$root/tools" && go build -o "$W/testkeys" ./testkeys) || exit 70
 if [ -d "$root/tools/testkeys/check/silentnames" ]; then
 	(cd "$root/tools" && go build -o "$W/silentnames" ./testkeys/check/silentnames) || exit 70
 fi
-hook=$(cd "$tree/packages/envoy" && scripts/forced-order.sh -prepare "$W/hook" 2>"$W/hook.err") || { cat "$W/hook.err"; exit 70; }
+hook=$(cd "$tree/packages/envoy" && scripts/forced-order.sh -prepare "$H" 2>"$W/hook.err") || { cat "$W/hook.err"; exit 70; }
 hook=${hook#GOWORK=}
 echo "hooked workspace: $hook"
 one() {
