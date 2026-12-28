@@ -2,12 +2,17 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,6 +51,85 @@ func TestASessionRegistryGivenNoRequestWaitHasTenSeconds(t *testing.T) {
 	if got := registry.watch().RequestWait(); got != 10*time.Second {
 		t.Fatalf("a registry given no request wait of its own waits %s, want 10s", got)
 	}
+}
+
+// A listener gives its known store no clock. In a testing/synctest bubble the store's default clock is
+// the bubble's, so the attempt's limit shows to the nanosecond on a machine of any speed.
+func TestAKnownStoreGivenNoClockEndsAnUnansweredAttemptAtThirtySeconds(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		conn, err := nats.Connect(nats.DefaultURL, nats.InProcessServer(&denyingNATS{}), nats.NoReconnect())
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		defer conn.Close()
+		opening := unansweredOpening{asked: make(chan time.Time, 1), answer: make(chan struct{})}
+		defer close(opening.answer)
+		type end struct {
+			at  time.Time
+			err error
+		}
+		ended := make(chan end, 1)
+		opts := knownSessionsDefaults()
+		opts.log = slog.New(slog.DiscardHandler)
+		opts.openings = func(js nats.JetStreamContext) nats.JetStreamContext {
+			opening.JetStreamContext = js
+			return opening
+		}
+		opts.repairs = func(err error) { ended <- end{time.Now(), err} }
+		known := newKnownSessions(conn, opts)
+		defer known.StopWatch()
+
+		known.armRepair(time.Second)
+		asked := testwait.Receive(t, "the store's own attempt to look its bucket up", opening.asked)
+		got := testwait.Receive(t, "the attempt whose lookup nothing answers to end", ended)
+		if limit := got.at.Sub(asked); limit != 30*time.Second || !errors.Is(got.err, context.DeadlineExceeded) {
+			t.Fatalf("the attempt ended after %s with %v, want 30s and context.DeadlineExceeded: until it ends, a move to a new connection waits for its lock", limit, got.err)
+		}
+	})
+}
+
+type unansweredOpening struct {
+	nats.JetStreamContext
+	asked  chan time.Time
+	answer chan struct{}
+}
+
+func (o unansweredOpening) KeyValue(string) (nats.KeyValue, error) {
+	o.asked <- time.Now()
+	<-o.answer
+	return nil, nats.ErrConnectionClosed
+}
+
+func TestAKnownStoreGivenNoClockSweepsItsCopyEachHour(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		known := newKnownSessions(nil, knownSessionsDefaults())
+		defer known.StopWatch()
+		for id, lapsesAfter := range map[string]time.Duration{"ses_first_hour": time.Minute, "ses_second_hour": time.Hour + time.Minute} {
+			value, err := json.Marshal(KnownSession{SessionID: id, LastSeen: time.Now().Add(lapsesAfter - KnownSessionRetention).UnixMilli()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := known.records.Delivered(kvwatch.Entry{Key: id, Value: value, Revision: 1, Op: kvwatch.OpPut}); err != nil {
+				t.Fatalf("give the copy the record of %s: %v", id, err)
+			}
+		}
+		go known.sweepUntilStopped()
+		began := time.Now()
+		for _, row := range []struct {
+			at   time.Duration
+			held int
+		}{{time.Hour - time.Nanosecond, 2}, {time.Hour, 1}, {2*time.Hour - time.Nanosecond, 1}, {2 * time.Hour, 0}} {
+			testwait.Idle(t, time.Until(began.Add(row.at)), "the store's sweep, which its own hourly tick starts")
+			known.mu.RLock()
+			held := known.records.Len()
+			known.mu.RUnlock()
+			if held != row.held {
+				t.Fatalf("%s after the start the copy holds %d records, want %d: a record past the retention goes at the next hour's sweep", row.at, held, row.held)
+			}
+		}
+	})
 }
 
 func TestStartGuardKeepsAbsoluteGiveUp(t *testing.T) {
