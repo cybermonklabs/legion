@@ -1328,11 +1328,11 @@ func writeSignInFixture(t *testing.T, r *chainRig, person string) string {
 	return thumbprint
 }
 
-// endSignInRenewers ends each sign-in renewer that a command started for the sign-in, and removes
-// the sign-in's renewal directory, before the test's directories go. A renewer writes in that
-// directory only while it holds its lock, and a renewer that finds the lock held or gone exits
-// having written nothing, so the cleanup sends SIGTERM to each renewer the directory notes until it
-// holds the lock itself, and removes the directory before it lets the lock go.
+// endSignInRenewers removes the sign-in's renewal directory before the test's directories go, and
+// leaves no sign-in renewer that can write in it. A renewer writes in that directory only while it
+// holds its lock, and a renewer that finds the lock held or gone exits having written nothing, so
+// the cleanup sends SIGTERM to each renewer the directory notes until it holds the lock itself, and
+// removes the directory before it lets the lock go.
 func endSignInRenewers(t *testing.T, dir string) {
 	t.Helper()
 	if !renewalSupported {
