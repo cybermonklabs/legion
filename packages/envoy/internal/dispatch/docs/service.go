@@ -2204,12 +2204,11 @@ func (s *Service) closeRoomForIssue(ctx context.Context, room string, load *room
 	if load == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
-	defer cancel()
 	if err := s.awaitSettlement(ctx, room); err != nil {
 		s.log().Warn("dispatch: wait for a document's settlement before its room closes", "room", room, "error", err)
-		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+	defer cancel()
 	owns := func(*crdt.Doc) bool { return s.currentLoad(room) == load }
 	if err := s.closePinnedRoom(ctx, room, owns, func() {}); err != nil && !errors.Is(err, websocket.ErrRoomNotFound) {
 		s.log().Warn("dispatch: close a document room of an issue that closed or reopened",

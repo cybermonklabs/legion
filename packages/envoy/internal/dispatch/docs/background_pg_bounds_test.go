@@ -89,6 +89,42 @@ func TestAwaitSettlementIsBounded(t *testing.T) {
 	})
 }
 
+func TestAnIssueWakeClosesTheRoomWhenTheSettlementWaitFails(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	room := createDocuments(t, database, 1)[0]
+	service, _ := newHeldAppendsService(t, database)
+	holdRoomsResident(t, service)
+	if err := service.warmLiveDocument(t.Context(), room); err != nil {
+		t.Fatalf("load the issue's room: %v", err)
+	}
+	if service.currentLoad(room) == nil || service.srv.GetDoc(room) == nil {
+		t.Fatal("the test loaded no resident room")
+	}
+	state := service.lockState(room)
+	state.settling++
+	service.unlockState(room, state)
+	t.Cleanup(func() {
+		state.mu.Lock()
+		state.settling--
+		service.unlockState(room, state)
+	})
+	holder := holdBackgroundPGLock(t, database, documentRoomLockSQL, room)
+	handled := closeIssueOnItsOwnGoroutine(t, service, "DOC-1")
+	storetest.WaitForLockWaiters(t, holder, 1)
+	var canceled bool
+	if err := holder.QueryRow(t.Context(), `
+		select coalesce(bool_or(pg_cancel_backend(pid)), false)
+		from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))
+	`).Scan(&canceled); err != nil || !canceled {
+		t.Fatalf("cancel the wake's settlement wait: canceled %t, error %v", canceled, err)
+	}
+	awaitNotifiedClose(t, handled)
+	if service.srv.GetDoc(room) != nil {
+		t.Fatal("the issue wake left its room open after the settlement wait failed")
+	}
+}
+
 func holdBackgroundPGLock(t *testing.T, database *store.Store, sql string, args ...any) pgx.Tx {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
