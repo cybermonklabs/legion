@@ -203,7 +203,7 @@ func TestTheCensusPassStatesEachNodelessCommentsGraphFacts(t *testing.T) {
 		}
 	}
 
-	reader := model.Actor{Kind: "user", ID: "alice"}
+	reader := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	for _, id := range []string{issuePost.id, root.id, reply.id, rolePost.id} {
 		node, found, err := refs.Node(ctx, database.Pool, reader, graphstore.KindComment, id, false)
 		if err != nil || !found || node.ID != id {

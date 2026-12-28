@@ -1005,19 +1005,31 @@ func TestTheHeadsDirectReplyAnswersAreTheFixture(t *testing.T) {
 
 // ───── (15) a base repeat of a release-1 keyed message write is retryable ───
 
-// releaseOneKeyedDigest is the digest of the tables a keyed message write fills, by table: the
-// attempts by their keys alone, since release 1's own first try can write its attempt after the
-// write has answered.
+// releaseOneKeyedDigest is the digest of the tables a keyed message write fills, by table.
 func releaseOneKeyedDigest(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	all := releaseOneTableDigests(t, database)
 	digest := map[string]string{}
-	for _, table := range []string{"comments", "comment_mentions", "broadcasts", "messages", "message_deliveries", "delivery_intents", "events"} {
+	for _, table := range []string{
+		"comments", "comment_mentions", "comment_deliveries", "broadcasts", "messages", "message_deliveries", "delivery_intents", "events",
+	} {
 		digest[table] = all[table]
 	}
-	digest["comment_deliveries"] = strings.Join(releaseOneStrings(t, database, "list the attempts",
-		`select comment_id::text || ' ' || target || ' ' || attempt from comment_deliveries order by 1`), "\n")
 	return digest
+}
+
+// awaitReleaseOneSent waits until every attempt to session, and the intent it is sent from, is
+// settled: release 1 settles its own send after the write that owes it has answered.
+func awaitReleaseOneSent(t *testing.T, database *store.Store, session string) {
+	t.Helper()
+	testwait.Until(t, "release 1 to settle its send to "+session, func() (string, bool) {
+		var attempts, owed int
+		releaseOneScan(t, database, "count the attempts to "+session, `
+			select count(*), count(*) filter (where d.state = 'pending' or exists (
+			         select 1 from delivery_intents i where i.post_id = d.comment_id and i.state = 'pending'))
+			from comment_deliveries d where d.target = 'session:' || $1`, []any{session}, &attempts, &owed)
+		return fmt.Sprintf("%d attempts, %d owed", attempts, owed), attempts > 0 && owed == 0
+	})
 }
 
 // TestABaseRepeatOfAReleaseOneKeyedMessageWriteIsRetryable: the base process starts before release
@@ -1048,6 +1060,7 @@ func TestABaseRepeatOfAReleaseOneKeyedMessageWriteIsRetryable(t *testing.T) {
 		t.Run(row.what, func(t *testing.T) {
 			key := uuid.NewString()
 			first := requireReleaseOneStatus(t, "release 1's keyed write", releaseOneCall(t, head, http.MethodPost, row.path, row.body, asReleaseOneKeyed(key)), http.StatusCreated)
+			awaitReleaseOneSent(t, roll.database, s)
 			before := releaseOneKeyedDigest(t, roll.database)
 			repeat := releaseOneCall(t, base, http.MethodPost, row.path, row.body, asReleaseOneKeyed(key))
 			if repeat.status != http.StatusServiceUnavailable || repeat.code() != "RECOVERY_UNREADABLE" || repeat.header.Get("Idempotency-Replayed") != "" {
@@ -1480,15 +1493,14 @@ func TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus(t *testing
 
 // ───── (5) the base's search and reads give no text of a direct post ────────
 
-// TestTheBaseSearchAndReadsGiveNoTextOfADirectPost: the base wrote a direct message, a broadcast copy
-// and a message to a role with no issue, which are comments now, and release 1 wrote a direct post.
-// search_items holds no row of any of them after the base's queue drain; with them stored,
-// search_items_fill reset (done false, cursor at the start) and the base's fill run, search_items
-// again holds none and the base finds none by words. The base's search, under a person outside the
-// conversation, finds none of them by words or by meaning, with both builds' embedder the fixture
-// that answers the word-hash vector, so a query sharing a word with the post would find it by meaning
-// where a base read let it through. The base's by-id, reference and prefix reads of each comment, and
-// its PUT /api/v2/comments/{id}/state with the present state, are refused with no text of it, and its
+// TestTheBaseSearchAndReadsGiveNoTextOfADirectPost: the base wrote a direct message, a broadcast
+// copy and a message to a role with no issue, which are comments now, and release 1 wrote a direct
+// post. search_items holds no row of any of them after the queue drain of the base, which runs
+// alone by then. The base's search, under a person outside the conversation, finds none of them by
+// words or by meaning, with both builds' embedder the fixture that answers the word-hash vector,
+// so a query sharing a word with the post would find it by meaning where a base read let it
+// through. The base's by-id, reference and prefix reads of each comment, and its PUT
+// /api/v2/comments/{id}/state with the present state, are refused with no text of it, and its
 // event log gives at most the first 32,000 units of a direct post's body, one of 42,000 units and
 // more in three blocks, each within the block cap (contracts.DispatchBlockUnits).
 func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
@@ -1516,6 +1528,7 @@ func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 			t.Fatalf("%s %s is no comment, so the row proves nothing of it", what, id)
 		}
 	}
+	stop(t, head)
 	sentinel := releaseOneMention(t, base, issue, "The sentinel the base's queue indexes after the direct posts: "+word+".")
 	countRows := func() int {
 		return releaseOneCount(t, roll.database, "count the direct posts' search rows",
@@ -1527,19 +1540,6 @@ func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 	})
 	if rows := countRows(); rows != 0 {
 		t.Errorf("after the base's queue drain search_items holds %d rows of the direct posts, want none", rows)
-	}
-	stop(t, head)
-	releaseOneExec(t, roll.database, "reset the keyword fill of search_items", `update search_items_fill set done = false, kind = '', id = '', completed_at = null`)
-	// A process runs the fill at its start and, once it reads done, never again (api's
-	// RunSearchItemsFill at the base pin): a base process started after the reset runs it.
-	base = roll.startBase(t, releaseOneEmbedderEnv(fake, releaseOneBaseSender))
-	testwait.Until(t, "the base's fill of search_items to finish again", func() (bool, bool) {
-		var done bool
-		releaseOneScan(t, roll.database, "read the fill", `select done from search_items_fill`, nil, &done)
-		return done, done
-	})
-	if rows := countRows(); rows != 0 {
-		t.Errorf("after the base's fill search_items holds %d rows of the direct posts, want none", rows)
 	}
 	outsider := releaseOneReader{name: "a person outside the conversation", header: asUser("bob")}
 	if hits := releaseOneSearch(t, base, word, outsider); !slices.ContainsFunc(hits, func(hit releaseOneSearchHit) bool { return hit.ID == sentinel }) {

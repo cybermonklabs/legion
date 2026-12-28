@@ -103,11 +103,11 @@ func TestAReadOfTheGraphReadsAMovedPostAsItsComment(t *testing.T) {
 	requireEdges("the citation of the message's block", Query{Direction: "out", Kind: "comment", ID: blockCiter, Kinds: mentions},
 		"out mentions block:"+postBlock+"@b1^comment:"+post.id)
 
-	if node, found, err := Node(ctx, tx, model.Actor{}, "message", post.id, false); err != nil || !found || node.Kind != "comment" || node.ID != post.id {
+	if node, found, err := Node(ctx, tx, model.ServerReader, "message", post.id, false); err != nil || !found || node.Kind != "comment" || node.ID != post.id {
 		t.Errorf("the message's address resolves to %s %s (found %t, %v); want the comment %s", node.Kind, node.ID, found, err, post.id)
 	}
 	messageBlock := itemBlockNodeID(ItemMessage, post.id, "b2")
-	if node, found, err := Node(ctx, tx, model.Actor{}, ItemMessage.BlockKind(), messageBlock, false); err != nil || !found || node.ID != postBlock {
+	if node, found, err := Node(ctx, tx, model.ServerReader, ItemMessage.BlockKind(), messageBlock, false); err != nil || !found || node.ID != postBlock {
 		t.Errorf("the message's block resolves to %s (found %t, %v); want the comment's block %s", node.ID, found, err, postBlock)
 	}
 	if text, err := CurrentItemBlockText(ctx, tx, ItemMessage, messageBlock); err != nil || text != "See dispatch://CORE-2." {

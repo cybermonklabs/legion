@@ -18,7 +18,8 @@ import (
 // read's context carries (WithConfirmedSuccessorOf); and a carried post to a role that no session
 // owns is read by the person scope alone, so an open viewer and a session are refused it. The rule
 // holds for the route's own node (Node) and for each listed reference's far end (resolveNodes), and
-// an issue's comment beside them stays open to every reader. A loader that kept such a node by its
+// an issue's comment beside them stays open to every reader. Every reader's viewer sees every row, so
+// the access rule of the reads (itemAccess) withholds nothing and this rule alone refuses. A loader that kept such a node by its
 // stored visibility alone answers it to T and to the open viewer; one that read no confirmed
 // successor refuses the successor, and one that took any confirmation answers the successor of
 // another session.
@@ -53,21 +54,22 @@ func TestTheReferenceReadsApplyThePartyRuleToADirectPost(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the comments' rows: %v", err)
 	}
+	everyRow := &model.Viewer{Open: true}
 	readers := map[string]struct {
 		who model.Actor
 		ctx context.Context
 	}{
-		"a person":                           {model.Actor{Kind: "user", ID: "alice"}, ctx},
-		"the owning session":                 {model.Actor{Kind: "session", ID: "s-owner", Proven: true}, ctx},
-		"a session that replied":             {model.Actor{Kind: "session", ID: "s-replier", Proven: true}, ctx},
-		"a session outside the conversation": {model.Actor{Kind: "session", ID: "s-outside", Proven: true}, ctx},
+		"a person":                           {model.Actor{Kind: "user", ID: "alice", Viewer: everyRow}, ctx},
+		"the owning session":                 {model.Actor{Kind: "session", ID: "s-owner", Proven: true, Viewer: everyRow}, ctx},
+		"a session that replied":             {model.Actor{Kind: "session", ID: "s-replier", Proven: true, Viewer: everyRow}, ctx},
+		"a session outside the conversation": {model.Actor{Kind: "session", ID: "s-outside", Proven: true, Viewer: everyRow}, ctx},
 		"the owning session's confirmed successor": {
-			model.Actor{Kind: "session", ID: "s-successor", Proven: true}, WithConfirmedSuccessorOf(ctx, "s-owner"),
+			model.Actor{Kind: "session", ID: "s-successor", Proven: true, Viewer: everyRow}, WithConfirmedSuccessorOf(ctx, "s-owner"),
 		},
 		"another session's confirmed successor": {
-			model.Actor{Kind: "session", ID: "s-elsewhere", Proven: true}, WithConfirmedSuccessorOf(ctx, "s-other"),
+			model.Actor{Kind: "session", ID: "s-elsewhere", Proven: true, Viewer: everyRow}, WithConfirmedSuccessorOf(ctx, "s-other"),
 		},
-		"an open viewer": {model.Actor{}, ctx},
+		"an open viewer": {model.Actor{Viewer: everyRow}, ctx},
 	}
 	everyReader := []string{"a person", "the owning session", "a session that replied", "a session outside the conversation",
 		"the owning session's confirmed successor", "another session's confirmed successor", "an open viewer"}
