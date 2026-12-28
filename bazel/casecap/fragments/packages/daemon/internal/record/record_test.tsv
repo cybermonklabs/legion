@@ -499,7 +499,6 @@
 ["TestTheCloseJudgeAnswersARowItsTermAnswers"]	300
 ["TestTheCloseJudgeMeetsTheRuleCases"]	300
 ["TestTheCloseNeverClosesOverAnUnmergedHead"]	300
-["TestTheClosedCheckFailedNoticeIsTheControllersAlone"]	300
 ["TestTheConfirmationIsUsedOnce"]	300
 ["TestTheCopyChangesOnlyOnANewerReading"]	300
 ["TestTheCopyIndexesItsParentColumn"]	300

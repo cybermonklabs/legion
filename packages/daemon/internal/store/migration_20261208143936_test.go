@@ -146,7 +146,8 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	}
 	all = slices.DeleteFunc(all, func(migration migrations.Migration) bool {
 		return migration.Version > workerEventsFenceVersion && migration.Version != obsoleteHoldsVersion && migration.Version != observedStartVersion &&
-			migration.Version != pullRequestDispatchProtectedVersion && migration.Version != mergeQueueRemovalOnceVersion
+			migration.Version != pullRequestDispatchProtectedVersion && migration.Version != mergeQueueRemovalOnceVersion &&
+			migration.Version != closedCheckControllerNoticesVersion
 	})
 	mains := slices.DeleteFunc(slices.Clone(all), notOnMain)
 	if len(mains) != len(all)-len(notOnMainVersions) {
@@ -219,7 +220,8 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	sharedReturnReportsFenceWayBack := wayBackOf(t, sharedReturnReportsFenceVersion, "the write fence on shared_return_reports")
 	fenceWayBack := wayBackOf(t, treeFenceVersion, "the tree write fence")
 	for run := 1; run <= 2; run++ {
-		execAll(t, store, wayBackOf(t, mergeQueueRemovalOnceVersion, mergeQueueRemovalOnceRelease),
+		execAll(t, store, wayBackOf(t, closedCheckControllerNoticesVersion, closedCheckControllerNoticesRelease),
+			wayBackOf(t, mergeQueueRemovalOnceVersion, mergeQueueRemovalOnceRelease),
 			wayBackOf(t, pullRequestDispatchProtectedVersion, pullRequestDispatchProtectedRelease),
 			wayBackOf(t, observedStartVersion, observedStartRelease), wayBackOf(t, obsoleteHoldsVersion, obsoleteHoldsRelease),
 			workerEventsFenceWayBack, blockerMergeWayBack,
@@ -244,7 +246,8 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
-	execAll(t, store, wayBackOf(t, mergeQueueRemovalOnceVersion, mergeQueueRemovalOnceRelease),
+	execAll(t, store, wayBackOf(t, closedCheckControllerNoticesVersion, closedCheckControllerNoticesRelease),
+		wayBackOf(t, mergeQueueRemovalOnceVersion, mergeQueueRemovalOnceRelease),
 		wayBackOf(t, pullRequestDispatchProtectedVersion, pullRequestDispatchProtectedRelease),
 		wayBackOf(t, observedStartVersion, observedStartRelease), wayBackOf(t, obsoleteHoldsVersion, obsoleteHoldsRelease),
 		workerEventsFenceWayBack, blockerMergeWayBack,

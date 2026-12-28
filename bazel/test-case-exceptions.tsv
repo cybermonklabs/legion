@@ -6679,7 +6679,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestTheCloseJudgeAnswersARowItsTermAnswers"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheCloseJudgeMeetsTheRuleCases"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheCloseNeverClosesOverAnUnmergedHead"]	300	-
-//packages/daemon/internal/record:record_test	go	["TestTheClosedCheckFailedNoticeIsTheControllersAlone"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheConfirmationIsUsedOnce"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheCopyChangesOnlyOnANewerReading"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestTheCopyIndexesItsParentColumn"]	300	-

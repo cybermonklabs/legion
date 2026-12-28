@@ -1,0 +1,6 @@
+kind: Removed
+body: >-
+  The controller no longer has a class for the closed-check-failed notice, and the outbox refuses a controller copy of it: a fail Dispatch records after a child's close goes only to the architect that owns its remedy. The daemon writes no such notice any more, and migration `20261228044735_closed_check_controller_notices_removed`, whose header holds its way back, deletes the controller copies still queued, which the outbox could not decode after the upgrade.
+time: 2026-12-28T05:09:33Z
+custom:
+  Issue: INFRA-3570

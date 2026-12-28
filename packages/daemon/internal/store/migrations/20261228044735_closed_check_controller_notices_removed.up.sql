@@ -1,0 +1,27 @@
+-- 20261228044735_closed_check_controller_notices_removed.up.sql — the controller is told no check
+-- fail after a close, so the queued controller copies of that notice go.
+--
+-- record.ControllerNoticeClass gives the kind closed-check-failed no class, so
+-- record.DecodeOutboxPayload refuses a controller_notice row whose payload->>'kind' is
+-- 'closed-check-failed', and no code of this release writes one. An earlier release
+-- (workflow.Engine.tellClosedCheckFailed) queued such a row when a check recorded a fail after its
+-- issue closed. Such a row would never run again, so each queued one is deleted. The architect's
+-- notice of that kind stays: it is a notice row, which carries its closed_child proof and reaches
+-- the architect of the parent that owns the closed child's remedy.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
+-- database stopped, in a rollback to a release that does not hold this migration, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, in its place among the
+-- ways back of the rollback ("The ways back a rollback runs" in docs/kubernetes/the-ways-back-a-rollback-runs.md).
+-- docs/kubernetes/reaching-the-daemons-database-by-hand.md gives the password file and the
+-- password-free URL.
+-- The way back restores no deleted row, so a controller notice deleted here is never delivered; the
+-- release before decodes such a row, and needs none to run. It deletes this migration's
+-- schema_version row, so a roll forward runs it again. Each statement runs again with no error.
+--
+-- begin;
+-- delete from schema_version where version = 20261228044735;
+-- commit;
+
+delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'closed-check-failed';
