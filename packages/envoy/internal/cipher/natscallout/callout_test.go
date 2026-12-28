@@ -580,7 +580,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	short := newSession(t, "ses_short", 7*time.Minute)
 	deadline := newSession(t, "ses_deadline", time.Hour)
 	deadline.answer.NotHeldUntil = time.Now().Add(5 * time.Minute).Unix()
-	edge, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount, boot.Settings{})
+	more, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount+" role-service/-/*="+roleServiceAccount, boot.Settings{})
 	require.NoError(t, err)
 
 	capped := func(decided time.Time) time.Time { return decided.Add(limit) }
@@ -608,6 +608,9 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"ossv-find-consumers", natscred.ServiceUser, long(ossvFindConsumersAccount), capped},
 		{"probe", natscred.ServiceUser, long(probeAccount), capped},
 		{"operator", natscred.ServiceUser, long(operatorAccount), tenMinutes},
+		{"role-service", natscred.RoleServiceUser, long(roleServiceAccount), tenMinutes},
+		{"a role service whose token expires in 7 minutes", natscred.RoleServiceUser,
+			platformToken{account: roleServiceAccount, issued: issued, expiry: issued.Add(7 * time.Minute)}, at(issued.Add(7 * time.Minute))},
 		{"a daemon whose token expires in 12 minutes", natscred.ServiceUser,
 			platformToken{account: daemonAccount, issued: issued, expiry: issued.Add(12 * time.Minute)}, at(issued.Add(12 * time.Minute))},
 	}
@@ -618,7 +621,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 
 	clock := clocktest.New(issued)
 	settings := serviceSettings(t, url, keys)
-	settings.Services = append(slices.Clone(holdServices), edge...)
+	settings.Services = append(slices.Clone(holdServices), more...)
 	introspect := introspector(hour, job, short, deadline)
 	startServiceWith(t, settings, Deps{Introspect: introspect, ServiceToken: serviceTokens(tokens), Now: clock.Now}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 		decision, err := Decide(ctx, deps, services, req)
