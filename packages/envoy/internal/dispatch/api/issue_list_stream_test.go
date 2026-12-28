@@ -646,11 +646,15 @@ func planSpills(t *testing.T, plan json.RawMessage) (float64, int) {
 	return root.TempWrittenBlocks, diskSorts
 }
 
-func liveHeap() uint64 {
-	runtime.GC()
-	samples := []metrics.Sample{{Name: "/gc/heap/live:bytes"}}
+func heapBytes(name string) uint64 {
+	samples := []metrics.Sample{{Name: name}}
 	metrics.Read(samples)
 	return samples[0].Value.Uint64()
+}
+
+func liveHeap() uint64 {
+	runtime.GC()
+	return heapBytes("/gc/heap/live:bytes")
 }
 
 type liveHeapAtWrites struct {
@@ -668,9 +672,11 @@ func (w liveHeapAtWrites) Write(p []byte) (int, error) {
 func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // TestTheUnpagedListingsHeapDoesNotGrowWithTheProject proves R6's first term over Scale(7558) and
-// Scale(75580): the live heap that one streamed listing adds is at 75,580 issues at most twice what
-// it is at 7,558, answered as it is and compressed, while the buffered path control grows past
-// twice. The live heap is what a collection forced at fixed points leaves (/gc/heap/live:bytes), so
+// Scale(75580): the live heap that one streamed listing adds, and the most that it allocates from one
+// fetch to the next, are at 75,580 issues at most twice what they are at 7,558, answered as it is and
+// compressed, while both grow past twice for the buffered path control. The allocations
+// (/gc/heap/allocs:bytes, which only rises) hold what a fetch reads and drops before the next reading.
+// The live heap is what a collection forced at fixed points leaves (/gc/heap/live:bytes), so
 // the reading does not depend on when the runtime collects: before each fetch of a stream, when the
 // handler and the writers below it still hold what they keep of the blocks before, and at each write
 // of an answer that is not compressed, which is the buffered control's only point. A compressed
@@ -686,13 +692,19 @@ func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter
 //nolint:paralleltest // it measures the process's live heap (runtime.GC, metrics.Read of /gc/heap/live:bytes).
 func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 	requireIssueListScaleTests(t)
-	var peak atomic.Uint64
+	var peak, allocated, largestStep atomic.Uint64
 	read := func() { peak.Store(max(peak.Load(), liveHeap())) }
-	measurePeakDelta := func(t *testing.T, tsURL, target, user, coding string) uint64 {
+	step := func() {
+		now := heapBytes("/gc/heap/allocs:bytes")
+		largestStep.Store(max(largestStep.Load(), now-allocated.Swap(now)))
+	}
+	measure := func(t *testing.T, tsURL, target, user, coding string) (liveDelta, largest uint64) {
 		t.Helper()
 		runtime.GC()
 		idle := liveHeap()
 		peak.Store(idle)
+		step()
+		largestStep.Store(0)
 		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, tsURL+target, nil)
 		if err != nil {
 			t.Fatalf("new request: %v", err)
@@ -705,6 +717,7 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		}
 		_, copyErr := io.Copy(io.Discard, resp.Body)
 		_ = resp.Body.Close()
+		step()
 		if resp.StatusCode != http.StatusOK || copyErr != nil {
 			t.Fatalf("GET %s: status=%d copyErr=%v", target, resp.StatusCode, copyErr)
 		}
@@ -714,7 +727,7 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		if peak.Load() == idle {
 			t.Fatalf("GET %s as %s: no reading of the live heap was above the idle one, so its growth proves nothing", target, coding)
 		}
-		return peak.Load() - idle
+		return peak.Load() - idle, largestStep.Load()
 	}
 
 	type scaleRig struct {
@@ -734,6 +747,7 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		setIssueStreamTestBlock(t, served)
 		setIssueStreamBeforeFetch(served, func(context.Context, int, pgx.Tx) error {
 			read()
+			step()
 			return nil
 		})
 		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -749,26 +763,31 @@ func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 		})
 	}
 
-	for _, answer := range []struct{ coding, delta string }{
-		{"identity", "streamed heap delta"},
-		{"gzip", "streamed heap delta as gzip"},
-	} {
-		streamSmall := measurePeakDelta(t, rigs[0].ts.URL, rigs[0].target, rigs[0].owner, answer.coding)
-		streamLarge := measurePeakDelta(t, rigs[1].ts.URL, rigs[1].target, rigs[1].owner, answer.coding)
-		t.Logf("%s: Scale(7558)=%d bytes, Scale(75580)=%d bytes, ratio=%.2fx",
-			answer.delta, streamSmall, streamLarge, float64(streamLarge)/float64(streamSmall))
-		if streamLarge > 2*streamSmall {
-			t.Errorf("%s grew past 2x: Scale(75580)=%d vs Scale(7558)=%d", answer.delta, streamLarge, streamSmall)
+	for _, answer := range []struct{ coding, words string }{{"identity", ""}, {"gzip", " as gzip"}} {
+		smallLive, smallStep := measure(t, rigs[0].ts.URL, rigs[0].target, rigs[0].owner, answer.coding)
+		largeLive, largeStep := measure(t, rigs[1].ts.URL, rigs[1].target, rigs[1].owner, answer.coding)
+		for _, grown := range []struct {
+			what         string
+			small, large uint64
+		}{
+			{"streamed heap delta" + answer.words, smallLive, largeLive},
+			{"streamed allocations between two fetches" + answer.words, smallStep, largeStep},
+		} {
+			t.Logf("%s: Scale(7558)=%d bytes, Scale(75580)=%d bytes, ratio=%.2fx",
+				grown.what, grown.small, grown.large, float64(grown.large)/float64(grown.small))
+			if grown.large > 2*grown.small {
+				t.Errorf("%s grew past 2x: Scale(75580)=%d vs Scale(7558)=%d", grown.what, grown.large, grown.small)
+			}
 		}
 	}
 
 	if setIssueStreamBuffered(rigs[0].served, true) && setIssueStreamBuffered(rigs[1].served, true) {
-		bufSmall := measurePeakDelta(t, rigs[0].ts.URL, rigs[0].target, rigs[0].owner, "identity")
-		bufLarge := measurePeakDelta(t, rigs[1].ts.URL, rigs[1].target, rigs[1].owner, "identity")
-		t.Logf("buffered control heap delta: Scale(7558)=%d bytes, Scale(75580)=%d bytes, ratio=%.2fx",
-			bufSmall, bufLarge, float64(bufLarge)/float64(bufSmall))
-		if bufLarge <= 2*bufSmall {
-			t.Fatalf("control: buffered heap delta did not grow past 2x (Scale(75580)=%d vs Scale(7558)=%d)", bufLarge, bufSmall)
+		smallLive, smallStep := measure(t, rigs[0].ts.URL, rigs[0].target, rigs[0].owner, "identity")
+		largeLive, largeStep := measure(t, rigs[1].ts.URL, rigs[1].target, rigs[1].owner, "identity")
+		t.Logf("buffered control heap delta: Scale(7558)=%d bytes, Scale(75580)=%d bytes, ratio=%.2fx; its allocations: %d, %d, ratio=%.2fx",
+			smallLive, largeLive, float64(largeLive)/float64(smallLive), smallStep, largeStep, float64(largeStep)/float64(smallStep))
+		if largeLive <= 2*smallLive || largeStep <= 2*smallStep {
+			t.Fatalf("control: the buffered answer's heap delta (%d, then %d) and allocations (%d, then %d) did not both grow past 2x", smallLive, largeLive, smallStep, largeStep)
 		}
 	}
 }
