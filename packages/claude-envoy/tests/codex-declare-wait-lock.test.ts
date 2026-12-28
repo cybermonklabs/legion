@@ -92,14 +92,10 @@ async function startLegionTool(
   await send({ method: "notifications/initialized" })
   return {
     answer,
-    declareWait: (waitingOn: string) =>
+    declareWait: (waitingOn: string, wakeAt = new Date(Date.now() + 60_000).toISOString()) =>
       request("tools/call", {
         name: "legion",
-        arguments: {
-          op: "declare_wait",
-          waiting_on: waitingOn,
-          wake_at: new Date(Date.now() + 60_000).toISOString(),
-        },
+        arguments: { op: "declare_wait", waiting_on: waitingOn, wake_at: wakeAt },
         _meta: { threadId },
       }),
     async cancel(requestId: number) {
@@ -157,6 +153,13 @@ test("a cancelled declare_wait reaches no daemon, and a wait that the daemon has
   const atTheLock = await tool.declareWait("a check cancelled at the lock")
   await until("the tool to meet the lock", refused.count)
   await tool.cancel(atTheLock)
+  const malformed = await tool.declareWait(
+    "a call whose turn comes after the cancelled one",
+    "soon",
+  )
+  expect(await tool.answer(malformed)).toMatchObject({
+    error: { message: expect.stringContaining("wake_at must be an RFC 3339 time") },
+  })
   await daemon.unlock()
 
   const before = await refused.count()
