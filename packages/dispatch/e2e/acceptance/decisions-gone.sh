@@ -199,6 +199,10 @@ readonly go_settings_path=packages/envoy/cmd/dispatch/planted_step_settings.go
 readonly -a go_settings=(
   'var HoldDecisionsStep = false'
   'var decisionsStepInterval = 0'
+  'var DecisionsStepInterval = 0'
+  'const holdSetting = "DISPATCH_TEST_HOLD_DECISIONS_STEP"'
+  'const decisionsReleasePass = 0'
+  'const PassDecisionsPhase1 = 0'
   'const decisionsPhase = "decisions-phase-1"'
   'const owedMember = "decisions_step_owed"'
 )
@@ -264,18 +268,15 @@ pass literal "the sweep found $literal_seen lines in the checkout outside $resea
   fail literal "no production file spells the decisions document or step" "${#hits[@]} lines still do, each printed above as hit"
 pass literal "no production file spells decisions.md, decisions-md, ArtifactRoleDecisions, GatedStepDecisions, DesignStepDecisions, DecisionStep or a setting of the removed step"
 
-enclosing_declaration() {
-  sed -n "1,${2}p" "$sweep_root/$1" |
-    sed -nE 's/^(export )?(declare )?(const|let|type|interface|function|enum) ([A-Za-z_$][A-Za-z0-9_$]*).*/\4/p' |
-    tail -n 1
-}
+# statement_end: a line that ends a statement, with a semicolon alone or before comment text. One
+# rule for open_declaration and for the controls that find where a statement ends.
+readonly statement_end=';[[:space:]]*(//.*|/[*].*)?$'
 
 # open_declaration PATH NUMBER: the name of the declaration whose statement is still open at line
 # NUMBER of PATH: the last one that starts above it, when no line from its start to the line above
-# NUMBER ends a statement with a semicolon, alone or before comment text; empty when that statement
-# has ended.
+# NUMBER ends a statement (statement_end); empty when that statement has ended.
 open_declaration() {
-  sed -n "1,$(($2 - 1))p" "$sweep_root/$1" | awk '
+  sed -n "1,$(($2 - 1))p" "$sweep_root/$1" | awk -v end="$statement_end" '
     /^(export )?(declare )?(const|let|type|interface|function|enum) [A-Za-z_$][A-Za-z0-9_$]*/ {
       rest = $0
       sub(/^(export )?(declare )?(const|let|type|interface|function|enum) /, "", rest)
@@ -283,8 +284,13 @@ open_declaration() {
       name = substr(rest, 1, RLENGTH)
       open = 1
     }
-    /;[[:space:]]*(\/\/.*|\/\*.*)?$/ { open = 0 }
+    $0 ~ end { open = 0 }
     END { if (open) print name }'
+}
+
+# statement_end_line PATH NAME: the line of PATH where the statement that declares NAME ends.
+statement_end_line() {
+  sed -E -n "\\#^(export )?(const|let|type) $2 #,\\#${statement_end}#=" "$root/$1" | tail -n 1
 }
 
 query_key_line() {
@@ -304,7 +310,7 @@ word_only_in() {
 }
 
 step_admission() {
-  local path="$1" number="$2" text="$3" bare declaration=""
+  local path="$1" number="$2" text="$3" bare declaration="" roles
   case "$path" in
     packages/dispatch/web/src/features/issue/gated-steps.ts | */gated-step-approvals.e2e.ts) return 0 ;;
   esac
@@ -315,7 +321,7 @@ step_admission() {
   bare="${text#"${text%%[![:space:]]*}"}"
   bare="${bare%"${bare##*[![:space:]]}"}"
   if [[ "$bare" == "${quoted_word}," || "$bare" == "| ${quoted_word}" ]]; then
-    declaration="$(enclosing_declaration "$path" "$number")"
+    declaration="$(open_declaration "$path" "$number")"
   fi
   case "$path" in
     packages/dispatch/web/src/features/issue/issue-tab-list.ts)
@@ -514,8 +520,11 @@ step_admission() {
     packages/contracts/src/legion-roles.ts)
       [[ "$text" != *"GATED_STEPS ="* ]] || printf 'GATED_STEPS, kept for one release (contract-read-side)' ;;
     packages/contracts/src/dispatch-api-documents.ts)
-      [[ "$(open_declaration "$path" "$number")" != DocumentRoleSchema ]] ||
-        ! word_only_in "$text" "[${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]" ||
+      # The schema's list counts only while its statement is open: open above the line, and no
+      # semicolon on the line before the list's last copy, since text after one is a new statement.
+      roles="[${dq}verification${dq}, ${dq}plan${dq}, ${quoted_word}]"
+      [[ "$(open_declaration "$path" "$number")" != DocumentRoleSchema || "${text%"$roles"*}" == *";"* ]] ||
+        ! word_only_in "$text" "$roles" ||
         printf 'DocumentRoleSchema, kept for one release (contract-read-side)' ;;
     packages/contracts/src/dispatch-api.generated.ts)
       [[ ! "$text" =~ steps?:\ (null\ \|\ \()?${dq}decisions${dq} ]] ||
@@ -573,12 +582,13 @@ plant_step() {
   printf '%s\n' "$2" >>"$planted"
   planted_step_lines+=("$path:$(wc -l <"$planted")")
 }
-# A bare statement put straight after DocumentRoleSchema's statement ends is no part of it, so the
-# sweep reports it, though the schema's own line is the same text. The copy holds three such ends:
-# the checkout's own, and two more schemas whose closing lines carry comment text.
+# A bare statement put straight after a statement ends is no part of it, so the sweep reports it,
+# though the declaration's own line holds the same word. The copy of the schema's file holds four
+# such ends: the checkout's own, two more schemas whose closing lines carry comment text, and one
+# whose closing line starts a second statement. The copy of page-words.ts holds one after
+# PRESET_ORDER, whose bare "decisions", lines are admitted.
 readonly schema_file=packages/contracts/src/dispatch-api-documents.ts
-readonly statement_end='/;[[:space:]]*(\/\/.*|\/\*.*)?$/'
-schema_end="$(sed -E -n "/^export const DocumentRoleSchema = /,${statement_end}=" "$root/$schema_file" | tail -n 1)"
+schema_end="$(statement_end_line "$schema_file" DocumentRoleSchema)"
 [[ "$schema_end" =~ ^[1-9][0-9]*$ ]] ||
   fail step "find where DocumentRoleSchema's statement ends in $schema_file" "sed found '$schema_end'"
 mkdir -p "$(dirname -- "$work/planted-step/$schema_file")"
@@ -591,6 +601,18 @@ for closing_comment in '// read side' '/* read side */ // kept'; do
     "${dq}verification${dq}" "${dq}plan${dq}" "$planted_word" >>"$work/planted-step/$schema_file"
   planted_step_lines+=("$schema_file:$(wc -l <"$work/planted-step/$schema_file")")
 done
+printf '\nexport const DocumentRoleSchema = /* @__PURE__ */ lazySchema(%s, () =>\n  z.enum([%s, %s, %s])\n); void z.enum([%s, %s, %s]);\n' \
+  "${dq}DocumentRoleSchema${dq}" "${dq}verification${dq}" "${dq}plan${dq}" "$planted_word" \
+  "${dq}verification${dq}" "${dq}plan${dq}" "$planted_word" >>"$work/planted-step/$schema_file"
+planted_step_lines+=("$schema_file:$(wc -l <"$work/planted-step/$schema_file")")
+readonly preset_file=packages/dispatch/web/src/features/issue-page/page-words.ts
+preset_end="$(statement_end_line "$preset_file" PRESET_ORDER)"
+[[ "$preset_end" =~ ^[1-9][0-9]*$ ]] ||
+  fail step "find where PRESET_ORDER's statement ends in $preset_file" "sed found '$preset_end'"
+mkdir -p "$(dirname -- "$work/planted-step/$preset_file")"
+sed "${preset_end}a\\
+  $planted_word," "$root/$preset_file" >"$work/planted-step/$preset_file"
+planted_step_lines+=("$preset_file:$((preset_end + 1))")
 for planted_step_path in "${planted_step_paths[@]}"; do
   [[ -f "$root/$planted_step_path" ]] ||
     fail step "read $planted_step_path to plant the step in" "the checkout holds no such file"
