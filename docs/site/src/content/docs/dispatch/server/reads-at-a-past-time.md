@@ -21,7 +21,7 @@ Events do not record design-gate lists, snooze deadlines, block tokens or embedd
 `pull_request_heads` keeps only the present state, so it cannot supply an issue's pull request at a cut.
 An ask's events do not give a complete history of its revision or part ids, so unchanged text cannot prove those values at a cut.
 The block index can be rewritten after a version is saved with no record of when, so it cannot date a check's version, digest or moved words.
-A reply's event carries the block that it quotes as it was then, but no event carries the blocks of a comment or message, so that block's text or removal state at a later cut cannot be reconstructed, unless the post was deleted.
+A reply's event carries the block that it quotes as it was then, but no event carries the blocks of a comment or message, so that block's text or removal state at a later cut cannot be reconstructed; the block of a deleted post reads removed with no text at every cut, even one before the delete.
 Stored markdown preserves typed-block ids, but not untyped-block identities or table row and cell ids; the historical block index can identify an untyped block only where it retains the version and the text is unique.
 An old document version stored without a token has no dated record from which to recover one.
 The review-hash fill appends no event and records no fill time, so a backfilled review's hash and source are unknown at a cut.

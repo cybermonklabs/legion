@@ -93,7 +93,7 @@ export function isExplicitOnlyScope(
  *  the sign-in act as its person on the routes a person's own credential reaches; `p0`, which
  *  lets it make work P0 as `DISPATCH_SCOPES` says; and `issue-create`, which lets it create issues
  *  within its existing project access when `DISPATCH_ISSUE_CREATE_SCOPE` is on. Either narrow
- *  scope may be requested without `person`. The consent page starts `p0` unticked, but a token that
+ *  scope may be requested without `person`. The consent page starts `p0` unticked, but a personal token that
  *  holds `approve` can grant it through the API without that page. `approve` is never among them, since it
  *  settles what only the person settles. The broker (`oauthwire.ConsentableScopes`), the clients
  *  and the machine-login page each read this list; `scripts/gen-go.ts` emits it as
@@ -804,7 +804,7 @@ export function everyBuildReadsSearch(request: object): boolean {
   );
 }
 
-/** The code of the `401` Dispatch itself answers a caller it cannot resolve to a person - no
+/** The code of the `401` Dispatch itself answers a caller with no bearer that it cannot resolve to a person - no
  *  session cookie, one it cannot read, one whose generation it has revoked, or a membership the
  *  sign-in issuer no longer confirms (`identity.WriteError`). A `401` without it may have come from
  *  something in front of Dispatch, an authenticating proxy among them, and says nothing about

@@ -37,7 +37,7 @@ Each of its transactions skips a deploy that another process has locked, so two 
 The settlement resumption stores each try in `doc_settlements_pending`, because the next pass can run in another process.
 It also settles a live, readable document that nobody opens, whether or not its issue is closed, because that document's last edits would otherwise stay unsettled.
 The comment-list warm-up starts after a random wait, to spread the work of processes that one deploy starts.
-The fill, the fold and the recount of the search coverage counts take one advisory lock in each transaction that writes counts, so that two processes take turns without a lease.
+The fold and the recount of the search coverage counts take one advisory lock in each transaction that writes counts, so that two processes take turns without a lease.
 At its start, a process moves the rows that wait in the outbox of the delivery change log, because a process that stopped between a commit and its own move leaves rows there.
 
 ## Embeddings and search
@@ -96,7 +96,7 @@ A message that is still past the next sequence after the good read it called for
 The daemon that a project's setting names can be redeployed into the store of the daemon that the setting named before, and its messages then carry the old store's id.
 The intake cannot tell them from messages of the old daemon, so a message that it drops for that id can still start a whole read that is owed, due and held by no message.
 
-A message on its project's runner whose changes PostgreSQL refuses with an error that no retry can change, such as one of SQLSTATE class 22 or 23, is not retried in place, because the refused data stays the same; the intake owes a project that it follows a whole read instead.
+A message on its project's runner whose changes PostgreSQL refuses with an error of SQLSTATE class 22 or 23 is not retried in place, because the refused data stays the same; the intake owes a project that it follows a whole read instead.
 One past `stateMaxWaiting` that is refused so is retried until its handling ends.
 When PostgreSQL refuses the record of a whole read, the intake records that read as failed and without its observations, so that a value that the database never takes does not hold the project's runner: the last good observations stand, but for the generations after a new run's boot, and the read stays owed.
 A project without a cursor row gets one before a writer works out what to store, so that the row's lock orders a whole read and a message that are handled at the same time.

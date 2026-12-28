@@ -398,14 +398,11 @@ var (
 	RouteChanged             = both("ROUTE_CHANGED", http.StatusConflict)
 	RouteInvalid             = both("ROUTE_INVALID", http.StatusBadRequest)
 	SearchCoverageFoldBehind = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable)
-	SearchCoverageNotFilled  = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout    = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
 	SearchBusy               = both("SEARCH_BUSY", http.StatusServiceUnavailable)
-
-	SearchItemsNotFilled = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
-	SearchTimeout        = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
-	SessionIDInput       = both("SESSION_ID_INPUT", http.StatusBadRequest)
-	SessionRequired      = both("SESSION_REQUIRED", http.StatusBadRequest)
+	SearchTimeout            = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
+	SessionIDInput           = both("SESSION_ID_INPUT", http.StatusBadRequest)
+	SessionRequired          = both("SESSION_REQUIRED", http.StatusBadRequest)
 
 	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)
 	ShuttingDown    = both("SHUTTING_DOWN", http.StatusServiceUnavailable)
@@ -598,7 +595,7 @@ var (
 	FileStoreUnconfigured = renamed("FILE_STORE_UNAVAILABLE", http.StatusServiceUnavailable, "FILE_STORE_UNCONFIGURED")
 
 	// DocSchema can often be repaired by uploading Markdown under the same document name. An upload
-	// that omits an open ask's block is refused; any other discards everything the Markdown omits and
+	// that omits an open ask's block is refused; one that Dispatch takes discards everything the Markdown omits and
 	// detaches every open comment and suggestion, even from text it keeps, so a person decides whether
 	// to replace the document.
 	DocSchema = both("DOC_SCHEMA", http.StatusConflict)

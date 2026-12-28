@@ -13,7 +13,7 @@ So the check states settler reads that head's record again once the batch commit
 a batch that changes nothing a reader serves marks nothing.
 These writes of the CI record and its lane need every open head read again with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`):
 a lane control that applies, since an activation or a suspension decides whether any head reads whole;
-`ci-lane serve` and `ci-lane legacy`, since they decide which record the readers use;
+`ci-lane serve` and `ci-lane legacy` where they change the mode, since they decide which record the readers use;
 a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
 and the intake's bind under its hold, before it applies a message, which covers a record write a build before made with no mark.
 After `envoy-dispatch ci-lane serve`, the results routes, the settler and the merge bot's gate read CI from this record instead of querying GitHub for check runs, suites or statuses,

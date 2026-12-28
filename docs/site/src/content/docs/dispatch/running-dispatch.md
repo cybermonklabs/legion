@@ -278,7 +278,7 @@ answers `503 SIGNIN_UNCONFIGURED`. Grant IAP access to the people who should rea
 well; Dispatch's own check stands behind IAP's.
 
 IAP signs a fresh assertion for every request, so Dispatch keeps no session for it, and Dispatch's logout signs nobody
-out of IAP. A person whom IAP or the domain stops admitting keeps their personal tokens and machine logins until those are revoked. A person's API request with no token and no valid assertion, or one for a person the domain does not admit, is
+out of IAP. A person whom IAP or the domain stops admitting keeps their personal tokens and machine logins until those expire or are revoked. A person's API request with no token and no valid assertion, or one for a person the domain does not admit, is
 answered `401 NO_IDENTITY`; one that finds IAP's key set unreadable is answered
 `503 SIGNIN_UNAVAILABLE`, and the next one after the keys can be read goes through. A write from a
 page of another origin is refused, as it is for a session cookie, since a browser sends IAP's own
@@ -505,10 +505,8 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass document-search-fill`, `pass session-titles-fill`, `pass issue-last-event-fill`,
-  `pass version-counts-fill` and `pass task-run-starts-fill` (these three while this build's receipt is missing),
-  `pass issue-sessions-fill` (while its progress row remains or its table is missing, with or
-  without a dashboard build), `pass decisions-phase-1` (while this build's receipt is missing),
+  `pass issue-last-event-fill`, `pass version-counts-fill`, `pass task-run-starts-fill` and
+  `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -630,7 +628,7 @@ A failed write of the record logs at ERROR and leaves the preceding attempt in `
 
 The delivery intakes also read GitHub, for each webhook event, and have no entry of their own: look
 at `delivery_reconcile`, which checks the same App's access and replays the merges, reopens and
-deploy runs that the intake saved for it. The server's log names the other deliveries that it gave up.
+deploy runs that the intake saved for it.
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
@@ -1111,8 +1109,8 @@ first; Dispatch checks the first for you.
   it is answering, and exits 1.
 - **Give every server the same embedder settings.** Each stored vector records the embedder that
   made it. All servers share one active embedder, which stays active while any live server is set up with
-  it. Only a server whose embedder is the active one embeds stored text, and it drops
-  the vectors another embedder made and embeds that text again. A server set up differently
+  it. Only a server whose embedder is the active one embeds stored text, and, once that embedder has
+  answered, it drops the vectors another embedder made and embeds that text again. A server set up differently
   embeds no stored text. A rollout that changes the
   settings settles once the last old server stops. For the same reason, a new model on Azure goes
   under a new deployment name: the name, not the model, tells the vectors apart.
@@ -1306,7 +1304,7 @@ Each pass rediscovers every distinct heap with an HNSW index from `pg_index`, th
 A partitioned parent holds no rows and has no frozen transaction ID of its own, and VACUUM skips another session's temporary table.
 It freezes only heaps with a transaction-ID age strictly greater than `autovacuum_freeze_max_age - 50000000`.
 It runs `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)` outside an explicit transaction.
-The login must own the table or the database, be a superuser, or, from PostgreSQL 17 on, have `MAINTAIN` on the table or be a member of `pg_maintain`.
+The login must own the table or have `MAINTAIN` on it.
 
 The direct per-pass connection comes from a copy of the store's connection configuration, names itself `dispatch-hnsw-freeze` and holds no shared request connection.
 Only the VACUUM has `lock_timeout=30s`, `statement_timeout=0` and `transaction_timeout=0`, so a role or database default cannot end a long freeze.
@@ -1400,12 +1398,11 @@ files and configuration that its servers will use:
    again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the `document_search` fill, the `session_titles` fill, the
-   `issue_last_event` fill, the `artifact_version_counts` fill, the `task_run_starts` fill, the `issue_sessions` fill, the
-   decisions step's first phase, the
-   parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
-   project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
-   outside the anchor artifact index, zero included. After the release passes, it builds the
+   release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
+   the readable task-run starts fill, the decisions step's first phase, the parent status repair
+   (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
+   dashboard assets' publication and pruning. It logs how many asks are outside the anchor
+   artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new servers, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
@@ -1420,8 +1417,7 @@ files and configuration that its servers will use:
    again, beside the boot repairs, so it reopens a listed issue that a server of the earlier list
    closed over an open one before that run; one closed after it waits for the next start or
    `migrate` run.
-   It waits for every prerequisite, the finished `issue_sessions` fill included even when its web
-   dist has no `index.html`, before it builds the application or starts the Legion facts
+   It waits for every prerequisite before it builds the application or starts the Legion facts
    consumer. To check the database prerequisites without starting a server, run
    `envoy-dispatch migrate wait` with the same image and configuration. It reads the
    prerequisites every two seconds without running them, exits 0 once they are complete, and
@@ -1442,11 +1438,35 @@ A failed build in a step-off server leaves its migration pending and does not pr
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
 Before rolling back to a release that builds them at startup, wait until all their migration versions are recorded.
 
+This version reads what ten one-time fills of earlier releases wrote as complete, and runs none of them.
+Before you upgrade an existing database, run this query on it.
+If it does not answer `0`, keep the database on `legion-envoy-v51.1.1`, or a later release that still runs the fills, until it does.
+A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
+A failed query, including one whose fill tables do not exist yet, does not confirm completion.
+If this version already runs on a database that an earlier release created, and the query answers above `0`, run a release that still runs the fills until it answers `0`, then return to this version.
+Restoring a backup taken before the fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking.
+
+```sql
+select (select count(*) from session_titles_backfill)
+     + (select count(*) from issue_sessions_fill)
+     + case when exists (select from document_search_backfill where done) then 0 else 1 end
+     + case when exists (select from embeddings_project_key_backfill where done) then 0 else 1 end
+     + case when exists (select from search_items_fill where done) then 0 else 1 end
+     + case when exists (select from issue_resolved_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_fields_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_order_fill where done) then 0 else 1 end
+     + case when exists (select from search_coverage_filled) then 0 else 1 end as unfinished;
+```
+
+Otherwise searches, issue lists, priorities, session names, the Legion board and Legion facts leave out or misreport the rows a fill had not reached.
+A database this version creates has no older rows and needs no fill, whatever the query answers.
+
+`migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with
+the step off only logs a warning for that count.
+
 What most of the release passes leave, and how some of them fail:
 
-- The `document_search` fill takes about 35 seconds on a production-shaped database, and a later
-  run reads its one progress row and stops. `migrate` also fails when it cannot count the asks
-  outside `asks_anchor_artifact_id`; a start with the step off only logs a warning for that count.
 - The `issue_last_event` fill writes the row of each issue whose events were stored before the
   table's triggers; `changed_after=` would miss such an issue without its row. It reads the event
   log once, 20,000 events at a time, and locks at most 100 issues at a time, only to write their
@@ -1458,9 +1478,10 @@ What most of the release passes leave, and how some of them fail:
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
   `release_pass_receipts` for this build, as the decisions step's first phase does.
-- The `issue_sessions` fill commits batches of up to 5,000 events, keeps its cursor in
-  `issue_sessions_fill` and deletes that row after its last batch. The Legion facts consumer and
-  the Legion board read the table, so neither starts before the fill ends.
+- The readable task-run starts fill records, for each plan task in a stored document version,
+  the first version of its current run in `artifact_version_forms.task_run_starts`.
+  It defers unreadable versions and records a `task-run-starts-fill` receipt in
+  `release_pass_receipts` for this build, including when nothing was owed.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
@@ -1530,10 +1551,9 @@ Each transactional migration also runs under a five-minute statement timeout, wh
 with `SET LOCAL statement_timeout`. A concurrent index build runs with no statement timeout, and a
 migration that declares one for a build is refused; a migration that itself drops an index concurrently runs under its declared bound (`-- pgmigrate:statement-timeout`), or under [`IndexBuildStatementTimeout`](/legion/dispatch/reference/limits/) where it declares none. A migration that exceeds its timeout fails
 that run.
-Dispatch repairs rows it already holds in release passes or leased background jobs.
 
 Migration `20261224031500_role_statement_timeout` gives the server's database role a default `statement_timeout` of 30 seconds.
-A rollback of the image leaves the default.
+A rollback of the image leaves the default; after such a rollback, to undo it, run the migration's `.down.sql` by hand, as that role in that database.
 
 Every server starts four background repairs, and a step-on server a fifth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs

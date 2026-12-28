@@ -1152,8 +1152,8 @@ the key its caller gives (`docEdit` and a project's upload take one, and an empt
 nothing: [`docs/write-answers.md`](docs/write-answers.md)), and sends it on every attempt: the
 write's own attempts, the re-send after `401 BROKER_TOKEN_NOT_ACTIVE`, and each retry after an old
 build's answer of no route.
-So Dispatch makes the write at most once however many attempts reach it and
-answers a repeat of a run that made it without making it again
+So Dispatch makes the write at most once however many attempts of one login reach it within 24
+hours and answers a repeat without making it again
 ([Keyed writes](../../docs/site/src/content/docs/dispatch/server/keyed-writes.md#keyed-writes) says with what).
 A `GET`, `PUT`, `DELETE` or the read-only `deliveryRank` and `deliveryRankAcross` POSTs carry none, the `DELETE` of
 `deleteComment` and `deleteMessage` included, and each is sent
@@ -2409,7 +2409,7 @@ naming it, unless no host is found and the command also runs with no host (above
 directory's `title` file, names the session on what it writes. It resolves Dispatch from the
 envoy.json its session's plugin chose (above): with Dispatch off, a call that is no local dry run prints `dispatch: <notice>` for
 nothing configuring it or a file turning it off, and `dispatch: dispatch config: <error>` for what
-could not be read or used, each exiting 2. `DISPATCH_HOST` unset with `CLAUDE_CODE_CHILD_SESSION=1` is host `claude`, unless the shell is Codex's (`commandHost`);
+could not be read or used, each exiting 2. `DISPATCH_HOST` unset with `CLAUDE_CODE_CHILD_SESSION=1` is host `claude`, unless the shell is Codex's, which its ancestors tell on Linux alone (`commandHost`);
 with `CODEX_THREAD_ID` alone it is host `codex`. stdout carries what
 the model reads: the result, one `- picture: <path>` line per image (written under the session
 directory; with no host, the line above in their place), the follow notice the first time a call

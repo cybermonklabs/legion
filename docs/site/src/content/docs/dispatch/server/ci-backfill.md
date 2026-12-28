@@ -21,7 +21,7 @@ Run it:
 
 Run one backfill at a time, and start none within 60 minutes of the previous run's last call, which its last line names (`last call`).
 
-The command refuses to start, full or `--statuses-only`, before the CI lane's first activation, while the lane is suspended, and until the database's clock is more than 10 minutes past the latest activation's time ([CI lane](/legion/dispatch/server/ci-lane/)).
+The command refuses to start, full or `--statuses-only`, before the CI lane's first activation, while the lane is suspended, and until the database's clock is more than 10 minutes past the latest activation's time ([CI lane](/legion/dispatch/server/ci-lane/)), so its listing includes the heads pushed within the activation's 5-minute margin.
 It exits 2 and names the time after which it starts.
 
 ## Starting a run
@@ -74,7 +74,7 @@ Choose the hours in which the installations' own steady use is lowest, so the re
 
 `--steady-hour <owner>=<core_used>` is required once for each installation whose heads the run reads.
 Its value is the largest `core_used` of the installation's last rate reading before each reset, among those whose reset falls between the window's start and 60 minutes after its end, on any of the 7 latest days on which no backfill ran.
-Read those readings in Cloud Logging (on AWS, in the service's CloudWatch log group), over those days, with this query:
+Read those readings in Cloud Logging, over those days, with this query:
 
 ```
 jsonPayload.msg="github_rate_reading" AND jsonPayload.program="dispatch" AND jsonPayload.owner="<owner>" AND jsonPayload.before_reset=true

@@ -44,8 +44,38 @@ Summarizing indexes such as BRIN are exempt from that indexed-column restriction
 A comment or document meaning arm would have to scan its kind's vectors because no vector index that an arm may read holds either kind.
 At production scale, a scan of every project's vectors alone exceeds `api.SearchStatementBound`.
 
-To make the next boot's fill of `search_items` read every item again, run `update search_items_fill set kind = '', id = '', done = false, completed_at = null`; where that row is missing, insert it again with `done` false.
-Until that fill ends, a process that has not yet read it done refuses every search of the present.
+**Rebuilding the search table.**
+
+Keep a Dispatch server running while the queue worker rebuilds the rows.
+Run the following with `psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1`.
+The recipe disables this session's statement timeout so the whole-source insert is not cut short by the server role's 30-second default.
+It queues every current source item, including an item whose `search_items` row is missing, and every existing search row so the worker also removes rows whose source is gone.
+The worker reads current source rows when it drains each batch; do not truncate `search_items` or reset a retired fill marker.
+
+```sql
+set statement_timeout = 0;
+
+insert into search_items_queue (kind, item_id)
+select 'issue', key from issues
+union
+select 'document', id::text from artifacts where kind = 'doc' and project_key is not null
+union
+select 'comment', id::text from comments
+union
+select 'ask', id::text from asks
+union
+select 'message', id::text from messages where issue_key is not null
+union
+select kind, id from search_items;
+```
+
+The rebuild runs in the worker's ordinary batches while searches remain available.
+Search can omit an item whose row is missing until its batch finishes.
+The new text of an edit can wait behind the rows queued before it.
+Repeat `select count(*) from search_items_queue;` until the queue is empty, then search for the item again.
+On a database receiving writes, new queue entries can arrive during that wait.
+The recipe rebuilds `search_items` from its sources; it does not repair a missing `document_search` row or another source projection.
+
 A `bm25` index's score is a float4, which before `pg_textsearch` 1.6.0 is computed, for a row still in the index's memtable, from the exact document length, where a text score and a spilled row use a fieldnorm-rounded length, which is exact for each length through 40 tokens:
 with an average length of 300 the two differ, for a word that the text holds once, by about 1.3% at 95 tokens and 6% at 2,500 tokens, so before 1.6.0 a spill can move a row's rank without an edit.
 Do not replace a missing search index with an unrestricted scan: reading a kind's newest rows can exceed the search bound at production scale.
@@ -53,7 +83,6 @@ The search indexes of `search_items` build outside migrations because a producti
 Under load the background build can take over an hour, 3.6 to 5 times its idle-host time.
 pg_textsearch 1.5.1 holds interrupts during its serial heap scan, so a cancel or a terminate takes effect only after the scan and the segment writing and compaction that follow it.
 A pod stopped during that scan can leave its backend finishing the index build.
-The search-items fill starts a pass and each kind at one item because it has not measured those items' cost yet, and a worker batch waits behind its lock.
 
 pg_textsearch 1.5.1 applies narrowing tests after its ranked scan, so a small project's search can walk postings from other projects before enough rows pass.
 Per-kind indexes avoid walking other kinds' postings; an index over every kind is faster once the searched projects that the caller can read hold more than a small share of the rows (`searchBM25WideShare`).
@@ -112,6 +141,7 @@ The queue's two loops each take a connection mark of their own (`poolguard.ForCo
 Counts run even without an embedder because counted writes do not depend on embedding being configured.
 Coverage deltas avoid making every write contend on the same counter row.
 The recount checks source rows to include writes made with triggers disabled or under `session_replication_role = replica`; window kinds are counted from their embedding rows, not rebuilt from owners.
+After such writes, the report can count too many or too few items until the next recount ends.
 A change to the window recount's index predicates or regex form requires rebuilding the matching indexes.
 Group window classes by kind position rather than kind so grouping cannot use the order of a kind index.
 The report names unindexed kinds separately so a reader does not mistake them for covered kinds with nothing left to embed.
@@ -135,7 +165,6 @@ A missed hold-release notification costs a process that waits for the fill's hol
 The keyword-history fill's lease-pool reservations keep a batch from waiting behind requests and its hold renewal from waiting behind a batch.
 
 Coverage fold and recount take one transaction-scoped lock so a fold cannot add deltas to a base the recount is replacing.
-The counts' final fill marker commits with the last group's count so an interrupted fill cannot advertise complete counts.
 Keep the coverage bitmap budget large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
 Coverage repair takes no pass lease because the two configurations in a rolling release must each run their own repair rather than let the older process stand in for the newer one.
 
@@ -168,7 +197,7 @@ The past-time keyword statement for comments and documents alone inlines `q` too
 In a search of the present, a walk of a vector index that ends short of its limit while more rows match is replaced by an exact sort, so that it never gives fewer candidates than an exact read.
 Its window arms look up each owner by primary key, so that the join does not compare every window with every owner.
 Measure a ranking or latency change on a copy of the production corpus, in a `builds` Job as the evaluation account, with `scripts/search-measure/copy_run.py` ([The copy run](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md#the-copy-run)).
-On a copy of a production export `search_items` is empty and its fill is recorded as done, so the keyword half measures nothing there.
+On a copy of a production export `search_items` is empty, so the keyword half measures nothing there.
 The API test's synthetic corpus does not measure production scale.
 
 ### Ranking without pg_textsearch
@@ -195,14 +224,14 @@ A database that ranks with the built-in text search moves to BM25 once its serve
    Where the server refuses the extension for another reason, such as a lock timeout, the boot's line `dispatch: keyword search ranks with PostgreSQL's built-in text search` gives the refusal as its `reason`: mend that, then restart Dispatch again.
 
 3. Wait for `dispatch: keyword search ranks with BM25`, or for `dispatch: this process ranks with BM25 now`, whose move the next boot ends.
-   Once the `search_items` fill is done and until every search index is built, a restarted process answers a search of the present that has words to rank from the built-in read, and the answer carries `degraded: indexes_building`, or the mark that its meaning half already set.
+   Until every search index is built, a restarted process answers a search of the present that has words to rank from the built-in read, and the answer carries `degraded: indexes_building`, or the mark that its meaning half already set.
 
 With `pg_textsearch` below 1.7.0, a database that moved with items in it needs one [repack of `search_items`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#repacking-search_items-after-a-bm25-index-build) once its indexes are built.
 
 To stop using BM25, stop Dispatch and run `DROP EXTENSION pg_textsearch CASCADE` in every database of the server that holds the extension, while the server still loads the library; where it no longer does, load it again first.
 Then take the library out of `shared_preload_libraries`, or on Cloud SQL set `cloudsql.enable_pg_textsearch` to `off`, restart the server and start Dispatch.
-After the drop, do not roll back to a build from before the built-in ranking.
 On an instance that `gcp:Dispatch` made, that lasts only until the component's next apply of the instance, which sets the flag to `on` again.
+After the drop, do not roll back to a build from before the built-in ranking.
 
 ### Search records
 
