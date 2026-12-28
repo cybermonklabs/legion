@@ -1,0 +1,30 @@
+kind: Fixed
+body: |-
+  A CI repair read whose process stopped after GitHub answered no longer costs a second GitHub
+  read of the object once the claim's 30-minute lease lapses. The read now stores the answer to
+  publish in the new table `ci_repair_outbox`, in the transaction that ends the claim's lease, and
+  only then publishes it. Each pass publishes the answers still stored, under the message ids they
+  were stored with, which the notification stream's 72-hour duplicate window keeps to one copy, and
+  logs `dispatch ci loss recovery: published a stored answer`. Where a stored answer's publish
+  fails, its subject's stored answers wait 5 minutes, doubled for each failure up to an hour, while
+  the pass publishes the other subjects' answers, those that never failed first; one that does not
+  decode is set aside with an ERROR line. A stored answer older than 71 hours, or stored by a pass
+  of an earlier notification stream incarnation, is deleted, not published, and its claim gets back
+  a lease from when it was stored; one of another copy stream incarnation is deleted and its claim
+  released. An answer GitHub gave with a server error is stored and published, but its claim keeps
+  its lease, so the object is read again once the lease lapses. The row of a published answer stays
+  while its claim does, and a pass releases a claim whose answer is lost: one with no row whose
+  answer the notification stream does not hold, at the first pass that finds it, and one whose
+  published answer the CI intake has not taken and the stream no longer holds, at the first look
+  after the loss, every 30 minutes. Each look reads at most 1,000 messages for 10 seconds a pass,
+  and the looks start only in the first quarter of a pass. The repair pass, which
+  runs under the delivery-reconcile lease, no longer waits for a NATS connection that is down: its
+  NATS calls fail at once, its reads end at the first that lost the connection, and the pass fails
+  with that error, so the rest of the reconcile goes on; a later pass publishes the answers it
+  stored (from INFRA-8447). Rolling back past this release, stop its processes first, then run the
+  migration's down file: it takes the table's lock, gives the claim of each stored answer whose
+  message the intake did not apply or park back its lease, so the release before reads that object
+  again where the stream holds no answer, and drops the table.
+time: 2026-12-28T08:05:00Z
+custom:
+  Issue: INFRA-3663

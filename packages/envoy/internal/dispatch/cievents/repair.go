@@ -1,3 +1,4 @@
+//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package cievents
 
 import (
@@ -8,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -83,12 +85,21 @@ type RepairStep struct {
 	staleHolds staleHolds
 	// searches is where each lapsed claim's answer search goes on in the next pass (searchStoredAnswer).
 	searches map[answerSearchKey]answerSearch
+	// answerLooks is where each answered claim's answer search goes on in the next pass
+	// (checkAnsweredClaims).
+	answerLooks map[answerSearchKey]answerSearch
 	// stopAfterStore, set by a test alone, is asked after the broker stored a read's answer: where it
 	// answers true, the read ends there and does nothing more, as a process that stops then would.
 	stopAfterStore func() bool
 	// turnTaken, set by a test alone, runs in each installation's permit when a request past the first
 	// CIRepairReadWorkers has waited its turn, before the check of the recorded holds.
 	turnTaken func()
+	// stopBeforePublish, set by a test alone, is asked after a read's answer is stored in
+	// ci_repair_outbox and before its publish: where it answers true, the read ends there.
+	stopBeforePublish func() bool
+	// publishRefused, set by a test alone, is asked before each publish of stored answers on a
+	// subject: an error it answers stands for the broker refusing that publish.
+	publishRefused func(subject string) error
 }
 
 func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, logger *slog.Logger) *RepairStep {
@@ -177,6 +188,11 @@ func (s *RepairStep) log() *slog.Logger {
 // the pass records and logs, for each installation, the objects it still owes and how long they
 // take to read at its allowance (RegisterMetrics), within 10 seconds of the reads; at an allowance
 // of 0, how long from the window's reset at CIRepairReadsPerPass a pass.
+//
+// The pass runs under the delivery-reconcile lease, so none of its NATS calls waits for a
+// connection that is down (bus.WithLockHeld): each fails at once, and the pass's reads end at the
+// first read that lost the connection, which fails the pass. An answer such a read stored is
+// published by a later pass (publishOutbox).
 func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	if s == nil || s.Pool == nil || s.Publisher == nil {
 		return
@@ -184,6 +200,17 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	start := time.Now()
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	ctx = bus.WithLockHeld(ctx)
+	if err := s.checkAnsweredClaims(ctx); err != nil {
+		s.log().Error("dispatch ci loss recovery: check answered claims", "error", err)
+	}
+	notifications, err := s.publishOutbox(ctx)
+	if err != nil {
+		s.log().Error("dispatch ci loss recovery: publish stored answers", "error", err)
+	}
+	if notifications != 0 {
+		ctx = withNotificationEpoch(ctx, notifications)
+	}
 	if err := s.releaseLapsedClaims(ctx); err != nil {
 		s.log().Error("dispatch ci loss recovery: release lapsed claims", "error", err)
 	}
