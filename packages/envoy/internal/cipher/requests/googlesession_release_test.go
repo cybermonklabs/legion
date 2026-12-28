@@ -7,19 +7,24 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // Controls: use the request's session label, accept a VM with no signed actor,
@@ -158,6 +163,93 @@ func TestGoogleSessionCreateAndRelease(t *testing.T) {
 				if err != nil || approved.GrantID == "" {
 					t.Fatalf("the owner's approval returned grant %q with error %v, want the verified VM's grant", approved.GrantID, err)
 				}
+			}
+		})
+	}
+}
+
+// A session can keep its name and its grants when it moves from a VM into its person's pod, but the pod
+// proves no service. Controls: sign for the runtime that the grant was made on, and the pod gets an
+// assertion; admit the pod by the VM's service, and the first row's grant stays live.
+func TestAGoogleSessionGrantThatMovesToItsPersonsPodSignsNothingThere(t *testing.T) {
+	t.Parallel()
+	const (
+		name       = "GOOGLE_TEST_SESSION"
+		account    = "fleet@acme-dev.iam.gserviceaccount.com"
+		roster     = "engineering@example.com"
+		centralURL = "https://central.issuer.example"
+		session    = "019a0000-0000-7000-8000-0000000000aa"
+	)
+	for _, row := range []struct {
+		name, requesters string
+		want             error
+		ended            bool
+	}{
+		{"the list names the service alone", fixtureService, errRequesterNotListed, true},
+		{"the list names the person too", fixtureOperator + " " + fixtureService, secrets.ErrMintRefused, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			m, _, _ := newPersonPodFixture(t)
+			m.Issuers = []oidc.NamedIssuer{{Name: "central", URL: centralURL}}
+			directory := groupstest.New()
+			directory.Set(roster, fixtureOperator)
+			m.Persons.Persons = &podperson.Persons{
+				Issuer: "central", Rosters: map[string]string{"engineering": roster}, Domain: "example.com", Groups: directory,
+			}
+			registry := registryOf(t, nil, []google.GoogleEntry{{Account: account, Service: fixtureService}})
+			m.Subjects, m.Exchange = registry, registry.Policy()
+
+			secret := policytest.TypeSecret(name, policy.OwnerShared, policy.TierAgent, policy.TypeGoogleSession,
+				strings.Replace(policytest.TypeValue(policy.TypeGoogleSession), `"fleet"`, `"`+fixtureService+`"`, 1))
+			secret.Tags[policy.TagRequesters] = row.requesters
+			retag(t, m, secret)
+			key, err := rsa.GenerateKey(rand.Reader, 2048)
+			if err != nil {
+				t.Fatal(err)
+			}
+			kms := kmssigntest.Start(t)
+			kms.AddVersion(policytest.FixtureGoogleSessionKeyVersion, key)
+			minter := secrets.GoogleSession{
+				Signers: kms.Client(), PersonDomain: "example.com",
+				KeyVersions: map[string]string{name: policytest.FixtureGoogleSessionKeyVersion},
+			}
+			m.Minters = map[string]TypeMinter{policy.TypeGoogleSession: {Mint: minter.Mint, Metadata: minter.Metadata}}
+
+			vm, vmKey := insertEnrollment(t, m.Store, "session", "vm-runtime", new(fixtureOperator), new(fixtureService), nil)
+			if _, err := m.Store.Pool.Exec(ctx, `update launcher_credentials set subject=$2, host='acme-dev/us-central1-a/example-box'
+				where id = (select launcher_credential_id from enrollments where id=$1)`, vm, google.PersonSubject(fixtureOperator, account, "key")); err != nil {
+				t.Fatal(err)
+			}
+			personsPod := personPod{person: fixtureOperator, service: podperson.LoginService, account: "system:serviceaccount:engineering:agent-session"}
+			pod, _ := personsPod.enrollAs(t, m.Store, "verified-pod-uid", centralURL)
+			for _, id := range []string{vm, pod} {
+				if _, err := m.Store.Pool.Exec(ctx, `update enrollments set session_id=$2, carry_principal=$3 where id=$1`,
+					id, session, exchange.PersonPrincipal(fixtureOperator)); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			request, err := m.Create(ctx, fixturePrincipal(t, m, vm), signRequestFor(t, m, vmKey, 300, name), "")
+			if err != nil || request.GrantID == nil {
+				t.Fatalf("Create on the VM returned state %s and error %v, want granted", request.State, err)
+			}
+			if released, err := m.Values(ctx, *request.GrantID, vm, ReleaseCall{}); err != nil || released.Values[name] == "" || len(kms.Asked()) != 1 {
+				t.Fatalf("release on the VM returned error %v, with %d signatures, want one signed assertion", err, len(kms.Asked()))
+			}
+
+			moveSession(t, m, vm, pod)
+			released, err := m.Values(ctx, *request.GrantID, pod, ReleaseCall{})
+			if !errors.Is(err, row.want) || released.Values != nil || len(kms.Asked()) != 1 {
+				t.Fatalf("release in the person's pod returned error %v and values %t, with %d total signatures, want %v and the VM's one signature",
+					err, released.Values != nil, len(kms.Asked()), row.want)
+			}
+			var ended bool
+			if err := m.Store.Pool.QueryRow(ctx, `select revoked_at is not null from grants where id=$1`, *request.GrantID).Scan(&ended); err != nil {
+				t.Fatal(err)
+			}
+			if ended != row.ended {
+				t.Fatalf("the grant ended = %t, want %t", ended, row.ended)
 			}
 		})
 	}
