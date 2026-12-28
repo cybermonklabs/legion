@@ -20,7 +20,8 @@ import (
 )
 
 func TestRecordRevisionsMoveWithEachWriteOfAHeadsRecords(t *testing.T) {
-	url := testnats.URL(t)
+	t.Parallel()
+	url := serverURL(t)
 	s := openStore(t, bustest.Connect(t, url))
 	ctx := context.Background()
 	revisions := NewRecordRevisions(bustest.Client(t, url), clock.Real())
@@ -164,7 +165,8 @@ func TestRecordRevisionsMoveWithEachWriteOfAHeadsRecords(t *testing.T) {
 // one after them, answer one version for the same records, as two Dispatch processes must for the
 // merge window to judge an input no write changed once (merge_window_passes.completed).
 func TestRecordRevisionsOfTwoWatchesOfOneBucketAgree(t *testing.T) {
-	url := testnats.URL(t)
+	t.Parallel()
+	url := serverURL(t)
 	conn := bustest.Connect(t, url)
 	s := openStore(t, conn)
 	ctx := context.Background()
@@ -214,7 +216,8 @@ func TestRecordRevisionsOfTwoWatchesOfOneBucketAgree(t *testing.T) {
 // reconnect in place, while the reader can still fold under the MaxAge it read before, no fence
 // around its read stands; then a fence stands around the read of both records.
 func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testing.T) {
-	url := testnats.URL(t)
+	t.Parallel()
+	url := serverURL(t)
 	conn := bustest.Connect(t, url)
 	s := openStore(t, conn)
 	client := bustest.Client(t, url)
@@ -470,7 +473,8 @@ func setMaxAge(t *testing.T, conn *natsgo.Conn, maxAge time.Duration) {
 // began on the new bucket, not its version of the old one, though the record's revision is 1 in
 // both.
 func TestRecordRevisionsStartOverOnABucketRecreatedWithNoConnectionEvent(t *testing.T) {
-	url := testnats.URL(t)
+	t.Parallel()
+	url := serverURL(t)
 	conn := testnats.Connect(t, url)
 	key := RevisionKey(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 	putFirst(t, ciBucketOn(t, conn), key)
@@ -519,7 +523,8 @@ func TestRecordRevisionsStartOverOnABucketRecreatedWithNoConnectionEvent(t *test
 // the bucket again, and then watched at a later generation with the same version, since no record
 // changed.
 func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
-	url := testnats.URL(t)
+	t.Parallel()
+	url := serverURL(t)
 	key := RevisionKey(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 	putFirst(t, ciBucketOn(t, testnats.Connect(t, url)), key)
 	client := bustest.Client(t, url)
