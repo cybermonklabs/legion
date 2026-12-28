@@ -75,12 +75,10 @@ type appMergeStates struct {
 }
 
 // pendingRepair is the call a repository's next try sends in place of its query, after the refusal
-// it answers: an installation lookup, or a new token (remint). A repair older than recheckQuiet
-// answers no try: the repository's reads stopped, and its next read starts with a query.
+// it answers: an installation lookup, or a new token (remint).
 type pendingRepair struct {
 	remint, notFound bool
 	refusal          error
-	at               time.Time
 }
 
 func newAppMergeStates(client *githubapp.Client) *appMergeStates {
@@ -96,7 +94,7 @@ func (g *appMergeStates) MergeStates(ctx context.Context, owner, repo string, nu
 	repair, repairing := g.repairs[name]
 	delete(g.repairs, name)
 	g.mu.Unlock()
-	if repairing && time.Since(repair.at) < recheckQuiet {
+	if repairing {
 		return nil, g.repair(ctx, owner, repo, repair)
 	}
 	fresh := mergestate.FreshToken(ctx)
@@ -129,7 +127,7 @@ func (g *appMergeStates) MergeStates(ctx context.Context, owner, repo string, nu
 			return nil, g.recheck(owner, repo, err, status == http.StatusNotFound)
 		case http.StatusUnauthorized:
 			g.mu.Lock()
-			g.repairs[name] = pendingRepair{remint: true, refusal: err, at: time.Now()}
+			g.repairs[name] = pendingRepair{remint: true, refusal: err}
 			g.mu.Unlock()
 		}
 		return nil, err
@@ -160,7 +158,7 @@ func (g *appMergeStates) recheck(owner, repo string, err error, notFound bool) e
 	}
 	if !quiet {
 		delete(g.refusals, name)
-		g.repairs[name] = pendingRepair{notFound: notFound, refusal: err, at: time.Now()}
+		g.repairs[name] = pendingRepair{notFound: notFound, refusal: err}
 	}
 	return err
 }
@@ -196,7 +194,7 @@ func (g *appMergeStates) repair(ctx context.Context, owner, repo string, repair 
 	if repair.notFound && lookupErr == nil {
 		// The installation sees the repository, so a cached token minted before the repository was
 		// added to it may be why the query found none: the next try mints a new one.
-		g.repairs[name] = pendingRepair{remint: true, refusal: repair.refusal, at: time.Now()}
+		g.repairs[name] = pendingRepair{remint: true, refusal: repair.refusal}
 	}
 	g.mu.Unlock()
 	return fmt.Errorf("looked the installation up for the next try: %w", repair.refusal)

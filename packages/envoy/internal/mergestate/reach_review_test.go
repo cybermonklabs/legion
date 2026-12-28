@@ -134,7 +134,7 @@ func TestStaleTopicListingLeavesANewerCanonicalWait(t *testing.T) {
 // names a repository by its former name finds no installed repository and waits. The rename event
 // that names the former name ends the wait, and the topic resolves under the repository's current
 // name with one listing, no retries spent on the former name; its subscription keeps the resolved
-// record read.
+// record read, and the event's redelivery lists nothing more.
 func TestRenameOfATopicsRepositoryResolvesItUnderTheNewName(t *testing.T) {
 	topic := PullRequest{Owner: "acme", Repo: "old", Number: "5", TopicOnly: true}
 	current := PullRequest{Owner: "acme", Repo: "new", Number: "5"}
@@ -164,5 +164,13 @@ func TestRenameOfATopicsRepositoryResolvesItUnderTheNewName(t *testing.T) {
 	if record, _ = readRecord(t, bucket, current); record.InterestUntil <= ms(now) {
 		t.Fatalf("10 minutes after the resolution the record of %s/%s#%s holds interest until %d (now %d); want the subscription under the former name to keep it read",
 			current.Owner, current.Repo, current.Number, record.InterestUntil, ms(now))
+	}
+	listings = acme.listings
+	if err := listener.Observe(context.Background(), "repository", renamed); err != nil {
+		t.Fatal(err)
+	}
+	passesFor(t, listener, reader, &now, 5*time.Minute)
+	if got := acme.listings - listings; got != 0 {
+		t.Fatalf("the rename's redelivery made the reader list the repositories %d times; want none, the topic already resolves under the current name", got)
 	}
 }
