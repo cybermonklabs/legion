@@ -563,7 +563,9 @@ const STORED_KIND_WORDS: Readonly<Record<Artifact["kind"], string>> = {
  * request and builds no client, and the server's own cap decides, so a deployment with a larger one
  * still takes the file. Where the read fails, or its answer names no cap (a server older than the
  * route answers `404 NO_ROUTE`, one older than the cap answers without it), there is no refusal
- * here, and the upload goes for the server to judge. The call and its dry run both ask this.
+ * here, and the upload goes for the server to judge. So `client` asks once, with no wait for a
+ * route a rollout has not reached yet: the wait would change no outcome. The call and its dry run
+ * both ask this.
  */
 async function fileCapRefusal(
   client: () => DispatchClient,
@@ -620,7 +622,7 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
   // Before the read of the held name: no name takes a file past the server's cap, and the server
   // refuses such an upload for its size before it reads anything else of it.
   if (file !== undefined && documentBytes === undefined) {
-    const refusal = await fileCapRefusal(() => client, file);
+    const refusal = await fileCapRefusal(() => newClient({ retryNoRoute: false }), file);
     if (refusal !== undefined) throw refusal;
   }
   const held =
