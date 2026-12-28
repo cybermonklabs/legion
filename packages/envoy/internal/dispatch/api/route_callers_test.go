@@ -76,10 +76,10 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 
 func ruleText(rule callerRule) string {
 	text := rule.Kind.String()
-	if scopes := rule.scopes(); len(scopes) > 0 {
+	if scopes := callerRuleScopes(rule); len(scopes) > 0 {
 		text += " (scopes " + strings.Join(scopes, ", ") + ")"
 	}
-	if code := rule.refusalCode(); !code.IsZero() {
+	if code := callerRuleRefusalCode(rule); !code.IsZero() {
 		text += " (refuses " + strconv.Itoa(code.Status()) + " " + code.Name() + ")"
 	}
 	return text
@@ -204,9 +204,9 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 func TestEveryKindStatesTheFactsTheRouterReadsOfIt(t *testing.T) {
 	t.Parallel()
 	declared := 0
-	for kind := callerUndeclared + 1; kind.facts().name != ""; kind++ {
+	for kind := callerUndeclared + 1; callerKindFactsOf(kind).name != ""; kind++ {
 		declared++
-		if lack := kind.facts().lacks(); lack != "" {
+		if lack := callerKindFactsOf(kind).lacks(); lack != "" {
 			t.Errorf("%s %s", kind, lack)
 		}
 	}
@@ -711,7 +711,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					if c.dpop {
 						request.Header.Set("Authorization", "DPoP presented")
 					}
-					if keyedMethod(route) && !(route.Caller.Kind.facts().ownSession && !route.decoded()) {
+					if keyedMethod(route) && !(callerKindFactsOf(route.Caller.Kind).ownSession && !route.decoded()) {
 						request.Header.Set(contracts.IdempotencyKeyHeader, callerCaseKey)
 					}
 					for name, value := range c.path {
@@ -733,7 +733,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 				request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, c.caller))
 				response := httptest.NewRecorder()
 				withAPIVersion(route.Version, gate)(response, request)
-				scoped := c.caller.err == nil && !slices.ContainsFunc(route.Caller.scopes(), func(scope string) bool {
+				scoped := c.caller.err == nil && !slices.ContainsFunc(callerRuleScopes(route.Caller), func(scope string) bool {
 					return !c.caller.actor.Credential.Holds(scope)
 				})
 				inHandlersPlace := scoped && !c.admitted && c.refusal != apicode.SessionScope
@@ -753,7 +753,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 						t.Errorf("callerRuleAdmits answers %t of a caller the gate answered %d %s", admits, response.Code, response.Body.String())
 					}
 					holdsPerson := c.caller.actor.Credential.Holds(model.ScopePerson)
-					if own := route.Caller.refusalCode(); !admits && !own.IsZero() && c.refusal == own && lateRefusal != route.Caller.refusalIsLate(holdsPerson) {
+					if own := callerRuleRefusalCode(route.Caller); !admits && !own.IsZero() && c.refusal == own && lateRefusal != refusalIsLate(route.Caller, holdsPerson) {
 						t.Errorf("callerRuleAdmits answers late %t of the rule's own refusal, and refusalIsLate(%t) answers %t", lateRefusal, holdsPerson, !lateRefusal)
 					}
 				}
@@ -803,7 +803,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.Actor, human bool) (admits, late bool) {
 	admitted := resolvedCaller{actor: actor, human: human}
 	r = r.WithContext(context.WithValue(context.WithValue(r.Context(), resolvedCallerKey{}, admitted), admittedCallerKey{}, admitted))
-	facts := route.Caller.Kind.facts()
+	facts := callerKindFactsOf(route.Caller.Kind)
 	if gate := facts.socketGate; gate != nil {
 		gate(s, func(http.ResponseWriter, *http.Request) { admits = true })(httptest.NewRecorder(), r)
 		return admits, false
@@ -824,7 +824,7 @@ func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.A
 	return admits, early && !admits
 }
 
-func (rule callerRule) refusalIsLate(holdsPerson bool) bool {
-	facts := rule.Kind.facts()
+func refusalIsLate(rule callerRule, holdsPerson bool) bool {
+	facts := callerKindFactsOf(rule.Kind)
 	return (facts.lateRefuses != nil || facts.lateGate != nil) && (facts.refuses == nil || !holdsPerson)
 }

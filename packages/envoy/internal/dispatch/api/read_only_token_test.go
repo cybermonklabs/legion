@@ -77,7 +77,7 @@ func notTheGatesRefusal(response *httptest.ResponseRecorder, code, cut string) s
 }
 
 func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route apiRoute) string {
-	code, _ := renderCode(route.Version, route.Caller.refusalCode(), 0)
+	code, _ := renderCode(route.Version, callerRuleRefusalCode(route.Caller), 0)
 	return notTheGatesRefusal(response, code, "")
 }
 
@@ -187,7 +187,7 @@ func readOnlyAnswer(route apiRoute, token readOnlyWalkToken) string {
 			return contracts.DispatchReadOnlyToken
 		}
 	}
-	for _, scope := range route.Caller.scopes() {
+	for _, scope := range callerRuleScopes(route.Caller) {
 		if !token.credential.Holds(scope) {
 			return readWalkScopeCode
 		}
@@ -308,7 +308,7 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 				}
 				if why := notTheCallerRulesRefusal(response, route); why != "" {
 					t.Errorf("%s: %s %s, want its caller rule's 403 %s with no challenge",
-						token.name, name, why, route.Caller.refusalCode())
+						token.name, name, why, callerRuleRefusalCode(route.Caller))
 				}
 			case readWalkNoSession:
 				if refusal := gateRefusalOf(response); ran != 0 || response.Code != http.StatusBadRequest || refusal.Code != apicode.ActorKind.Name() {

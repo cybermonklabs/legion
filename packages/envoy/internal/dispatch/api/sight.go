@@ -15,44 +15,55 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type SightClass int
+// SightClass is routing.SightClass: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type SightClass = routing.SightClass
 
-const (
-	SightUnset SightClass = iota
-	SightPath
-	SightFiltered
-	SightUntilPrivate
-	SightOpenOnly
-	SightOwn
-	SightDeployment
-	SightProjectSettings
-)
+// SightUnset is routing.SightUnset: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightUnset = routing.SightUnset
 
-// String is the class as a route's declaration names it, for a refusal of the table and a test's
-// message.
-func (class sightClass) String() string {
-	switch class {
-	case sightPath:
-		return "sightPath"
-	case sightFiltered:
-		return "sightFiltered"
-	case sightUntilPrivate:
-		return "sightUntilPrivate"
-	case sightOpenOnly:
-		return "sightOpenOnly"
-	case sightOwn:
-		return "sightOwn"
-	case sightDeployment:
-		return "sightDeployment"
-	case sightProjectSettings:
-		return "sightProjectSettings"
-	}
-	return "sightUnset"
-}
+// SightPath is routing.SightPath: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightPath = routing.SightPath
+
+// SightFiltered is routing.SightFiltered: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightFiltered = routing.SightFiltered
+
+// SightUntilPrivate is routing.SightUntilPrivate: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightUntilPrivate = routing.SightUntilPrivate
+
+// SightOpenOnly is routing.SightOpenOnly: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightOpenOnly = routing.SightOpenOnly
+
+// SightOwn is routing.SightOwn: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightOwn = routing.SightOwn
+
+// SightDeployment is routing.SightDeployment: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightDeployment = routing.SightDeployment
+
+// SightProjectSettings is routing.SightProjectSettings: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const SightProjectSettings = routing.SightProjectSettings
 
 func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 	return cachedViewerFrom(ctx, true)
@@ -422,7 +433,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 			}
 		}
 		notFound, noun := sightNotFound(route.ProjectOf, route.IDs)
-		browserLate := route.Caller.Kind.facts().browserLate
+		browserLate := callerKindFactsOf(route.Caller.Kind).browserLate
 		return func(w http.ResponseWriter, r *http.Request) {
 			caller, human, _ := admittedCallerOf(r)
 			if browserLate && human {
@@ -586,7 +597,7 @@ func sightClassRefusals(routes []apiRoute) []string {
 			refused = append(refused, name+": classed sightProjectSettings, but is not a write addressed to a project")
 		case pathHeld && !addressed:
 			refused = append(refused, name+": classed "+route.Sight.String()+", and its path names no row whose sight is read (ProjectOf)")
-		case route.Caller.Kind.facts().noCredential && route.Sight != sightDeployment:
+		case callerKindFactsOf(route.Caller.Kind).noCredential && route.Sight != sightDeployment:
 			refused = append(refused, name+": a public route answers a caller with no credential, which sees no project's row, and states "+
 				route.Sight.String()+", where sightDeployment is the one class it may state")
 		case route.Method != http.MethodGet && route.Scope == scopeProject && !pathHeld:

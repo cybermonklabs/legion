@@ -8,13 +8,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type Versions int
+// Versions is routing.Versions: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type Versions = routing.Versions
 
-const (
-	OnlyV2 Versions = iota + 1
-)
+// OnlyV2 is routing.OnlyV2: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const OnlyV2 = routing.OnlyV2
 
 func versionPrefix(version apiVersion) string {
 	if version == apiV2 {
@@ -62,76 +67,125 @@ func testHookV2Pattern(pattern string) string {
 	return "/api/v2/_test" + rest
 }
 
-type ResourceKind string
+// ResourceKind is routing.ResourceKind: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type ResourceKind = routing.ResourceKind
 
-const (
-	KindCollection  ResourceKind = "collection"
-	KindLog         ResourceKind = "log"
-	KindItem        ResourceKind = "item"
-	KindSingleton   ResourceKind = "singleton"
-	KindState       ResourceKind = "state"
-	KindReport      ResourceKind = "report"
-	KindComputation ResourceKind = "computation"
-	KindBytes       ResourceKind = "bytes"
-	KindStream      ResourceKind = "stream"
-)
+// KindCollection is routing.KindCollection: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const KindCollection = routing.KindCollection
 
-type PositionType string
+// KindLog is routing.KindLog: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const KindLog = routing.KindLog
 
-const (
-	PositionInteger   PositionType = "integer"
-	PositionTimeAndID PositionType = "time,id"
-)
+// KindItem is routing.KindItem: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const KindItem = routing.KindItem
 
-type PositionField struct {
-	Field string
-	Type  PositionType
-}
+// KindSingleton is routing.KindSingleton: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const KindSingleton = routing.KindSingleton
 
-type ListBounds struct {
-	Default int
-	Max     int
-	Whole   bool
-	Counts  bool
-}
+// KindState is routing.KindState: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const KindState = routing.KindState
 
-func (bounds ListBounds) Limits() (least, fallback, most int) {
-	least, fallback, most = 1, bounds.Default, bounds.Max
-	if bounds.Counts {
-		least = 0
-	}
-	if bounds == (ListBounds{}) {
-		fallback, most = DefaultListLimit, MaxListLimit
-	}
-	return least, fallback, most
-}
+// KindReport is routing.KindReport: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const KindReport = routing.KindReport
 
-type BodyKind int
+// KindComputation is routing.KindComputation: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const KindComputation = routing.KindComputation
 
-const (
-	BodyNone BodyKind = iota
-	BodyJSON
-	BodyUpload
-	BodyStateUnion
-	BodyKindUnion
-	BodyBytes
-)
+// KindBytes is routing.KindBytes: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const KindBytes = routing.KindBytes
 
-type RequestBody struct {
-	Kind        BodyKind
-	Type        any
-	Arms        map[string]any
-	Optional    bool
-	Opaque      string
-	TextChecked bool
-	Sensitive   bool
-}
+// KindStream is routing.KindStream: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const KindStream = routing.KindStream
 
-type BodyLimit struct {
-	Bytes   int64
-	Code    apicode.Code
-	Message string
-}
+// PositionType is routing.PositionType: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type PositionType = routing.PositionType
+
+// PositionInteger is routing.PositionInteger: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const PositionInteger = routing.PositionInteger
+
+// PositionTimeAndID is routing.PositionTimeAndID: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const PositionTimeAndID = routing.PositionTimeAndID
+
+// PositionField is routing.PositionField: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type PositionField = routing.PositionField
+
+// ListBounds is routing.ListBounds: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type ListBounds = routing.ListBounds
+
+// BodyKind is routing.BodyKind: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type BodyKind = routing.BodyKind
+
+// BodyNone is routing.BodyNone: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const BodyNone = routing.BodyNone
+
+// BodyJSON is routing.BodyJSON: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const BodyJSON = routing.BodyJSON
+
+// BodyUpload is routing.BodyUpload: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const BodyUpload = routing.BodyUpload
+
+// BodyStateUnion is routing.BodyStateUnion: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const BodyStateUnion = routing.BodyStateUnion
+
+// BodyKindUnion is routing.BodyKindUnion: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const BodyKindUnion = routing.BodyKindUnion
+
+// BodyBytes is routing.BodyBytes: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const BodyBytes = routing.BodyBytes
+
+// RequestBody is routing.RequestBody: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type RequestBody = routing.RequestBody
+
+// BodyLimit is routing.BodyLimit: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type BodyLimit = routing.BodyLimit
 
 var (
 	jsonBodyLimit              = bodyLimitOf(maxJSONRequestBytes, errJSONTooLarge)
@@ -155,50 +209,110 @@ func bodyLimitRefusal(limit BodyLimit) *apiError {
 	return errorf(limit.Code, "%s", limit.Message)
 }
 
-type RequestPart string
+// RequestPart is routing.RequestPart: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type RequestPart = routing.RequestPart
 
-const (
-	PartBody  RequestPart = "body"
-	PartPath  RequestPart = "path"
-	PartQuery RequestPart = "query"
-)
+// PartBody is routing.PartBody: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const PartBody = routing.PartBody
 
-type AuthorityWhere struct {
-	In   RequestPart
-	Name string
-}
+// PartPath is routing.PartPath: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const PartPath = routing.PartPath
 
-type AuthorityRule struct {
-	Where       AuthorityWhere
-	Value       string
-	Absent      bool
-	Scopes      Scopes
-	Alternative ScopeRule
-}
+// PartQuery is routing.PartQuery: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const PartQuery = routing.PartQuery
 
-// resolver the project check calls (withinProjectScope, projectResolver): the project of the
-type ProjectPath int
+// AuthorityWhere is routing.AuthorityWhere: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type AuthorityWhere = routing.AuthorityWhere
 
-const (
-	ProjectPathNone ProjectPath = iota
-	ProjectPathIssue
-	ProjectPathProject
-	ProjectPathArtifact
-	ProjectPathAsk
-	ProjectPathComment
-	ProjectPathMessage
-	ProjectPathResult
-	ProjectPathSession
-	ProjectPathMarkedDocument
-)
+// AuthorityRule is routing.AuthorityRule: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type AuthorityRule = routing.AuthorityRule
 
-type DocumentOwnerKind int
+// ProjectPath is routing.ProjectPath: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type ProjectPath = routing.ProjectPath
 
-const (
-	DocumentOwnerNone DocumentOwnerKind = iota
-	DocumentOwnerIssue
-	DocumentOwnerProject
-)
+// ProjectPathNone is routing.ProjectPathNone: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ProjectPathNone = routing.ProjectPathNone
+
+// ProjectPathIssue is routing.ProjectPathIssue: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ProjectPathIssue = routing.ProjectPathIssue
+
+// ProjectPathProject is routing.ProjectPathProject: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ProjectPathProject = routing.ProjectPathProject
+
+// ProjectPathArtifact is routing.ProjectPathArtifact: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ProjectPathArtifact = routing.ProjectPathArtifact
+
+// ProjectPathAsk is routing.ProjectPathAsk: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ProjectPathAsk = routing.ProjectPathAsk
+
+// ProjectPathComment is routing.ProjectPathComment: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ProjectPathComment = routing.ProjectPathComment
+
+// ProjectPathMessage is routing.ProjectPathMessage: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ProjectPathMessage = routing.ProjectPathMessage
+
+// ProjectPathResult is routing.ProjectPathResult: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ProjectPathResult = routing.ProjectPathResult
+
+// ProjectPathSession is routing.ProjectPathSession: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ProjectPathSession = routing.ProjectPathSession
+
+// ProjectPathMarkedDocument is routing.ProjectPathMarkedDocument: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const ProjectPathMarkedDocument = routing.ProjectPathMarkedDocument
+
+// DocumentOwnerKind is routing.DocumentOwnerKind: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+type DocumentOwnerKind = routing.DocumentOwnerKind
+
+// DocumentOwnerNone is routing.DocumentOwnerNone: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DocumentOwnerNone = routing.DocumentOwnerNone
+
+// DocumentOwnerIssue is routing.DocumentOwnerIssue: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DocumentOwnerIssue = routing.DocumentOwnerIssue
+
+// DocumentOwnerProject is routing.DocumentOwnerProject: move 20261228030435-dispatch-route-policy put the declaration there.
+//
+//go:fix inline
+const DocumentOwnerProject = routing.DocumentOwnerProject
 
 type routeRow struct {
 	Method       string
