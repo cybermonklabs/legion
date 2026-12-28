@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -21,6 +22,14 @@ const RepairCaller = "ci_repair"
 // CIRepairReadsPerPass bounds requests, including credentials and redirects, in one loss pass.
 const CIRepairReadsPerPass = 100
 
+// PassShape is one pass's bounds: Reads, the requests the pass may send, credentials and
+// redirects included, and Scan, the receipts it may take from the database. A zero field is the
+// release's own value (CIRepairReadsPerPass, or ReadsPerPass where set, and 128).
+type PassShape struct {
+	Reads int
+	Scan  int
+}
+
 // RepairStep reads the objects named by unapplied receipts only when their raw
 // copies are proved lost. Delivery reconciliation runs it under its existing
 // lease; the CI intake applies the answers.
@@ -28,7 +37,14 @@ type RepairStep struct {
 	Pool         *store.Pool
 	Publisher    *lanerepair.Publisher
 	ReadsPerPass int
-	Logger       *slog.Logger
+	// Shape is the pass's bounds; its Reads, where set, wins over ReadsPerPass.
+	Shape PassShape
+	// Meter is the count every request of the pass's GitHub client goes through
+	// (githubapp.WithRepairMeter), read here for the pass's log; nil where the client has none.
+	Meter *githubapp.RepairMeter
+	// Metrics, where set, takes the pass's counts and its duration.
+	Metrics *metrics.Registry
+	Logger  *slog.Logger
 }
 
 func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, logger *slog.Logger) *RepairStep {
