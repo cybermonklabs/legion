@@ -972,7 +972,9 @@ renewal tries again; a machine whose exchange entry names no person or gives a j
 `403 MACHINE_REFUSED`, since a pane's token acts for that entry's person; and a session that is
 another caller's own, a `legion-daemon:` name, a person's pod's name or a session any exchange
 entry fixes (the machine's own, another machine's or the actor pilot's), `400 SESSION_INVALID`,
-since a pane that traded under it would act as that caller.
+since a pane that traded under it would act as that caller. The route reads who holds a name, for
+the `409` below, only after these checks, so a name an exchange entry fixes is refused `400` and
+never `409`.
 
 A session name belongs, for good, to the person the machine that first registered it acts for: the
 person its exchange entry names (the table `pane_session_registrars`, migrations 0070 and 0073,

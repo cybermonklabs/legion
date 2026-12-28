@@ -244,10 +244,10 @@ func (p *Provider) ReleasePaneSession(ctx context.Context, machine, session stri
 // does (decide), and an actor token beside it is handled as beside a pod's token, since the
 // pane-session type names no actor.
 //
-// Every refusal but one is 400 invalid_grant, in one sentence that names S and nothing else, so a
-// caller cannot tell an unregistered session, a released one, a registration bound to another key,
-// an entry that no longer qualifies or names another person than the session's, a session an
-// exchange entry fixes, a legion-daemon: name and the actor pilot's machine apart.
+// Every refusal but one is 400 invalid_grant, in one sentence that names no reason and is the same
+// for each, so a caller cannot tell an unregistered session, a released one, a registration bound
+// to another key, an entry that no longer qualifies or names another person than the session's, a
+// session an exchange entry fixes, a legion-daemon: name and the actor pilot's machine apart.
 // A trade proved with a key other than the registration's also logs a WARN line naming M, S and
 // both thumbprints, since that refusal is the one the key exists to make. The one other refusal is
 // of a request for projects the entry does not give, refused as the entry's own trade refuses it.
