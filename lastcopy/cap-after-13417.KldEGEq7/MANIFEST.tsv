@@ -1,0 +1,7 @@
+kind	source	repo_path	blob	saved_as
+authored text file	/work/.tmp/cap-after-13417.KldEGEq7/5c664f9efabf8dbd9aa896c3e6eb4c2e213580ea.patch		d739de9fe7e1327244ceae4634ffb48a70e0abbc	files/5c664f9efabf8dbd9aa896c3e6eb4c2e213580ea.patch
+authored text file	/work/.tmp/cap-after-13417.KldEGEq7/source-delta.patch		3290beea3c442a18a35fee25851862ac56007336	files/source-delta.patch
+authored text file	/work/.tmp/cap-after-13417.KldEGEq7/3d98dc47884.patch		8118d1dd19b6dedc4e0a1ebd467ff285742de199	files/3d98dc47884.patch
+uncovered rules_go file in nested checkout (index,work)	/work/.tmp/cap-after-13417.KldEGEq7/first:MODULE.bazel	MODULE.bazel	9847863b7cb46c7f9995520ace539133b62004ff	rules_go-uncovered/9847863b7cb4/MODULE.bazel
+uncovered rules_go file (same blob as above)	/work/.tmp/cap-after-13417.KldEGEq7/repeat:MODULE.bazel	MODULE.bazel	9847863b7cb46c7f9995520ace539133b62004ff	rules_go-uncovered/9847863b7cb4/MODULE.bazel
+uncovered rules_go file (same blob as above)	/work/.tmp/cap-after-13417.KldEGEq7/reviewed:MODULE.bazel	MODULE.bazel	9847863b7cb46c7f9995520ace539133b62004ff	rules_go-uncovered/9847863b7cb4/MODULE.bazel
