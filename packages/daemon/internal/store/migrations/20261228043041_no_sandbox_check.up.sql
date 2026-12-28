@@ -1,5 +1,5 @@
 -- Run the way back with every daemon stopped. It restores the earlier index predicate, not retired rows or hold streaks.
--- See docs/rollbacks/20261226031330_no_sandbox_check.md.
+-- See docs/rollbacks/20261228043041_no_sandbox_check.md.
 --
 -- begin;
 -- do $check$
@@ -14,7 +14,7 @@
 --     'linger_close', 'workspace_remove', 'gate_seed', 'pending_basis_seed', 'reparent_seed',
 --     'task_attestation_read', 'check_wake', 'check_look', 'check_bound', 'retro_bound',
 --     'wait_due', 'core_point');
--- delete from schema_version where version = 20261226031330;
+-- delete from schema_version where version = 20261228043041;
 -- commit;
 
 drop index outbox_project_kind_due;

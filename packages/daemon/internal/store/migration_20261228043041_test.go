@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-const noSandboxCheckVersion = 20261226031330
+const noSandboxCheckVersion = 20261228043041
 
 func seedSandboxCheckCutover(t *testing.T) *Store {
 	t.Helper()
