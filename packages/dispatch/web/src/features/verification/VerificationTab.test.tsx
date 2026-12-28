@@ -4,6 +4,9 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { inABrowser } from "../../__tests__/app-query-client";
+import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import type {
   Artifact,
@@ -181,6 +184,41 @@ test("the check reads only its own history when an older server returns all chec
   expect(getIssueResults).toHaveBeenCalledTimes(2);
   expect(getIssueResults).toHaveBeenLastCalledWith("CORE-1", { check: "c1" });
 });
+
+test("an opened list of earlier results shows that CI can be read again, without an event", () =>
+  inABrowser(() =>
+    onFakeClock(async () => {
+      const newest = result();
+      const older = result({ created_at: "2026-10-19T10:00:00Z", id: "older-result" });
+      const reason = "Dispatch could not read the CI record.";
+      const notCounted = `It counts for nothing: ${reason}`;
+      const unread = { ci_unread: true };
+      const { getIssueResults, view } = renderTab(
+        verification,
+        [{ ...check("c1", [newest], unread), result_count: 2 }],
+        [check("c1", [newest, { ...older, not_counted: reason }], unread)]
+      );
+      restore = () => {
+        getIssueResults.mockRestore();
+        view.unmount();
+      };
+      const shown = () => view.container.textContent ?? "";
+      await onRealTurns(() => shown().includes("Show 1 earlier result"), "the kept result");
+      await userOnFakeClock().click(screen.getByRole("button", { name: "Show 1 earlier result" }));
+      await onRealTurns(() => shown().includes(notCounted), "the opened list");
+
+      getIssueResults.mockResolvedValue({
+        checks: [check("c1", [newest, older])],
+        issue: "CORE-1",
+        verification_artifact_id: "artifact-1",
+      });
+      await tick(28_000);
+      expect(shown()).toContain(notCounted);
+      await tick(3_000);
+      expect(shown()).not.toContain(notCounted);
+      expect(screen.getAllByTestId("verification-result")).toHaveLength(2);
+    })
+  ));
 
 test("each check reads the server's answer over every result of it", async () => {
   const { getIssueResults, view } = renderTab(verification, [

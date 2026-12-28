@@ -7,7 +7,7 @@ import { restorePageVisibility, setPageHidden } from "../__tests__/page-visibili
 import { check } from "../features/issue-page/verification-filter/verification-fixtures";
 import { EVENT_FRESH } from "../features/refs/reference-target";
 import { ApiError, api } from "./client";
-import { issueResultsQuery, standingResultsQuery } from "./queries";
+import { checkHistoryQuery, issueResultsQuery, standingResultsQuery } from "./queries";
 import type { DispatchQueryClient } from "./query-client";
 import type { CheckBlock, IssueCheckResults } from "./types";
 
@@ -26,21 +26,15 @@ const PASSED = check({ block_id: "c-ci", ci: PASSED_CI });
 const UNREAD = check({
   block_id: "c-ci",
   ci: UNREAD_CI,
+  ci_unread: true,
   pass_stands: { answer: "unknown", reason: "read_failed" },
 });
-
-function atHeads(...cis: CI[]): NonNullable<CheckBlock["pass_stands"]["subjects"]> {
-  return cis.map((ci, index) => ({
-    answer: ci.state === "pass" ? "yes" : ci.state === "unread" ? "unknown" : "no",
-    basis: { commit: `${index}`, kind: "pull_request", pull_request: index },
-    ci,
-  }));
-}
 
 interface Rig {
   answer: () => Promise<readonly CheckBlock[]>;
   readonly client: DispatchQueryClient;
   readonly readAt: number[];
+  readonly readKeys: string[];
   readonly open: (options?: object) => Promise<QueryObserver>;
 }
 
@@ -48,6 +42,7 @@ const VIEWS = {
   "the issue page's query": issueResultsQuery(KEY),
   "the Dashboard's query": standingResultsQuery(KEY, false),
   "the Verification tab's query": standingResultsQuery(KEY, true),
+  "the opened list of earlier results": checkHistoryQuery(KEY, "c-ci"),
 };
 
 function onAPage(
@@ -74,12 +69,14 @@ function onAPage(
           return view;
         },
         readAt: [],
+        readKeys: [],
       };
-      const results = spyOn(api, "getIssueResults").mockImplementation(async () => {
+      const results = spyOn(api, "getIssueResults").mockImplementation(async (issue) => {
         rig.readAt.push(Math.round((Date.now() - start) / 1_000));
+        rig.readKeys.push(issue);
         return {
           checks: [...(await rig.answer())],
-          issue: KEY,
+          issue,
           verification_artifact_id: "artifact-verification",
         } satisfies IssueCheckResults;
       });
@@ -185,7 +182,7 @@ test("a page that opens while an older read is out, and gets its unread answer, 
   }));
 
 test("a view that moves to another issue whose kept answer is unread reads it after 30 s", () =>
-  onAPage(async ({ client, open, readAt }) => {
+  onAPage(async ({ client, open, readAt, readKeys }) => {
     const other = issueResultsQuery("CORE-2");
     client.setQueryData(other.queryKey, {
       checks: [UNREAD],
@@ -199,6 +196,7 @@ test("a view that moves to another issue whose kept answer is unread reads it af
     view.setOptions({ ...other, ...EVENT_FRESH } as QueryObserverOptions);
     await tick(2 * MINUTE_MS);
     expect(readAt.slice(2)).toEqual([70, 130]);
+    expect(readKeys).toEqual([KEY, KEY, "CORE-2", "CORE-2"]);
   }));
 
 test("a reread that fails is followed by the next one, after a longer wait", () =>
@@ -211,57 +209,27 @@ test("a reread that fails is followed by the next one, after a longer wait", () 
     expect(waits(rig.readAt)).toEqual([30, 60, 120]);
   }));
 
-async function readsOver6Minutes(partial: Partial<CheckBlock>): Promise<readonly number[]> {
-  let readAt: readonly number[] = [];
-  await onAPage(async (rig) => {
+test.each<[string, Partial<CheckBlock>, number[]]>([
+  [
+    "reads again for a check that failed at one head and has unread CI at a head it does not name",
+    { ci: ciOf("fail", "failure"), ci_unread: true, pass_stands: { answer: "no" } },
+    [0, 30, 90, 210],
+  ],
+  [
+    "sends no extra read for a check whose pass has no known place",
+    { ci: PASSED_CI, pass_stands: { answer: "unknown" } },
+    [0],
+  ],
+  [
+    "sends no extra read for the unread CI of a server that gives no ci_unread",
+    { ci: UNREAD_CI, pass_stands: { answer: "unknown", reason: "read_failed" } },
+    [0],
+  ],
+])("the Dashboard %s", (_name, partial, readAt) =>
+  onAPage(async (rig) => {
     rig.answer = async () => [PASSED, check({ block_id: "c-row", ...partial })];
     await rig.open();
     await tick(6 * MINUTE_MS);
-    readAt = rig.readAt;
-  });
-  return readAt;
-}
-
-const FAILED_CI = ciOf("fail", "failure");
-
-test.each<[string, Partial<CheckBlock>]>([
-  ["Dispatch could not read its CI record", { ci: UNREAD_CI }],
-  ["GitHub did not answer the read of its CI", { ci: ciOf("unread", "github_unreadable") }],
-  [
-    "CI failed at its first head and could not be read at its second",
-    { ci: FAILED_CI, pass_stands: { answer: "no", subjects: atHeads(FAILED_CI, UNREAD_CI) } },
-  ],
-  [
-    "CI could not be read at a head that the Dashboard's answer leaves out",
-    { ci: PASSED_CI, pass_stands: { answer: "unknown" } },
-  ],
-])("the page reads again for a check where %s", async (_name, partial) => {
-  expect(await readsOver6Minutes(partial)).toEqual([0, 30, 90, 210]);
-});
-
-test.each<[string, Partial<CheckBlock>]>([
-  ["CI passed", { ci: PASSED_CI, pass_stands: { answer: "yes", subjects: atHeads(PASSED_CI) } }],
-  ["CI failed", { ci: FAILED_CI, pass_stands: { answer: "no", subjects: atHeads(FAILED_CI) } }],
-  ["CI has no run", { ci: ciOf("no_result", "absent"), pass_stands: { answer: "no" } }],
-  ["CI has not ended", { ci: ciOf("no_result", "not_completed"), pass_stands: { answer: "no" } }],
-  ["nobody recorded a result", { pass_stands: { answer: "no" } }],
-  [
-    "a pass and a fail count at one commit",
-    { ci: PASSED_CI, pass_stands: { answer: "unknown", reason: "pass_and_fail" } },
-  ],
-  [
-    "Dispatch cannot read the repository",
-    {
-      ci: ciOf("no_result", "no_head"),
-      compared_nothing: "repository_unreadable",
-      pass_stands: { answer: "unknown" },
-    },
-  ],
-  [
-    "a read of the branches failed",
-    { compared_nothing: "read_failed", pass_stands: { answer: "unknown", reason: "read_failed" } },
-  ],
-  ["the place of a recorded pass is not known", { pass_stands: { answer: "unknown" } }],
-])("the page sends no extra read for a check where %s", async (_name, partial) => {
-  expect(await readsOver6Minutes(partial)).toEqual([0]);
-});
+    expect(rig.readAt).toEqual(readAt);
+  }, VIEWS["the Dashboard's query"])
+);

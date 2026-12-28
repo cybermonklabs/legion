@@ -175,6 +175,7 @@ var AbsentFields = map[string][]AbsentField{
 		{"/checks/*/compared_nothing", reasonGitHub},
 		{"/checks/*/pass_stands", reasonGitHub},
 		{"/checks/*/ci", reasonGitHub},
+		{"/checks/*/ci_unread", reasonGitHub},
 		{"/checks/*/results/*/commit_stands", reasonGitHub},
 		{"/checks/*/results/*/currency", reasonGitHub},
 		{"/checks/*/results/*/not_counted", reasonCurrentDeploy},

@@ -86,6 +86,7 @@ const passed = results({
 const unread = results({
   ...CHECK,
   ci: UNREAD_CI,
+  ci_unread: true,
   pass_stands: {
     answer: "unknown",
     reason: "read_failed",
@@ -246,6 +247,11 @@ test.each([...VIEWS])(
   "$name left open while CI could not be read shows the recovery without an event",
   ({ passedState, preset, unreadState }) =>
     leftOpen(preset, unread, async (page, view) => {
+      const drawn = () =>
+        preset === "dashboard"
+          ? view.queryByRole("meter", { name: "Checks passed" })
+          : view.queryByText(CHECK_WORDS);
+      await onRealTurns(() => drawn() !== null, `the ${preset} view's check`);
       const status = await statusOf(view, preset);
       expect(status()).toBe(unreadState);
 
@@ -257,9 +263,7 @@ test.each([...VIEWS])(
     })
 );
 
-const ANSWERED_VIEWS = ["dashboard", "verification", "plan", "spec"] as const;
-
-test.each([...ANSWERED_VIEWS])(
+test.each(["dashboard", "verification", "plan", "spec"] as const)(
   "the %s view sends one read for each wait while CI could not be read, and none after",
   (preset) =>
     leftOpen(preset, unread, async (page) => {
@@ -274,11 +278,4 @@ test.each([...ANSWERED_VIEWS])(
       await tick(30 * 60_000);
       expect(page.reads).toBe(5);
     })
-);
-
-test.each([...ANSWERED_VIEWS])("the %s view with no unread check sends one read", (preset) =>
-  leftOpen(preset, passed, async (page) => {
-    await tick(30 * 60_000);
-    expect(page.reads).toBe(1);
-  })
 );

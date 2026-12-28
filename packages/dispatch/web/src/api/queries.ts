@@ -25,7 +25,6 @@ import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { queryRetry } from "./query-client";
 import type {
-  CheckBlock,
   DeliveryLiveView,
   InboxRow,
   IssueCheckResults,
@@ -166,19 +165,6 @@ interface UnreadCIWait {
 
 const unreadCIWaits = new WeakMap<object, UnreadCIWait>();
 
-function ciUnread({ ci, compared_nothing, pass_stands }: CheckBlock): boolean {
-  const unreadAtAnOmittedHead =
-    ci !== undefined &&
-    compared_nothing === undefined &&
-    pass_stands.answer === "unknown" &&
-    pass_stands.reason === undefined;
-  return (
-    ci?.state === "unread" ||
-    (pass_stands.subjects ?? []).some((subject) => subject.ci?.state === "unread") ||
-    unreadAtAnOmittedHead
-  );
-}
-
 function rereadWhileCIUnread(query: {
   readonly observers: readonly object[];
   readonly state: Pick<
@@ -189,7 +175,7 @@ function rereadWhileCIUnread(query: {
   const { data, dataUpdateCount, errorUpdateCount } = query.state;
   const firstView = query.observers[0];
   if (firstView === undefined) return false;
-  if (!(data?.checks ?? []).some(ciUnread)) {
+  if (!(data?.checks ?? []).some(({ ci_unread }) => ci_unread)) {
     unreadCIWaits.delete(firstView);
     return false;
   }
@@ -229,6 +215,7 @@ export const checkHistoryQuery = (key: string, check: string) =>
   queryOptions({
     queryKey: ["issue", key, "results", "check", check],
     queryFn: () => api.getIssueResults(key, { check }),
+    refetchInterval: rereadWhileCIUnread,
   });
 
 export const issueCollaboratorsQuery = (key: string | undefined) =>
