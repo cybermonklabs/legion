@@ -1788,7 +1788,7 @@ impl<'a> Engine<'a> {
         let mut alone = Vec::new();
         for one in told {
             let (note, is_alone) = match one {
-                Told::Note(note) => (*note, false),
+                Told::Note(note) => (self.as_left(*note, parts)?, false),
                 Told::Alone(question) => {
                     let answer = self.answer_now(*question)?;
                     (self.store.facts.notes.number(Note { question: *question, answer, for_all: None }), true)
@@ -1811,6 +1811,25 @@ impl<'a> Engine<'a> {
             alone.retain(|note| !said.contains(note));
         }
         Ok((notes, alone))
+    }
+
+    /// A note that nothing lay at a path that the unit used only in part, where it looked without following a link. Whether
+    /// the file is there and what it holds is for the plug-in's questions to say, and the unit can have written it after it
+    /// looked, as an interpreter does with the compiled form of a module: what lies there now counts in its place. That no
+    /// link lies there still counts, so a link there now leaves the note as it is.
+    fn as_left(&mut self, note: NoteNo, parts: &[String]) -> Result<NoteNo> {
+        let Note { question, answer, .. } = self.store.facts.notes.get(note);
+        let question = *question;
+        let is_part = |asked: &Question| matches!(asked, Question::Link(path) if parts.binary_search(path).is_ok());
+        if *answer != Answer::Absent || !is_part(self.store.facts.questions.get(question)) {
+            return Ok(note);
+        }
+        Ok(match self.answer_now(question)? {
+            Answer::Found(kind) if kind == "file" || kind == "directory" => {
+                self.store.facts.notes.number(Note { question, answer: Answer::Found(kind), for_all: None })
+            }
+            _ => note,
+        })
     }
 
     fn answer_now(&self, question: QuestionNo) -> Result<Answer> {

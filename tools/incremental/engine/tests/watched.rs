@@ -450,6 +450,24 @@ fn a_file_with_which_the_plug_in_always_stops_is_not_called_checked() {
     assert!(said.contains("1 files were not checked") && said.contains("plan.txt"), "{said}");
 }
 
+/// A unit looked for its cache without following a link, found nothing there, and wrote it, as an interpreter does with the
+/// compiled form of a module, and its plug-in says that it used the cache only in part. Whether the cache is there is for
+/// the plug-in's questions to say, so the run after it keeps the unit. A link that comes there later still counts: nothing
+/// says that the unit uses a link as it uses the file that it wrote.
+#[test]
+fn a_cache_that_its_unit_found_absent_and_wrote_counts_as_the_unit_left_it() {
+    let options = ["--watch", "--give", "HAND_OUT", "--accept", "plug-in"];
+    let mut project = Project::new(&["cached=cache:module.cache"], &options);
+    project.hands_out = true;
+    assert_eq!(project.ran(), ["cached"]);
+    let again = project.run();
+    assert!(again["cached"].starts_with("kept"), "what it wrote itself does not run it again: {again:?}");
+    fs::remove_file(project.scratch.path("module.cache")).unwrap();
+    symlink("nowhere", project.scratch.path("module.cache")).unwrap();
+    let linked = project.run();
+    assert!(linked["cached"].contains(r#"{"link":"module.cache"}"#), "a link that leads nowhere: {linked:?}");
+}
+
 #[test]
 fn the_word_of_the_plug_in_stands_for_a_unit_that_runs_nothing_and_for_no_other() {
     let units = ["runs_nothing=read:a.txt", "claims=read:a.txt", "other=read:b.txt"];

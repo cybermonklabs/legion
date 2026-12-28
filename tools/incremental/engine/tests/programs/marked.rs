@@ -58,6 +58,13 @@ fn work(how: &str, what: &str) -> Value {
             std::fs::write(&made, text(std::fs::read_to_string(what)).to_uppercase()).expect("its output");
             return json!({"file": {"path": made}});
         }
+        // Looks for its cache without following a link, and writes it where nothing lies, as an interpreter does.
+        "cache" => {
+            if std::fs::symlink_metadata(what).is_err() {
+                std::fs::write(what, "cache").expect("its cache");
+            }
+            "cached".to_owned()
+        }
         _ => panic!("no unit works like {how}"),
     };
     json!({"found": {"text": found}})
@@ -131,7 +138,11 @@ fn main() {
                 let done =
                     std::process::Command::new(std::env::current_exe().expect("this")).args(["work", &whole]).output();
                 let outputs: Value = serde_json::from_slice(&done.expect("a worker").stdout).expect("what it made");
-                let files = if what.contains("gone") { json!(["memory", "gone"]) } else { json!(["memory"]) };
+                let files = match how {
+                    "cache" => json!(["memory", what]),
+                    _ if what.contains("gone") => json!(["memory", "gone"]),
+                    _ => json!(["memory"]),
+                };
                 let asked = if how == "asks" { json!([[{"own": ["line", "plan.txt"]}, what]]) } else { json!([]) };
                 let parts = json!([{"files": files, "asked": asked}]);
                 say(&json!({"ran": {"unit": name, "ended": "done", "outputs": outputs, "parts": parts}}));
