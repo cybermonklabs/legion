@@ -4,11 +4,6 @@ import { act, waitFor } from "@testing-library/react";
 
 import { NetworkError } from "../api/client";
 
-/**
- * Reads `queryKey` in a hidden tab with a first attempt that fails, so the read waits to retry until
- * `resumeReads`. Reads of other keys still run, as they do in a hidden tab: a page taken offline
- * would pause those too, and a write that also reads one of them would wait for it.
- */
 export async function pauseRead(client: QueryClient, queryKey: QueryKey): Promise<void> {
   const query = client.getQueryCache().find({ exact: true, queryKey });
   if (query === undefined) throw new Error(`no query is drawn for ${JSON.stringify(queryKey)}`);

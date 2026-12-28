@@ -423,7 +423,6 @@ export class Writes {
 
   readonly rows = (): readonly Write[] => this.#groups.rows();
 
-  /** The press that the write with this id was made under. */
   readonly pressOf = (id: number): WritePress => this.#entries.get(id)?.madeUnder ?? null;
 
   readonly requestOf = (id: number): WriteRequest | undefined =>

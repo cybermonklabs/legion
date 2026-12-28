@@ -235,8 +235,6 @@ const APPLICABLE: Readonly<Record<KeptReason, boolean>> = {
   unread: false,
 };
 
-/**
- */
 function useCurrentDocument({
   artifactId,
   deleteCount,
@@ -351,8 +349,6 @@ function useCurrentDocument({
   };
 }
 
-/**
- */
 export function KeptEditsPanel({
   answer,
   artifactId,
@@ -489,8 +485,6 @@ export function KeptEditsLink({ artifactId }: { readonly artifactId: string }): 
   );
 }
 
-/**
- */
 export function KeptEditsNotFound({
   owner,
   slug,

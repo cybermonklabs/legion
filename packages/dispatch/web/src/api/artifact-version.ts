@@ -23,10 +23,6 @@ function versionTextQuery(artifactId: string, version: number) {
 
 export type VersionTextRead = PageRead & { readonly data: ArtifactVersionText | undefined };
 
-/**
- * The text of one version of a document, and how its last read ended. An answer that is not text,
- * such as a proxy's page or a stored file's bytes, is no answer to this read.
- */
 export function useVersionText(
   artifactId: string,
   version: number | undefined,

@@ -290,11 +290,8 @@ export class DispatchQueryClient extends QueryClient {
   }
 }
 
-/** How the last read of a query failed, and with which error. */
 export interface FailedRead {
-  /** Whether Dispatch refused the read, or another read of the same item, and none succeeded since. */
   readonly refused: boolean;
-  /** Of a refusal, the first one's own error, also where a later attempt failed in another way. */
   readonly error: unknown;
 }
 
@@ -343,11 +340,6 @@ function failureOf(query: Query): FailedRead | undefined {
   return { error, refused: isReadRefusal(error) };
 }
 
-/**
- * How the last read of `queryKey` failed, or nothing where Dispatch answered it. The query itself
- * does not say: it names only its newest error, and clears that when a write puts its answer into
- * the data and when the next read starts with no data. Only `api/page-error.ts` draws from this.
- */
 export function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
   const query = client.getQueryCache().get(hashKey(queryKey));
   return query === undefined ? undefined : failureOf(query);
@@ -366,11 +358,6 @@ export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T 
 
 const notes = new WeakMap<QueryClient, Promise<void>[]>();
 
-/**
- * Runs `read`, and adds to `reads` one promise for each query that it reads again before its first
- * `await`. The promise resolves when Dispatch has answered that read, also where it is queued behind
- * an earlier one, or a later read of the same query when that one got no answer.
- */
 export function notingReads<T>(client: QueryClient, reads: Promise<void>[], read: () => T): T {
   const outer = notes.get(client);
   notes.set(client, reads);
@@ -397,10 +384,6 @@ function nextAnswer(client: QueryClient, query: Query): Promise<void> {
   return promise;
 }
 
-/**
- * Resolves at once, but where the last read of a drawn query ended with no answer: then at the next
- * answer. A refusal is an answer; a value that a write puts into the query is none.
- */
 export function untilAnswered(client: QueryClient, queryHash: string): Promise<void> {
   const query = client.getQueryCache().get(queryHash);
   return query !== undefined && failureOf(query)?.refused === false

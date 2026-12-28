@@ -914,10 +914,6 @@ export function armHeldControl(control: Element, fromDialog?: HTMLElement): void
   if (armed?.control === control) armed.watchControl();
 }
 
-/**
- * Arms the press of an action its control accepts. A press the reader left on that control ends
- * first, so the action has a press of its own, which the earlier writes can neither keep nor end.
- */
 export function armAcceptedHandOff(
   control: Element,
   root?: Element,
@@ -938,7 +934,6 @@ export function armAcceptedHandOff(
   armHandOff(control, root, rows);
 }
 
-/** Arms an accepted action and watches its control for removal or disablement. */
 export function armAcceptedPress(control: Element): void {
   armAcceptedHandOff(control);
   if (armed?.control === control) armed.watchControl();
@@ -962,10 +957,6 @@ export function armAtRowMarks(accepts: (mark: Element) => boolean): () => void {
   };
 }
 
-/**
- * Whether a click on `control` is the one that the browser makes on a form's submit button when the
- * reader presses Enter in a box of the form: the press is the box's own, which has the focus.
- */
 export function isClickOfArmedField(control: Element, detail: number): boolean {
   const focused = document.activeElement;
   return (
@@ -1051,7 +1042,6 @@ export function pressLive(press: WritePress): boolean {
 
 type HeldControlLoss = "unhandled" | "handled" | "pending" | "yielded";
 
-/** Resolves the active watcher's exact control loss; a claimed owner may still be settling. */
 export function resolveHeldControlLoss(control: Element): HeldControlLoss {
   return armed?.resolveHeldLoss(control) ?? "unhandled";
 }
@@ -1203,7 +1193,6 @@ function keepThroughRedraw(onSettled: () => void) {
   };
 }
 
-/** Ends the live press before the app goes to another page, whose drawing takes its control away. */
 export function endPressOnLeaving(): void {
   armed?.end();
 }
@@ -1583,10 +1572,6 @@ function pressOfLostFocus(): ArmedPress | null {
   return causedByReader(lost) ? armed : null;
 }
 
-/**
- * The `ref` of the control of an error that takes the place of what a page drew. Where the control
- * that had the focus went with the page, and the reader's press on it lasts, the focus goes here.
- */
 export function takeFocusOfReplaced(control: HTMLElement | null): void {
   const press = pressOfLostFocus();
   if (control !== null && press !== null && landWhole(control)) press.follow(control);

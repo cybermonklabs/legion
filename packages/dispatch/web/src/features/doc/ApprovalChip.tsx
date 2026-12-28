@@ -381,7 +381,6 @@ function ActionsGroup({
   );
 }
 
-/** The header's look draws Approve and Request changes, so it takes the key of the read its document came from. */
 type ApprovalChipLook =
   | { variant?: "list"; read?: undefined }
   | { variant: "header"; read: QueryKey };

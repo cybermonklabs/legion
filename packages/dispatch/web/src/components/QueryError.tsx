@@ -14,7 +14,6 @@ export interface QueryErrorProps {
   onRetry?: () => void;
   retryLabel?: string;
   retrying?: boolean;
-  /** Why Retry is refused for now. */
   refusal?: string | null;
   retryRef?: Ref<HTMLButtonElement>;
 }
@@ -27,7 +26,6 @@ export function AgentListRefilling({ className }: { className?: string }): React
   );
 }
 
-/** The words and the hold of a Retry over `reads`: it is busy while one reads or waits for the network. */
 export function retryOver(
   reads: readonly { readonly fetchStatus: FetchStatus }[]
 ): Required<Pick<QueryErrorProps, "retryLabel" | "retrying">> {

@@ -68,7 +68,6 @@ export function ArtifactHeader({
   nameTiming?: string | undefined;
   isClosed?: boolean;
   onShowDiffChange?(next: boolean): void;
-  /** The key of the read that `artifact` came from. */
   read: QueryKey;
   showDiff?: boolean;
   showVersionPicker: boolean;

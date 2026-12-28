@@ -84,6 +84,12 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Do not write a class into editor DOM, which ProseMirror reads as an edit; use `ProofEditorHandle` decorations.
 
+- Do not write Markdown into a `window.confirm` question: the browser draws it as plain text, so a command in it stands in quotes.
+
+- Do not hide a datalist's arrow without giving it a width of zero (`features/issue/RepoControl.tsx`): Chromium keeps the arrow's room in the box even where it draws none.
+
+- Do not draw the margin's comments in the order of their pages (`features/margin/useMarginItems.ts`): a reply moves its thread to another page, so the margin sorts what it reads by time.
+
 ## Build and deploy
 
 `bun run build:web` writes `web/dist`.

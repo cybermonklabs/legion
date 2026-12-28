@@ -70,17 +70,10 @@ function uploadName(file: File, name: string | undefined): string {
   return name ?? (file.name || "artifact");
 }
 
-/**
- *
- */
 export type UploadBase =
   | { readonly token: string | undefined; readonly deleteCount: number | undefined }
   | { readonly unreadable: unknown };
 
-/**
- *
- *
- */
 export async function captureUploadBase(
   owner: ArtifactOwner,
   file: File,

@@ -1,4 +1,3 @@
-/** Picks that are the same on each run of one seed. */
 export function seeded(seed: number): { readonly pick: <T>(from: readonly T[]) => T } {
   let state = (seed * 2_654_435_761) >>> 0;
   return {

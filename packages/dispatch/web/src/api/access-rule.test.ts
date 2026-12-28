@@ -39,7 +39,6 @@ function isRefusal(error: Error): boolean {
   return error instanceof ApiError && [403, 404].includes(error.status);
 }
 
-/** The rule of `readState`, for the two reads of one item. */
 class Rule {
   readonly #refusal: Record<Read, Error | undefined> = { other: undefined, own: undefined };
   readonly #failure: Record<Read, Error | undefined> = { other: undefined, own: undefined };

@@ -36,7 +36,6 @@ export function SignInsSection(): ReactNode {
     <RevocableList
       className="mt-10"
       columns={columns}
-      // The browser draws a confirm question as plain text, so the command is in quotes there.
       confirm={(signIn) =>
         `Revoke your sign-in on ${signIn.machine}? Every agent session running there loses Dispatch and its secrets at once, and the machine needs you to run “agent-secrets login” again.`
       }

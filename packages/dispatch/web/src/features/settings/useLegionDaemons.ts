@@ -9,7 +9,6 @@ export interface LegionDaemons {
   readonly projects: readonly Project[] | undefined;
   readonly isPending: boolean;
   readonly reads: readonly PageRead[];
-  /** Whether the error of a read takes the list's place (`ReadState`). */
   readonly replaced: boolean;
 }
 

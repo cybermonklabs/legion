@@ -56,7 +56,6 @@ function DetailsOpen({
   );
 }
 
-/** Mounts a page whole, with the margin or the Details drawer beside it as the shell draws them. */
 export function openWholePage(
   page: WholePage,
   {
@@ -212,7 +211,6 @@ async function retryUnder(message: string): Promise<HTMLElement> {
   return within(alert).getByRole("button", { name: "Retry" });
 }
 
-/** The control of the error that takes the place of what the refused read `of` drew. */
 export function errorControlOf(
   page: WholePage,
   of: RereadOf,
@@ -229,7 +227,6 @@ export function errorControlOf(
   return retryUnder("Could not load this document.");
 }
 
-/** Where the focus is: `named` while `control` has it, else the control that has it. */
 export function focusAt(control: Element, named: string): string {
   const focused = document.activeElement;
   if (focused === control) return named;

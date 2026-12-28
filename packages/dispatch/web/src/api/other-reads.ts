@@ -29,10 +29,6 @@ function otherKeyOf(query: Query): QueryKey | undefined {
   }
 }
 
-/**
- * The cached reads that ask Dispatch for the same item as `query` under another key. One page can
- * hold both, and a refusal of either says that the reader may no longer read the item.
- */
 export function otherReadsOf(cache: QueryCache, query: Query): readonly Query[] {
   const { queryKey } = query;
   if (queryKey[0] === "artifact") {

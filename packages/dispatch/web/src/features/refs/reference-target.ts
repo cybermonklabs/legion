@@ -91,10 +91,6 @@ export function useNewIssuePageFreshness(): typeof EVENT_FRESH | undefined {
   return useMarginDrawer() === undefined ? undefined : EVENT_FRESH;
 }
 
-/**
- * Whether a read that only adds to a page has failed with nothing to draw. It keeps old data through
- * a refusal too, unlike the page's own read (`ReadState` in `api/page-error.ts`).
- */
 export function standsFailed(state: {
   readonly data: unknown;
   readonly errorUpdateCount: number;

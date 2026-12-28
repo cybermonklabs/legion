@@ -210,7 +210,6 @@ export function ApprovalSteps({
   entries: StepEntry[];
   layout?: "block" | "contents";
   primaryArtifactId: string;
-  /** The key of the issue read that the documents of `entries` came from. */
   read: QueryKey;
   reasons?: boolean;
   size?: "compact" | "default";
