@@ -140,6 +140,7 @@ func boundedResumptionService(t *testing.T) (*store.Store, *Service) {
 		TestHooks: true,
 	})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
