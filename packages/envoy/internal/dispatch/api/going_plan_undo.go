@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -353,7 +355,10 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 			}
 		} else {
 			answer := s.serveGoingWrite(ctx, goingBarCaller(person, true, id), call, mutation)
-			if goingAnswerCode(answer) != apicode.IssueChanged.Name() {
+			switch {
+			case httpoutage.Is(answer.Status):
+				refused = fmt.Errorf("the write route failed to reverse row %d (HTTP %d)", l.Row, answer.Status)
+			case goingAnswerCode(answer) != apicode.IssueChanged.Name():
 				refused = errorf(apicode.GoingPlanChanged, "the write route refused reversal of row %d (HTTP %d)", l.Row, answer.Status)
 			}
 		}

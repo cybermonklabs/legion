@@ -17,7 +17,9 @@ var _ = declareRow(func(s *server) routeRow {
 		Shape:                  routeShape{Status: http.StatusOK, Response: goingplan.Undo{}, Also: []routeAnswer{{Status: http.StatusForbidden}}},
 		AuthorizeRequestKey:    s.authorizeGoingReversalKey,
 		AuthorizeStoredSuccess: s.authorizeStoredGoingReversal,
-		IDs:                    &idRoute{Reason: "reversal names only a run the current signed-in person owns"},
+		// Each row's reversal commits with its receipt, and a second run reads that receipt instead of reversing again.
+		Resumes: true,
+		IDs:     &idRoute{Reason: "reversal names only a run the current signed-in person owns"},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, goingRunMissingRefusal,
 			{Condition: apicode.GoingReversalBeforeEnd, Code: apicode.GoingRunNotEnded},
 			{Condition: apicode.GoingPlanReviewMalformed, Code: apicode.GoingPlanReviewInput},
