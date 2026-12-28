@@ -346,7 +346,7 @@ func (in incomingStatus) onto(held statusRow, found bool) *statusRow {
 	if carries && found && held.State != nil {
 		order = in.order(held, newest)
 	}
-	if carries && next.BodyOmitted && in.clearsMarker(held.rowFacts) && order != cievidence.Older {
+	if carries && next.BodyOmitted && in.clearsMarker(held.rowFacts) && order != cievidence.Older && !in.idlessAtHeldSecond(held, newest) {
 		next.BodyOmitted = false
 	}
 	confirms, replaced := carries, false
@@ -407,6 +407,15 @@ func sameStatusID(held, newest *int64) bool {
 		return held == nil && newest == nil
 	}
 	return *held == *newest
+}
+
+// idlessAtHeldSecond reports an answer that names no status id at the held status's created_at.
+// A body-omitted marker dropped its status's id, and GitHub documents no order of a context's
+// statuses within one second, so such an answer cannot show that the marker's status is not a newer
+// one of that second: it confirms the held status but leaves the marker.
+func (in incomingStatus) idlessAtHeldSecond(held statusRow, newest statusState) bool {
+	return in.read != nil && newest.StatusID == nil && held.CreatedAt != nil && newest.CreatedAt != nil &&
+		newest.CreatedAt.Equal(*held.CreatedAt)
 }
 
 func (in incomingStatus) clearsMarker(facts rowFacts) bool {

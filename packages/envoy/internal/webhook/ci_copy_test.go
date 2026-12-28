@@ -531,17 +531,22 @@ func TestEachCIDeliveryCostsOneReceiptOfAtMost1027BytesAndNoRememberedID(t *test
 // The receipt stream's budget bounds every receipt the listener stores, not only those of the
 // recorded deliveries: a repository name GitHub allows (up to 100 characters) or a long status
 // context makes a receipt larger. A delivery whose receipt would store more than 1,027 bytes is
-// answered 503, and neither its receipt nor its copy is stored, so no copy is stored without the
-// receipt that names it. The recorded workflow_job/waiting delivery, whose receipt is the largest
-// of the fixtures, crosses the budget with its repository's name 60 letters longer.
-// Mutant: no budget check (the receipt is stored at more than 1,027 bytes; fails).
+// answered 503 and counted, and neither its receipt nor its copy is stored, so no copy is stored
+// without the receipt that names it. The recorded workflow_job/waiting delivery, whose receipt is
+// the largest of the fixtures, crosses the budget with its repository's name 60 letters longer.
+// Mutants: no budget check (the receipt is stored at more than 1,027 bytes; fails); the refusal not
+// counted (the counter reads 0; fails).
 func TestAReceiptOverTheBudgetIsRefused(t *testing.T) {
 	t.Parallel()
 	const receiptStream, copyStream = "ENVOY_CI_RECEIPTS", "ENVOY_CI_COPIES"
 	body := bytes.ReplaceAll(githubFixtureBody(t, "recorded/workflow_job-waiting.json"),
 		[]byte("elastic-machines-testing"), []byte("elastic-machines-testing"+strings.Repeat("x", 60)))
 	var epoch int64
-	rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, nil), WithCILane(nil, nil), WithCISessionFollowers(nil))
+	const refusedName = "envoy_github_ci_receipts_refused_total"
+	registry := metrics.New()
+	refused := registry.NewFixedCounter(refusedName, "test")
+	rig := newCILaneRig(t, nil, WithCICopies(true, func() int64 { return epoch }, nil), WithCILane(nil, nil), WithCISessionFollowers(nil),
+		WithCIReceiptsRefused(refused))
 	epoch = addCopyStream(t, rig.js, 12*time.Hour)
 	if err := rig.js.PurgeStream(receiptStream); err != nil && !errors.Is(err, nats.ErrStreamNotFound) {
 		t.Fatalf("empty %s: %v", receiptStream, err)
@@ -558,6 +563,9 @@ func TestAReceiptOverTheBudgetIsRefused(t *testing.T) {
 	}
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("a delivery whose receipt is over the budget was answered HTTP %d: %s; want 503", rec.Code, rec.Body.String())
+	}
+	if text := string(registry.Text(refusedName)); !strings.Contains(text, refusedName+" 1\n") {
+		t.Errorf("the refusal was not counted once; the registry reads:\n%s", text)
 	}
 }
 

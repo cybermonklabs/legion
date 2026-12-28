@@ -117,7 +117,7 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 	if !ok {
 		return true, false
 	}
-	if !publishCIReceipt(ctx, w, failures, store, input, item, stream.LastSeq+1, epoch) {
+	if !publishCIReceipt(ctx, w, failures, store, input, item, stream.LastSeq+1, epoch, o.ciReceiptsRefused) {
 		return true, false
 	}
 	sequence, err := store.PublishStoredEachWithin(ctx, item, cievidence.CopiesStream, copyID, observe(sizes[0]))
@@ -164,8 +164,23 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 	return true, true
 }
 
+// CIReceiptStoredBudget bounds the record a file-backed ENVOY_CI_RECEIPTS keeps for one receipt,
+// the size that stream's limits are sized by. A repository name GitHub allows or a long status
+// context can make a receipt larger than the recorded deliveries' receipts.
+const CIReceiptStoredBudget = 1027
+
+type ciReceiptOverBudget int
+
+func (b ciReceiptOverBudget) Error() string {
+	return fmt.Sprintf("the CI receipt would store %d bytes, over the receipt stream's %d-byte budget", int(b), CIReceiptStoredBudget)
+}
+
+// publishCIReceipt stores the delivery's receipt in ENVOY_CI_RECEIPTS before its copy. A receipt
+// whose stored record would pass CIReceiptStoredBudget is refused before it is sent and counted
+// (refused), and the delivery fails, so its copy is not stored either: no copy is stored without the
+// receipt that names it, which a covered loss range relies on.
 func publishCIReceipt(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, store storedCIPublisher,
-	input contracts.GithubEnvelopeInput, item contracts.Envelope, sequence uint64, epoch int64) bool {
+	input contracts.GithubEnvelopeInput, item contracts.Envelope, sequence uint64, epoch int64, refused *metrics.FixedCounter) bool {
 	input.EventID, input.TraceID = id.New(), id.New()
 	receipt, err := contracts.GitHubCIReceiptFirstForCopy(input, sequence, epoch)
 	if err != nil {
@@ -173,7 +188,15 @@ func publishCIReceipt(ctx context.Context, w http.ResponseWriter, failures *fail
 		return false
 	}
 	dispatchReceipt := contracts.GitHubCIReceiptForDispatch(item, receipt)
-	if _, err = store.PublishStoredOnceWithin(ctx, dispatchReceipt, cievidence.ReceiptsStream); err != nil {
+	stored, err := bus.StoredOnceFileBytes(dispatchReceipt, cievidence.ReceiptsStream)
+	if err == nil && stored > CIReceiptStoredBudget {
+		refused.Inc()
+		err = ciReceiptOverBudget(stored)
+	}
+	if err == nil {
+		_, err = store.PublishStoredOnceWithin(ctx, dispatchReceipt, cievidence.ReceiptsStream)
+	}
+	if err != nil {
 		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, dispatchReceipt.Topic})
 		return false
 	}
@@ -188,6 +211,12 @@ func ciWebhookStoreKey(secret, key string) string {
 
 func WithCISessionFollowers(match func(context.Context, string) (bool, error)) GitHubOption {
 	return func(o *githubOptions) { o.ciSessionFollowers = match }
+}
+
+// WithCIReceiptsRefused counts the receipts the listener refuses before it sends them, as over
+// CIReceiptStoredBudget.
+func WithCIReceiptsRefused(counter *metrics.FixedCounter) GitHubOption {
+	return func(o *githubOptions) { o.ciReceiptsRefused = counter }
 }
 
 func WithCICopySizeHistogram(histogram *metrics.Histogram) GitHubOption {
