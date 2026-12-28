@@ -817,8 +817,8 @@ func awaitFailedReads(t *testing.T, tap *storedReadTap, after, before uint64, si
 // the lane from its cursor, however old, with one read that crosses everything stored since, and
 // must give nothing up while that read fails: no given-up notice, no copy ended. The drain reads
 // again after each pause, and the pass waits for it, so the test checks once the pass's read, the
-// drain's and the drain's next have failed. Once the blocks open again, the drain ends both copies
-// and the pass ends; the next pass stores no given-up notice either.
+// drain's and the drain's next have failed. Once the blocks open again, the pass ends, and both
+// copies end with no given-up notice.
 func TestAFirstPassWithNoRecordGivesUpNoStuckCopyBehindBlocksItCannotRead(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads a 0000 file")
@@ -868,9 +868,15 @@ func TestAFirstPassWithNoRecordGivesUpNoStuckCopyBehindBlocksItCannotRead(t *tes
 	tap := tapStoredReads(t, url)
 	rig.moveClock(roleKeepWindow + time.Minute)
 	ended := passWhileBlocksClosed(rig.ctx, rig.listeners[0].cfg, rig.listeners[0].sweep)
+	expired := func() bool {
+		return slices.ContainsFunc(rig.expiryNotices(role), func(n storedNotice) bool { return n.notice.Sequence == stuckNotice.sequence })
+	}
 	awaitFailedReads(t, tap, before, stuckNotice.sequence, 0, 3, func() bool {
-		return len(givenUpNoticesOf(t, client, role)) != 0 || len(rig.deadLetters(sender, stuckLetter.item.EventID)) != 0
+		return len(givenUpNoticesOf(t, client, role)) != 0 || len(rig.deadLetters(sender, stuckLetter.item.EventID)) != 0 || expired()
 	})
+	if expired() {
+		t.Fatalf("while the blocks before the stuck copies cannot be read, the pass and its drain ended Dispatch's copy at %d with an expiry notice, want it left for a read that answers", stuckNotice.sequence)
+	}
 	if notices := givenUpNoticesOf(t, client, role); len(notices) != 0 {
 		t.Fatalf("while the blocks before the stuck copies cannot be read, the pass and its drain stored the given-up notices %+v, want none: both copies are still in the stream", notices)
 	}
@@ -898,8 +904,8 @@ func TestAFirstPassWithNoRecordGivesUpNoStuckCopyBehindBlocksItCannotRead(t *tes
 // does the read of the kept prefix the pass and its drain make from the cursor: no kept message lies
 // between. While the blocks are closed, no given-up notice may be stored and the stuck copy may not
 // be ended. The drain reads again after each pause, and the pass waits for it, so the test checks
-// once three of those reads have failed; once the blocks open again, the drain ends the copy, the
-// pass ends, and the next pass stores no notice either. In the second row no read decodes the
+// once three of those reads have failed; once the blocks open again, the pass ends, and the copy
+// ends with no notice. In the second row no read decodes the
 // lane's cursor at the first pass, so that pass names the lane's copies from the stretch's start,
 // its read past the acknowledged copy fails, and its drain, which cannot read the cursor, leaves
 // the lane to the role's next claim; the cursor reads at the second pass, which the test checks as
@@ -969,9 +975,10 @@ func TestAFirstPassWithNoRecordGivesUpNoStretchBetweenALanesAcknowledgedCopyAndI
 			since := 0
 			if row.undecodable {
 				sweepAgain(t, cfg, sweep)
-				if since = tap.prefixReadsBetween(cursorAt, stuck.sequence); since == 0 {
-					t.Fatalf("UNKNOWN: the first pass sent no read of the kept prefix from past the cursor's write at %d, so no read of it met the closed blocks", cursorAt)
-				}
+				// The tap sees the first pass's reads after the pass has ended, so the test waits for
+				// its one failed read before it counts on from there.
+				awaitFailedReads(t, tap, cursorAt, stuck.sequence, 0, 1, gaveUp)
+				since = tap.prefixReadsBetween(cursorAt, stuck.sequence)
 				writeCursor(t, client, role, bus.KeptRoleCursor{Kept: acked}, cursorAt)
 			}
 			ended := passWhileBlocksClosed(ctx, cfg, sweep)
