@@ -114,9 +114,9 @@ func splitQueue(entry string) (subject, queue string) {
 // auth_users. The queue of level 0 is no mark by itself, since a deployment that has no level may
 // declare it. A file with any mark must hold the level's queue, number and name, equal and in the
 // form that Render writes, and let no user but the auth service's subscribe to that subject. Its callout
-// must be as Render writes it too: with a fallback user or a list of keys of another form, a client that
-// no level says anything of can answer a sign-in. It is an error for a file that fails this and for one
-// that ConfUsers does not take.
+// must be as Render writes it too, and the auth service's user no fallback user: a client with no
+// credential would else answer sign-ins. It is an error for a file that fails this and for one that
+// ConfUsers does not take.
 func LoginLevelOf(authConf []byte) (level int, set bool, err error) {
 	read, err := readConf(authConf)
 	if err != nil {

@@ -87,8 +87,8 @@ func (h *natsHub) firstTry() (ended bool, failed error) {
 }
 
 // leave has the login loop leave its queue, and returns once every request that the hub had given the
-// service is taken up, or after two waits of drainBound for them. A connection that came during it is
-// closed: it carries no queue of this service.
+// service is taken up, or after two waits of drainBound for them. A connection that took the place of
+// another during it is closed: it carries no queue of this service.
 func (h *natsHub) leave(stopLoop func()) {
 	before, connected, _ := h.Connection()
 	stopLoop()

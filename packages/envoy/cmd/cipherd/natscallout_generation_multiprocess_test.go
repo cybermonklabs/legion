@@ -1,4 +1,4 @@
-//go:build multiprocess && unix
+//go:build multiprocess
 
 package main
 
