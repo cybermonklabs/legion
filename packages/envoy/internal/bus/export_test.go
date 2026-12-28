@@ -110,6 +110,12 @@ func WithCloseSettleBound(bound time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.closeSettleBound = bound })
 }
 
+func OnReplyWait(t *testing.T, c *Client, begins func()) {
+	t.Helper()
+	c.replyWaitBegins.Store(&begins)
+	t.Cleanup(func() { c.replyWaitBegins.Store(nil) })
+}
+
 func HookCoverage(c *Client) (events, covered uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

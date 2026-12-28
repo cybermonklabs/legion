@@ -267,7 +267,7 @@ func countOriginReads(t *testing.T, client *bus.Client, session string) *atomic.
 
 func TestDispatchDirectSendHandlingRequiresAuthenticatedOrigin(t *testing.T) {
 	t.Parallel()
-	client := keptClient(t, answeredToTheGiveUp(t)...)
+	client := keptClient(t, append(answeredToTheGiveUp(t), bus.WithStreamSubjectsRefresh(time.Hour))...)
 	ctx := testwait.Context(t)
 	const session = "ses_origin_receipt"
 	const message = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a"
@@ -299,31 +299,22 @@ func TestDispatchDirectSendHandlingRequiresAuthenticatedOrigin(t *testing.T) {
 	if err := client.RecordDirectSendHandling(ctx, attempt, publication, key, token, at); err != nil {
 		t.Fatal(err)
 	}
-	type receipt struct {
-		at    time.Time
-		event string
-		err   error
-	}
 	originReads := countOriginReads(t, client, session)
 	lookup, end := context.WithCancel(ctx)
 	defer end()
-	answered := make(chan receipt, 1)
-	go func() {
-		got, event, err := client.DirectSendReceivedAt(lookup, session, message, 1, key, token)
-		answered <- receipt{got, event, err}
-	}()
-	testwait.UntilBeforeAnswer(t, "the lookup to read the origin again after a read that found none", "the lookup", answered, func() (int32, bool) {
-		reads := originReads.Load()
-		return reads, reads >= 2
+	bus.OnReplyWait(t, client, func() {
+		if originReads.Load() >= 2 {
+			end()
+		}
 	})
-	end()
-	if unproven := testwait.Receive(t, "the lookup to end", answered); !unproven.at.IsZero() || unproven.event != "" || !errors.Is(unproven.err, context.Canceled) {
-		t.Fatalf("enrollment headers and handling without an authenticated origin returned %v %q %v", unproven.at, unproven.event, unproven.err)
+	got, event, err := client.DirectSendReceivedAt(lookup, session, message, 1, key, token)
+	if !got.IsZero() || event != "" || !errors.Is(err, context.Canceled) {
+		t.Fatalf("enrollment headers and handling without an authenticated origin returned %v %q %v after %d reads of the origin, want nothing until the test ends the lookup", got, event, err, originReads.Load())
 	}
 	if err := client.RecordDirectSendOrigin(ctx, attempt, publication); err != nil {
 		t.Fatal(err)
 	}
-	got, event, err := client.DirectSendReceivedAt(ctx, session, message, 1, key, token)
+	got, event, err = client.DirectSendReceivedAt(ctx, session, message, 1, key, token)
 	if err != nil || !got.Equal(at) || event != item.EventID {
 		t.Fatalf("read the independently authenticated proof: %v %q %v, want %v %q", got, event, err, at, item.EventID)
 	}

@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
-  A slow machine no longer fails the test that a direct Send's first handling proves nothing without
-  the record of its origin (`TestDispatchDirectSendHandlingRequiresAuthenticatedOrigin`). The test
-  ends its lookup once a read has found no origin, where it gave the lookup 100 ms.
+  A slow machine no longer fails two tests that gave a call 100 or 300 ms and wanted the exact error of
+  its end (`TestDispatchDirectSendHandlingRequiresAuthenticatedOrigin` and
+  `TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers`). Each test now ends the call itself, while
+  the call waits for an answer.
 time: 2026-12-28T08:15:00Z
 custom:
     Issue: INFRA-8445

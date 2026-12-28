@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -169,7 +170,8 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("subscribe the answering subject: %v", err)
 	}
-	if _, err := responder.SubscribeSync(DeliverSubject("ses_silent")); err != nil {
+	silent, err := responder.SubscribeSync(DeliverSubject("ses_silent"))
+	if err != nil {
 		t.Fatalf("subscribe the silent subject: %v", err)
 	}
 	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
@@ -194,8 +196,16 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 		t.Fatalf("request to a subject nobody subscribes = %v, want nats.ErrNoResponders", err)
 	}
 
-	silentCtx, silentCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	const silence = time.Hour
+	fake := clocktest.New(time.Now())
+	silentCtx, silentCancel := fake.WithTimeout(ctx, silence)
 	defer silentCancel()
+	OnReplyWait(t, client, func() {
+		if _, err := silent.NextMsgWithContext(ctx); err != nil {
+			t.Errorf("the silent subscriber's read of the request = %v", err)
+		}
+		fake.Advance(silence)
+	})
 	if _, err := client.RequestCore(silentCtx, DeliverSubject("ses_silent"), SessionReplySubject(nats.NewInbox(), "ses_silent"), probeHeader); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("request to a subscriber that keeps silent = %v, want context.DeadlineExceeded", err)
 	}
