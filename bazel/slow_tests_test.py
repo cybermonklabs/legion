@@ -257,6 +257,94 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn("//pkg:go_test (TIMEOUT)", output)
 
+    def test_a_passing_shard_of_a_failed_target_is_judged_and_the_failure_stays_named(self):
+        broken = ('<testsuites><testsuite tests="2" time="4.3" name="example.com/pkg">'
+                  '<testcase classname="pkg" name="TestBroken" time="4.2"><failure message="Failed">the fixture is broken'
+                  '</failure></testcase><testcase classname="pkg" name="TestFine" time="0.1"></testcase>'
+                  '</testsuite></testsuites>')
+        failed_shard = result("//pkg:go_test", 1, status="FAILED", testAttemptDurationMillis="5000")
+        passed_shard = result("//pkg:go_test", 2, status="PASSED", testAttemptDurationMillis="61000")
+        bep = [failed_shard, passed_shard, summary("//pkg:go_test", "FAILED")]
+        files = {"logs/pkg/go_test/run-1-shard-1-attempt-1/test.xml": broken,
+                 "logs/pkg/go_test/run-1-shard-2-attempt-1/test.log": "PASS\n"}
+        for sibling, expected in ((None, 1), (go_report(59, ("TestSibling", 59)), 0)):
+            with self.subTest(sibling_report=sibling is not None):
+                given = dict(files)
+                if sibling is not None:
+                    given["logs/pkg/go_test/run-1-shard-2-attempt-1/test.xml"] = sibling
+                status, output = self.judge(given, bep=bep)
+                self.assertEqual(status, expected)
+                self.assertIn("attempt (1, 1, 1) FAILED, failing TestBroken", output)
+                if sibling is None:
+                    self.assertIn("//pkg:go_test took 61.0 s in one attempt", output)
+
+    def test_in_a_failed_target_only_an_attempt_that_failed_itself_is_named_not_judged(self):
+        failed_shard = result("//pkg:go_test", 1, status="FAILED", testAttemptDurationMillis="5000", testActionOutput=[])
+        failed = summary("//pkg:go_test", "FAILED")
+        no_status = result("//pkg:go_test", 2, testActionOutput=[], testAttemptDurationMillis="61000")
+        named_no_status = result("//pkg:go_test", 2, status="NO_STATUS", testActionOutput=[], testAttemptDurationMillis="61000")
+        slow = result("//pkg:go_test", 2, status="PASSED", testActionOutput=[], testAttemptDurationMillis="61000")
+        untimed = result("//pkg:go_test", 3, status="PASSED", testActionOutput=[])
+        for name, bep in (("no status", [failed_shard, no_status, failed]),
+                          ("NO_STATUS", [failed_shard, named_no_status, failed]),
+                          ("a known time beside an unknown one", [failed_shard, slow, untimed, failed])):
+            with self.subTest(name):
+                status, output = self.judge({"logs/README": ""}, bep=bep)
+                self.assertEqual(status, 1)
+                self.assertIn("//pkg:go_test took 61.0 s in one attempt", output)
+
+    def test_an_attempt_whose_configurations_disagree_keeps_the_failed_targets_rule(self):
+        events = []
+        for config, status in (("a", "FAILED"), ("b", "PASSED")):
+            attempt = result("//pkg:go_test", status=status, testActionOutput=[], testAttemptDurationMillis="61000")
+            attempt["id"]["testResult"]["configuration"] = {"id": config}
+            final = summary("//pkg:go_test", "FAILED")
+            final["id"]["testSummary"]["configuration"] = {"id": config}
+            events += [attempt, final]
+        status, output = self.judge({"logs/README": ""}, bep=events)
+        self.assertEqual(status, 0)
+        self.assertIn("has the statuses FAILED, PASSED", output)
+        self.assertIn("Bazel failed it, so it is named, not judged", output)
+
+    def test_an_unreadable_failed_report_does_not_stop_its_sibling_from_being_judged(self):
+        encoded = '<?xml version="1.0" encoding="Shift_JIS"?><testsuites></testsuites>'
+        bep = [result("//pkg:go_test", 1, status="FAILED", testAttemptDurationMillis="5000"),
+               result("//pkg:go_test", 2, status="PASSED", testAttemptDurationMillis="61000"),
+               summary("//pkg:go_test", "FAILED")]
+        files = {"logs/pkg/go_test/run-1-shard-1-attempt-1/test.xml": encoded,
+                 "logs/pkg/go_test/run-1-shard-2-attempt-1/test.xml": go_report(61, ("TestSlow", 61))}
+        status, output = self.judge(files, bep=bep)
+        self.assertEqual(status, 1)
+        self.assertIn("//pkg:go_test TestSlow took 61.0 s", output)
+
+    def test_a_missing_status_is_no_disagreement_between_configurations(self):
+        events = []
+        for config, fields in (("a", {}), ("b", {"status": "PASSED"})):
+            attempt = result("//pkg:go_test", testActionOutput=[], testAttemptDurationMillis="61000", **fields)
+            attempt["id"]["testResult"]["configuration"] = {"id": config}
+            final = summary("//pkg:go_test", "FAILED")
+            final["id"]["testSummary"]["configuration"] = {"id": config}
+            events += [attempt, final]
+        status, output = self.judge({"logs/README": ""}, bep=events)
+        self.assertEqual(status, 1)
+        self.assertNotIn("has the statuses", output)
+        self.assertIn("//pkg:go_test took 61.0 s in one attempt", output)
+
+    def test_a_failed_report_of_deeply_nested_go_suites_still_names_its_failing_case(self):
+        depth = 1200
+        nested = ('<testsuites>' + '<testsuite name="s">' * depth +
+                  '<testcase classname="pkg" name="TestNestedFailure" time="1"><failure>broken</failure></testcase>' +
+                  '</testsuite>' * depth + '</testsuites>')
+        bep = [result("//pkg:go_test", 1, status="FAILED", testAttemptDurationMillis="5000"),
+               result("//pkg:go_test", 2, status="PASSED", testAttemptDurationMillis="61000"),
+               summary("//pkg:go_test", "FAILED")]
+        files = {"logs/pkg/go_test/run-1-shard-1-attempt-1/test.xml": nested,
+                 "logs/pkg/go_test/run-1-shard-2-attempt-1/test.xml": go_report(61, ("TestSlow", 61))}
+        status, output = self.judge(files, bep=bep)
+        self.assertEqual(status, 1)
+        self.assertIn("failing TestNestedFailure", output)
+        self.assertIn("//pkg:go_test TestSlow took 61.0 s", output)
+
     def test_a_failed_target_with_a_case_over_60_s_and_no_row_is_refused(self):
         status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(61, ("TestSlow", 61))},
                                     bep=[result("//pkg:go_test", status="FAILED"), summary("//pkg:go_test", "FAILED")])

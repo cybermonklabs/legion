@@ -191,6 +191,32 @@ def case_times(xml, threshold=LIMIT):
     return "go", list(go_times(root, log, threshold))
 
 
+def failed_cases(xml, kind):
+    """The cases of one test.xml, which case_times has read, that hold a failure or an error, named as
+    case_times names them (a Go case by its own name; another runner's as <suite> > ... > <case>); None
+    for Bazel's own report, which holds no case of the runner."""
+    if kind == "bazel":
+        return None
+    try:
+        root = ElementTree.parse(xml).getroot()
+    except (ElementTree.ParseError, OSError, LookupError, UnicodeError, ValueError):
+        return []
+
+    failed = lambda case: any(child.tag in ("failure", "error") for child in case)
+    if kind == "go":  # each testcase of each testsuite, at any depth, as go_times reads them
+        return [case.get("name", "") for suite in root.iter("testsuite") for case in suite.findall("testcase")
+                if failed(case)]
+    start = root if kind == "bun" or root.tag != "testsuite" else [root]  # where case_times starts bun_times
+    names, pending = [], [(child, ()) for child in reversed(list(start))]
+    while pending:  # bun_times's order and names, without recursion
+        element, path = pending.pop()
+        if element.tag == "testsuite":
+            pending.extend((child, (*path, element.get("name", ""))) for child in reversed(list(element)))
+        elif element.tag == "testcase" and failed(element):
+            names.append(" > ".join((*path, element.get("name", ""))))
+    return names
+
+
 def found_reports(dirs, bep=None):
     """({target path: {report path below its directory: [each copy]}}, {target path: [directory with
     test.log and no test.xml]}). ci copies each attempt's report into one of the directories, so a
@@ -292,6 +318,12 @@ def attempt_of(report, keys):
 
 
 PASSING = {"PASSED", "FLAKY"}
+NO_STATUS = {"", "NO_STATUS"}  # an attempt Bazel gave no status: no failure, and no disagreement
+
+
+def failed_itself(result):
+    """Whether a result's own attempt failed: a status Bazel gives, and not a passing one."""
+    return result["status"] not in PASSING | NO_STATUS
 
 
 def judge(dirs, rows, bep=None):
@@ -318,12 +350,19 @@ def judge(dirs, rows, bep=None):
         cached_targets += bool(entry and +entry["cached"])
         results, final = (entry["results"], entry["final"]) if entry else ([], {})
 
-        def failing(index):
+        def failing(index, whole=False):
             """The failing summary statuses of a result's configuration (every configuration's, for a report
-            no result owns); empty unless Bazel failed it."""
+            no result owns); empty unless Bazel failed it. For one result whose attempt key has one status,
+            unless whole, also empty unless the attempt itself failed: a passing shard or attempt of a
+            failed target, or one with no status, is judged like any other. A report no result owns, and an
+            attempt whose configurations disagree, keep the target's status alone."""
             status_of = lambda result: final.get(result["config"], final.get("", ""))  # no summary: not failed
             statuses = {status_of(results[index])} if index is not None else {status_of(result) for result in results} or {""}
-            return [] if statuses & (PASSING | {""}) else sorted(statuses)
+            if statuses & (PASSING | {""}):
+                return []
+            if whole or index is None or results[index]["key"] in conflicted:
+                return sorted(statuses)
+            return sorted(statuses) if failed_itself(results[index]) else []
 
         def owner_of(report):
             """The index of the one result that wrote the report, where its path says; else None."""
@@ -341,13 +380,14 @@ def judge(dirs, rows, bep=None):
         loose = [report for report, index in owner.items() if index is None]
         owner = {report: index for report, index in owner.items() if index is not None}
         slowest, problems, conflicts = {}, [], []  # problems: (index of the result, or None, reason)
-        statuses = defaultdict(set)
+        statuses = defaultdict(set)  # the statuses Bazel gave each attempt key: a missing one disagrees with none
         for result in results:
-            statuses[result["key"]].add(result["status"])
+            statuses[result["key"]].update({result["status"]} - NO_STATUS)
         for key, seen in sorted(statuses.items()):
             if len(seen) > 1:
                 conflicts.append(f"attempt {key} has the statuses {', '.join(sorted(seen))} in its configurations, "
                                  "so which report is which is unknown")
+        conflicted = {key for key, seen in statuses.items() if len(seen) > 1}
         unclaimed = [index for index, result in enumerate(results) if result["wrote"] and index not in owner.values()]
         for index, result in enumerate(results):
             if not result["wrote"]:
@@ -360,6 +400,7 @@ def judge(dirs, rows, bep=None):
                 problems.append((index, f"attempt {result['key']} timed out, so its report may lack the case that hung"))
         for directory in bare.get(target, ()):
             problems.append((owner_of(f"{directory}/test.xml"), f"{directory} holds test.log and no test.xml"))
+        failed = defaultdict(list)  # (key, configuration) of each owned attempt that failed itself: its failing cases
         for report, copies in sorted(found.items()):
             index = owner.get(report)
             key = results[index]["key"] if index is not None else attempt_of(within(report, target), entry["keys"]) if entry else None
@@ -371,6 +412,8 @@ def judge(dirs, rows, bep=None):
                 except ValueError as error:
                     problems.append((index, str(error)))
                     continue
+                if index is not None and failed_itself(results[index]):
+                    failed[(results[index]["key"], results[index]["config"])].append(failed_cases(xml, kind))
                 kinds[kind] += 1
                 if not times and kind != "bazel":
                     problems.append((index, f"{xml} holds no case"))
@@ -383,10 +426,20 @@ def judge(dirs, rows, bep=None):
                         continue
                     if case not in slowest or took > slowest[case][0]:
                         slowest[case] = (took, how, cached)
+        for (key, config), found_names in sorted(failed.items()):
+            status = next(result["status"] for result in results if (result["key"], result["config"]) == (key, config))
+            where = f" in configuration {config[:12]}" if sum(result["key"] == key for result in results) > 1 else ""
+            names = list(dict.fromkeys(name for found in found_names if found for name in found))
+            if names:
+                print(f"slow tests: {label}: attempt {key}{where} {status}, failing {', '.join(names)}")
+            elif all(found is None for found in found_names):
+                print(f"slow tests: {label}: attempt {key}{where} {status} (Bazel's own report, with no case of the runner)")
+            else:
+                print(f"slow tests: {label}: attempt {key}{where} {status}, and its test.xml names no failing case")
         named = False
         for reason in conflicts:
-            if failing(None):
-                print(f"slow tests: {label} ({'/'.join(failing(None))}): {reason}; Bazel failed it, so it is named, not judged")
+            if failing(None, whole=True):
+                print(f"slow tests: {label} ({'/'.join(failing(None, whole=True))}): {reason}; Bazel failed it, so it is named, not judged")
                 named = True
             else:
                 unreadable.append(f"{label}: {reason}")
@@ -404,16 +457,18 @@ def judge(dirs, rows, bep=None):
             group = [results[index] for index in by_time if index is not None]
             group += results if None in by_time else []  # a report no result owns: the slowest result counts
             lacking = sorted({result["key"] for result in group if result["millis"] is None})
+            known = [result["millis"] for result in group if result["millis"] is not None]
             reasons = "; ".join(sorted({reason for found_reasons in by_time.values() for reason in found_reasons}))
             if lacking:
                 unreadable.append(f"{label}: {reasons}, and {bep} gives no time for attempt(s) {', '.join(map(str, lacking))}")
-            else:
+            if known:  # a known time over the limit is refused even when another attempt's time is unknown
                 target_timed += 1
-                took, limit = max(result["millis"] for result in group) / 1000, limits.get((row_label, WHOLE))
+                took, limit = max(known) / 1000, limits.get((row_label, WHOLE))
                 allowed = LIMIT if limit is None else limit
                 listed = f", listed in {EXCEPTIONS} for {limit} s" if limit is not None else ""
                 if took <= allowed:
-                    print(f"slow tests: {label}: {reasons}; judged by its attempt time: {took:.1f} s{listed}")
+                    if not lacking:
+                        print(f"slow tests: {label}: {reasons}; judged by its attempt time: {took:.1f} s{listed}")
                 elif limit is None:
                     refused.append(f"{label} took {took:.1f} s in one attempt ({reasons}): over {LIMIT} s, and "
                                    f"{EXCEPTIONS} has no row `{label} {WHOLE}`: cut it to {LIMIT} s or less")
