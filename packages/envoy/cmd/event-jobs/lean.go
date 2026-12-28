@@ -316,7 +316,7 @@ func (l *leanLexer) read(interpolated bool) leanToken {
 }
 
 func leanNameKind(text []byte, width int) (leanKind, int) {
-	if name := leanLastPart(text[:width]); leanRawParsers[string(name)] || bytes.HasSuffix(name, []byte("rawIdent")) {
+	if bytes.HasSuffix(leanLastPart(text[:width]), []byte("rawIdent")) {
 		return leanRaw, width
 	}
 	_, mark := utf8.DecodeRune(text[width:])

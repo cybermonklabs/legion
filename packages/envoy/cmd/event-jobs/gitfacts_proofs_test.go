@@ -774,14 +774,217 @@ func TestGitFactsRecordsNoFallingCountFromAnImportedCommandsName(t *testing.T) {
 	}
 }
 
+func TestGitFactsRecordsNoFallingCountFromAParserInTheClosure(t *testing.T) {
+	t.Parallel()
+	const path = "Linux/lib/a/A/Proof.lean"
+	const reader = "fun c s => Lean.Parser.identFnAux s.pos none .anonymous c s"
+	const observe = "syntax \"observe \" observeArg : command\n"
+	typed := func(name string) string {
+		return "import Lean\nopen Lean Parser\ndef observeArg : " + name + " := { fn := " + reader + " }\n" + observe
+	}
+	for _, row := range []struct {
+		name, module string
+		files        map[string]string
+		certain      bool
+	}{
+		{"a type", typed("Lean.Parser.Parser"), nil, false},
+		{"a type in parentheses", typed("(Lean.Parser.Parser)"), nil, false},
+		{"an escaped type in parentheses", typed("(Lean.«Parser».«Parser»)"), nil, false},
+		{"a type in three parentheses", typed("(((Lean.Parser.Parser)))"), nil, false},
+		{"a constructor and no type", "import Lean\ndef observeArg := Lean.Parser.Parser.mk {} (" + reader + ")\n" + observe, nil, false},
+		{"another parser's record and no type", "import Lean\ndef observeArg := { Lean.Parser.identNoAntiquot with fn := " + reader + " }\n" + observe, nil, false},
+		{"a function of its own and no type", "import Lean\ndef p := " + reader + "\ndef observeArg := Lean.Parser.Parser.mk {} p\n" + observe, nil, false},
+		{"a type inside the record", "import Lean\ndef observeArg := { fn := " + reader + " : Lean.Parser.Parser }\n" + observe, nil, false},
+		{"another module's name for the type", "import Linux.Alias\ndef observeArg : P := { fn := f }\n" + observe,
+			map[string]string{"Linux/Alias.lean": "import Lean\nabbrev P := Lean.Parser.Parser\n"}, false},
+		{"another module's name for another's name for the type", "import Linux.Alias\ndef observeArg : Q := { fn := f }\n" + observe,
+			map[string]string{"Linux/Alias.lean": "import Linux.Type\nabbrev Q := P\n", "Linux/Type.lean": "import Lean\nabbrev P := Lean.Parser.Parser\n"}, false},
+		{"a namespace that is open for one definition", "import Lean\nopen Lean.Parser in\ndef observeArg : Parser := { fn := " + reader + " }\n" + observe, nil, false},
+		{"an exported type", "import Lean\nexport Lean.Parser (Parser)\ndef observeArg : Parser := { fn := " + reader + " }\n" + observe, nil, false},
+		{"another module's exported type", "import Linux.Alias\ndef observeArg : Parser := { fn := f }\n" + observe,
+			map[string]string{"Linux/Alias.lean": "import Lean\nexport Lean.Parser (Parser)\n"}, false},
+		{"another module's macro that opens the namespace", "import Linux.Alias\nreaders\ndef observeArg : Parser := { fn := f }\n" + observe,
+			map[string]string{"Linux/Alias.lean": "import Lean\nmacro \"readers\" : command => `(open Lean Parser)\n"}, false},
+		{"a part of the toolchain's grammar that takes a raw name", "import Lean\nsyntax \"observe \" Lean.Parser.Command.eraseAttr : command\n", nil, false},
+		{"a part of the toolchain's grammar that reads the text of a comment", "import Lean\nsyntax \"observe \" Lean.Parser.Command.commentBody : command\n", nil, false},
+		{"a private part of the toolchain's grammar", "import Lean\nopen private skipUntilWs from Lean.Parser.Command\nsyntax \"observe \" skipUntilWs : command\n", nil, false},
+		{"a reserved placeholder", "import Lean\nsyntax \"observe \" \"sorry\" : command\n", nil, false},
+		{"a placeholder that is not reserved", "import Lean\nsyntax \"observe \" &\"sorry\" : command\n", nil, false},
+		{"a plain name", "import Lean\nsyntax \"observe \" ident : command\n", nil, true},
+		{"a plain name in a file that opens the namespace and parses a text", "import Lean\nopen Lean Parser Elab\nsyntax \"observe \" ident : command\ndef a := Parser.runParserCategory b `term c\n", nil, true},
+		{"a parser type of the repository's own", "import Linux.Alias\ndef a : (Parser Head) := Parser.mk b\nsyntax \"observe \" ident : command\n",
+			map[string]string{"Linux/Alias.lean": "import Lean\nstructure Parser (a : Type) where\n  run : a\n"}, true},
+		{"a type in a comment and a string", "import Lean\nopen Lean\n/- : Lean.Parser.Parser -/ def a := \"Lean.Parser.identFnAux\" -- rawIdent\nsyntax \"observe \" ident : command\n", nil, true},
+		{"a module named as the type", "import Lean.Parser\nimport Linux.Parser.Parser\nsyntax \"observe \" ident : command\n", map[string]string{"Linux/Parser/Parser.lean": "import Lean\n"}, true},
+	} {
+		for module, between := range map[string]map[string]string{"Linux.Observe": nil, "Linux.Top": {"Linux/Top.lean": "import Linux.Middle\n", "Linux/Middle.lean": "import Linux.Observe\n"}} {
+			t.Run(row.name+" through "+module, func(t *testing.T) {
+				t.Parallel()
+				before := map[string]string{path: "import " + module + "\nobserve sorry\n", "Linux/Observe.lean": row.module}
+				maps.Copy(before, row.files)
+				maps.Copy(before, between)
+				h := newProofHistory(t, proofRepo, before)
+				sha := h.landed("Rename a name (#5)", map[string]string{path: "import " + module + "\nobserve done\n"})
+				evidence, want := "incomplete", proofFile{OldPath: path, NewPath: path, Status: "modified"}
+				if row.certain {
+					evidence, want = "complete", proofFile{OldPath: path, NewPath: path, Status: "modified", Before: countOf(1), After: countOf(0), Complete: 1}
+				}
+				wantProofs(t, h.only(3, sha), evidence, want)
+			})
+		}
+	}
+}
+
+func TestLeanGrammarReadsAParserWhereverItIsNamed(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string]bool{
+		"def a : (Lean.Parser.Parser) := b":                                              true,
+		"def a : Array Lean.Parser.Parser := b":                                          true,
+		"def a (b : Nat × Lean.Parser.Parser) := c":                                      true,
+		"structure A extends Lean.Parser.Parser":                                         true,
+		"def a := (b : _root_.Lean.Parser.Parser)":                                       true,
+		"def a := Lean.Parser.Parser.mk {} b":                                            true,
+		"def a := @Lean.Parser.Parser.fn b":                                              true,
+		"open Lean\ndef a : Parser.Parser := b":                                          true,
+		"open Lean\ndef a := Parser.Parser.mk {} b":                                      true,
+		"open Lean Parser\ndef a := [(b : Parser)]":                                      true,
+		"open Lean Parser\ndef a := Parser.mk {} b":                                      true,
+		"open Lean Parser def a : Parser := b":                                           true,
+		"open Lean Parser in def a : Parser := b":                                        true,
+		"def a : open Lean.Parser in Parser := b":                                        true,
+		"open «Lean» «Parser»\ndef a : («Parser») := b":                                  true,
+		"open Lean\n  Parser\ndef a : Parser := b":                                       true,
+		"open Lean.Parser renaming Parser → P\ndef a : P := b":                           true,
+		"open Lean.Parser hiding Parser":                                                 true,
+		"open Lean.Parser (Parser)":                                                      true,
+		"open Lean.Parser.Parser\ndef a := mk {} b":                                      true,
+		"open Lean Parser Parser\ndef a := mk {} b":                                      true,
+		"open Lean.Parser\nopen Parser\ndef a := mk {} b":                                true,
+		"namespace Lean.Parser\ndef a : Parser := b":                                     true,
+		"namespace Lean\nnamespace Parser\ndef a : (Parser) := b":                        true,
+		"namespace A\nexport Lean.Parser (Parser)\nend A":                                true,
+		"def Lean.Parser.a : (Parser) := b":                                              true,
+		"def a := `(open Lean.Parser)":                                                   true,
+		"def a := mkConst ``Lean.Parser.Parser":                                          true,
+		"def a := mkConst `Lean.Parser.identFnAux":                                       true,
+		"def a := (b : ParserFn)":                                                        true,
+		"def a := ParserFn.run b":                                                        true,
+		"def a (b : ParserState) := c":                                                   true,
+		"def a := b >> (takeWhileFn c)":                                                  true,
+		"def a := Lean.Parser.satisfyFn b":                                               true,
+		"def a := Lean.Parser.many ⟨{}, b⟩":                                              true,
+		"open Lean\ndef a := Parser.withAntiquot ⟨{}, b⟩ c":                              true,
+		"open Lean Parser\ndef a := many ⟨{}, b⟩":                                        true,
+		"namespace Lean.Parser.A\ndef a := many ⟨{}, b⟩":                                 true,
+		"def Lean.Parser.a := many ⟨{}, b⟩":                                              true,
+		"def a := Lean.Parser.Term.matchAlts ⟨{}, b⟩":                                    true,
+		"open Lean Parser\ndef a := { ident with fn := b }":                              true,
+		"def a := { Lean.Parser.Term.hole with fn := b }":                                true,
+		"def a := { Lean.Parser.Term.hole with fn c s := b }":                            true,
+		"def a := { b with «fn» := c }":                                                  true,
+		"def a := { b with 2 := c }":                                                     true,
+		"def a := { b with 1 := c, 12 := d }":                                            true,
+		"def a := { b with c := 2, d := 1 }":                                             false,
+		"def a := { b := 2 }\ndef c : 2 = 1 := by decide":                                false,
+		"initialize Lean.Parser.categoryParserFnRef.set a":                               true,
+		"open Lean Parser\ninitialize categoryParserFnRef.set a":                         true,
+		"def a := builtinParserCategoriesRef.modify b":                                   true,
+		"def a := { Lean.Parser.Term.hole with\n  info := {}\n  fn := b }":               true,
+		"def a := { Lean.Parser.Term.hole with info := {}, fn := b }":                    true,
+		"open Lean.Parser.Command\nsyntax \"a \" eraseAttr : command":                    true,
+		"attribute [command_parser] a":                                                   true,
+		"attribute [local command_parser] a":                                             true,
+		"attribute [simp, scoped «term_parser» 100] a":                                   true,
+		"initialize registerBuiltinDynamicParserAttribute `a_parser `a":                  true,
+		"syntax \"a \" Lake.Toml.keyval : command":                                       true,
+		"open Lean Parser":                                                               false,
+		"open Lean Parser Elab\nopen Lean.Meta\ndef a := Parser.parseHeader b":           false,
+		"open Lean Parser.Tactic in\nsyntax \"a \" many1(ident) (location)? : b":         false,
+		"open Lean Parser\nsyntax \"a \" many1(ident) : term":                            false,
+		"open Lean Parser\ndef a | .node _ b => b":                                       false,
+		"open Lean\ndef many := 1\ndef a := many":                                        false,
+		"open Lean\ndef a := b.isOfKind ``Lean.Parser.Term.matchAlts":                    false,
+		"open Lean\ndef a (fn : Nat → Nat) := (fn 1)":                                    false,
+		"structure Parser (a : Type) where\n  fn : a\ndef b : (Parser c) := { fn := d }": false,
+		"def a : X.Parser b := X.Parser.mk c\nopen Lean":                                 false,
+		"def a := many (b.next c) error":                                                 false,
+		"open Lean Parser" + strings.Repeat(" A Term", 40) + "\ndef a := matchAlts":      true,
+		"open Lean.Parser.Tactic\ndef a := f many ctor":                                  false,
+		"open Lean Parser\nopen Command\nsyntax \"a \" eraseAttr : command":              true,
+		"open Lean Parser\ndef a | `(tactic| f $x:ident $y:many) => b":                   false,
+		"open Lean Parser\ndef a | `(tactic| f $x:ident) => x many":                      true,
+		"open Lean Parser.Term\ndef a := { hole with fn := b }":                          true,
+		"open Lean Parser.Term\ndef a : type_of% hole := ⟨b, c⟩":                         true,
+		"def a | `(term| f $x:Lean.Parser.Term.hole) => b":                               false,
+		"def a := `(def b : Lean.Parser.Parser := c)":                                    true,
+		"open Lean Parser\ndef a := `(def b : Parser := c)":                              true,
+		"@[tactic Lean.Parser.Tactic.exact] def a := b":                                  false,
+		"attribute [local tactic Lean.Parser.Term.proj] a\ndef b := c":                   false,
+		"@[a Lean.Parser.many] def a := b":                                               true,
+		"@[a Lean.Parser.Parser] def a := b":                                             true,
+		"attribute [simp] a\ndef b := [Lean.Parser.Term.hole]":                           true,
+		"def a := (Lean.Parser.ident.fn)":                                                true,
+		"def a := Lean.Parser.Term.hole.info":                                            true,
+		"namespace A.Parser\ndef a : Parser B := Parser.run b\nend A.Parser":             false,
+		"def a : (Parser) := b":                                                          true,
+		"def a : ((Parser b)) := c":                                                      false,
+		"instance : Monad (Parser) := b":                                                 false,
+		"namespace Lean.Parser.Term\ndef a := matchAlts b":                               true,
+		"namespace Lean\nnamespace Parser\ndef a := b":                                   false,
+		"open _root_.Lean.Parser\ndef a := many b":                                       true,
+		"open Lean\ndef a := [Parser]":                                                   true,
+		"def a := open Lean in Parser":                                                   true,
+		"def a := `(open Lean)":                                                          true,
+		"def a := `(open Foo)":                                                           false,
+		"open Lean Parser\ndef a (b : many c = d) := e":                                  true,
+		"def a := identFnAux b":                                                          true,
+		"def a := Lean.Parser.identNoAntiquot":                                           true,
+		"syntax \"a \" (Lean.Parser.Tactic.location)? : tactic":                          false,
+		"section\nend\nnamespace Lean.Parser.Term\ndef a := matchAlts b":                 true,
+		"def a := f (b).end Lean.Parser.many":                                            true,
+		"namespace Lean.Parser.Term\nend Lean.Parser.Term":                               false,
+		"namespace Lean.Parser.Tactic.A\ndef a := (b)\nend Lean.Parser.Tactic.A":         false,
+		"def a := { b with toC.fn := c }":                                                true,
+		"syntax \"a\" Lean.Parser.Command.commentBody : b":                               true,
+		"syntax \"a\" Lean.Parser.Command.versoCommentBody : b":                          true,
+		"syntax \"a\" Lean.Parser.Command.docCommentOpen : b":                            true,
+		"open Lean.Parser.Command\nsyntax \"a\" skipUntilWs : b":                         true,
+		"open Lean Parser Command\nsyntax \"a\" skipUntilWsOrDelim : b":                  true,
+		"open Lean.Parser\ndef a := Command.skipUntil b":                                 true,
+		"syntax (Lean.Parser.Command.docComment)? \"a\" : b":                             false,
+		"open private a from B":                                                          true,
+		"open /- b -/ private a in b":                                                    true,
+		"export private a from B":                                                        true,
+		"open «private» A":                                                               false,
+		"open Lean\nprivate def a := b":                                                  false,
+		"export Lean (Name)\nprivate def a := b":                                         false,
+		"/- open private a -/ def a := \"open private a\"":                               false,
+		"def a : type_of% b := c":                                                        false,
+		"def a := { b with c := d }\ndef e (fn : F) := fn":                               false,
+		"def a := «Lean.Parser.Parser»":                                                  false,
+	} {
+		if got := readLean([]byte("import Lean\n"+text+"\n"), nil); got.raw != want || got.certain == want {
+			t.Errorf("%q reads raw text = %v, certain = %v; want %v, %v", text, got.raw, got.certain, want, !want)
+		}
+	}
+}
+
 func TestLeanGrammarReadsAnEscapedNameAsThePlainOne(t *testing.T) {
 	t.Parallel()
 	const registering = "initialize NAME p"
 	contexts := map[string][]string{
-		"elab \"observe \" NAME : command => pure ()": slices.Collect(maps.Keys(leanRawParsers)),
-		"def p : NAME := f":                           append(slices.Collect(maps.Keys(leanParserTypes)), "Parser"),
-		"@[NAME] def p := f":                          {"command_parser", "term_parser", "builtin_term_parser"},
-		"syntax \"note \" NAME(term) : term":          {"interpolatedStr"},
+		"@[NAME] def p := f":                 {"command_parser", "term_parser", "builtin_term_parser"},
+		"syntax \"note \" NAME(term) : term": {"interpolatedStr"},
+		"def p := (NAME.mk {} f)":            {"Lean.Parser.Parser"},
+	}
+	for name, use := range leanParserNames() {
+		context := "def p := (NAME) f"
+		if use == leanParserAnywhere {
+			contexts["elab \"observe \" NAME : command => pure ()"] = append(contexts["elab \"observe \" NAME : command => pure ()"], name)
+		} else {
+			name = "Lean.Parser." + name
+		}
+		contexts[context] = append(contexts[context], name)
 	}
 	for _, registry := range leanParserRegistries {
 		contexts[registering] = append(contexts[registering], string(registry))
@@ -810,7 +1013,7 @@ func TestLeanGrammarReadsAnEscapedNameAsThePlainOne(t *testing.T) {
 				t.Errorf("%s of %s reads neither a name nor a string's braces: %+v", context, name, plain)
 			}
 			same := spellings(name)
-			if !strings.HasPrefix(context, "@[") {
+			if !strings.HasPrefix(context, "@[") && !strings.HasPrefix(name, "Lean.") {
 				same = append(same, spellings("Lean.Parser."+name)...)
 			}
 			for _, spelling := range same {
@@ -818,7 +1021,8 @@ func TestLeanGrammarReadsAnEscapedNameAsThePlainOne(t *testing.T) {
 					t.Errorf("%s of %s = %+v, want %+v as of %s", context, spelling, got, plain, name)
 				}
 			}
-			if other := read("«a " + name + "»"); context != registering && !other.certain {
+			registers := slices.ContainsFunc(leanParserRegistries, func(registry []byte) bool { return strings.Contains(name, string(registry)) })
+			if other := read("«a " + name + "»"); !registers && !other.certain {
 				t.Errorf("%s of a name that only holds %s = %+v, want it certain", context, name, other)
 			}
 		}
@@ -1028,11 +1232,11 @@ func TestTheAuditOfTheLeanPackagesIsOfThisScan(t *testing.T) {
 	_, audit, _ := strings.Cut(leanPackageAudit, leanAuditMark)
 	digest, rows, _ := strings.Cut(audit, "\n")
 	if digest != leanAuditDigest(rows) {
-		t.Error("leanpackages.txt was not written by this version of the scan (lean*.go and leantoolchain.txt), or its lines were changed by hand. " +
+		t.Error("leanpackages.txt was not written by this version of the scan (lean*.go, leanparsers.txt and leantoolchain.txt), or its lines were changed by hand. " +
 			"Run the audit again: vendor/fetch-packages.sh in a checkout of the audited repository, then event-jobs audit-lean-packages <checkout>, " +
 			"and put all it prints in place of the lines under the header of leanpackages.txt")
 	}
-	for _, file := range []string{"lean.go", "leangrammar.go", "leanlake.go", "leanmodules.go", "leanpackages.go", "leantoolchain.txt"} {
+	for _, file := range []string{"lean.go", "leangrammar.go", "leanlake.go", "leanmodules.go", "leanpackages.go", "leanparsers.go", "leanparsers.txt", "leantoolchain.txt"} {
 		if text, err := leanScanSources.ReadFile(file); err != nil || len(text) == 0 {
 			t.Errorf("the digest does not cover %s: %v", file, err)
 		}

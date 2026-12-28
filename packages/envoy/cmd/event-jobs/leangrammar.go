@@ -1,22 +1,6 @@
 package main
 
-import (
-	"bytes"
-	"strings"
-)
-
-var leanRawParsers = map[string]bool{
-	"rawIdent": true, "rawIdentFn": true, "rawIdentNoAntiquot": true, "rawCh": true, "rawFn": true, "rawSymbol": true, "rawTermBody": true,
-}
-
-var leanParserTypes = map[string]bool{
-	"TrailingParser": true, "ParserFn": true, "TokenFn": true, "TokenParserFn": true, "ParserDescr": true, "TrailingParserDescr": true,
-}
-
-var leanParserRegistries = [][]byte{
-	[]byte("addParser"), []byte("addToken"), []byte("registerParser"), []byte("registerBuiltinParser"), []byte("registerAlias"),
-	[]byte("parserExtension"), []byte("ParserExtension"), []byte("parserAliases"), []byte("Html.Syntax"), []byte("Doc.Parser"),
-}
+import "strings"
 
 var (
 	leanTypeStarts     = map[string]bool{":": true, "→": true, ">": true, ":=": true}
@@ -33,6 +17,8 @@ type leanGrammar struct {
 	declaration []leanToken
 	last        leanToken
 	modifies    bool
+	parsers     leanParserScope
+	startsType  bool
 	maybeParser bool
 }
 
@@ -45,7 +31,7 @@ func (g *leanGrammar) read(token leanToken) {
 		g.declare(g.command == "syntax")
 	}
 	switch {
-	case token.kind == leanRaw || token.addsParser(g.last):
+	case token.kind == leanRaw || g.parsers.refers(token, g.last, g.command != ""):
 		g.raw = true
 	case token.kind == leanGrammarCommand && !token.inAttribute:
 		starts := token.beginsLine && g.last.kind != leanBar || leanCommandAttach[string(g.last.text)]
@@ -59,8 +45,9 @@ func (g *leanGrammar) read(token leanToken) {
 	case g.command != "":
 		g.declaration = append(g.declaration, token)
 	case string(leanLastPart(token.text)) == "Parser":
-		g.maybeParser = leanTypeStarts[string(g.last.text)]
+		g.maybeParser = g.startsType
 	}
+	g.startsType = leanTypeStarts[string(token.text)] || g.startsType && string(token.text) == "("
 	if token.kind == leanModifier || token.inAttribute || string(token.text) == "@[" {
 		g.modifies = g.modifies || token.beginsLine && g.last.kind != leanBar
 	} else {
@@ -161,23 +148,4 @@ func leanLexesAlone(atom string) bool {
 func (t leanToken) isName() bool {
 	width, closed := leanNameWidth(t.text)
 	return closed && width > 0 && width == len(t.text)
-}
-
-func (t leanToken) addsParser(last leanToken) bool {
-	if t.kind != leanName {
-		return false
-	}
-	name := leanPlainName(t.text)
-	if leanParserTypes[string(leanLastPart(name))] {
-		return true
-	}
-	if bytes.HasSuffix(name, []byte("_parser")) && (t.inAttribute || last.kind == leanListStart) && bytes.IndexByte(name, '.') < 0 {
-		return true
-	}
-	for _, registry := range leanParserRegistries {
-		if bytes.Contains(name, registry) {
-			return true
-		}
-	}
-	return false
 }

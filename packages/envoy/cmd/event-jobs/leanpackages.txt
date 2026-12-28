@@ -7,6 +7,8 @@
 # What it found, for the 10,794 proof files of the repository it was made for, at its commit c94eed79:
 #   No module that a proof file reaches declares a grammar that reads a rawIdent or raw text.
 #   Batteries.Tactic.HelpCmd takes a rawIdent in its #help commands. No proof file reaches it.
+#   Batteries.CodeAction.Misc, Batteries.Tactic.Case, Batteries.Tactic.Congr and Iris.BI.Lib.Atomic name
+#   parsers of Lean's in their code, which may make another. No proof file reaches them.
 #   Iris.ProofMode.ProofModeM declares throwIPMError and throwIPMErrorAt, which interpolate a string.
 #   Iris.Std.DelabRule defines a parser, leading_parser matchAlts. It was read by hand: it takes
 #   Lean's own match arms and nothing else.
@@ -18,19 +20,20 @@
 # reaches a grammar that may read raw text. Run vendor/fetch-packages.sh in a checkout, then
 #   event-jobs audit-lean-packages <checkout>
 # and put all it prints below this header. The first line of it is a digest of the job's Lean scan
-# (lean*.go and leantoolchain.txt) and of the lines that follow. A test fails when either has changed.
-# audit 970496716c2c63f7c5fda11b5f461e22dda58bf5332c84c58753395f9cccaf9d
+# (lean*.go, leanparsers.txt and leantoolchain.txt) and of the lines that follow. A test fails when
+# either has changed.
+# audit 34c33d85fb0b128b14aa41d92c07aeb8f313a3910e81761d13b86538f4cdc1cd
 Batteries raw
 Batteries.Classes.Cast
 Batteries.Classes.Order raw
 Batteries.Classes.RatCast
 Batteries.Classes.SatisfiesM
-Batteries.CodeAction
+Batteries.CodeAction raw
 Batteries.CodeAction.Attr
 Batteries.CodeAction.Basic
 Batteries.CodeAction.Deprecated
-Batteries.CodeAction.Match
-Batteries.CodeAction.Misc
+Batteries.CodeAction.Match raw
+Batteries.CodeAction.Misc raw
 Batteries.Control.AlternativeMonad
 Batteries.Control.ForInStep
 Batteries.Control.ForInStep.Basic
@@ -184,8 +187,8 @@ Batteries.Recycling.RBTree.Lemmas raw
 Batteries.Recycling.RBTree.WF raw
 Batteries.Tactic.Alias
 Batteries.Tactic.Basic raw
-Batteries.Tactic.Case
-Batteries.Tactic.Congr
+Batteries.Tactic.Case raw
+Batteries.Tactic.Congr raw
 Batteries.Tactic.Exact
 Batteries.Tactic.GeneralizeProofs
 Batteries.Tactic.HelpCmd raw
@@ -233,8 +236,8 @@ BatteriesTest.array raw
 BatteriesTest.array_scan raw
 BatteriesTest.binaryHeap raw
 BatteriesTest.by_contra raw
-BatteriesTest.case
-BatteriesTest.congr
+BatteriesTest.case raw
+BatteriesTest.congr raw
 BatteriesTest.conv_equals raw
 BatteriesTest.def_wanted raw
 BatteriesTest.def_wanted_perf raw
@@ -361,8 +364,8 @@ Iris.BI.Extensions
 Iris.BI.Instances
 Iris.BI.InternalEq
 Iris.BI.LaterCredits
-Iris.BI.Lib throwIPMError throwIPMErrorAt
-Iris.BI.Lib.Atomic throwIPMError throwIPMErrorAt
+Iris.BI.Lib throwIPMError throwIPMErrorAt raw
+Iris.BI.Lib.Atomic throwIPMError throwIPMErrorAt raw
 Iris.BI.Lib.BUpdPlain throwIPMError throwIPMErrorAt
 Iris.BI.Lib.Core throwIPMError throwIPMErrorAt
 Iris.BI.Lib.Counterexamples throwIPMError throwIPMErrorAt
@@ -455,12 +458,12 @@ Iris.Instances.Lib.WSat throwIPMError throwIPMErrorAt
 Iris.Instances.UPred throwIPMError throwIPMErrorAt
 Iris.Instances.UPred.Instance throwIPMError throwIPMErrorAt
 Iris.Instances.UPred.ProofMode throwIPMError throwIPMErrorAt
-Iris.ProgramLogic throwIPMError throwIPMErrorAt
+Iris.ProgramLogic throwIPMError throwIPMErrorAt raw
 Iris.ProgramLogic.AbstractEctxLangCompleteness throwIPMError throwIPMErrorAt
 Iris.ProgramLogic.AbstractLangCompleteness throwIPMError throwIPMErrorAt
 Iris.ProgramLogic.AbstractWeakestPre throwIPMError throwIPMErrorAt
 Iris.ProgramLogic.Adequacy throwIPMError throwIPMErrorAt
-Iris.ProgramLogic.Atomic throwIPMError throwIPMErrorAt
+Iris.ProgramLogic.Atomic throwIPMError throwIPMErrorAt raw
 Iris.ProgramLogic.EctxLanguage throwIPMError throwIPMErrorAt
 Iris.ProgramLogic.EctxLifting throwIPMError throwIPMErrorAt
 Iris.ProgramLogic.EctxiLanguage throwIPMError throwIPMErrorAt
@@ -572,7 +575,7 @@ Iris.Std.Tactic
 Iris.Std.Telescopes
 Iris.Std.Try
 Iris.Std.Vector
-IrisTest.Atomic throwIPMError throwIPMErrorAt
+IrisTest.Atomic throwIPMError throwIPMErrorAt raw
 IrisTest.BigOp throwIPMError throwIPMErrorAt
 IrisTest.Display throwIPMError throwIPMErrorAt
 IrisTest.Embedding throwIPMError throwIPMErrorAt

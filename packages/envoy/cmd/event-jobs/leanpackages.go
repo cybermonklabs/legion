@@ -61,7 +61,7 @@ var leanPackageAudit string
 
 const rawGrammarMark = "raw"
 
-//go:embed lean*.go leantoolchain.txt
+//go:embed lean*.go leanparsers.txt leantoolchain.txt
 var leanScanSources embed.FS
 
 const leanAuditMark = "# audit "
