@@ -15,9 +15,9 @@ import (
 type bazelFailedTargetEvent struct {
 	runner.BazelBEPFrame
 	ID struct {
-		Summary   *configuredBazelTest            `json:"testSummary"`
-		Result    *configuredBazelTest            `json:"testResult"`
-		Completed *struct{ Label, Aspect string } `json:"targetCompleted"`
+		Summary   *configuredBazelTarget `json:"testSummary"`
+		Result    *configuredBazelTarget `json:"testResult"`
+		Completed *configuredBazelTarget `json:"targetCompleted"`
 	}
 	Summary *runner.BazelTestSummary `json:"testSummary"`
 	Result  *struct {
@@ -38,14 +38,22 @@ type bazelFailedTargetEvent struct {
 	Options     *struct{ CmdLine []string } `json:"optionsParsed"`
 }
 
-type configuredBazelTest struct {
+type configuredBazelTarget struct {
 	Label         string
+	Aspect        string
 	Configuration struct{ ID string }
 }
 
-func (id configuredBazelTest) normalized() (configuredBazelTest, bool) {
-	id.Label = strings.TrimPrefix(id.Label, "@@")
-	return id, runner.ValidBazelLabel(id.Label)
+func (id configuredBazelTarget) recorderKey() configuredBazelTarget {
+	if strings.HasPrefix(id.Label, "@@//") {
+		id.Label = id.Label[2:]
+	}
+	return id
+}
+
+func (id configuredBazelTarget) normalized() (configuredBazelTarget, bool) {
+	id = id.recorderKey()
+	return id, id.Aspect == "" && runner.ValidBazelLabel(id.Label)
 }
 
 type bazelTestEvidence struct {
@@ -73,15 +81,34 @@ type BazelFailureStream struct {
 	ExitCode       int
 	BuildFailed    bool
 	File           *FailedTargetsFile
-	tests          map[configuredBazelTest]bazelTestEvidence
+	tests          map[configuredBazelTarget]bazelTestEvidence
+	buildFailures  map[configuredBazelTarget]struct{}
 }
 
 // MatchesTestSummary checks the event outcome before configurations are folded into labels.
 func (s BazelFailureStream) MatchesTestSummary(label, configuration, status string) bool {
-	var id configuredBazelTest
+	var id configuredBazelTarget
 	id.Label, id.Configuration.ID = label, configuration
 	id, valid := id.normalized()
 	return valid && status != "" && s.tests[id].summary == status
+}
+
+// MatchesBuildFailure checks the configured target the recorder reports as failed.
+func (s BazelFailureStream) MatchesBuildFailure(label, configuration string) bool {
+	var id configuredBazelTarget
+	id.Label, id.Configuration.ID = label, configuration
+	_, found := s.buildFailures[id.recorderKey()]
+	return found
+}
+
+func (s *BazelFailureStream) recordBuildFailure(id configuredBazelTarget) {
+	if s.Command == "" || id.Label == "" || id.Aspect != "" {
+		return
+	}
+	if s.buildFailures == nil {
+		s.buildFailures = map[configuredBazelTarget]struct{}{}
+	}
+	s.buildFailures[id.recorderKey()] = struct{}{}
 }
 
 func (s *BazelFailureStream) repoEnv(option string) {
@@ -136,7 +163,7 @@ func (s *BazelFailureStream) readOptions(event *bazelFailedTargetEvent) {
 // ReadBazelFailureStream collects the invocation and its diagnostics in one pass.
 func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 	var stream BazelFailureStream
-	tests := map[configuredBazelTest]bazelTestEvidence{}
+	tests := map[configuredBazelTarget]bazelTestEvidence{}
 	var failedBuilds map[string]FailedTarget
 	var buildFailure bool
 	run, err := runner.ScanBazelBEP[bazelFailedTargetEvent](r, func(event *bazelFailedTargetEvent) error {
@@ -158,6 +185,9 @@ func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 			stream.HeadSHA = sha
 		}
 		if id := event.ID.Summary; id != nil && event.Summary != nil {
+			if stream.Command == "test" && event.Aborted == nil && event.Summary.OverallStatus == "FAILED_TO_BUILD" {
+				stream.recordBuildFailure(*id)
+			}
 			if key, valid := id.normalized(); valid {
 				test := tests[key]
 				if test.summary == "" || test.summary == "PASSED" {
@@ -179,6 +209,7 @@ func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 		// Bazel omits success when false. Require the actual completion payload,
 		// not an aspect, a failed action, or the ID of an unfinished target.
 		if id := event.ID.Completed; id != nil && id.Aspect == "" && event.Aborted == nil && event.Completed != nil && !event.Completed.Success {
+			stream.recordBuildFailure(*id)
 			label := strings.TrimPrefix(id.Label, "@@")
 			if runner.ValidBazelLabel(label) {
 				if failedBuilds == nil {
@@ -225,7 +256,7 @@ func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 	return stream, nil
 }
 
-func appendBazelFailedTests(targets []FailedTarget, tests map[configuredBazelTest]bazelTestEvidence) []FailedTarget {
+func appendBazelFailedTests(targets []FailedTarget, tests map[configuredBazelTarget]bazelTestEvidence) []FailedTarget {
 	byLabel := map[string]FailedTarget{}
 	for id, test := range tests {
 		// Neither an absent configuration nor an incomplete summary proves recovery.

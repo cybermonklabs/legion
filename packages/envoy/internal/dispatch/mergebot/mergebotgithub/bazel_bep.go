@@ -69,16 +69,27 @@ func (s bazelSummary) completed() bool {
 		(s.EventsRead == nil || *s.EventsRead)
 }
 
-func (s bazelSummary) matchesTests(stream mergebot.BazelFailureStream) bool {
+func (s bazelSummary) matchesOutcomes(stream, preparation *mergebot.BazelFailureStream) bool {
 	for _, test := range s.TestSummaries {
 		if !stream.MatchesTestSummary(test.Label, test.Configuration, test.Status) {
 			return false
 		}
 	}
 	for _, target := range s.FailedTargets {
-		if target.Kind == "test_failure" && ((target.Status != "FAILED" && target.Status != "TIMEOUT") ||
-			!stream.MatchesTestSummary(target.Label, target.Configuration, target.Status)) {
-			return false
+		switch target.Kind {
+		case "test_failure":
+			if (target.Status != "FAILED" && target.Status != "TIMEOUT") ||
+				!stream.MatchesTestSummary(target.Label, target.Configuration, target.Status) {
+				return false
+			}
+		case "build_failure":
+			build := stream
+			if target.Phase == "test-build" {
+				build = preparation
+			}
+			if target.Status != "FAILED_TO_BUILD" || !build.MatchesBuildFailure(target.Label, target.Configuration) {
+				return false
+			}
 		}
 	}
 	return true
@@ -274,8 +285,8 @@ func (a bazelArchive) uncertainty(head string, staging bool) string {
 		if *s.ExitCode != stream.ExitCode {
 			return "the Bazel summary does not confirm the command result"
 		}
-		if !s.matchesTests(*stream) {
-			return "the Bazel summary contradicts the test outcomes in its event stream"
+		if !s.matchesOutcomes(stream, &a.preparation) {
+			return "the Bazel summary contradicts the target outcomes in its event stream"
 		}
 	}
 	if a.buildSummary.present && (a.buildSummary.Command != "build" || a.canonical.present && a.canonical.Command != "test") {
