@@ -251,6 +251,34 @@ func withRule(t *testing.T, name string) (c *captured, dir string) {
 	return c, dir
 }
 
+// readOnce gives, for each kind of rule, a test that gets what a rule of that kind makes, in a checkout with the
+// real rule files, whose capture is read once. read writes a file of that checkout as edit makes it, gives the
+// reason why the test then has no key, and puts the file back.
+func readOnce(t *testing.T) (read func(kind, file string, edit func(string) string) string) {
+	type reader struct {
+		dir  string
+		held func(string) ([]string, string)
+	}
+	made := map[string]reader{}
+	return func(kind, file string, edit func(string) string) string {
+		t.Helper()
+		r, ok := made[kind]
+		if !ok {
+			c, dir := withRule(t, kind)
+			r = reader{dir, c.holds()}
+			made[kind] = r
+		}
+		raw, err := os.ReadFile(filepath.Join(r.dir, filepath.FromSlash(file)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(t, r.dir, file, edit(string(raw)))
+		defer put(t, r.dir, file, string(raw))
+		_, why := r.held(r.dir)
+		return why
+	}
+}
+
 // An edit to a file that a rule takes by itself changes every key of a test that gets what the rule makes,
 // and no key of another test. So does an edit to the file that defines the rule.
 func TestAFileThatARuleTakesByItselfIsInItsKeysAlone(t *testing.T) {
@@ -298,6 +326,7 @@ func TestARuleThatIsNotTheOneThatWasReadLeavesNoKey(t *testing.T) {
 	const tar = `"_tar_files": attr.label(default = Label("@tar//:files"), cfg = "exec"),`
 	const srcs, proxy, archive, state = "bazel/go/srcs.bzl", "bazel/go/module_proxy.bzl", "bazel/go/inner_archive.bzl", "bazel/clickhouse/state.bzl"
 	const loadsAspect, begins = `load(":inner_archive.bzl", "go_archive", "inner_archive")`, "def _clickhouse_state_impl("
+	read := readOnce(t)
 	outside := func(name string) string {
 		return "takes a part of itself from " + name + ", which is given outside that statement"
 	}
@@ -346,14 +375,13 @@ func TestARuleThatIsNotTheOneThatWasReadLeavesNoKey(t *testing.T) {
 		"a load by a file that the rule takes": {"extract_go_module_proxy", "bazel/deb/repositories.bzl", "def _host_runtime(", "load(\"//x:y.bzl\", \"z\")\n\ndef _host_runtime(", "a file that its definition loads cannot be read"},
 		"an edit to what implements the rule":  {"extract_go_module_proxy", proxy, `mnemonic = "ExtractGoModuleProxy"`, `mnemonic = "Another"`, ""},
 	} {
-		captured, dir := withRule(t, c.kind)
-		at := filepath.Join(dir, filepath.FromSlash(c.file))
-		raw, err := os.ReadFile(at)
-		if err != nil || strings.Count(string(raw), c.old) != 1 {
-			t.Fatalf("%s: %s holds the text %d times (%v)", name, c.file, strings.Count(string(raw), c.old), err)
-		}
-		put(t, dir, c.file, strings.Replace(string(raw), c.old, c.with, 1))
-		if _, why := captured.held(dir); c.want == "" && why != "" || c.want != "" && (!strings.Contains(why, c.want) || !strings.Contains(why, "of the kind "+c.kind)) {
+		why := read(c.kind, c.file, func(raw string) string {
+			if strings.Count(raw, c.old) != 1 {
+				t.Fatalf("%s: %s holds the text %d times", name, c.file, strings.Count(raw, c.old))
+			}
+			return strings.Replace(raw, c.old, c.with, 1)
+		})
+		if c.want == "" && why != "" || c.want != "" && (!strings.Contains(why, c.want) || !strings.Contains(why, "of the kind "+c.kind)) {
 			t.Errorf("%s leaves no key because %q, want %q", name, why, c.want)
 		}
 	}
@@ -450,19 +478,19 @@ func TestAFormThatIsNotReadLeavesNoKey(t *testing.T) {
 		"a word alone":                        {"pass", 1},
 		"a string that goes on":               {`"a".format(attr)`, 1},
 	}
+	read := readOnce(t)
 	check := func(name, kind, file, before string, c form) {
-		captured, dir := withRule(t, kind)
-		raw, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(file)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		head, tail, found := strings.Cut(string(raw), before)
-		if !found {
-			t.Fatalf("%s does not hold %q", file, before)
-		}
-		put(t, dir, file, head+c.text+"\n\n"+before+tail)
+		var head string
+		why := read(kind, file, func(raw string) string {
+			var tail string
+			var found bool
+			if head, tail, found = strings.Cut(raw, before); !found {
+				t.Fatalf("%s does not hold %q", file, before)
+			}
+			return head + c.text + "\n\n" + before + tail
+		})
 		want := fmt.Sprintf(`testkeys cannot read line %d of %s: write each statement at the top level of the file in one of four forms, load("//x:y.bzl", "name", other = "name"), def name(...), name = value or a string, from the start of a line`, strings.Count(head, "\n")+c.line, file)
-		if _, why := captured.held(dir); !strings.Contains(why, want) || !strings.Contains(why, "of the kind "+kind) {
+		if !strings.Contains(why, want) || !strings.Contains(why, "of the kind "+kind) {
 			t.Errorf("%s leaves no key because %q, want %q", name, why, want)
 		}
 	}

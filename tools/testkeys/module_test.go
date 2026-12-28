@@ -2,8 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -155,6 +153,7 @@ func TestWhatADefinitionNamesElsewhereIsReadWithIt(t *testing.T) {
 	const proxy, sdk, zig = "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod", `go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")`, `    "@zig_sdk//toolchain:linux_arm64_gnu.2.28",`
 	const line = ". What decides that, MODULE.bazel:"
 	tar, modules, toolchain := `"@tar//:files"`, `"@go_module_proxy//:proxy"`, `"@rules_go//go:toolchain"`
+	read := readOnce(t)
 	for name, c := range map[string]struct{ kind, old, with, want string }{
 		"@tar from another lock":            {"extract_go_module_proxy", lock, "//bazel/deb:next.lock.json", tar + line},
 		"@tar by another rule":              {"extract_go_module_proxy", rule, strings.Replace(rule, "repositories.bzl", "next.bzl", 1), tar + line},
@@ -168,17 +167,12 @@ func TestWhatADefinitionNamesElsewhereIsReadWithIt(t *testing.T) {
 		"a toolchain that it does not name": {"extract_go_module_proxy", zig, "", ""},
 		"another version of a module":       {"extract_go_module_proxy", `name = "rules_shell", version = "`, `name = "rules_shell", version = "9`, ""},
 	} {
-		captured, dir := withRule(t, c.kind)
-		raw, err := os.ReadFile(filepath.Join(dir, "MODULE.bazel"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		text := string(raw)
-		if strings.Count(text, c.old) != 1 {
-			t.Fatalf("%s: MODULE.bazel holds %q %d times", name, c.old, strings.Count(text, c.old))
-		}
-		put(t, dir, "MODULE.bazel", strings.Replace(text, c.old, c.with, 1))
-		_, why := captured.held(dir)
+		why := read(c.kind, "MODULE.bazel", func(text string) string {
+			if strings.Count(text, c.old) != 1 {
+				t.Fatalf("%s: MODULE.bazel holds %q %d times", name, c.old, strings.Count(text, c.old))
+			}
+			return strings.Replace(text, c.old, c.with, 1)
+		})
 		if c.want == "" && why != "" || c.want != "" && (!strings.Contains(why, " names "+c.want) || !strings.Contains(why, "of the kind "+c.kind)) {
 			t.Errorf("with %s, a test has no key because %q, want %q", name, why, c.want)
 		}

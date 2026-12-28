@@ -74,6 +74,9 @@ go_test(
         "//bazel/tools:all_files",
     ],  # keep
     embed = [":testkeys_lib"],
+    # Each shard runs a third of the tests, so that the tests of the reader of rules, and those that come
+    # after them, fit the time of a small test beside the others of a leg.
+    shards = 3,  # keep
     tools = [
         "git",
         "go_sdk",
