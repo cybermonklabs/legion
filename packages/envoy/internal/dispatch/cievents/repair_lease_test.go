@@ -1267,6 +1267,87 @@ func TestAPassSettlesAReceiptThatSawNoClaimWhenAnAnswerMissedIt(t *testing.T) {
 	}
 }
 
+// setDebt writes columns of the receipt of delivery guid, as a sequence of writes would leave them.
+func (rig *leaseRig) setDebt(guid, set string) {
+	rig.t.Helper()
+	tag, err := rig.pool.Exec(rig.t.Context(), `update ci_receipt_debts set `+set+` where delivery_guid = $1`, guid)
+	if err != nil || tag.RowsAffected() != 1 {
+		rig.t.Fatalf("write %s on receipt %s: %v", set, guid, err)
+	}
+}
+
+// addDebt adds a receipt of acme's one object, as receipt-1 but for delivery guid at sequence raw.
+func (rig *leaseRig) addDebt(guid string, raw int) {
+	rig.t.Helper()
+	tag, err := rig.pool.Exec(rig.t.Context(), `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id,
+		context, attempt, delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream)
+		select repo, repository_id, head_sha, kind, object_id, context, attempt, $1, stream_epoch, $2, received_at, $2 + 100,
+			raw_stream
+		from ci_receipt_debts where delivery_guid = 'receipt-1'`, guid, raw)
+	if err != nil || tag.RowsAffected() != 1 {
+		rig.t.Fatalf("add receipt %s: %v", guid, err)
+	}
+}
+
+// uncoveredReceipt is how many rows of the uncovered receipts' view the receipt of guid has.
+func (rig *leaseRig) uncoveredReceipt(guid string) int {
+	rig.t.Helper()
+	var n int
+	if err := rig.pool.QueryRow(rig.t.Context(), `select count(*) from ci_receipt_uncovered where delivery_guid = $1`, guid).
+		Scan(&n); err != nil {
+		rig.t.Fatal(err)
+	}
+	return n
+}
+
+// A missed receipt is settled from an answer whose boundary is the read receipt's own sequence: a
+// copy stream purged through its last sequence answers a read with that sequence as its boundary.
+// A receipt of copy 2 holds a claim through its own sequence 2 and that answer, and receipt-1 of
+// copy 1 holds the claim with no answer, as the race leaves it. The next pass settles receipt-1 and
+// sends no read. The control: a pass that takes an answer only from a boundary above the read
+// receipt's own sequence leaves receipt-1 uncovered.
+func TestAPassSettlesAMissedReceiptFromAnAnswerAtTheReadReceiptsSequence(t *testing.T) {
+	t.Parallel()
+	rig := newLeaseRig(t, 1)
+	rig.addDebt("receipt-read", 2)
+	rig.setDebt("receipt-read", `claimed_through = 2, claimed_at = 'infinity', lease_through = 2, answered_through = 2`)
+	rig.setDebt("receipt-1", `claimed_through = 2, claimed_at = 'infinity', lease_through = 2`)
+	if n := rig.uncoveredReceipt("receipt-1"); n != 1 {
+		t.Fatalf("before the pass receipt-1 is uncovered %d times, want once", n)
+	}
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if n := rig.uncoveredReceipt("receipt-1"); n != 0 {
+		t.Fatalf("after the pass receipt-1 is uncovered %d times, want none: the answer through 2 covers it", n)
+	}
+	if got := rig.github.taken(); got.reads+got.drops != 0 {
+		t.Errorf("the pass sent %d reads, want none", got.reads+got.drops)
+	}
+}
+
+// A mark a receipt copied when it was inserted is no answer for another receipt. receipt-1 of copy 1
+// holds a claim through 4 whose stored answer settled nothing, so its lease ended with no answer. A
+// receipt of copy 3 whose own delivery applied is marked answered through 3, and a later receipt of
+// copy 2 copied that mark and the claim through 4 when it was inserted. The next pass leaves
+// receipt-1 unsettled: no answer through 4 has applied. The control: a pass that takes any mark above
+// a receipt's own sequence for an answer settles receipt-1.
+func TestAPassSettlesNoReceiptFromAMarkAnotherReceiptCopied(t *testing.T) {
+	t.Parallel()
+	rig := newLeaseRig(t, 1)
+	rig.setDebt("receipt-1", `claimed_through = 4, claimed_at = 'infinity', lease_through = 4`)
+	rig.addDebt("receipt-own", 3)
+	rig.setDebt("receipt-own", `answered_through = 3`)
+	rig.addDebt("receipt-copy", 2)
+	rig.setDebt("receipt-copy", `claimed_through = 4, claimed_at = 'infinity', lease_through = 4, answered_through = 3`)
+	if n := rig.uncoveredReceipt("receipt-1"); n != 1 {
+		t.Fatalf("before the pass receipt-1 is uncovered %d times, want once", n)
+	}
+	rig.step.Run(t.Context(), time.Now().Add(reconcileInterval))
+	if n := rig.uncoveredReceipt("receipt-1"); n != 1 {
+		t.Fatalf("after the pass receipt-1 is uncovered %d times, want once: no answer through its claim's boundary"+
+			" has applied", n)
+	}
+}
+
 type leaseSetup struct {
 	objects int
 	// cuts splits the rig's one lost range after each of these sequences.
