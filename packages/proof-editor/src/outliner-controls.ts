@@ -2,6 +2,7 @@ import type { ResolvedPos } from "@milkdown/kit/prose/model";
 import { type EditorState, NodeSelection, Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
+import { blockIdOf } from "./editor/schema/block-ids";
 import { OUTLINE_HIDDEN_ATTR } from "./fold-anchor";
 import { canFold, outlineFoldsKey, toggleFold, visibleSiblings } from "./outliner-folds";
 import { moveDirection } from "./outliner-keys";
@@ -215,8 +216,8 @@ export const outlinerControlsPlugin = $prose(
           const lineChanged =
             active?.node.type !== target.node.type ||
             active?.node.attrs.level !== target.node.attrs.level;
-          if (active?.node.attrs.blockId !== target.node.attrs.blockId)
-            wrapper.dataset.outlineBlockId = target.node.attrs.blockId ?? "";
+          if (active === undefined || blockIdOf(active.node) !== blockIdOf(target.node))
+            wrapper.dataset.outlineBlockId = blockIdOf(target.node) ?? "";
           active = target;
           const accessChanged = control.draggable !== view.editable;
           if (accessChanged) {

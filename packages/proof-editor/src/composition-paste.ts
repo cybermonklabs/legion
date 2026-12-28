@@ -1,53 +1,71 @@
 import { Plugin } from "@milkdown/kit/prose/state";
 import {
   __capturesPasteAsText,
+  __doPaste,
   __prefersPlainPaste,
   type EditorView,
 } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { takePastedFiles } from "./file-insertion";
 import { afterTheComposition, readThePage } from "./progressive-build";
-import { arriveLater, deferArrival, type PasteData } from "./transfers";
+import { arriveLater, clipboardText, deferArrival } from "./transfers";
 
-function replayedEvent(view: EditorView, text: string, html: string | null): ClipboardEvent {
+interface PutOff {
+  readonly event: ClipboardEvent;
+  readonly prefers: boolean;
+  readonly duringComposition: boolean;
+  takeClipboard(): DataTransfer;
+}
+
+const waiting = new WeakMap<EditorView, PutOff[]>();
+
+function putOff(view: EditorView, paste: PutOff): void {
+  const pastes = waiting.get(view);
+  if (pastes === undefined) waiting.set(view, [paste]);
+  else pastes.push(paste);
+}
+
+function clipboardOf(view: EditorView, formats: Iterable<[string, string]>): DataTransfer {
   const page = view.dom.ownerDocument.defaultView ?? window;
-  const clipboardData = new page.DataTransfer();
-  if (html !== null) clipboardData.setData("text/html", html);
-  clipboardData.setData("text/plain", text);
-  return new page.ClipboardEvent("paste", { clipboardData });
+  const clipboard = new page.DataTransfer();
+  for (const [type, data] of formats) clipboard.setData(type, data);
+  return clipboard;
 }
 
-function replay(view: EditorView, { html, text, prefers }: PasteData): void {
-  if (text !== "" && (prefers || html.length === 0)) {
-    view.pasteText(text, replayedEvent(view, text, prefers ? null : html));
-    return;
-  }
-  const event = replayedEvent(view, text, html);
-  if (view.state.selection.$from.parent.type.spec.code) view.pasteText(text, event);
-  else view.pasteHTML(html, event);
+function pasteNow(view: EditorView, { event, prefers }: PutOff, clipboard: DataTransfer): void {
+  if (view.isDestroyed || !view.editable) return;
+  const page = view.dom.ownerDocument.defaultView ?? window;
+  const replayed = new page.ClipboardEvent("paste", { clipboardData: clipboard });
+  arriveLater(view, event, clipboard, prefers, () =>
+    __doPaste(view, clipboardText(clipboard), clipboard.getData("text/html"), prefers, replayed)
+  );
 }
-
-const waiting = new WeakMap<EditorView, { event: ClipboardEvent; captured: PasteData }[]>();
 
 /**
- * Pastes now, in the order they came, the pastes `view` put off past a composition that have not
- * gone in yet, so a teardown loses none of them (./flush-input.ts). Each goes in once: here, or
- * when its composition ends.
+ * Pastes now, in the order they came, the pastes `view` put off that have not gone in yet, those
+ * waiting for a composition to end and those caught with no clipboard data alike, so a teardown
+ * loses none of them (./flush-input.ts). Each goes in once: here, or when its composition ends or
+ * its catch is read.
  */
 export function pasteWhatWaits(view: EditorView): void {
   const pastes = waiting.get(view);
   if (pastes === undefined) return;
   waiting.delete(view);
-  for (const { event, captured } of pastes) {
-    arriveLater(view, event, captured, () => replay(view, captured));
-  }
+  for (const paste of pastes) pasteNow(view, paste, paste.takeClipboard());
 }
 
 async function pasteAfterTheComposition(view: EditorView): Promise<void> {
   await afterTheComposition(view);
   if (view.isDestroyed) return;
   readThePage(view);
-  pasteWhatWaits(view);
+  const pastes = waiting.get(view) ?? [];
+  waiting.set(
+    view,
+    pastes.filter((paste) => !paste.duringComposition)
+  );
+  for (const paste of pastes) {
+    if (paste.duringComposition) pasteNow(view, paste, paste.takeClipboard());
+  }
 }
 
 const ANDROID = typeof navigator !== "undefined" && /Android \d/.test(navigator.userAgent);
@@ -56,43 +74,57 @@ function capture(view: EditorView, event: ClipboardEvent): boolean {
   const parent = view.dom.parentNode;
   if (parent === null) return false;
   const page = view.dom.ownerDocument;
-  const prefers = __prefersPlainPaste(view);
   let target: HTMLElement;
-  let caught: () => PasteData;
+  let caught: () => [string, string][];
   if (__capturesPasteAsText(view)) {
     const area = page.createElement("textarea");
-    caught = () => ({ html: "", text: area.value, prefers });
+    caught = () => [["text/plain", area.value]];
     target = area;
   } else {
     const box = page.createElement("div");
     box.contentEditable = "true";
-    caught = () => ({ html: box.innerHTML, text: box.textContent ?? "", prefers });
+    caught = () => [
+      ["text/html", box.innerHTML],
+      ["text/plain", box.textContent ?? ""],
+    ];
     target = box;
   }
   target.style.cssText = "position: fixed; left: -10000px; top: 10px";
   parent.appendChild(target);
   target.focus();
   deferArrival(view, event);
+  const paste: PutOff = {
+    event,
+    prefers: __prefersPlainPaste(view),
+    duringComposition: false,
+    takeClipboard() {
+      target.remove();
+      return clipboardOf(view, caught());
+    },
+  };
+  putOff(view, paste);
   setTimeout(() => {
-    target.remove();
+    const pastes = waiting.get(view);
+    const at = pastes?.indexOf(paste) ?? -1;
+    if (pastes === undefined || at < 0) return;
+    pastes.splice(at, 1);
+    const clipboard = paste.takeClipboard();
     if (view.isDestroyed) return;
     view.focus();
-    const captured = caught();
-    arriveLater(view, event, captured, () => replay(view, captured));
+    pasteNow(view, paste, clipboard);
   }, 50);
   return true;
 }
 
 /**
- * Takes two pastes that prosemirror-view leaves to the browser or to a later task, and pastes each
- * through the view's own paste: one made during a composition, once the composition ends or the
- * view's input is taken before a teardown (`pasteWhatWaits`), except on Android, where
+ * Takes two pastes that prosemirror-view leaves to the browser or to a later task: one made
+ * during a composition, which goes in once the composition ends, except on Android, where
  * prosemirror-view pastes during a composition itself; and one whose event carries no clipboard
  * data, which an event a page builds may lack even as a property, caught in a hidden element as
- * prosemirror-view's `capturePaste` catches it and pasted 50 ms later. A paste goes in as its text
- * where it holds text and prefers plain text or holds no HTML, and as its HTML with both formats
- * otherwise, but as its text where the caret stands in a code block: there `pasteHTML`, which
- * passes no text, would parse the HTML, marks and all.
+ * prosemirror-view's `capturePaste` catches it and pasted 50 ms later. A teardown pastes both
+ * before their time (`pasteWhatWaits`). Each keeps every format of its clipboard and whether it
+ * preferred plain text when it was made, and goes in through the view's own paste with them, as
+ * its event would have, once, and only while the view is editable.
  */
 export const compositionPastePlugin = $prose(
   () =>
@@ -105,16 +137,20 @@ export const compositionPastePlugin = $prose(
             if (view.composing && !ANDROID) {
               if (!data) return false;
               if (takePastedFiles(view, event)) return true;
-              const captured: PasteData = {
-                html: data.getData("text/html"),
-                text: data.getData("text/plain"),
-                prefers: __prefersPlainPaste(view),
-              };
+              const clipboard = clipboardOf(
+                view,
+                data.types
+                  .filter((type) => type !== "Files")
+                  .map((type): [string, string] => [type, data.getData(type)])
+              );
               event.preventDefault();
               deferArrival(view, event);
-              const pastes = waiting.get(view);
-              if (pastes === undefined) waiting.set(view, [{ event, captured }]);
-              else pastes.push({ event, captured });
+              putOff(view, {
+                event,
+                prefers: __prefersPlainPaste(view),
+                duringComposition: true,
+                takeClipboard: () => clipboard,
+              });
               void pasteAfterTheComposition(view);
               return true;
             }

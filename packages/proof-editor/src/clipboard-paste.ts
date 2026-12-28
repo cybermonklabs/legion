@@ -35,23 +35,25 @@ import { cellsWithoutCopiedMarks, withoutCopiedMarks } from "./record-mark-copie
 import type { CellAlignment } from "./table-cell-alignment";
 import { arrivingIn } from "./transfers";
 
+function pasteTextNode(view: EditorView, node: ProseMirrorNode): boolean {
+  const tr = view.state.tr;
+  const { selection } = tr;
+  const marks =
+    tr.storedMarks ??
+    (selection.empty
+      ? selection.$from.marks()
+      : (selection.$from.marksAcross(selection.$to) ?? Mark.none));
+  const taken = new Slice(Fragment.from(node.mark(marks)), 0, 0);
+  const text = withoutCopiedMarks(view, taken, false).content.firstChild ?? node;
+  view.dispatch(tr.replaceSelectionWith(text, false));
+  return true;
+}
+
 function dispatchPasteSlice(view: EditorView, slice: Slice): boolean {
   const closed =
     slice.openStart === 0 && slice.openEnd === 0 && slice.content.firstChild?.isBlock === true;
   const node = closed ? false : isTextOnlySlice(slice);
-  if (node) {
-    const tr = view.state.tr;
-    const { selection } = tr;
-    const marks =
-      tr.storedMarks ??
-      (selection.empty
-        ? selection.$from.marks()
-        : (selection.$from.marksAcross(selection.$to) ?? Mark.none));
-    const taken = new Slice(Fragment.from(node.mark(marks)), 0, 0);
-    const text = withoutCopiedMarks(view, taken, false).content.firstChild ?? node;
-    view.dispatch(tr.replaceSelectionWith(text, false));
-    return true;
-  }
+  if (node) return pasteTextNode(view, node);
   try {
     view.dispatch(view.state.tr.replaceSelection(slice));
     return true;
@@ -146,7 +148,8 @@ function inlineSlice(fragment: Fragment, schema: Schema): Slice {
 }
 
 function pasteFlattened(view: EditorView, slice: Slice, schema: Schema): boolean {
-  if (isTextOnlySlice(slice)) return dispatchPasteSlice(view, slice);
+  const node = isTextOnlySlice(slice);
+  if (node) return pasteTextNode(view, node);
   view.dispatch(view.state.tr.replaceSelection(inlineSlice(slice.content, schema)));
   return true;
 }
@@ -362,6 +365,21 @@ function withHardBreaks(fragment: Fragment): Fragment {
   return Fragment.from(children);
 }
 
+function pasteCarrying(view: EditorView, type: "text/html" | "text/plain", data: string): boolean {
+  const page = view.dom.ownerDocument.defaultView ?? window;
+  const clipboardData = new page.DataTransfer();
+  clipboardData.setData(type, data);
+  const event = new page.ClipboardEvent("paste", { cancelable: true, clipboardData });
+  view.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
+/**
+ * The editor's own paste: a grid onto table cells, Markdown from plain text, and a paste that
+ * keeps an isolating block whole. A `pasteHTML` or `pasteText` call on the view that passes no
+ * clipboard data goes in as the paste event that carries its HTML or its text, so that it is
+ * classified, parsed and decided as a person's paste of the same clipboard is (./transfers.ts).
+ */
 export const clipboardPastePlugin = $prose((ctx) => {
   const schema = ctx.get(schemaCtx);
   const parsePlainText = (text: string): Slice | null => {
@@ -378,6 +396,23 @@ export const clipboardPastePlugin = $prose((ctx) => {
   }));
   return new Plugin({
     key: new PluginKey("LEGION_CLIPBOARD_PASTE"),
+    view(view) {
+      const { pasteHTML, pasteText } = view;
+      view.pasteHTML = (html, event) =>
+        event?.clipboardData
+          ? pasteHTML.call(view, html, event)
+          : pasteCarrying(view, "text/html", html);
+      view.pasteText = (text, event) =>
+        event?.clipboardData
+          ? pasteText.call(view, text, event)
+          : pasteCarrying(view, "text/plain", text);
+      return {
+        destroy() {
+          view.pasteHTML = pasteHTML;
+          view.pasteText = pasteText;
+        },
+      };
+    },
     props: {
       handlePaste: (view, event, preProcessedSlice) => {
         const editable = view.props.editable?.(view.state);

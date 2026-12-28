@@ -1,8 +1,10 @@
-import type {
-  DOMOutputSpec,
-  NodeType,
-  Node as ProseMirrorNode,
-  TagParseRule,
+import {
+  type DOMOutputSpec,
+  DOMParser,
+  type NodeType,
+  type Node as ProseMirrorNode,
+  type Schema,
+  type TagParseRule,
 } from "@milkdown/kit/prose/model";
 import type { NodeSchema } from "@milkdown/kit/transformer";
 import { withDomAttributes } from "./dom-attributes";
@@ -19,12 +21,14 @@ import { uuidV4 } from "./uuid";
  * A cut and the next paste or drop in the same editor is a move: that paste keeps the id a block
  * carries where its clipboard names that cut, the cut moved the id - it deleted a block it copied
  * that held the id, and fewer blocks hold it after the cut than before - no block of the document
- * holds it at the paste, and no block before it in the paste carries it. Each block of the cut's
- * clipboard carries its id only where the cut deleted that block. The next paste or drop of any
- * kind, a block's handle's included, spends the cut, and an undo or a redo between them does not;
- * a later paste of the same cut, and a block copied from another document or another editor, get
- * new ids. A paste of plain text keeps an id its Markdown writes unless a block of the document
- * held that id before the paste.
+ * holds it at the paste, and no block before it in the paste keeps it. Of the blocks the paste
+ * brings, one keeps its id only where the block of the cut's copy it comes from is a block the
+ * cut deleted. A cut event's clipboard carries only those blocks' ids; a clipboard serialized
+ * with no cut event may carry the others' as well, and those blocks get new ones. The next paste
+ * or drop of any kind, a block's handle's included, spends the cut, and an undo or a redo between
+ * them does not; a later paste of the same cut, and a block copied from another document or
+ * another editor, get new ids. A paste of plain text keeps an id its Markdown writes unless a
+ * block of the document held that id before the paste.
  */
 export const BLOCK_ID_ATTR = "blockId";
 export const BLOCK_ID_DOM_ATTR = "data-block-id";
@@ -51,15 +55,53 @@ export function isIdentifiedBlock(node: ProseMirrorNode): boolean {
   return isIdentifiedBlockType(node.type);
 }
 
-export function blockIdOf(node: ProseMirrorNode): string | null {
-  const value = node.attrs[BLOCK_ID_ATTR];
+/** The id a node of `type` with `attrs` holds as a block: its `blockId` where the schema
+ *  identifies `type` as a block (`isIdentifiedBlockType`) and the id is a non-empty string, else
+ *  null. Every reader of a block id reads it here, so an inline node that carries the attribute,
+ *  as an `html` node can, names no block. */
+export function blockIdOfAttrs(
+  type: NodeType,
+  attrs: Readonly<Record<string, unknown>> | undefined
+): string | null {
+  if (!isIdentifiedBlockType(type)) return null;
+  const value = attrs?.[BLOCK_ID_ATTR];
   return typeof value === "string" && value !== "" ? value : null;
+}
+
+/** The id `node` holds as a block (`blockIdOfAttrs`). */
+export function blockIdOf(node: ProseMirrorNode): string | null {
+  return blockIdOfAttrs(node.type, node.attrs);
+}
+
+/** Whether `node`, which is no block the schema identifies, carries a `blockId` anyway, as an
+ *  inline `html` node a peer wrote can. A copy of it drops the attribute. */
+export function holdsStrayBlockId(node: ProseMirrorNode): boolean {
+  if (isIdentifiedBlock(node)) return false;
+  const value = node.attrs[BLOCK_ID_ATTR];
+  return typeof value === "string" && value !== "";
 }
 
 function readBlockId(dom: unknown): string | null {
   if (typeof dom !== "object" || dom === null || !("getAttribute" in dom)) return null;
   const value = (dom as Element).getAttribute(BLOCK_ID_DOM_ATTR);
   return value === null || value === "" ? null : value;
+}
+
+/**
+ * The id `element` draws for a block: its `data-block-id` where the first of `schema`'s parse
+ * rules whose tag `element` matches reads a block the schema identifies, as `blockIdOf` reads the
+ * node, else null. The schema draws the attribute on those blocks alone (`withBlockIdSpec`); a
+ * drawing of another kind can put it on an inline node's element.
+ */
+export function blockIdOfElement(element: Element, schema: Schema): string | null {
+  const id = readBlockId(element);
+  if (id === null) return null;
+  for (const rule of DOMParser.fromSchema(schema).rules as readonly Partial<TagParseRule>[]) {
+    if (rule.tag === undefined || !element.matches(rule.tag)) continue;
+    const type = rule.node === undefined ? undefined : schema.nodes[rule.node];
+    return type !== undefined && isIdentifiedBlockType(type) ? id : null;
+  }
+  return null;
 }
 
 function withDomBlockId(spec: DOMOutputSpec, blockId: string | null): DOMOutputSpec {
@@ -86,12 +128,17 @@ function withParsedBlockId(rule: TagParseRule): TagParseRule {
   } as TagParseRule;
 }
 
+/**
+ * `spec` with a `blockId` attribute. A block of the spec draws its id as `data-block-id` and its
+ * parse rules read it back; an inline node of the spec keeps the attribute a peer writes, but
+ * draws none and reads none, since it holds no block id (`blockIdOf`).
+ */
 export function withBlockIdSpec(spec: NodeSchema): NodeSchema {
   const toDOM = spec.toDOM;
   return {
     ...spec,
     attrs: { ...(spec.attrs ?? {}), [BLOCK_ID_ATTR]: { default: null } },
-    parseDOM: spec.parseDOM?.map(withParsedBlockId),
+    parseDOM: spec.inline === true ? spec.parseDOM : spec.parseDOM?.map(withParsedBlockId),
     toDOM: toDOM ? (node) => withDomBlockId(toDOM(node), blockIdOf(node)) : undefined,
   };
 }

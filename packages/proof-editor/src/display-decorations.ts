@@ -7,7 +7,7 @@ import {
   type Schema,
 } from "@milkdown/kit/prose/model";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
-import { BLOCK_ID_DOM_ATTR } from "./editor/schema/block-ids";
+import { BLOCK_ID_DOM_ATTR, blockIdOfElement } from "./editor/schema/block-ids";
 import { isTaskFormCommentParagraph } from "./task-form-comment";
 
 export interface TextDecoration {
@@ -531,7 +531,7 @@ export function drawDisplayTree(
     const blockElements = fragment.querySelectorAll(`[${BLOCK_ID_DOM_ATTR}]`);
     for (let i = 0; i < blockElements.length; i += 1) {
       const element = blockElements[i];
-      const blockId = element.getAttribute(BLOCK_ID_DOM_ATTR);
+      const blockId = blockIdOfElement(element, options.schema);
       if (blockId === null) continue;
       if (options.activeBlocks?.has(blockId)) {
         element.classList.add(ACTIVE_BLOCK_CLASS);
@@ -558,11 +558,16 @@ export function drawDisplayTree(
   return fragment;
 }
 
-export function findBlockHost(root: ParentNode, blockId: string): HTMLElement | null {
+/** The element under `root` that draws the block `blockId` of `schema` (`blockIdOfElement`). */
+export function findBlockHost(
+  root: ParentNode,
+  blockId: string,
+  schema: Schema
+): HTMLElement | null {
   const candidates = root.querySelectorAll(`[${BLOCK_ID_DOM_ATTR}]`);
   for (let i = 0; i < candidates.length; i += 1) {
     const element = candidates[i];
-    if (element.getAttribute(BLOCK_ID_DOM_ATTR) === blockId) {
+    if (blockIdOfElement(element, schema) === blockId) {
       return element as HTMLElement;
     }
   }

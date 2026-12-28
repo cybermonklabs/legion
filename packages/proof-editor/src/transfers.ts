@@ -1,4 +1,4 @@
-import { DOMSerializer, Fragment } from "@milkdown/kit/prose/model";
+import { DOMSerializer, Fragment, type Slice } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import { CellSelection } from "@milkdown/kit/prose/tables";
 import { __dragMoves, __prefersPlainPaste, type EditorView } from "@milkdown/kit/prose/view";
@@ -91,7 +91,9 @@ const HANDLE_DROP: Arrival = {
   cut: null,
 };
 
-function clipboardText(data: DataTransfer): string {
+/** The text a paste of `data` reads as prosemirror-view reads it (its `getText`): its plain text,
+ *  or else its URI list on one line. */
+export function clipboardText(data: DataTransfer): string {
   const text = data.getData("text/plain") || data.getData("Text");
   if (text) return text;
   return data.getData("text/uri-list").replace(/\r?\n/g, " ");
@@ -101,17 +103,9 @@ function namedIn(cut: OpenCut | null, html: string): OpenCut | null {
   return cut !== null && html !== "" && carriesCopyToken(html, cut.token) ? cut : null;
 }
 
-/** What a paste holds, as its event or a capture of it gives it, and whether it preferred plain
- *  text when it was made. */
-export interface PasteData {
-  readonly text: string;
-  readonly html: string;
-  readonly prefers: boolean;
-}
-
-function readsAsText(view: EditorView, data: PasteData): boolean {
+function readsAsText(view: EditorView, data: DataTransfer, prefers: boolean): boolean {
   const inCode = view.state.selection.$from.parent.type.spec.code === true;
-  return data.text !== "" && (data.prefers || data.html === "" || inCode);
+  return clipboardText(data) !== "" && (prefers || data.getData("text/html") === "" || inCode);
 }
 
 function pasteArrival(
@@ -150,6 +144,12 @@ function dropArrival(
   };
 }
 
+function wouldDeleteWhatItDidNotDrag(view: EditorView, event: DragEvent): boolean {
+  const dragging = view.dragging as { readonly slice: Slice; readonly node?: unknown } | null;
+  if (dragging === null || dragging.node !== undefined || !__dragMoves(view, event)) return false;
+  return !view.state.selection.content().eq(dragging.slice);
+}
+
 interface Open {
   readonly arrival: Arrival;
   readonly event: Event | null;
@@ -160,7 +160,7 @@ interface Channel {
   arriving(): Arrival | null;
   cutting(): boolean;
   defer(event: Event): void;
-  later<T>(event: Event, data: PasteData, run: () => T): T;
+  later<T>(event: Event, clipboard: DataTransfer, prefers: boolean, run: () => T): T;
   handleDrop(): Arrival;
 }
 
@@ -171,8 +171,9 @@ export function arrivingIn(view: EditorView): Arrival | null {
   return channels.get(view)?.arriving() ?? null;
 }
 
-/** Whether `view` is serializing the copy of a cut: from the `cut` event to the cut's own
- *  transaction, or to the end of the event's task where prosemirror-view makes no cut. */
+/** Whether `view` is handling a `cut` event that carries clipboard data, in which
+ *  prosemirror-view serializes the cut's copy and then dispatches the deletion of the selection
+ *  on the same state. */
 export function cuttingIn(view: EditorView): boolean {
   return channels.get(view)?.cutting() ?? false;
 }
@@ -187,10 +188,16 @@ export function deferArrival(view: EditorView, event: Event): void {
 }
 
 /** Runs `run`, a paste of `event` that `deferArrival` put off, classified from what it holds now:
- *  its plain text, its HTML and whether it preferred plain text when it was made. */
-export function arriveLater<T>(view: EditorView, event: Event, data: PasteData, run: () => T): T {
+ *  every format of its clipboard, and whether it preferred plain text when it was made. */
+export function arriveLater<T>(
+  view: EditorView,
+  event: Event,
+  clipboard: DataTransfer,
+  prefers: boolean,
+  run: () => T
+): T {
   const channel = channels.get(view);
-  return channel === undefined ? run() : channel.later(event, data, run);
+  return channel === undefined ? run() : channel.later(event, clipboard, prefers, run);
 }
 
 /** Classifies a drop that a block's handle takes before the editor's own drop handlers: it spends
@@ -212,7 +219,12 @@ export function handleDrop(view: EditorView): Arrival {
  * token on each top-level element of its clipboard HTML, a cut makes that copy the open cut, and
  * the next paste or drop of any kind spends it. The open cut holds the copy as this plugin's
  * `transformCopied` sees it, before the block-id plugin, which `src/lib.ts` installs after this
- * one, marks the block ids a cut's clipboard carries (`cuttingIn`).
+ * one, marks the block ids a cut's clipboard carries (`cuttingIn`). A drop of the view's own drag
+ * that moves what it drags deletes the node the drag stored, which prosemirror-view keeps only
+ * while that node stands in the document (`updateDraggedNode`), or else the selection; where the
+ * selection no longer holds what the drag carries, as after another person's change moved it or
+ * deleted the stored node, the drop is cancelled before either drop handler deletes anything: it
+ * spends the open cut and changes nothing.
  */
 export function createTransfersPlugin(): Plugin<OpenCut | null> {
   let editorView: EditorView | null = null;
@@ -278,10 +290,11 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
     defer(event) {
       if (open !== null && open.event === event) open.deferred = true;
     },
-    later(event, data, run) {
+    later(event, clipboard, prefers, run) {
       const spent = handoffs.get(event) ?? null;
       handoffs.delete(event);
-      const arrival = pasteArrival(view, readsAsText(view, data), data.html, spent);
+      const html = clipboard.getData("text/html");
+      const arrival = pasteArrival(view, readsAsText(view, clipboard, prefers), html, spent);
       return within({ arrival, event, deferred: false }, run);
     },
     handleDrop() {
@@ -334,7 +347,6 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
       }
       if (isTheDocumentsOwn(tr)) return true;
       if (tr.getMeta("uiEvent") === "cut") {
-        cutting = false;
         if (copied !== null) withTransfer(tr, { kind: "cut", cut: copied });
       } else if (open !== null && tr.docChanged) {
         withTransfer(tr, open.arrival);
@@ -349,29 +361,38 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
         return slice;
       },
       handleDOMEvents: {
-        cut: () => {
+        cut: (view, event) => {
+          if (cutting || !event.clipboardData) return false;
           cutting = true;
-          queueMicrotask(() => {
+          try {
+            view.dispatchEvent(event);
+          } finally {
             cutting = false;
-          });
-          return false;
+          }
+          return true;
         },
         paste: (view, event) =>
           classify(view, event, (spent) => {
             const data: DataTransfer | null | undefined = event.clipboardData;
             const prefers = __prefersPlainPaste(view);
             if (!data) return pasteArrival(view, prefers, "", spent);
-            const html = data.getData("text/html");
-            const plain = readsAsText(view, { text: clipboardText(data), html, prefers });
-            return pasteArrival(view, plain, html, spent);
+            const plain = readsAsText(view, data, prefers);
+            return pasteArrival(view, plain, data.getData("text/html"), spent);
           }),
-        drop: (view, event) =>
-          classify(view, event, (spent) => {
+        drop: (view, event) => {
+          if (!handling && wouldDeleteWhatItDidNotDrag(view, event)) {
+            spend(view.state);
+            view.dragging = null;
+            event.preventDefault();
+            return true;
+          }
+          return classify(view, event, (spent) => {
             const data: DataTransfer | null | undefined = event.dataTransfer;
             const html = data?.getData("text/html") ?? "";
             const plain = data ? clipboardText(data) !== "" && html === "" : false;
             return dropArrival(view, plain, html, spent, event);
-          }),
+          });
+        },
       },
       transformPastedHTML(html, view) {
         parsed(view, html, false);

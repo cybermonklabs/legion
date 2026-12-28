@@ -19,7 +19,7 @@ import type { NodeSchema, MarkdownNode as ParsedMarkdownNode } from "@milkdown/k
 
 import { assertScalarReference, otherIssueRefusal, parseBlockPointers } from "./block-pointers.js";
 import { maxDirectiveNesting } from "./directive-container.js";
-import { withBlockIdSpec } from "./editor/schema/block-ids.js";
+import { blockIdOf, withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
 import type { NamedNodeSchema } from "./editor/schema/headless-schemas.js";
 import {
@@ -340,10 +340,10 @@ let writingClipboard = false;
 
 /**
  * Runs `write`, a write of the editor's clipboard Markdown, in which a typed block that holds no
- * block id writes its directive with no id: the copy of a cut keeps only the ids of the blocks the
- * cut deletes (`markedCopy`, ./block-id-transfers.ts), and a paste of the text gives such a block
- * a new id. Every other write of a typed block that holds no id throws, since a stored document
- * names each typed block by its id.
+ * block id writes its directive with no id: during a cut event the copy keeps no id of a block
+ * whose source the cut does not delete (`transformCopied`, ./block-id-transfers.ts), and a paste
+ * of the text gives such a block a new id. Every other write of a typed block that holds no id
+ * throws, since a stored document names each typed block by its id.
  */
 export function writingClipboardMarkdown<T>(write: () => T): T {
   const outer = writingClipboard;
@@ -357,8 +357,8 @@ export function writingClipboardMarkdown<T>(write: () => T): T {
 
 function markdownAttrs(type: BlockTypeSchema, node: ProseMirrorNode): Record<string, string> {
   const attributes: Record<string, string> = {};
-  const blockId = node.attrs.blockId;
-  if (typeof blockId === "string" && blockId !== "") attributes.id = blockId;
+  const blockId = blockIdOf(node);
+  if (blockId !== null) attributes.id = blockId;
   else if (!writingClipboard)
     throw new Error(`typed block ${JSON.stringify(type.name)} is missing blockId`);
   for (const [name, definition] of Object.entries(type.attributes)) {

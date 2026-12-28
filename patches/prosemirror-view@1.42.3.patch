@@ -42,18 +42,20 @@ old selection over the caret the page moved.
 The paste's and the drop's reads, the repository's own: whether a paste prefers plain text (Shift
 held for a key other than Insert) and whether a paste with no clipboard data is caught as plain
 text (Shift held, or the selection in code) are functions the view's own paste and capture call,
-exported as `__prefersPlainPaste` and `__capturesPasteAsText`, and whether a drop moves what it
-drags is the view's own `dragMoves`, which its dragstart and drop call, exported as `__dragMoves`.
-All three are declared in both declaration files, so `packages/proof-editor/src/transfers.ts` and
-`packages/proof-editor/src/composition-paste.ts` read a paste or a drop as the view reads it,
-without reaching into the view's private `input` field or copying its code.
+exported as `__prefersPlainPaste` and `__capturesPasteAsText`; the paste itself, of a clipboard's
+text and HTML, is the view's own `doPaste`, which its paste handler and its capture run, exported
+as `__doPaste`; and whether a drop moves what it drags is the view's own `dragMoves`, which its
+dragstart and drop call, exported as `__dragMoves`. All four are declared in both declaration
+files, so `packages/proof-editor/src/transfers.ts` and `packages/proof-editor/src/composition-paste.ts`
+read a paste or a drop as the view reads it, and paste a paste they put off as its event would
+have, without reaching into the view's private `input` field or copying its code.
 
 1.42.9 and later need prosemirror-model ^1.25.12, whose attribute check refuses Milkdown 7.22.1's
 image with no title, so the repository stays on 1.42.3 and takes these changes alone. On an upgrade
 to 1.43.0 or later, drop the focus and keydown changes, which that release carries. Keep the
 delayed selection sync until upstream holds an equivalent, keep the kept selection, adapted to the
 new release, until `packages/proof-editor/tests/key-reads-moved-caret.test.ts` passes without it,
-and keep the paste's and the drop's reads while the editor imports them.
+and keep the paste's and the drop's reads and the paste's export while the editor imports them.
 
 diff --git a/dist/index.cjs b/dist/index.cjs
 index 6ee53e1..17ee4f3 100644
@@ -178,17 +180,18 @@ index 6ee53e1..17ee4f3 100644
        }
      }
    }, {
-@@ -5052,6 +5076,9 @@ function findDiff(a, b, pos, preferredPos, preferredSide) {
+@@ -5052,6 +5076,10 @@ function findDiff(a, b, pos, preferredPos, preferredSide) {
  }
  var __parseFromClipboard = parseFromClipboard;
  var __endComposition = endComposition;
 +var __prefersPlainPaste = prefersPlainPaste;
 +var __capturesPasteAsText = capturesPasteAsText;
++var __doPaste = doPaste;
 +var __dragMoves = dragMoves;
  var EditorView = function () {
    function EditorView(place, props) {
      var _this16 = this;
-@@ -5164,6 +5191,7 @@ var EditorView = function () {
+@@ -5164,6 +5192,7 @@ var EditorView = function () {
        if (updateSel) {
          this.domObserver.stop();
          var forceSelUpdate = updateDoc && (ie || chrome) && !this.composing && !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
@@ -196,7 +199,7 @@ index 6ee53e1..17ee4f3 100644
          if (updateDoc) {
            var chromeKludge = chrome ? this.trackWrites = this.domSelectionRange().focusNode : null;
            if (this.composing) this.input.compositionNode = findCompositionNode(this);
-@@ -5175,7 +5203,9 @@ var EditorView = function () {
+@@ -5175,7 +5204,9 @@ var EditorView = function () {
            if (chromeKludge && (!this.trackWrites || !this.dom.contains(this.trackWrites))) forceSelUpdate = true;
          }
          var mouseDown = this.input.mouseDown;
@@ -207,11 +210,12 @@ index 6ee53e1..17ee4f3 100644
            selectionToDOM(this, forceSelUpdate);
          } else {
            syncNodeSelection(this, state.selection);
-@@ -5481,5 +5511,8 @@ function checkStateComponent(plugin) {
+@@ -5481,5 +5512,9 @@ function checkStateComponent(plugin) {
  exports.Decoration = Decoration;
  exports.DecorationSet = DecorationSet;
  exports.EditorView = EditorView;
 +exports.__capturesPasteAsText = __capturesPasteAsText;
++exports.__doPaste = __doPaste;
 +exports.__dragMoves = __dragMoves;
  exports.__endComposition = __endComposition;
  exports.__parseFromClipboard = __parseFromClipboard;
@@ -220,7 +224,7 @@ diff --git a/dist/index.d.cts b/dist/index.d.cts
 index 4fe007e..0e91939 100644
 --- a/dist/index.d.cts
 +++ b/dist/index.d.cts
-@@ -909,4 +909,24 @@ interface DirectEditorProps extends EditorProps {
+@@ -909,4 +909,32 @@ interface DirectEditorProps extends EditorProps {
      dispatchTransaction?: (tr: Transaction) => void;
  }
  
@@ -238,6 +242,14 @@ index 4fe007e..0e91939 100644
 +*/
 +declare function __capturesPasteAsText(view: EditorView): boolean;
 +/**
++The view's own paste of a clipboard's text and HTML, which its paste
++handler and its capture of a paste with no clipboard data run: the
++`handlePaste` props first, then the view's insert, which gives a lone
++pasted node the marks at the selection only where the paste prefers
++plain text. Answers whether the paste was taken.
++*/
++declare function __doPaste(view: EditorView, text: string, html: string | null, preferPlain: boolean, event: ClipboardEvent): boolean;
++/**
 +Whether a drag moves what it drags rather than copying it, as the
 +view's own dragstart and drop decide it: where a `dragCopies` prop
 +is set, unless one answers true, and otherwise unless the copy
@@ -245,12 +257,12 @@ index 4fe007e..0e91939 100644
 +*/
 +declare function __dragMoves(view: EditorView, event: DragEvent): boolean;
 +
-+export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __dragMoves, __prefersPlainPaste };
++export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __doPaste, __dragMoves, __prefersPlainPaste };
 diff --git a/dist/index.d.ts b/dist/index.d.ts
 index 4fe007e..0e91939 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
-@@ -909,4 +909,24 @@ interface DirectEditorProps extends EditorProps {
+@@ -909,4 +909,32 @@ interface DirectEditorProps extends EditorProps {
      dispatchTransaction?: (tr: Transaction) => void;
  }
  
@@ -268,6 +280,14 @@ index 4fe007e..0e91939 100644
 +*/
 +declare function __capturesPasteAsText(view: EditorView): boolean;
 +/**
++The view's own paste of a clipboard's text and HTML, which its paste
++handler and its capture of a paste with no clipboard data run: the
++`handlePaste` props first, then the view's insert, which gives a lone
++pasted node the marks at the selection only where the paste prefers
++plain text. Answers whether the paste was taken.
++*/
++declare function __doPaste(view: EditorView, text: string, html: string | null, preferPlain: boolean, event: ClipboardEvent): boolean;
++/**
 +Whether a drag moves what it drags rather than copying it, as the
 +view's own dragstart and drop decide it: where a `dragCopies` prop
 +is set, unless one answers true, and otherwise unless the copy
@@ -275,7 +295,7 @@ index 4fe007e..0e91939 100644
 +*/
 +declare function __dragMoves(view: EditorView, event: DragEvent): boolean;
 +
-+export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __dragMoves, __prefersPlainPaste };
++export { type DOMEventMap, Decoration, type DecorationAttrs, DecorationSet, type DecorationSource, type DirectEditorProps, type EditorProps, EditorView, type MarkView, type MarkViewConstructor, type NodeView, type NodeViewConstructor, type ViewMutationRecord, __capturesPasteAsText, __doPaste, __dragMoves, __prefersPlainPaste };
 diff --git a/dist/index.js b/dist/index.js
 index 012237d..a250932 100644
 --- a/dist/index.js
@@ -420,17 +440,18 @@ index 012237d..a250932 100644
      }
      start() {
          if (this.observer) {
-@@ -5407,6 +5443,9 @@ const __parseFromClipboard = parseFromClipboard;
+@@ -5407,6 +5443,10 @@ const __parseFromClipboard = parseFromClipboard;
  @internal
  */
  const __endComposition = endComposition;
 +const __prefersPlainPaste = prefersPlainPaste;
 +const __capturesPasteAsText = capturesPasteAsText;
++const __doPaste = doPaste;
 +const __dragMoves = dragMoves;
  /**
  An editor view manages the DOM structure that represents an
  editable document. Its state and behavior are determined by its
-@@ -5578,6 +5617,9 @@ class EditorView {
+@@ -5578,6 +5618,9 @@ class EditorView {
              // #1011, #1013, #1035).
              let forceSelUpdate = updateDoc && (ie || chrome) && !this.composing &&
                  !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
@@ -440,7 +461,7 @@ index 012237d..a250932 100644
              if (updateDoc) {
                  // If the node that the selection points into is written to,
                  // Chrome sometimes starts misreporting the selection, so this
-@@ -5599,7 +5641,14 @@ class EditorView {
+@@ -5599,7 +5642,14 @@ class EditorView {
              // can cause a spurious DOM selection update, disrupting mouse
              // drag selection.
              let mouseDown = this.input.mouseDown;
@@ -456,9 +477,9 @@ index 012237d..a250932 100644
                  !(mouseDown && this.domObserver.currentSelection.eq(this.domSelectionRange()) &&
                      anchorInRightPlace(this) && mouseDown.delaySelUpdate())) {
                  selectionToDOM(this, forceSelUpdate);
-@@ -5984,4 +6033,4 @@ function checkStateComponent(plugin) {
+@@ -5984,4 +6034,4 @@ function checkStateComponent(plugin) {
          throw new RangeError("Plugins passed directly to the view must not have a state component");
  }
  
 -export { Decoration, DecorationSet, EditorView, __endComposition, __parseFromClipboard };
-+export { Decoration, DecorationSet, EditorView, __capturesPasteAsText, __dragMoves, __endComposition, __parseFromClipboard, __prefersPlainPaste };
++export { Decoration, DecorationSet, EditorView, __capturesPasteAsText, __doPaste, __dragMoves, __endComposition, __parseFromClipboard, __prefersPlainPaste };

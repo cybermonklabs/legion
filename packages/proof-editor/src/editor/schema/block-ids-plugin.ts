@@ -1,5 +1,5 @@
 import type { Ctx } from "@milkdown/kit/ctx";
-import { type Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
+import type { Fragment, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import {
   AttrStep,
@@ -31,14 +31,13 @@ import {
 import {
   createBlockIdTransfers,
   heldBeforeArrival,
-  markedCopy,
   pastedIdKeeps,
   recordCut,
 } from "../../block-id-transfers";
 import { fragmentDiff } from "../../fragment-diff";
 import { codeBlockSchemaExt, frontmatterSchema } from "../../milkdown-plugins";
 import { isTheDocumentsOwn } from "../../progressive-build";
-import { type Arrival, cuttingIn, transferOf } from "../../transfers";
+import { type Arrival, transferOf } from "../../transfers";
 import { undrawnBlockIds } from "../../undrawn-blocks";
 import {
   BLOCK_ID_ATTR,
@@ -257,25 +256,38 @@ function holderAfter(
 
 function idsWritten(transactions: readonly Transaction[]): Map<string, number> {
   const written = new Map<string, number>();
-  const inserted = (fragment: Fragment, openStart: number): void => {
+  const write = (id: string | null): void => {
+    if (id !== null) written.set(id, (written.get(id) ?? 0) + 1);
+  };
+  const inserted = (
+    fragment: Fragment,
+    openStart: number,
+    carried: readonly (string | null)[]
+  ): void => {
     fragment.forEach((node, _offset, index) => {
       const joined = index === 0 && openStart > 0;
-      const id = !joined && isIdentifiedBlock(node) ? blockIdOf(node) : null;
-      if (id !== null) written.set(id, (written.get(id) ?? 0) + 1);
-      inserted(node.content, joined ? openStart - 1 : 0);
+      const last = index === fragment.childCount - 1 && carried.length > 0;
+      const id = blockIdOf(node);
+      if (!joined && !(last && id !== null && id === carried[0])) write(id);
+      inserted(node.content, joined ? openStart - 1 : 0, last ? carried.slice(1) : []);
     });
   };
   for (const tr of transactions) {
-    for (const step of tr.steps) {
+    tr.steps.forEach((step, index) => {
       if (step instanceof AttrStep) {
         const value = step.value;
-        if (step.attr === BLOCK_ID_ATTR && typeof value === "string" && value !== "") {
-          written.set(value, (written.get(value) ?? 0) + 1);
+        if (step.attr === BLOCK_ID_ATTR && typeof value === "string" && value !== "") write(value);
+      } else if (step instanceof ReplaceStep) {
+        const $to = tr.docs[index].resolve(step.to);
+        const carried: (string | null)[] = [];
+        for (let depth = $to.depth - step.slice.openEnd + 1; depth <= $to.depth; depth += 1) {
+          carried.push(blockIdOf($to.node(depth)));
         }
-      } else if (step instanceof ReplaceStep || step instanceof ReplaceAroundStep) {
-        inserted(step.slice.content, step.slice.openStart);
+        inserted(step.slice.content, step.slice.openStart, carried);
+      } else if (step instanceof ReplaceAroundStep) {
+        inserted(step.slice.content, step.slice.openStart, []);
       }
-    }
+    });
   }
   return written;
 }
@@ -289,7 +301,7 @@ function restamped(
   const moved = new Map(counts);
   for (const [pos, id] of ids) {
     const node = tr.doc.nodeAt(pos);
-    if (node === null) continue;
+    if (node === null || (id !== null && blockIdOf(node) === id)) continue;
     const next = id ?? mintBlockId();
     adjustCount(moved, node, -1);
     moved.set(next, (moved.get(next) ?? 0) + 1);
@@ -306,10 +318,15 @@ function restamped(
  * the first holder in document order, and every other holder gets a new id. An id that a block
  * the progressive build has not drawn yet holds is held outside the edit (../../undrawn-blocks.ts),
  * and a paste, a drop and a cut add their own rules (../../block-id-transfers.ts): the copy a cut
- * writes to the clipboard carries only the ids of the blocks that cut deletes, marked against the
- * transaction prosemirror-view dispatches for the cut (`markedCopy`). A remote (y-prosemirror)
- * transaction is left alone, since the peer that made its blocks stamped them, and so is a load of
- * a whole document, which carries the ids it was given.
+ * event writes to the clipboard carries only the ids of the blocks that cut deletes, and the
+ * cut's record reads which of the blocks its clipboard carries may keep an id against the cut's
+ * own transaction (`recordCut`), whatever ids that clipboard carries. Where a paste joins the
+ * blocks around it, the block that keeps a joined block's id (`joinedIds`) keeps it over any
+ * other holder the paste brings. A paste's ids go into the paste's own history event, so that its
+ * undo and its redo give its blocks back the ids they had; every other id this plugin writes stays
+ * out of the history. A remote (y-prosemirror) transaction is left alone, since the peer that
+ * made its blocks stamped them, and so is a load of a whole document, which carries the ids it
+ * was given.
  */
 export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
   let editorView: EditorView | null = null;
@@ -358,14 +375,7 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
     props: {
       transformPasted: (slice, view, plain) =>
         transfers.transformPasted(slice, view, plain, pastedBlockIdKeeps(view)),
-      transformCopied: (slice, view) => {
-        if (!cuttingIn(view)) return slice;
-        const cut = view.state.tr.deleteSelection();
-        const content = markedCopy(slice.content, cut.before, cut.mapping);
-        return content === slice.content
-          ? slice
-          : new Slice(content, slice.openStart, slice.openEnd);
-      },
+      transformCopied: (slice, view) => transfers.transformCopied(slice, view),
     },
     appendTransaction(transactions, oldState, newState) {
       if (!transactions.some((tr) => tr.docChanged)) return null;
@@ -383,15 +393,15 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
       const arrival = transactions
         .map(transferOf)
         .find((transfer): transfer is Arrival => transfer !== undefined && transfer.kind !== "cut");
-      let tr = newState.tr;
+      const tr = newState.tr;
       let counts: ReadonlyMap<string, number> = after.counts;
-      if (arrival?.kind === "paste") {
-        counts = restamped(
-          tr,
-          counts,
-          transfers.joinedIds(tr.doc, oldState.selection, mappingOf(transactions), counts, arrival)
-        );
-      }
+      const joined =
+        arrival?.kind === "paste"
+          ? transfers.joinedIds(tr.doc, transactions, oldState.selection, counts, arrival)
+          : new Map<number, string | null>();
+      counts = restamped(tr, counts, joined);
+      const keptAt = new Map<string, number>();
+      for (const [pos, id] of joined) if (id !== null) keptAt.set(id, pos);
       const heldBefore = heldBeforeArrival(arrival, written, counts, (f) =>
         forEachInSpans(oldState.doc, spans.before, visits, f)
       );
@@ -400,23 +410,22 @@ export function createBlockIdsPlugin(): Plugin<BlockIdCounts> {
         tr.doc,
         spans.after,
         counts,
-        keeper,
+        (id) => keptAt.get(id) ?? keeper(id),
         (id, here) => (written.has(id) && undrawn?.has(id) === true) || heldBefore(id, here),
         visits
       );
       visitCounter?.(visits.read);
       if (missing.length === 0 && !tr.docChanged) return null;
       for (const { pos, node } of missing) {
-        tr = tr.setNodeMarkup(
+        tr.setNodeMarkup(
           pos,
           undefined,
           { ...node.attrs, [BLOCK_ID_ATTR]: mintBlockId() },
           node.marks
         );
       }
-      return tr
-        .setMeta("addToHistory", false)
-        .setMeta(blockIdsPluginKey, { stamped: missing.length, read: visits.read });
+      tr.setMeta(blockIdsPluginKey, { stamped: missing.length, read: visits.read });
+      return arrival?.kind === "paste" ? tr : tr.setMeta("addToHistory", false);
     },
   });
 }

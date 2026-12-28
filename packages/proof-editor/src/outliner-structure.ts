@@ -14,10 +14,15 @@ export interface OutlineNode {
   pos: number;
 }
 
+/** One `moveOutlineRange` of a transaction: it moves the blocks from `from` to `to` of the
+ *  document before its step `step`, deletes them in that step and inserts them in the next, where
+ *  they start at `at` of the document that step makes. `emptiedList` is the list the move removed
+ *  for want of any item left in it. */
 export interface OutlineMove {
   from: number;
   to: number;
   step: number;
+  at: number;
   emptiedList?: Node;
 }
 
@@ -185,7 +190,7 @@ export function moveOutlineRange(
   const at = insertion + (wrapper ? 1 : 0);
   tr.setMeta(outlineMoveKey, [
     ...(tr.getMeta(outlineMoveKey) ?? []),
-    { from, to, step: firstStep, emptiedList: removeList ? $from.parent : undefined },
+    { from, to, step: firstStep, at, emptiedList: removeList ? $from.parent : undefined },
   ]);
   const relocate = (pos: number) =>
     pos >= from && pos <= to ? at + pos - from : tr.mapping.slice(firstStep).map(pos);

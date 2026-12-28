@@ -253,11 +253,11 @@ test("display entry draws proofComment marks, active highlights, block marks, an
         document,
         schema,
       });
-      return { fragment, findBlockHost };
+      return { fragment, findBlockHost, schema };
     });
     expect(makes).toBe(0);
     expect(observers).toBe(0);
-    const { fragment, findBlockHost } = result;
+    const { fragment, findBlockHost, schema } = result;
 
     const host = document.createElement("div");
     host.appendChild(fragment);
@@ -278,9 +278,9 @@ test("display entry draws proofComment marks, active highlights, block marks, an
     expect(second.classList.contains("dispatch-block-active")).toBe(true);
     expect(third.getAttribute("data-block-id")).toBe(quoted);
 
-    expect(findBlockHost(host, "block-b")).toBe(second);
-    expect(findBlockHost(host, quoted)).toBe(third);
-    expect(findBlockHost(host, "block-z")).toBeNull();
+    expect(findBlockHost(host, "block-b", schema)).toBe(second);
+    expect(findBlockHost(host, quoted, schema)).toBe(third);
+    expect(findBlockHost(host, "block-z", schema)).toBeNull();
   });
 });
 

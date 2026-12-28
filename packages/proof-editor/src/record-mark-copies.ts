@@ -7,7 +7,6 @@ import {
 } from "@milkdown/kit/prose/model";
 import { Plugin } from "@milkdown/kit/prose/state";
 import { type __Area, TableMap } from "@milkdown/kit/prose/tables";
-import { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { RECORD_MARK_TYPES } from "./record-mark-retype";
@@ -144,12 +143,24 @@ export function withoutCopiedMarks(view: EditorView, slice: Slice, asText: boole
   return new Slice(withoutMarks(slice.content, removed), slice.openStart, slice.openEnd);
 }
 
+function cellAt(
+  table: ProseMirrorNode,
+  map: TableMap,
+  row: number,
+  column: number
+): { cell: ProseMirrorNode; offset: number } | null {
+  const offset = map.map[row * map.width + column];
+  const cell = table.nodeAt(offset);
+  const role = cell?.type.spec.tableRole;
+  return cell !== null && (role === "cell" || role === "header_cell") ? { cell, offset } : null;
+}
+
 function cellsHolding(table: ProseMirrorNode): Map<string, Set<string>> {
   const map = TableMap.get(table);
   const holding = new Map<string, Set<string>>();
   for (let row = 0; row < map.height; row += 1) {
     for (let column = 0; column < map.width; column += 1) {
-      table.nodeAt(map.map[row * map.width + column])?.descendants((node) => {
+      cellAt(table, map, row, column)?.cell.descendants((node) => {
         for (const mark of node.marks) {
           if (!RECORD_MARK_TYPES.has(mark.type.name)) continue;
           const cells = holding.get(identityOf(mark)) ?? new Set<string>();
@@ -196,11 +207,10 @@ export function cellsWithoutCopiedMarks(
       column < Math.min(written.left + cells.width, map.width);
       column += 1
     ) {
-      const offset = map.map[row * map.width + column];
-      const cell = table.nodeAt(offset);
-      if (cell === null) continue;
-      const start = written.tableStart + offset;
-      replaced.push({ from: start + 1, to: start + cell.nodeSize - 1 });
+      const found = cellAt(table, map, row, column);
+      if (found === null) continue;
+      const start = written.tableStart + found.offset;
+      replaced.push({ from: start + 1, to: start + found.cell.nodeSize - 1 });
     }
   }
   const { outside } = identitiesAround(doc, replaced);
@@ -336,6 +346,10 @@ function withoutOpenTypedBlocks(
  * its id and its attributes around part of its words wherever the text is pasted. One run of text
  * is its words alone, as Milkdown's copy writes it, unless the copy holds a typed block whole: a
  * typed block holding one plain paragraph is Markdown too, or it would copy as its words alone.
+ * A copy that holds a typed block whole writes its blocks as they stand, whether or not they make
+ * a document of their own, so a reading, which stands only in a decision or an ask, writes its
+ * directive and its id too; any other copy whose blocks make no document, as part of a table's
+ * rows does, is its words alone.
  */
 export function copiedText(
   slice: Slice,
@@ -351,12 +365,8 @@ export function copiedText(
     return !typed;
   });
   if (isOneRun(content) && !typed) return words;
-  const doc = schema.topNodeType.createAndFill(undefined, content);
-  if (doc === null) return words;
-  const unmarked = new Transform(doc);
-  for (const name of RECORD_MARK_TYPES) {
-    const type = schema.marks[name];
-    if (type !== undefined) unmarked.removeMark(0, doc.content.size, type);
-  }
-  return serialize(unmarked.doc);
+  const unmarked = withoutMarks(content, [...marksIn(content).values()].flat());
+  if (typed) return serialize(schema.topNodeType.create(null, unmarked));
+  const doc = schema.topNodeType.createAndFill(undefined, unmarked);
+  return doc === null ? words : serialize(doc);
 }
