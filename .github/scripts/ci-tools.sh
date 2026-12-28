@@ -301,7 +301,7 @@ def bazel_rows(text):
         if not rows:
             continue
         stripped = line.strip(BAZEL_WHITESPACE)
-        if not line.startswith("    ") or stripped.startswith("#") or ":" not in stripped:
+        if not line.startswith("    ") or line[4:5] in (" ", "\t") or stripped.startswith("#") or ":" not in stripped:
             continue
         key, _, value = stripped.partition(":")
         rows[-1][1][key.strip(BAZEL_WHITESPACE)] = value.strip(BAZEL_WHITESPACE).strip("\"")

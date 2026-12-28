@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -116,7 +117,7 @@ func heldGoneRoutes(t *testing.T, database *store.Store) (goneHandler, func()) {
 	if err != nil {
 		t.Fatalf("build the held candidate's routes: %v", err)
 	}
-	router, background := routes.New(app)
+	router, background := routes.New(app, roles.All)
 	waitRoutes = background.Wait
 	handler := goneHandler{dispatchHandler(router, metrics.New(), database, nil, clock.Deadline{},
 		natsHealth{}, nil, nil, headBuildStamp, nil, step, issuers{}, nil)}
@@ -285,6 +286,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the run's database: %v", err)
 	}
+	storetest.WithTestDeadline(t, migrated)
 	t.Cleanup(migrated.Pool.Close)
 	if err := migrated.Migrate(ctx); err != nil {
 		t.Fatalf("apply this build's migrations: %v", err)

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -179,15 +180,26 @@ func TestAClaudeSaveEndsAtANewline(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")
 	c := newKeeperRig(t, dsnFile)
+	clk := clocktest.New(time.Now())
+	c.k.clock = clk
+	saved := make(chan struct{}, 1)
+	c.k.takeSeams(Config{keeperSaved: func() { saved <- struct{}{} }})
 	write(t, c.transcript, "{\"n\":1}\n{\"n\":", time.Now())
-	c.save()
+	go c.k.run()
+	finish := sync.OnceFunc(func() { c.k.finish(time.Now().Add(saveTimeout)) })
+	t.Cleanup(finish)
+	clk.AwaitArmed(t, "the keeper's periodic save ticker", 1)
+	clk.Advance(saveInterval)
+	testwait.Receive(t, "the first periodic save", saved)
 	c.wantRow(c.transcript, "{\"n\":1}\n", "with a line half written")
-	c.save()
-	c.wantRow(c.transcript, "{\"n\":1}\n", "after a second save with the line still half written")
+	clk.Advance(saveInterval + saveInterval/2)
+	testwait.Receive(t, "the next periodic save across the half-line absence window", saved)
+	c.wantRow(c.transcript, "{\"n\":1}\n", "after the half-line absence window")
 	appendTo(t, c.transcript, "2}\n")
-	c.save()
+	clk.Advance(saveInterval)
+	testwait.Receive(t, "the periodic save after the newline", saved)
 	c.wantRow(c.transcript, "{\"n\":1}\n{\"n\":2}\n", "once the line was finished")
-	c.finish()
+	finish()
 }
 
 func TestAClaudeSaveStopsWhenAnotherWriterMovedTheRow(t *testing.T) {
@@ -269,11 +281,17 @@ func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 	}()
 	testwait.Eventually(t, "the save to wait on the test's lock", func() bool {
 		var waiting bool
-		if err := tx.QueryRow(ctx, `select exists(select from pg_locks where relation = 'omp_session_files'::regclass and not granted)`).Scan(&waiting); err != nil {
+		if err := tx.QueryRow(ctx, `select exists(select from pg_locks where database = (select oid from pg_database where datname = current_database()) and relation = 'omp_session_files'::regclass and locktype = 'relation' and not granted)`).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		return waiting
 	})
+	if testwait.Holds(saveInterval+saveInterval/2, testwait.Poll, func() bool {
+		_, err := os.Stat(marker)
+		return !errors.Is(err, os.ErrNotExist)
+	}) {
+		t.Fatal("the transcript was marked saved during the blocked-save absence window")
+	}
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the transcript was marked saved while no save could commit (%v)", err)
 	}

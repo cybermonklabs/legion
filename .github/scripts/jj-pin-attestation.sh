@@ -102,7 +102,7 @@ def manifest(path):
 (head, head_registry), (base, base_registry) = manifest(head_path), manifest(base_path)
 pin_fields = (
     "version", "digest", "primary_source", "primary", "primary_digest", "primary_member",
-    "second_source", "second_url", "second_member", "mirror_from", "mirror_member",
+    "second_source", "second_url", "second_member", "second_digest", "mirror_from", "mirror_member",
 )
 for row in pin_rows.split():
     if row not in head:

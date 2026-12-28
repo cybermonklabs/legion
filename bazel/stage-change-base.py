@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Stage one archive for each change_base declaration in MODULE.bazel."""
+"""Stage one archive for each change_base declaration in MODULE.bazel.
+
+base_kind affects repository evaluation, not selected base bytes, so it stays
+out of snapshot metadata that existing readers validate.
+"""
 
 import argparse
 import ast
