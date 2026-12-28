@@ -2656,30 +2656,24 @@ var copyRules = map[string]copyTableRule{
 		IDCols:        []string{"id", "owner_id"},
 		MetaTextCols:  []string{"kind", "author_kind", "model"},
 		PKCols:        []string{"project_key", "kind", "id"},
-		KeptBy:        "meaning_vectors_insert",
-	},
-	"meaning_vectors_default": {
-		Table:         copyRuleReplicate,
-		ProjectKeyCol: "project_key",
-		KeyCols:       []string{"project_key"},
-		IDCols:        []string{"id", "owner_id"},
-		MetaTextCols:  []string{"kind", "author_kind", "model"},
-		PKCols:        []string{"project_key", "kind", "id"},
-		KeptBy:        "meaning_vectors_insert",
-		Why:           "the default partition of meaning_vectors, which the trigger's insert into meaning_vectors fills for a project with no partition of its own",
+		VectorCols:    []string{"embedding"},
+		Why: "a replica holds its source's meaning vectors and no others, since production holds a vector for only some of its embeddings: the " +
+			"multiply writes them from the source's rows, each with its replica's vector, while the embeddings triggers that would write one for " +
+			"every replica's embedding are paused (copyPausedTriggers); the partitions, the default one among them, take this rule, and each row " +
+			"routes to its project's partition",
 	},
 	"meaning_vectors_fill": {
 		Table:        copyRuleGlobal,
 		MetaTextCols: []string{"kind"},
 		IDCols:       []string{"id", "backup_ref"},
-		Why:          "the meaning-vector fill's single progress row; kept as the clone holds it, because truncating it removes the row the fill reads, and every replica's vectors come from the embeddings triggers as the copy writes them",
+		Why:          "the meaning-vector fill's single progress row; kept as the clone holds it, because truncating it removes the row the fill reads, and the multiply writes every replica's vectors from its source's (meaning_vectors)",
 	},
 	"meaning_vectors_owner_repairs": {
 		Table: copyRuleOmit,
 		Why: "a queue of meaning-vector owners to repair, which the owners' writes queue through their triggers (meaning_vectors_sync_owner) and the " +
 			"maintenance sweep drains (store.RepairMeaningVectorOwners); the copy keeps none: its truncate after the multiply (truncateNonKeptTables) " +
-			"drops production's owners and those the replicas' inserts queued, and each replica's meaning_vectors rows come from the embeddings " +
-			"triggers as the copy writes them (meaning_vectors_fill), so the sweep owes the copy no repair until the run's writes queue one",
+			"drops production's owners and those the replicas' inserts queued, and the multiply writes each replica's meaning_vectors rows " +
+			"from its source's, so the sweep owes the copy no repair until the run's writes queue one",
 	},
 	"merge_bot_staging_cancels": {
 		Table:        copyRuleGlobal,

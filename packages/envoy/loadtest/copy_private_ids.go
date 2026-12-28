@@ -1109,6 +1109,16 @@ func pauseKeptByTriggers(ctx context.Context, tx pgx.Tx, pause bool) (func() err
 			names = append(names, strings.TrimSpace(name))
 		}
 	}
+	for _, paused := range copyPausedTriggers {
+		names = append(names, paused...)
+	}
+	return pauseTriggers(ctx, tx, names, tables)
+}
+
+func pauseTriggers(ctx context.Context, tx pgx.Tx, names, tables []string) (func() error, error) {
+	if len(names) == 0 && len(tables) == 0 {
+		return func() error { return nil }, nil
+	}
 	rows, err := tx.Query(ctx, `select c.relname::text, t.tgname::text, t.tgenabled::text from pg_trigger t join pg_class c on c.oid = t.tgrelid
 		where c.relnamespace = 'public'::regnamespace and not t.tgisinternal and t.tgenabled <> 'D'
 		  and (t.tgname = any($1::text[]) or c.relname = any($2::text[]))

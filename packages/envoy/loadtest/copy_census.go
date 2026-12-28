@@ -108,6 +108,7 @@ func countCopyKinds(ctx context.Context, pool *store.Pool) ([]copyKindCount, err
 		copyKindSessionOwners,
 		copyKindWorkflowNodes,
 		copyKindWorkflowTuples,
+		copyKindMeaningVectors,
 	}
 	out := make([]copyKindCount, 0, len(tables))
 	for _, tbl := range tables {
