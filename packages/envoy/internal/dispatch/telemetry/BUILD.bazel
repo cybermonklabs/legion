@@ -800,6 +800,7 @@ _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
         shared_inner = name == _CONTAINER_BINARY,
         tags = [
             "resources:memory:%d" % clickhouse[1],
+            "resources:clickhouse_test:1",
         ] + ([
             "cpu:16",
             "exclusive-if-local",
@@ -836,6 +837,7 @@ _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
         shared = True,
         tags = [
             "resources:memory:3000",
+            "resources:clickhouse_test:2",
         ],
     )
     for name, cases in TWO_REPLICA_PARTS.items()

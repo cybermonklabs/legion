@@ -160,6 +160,20 @@ func Start(t testing.TB, options Options) *Store {
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
 		servers:  servers, down: map[string]bool{}, managedReplicas: replicated}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := admin.Exec(ctx, "SYSTEM FLUSH LOGS"); err != nil {
+			fmt.Println("QLOGERR", err)
+			return
+		}
+		answer, err := admin.Query(ctx, `SELECT 'QLOG', query_id, toUnixTimestamp64Micro(query_start_time_microseconds), query_duration_ms, exception_code,
+			ProfileEvents['UserTimeMicroseconds'], ProfileEvents['SystemTimeMicroseconds'], ProfileEvents['OSCPUVirtualTimeMicroseconds'], ProfileEvents['OSCPUWaitMicroseconds'],
+			ProfileEvents['RealTimeMicroseconds'], read_rows, peak_threads_usage, extract(query, 'FROM (events[.][a-z_]+)'), extract(query, 'issue_key = .([A-Z]+-[0-9]+)'), toString(cityHash64(query)), user, query_kind, ProfileEvents['SoftPageFaults'], ProfileEvents['HardPageFaults'], ProfileEvents['OSIOWaitMicroseconds'], extract(query, '^(EXPLAIN [A-Z]+)')
+			FROM system.query_log WHERE type != 'QueryStart' AND user IN ('legion_dispatch', 'legion_read') ORDER BY query_start_time_microseconds FORMAT TabSeparated`)
+		fmt.Println(answer)
+		fmt.Println("QLOGEND", err)
+	})
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}

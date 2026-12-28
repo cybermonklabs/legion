@@ -1,8 +1,13 @@
 package telemetry_test
 
 import (
+	"cmp"
+	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
 )
@@ -43,6 +48,24 @@ func TestAStepRunAndItsOverlappingLaunchAreOneVisit(t *testing.T) {
 	f.comment("TL-32", d("10:30"), farm, "Stage started: implementer tl-32-implementer-r2\n\nSession: s-a\nModel: m-a")
 	f.comment("TL-32", d("10:40"), farm, "Stage ended: tl-32-implementer-r2, exit 1")
 	f.send(store)
+
+	if os.Getenv("LINE414_ALONE") != "" {
+		kinds := []string{"", "EXPLAIN PIPELINE ", "EXPLAIN PLAN "}
+		if n, _ := strconv.Atoi(os.Getenv("TEST_RUN_NUMBER")); n%2 == 0 {
+			kinds = []string{"EXPLAIN PIPELINE ", "", "EXPLAIN PLAN "}
+		}
+		for i := range 10 {
+			for _, kind := range kinds {
+				if kind == "EXPLAIN PLAN " && i > 2 {
+					continue
+				}
+				began := time.Now()
+				_, err := store.Client(telemetrytest.DispatchReader).Query(t.Context(), kind+on(recordsQuery, "TL-31")+" FORMAT TabSeparated")
+				fmt.Printf("ALONE\t%d\t%s\t%d\t%.120v\n", i+1, strings.ReplaceAll(cmp.Or(strings.TrimSpace(kind), "SELECT"), " ", "_"), time.Since(began).Milliseconds(), err)
+			}
+		}
+		return
+	}
 
 	visits := func() string {
 		t.Helper()
