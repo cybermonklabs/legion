@@ -13,5 +13,6 @@ A test that holds one of the command's requests until a racer is done gives the 
 The command's own read of a bucket still ends after `bus.RequestTimeout`, and a bucket's whole create at the bus's 36 s guard.
 Under `-timeout 0` the test has no give-up, so the bus keeps its own limits.
 
-The package's servers keep their stores in memory: on Linux its `TestMain` points `TEST_TMPDIR`, where `testnats` makes each server's directory, at a directory of its own under `/dev/shm`.
+The package's servers keep their stores in memory: its `TestMain` points `TEST_TMPDIR`, where `testnats` makes each server's directory, at a directory that `internal/testmemory` makes under `/dev/shm`.
+Where `/dev/shm` is no memory filesystem or has less than 16 MiB free, the stores stay on the disk, and a line on standard error says why.
 A leader election needs the votes of a majority of the members, each member writes its vote to its store before it answers, and on a busy disk one such write can take seconds.
