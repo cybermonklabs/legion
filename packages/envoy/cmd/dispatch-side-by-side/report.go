@@ -29,6 +29,11 @@ type runLog struct {
 	// ServedOtherwise is each request the base answered with another status than the recorder's
 	// own server did: the run did not send it to the world its drive meant.
 	ServedOtherwise []servedOtherwise
+	// Private holds, for each table, whether it held a row in a private project before the requests
+	// on the base and on the head: in the seed of a world, or written by a Setup. NoPath is each table
+	// whose rows reach no project.
+	Private map[string][2]bool
+	NoPath  map[string]bool
 }
 
 type servedOtherwise struct {
@@ -94,6 +99,7 @@ type report struct {
 	Sent            []routeCount      `json:"sent"`
 	NotSent         []notCovered      `json:"not_sent"`
 	UnchangedTables []string          `json:"unchanged_tables"`
+	NoPrivateRows   []notCovered      `json:"no_private_rows"`
 	LeftOut         []notCovered      `json:"left_out"`
 	Matched         []notCovered      `json:"matched_not_held_equal"`
 	Background      []notCovered      `json:"background_not_covered"`
@@ -225,6 +231,25 @@ func newReport(input []sidebyside.Mount, tables []string, run *runLog, of scope)
 		if _, out := leftOutTables[table]; !out && !run.Changed[table] && of.table(table) {
 			r.UnchangedTables = append(r.UnchangedTables, table)
 		}
+	}
+	for _, table := range tables {
+		private := run.Private[table]
+		var why string
+		switch {
+		case !of.table(table):
+			continue
+		case run.NoPath[table]:
+			why = "its rows reach no project"
+		case !private[base] && !private[head]:
+			why = "no row in a private project on the base or the head before the requests, from the seed or a Setup"
+		case !private[base]:
+			why = "no row in a private project on the base before the requests, from the seed or a Setup"
+		case !private[head]:
+			why = "no row in a private project on the head before the requests, from the seed or a Setup"
+		default:
+			continue
+		}
+		r.NoPrivateRows = append(r.NoPrivateRows, notCovered{What: table, Why: why})
 	}
 	for name, why := range leftOutHeaders {
 		r.LeftOut = append(r.LeftOut, notCovered{What: "header " + name, Why: why})
@@ -388,6 +413,7 @@ func (r report) markdown() string {
 	line("## Tables no request changed (%d)", len(r.UnchangedTables))
 	line("")
 	line("%s", strings.Join(r.UnchangedTables, ", "))
+	section("Tables with no private-project row", r.NoPrivateRows)
 	section("Fields left out of the comparison", r.LeftOut)
 	section("Values matched rather than held equal", r.Matched)
 	section("Background work not covered", r.Background)

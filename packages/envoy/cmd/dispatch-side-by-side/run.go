@@ -48,6 +48,9 @@ type runner struct {
 	origins  map[string]string
 	log      *runLog
 	progress io.Writer
+	// private is each side's path from each table to projects (privatePaths), by which a row a
+	// Setup wrote is found in a private project.
+	private [2]map[string][]privateStep
 }
 
 // requestBound is the longest the run waits for one answer: a drive's request answers in the
@@ -119,6 +122,11 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request, fir
 			}
 			r.cmp.window(which, at, start, time.Now())
 			changes[which] = changed
+			if request.Setup > 0 || request.Replay != nil {
+				if err := r.notePrivate(ctx, which, s.pools[request.World], changed); err != nil {
+					return fmt.Errorf("request %d on the %s: %w", at, which, err)
+				}
+			}
 			if published[which], err = s.published(ctx, r.client, request.World); err != nil {
 				return fmt.Errorf("request %d on the %s: %w", at, which, err)
 			}

@@ -227,6 +227,10 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 		}
 	}
 	of.filter = opts.routes
+	private, err := b.privateSeeds(ctx, log)
+	if err != nil {
+		return report{}, err
+	}
 	keys, origins := map[string]*ecdsa.PrivateKey{}, map[string]string{}
 	for name, text := range record.Keys {
 		if keys[name], err = parseKey(text); err != nil {
@@ -236,7 +240,8 @@ func sideBySide(ctx context.Context, opts options, progress io.Writer) (report, 
 	for _, world := range record.Worlds {
 		origins[world.Name] = world.Origin
 	}
-	r := &runner{cmp: b.cmp, client: newClient(), sides: b.sides, shapes: b.shapes, keys: keys, origins: origins, log: log, progress: progress}
+	r := &runner{cmp: b.cmp, client: newClient(), sides: b.sides, shapes: b.shapes, keys: keys, origins: origins, log: log, progress: progress,
+		private: private}
 	say(progress, "sending %d requests to both sides", len(requests))
 	if err := r.sendAll(ctx, requests, 0); err != nil {
 		return report{}, err
