@@ -185,6 +185,79 @@ func readyToStartHours(c *copyFacts, start time.Time) (*float64, string) {
 	return &hours, fmt.Sprintf("the copy ready at %s, the run's start at %s", c.ReadyAt.UTC().Format(time.RFC3339), start.UTC().Format(time.RFC3339))
 }
 
+const (
+	migrateJobsFile                 = "migrate-jobs.json"
+	measureMigrateJobDurationFormat = "copy.migrate_job.%s.duration"
+	measureMigrateJobPassFormat     = "copy.migrate_job.%s.task_run_starts_fill"
+	migratePassRan                  = "ran"
+	migratePassSkipped              = "skipped"
+)
+
+type migrateJobsRecord struct {
+	Jobs []migrateJobRecord `json:"jobs"`
+}
+
+type migrateJobRecord struct {
+	Job               string            `json:"job"`
+	Deployment        string            `json:"deployment"`
+	Image             string            `json:"image"`
+	DeadlineSeconds   int               `json:"deadline_seconds"`
+	StartedAt         *time.Time        `json:"started_at"`
+	EndedAt           *time.Time        `json:"ended_at"`
+	End               string            `json:"end"`
+	Seconds           *float64          `json:"seconds"`
+	Log               string            `json:"log"`
+	TaskRunStartsFill migratePassRecord `json:"task_run_starts_fill"`
+}
+
+type migratePassRecord struct {
+	State    string     `json:"state"`
+	Rows     *int64     `json:"rows,omitempty"`
+	From     *time.Time `json:"from,omitempty"`
+	FromLine string     `json:"from_line,omitempty"`
+	At       *time.Time `json:"at,omitempty"`
+	Seconds  *float64   `json:"seconds,omitempty"`
+	Why      string     `json:"why,omitempty"`
+}
+
+func migrateJobMeasures(jobs []migrateJobRecord) []measure {
+	stamp := func(t *time.Time, layout string) string {
+		if t == nil {
+			return "an unread time"
+		}
+		return t.UTC().Format(layout)
+	}
+	const millis = "2006-01-02T15:04:05.000Z07:00"
+	var out []measure
+	for _, j := range jobs {
+		job := fmt.Sprintf("the Job %s of %s, under activeDeadlineSeconds %d,", j.Job, j.Image, j.DeadlineSeconds)
+		d := measure{ID: fmt.Sprintf(measureMigrateJobDurationFormat, j.Deployment), Unit: unitSeconds, State: measureUnmeasured}
+		if j.Seconds != nil && j.StartedAt != nil && j.EndedAt != nil {
+			d.Value, d.State = j.Seconds, measurePass
+			d.Reason = fmt.Sprintf("%s ran from %s to %s and ended %s", job, stamp(j.StartedAt, time.RFC3339), stamp(j.EndedAt, time.RFC3339), j.End)
+		} else {
+			d.Reason = fmt.Sprintf("%s started at %s and ended %s, so its duration is not known", job, stamp(j.StartedAt, time.RFC3339), j.End)
+		}
+		pass := j.TaskRunStartsFill
+		p := measure{ID: fmt.Sprintf(measureMigrateJobPassFormat, j.Deployment), Unit: unitSeconds, State: measureUnmeasured}
+		switch {
+		case pass.State == migratePassRan && pass.Seconds != nil:
+			rows := "an unread number of"
+			if pass.Rows != nil {
+				rows = fmt.Sprint(*pass.Rows)
+			}
+			p.Value, p.State = pass.Seconds, measurePass
+			p.Reason = fmt.Sprintf("the pass filled %s rows, timed from %s at %s to its own line at %s in %s", rows, pass.FromLine, stamp(pass.From, millis), stamp(pass.At, millis), j.Log)
+		case pass.State == migratePassSkipped:
+			p.Reason = fmt.Sprintf("skipped: %s holds no line of the pass, so its receipt skipped it", j.Log)
+		default:
+			p.Reason = fmt.Sprintf("%s holds no time of the pass: %s", j.Log, pass.Why)
+		}
+		out = append(out, d, p)
+	}
+	return out
+}
+
 func joinReasons(reasons ...string) string {
 	out := ""
 	for _, r := range reasons {

@@ -13,7 +13,7 @@
 #                 [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-cpu 16] [--dispatch-memory 32Gi] [--attribute-spend]
-#                 [--grace-seconds 35] [--prestop-seconds 5] [--no-migrate-job] [--bus-allow-batched]
+#                 [--grace-seconds 35] [--prestop-seconds 5] [--no-migrate-job] [--migrate-deadline 1800] [--bus-allow-batched]
 #                 [--layout all | --layout split [--api-replicas 1] [--api-cpu 16] [--api-memory GI]
 #                  [--api-pools SETTING=N,...] [--worker-replicas 1] [--worker-cpu 16]
 #                  [--worker-memory GI] [--worker-pools SETTING=N,...]]
@@ -101,6 +101,17 @@
 #       with DISPATCH_MIGRATE_STEP=on and readiness on /readyz, and wait for them on /readyz,
 #       stopping with /readyz's answer when they are not ready within 900 s. One line of its log
 #       then gives the Job's completionTime beside each server pod's startTime. The Job stays until down.
+#       --migrate-deadline SECONDS (60 to 86400, default 1800; up, step, series, soak, redeploy,
+#       rollout, copy, replay-mix, replay-prepare, replay, open-docs, all, start and tenfold take it,
+#       and refuse any other value by name before anything is created) is the activeDeadlineSeconds
+#       of every migrate Job and of copy's rank Job, and the command waits for each that long and
+#       300 s more; state.json keeps it (migrate_deadline_seconds), so every later command of the
+#       run uses it until another gives the flag. Each Job's whole log is kept, and state.json's
+#       migrate_jobs records its start, end, deadline and the time and rows of its release pass
+#       task-run-starts-fill (from the line of the pass logged before it, or the Job's start, to
+#       the pass's own line; skipped where its log holds no line of it). copy and start
+#       --reuse-copy keep their Jobs as the copy's stage times (copy.migrate_jobs, the logs in
+#       stage-logs/copy-migrate-<deployment>.log), which replay-mix puts in its step.
 #       For an image without it, no migrate command runs and Dispatch starts as before, migrating at
 #       boot and waited for on /healthz. replay-mix probes the image of each --fleet build and of the
 #       --rollback-after-ddl build for itself, and starts each so too. --no-migrate-job runs no Job
@@ -1071,7 +1082,7 @@
 # artifact_refs and events.
 # logs/ holds heartbeat.log, sampler.log, seed.log, seed-finish.log, replay-restore.log
 # (pg_restore output), the reset records redeploy-<commit>-reset.json and tenfold --seed's
-# seed-reset.json, and the last 200 lines of each migrate Job's log, migrate-<deployment>.log.
+# seed-reset.json, and each migrate Job's whole log, migrate-<deployment>.log.
 # rollout-<commit>.json is cluster.sh rollout's record, as replay-mix's rollout.json below.
 # cgroup.jsonl holds each container's samples every 5 s, every Dispatch pod's of every replica:
 # at, role, deployment (a Dispatch pod's Deployment, "" for any other), pod, container,
@@ -1097,6 +1108,8 @@
 # container logs and loadgen.out. step-failed.json records failures with kind, role and detail.
 # Replay steps also keep replay-prepared.json, last-reset.json and envoy-dispatch.json; stored-order
 # and browser typing files are described above.
+# A replay-mix step keeps migrate-jobs.json ({jobs: [state.json's copy.migrate_jobs]}) and each of
+# its Jobs' whole log (copy-migrate-<deployment>.log), which the judge reports.
 # A replay-mix step also keeps layout.json: {layout, deployments: [{name, roles, replicas, cpu,
 # memory, pools}], pods: [{pod, deployment, roles}]}, each Dispatch Deployment with its pod size and
 # the pool sizes the run set (by setting), and each Dispatch pod the step saw; background-start.json
@@ -1400,7 +1413,14 @@ API_LABEL=dispatch-loadtest/api
 GRACE_SECONDS_DEFAULT=35
 PRESTOP_SECONDS_DEFAULT=5
 MIGRATE_DEADLINE_SECONDS=1800
+MIGRATE_DEADLINE_MIN_SECONDS=60
+MIGRATE_DEADLINE_MAX_SECONDS=86400
 MIGRATE_WAIT_SLACK_SECONDS=300
+MIGRATE_PASS_LINE='dispatch: filled task run starts for stored document versions'
+MIGRATE_EARLIER_PASS_LINES=('dispatch: filled document_search for the documents stored before this release'
+  'dispatch: filled session_titles for the events stored before this release'
+  'dispatch: filled issue_last_event for the events stored before this release'
+  'dispatch: filled artifact_version_counts for the artifacts stored before this release')
 MIGRATE_PROBE_SECONDS=1200
 READY_SECONDS=900
 READY_PROBE_READYZ=(2 5 2)
@@ -1580,7 +1600,7 @@ valid() {
     one) re='^1$' ;;
     ready_path) re='^/(healthz|readyz)$' ;;
     seconds) re='^(0|[1-9][0-9]{0,3})$' ;;
-    migrate_deadline) re='^[1-9][0-9]{2,5}$' ;;
+    migrate_deadline) re='^[1-9][0-9]{1,4}$' ;;
     embed_latency) re='^[1-9][0-9]{0,4}(ms|s)$' ;;
     answer_time) [[ $2 == "-sample=$STUB_MERGE_WINDOW_SAMPLE_PATH" || $2 =~ ^-latency=[1-9][0-9]{0,4}(ms|s)$ ]]; return ;;
     words) re='^[^[:space:]"\\|&[:cntrl:]][^"\\|&[:cntrl:]]{0,199}$' ;;
@@ -1648,6 +1668,9 @@ parse() {
   [ -n "${OPT[namespace]:-}" ] || die "$CMD: --namespace is required: name the copy's namespace (there is no default; a Legion pod's own namespace is builds)"
   valid namespace "${OPT[namespace]}" || die "$CMD: --namespace '${OPT[namespace]}' is not a namespace name"
   NS=${OPT[namespace]}
+  local deadline=${OPT[migrate-deadline]:-}
+  [ -z "$deadline" ] || { [[ $deadline =~ ^[1-9][0-9]{1,4}$ ]] && ((deadline >= MIGRATE_DEADLINE_MIN_SECONDS && deadline <= MIGRATE_DEADLINE_MAX_SECONDS)); } ||
+    die "$CMD: --migrate-deadline '$deadline' is not a whole number of seconds from $MIGRATE_DEADLINE_MIN_SECONDS to $MIGRATE_DEADLINE_MAX_SECONDS: the activeDeadlineSeconds of the migrate Job and the rank Job"
 }
 
 positional() {
@@ -2046,6 +2069,10 @@ use_run() {
   [ "$(jq -r .namespace "$STATE")" = "$NS" ] || die "run $run is in namespace $(jq -r .namespace "$STATE"), not $NS"
   pid_ns_check
   register_command
+  [ -n "${OPT[migrate-deadline]:-}" ] || return 0
+  # shellcheck disable=SC2016 # $s is jq's variable
+  state_set '.migrate_deadline_seconds = ($s | tonumber)' --arg s "${OPT[migrate-deadline]}"
+  note "migrate step: the migrate Job and the rank Job of run $RUN have activeDeadlineSeconds ${OPT[migrate-deadline]} from now on (--migrate-deadline), and this run waits for each $MIGRATE_WAIT_SLACK_SECONDS s more"
 }
 
 pid_ns() { readlink /proc/self/ns/pid 2>/dev/null || true; }
@@ -3205,9 +3232,10 @@ migrate_probe_result() {
 }
 
 migrate_job_run() {
-  local name=$1 job=migrate-$1 log=$RUN_DIR/logs/migrate-$1.log image values=() text manifest kv deadline body="" cond="" why msg="" seen logs_read=true
+  local name=$1 job=migrate-$1 log=$RUN_DIR/logs/migrate-$1.log image values=() text manifest kv deadline seconds body="" cond="" why msg="" seen logs_read=true
   shift
   image=$(state .images.dispatch) || die "migrate step: reading the run's image from state.json failed"
+  seconds=$(state ".migrate_deadline_seconds // $MIGRATE_DEADLINE_SECONDS") || die "migrate step: reading the run's migrate deadline from state.json failed"
   for kv in "$@"; do [[ $kv != ENVOY_IMAGE=* ]] || image=${kv#*=}; done
   MIGRATE_JOB=null MIGRATE_ERROR=""
   copy_is_ours "the Job $job" ||
@@ -3216,12 +3244,12 @@ migrate_job_run() {
     die "kubectl could not delete the earlier Job $job"
   text=$(manifest_values) || die "migrate step: reading state.json's values for the Job $job failed"
   mapfile -t values <<<"$text"
-  manifest=$(render_manifest "$MANIFESTS/dispatch-migrate.yaml" "MIGRATE_NAME=$job" "MIGRATE_DEADLINE=$MIGRATE_DEADLINE_SECONDS" \
+  manifest=$(render_manifest "$MANIFESTS/dispatch-migrate.yaml" "MIGRATE_NAME=$job" "MIGRATE_DEADLINE=$seconds" \
     "DISPATCH_NAME=$name" "$@" "${values[@]}") ||
     die "migrate step: rendering manifests/dispatch-migrate.yaml for the Job $job failed (above), so no Job was created"
   kube create -f - <<<"$manifest" >/dev/null || die "kubectl could not create the Job $job"
-  note "migrate step: the Job $job runs envoy-dispatch migrate of $image; no server of it starts until it completes"
-  deadline=$(($(now) + MIGRATE_DEADLINE_SECONDS + MIGRATE_WAIT_SLACK_SECONDS))
+  note "migrate step: the Job $job runs envoy-dispatch migrate of $image, with activeDeadlineSeconds $seconds; no server of it starts until it completes"
+  deadline=$(($(now) + seconds + MIGRATE_WAIT_SLACK_SECONDS))
   while :; do
     cond=""
     if body=$(kube_read get job "$job" -o json 2>/dev/null); then
@@ -3233,7 +3261,8 @@ migrate_job_run() {
     [ -z "$seen" ] || msg=$seen
     sleep 3
   done
-  kube_read logs "job/$job" -c envoy-dispatch --tail=200 >"$log" 2>&1 || logs_read=false
+  kube_read logs "job/$job" -c envoy-dispatch >"$log" 2>&1 || logs_read=false
+  migrate_job_record "$job" "$name" "$image" "$seconds" "$cond" "$body" "$log" "$logs_read"
   case $cond in
     Complete)
       MIGRATE_JOB=$(jq -c --arg n "$job" '{name: $n, completed_at: .status.completionTime}' <<<"$body") ||
@@ -3242,7 +3271,7 @@ migrate_job_run() {
       return 0
       ;;
     Failed) why=failed ;;
-    *) why="did not end within $((MIGRATE_DEADLINE_SECONDS + MIGRATE_WAIT_SLACK_SECONDS)) s" ;;
+    *) why="did not end within $((seconds + MIGRATE_WAIT_SLACK_SECONDS)) s" ;;
   esac
   seen=$(migrate_pod_message "$job")
   [ -z "$seen" ] || msg=$seen
@@ -3255,6 +3284,73 @@ migrate_job_run() {
   [ -n "$msg" ] || msg="no pod of the Job left a termination message, and kubectl gave no log of it"
   MIGRATE_ERROR="the migrate step failed: the Job $job of $image $why: $(tr '\n' ' ' <<<"$msg" | tail -c 2000)"
   return 1
+}
+
+utc_seconds() { [ -n "$1" ] && date -u -d "$1" +%s.%N 2>/dev/null; }
+
+migrate_pass_json() {
+  local log=$1 job_start=$2 logs_read=$3 found from from_line at rows a b sep=$'\x1f'
+  if ! $logs_read; then
+    jq -nc '{state: "unread", why: "kubectl gave no log of the Job"}'
+    return
+  fi
+  found=$(awk -v pass="$MIGRATE_PASS_LINE" -v earlier="$(IFS='|'; echo "${MIGRATE_EARLIER_PASS_LINES[*]}")" -v sep="$sep" '
+    BEGIN { n = split(earlier, e, "|") }
+    {
+      t = ""
+      if (match($0, /(^| )time=[^ ]+/)) { t = substr($0, RSTART, RLENGTH); sub(/^ ?time=/, "", t) }
+      for (i = 1; i <= n; i++) if (index($0, "msg=\"" e[i] "\"")) { from = t; line = e[i] }
+      if (index($0, "msg=\"" pass "\"")) {
+        rows = ""
+        if (match($0, / rows=[0-9]+/)) rows = substr($0, RSTART + 6, RLENGTH - 6)
+        print t sep rows sep from sep line
+        exit
+      }
+    }' "$log") || found=""
+  if [ -z "$found" ]; then
+    jq -nc '{state: "skipped"}'
+    return
+  fi
+  IFS=$sep read -r at rows from from_line <<<"$found"
+  [ -n "$from" ] || from=$job_start from_line="the Job's start"
+  if ! b=$(utc_seconds "$at") || ! a=$(utc_seconds "$from"); then
+    # shellcheck disable=SC2016 # $at and $from are jq's variables
+    jq -nc --arg at "$at" --arg from "$from" '{state: "unread", why: "the pass logged its line, and its time (\($at)) or the time it is counted from (\($from)) is no time date reads"}'
+    return
+  fi
+  # shellcheck disable=SC2016 # $at, $from, $line, $rows and $s are jq's variables
+  jq -nc --arg at "$at" --arg from "$from" --arg line "$from_line" --arg rows "$rows" --arg s "$(awk -v a="$a" -v b="$b" 'BEGIN { printf "%.3f", b - a }')" \
+    '{state: "ran", rows: (if $rows == "" then null else ($rows | tonumber) end), from: $from, from_line: $line, at: $at, seconds: ($s | tonumber)}'
+}
+
+migrate_job_record() {
+  local job=$1 name=$2 image=$3 deadline=$4 cond=$5 body=$6 log=$7 logs_read=$8 started ended="" seconds="" pass a b
+  started=$(jq -r '.status.startTime // empty' <<<"$body" 2>/dev/null) || started=""
+  case $cond in
+    Complete) ended=$(jq -r '.status.completionTime // empty' <<<"$body" 2>/dev/null) || ended="" ;;
+    Failed) ended=$(jq -r '[.status.conditions[]? | select(.type == "Failed" and .status == "True") | .lastTransitionTime][0] // empty' <<<"$body" 2>/dev/null) || ended="" ;;
+  esac
+  if a=$(utc_seconds "$started") && b=$(utc_seconds "$ended"); then
+    seconds=$(awk -v a="$a" -v b="$b" 'BEGIN { printf "%.3f", b - a }')
+  fi
+  pass=$(migrate_pass_json "$log" "$started" "$logs_read")
+  # shellcheck disable=SC2016 # $j, $d, $i, $dl, $s, $e, $n, $sec, $l and $p are jq's variables
+  state_set '.migrate_jobs[$j] = {job: $j, deployment: $d, image: $i, deadline_seconds: ($dl | tonumber),
+      started_at: (if $s == "" then null else $s end), ended_at: (if $e == "" then null else $e end), end: $n,
+      seconds: (if $sec == "" then null else ($sec | tonumber) end), log: $l, task_run_starts_fill: $p}' \
+    --arg j "$job" --arg d "$name" --arg i "$image" --arg dl "$deadline" --arg s "$started" --arg e "$ended" \
+    --arg n "${cond:-unended}" --arg sec "$seconds" --arg l "${log##*/}" --argjson p "$pass"
+  note "migrate step: the Job $job started at ${started:-an unread time} and ended ${ended:+at $ended }(${cond:-unended}${seconds:+, $seconds s}); its task-run-starts-fill pass: $(jq -r 'if .state == "ran" then "\(.seconds) s to \(.rows // "unread") rows, from \(.from_line) at \(.from) to its line at \(.at)" elif .state == "skipped" then "skipped, its log holds no line of it" else .why end' <<<"$pass"); its whole log is $log"
+}
+
+copy_migrate_stage() {
+  local log
+  mkdir -p -- "$RUN_DIR/stage-logs" || die "copy: making $RUN_DIR/stage-logs failed"
+  for log in $(state '(.migrate_jobs // {})[] | .log'); do
+    cp -- "$RUN_DIR/logs/$log" "$RUN_DIR/stage-logs/copy-$log" ||
+      die "copy: keeping the migrate Job's log $log beside the copy's stage times failed"
+  done
+  state_set '.copy.migrate_jobs = ((.migrate_jobs // {}) | map_values(.log = "copy-" + .log))'
 }
 
 dispatch_roll() {
@@ -3619,6 +3715,7 @@ copy_run() {
   script=$(copy_script copy-rank-copy dispatch "-rank -rank-side copy" "-server http://dispatch.$NS.svc:8766 -out $COPY_DIR")
   copy_detached copy-rank-copy 5400 "loadgen copy -rank -rank-side copy" "$script"
   pg_stage_log copy "$pg_since"
+  copy_migrate_stage
   note "copy done: copy.json, census-<snapshot>.md and the two rankings are in the runner pod at $COPY_DIR; replay-mix's replay_collect and replay_judge (loadgen job-files) write them to the Job's log (the Job has no Dispatch credential to upload them)"
 }
 
@@ -5756,7 +5853,7 @@ resolve_runner_pod() {
 
 UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
-UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
+UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched attribute-spend"
 REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
 
@@ -6035,6 +6132,7 @@ up_run() {
     --arg session "$RUN_SESSION" --arg billing_key "$RUN_BILLING_LABEL_KEY" --arg dispatch_memory "$dispatch_memory" --arg database "$DATABASE" \
     --arg layout "$LAYOUT" --argjson deployments "$LAYOUT_DEPLOYMENTS" --argjson grace "$grace" --argjson prestop "$prestop" \
     --arg no_migrate_job "${OPT[no-migrate-job]:-}" --arg seed_image "${OPT[seed-image]:-}" --arg bus_allow_batched "${OPT[bus-allow-batched]:-}" \
+    --argjson migrate_deadline "${OPT[migrate-deadline]:-$MIGRATE_DEADLINE_SECONDS}" \
     --arg csh "${CS_HOST:-}" --arg csp "${CS_PORT:-}" --arg csi "${CS_INSTANCE:-}" --arg csl "${CS_LOGIN_SECRET:-}" \
     --arg csa "${CS_PROD_ADDRESS:-}" --arg csx "${CS_INSTANCE_PREFIX:-}" \
     --arg dispatch "$dispatch_image" --arg listener "$listener_image" --arg listener_ref "$listener_ref" \
@@ -6053,7 +6151,7 @@ up_run() {
       images: ({dispatch: $dispatch, listener: $listener, postgres: $pg, postgres_extensions: $pg_ext, socat: $socat, runner: $runner} + $nats),
       image_sources: {listener: $listener_ref}, postgres: $tier, dispatch_memory: $dispatch_memory, stored_order: $stored_order, browsertype: null,
       layout: $layout, deployments: $deployments, grace_seconds: $grace, prestop_seconds: $prestop,
-      migrate_job: ($no_migrate_job == ""), migrate_step: null, seed_image: (if $seed_image == "" then null else $seed_image end),
+      migrate_job: ($no_migrate_job == ""), migrate_deadline_seconds: $migrate_deadline, migrate_step: null, seed_image: (if $seed_image == "" then null else $seed_image end),
       bus_allow_batched: ($bus_allow_batched != ""),
       stub_chat: $chat_answers.chat, stub_model_gateway: $chat_answers.model_gateway, stub_broker: $broker_answer,
       stub_merge_window: (if $stub_merge_window == "" then null else ($stub_merge_window | fromjson) end),
@@ -6231,7 +6329,7 @@ seed_run() {
 }
 
 cmd_step() {
-  parse "namespace run duration schedule typing-peers typing-rate typing-docs open-docs" "reads-only typing" "$@"
+  parse "namespace run duration schedule typing-peers typing-rate typing-docs open-docs migrate-deadline" "reads-only typing" "$@"
   positional 2 "NAME FACTOR"
   use_run
   typing_parse
@@ -6244,7 +6342,7 @@ cmd_step() {
 }
 
 cmd_series() {
-  parse "namespace run duration" "" "$@"
+  parse "namespace run duration migrate-deadline" "" "$@"
   positional 0 "no positional arguments"
   use_run
   local d=${OPT[duration]:-10m}
@@ -6254,7 +6352,7 @@ cmd_series() {
 }
 
 cmd_soak() {
-  parse "namespace run duration" "" "$@"
+  parse "namespace run duration migrate-deadline" "" "$@"
   positional 0 "no positional arguments"
   use_run
   run_step 10x-hour 10 "${OPT[duration]:-60m}" false soak
@@ -6287,7 +6385,7 @@ install_checker() {
 }
 
 cmd_redeploy() {
-  parse "namespace run dispatch-commit" "" "$@"
+  parse "namespace run dispatch-commit migrate-deadline" "" "$@"
   positional 0 "no positional arguments"
   local commit=${OPT[dispatch-commit]:-} image
   [ -n "$commit" ] || die "redeploy: --dispatch-commit is required"
@@ -6320,7 +6418,7 @@ redeploy_apply() {
 }
 
 cmd_rollout() {
-  parse "namespace run to-commit to-image" "" "$@"
+  parse "namespace run to-commit to-image migrate-deadline" "" "$@"
   positional 0 "no positional arguments"
   local commit=${OPT[to-commit]:-} image
   [ -n "$commit" ] || die "rollout: --to-commit is required: the 40-hex commit whose envoy image Dispatch rolls to"
@@ -6486,7 +6584,7 @@ cmd_restore() {
 }
 
 cmd_copy() {
-  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start mix" "resume" "$@"
+  parse "namespace run multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start mix migrate-deadline" "resume" "$@"
   positional 0 "no positional arguments"
   local private=${OPT[private-projects]:-} resume=false snapshot build_start mix=${OPT[mix]:-} write_from="" write_to=""
   [ -z "${OPT[resume]:-}" ] || resume=true
@@ -6508,7 +6606,7 @@ cmd_copy() {
 }
 
 cmd_replay_mix() {
-  parse "namespace run $REPLAY_MIX_VALUE_FLAGS" "" "$@"
+  parse "namespace run migrate-deadline $REPLAY_MIX_VALUE_FLAGS" "" "$@"
   positional 1 "NAME"
   local name=${POS[0]} mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
   local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
@@ -6922,6 +7020,12 @@ replay_collect() {
   [ ! -f "$dir/rollout.json" ] || runner_put "$dir/rollout.json" "/work/steps/$name/rollout.json"
   replay_stand_ins "$dir" >"$dir/stand-ins.json" || die "replay-mix $name: could not write stand-ins.json from $STATE"
   runner_put "$dir/stand-ins.json" "/work/steps/$name/stand-ins.json"
+  state '{jobs: [(.copy.migrate_jobs // {})[]]}' >"$dir/migrate-jobs.json" || die "replay-mix $name: could not write migrate-jobs.json from $STATE"
+  runner_put "$dir/migrate-jobs.json" "/work/steps/$name/migrate-jobs.json"
+  for logf in $(jq -r '.jobs[].log' "$dir/migrate-jobs.json"); do
+    cp -- "$RUN_DIR/stage-logs/$logf" "$dir/$logf" || die "replay-mix $name: copying the copy's migrate Job log $logf into the step failed"
+    runner_put "$dir/$logf" "/work/steps/$name/$logf"
+  done
   hub_store_json >"$dir/$HUB_STORE_FILE" || die "replay-mix $name: could not write $HUB_STORE_FILE from $RUN_DIR/$HUB_STORE_READINGS"
   runner_put "$dir/$HUB_STORE_FILE" "/work/steps/$name/$HUB_STORE_FILE"
   if [ -f "$RUN_DIR/cgroup.jsonl" ]; then
@@ -6946,7 +7050,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json attribution-passes.json bus-stream.json ci-lane.json replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 
@@ -7414,7 +7518,7 @@ cmd_collect() {
 }
 
 cmd_replay_prepare() {
-  parse "namespace run manifest from-dir" "" "$@"
+  parse "namespace run manifest from-dir migrate-deadline" "" "$@"
   positional 0 "no positional arguments"
   local manifest=${OPT[manifest]:-} from_dir=${OPT[from-dir]:-} why
   if [ -z "$manifest" ]; then
@@ -7435,7 +7539,7 @@ cmd_replay_prepare() {
 }
 
 cmd_replay() {
-  parse "namespace run from to typing-peers typing-rate typing-docs open-docs" "typing" "$@"
+  parse "namespace run from to typing-peers typing-rate typing-docs open-docs migrate-deadline" "typing" "$@"
   positional 1 "NAME"
   use_run
   typing_parse
@@ -7444,7 +7548,7 @@ cmd_replay() {
 }
 
 cmd_open_docs() {
-  parse "namespace run multiple warmup duration updates-per-minute" "" "$@"
+  parse "namespace run multiple warmup duration updates-per-minute migrate-deadline" "" "$@"
   positional 1 "NAME"
   local name=${POS[0]} multiple=${OPT[multiple]:-} warmup=${OPT[warmup]:-5m} duration=${OPT[duration]:-1h} rate=${OPT[updates-per-minute]:-1}
   valid step "$name" || die "step name '$name' may hold only letters, digits, '.', '_' and '-'"
@@ -7533,7 +7637,7 @@ cmd_hold() {
 }
 
 cmd_all() {
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job attribute-spend" "$@"
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds migrate-deadline chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job attribute-spend" "$@"
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-} why
   case ${OPT[profile]:-} in
@@ -7774,7 +7878,7 @@ cmd_run_job() {
 }
 
 cmd_start() {
-  parse "namespace run reuse-copy" "" "$@"
+  parse "namespace run reuse-copy migrate-deadline" "" "$@"
   positional 0 "no positional arguments"
   local file=${OPT[reuse-copy]:-}
   [ -n "$file" ] || die "start: --reuse-copy <copy.json> is required: the finished copy's copy.json"
@@ -7800,6 +7904,7 @@ reuse_copy_run() {
   start_copy
   note "start --reuse-copy: finishing the seed on copy $file_copy_id (loadgen seed-finish)"
   copy_detached reuse-seed-finish 2400 "loadgen seed-finish" "$(seed_finish_script reuse-seed-finish)"
+  copy_migrate_stage
   note "start --reuse-copy: the copy's Dispatch is up on copy $file_copy_id; cluster.sh replay-mix (or tenfold) can run now"
 }
 

@@ -26,7 +26,7 @@ This harness drives Dispatch and Envoy APIs, notifications, dashboard streams an
 
 - Install `taskset` for enforced CPU masks and `git` to build another commit.
 
-- Allow disk for binaries, Postgres templates, reports, logs and profiles under `LOADTEST_ROOT` (default: `dispatch-loadtest` under `TMPDIR`). PostgreSQL data must be version 18.
+- Allow disk for binaries, Postgres templates, reports, logs and profiles under `LOADTEST_ROOT` (default: `dispatch-loadtest` under `TMPDIR`).
 
 - Use one run at a time per `LOADTEST_ROOT` and the same root for every command of one local comparison.
 
@@ -133,7 +133,7 @@ On the cluster copy, `replay-prepare` does the same; each replay step keeps *rep
 It then resets from that template, replays every write of each selected issue in the chosen window and writes the step tables; the source log holds only writes, so any reads the replay adds are simulated.
 
 `stack.sh --help` gives the procedure to compare two Dispatch builds with replay, and `replay-get --from-dir` for parts you have.
-After restoring the bundle, inspect the plan without sending load (the default root if `LOADTEST_ROOT` is unset):
+After restoring the bundle, inspect the plan without sending load:
 
 ```bash
 packages/envoy/loadtest/stack.sh loadgen replay-plan \
@@ -166,9 +166,9 @@ Postgres defaults to production's tier (`up --pg-cpu`, `--pg-memory`, `--pg-comp
 With `up --database cloudsql`, the run's database is outside the pod, named by `--db-host`, `--db-port`, `--db-instance` and login Secret `--db-login-secret`; the target guard refuses production's address and any instance outside `--instance-prefix`.
 The runner uses credentials made for this copy; pods carry a billing label under `LOADTEST_BILLING_LABEL_KEY` (`cluster.sh --help`).
 
-**The migrate step.** When `up` finds `envoy-dispatch migrate` in Dispatch's image, every Dispatch start (`up`, step reset, `copy`, `start --reuse-copy`, `redeploy`, `replay-prepare`, `--fleet`, `--rollback-after-ddl`) and roll (`rollout`, `replay-mix --rollout-at`) first runs `migrate-<deployment>` (`manifests/dispatch-migrate.yaml`), then starts servers with `DISPATCH_MIGRATE_STEP=on` and waits for `/readyz`.
+**The migrate step.** When `up` finds `envoy-dispatch migrate` in Dispatch's image, every Dispatch start and roll (`cluster.sh --help`) first runs `migrate-<deployment>` (`manifests/dispatch-migrate.yaml`), then starts servers with `DISPATCH_MIGRATE_STEP=on` and waits for `/readyz`.
 A failed Job stops the command, logging to `logs/migrate-<deployment>.log`.
-Builds without `migrate` migrate at boot and wait for `/healthz`; `up --no-migrate-job` skips the Job.
+Builds without `migrate` migrate at boot and wait for `/healthz`; `up --no-migrate-job` skips the Job; `--migrate-deadline` (1800 s) bounds it and the rank Job.
 
 **The layout.** `up --layout split` runs `dispatch` (`api,rooms`) and `dispatch-worker` (`worker`) with separate replicas, sizes and pools (`--api-replicas`, `--api-cpu`, `--api-memory`, `--api-pools DISPATCH_POOL_SIZE_SHARED=48,...`, and `--worker-*`), saved in *state.json*.
 Load Services target only `api` pods; cgroup samples name each Deployment.
@@ -354,7 +354,6 @@ Webhook `attempts` include failed dials; `deliveries`/event `sent` count complet
 ## The limits the judge holds
 
 `loadgen judge` writes one line a measure in *REPORT.md* and *report.json*: its state (pass, fail or unmeasured; *REPORT.md* adds `(reported)` for a measure not deciding the verdict, *report.json*'s `gated` false), its value, its limit, its reason and, for a percentile or a share, the counts it was decided on.
-A measure the run cannot read is *unmeasured*, never a pass.
 *REPORT.md*'s `PostgreSQL:` line and *report.json*'s `run` give the server's version (`postgres_version`) and a restored copy's dump and copy versions (`dump_server_version`, `copy_server_version`), from *meta.json* and its `copy.postgres`.
 
 | Measures | Limit |
@@ -369,6 +368,7 @@ A measure the run cannot read is *unmeasured*, never a pass.
 | `github.<installation>.<core\|graphql>.calls_per_hour`, `.busiest_hour`, `.f349`; `github.app.calls_per_hour` | At most 50% of the installation's hourly limit; the busiest hour at most 80%; at most 40% (f349); the App's own calls an hour, with no limit. Reported. |
 | `github.fake.unhandled` | At most 0 requests the counted fake process answered 501 since it started, reported; unmeasured without both snapshots of the same process. |
 | `copy.snapshot_to_build_hours`, `run.ready_to_start_hours` | At most 24 h from snapshot to build start and from copy ready to run start, gated under `-floors tenfold`. |
+| `copy.migrate_job.<deployment>.duration`, `.task_run_starts_fill` | The copy's migrate and rank Jobs (*migrate-jobs.json*): start to end, and the pass's time and rows from the log; reported. |
 | `load.rate_multiple` | At least the kept mix's multiple at which the busiest hour of offered lines reaches 3,340 requests/s, rounded up to one decimal (`loadgen replay-plan -source mix`'s `tenfold`), gated under `-floors tenfold`. |
 | `load.peak_offered_rps`, `.day_rps`, `.live_sessions` | At least 3,340 requests/s over the measured hour, 1,819/s over the day, and 22,890 mix sessions: the listener's `envoy_active_sessions` less `pr-subscribers` sessions. Gated under `-floors tenfold`; sessions unmeasured if either count is missing. |
 | `load.sent_over_offered`, `.live_sessions_over_scheduled` | At least 0.95 of the schedule sent, and at least 0.95 of the scheduled live sessions held, gated under `-floors tenfold`. |

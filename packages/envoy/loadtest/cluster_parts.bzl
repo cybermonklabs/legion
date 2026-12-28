@@ -36,6 +36,7 @@ CLUSTER_TEST_PARTS = [
     "sign-in",
     "merge-group-cancel",
     "copy-rank-migrate",
+    "migrate-deadline",
     "rolling-updates",
     "errexit-gaps",
     "all-flags",

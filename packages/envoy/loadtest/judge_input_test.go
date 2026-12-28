@@ -597,3 +597,57 @@ func TestDisturbedPodsSayWhatTheRunCouldNotRead(t *testing.T) {
 		t.Errorf("the section of an empty record is %q, want %q", got, want)
 	}
 }
+
+// The copy's migrate Job and rank Job, as cluster.sh records them in migrate-jobs.json, reach the
+// judge's input and give two reported lines each: the Job's duration, and the time and rows of its
+// task-run-starts-fill pass. A pass with no line is skipped and a Job that did not end has no
+// duration, each unmeasured with its reason; none of the lines is gated.
+func TestTheCopysMigrateJobsGiveReportedLines(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	if err := os.WriteFile(filepath.Join(dir, "migrate-jobs.json"), []byte(`{"jobs": [
+		{"job": "migrate-dispatch", "deployment": "dispatch", "image": "ghcr.io/example/envoy@sha256:aa", "deadline_seconds": 21600,
+		 "started_at": "2026-12-20T09:00:00Z", "ended_at": "2026-12-20T10:00:00Z", "end": "Complete", "seconds": 3600, "log": "copy-migrate-dispatch.log",
+		 "task_run_starts_fill": {"state": "ran", "rows": 123456, "from": "2026-12-20T09:20:00.500Z",
+		   "from_line": "dispatch: filled artifact_version_counts for the artifacts stored before this release", "at": "2026-12-20T09:57:30.750Z", "seconds": 2250.25}},
+		{"job": "migrate-dispatch-rank", "deployment": "dispatch-rank", "image": "ghcr.io/example/envoy@sha256:aa", "deadline_seconds": 21600,
+		 "started_at": "2026-12-20T08:00:00Z", "ended_at": null, "end": "unended", "seconds": null, "log": "copy-migrate-dispatch-rank.log",
+		 "task_run_starts_fill": {"state": "skipped"}}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if j := readAssembledInput(t, dir); len(j.MigrateJobs) != 2 {
+		t.Fatalf("judge-input holds %d migrate Jobs, want the 2 of migrate-jobs.json", len(j.MigrateJobs))
+	}
+	in, _, err := readJudgeInput(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ms := runJudgeMeasures(in)
+	for _, c := range []struct {
+		id     string
+		state  measureState
+		value  float64
+		reason []string
+	}{
+		{"copy.migrate_job.dispatch.duration", measurePass, 3600, []string{"migrate-dispatch", "2026-12-20T09:00:00Z", "2026-12-20T10:00:00Z", "Complete", "21600"}},
+		{"copy.migrate_job.dispatch.task_run_starts_fill", measurePass, 2250.25, []string{"123456 rows", "artifact_version_counts", "2026-12-20T09:20:00.500Z", "2026-12-20T09:57:30.750Z", "copy-migrate-dispatch.log"}},
+		{"copy.migrate_job.dispatch-rank.duration", measureUnmeasured, 0, []string{"migrate-dispatch-rank", "unended", "2026-12-20T08:00:00Z"}},
+		{"copy.migrate_job.dispatch-rank.task_run_starts_fill", measureUnmeasured, 0, []string{"skipped", "copy-migrate-dispatch-rank.log"}},
+	} {
+		m := measureByID(t, ms, c.id)
+		if m.Gated || m.State != c.state || m.Unit != unitSeconds {
+			t.Errorf("%s is %+v, want %s, reported, in seconds", c.id, m, c.state)
+		}
+		if c.state == measurePass && (m.Value == nil || *m.Value != c.value) {
+			t.Errorf("%s has value %v, want %g", c.id, m.Value, c.value)
+		}
+		if c.state == measureUnmeasured && m.Value != nil {
+			t.Errorf("%s has value %g, want none", c.id, *m.Value)
+		}
+		for _, want := range c.reason {
+			if !strings.Contains(m.Reason, want) {
+				t.Errorf("%s's reason %q does not name %q", c.id, m.Reason, want)
+			}
+		}
+	}
+}

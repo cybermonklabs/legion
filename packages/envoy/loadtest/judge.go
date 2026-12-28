@@ -93,6 +93,7 @@ type judgeInput struct {
 	CILane                *ciLaneRecord
 	NamedChanges          []heldChange
 	LiveClient            *liveClientFrames
+	MigrateJobs           []migrateJobRecord
 }
 
 type replayEntryCounts struct {
@@ -179,6 +180,7 @@ func runJudgeMeasures(in judgeInput) []measure {
 	measures = append(measures, deploys...)
 	measures = append(measures, hubMeasures(in)...)
 	measures = append(measures, loadMeasures(in)...)
+	measures = append(measures, migrateJobMeasures(in.MigrateJobs)...)
 	measures = append(measures, artifactsRouteMeasures(in)...)
 
 	all := func(map[string]string) bool { return true }
@@ -861,6 +863,7 @@ type judgeInputJSON struct {
 	BusStream             *busStreamReading        `json:"bus_stream,omitempty"`
 	CILane                *ciLaneRecord            `json:"ci_lane,omitempty"`
 	LiveClient            *liveClientFrames        `json:"live_client,omitempty"`
+	MigrateJobs           []migrateJobRecord       `json:"migrate_jobs,omitempty"`
 }
 
 func readJudgeInput(step string) (judgeInput, reportRun, error) {
@@ -919,6 +922,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		CILane:                j.CILane,
 		LiveClient:            j.LiveClient,
 		FixturePreparation:    j.FixturePreparation,
+		MigrateJobs:           j.MigrateJobs,
 	}
 	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {
 		cpu, found, err := readStepFile[podCPUFile](filepath.Join(step, c.file), "database CPU", "a CPU file", true)
