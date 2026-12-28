@@ -44,13 +44,10 @@ function readDocument(file: string): OpenApiDocument {
 }
 
 interface Contract {
-  /** The id each Ajv instance below holds the document under. */
   readonly id: keyof typeof TREE_PAIRS;
-  /** Every path under this prefix is a route of `document`. */
   readonly prefix: string;
   readonly document: OpenApiDocument;
   readonly routes: readonly { readonly route: string; readonly segments: readonly string[] }[];
-  /** The `$ref` of each schema in `document` that is an event with its display trees. */
   readonly eventRefs: ReadonlySet<string>;
 }
 
@@ -446,7 +443,8 @@ function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
       schema === undefined ||
       body === undefined ||
       body.trim() === "" ||
-      !(entry.response.content.mimeType ?? "").includes("json")
+      !(entry.response.content.mimeType ?? "").includes("json") ||
+      !askedForTrees(entry)
     ) {
       continue;
     }
@@ -477,7 +475,11 @@ function checkTrees(file: string, checks: TreeChecks = treeChecks): number {
   return events;
 }
 
-// The one answer that carries a credential in plaintext: a minted personal token.
+function askedForTrees(entry: HarEntry): boolean {
+  const first = entry.request.headers.find(({ name }) => name.toLowerCase() === "dispatch-trees");
+  return first?.value === "1";
+}
+
 const MINTED_TOKEN = '"#/components/schemas/CreatedAgentToken"';
 
 function answersMintedToken(answer: unknown): boolean {
@@ -535,9 +537,6 @@ function checkContract(har: Har, file: string): void {
         "a public repository"
     ).toBe(false);
     if (declared[code]?.content?.["application/json"]?.schema === undefined) continue;
-    // The page dropped this request before it was answered (`status` -1), or the browser never
-    // read the body, so the recording holds no answer to check: the layout rows, which read their
-    // answers, refuse the second below.
     if (entry.response.status <= 0 || bodyUnread(entry)) continue;
     const body = entry.response.content.text ?? "";
     const mime = entry.response.content.mimeType ?? "";
@@ -563,7 +562,7 @@ function checkContract(har: Har, file: string): void {
 function answered(method: string, url: string, status: number, body: unknown): HarEntry {
   const text = JSON.stringify(body);
   return {
-    request: { headers: [], method, url },
+    request: { headers: [{ name: "Dispatch-Trees", value: "1" }], method, url },
     response: {
       content: { mimeType: "application/json", size: text.length, text },
       headers: [],
@@ -773,7 +772,6 @@ describe("every committed recording answers what the generated contract declares
     write.read.request = { ...write.read.request, method: "PATCH" };
     expect(() => checkContract(write.har, boardRow)).toThrow("reads alone of /api/v2");
 
-    // `/api/v1` records its writes; a mint under `/api/v2` already fails the reads-alone check.
     const minted = boardRecording();
     minted.har.log.entries.push(
       answered("POST", `${recordedOrigin}/api/v1/me/agent-tokens`, 201, MINTED)
@@ -787,8 +785,6 @@ describe("every committed recording answers what the generated contract declares
     const live = "http://127.0.0.1:4319";
     const write = (path: string) =>
       normalise({ log: { entries: [answered("POST", `${live}${path}`, 201, MINTED)] } }, live);
-    // `/api/v1` records its writes, so the normaliser refuses the mint; `/api/v2` records its
-    // reads alone, so the mint never reaches the refusal.
     expect(() => write("/api/v1/me/agent-tokens")).toThrow("minted token in plaintext");
     expect(write("/api/v2/me/agent-tokens").log.entries).toEqual([]);
   });
@@ -1175,5 +1171,51 @@ describe("recorded event reasons keep the display-tree boundary", () => {
       "a stored text is answered without a display tree"
     );
     expect(checkEvents([{ ...attribution, payload }])).toBe(1);
+  });
+});
+
+describe("a read that asked for no display tree", () => {
+  const directories = temporaryDirectories("plain-read-recordings");
+  const comment = {
+    actor: { id: "alice", kind: "user", proven: true },
+    artifact_id: null,
+    created_at: "2026-12-24T00:00:00Z",
+    id: 1,
+    issue_key: "CORE-1",
+    notify: false,
+    payload: { body: "Stored comment" },
+    project: "CORE",
+    seq: 1,
+    type: "comment.created",
+  };
+
+  function checkRead(headers: HarEntry["request"]["headers"]): number {
+    const read = answered("GET", `${recordedOrigin}/api/v1/issues/CORE-1/events`, 200, [comment]);
+    const file = join(directories(), "plain.har");
+    const har: Har = { log: { entries: [{ ...read, request: { ...read.request, headers } }] } };
+    writeFileSync(file, JSON.stringify(har));
+    return checkTrees(relative(recordings, file));
+  }
+
+  const untreed = "event 1 (comment.created) answers payload.body without a display tree";
+
+  test("is held to none, and the same read with Dispatch-Trees: 1 is held to one", () => {
+    expect(checkRead([])).toBe(0);
+    expect(() => checkRead([{ name: "Dispatch-Trees", value: "1" }])).toThrow(untreed);
+  });
+
+  test("sent twice, the header's first value decides, as the server's Header.Get reads it", () => {
+    expect(
+      checkRead([
+        { name: "Dispatch-Trees", value: "0" },
+        { name: "dispatch-trees", value: "1" },
+      ])
+    ).toBe(0);
+    expect(() =>
+      checkRead([
+        { name: "dispatch-trees", value: "1" },
+        { name: "Dispatch-Trees", value: "0" },
+      ])
+    ).toThrow(untreed);
   });
 });

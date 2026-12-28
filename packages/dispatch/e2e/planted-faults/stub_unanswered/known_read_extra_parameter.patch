@@ -1,0 +1,10 @@
+--- a/packages/dispatch/e2e/nav.stub.e2e.ts
++++ b/packages/dispatch/e2e/nav.stub.e2e.ts
+@@ -72,6 +72,7 @@
+   await page.clock.install();
+   await page.goto(`/issues/${scene.issueKey}`);
+   await expect(page).toHaveTitle(`${scene.issueKey} · ${scene.issueTitle} · Dispatch`);
++  await page.evaluate(() => fetch("/api/v1/issues/CORE-999/asks?state=open&limit=1").catch(() => undefined));
+   expect(await engineOf(page), "the engine the page runs in").toBe(
+     stubProjects[testInfo.project.name]?.engine
+   );
