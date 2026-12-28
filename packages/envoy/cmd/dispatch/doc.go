@@ -404,12 +404,12 @@
 // at the moment its headers arrived.
 // github_quota_inspection_gap records response identity and time when the body the rule needed is
 // not GitHub's envelope decoded whole: cut off, past the inspection limit, in an encoding the
-// reader does not read, empty, or not a JSON object with a message or errors (for a 403 or a 429)
-// or with an object data or errors (for a GraphQL 200); a refusal is then classed by its headers
-// alone. The first answer of each source in each clock hour writes github_quota_seen, and no
-// later answer of that hour writes a second, whatever order the hours' answers arrive in, so a
-// reader can tell an hour with no refusal from an hour the process never saw the credential.
-// A new process has no refusal timestamp until it sees one, not a zero series.
+// reader does not read, empty, or not a JSON object with a message or named errors (403, 429) or
+// with an object data or errors, each error named by type or message (GraphQL 200); a refusal is
+// then classed by its headers alone. The first answer of each source in each clock hour writes
+// github_quota_seen, and no later answer of that hour writes a second, whatever order the hours'
+// answers arrive in, so a reader can tell an hour with no refusal from an hour the process never
+// saw the credential. A new process has no refusal timestamp until it sees one, not a zero series.
 //
 // envoy_dispatch_github_rate_publications_total{result} counts each github_rate message the
 // process publishes (githubRatePass in githubrate_events.go): result stored (the notification

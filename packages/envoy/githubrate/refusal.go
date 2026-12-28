@@ -107,8 +107,10 @@ func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
 }
 
 // parseRuleBody reads a REST answer's body as GitHub's error envelope: a JSON object with a
-// message or a list of errors. A body of anything else (no JSON, JSON stopped short, an object with
-// neither) is no envelope, so its ruleBody is not read and the rule names the answer a gap.
+// message, or with a list of errors each naming its type or its message. A body of anything else
+// (no JSON, JSON stopped short, an object with neither, an empty message, an error that names
+// neither type nor message beside no message) is no envelope, so its ruleBody is not read and the
+// rule names the answer a gap.
 func parseRuleBody(body []byte) ruleBody {
 	var reply struct {
 		Message *string        `json:"message"`
@@ -118,7 +120,7 @@ func parseRuleBody(body []byte) ruleBody {
 		return ruleBody{}
 	}
 	var read ruleBody
-	if reply.Message != nil {
+	if reply.Message != nil && *reply.Message != "" {
 		read.read = true
 		read.note("", *reply.Message)
 	}
@@ -127,10 +129,12 @@ func parseRuleBody(body []byte) ruleBody {
 		Message string `json:"message"`
 	}
 	if len(reply.Errors) != 0 && json.Unmarshal(reply.Errors, &entries) == nil && len(entries) != 0 {
-		read.read = true
+		named := true
 		for _, entry := range entries {
+			named = named && (entry.Type != "" || entry.Message != "")
 			read.note(entry.Type, entry.Message)
 		}
+		read.read = read.read || named
 	}
 	return read
 }
@@ -155,8 +159,9 @@ func decodeRuleBody(reader io.Reader, compressed bool) (ruleBody, bool) {
 }
 
 // readGraphQLRule reads a query's answer as GitHub's GraphQL envelope: an object whose data is an
-// object or whose errors list at least one error. Anything else, an empty body or {} among them,
-// is no envelope, and the rule names the answer a gap.
+// object or whose errors list at least one error, each of its errors naming its type or its
+// message. Anything else, an empty body, {} or an error object that names neither ({"errors":[{}]})
+// among them, is no envelope, and the rule names the answer a gap.
 func readGraphQLRule(reader io.Reader, compressed bool) (ruleBody, bool) {
 	if compressed {
 		gz, err := gzip.NewReader(reader)
@@ -167,12 +172,13 @@ func readGraphQLRule(reader io.Reader, compressed bool) (ruleBody, bool) {
 		reader = gz
 	}
 	var read ruleBody
-	errors := 0
+	errors, nameless := 0, false
 	scanned, data := scanGraphQLEnvelope(reader, nil, func(errorType, message string) {
 		errors++
+		nameless = nameless || errorType == "" && message == ""
 		read.note(errorType, message)
 	})
-	if !scanned || !data && errors == 0 {
+	if !scanned || nameless || !data && errors == 0 {
 		return ruleBody{}, false
 	}
 	read.read = true

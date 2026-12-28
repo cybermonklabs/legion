@@ -12,8 +12,10 @@ body: |-
   primary; "secondary rate limit" or "abuse detection mechanism" is secondary), else `unclassified`.
   A body that is cut off, passes the 64 KiB inspection limit, has an encoding the reader does not
   read, or is not GitHub's envelope decoded whole (an empty body, no JSON, a 403's or 429's JSON
-  with neither a message nor errors, a GraphQL 200 with neither an object `data` nor errors) is
-  classed by its headers alone and written as an inspection gap.
+  with neither a message that is not empty nor errors that each name a type or a message, a GraphQL
+  200 with neither an object `data` nor errors, or one with an error that names neither its type
+  nor its message, such as `{"errors":[{}]}`) is classed by its headers alone and written as an
+  inspection gap.
   `github_api_rate_limit_refusals_total` counts each refusal by installation, App (`app`), resource
   and class from the process's start, served at 0 for every class from a source's first observed
   answer, beside `github_api_rate_limit_last_refusal_timestamp_seconds` and
