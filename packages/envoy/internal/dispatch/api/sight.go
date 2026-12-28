@@ -399,6 +399,17 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				s.writeHandlerError(w, r, err)
 				return
 			}
+			if !found && credentialProvesSession(caller) && slices.Contains(laterPostRoutes, name) {
+				later, err := namesLaterPost(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+				if err != nil {
+					s.writeHandlerError(w, r, err)
+					return
+				}
+				if later {
+					s.sendOnToTheLaterBuild(w, r)
+					return
+				}
+			}
 			if !found || !sees {
 				writeError(w, r, notFound, noun+" not found")
 				return
