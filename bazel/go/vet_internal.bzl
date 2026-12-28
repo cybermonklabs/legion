@@ -8,7 +8,8 @@ file that holds only its package clause, blank imports and plain comments: nothi
 it imports is vetted as every library is. So the tests inside a package can use a library that imports the package.
 
 The vet then no longer reports what only the compiler finds in a test file, such as a wrong //go:embed. A
-test target that builds the file does. Use it where some test target builds each test file.
+test target that builds the file does. Use it where some test target builds each test file, and name a library
+of the test files that none builds, such as those of another platform, in `compiled`: the vet builds it.
 """
 
 # A file without the package's own clause on a line by itself is refused too: Go allows comments around a clause.
@@ -53,23 +54,25 @@ def _vet_findings_impl(ctx):
         use_default_shell_env = True,
     )
     return [OutputGroupInfo(nogo_fix = depset(
-        internal + [checked],
+        internal + [checked] + ctx.files.compiled,
         transitive = [target[OutputGroupInfo].nogo_fix for target in ctx.attr.others],
     ))]
 
 _vet_findings = rule(
     implementation = _vet_findings_impl,
     attrs = {
+        "compiled": attr.label_list(providers = [OutputGroupInfo]),
         "others": attr.label_list(providers = [OutputGroupInfo]),
         "srcs": attr.label_list(allow_files = [".go"], mandatory = True),
         "twin": attr.label(mandatory = True, providers = [OutputGroupInfo]),
     },
 )
 
-def _vet_findings_targets_impl(name, visibility, srcs, twin):
+def _vet_findings_targets_impl(name, visibility, compiled, srcs, twin):
     _vet_findings(
         name = name,
         testonly = True,
+        compiled = compiled,
         srcs = srcs,
         # The kinds that vet_targets (vet.bzl) gathers.
         others = sorted([
@@ -85,19 +88,21 @@ def _vet_findings_targets_impl(name, visibility, srcs, twin):
 _vet_findings_targets = macro(
     implementation = _vet_findings_targets_impl,
     attrs = {
+        "compiled": attr.label_list(configurable = False),
         "srcs": attr.label_list(allow_files = [".go"], mandatory = True, configurable = False),
         "twin": attr.label(mandatory = True, configurable = False),
     },
     finalizer = True,
 )
 
-def vet_findings(name, test, visibility = None):
+def vet_findings(name, test, compiled = [], visibility = None):
     """The findings of every Go library and test of this package, for go_vet's data in place of :vet_inputs.
 
     Args:
       name: the target's name.
       test: the go_test whose tests no vet compiles. It is declared above, and its external test files hold
         blank imports alone.
+      compiled: go_library targets of the test files that no test target builds. The vet builds them on its platform.
       visibility: who may read the findings.
     """
     twin = native.existing_rule(test + "_vet")
@@ -105,6 +110,7 @@ def vet_findings(name, test, visibility = None):
         fail("//%s:%s: %s has no vet twin above" % (native.package_name(), name, test))
     _vet_findings_targets(
         name = name,
+        compiled = compiled,
         srcs = list(twin["srcs"]),
         twin = ":" + test + "_vet",
         visibility = visibility,
