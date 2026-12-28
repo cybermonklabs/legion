@@ -81,12 +81,12 @@ func TestARepeatOfAKeptMessageThatCannotBeReadBackIsNotAnsweredAsNoHolder(t *tes
 			if first, _ := publishThrough(deps, body); first.Code != http.StatusAccepted {
 				t.Fatalf("the first publish answered %d (%s), want 202: the role's lane keeps it", first.Code, first.Body.String())
 			}
-			kept, err := harness.client.LastStoredMessage(testwait.Context(t), bus.KeptRoleSubject(role))
+			copied, err := harness.client.LastStoredMessage(testwait.Context(t), bus.KeptRoleSubject(role))
 			if err != nil {
 				t.Fatalf("read role %s's kept copy: %v", role, err)
 			}
 
-			row.fail(reads, role, kept.Sequence)
+			row.fail(reads, role, copied.Sequence)
 			repeat, _ := publishThrough(deps, body)
 			var refusal listenerwire.APIError
 			_ = json.Unmarshal(repeat.Body.Bytes(), &refusal)
