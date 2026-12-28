@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -39,14 +40,17 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 	}
 	at := start.UnixMilli()
 	for _, row := range []struct {
+		public  rolelease.Answer
 		by      rolelease.Caller
 		change  func(*roleservice.SendRequest)
 		subject string
 		body    func(t *testing.T, raw []byte, event, id string, expired bool)
 	}{
-		{sender, nil, "notifications.envoy.notice._.ses_sender", letter},
-		{operator, forSession, "notifications.envoy.notice._.ses_sender", letter},
-		{dispatch, nil, "notifications.envoy.kept.expired.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
+		{rolelease.Yes, sender, nil, "notifications.envoy.notice._.ses_sender", letter},
+		{rolelease.No, sender, nil, "notifications.envoy.notice.ACME.ses_sender", letter},
+		{rolelease.Unknown, sender, nil, "notifications.envoy.notice.ACME.ses_sender", letter},
+		{rolelease.Yes, operator, forSession, "notifications.envoy.notice._.ses_sender", letter},
+		{rolelease.Yes, dispatch, nil, "notifications.envoy.kept.expired.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
 			type notice struct {
 				bus.KeptCopyExpiry
 				FinalReason string `json:"final_reason"`
@@ -62,7 +66,7 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 				t.Errorf("Dispatch is told %s (%v), want %+v", raw, err, want)
 			}
 		}},
-		{daemon, nil, "notifications.envoy.kept.daemon.ACME.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
+		{rolelease.Yes, daemon, nil, "notifications.envoy.kept.daemon.ACME.ACME.reviewer", func(t *testing.T, raw []byte, event, _ string, expired bool) {
 			want := listenerwire.RoleLaneException{
 				OriginalTopic: "notifications.role.ACME.reviewer", EventID: event, Reason: "recipient_refused", PayloadSummary: "the text of m-1",
 				Payload: "{\"kind\": \"<x>\"}", DedupeKey: "publish.m-1", Source: "agent", SourceSession: "legion-daemon:ACME",
@@ -77,8 +81,10 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 		}},
 	} {
 		for _, expired := range []bool{true, false} {
-			t.Run(string(row.by.Kind)+map[bool]string{true: ", expired", false: ", refused"}[expired], func(t *testing.T) {
+			project := map[rolelease.Answer]string{rolelease.Yes: "public", rolelease.No: "private", rolelease.Unknown: "unjudged"}[row.public]
+			t.Run(fmt.Sprintf("%s, %s project, expired %t", row.by.Kind, project, expired), func(t *testing.T) {
 				s := plainScene(t)
+				s.world.Private("ACME", row.public)
 				a := agent(sessionA)
 				s.holds(a)
 				change := row.change
@@ -91,6 +97,7 @@ func TestWhatASenderIsToldOfTheEnd(t *testing.T) {
 					}
 				}
 				sent := s.send(row.by, "publish.m-1", change)
+				s.world.Private("ACME", rolelease.Yes)
 				if expired {
 					s.world.Pass(72*time.Hour - time.Second)
 					if err := s.engine.Pass(t.Context()); err != nil || len(notices(s)) != 0 {

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
@@ -417,46 +418,56 @@ func fill(t *testing.T, s *service, role string, messages int) {
 	require.NoError(t, sends.Wait())
 }
 
-type slowPass struct {
+const (
+	waitingMessages = 300
+	freeReads       = 100
+)
+
+// heldPass is a service whose next shift reads freeReads of waitingMessages and no more until open is closed,
+// so its first pass ends only where it is cut.
+type heldPass struct {
 	*service
 	epoch uint64
 	first *nats.Conn
 	calls *nats.Conn
-	begun chan struct{}
-	reads atomic.Int64
-	fast  chan struct{}
+	ends  time.Time
+	cut   chan time.Time
+	open  chan struct{}
 
-	mu   sync.Mutex
-	seen map[string]int
+	mu    sync.Mutex
+	asked int
+	read  map[string]int
 }
 
-const (
-	slowMessages = 700
-	slowly       = 100 * time.Millisecond
-)
+type heldMail struct {
+	rolemailbox.Store
+	pass *heldPass
+}
 
-// startSlowPass is a service whose second shift reads one message of slowMessages in each time of every, until
-// fast is closed. At slowly, its first pass would take 70 seconds.
-func startSlowPass(t *testing.T, life, every time.Duration) *slowPass {
+func (m heldMail) Read(ctx context.Context, subject string) (rolemailbox.Copy, error) {
+	if !m.pass.free() {
+		cut, _ := ctx.Deadline()
+		select {
+		case m.pass.cut <- cut:
+		default:
+		}
+		select {
+		case <-m.pass.open:
+		case <-ctx.Done():
+			return rolemailbox.Copy{}, ctx.Err()
+		}
+	}
+	m.pass.mu.Lock()
+	m.pass.read[subject]++
+	m.pass.mu.Unlock()
+	return m.Store.Read(ctx, subject)
+}
+
+func startHeldPass(t *testing.T, life time.Duration) *heldPass {
 	t.Helper()
-	p := &slowPass{begun: make(chan struct{}, slowMessages), fast: make(chan struct{}), seen: map[string]int{}}
-	rate := time.NewTicker(every)
-	t.Cleanup(rate.Stop)
+	p := &heldPass{cut: make(chan time.Time, 1), open: make(chan struct{}), read: map[string]int{}}
 	p.service = startChangedService(t, Values{}, leaves(life), func(s *service, shifts *Shifts) {
-		fill(t, s, "tester", slowMessages)
-		slow := testnats.StartPublishRewriteRelayOn(t, s.url, "$JS.API.STREAM.MSG.GET."+topology.RoleMailStreamOf("ACME", "tester").Name(), func(request []byte) ([]byte, error) {
-			if p.reads.Add(1) <= slowMessages {
-				p.begun <- struct{}{}
-				select {
-				case <-rate.C:
-				case <-p.fast:
-				}
-			}
-			p.mu.Lock()
-			defer p.mu.Unlock()
-			p.seen[string(request)]++
-			return request, nil
-		})
+		fill(t, s, "tester", waitingMessages)
 		shifts.Options.PassEvery = time.Second
 		calls := shifts.Calls
 		shifts.Calls = func() (*nats.Conn, error) {
@@ -466,12 +477,21 @@ func startSlowPass(t *testing.T, life, every time.Duration) *slowPass {
 			}
 			return conn, err
 		}
-		direct, dials := shifts.Stores, 0
-		shifts.Stores = func() (*nats.Conn, error) {
-			if dials++; dials == 1 {
-				return direct()
+		left := shifts.Left
+		shifts.Left = func(ctx context.Context, conn *nats.Conn) (time.Duration, error) {
+			if p.ends.IsZero() {
+				p.ends = time.Now().Add(life)
 			}
-			return nats.Connect(slow.URL(), nats.NoReconnect(), nats.ReconnectBufSize(-1))
+			return left(ctx, conn)
+		}
+		open, opened := shifts.Open, false
+		shifts.Open = func(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+			stores, end, err := open(ctx, conn, signals, logger)
+			if opened {
+				stores.Mail = heldMail{stores.Mail, p}
+			}
+			opened = true
+			return stores, end, err
 		}
 	})
 	p.epoch = p.holds(t, "ses_holder")
@@ -479,71 +499,74 @@ func startSlowPass(t *testing.T, life, every time.Duration) *slowPass {
 	return p
 }
 
-func (p *slowPass) runs() bool { return p.reads.Load() < slowMessages }
-
-func (p *slowPass) readTwice() (twice int, whole bool) {
+func (p *heldPass) free() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, reads := range p.seen {
+	p.asked++
+	return p.asked <= freeReads
+}
+
+func (p *heldPass) readTwice() (twice int, whole bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, reads := range p.read {
 		if reads > 1 {
 			twice++
 		}
 	}
-	return twice, len(p.seen) >= slowMessages
+	return twice, len(p.read) >= waitingMessages
 }
 
 func TestAShiftFollowsAlsoWhenItsFirstPassIsLong(t *testing.T) {
 	t.Parallel()
-	p, acme := startSlowPass(t, 12*time.Second, slowly), named("ACME")
+	p, acme := startHeldPass(t, 12*time.Second), named("ACME")
 	send := sendOf(t, "publish.one", acme, map[string]any{"topic": "notifications.role.ACME.reviewer"})
 	send.Project, send.Projects = "ACME", []string{"ACME"}
 	require.Equal(t, native.RoleSendOutcomeDelivered, newSession(t, p.url, sender, acme).send(t, send).Outcome, p.logs.String())
 
-	testwait.Receive(t, "the first pass of the next shift", p.begun)
+	cut := testwait.Receive(t, "the first pass of the next shift", p.cut)
+	require.WithinRange(t, cut, p.ends.Add(-12*time.Second), p.ends, "the pass is not cut before the hub ends the last login")
 	pushes := p.pushesTo(t, "ses_holder", acme)
-	testwait.Receive(t, "a push for the message whose first push nobody heard", pushes)
-	require.True(t, p.runs(), "the push came only after the pass of the next shift")
+	testwait.Receive(t, "a push for the message whose first push nobody heard, before the pass of the next shift is whole", pushes)
 
-	testwait.Eventually(t, "the end of the first shift", p.first.IsClosed)
-	require.True(t, p.runs(), "the next shift followed only after a whole pass")
-	close(p.fast)
+	testwait.Eventually(t, "the end of the first shift, before the pass of the next one is whole", p.first.IsClosed)
+	close(p.open)
 	require.Equal(t, p.epoch, p.claim(t, "ses_holder", acme, &acme).HolderEpoch, p.logs.String())
 }
 
 func TestAFirstPassEndsWithTheConnectionsThatServedBeside(t *testing.T) {
 	t.Parallel()
-	for name, lose := range map[string]func(p *slowPass){
-		"the calls":  func(p *slowPass) { p.calls.Close() },
-		"the stores": func(p *slowPass) { p.first.Close() },
+	for name, lose := range map[string]func(p *heldPass){
+		"the calls":  func(p *heldPass) { p.calls.Close() },
+		"the stores": func(p *heldPass) { p.first.Close() },
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			p := startSlowPass(t, 16*time.Second, 20*time.Millisecond)
-			for range 100 {
-				testwait.Receive(t, "a read of the first pass of the next shift", p.begun)
-			}
+			p := startHeldPass(t, 16*time.Second)
+			testwait.Receive(t, "the first pass of the next shift", p.cut)
 			lose(p)
 			testwait.Eventually(t, "the end of the pass", func() bool {
 				return strings.Contains(p.logs.String(), "the first pass on a new connection was not whole")
 			})
 			require.Contains(t, p.logs.String(), context.Canceled.Error())
 			require.NotContains(t, p.logs.String(), context.DeadlineExceeded.Error())
-			close(p.fast)
+			close(p.open)
 			awaitReady(t, p.base, http.StatusOK)
 			require.Equal(t, p.epoch, p.holds(t, "ses_holder"), p.logs.String())
 			twice := testwait.Until(t, "a read of every message", p.readTwice)
-			require.Less(t, twice, 50, "what the pass had read before it was cut was read again")
+			require.Less(t, twice, freeReads/2, "what the pass had read before it was cut was read again")
 		})
 	}
 }
 
 func TestNobodyWaitsForAPassAfterTheCallsWereLost(t *testing.T) {
 	t.Parallel()
-	p := startSlowPass(t, time.Hour, slowly)
+	p := startHeldPass(t, time.Hour)
+	lost := time.Now()
 	p.calls.Close()
 	awaitReady(t, p.base, http.StatusOK)
-	require.True(t, p.runs(), "the next shift served only after a whole pass")
-	close(p.fast)
+	require.Less(t, time.Since(lost), firstPass/2, "the callers waited until the pass of the next shift was cut")
+	close(p.open)
 	require.Equal(t, p.epoch, p.holds(t, "ses_holder"), p.logs.String())
 }
 
