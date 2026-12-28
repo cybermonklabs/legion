@@ -670,10 +670,6 @@ func (r *personHandoverRig) documentToken(key, name string) string {
 	return ""
 }
 
-func requirementsMarkdown(title string, ids ...string) string {
-	return fmt.Sprintf("# %s\n\nWhat this issue states, one requirement to a block.\n\n", title) + requirementBlocks(ids...)
-}
-
 func requirementBlocks(ids ...string) string {
 	var text strings.Builder
 	for _, id := range ids {
@@ -808,7 +804,6 @@ func factEvent(kind string) bool {
 }
 
 const (
-	personHandoverBlock   = ":::ask{#wave urgency=\"med\" multiple=\"false\"}\nHow many regions take the first wave?\n\n- Two: The two with the fewest tenants.\n- Five: Half of them.\n:::\n"
 	personHandoverAnswer  = "Two"
 	personHandoverReading = "The answer reads as the two quietest regions first."
 )

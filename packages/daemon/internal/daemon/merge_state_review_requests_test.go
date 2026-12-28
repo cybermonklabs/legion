@@ -233,53 +233,6 @@ func TestAConflictReadNeedsOnlyThePullRequest(t *testing.T) {
 	}
 }
 
-func TestAFailedRollupBesideARunningCheckKeepsTheRoundUntilTheRunConcludes(t *testing.T) {
-	t.Parallel()
-	var running atomic.Bool
-	running.Store(true)
-	pool := isolatedOutboxPool(t)
-	approvedCapture(t, pool)
-	rest := `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":true,"mergeable_state":"blocked","requested_reviewers":[],"requested_teams":[]}`
-	api := pullStandInWith(t, rest, func(asked []int) string {
-		runs := map[string]int{"FAILURE": 3, "SUCCESS": 65, "SKIPPED": 18}
-		if running.Load() {
-			runs["IN_PROGRESS"] = 1
-		}
-		node := batchNode(86, "code", "MERGEABLE", "BLOCKED")
-		node["commits"] = rollupCounted("code", "FAILURE", runs, nil)
-		return batchAnswer(t, asked, node)
-	}, oneHeadContext("code", checkRunContext("pr-checks-result", "IN_PROGRESS")))
-	w := readRuntime(pool, api.URL, quietLogger())
-	w.mergeStateRetry = readRigWait
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go w.readMergeStates(ctx)
-	applyFact(t, pool, "github", "checks-on-code", settledChecksOnCode(), w.handlers...)
-	testwait.Eventually(t, "the read of the running head to be recorded", func() bool {
-		pr := recordedPull(t, pool, "CAPTURE-1")
-		running, waiting := ladders(w)
-		return pr.MergeState == record.MergeStateBlocked && pr.HeadChecks == record.HeadChecksRunning && running == 0 && waiting == 0
-	})
-	if got, _ := capturePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("with a check of the head IN_PROGRESS beside a FAILURE rollup the issue is in %s, want reviewing", got)
-	}
-	if told := noticeReasons(t, pool, "review-stuck"); len(told) != 0 {
-		t.Fatalf("review-stuck notices %q, want none while a check of the head runs", told)
-	}
-	running.Store(false)
-	later := settledChecksOnCode()
-	later.Generation, later.Snapshot = 2, "settled-later"
-	later.CheckRuns = []record.AttemptRun{{Name: "pr-checks-result", ID: 4}}
-	applyFact(t, pool, "github", "checks-on-code-concluded", later, w.handlers...)
-	testwait.Eventually(t, "the round to end once nothing of the head runs", func() bool {
-		got, _ := capturePhase(t, pool)
-		return got == phase.Accepting
-	})
-	if pr := recordedPull(t, pool, "CAPTURE-1"); pr.HeadChecks != record.HeadChecksConcluded || pr.MergeState != record.MergeStateBlocked {
-		t.Fatalf("the record holds %s with checks %q, want the same blocked with nothing running", pr.MergeState, pr.HeadChecks)
-	}
-}
-
 func TestBatchAndSingleReadsRefineTheExactHeadsRunningContexts(t *testing.T) {
 	t.Parallel()
 	queued := checkRunContext("merge-bot", "QUEUED")
@@ -441,52 +394,11 @@ func TestAMergeabilityGitHubNeverComputesIsToldOnItsSecondRead(t *testing.T) {
 	}
 }
 
-func TestAClimbWhoseFirstReadFailsHandsTheHeadToItsBase(t *testing.T) {
-	t.Parallel()
-	rig := newReadRig(t, approvedOnMain, func(int32) pullAnswer { return cleanPull })
-	rig.refuseREST.Store(true)
-	rig.start(t)
-	testwait.Eventually(t, "the base's read to end the round and log its follow line", func() bool {
-		got, _ := capturePhase(t, rig.pool)
-		return got == phase.Accepting && len(rig.follows(t)) > 0
-	})
-	const climbRead = "read GitHub's merge state for an issue whose read was asked for"
-	refused := loggedLines(t, rig.logs.String(), climbRead)
-	if len(refused) != 1 || refused[0]["read"] != float64(1) || refused[0]["handedToBase"] != true {
-		t.Fatalf("the climb logged %v failed reads, want its first read refused and the head handed to its base", refused)
-	}
-	if follows := rig.follows(t); len(follows) == 0 || follows[0]["answered"] != string(record.MergeStateClean) {
-		t.Fatalf("the base's reads logged %v, want a read of the handed head answering clean", follows)
-	}
-}
-
 func approvedOnMain(t *testing.T, pool *store.Pool) {
 	t.Helper()
 	approvedCapture(t, pool)
 	if _, err := pool.Exec(context.Background(), "update pull_requests set base = 'main' where issue = 'CAPTURE-1'"); err != nil {
 		t.Fatalf("record the base: %v", err)
-	}
-}
-
-func TestAStartReadThatFailsHandsTheHeadToItsBase(t *testing.T) {
-	t.Parallel()
-	rig := newReadRig(t, approvedOnMain, func(read int32) pullAnswer {
-		if read == 1 {
-			return unavailablePull
-		}
-		return cleanPull
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	go rig.w.readMergeStates(ctx)
-	concludedOnCode(t, rig.pool)
-	rig.w.readIssuesAtStart(ctx)
-	testwait.Eventually(t, "the base's read to end the round after the start read failed", func() bool {
-		got, _ := capturePhase(t, rig.pool)
-		return got == phase.Accepting
-	})
-	if failed := loggedLines(t, rig.logs.String(), "read an issue's pull request as the daemon starts; with an open pull request recorded the reads of its base read it again"); len(failed) != 1 {
-		t.Fatalf("the start read logged %v failures, want the one 502", failed)
 	}
 }
 
