@@ -320,7 +320,7 @@ func viewerReadRefusal(err error) error {
 
 // check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its
 func (s *server) holdToSight(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	held := s.holdToSightClass(route, next)
+	held := s.refuseOwnerlessComment(route, s.holdToSightClass(route, next))
 	if holdsEveryCaller(route) {
 		return held
 	}
