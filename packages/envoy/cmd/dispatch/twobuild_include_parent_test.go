@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -99,6 +100,9 @@ func killIncludeParentWrite(t *testing.T, database *store.Store, first *dispatch
 		t.Fatal(err)
 	}
 	defer holder.Rollback(context.Background())
+	if err := storetest.LetSitIdle(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
 	var holderPID int32
 	if err := holder.QueryRow(ctx, `select pg_backend_pid() from pg_advisory_xact_lock(9762)`).Scan(&holderPID); err != nil {
 		t.Fatal(err)

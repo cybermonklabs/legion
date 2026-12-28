@@ -63,6 +63,9 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 				t.Fatal(err)
 			}
 			defer func() { _ = hold.Rollback(ctx) }()
+			if err := storetest.LetSitIdle(ctx, hold); err != nil {
+				t.Fatal(err)
+			}
 			var blocker int32
 			if err := hold.QueryRow(ctx, job.lock).Scan(&blocker); err != nil {
 				t.Fatalf("hold the later unit: %v", err)

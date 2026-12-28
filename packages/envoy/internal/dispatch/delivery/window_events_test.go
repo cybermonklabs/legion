@@ -529,7 +529,8 @@ func TestMergeWindowEventsJournalACheckRunsTimeAfterASlowRead(t *testing.T) {
 		t.Fatalf("the journal after a read of %s:\n%s\nwant GitHub's own time:\n%s", 3*bound, got, want)
 	}
 
-	message, end := context.WithCancel(ctx)
+	fake := clocktest.New(time.Now())
+	message, end := fake.WithTimeout(ctx, intakeMessageTimeout)
 	defer end()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -537,13 +538,18 @@ func TestMergeWindowEventsJournalACheckRunsTimeAfterASlowRead(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	var logs lockedBuffer
-	_, err = windowJournal(message, tx, slowCIRecords{CIRecords: records, wait: end}, slog.New(slog.NewTextHandler(&logs, nil)), windowEnvelope{
+	_, err = windowJournal(message, tx, slowCIRecords{CIRecords: records, wait: func() { fake.Advance(intakeMessageTimeout) }}, slog.New(slog.NewTextHandler(&logs, nil)), windowEnvelope{
 		repo:   repo,
 		p:      map[string]string{"kind": "checks", "repo": repo, "number": "7", "sha": head},
 		fields: map[string]json.RawMessage{"check_runs": json.RawMessage(`[{"name":"lint","id":300,"conclusion":"success"}]`)},
 	}, "", nil)
-	if err == nil || !strings.Contains(logs.String(), "journal the merge window's GitHub events") {
-		t.Fatalf("a message that ended while its CI record was read: error %v, logged %q; want the error, and the failed read in the log", err, logs.String())
+	if err == nil {
+		t.Fatal("the journal of a message whose limit ended while its CI record was read succeeded")
+	}
+	for _, part := range []string{"journal the merge window's GitHub events", "reached its own limit", "delivery.readWindowCIRecord"} {
+		if !strings.Contains(logs.String(), part) {
+			t.Errorf("a message whose limit ended while its CI record was read logged %q, want it to hold %q", logs.String(), part)
+		}
 	}
 }
 

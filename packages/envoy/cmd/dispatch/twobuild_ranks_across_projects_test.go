@@ -230,6 +230,9 @@ func rankAcrossHolder(t *testing.T, ctx context.Context, database *store.Store) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if err := storetest.LetSitIdle(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
 	return holder
 }
 

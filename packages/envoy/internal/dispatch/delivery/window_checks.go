@@ -27,14 +27,14 @@ type CIRecords interface {
 }
 
 // readWindowCIRecord reads a head's CI record while tx, which holds the head's facts, waits. Without the record the journal
-// keeps the head's runs for good without GitHub's times, so the read has as long as the intake gives the whole message.
+// keeps the head's runs for good without GitHub's times, so the read has no limit but the one that ctx, the intake's
+// message, already has.
 // readErr is the read's failure, and err the transaction's.
 func readWindowCIRecord(ctx context.Context, tx pgx.Tx, log *slog.Logger, reader CIRecords, owner, repo, number, sha string) (state cistore.State, readErr, err error) {
 	err = store.AllowIdleDuring(ctx, tx, intakeMessageTimeout, func() {
-		readErr = store.Within(ctx, log, intakeMessageTimeout, "the CI record of a head", func(ctx context.Context) (err error) {
-			state, _, err = reader.Head(ctx, owner, repo, number, sha)
-			return err
-		})
+		if state, _, readErr = reader.Head(ctx, owner, repo, number, sha); readErr != nil {
+			store.ReportDeadline(ctx, log, intakeMessageTimeout, "the CI record of a head")
+		}
 	})
 	return state, readErr, err
 }

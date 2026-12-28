@@ -127,6 +127,9 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, issue string, first, seco
 		t.Fatal(err)
 	}
 	defer holder.Rollback(ctx)
+	if err := storetest.LetSitIdle(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
 		t.Fatalf("hold the issue's owner lock: %v", err)
 	}

@@ -3331,6 +3331,9 @@ func lockTables(t *testing.T, database *store.Store, mode string, tables ...stri
 		t.Fatalf("open the transaction holding %v: %v", tables, err)
 	}
 	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
+	if err := storetest.LetSitIdle(ctx, gate); err != nil {
+		t.Fatal(err)
+	}
 	for _, table := range tables {
 		if _, err := gate.Exec(ctx, "lock table "+table+" in "+mode+" mode"); err != nil {
 			t.Fatalf("hold %s: %v", table, err)
@@ -7595,6 +7598,9 @@ func keywordFillLockCursorTable(t *testing.T, database *store.Store) pgx.Tx {
 		t.Fatalf("begin a lock of the keyword fill's cursor: %v", err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if err := storetest.LetSitIdle(context.Background(), tx); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := tx.Exec(context.Background(), `lock table search_text_versions_fill in exclusive mode`); err != nil {
 		t.Fatalf("lock the keyword fill's cursor: %v", err)
 	}
@@ -7632,6 +7638,9 @@ func (s *keywordFillSteps) through(t *testing.T, target int64) int64 {
 			}
 			_ = next.Rollback(context.Background())
 		})
+		if err := storetest.LetSitIdle(ctx, next); err != nil {
+			t.Fatal(err)
+		}
 		var pid uint32
 		if err := next.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
 			t.Fatalf("read the next lock's backend: %v", err)

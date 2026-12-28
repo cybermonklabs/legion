@@ -1739,6 +1739,9 @@ func listSearchWordCounts(t *testing.T, database *store.Store, project string) {
 func (r *workerTakeoverRig) holdFillCursors() pgx.Tx {
 	r.t.Helper()
 	tx := r.begin()
+	if err := storetest.LetSitIdle(testwait.Context(r.t), tx); err != nil {
+		r.t.Fatal(err)
+	}
 	for _, row := range workerTakeovers {
 		switch row.fill {
 		case "":
@@ -2961,6 +2964,9 @@ func (r *workerAloneRig) openEventGap() {
 		_ = tx.Rollback(ctx)
 	}
 	r.t.Cleanup(func() { rollback(r.lowTx) })
+	if err := storetest.LetSitIdle(ctx, r.lowTx); err != nil {
+		r.t.Fatal(err)
+	}
 	appendEvent := func(tx pgx.Tx, issue string) int64 {
 		event, err := events.NewBroker().Append(ctx, tx, model.Event{
 			IssueKey: &issue, Type: "test.concurrent", Actor: model.Actor{Kind: "session", ID: "worker-alone"},
