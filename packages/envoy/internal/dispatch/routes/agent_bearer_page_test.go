@@ -734,7 +734,7 @@ func newAgentBearerRigWithCheck(t *testing.T, fake *clocktest.Fake, check time.D
 		People:     people,
 		Sessions:   sessions,
 		Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions,
-			Membership: &identity.Membership{People: people, Sessions: sessions, SignIn: flow, Rule: rule}},
+			Membership: &identity.Membership{People: people, SignIn: flow, Rule: rule}},
 		SignIn:       flow,
 		SignInRule:   rule,
 		Store:        database,
