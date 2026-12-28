@@ -22,12 +22,12 @@ func (r *eventLinesRun) checkNotFoundLocked(lines []keptLine, marks map[string]i
 	if !ok {
 		return []string{"the 10014 check reads the capture bound, which the run did not mark"}
 	}
-	callers := []string{heldLookupCaller, heldCreateCaller, ciReadCaller, clickHouseReadCaller}
+	callers := []string{heldLookupCaller, heldCreateCaller, ciReadCaller, ciStreamReadCaller, clickHouseReadCaller}
 	var failures []string
 	byKind := map[lineKind][]keptLine{}
 	for _, line := range notFoundOf(lines[:min(at, len(lines))]) {
 		kind := kindOf(line)
-		if line.fields["family"] != "CONSUMER.INFO" || !slices.Contains(callers, kind.caller) {
+		if line.fields["family"] != familyOf(kind.caller) || !slices.Contains(callers, kind.caller) {
 			failures = append(failures, unknownNotFoundLine(line))
 			continue
 		}
@@ -36,7 +36,7 @@ func (r *eventLinesRun) checkNotFoundLocked(lines []keptLine, marks map[string]i
 	for _, caller := range callers {
 		for _, code := range notFoundCodes {
 			kind := lineKind{caller, code}
-			var requests []consumerInfoRequest
+			var requests []infoRequest
 			for _, request := range r.held {
 				if request.caller == caller && request.code == code {
 					requests = append(requests, request)
@@ -82,19 +82,19 @@ func notFoundOf(lines []keptLine) []keptLine {
 	return notFound
 }
 
-func noHeldLine(request consumerInfoRequest) string {
-	return fmt.Sprintf("the %d answer to %s's CONSUMER.INFO request %d has no line of %s in its window", request.code, request.name, request.index+1, request.caller)
+func noHeldLine(request infoRequest) string {
+	return fmt.Sprintf("the %d answer to %s's %s request %d has no line of %s in its window", request.code, request.name, familyOf(request.caller), request.index+1, request.caller)
 }
 
 func unknownNotFoundLine(line keptLine) string {
-	return fmt.Sprintf("a %v line of neither a held durable's lookup or its create's read, a CI lane's read of its durable nor a read of ClickHouse's durable: %s", line.fields["code"], line.raw)
+	return fmt.Sprintf("a %v line of neither a held durable's lookup or its create's read, a CI lane's read of its durable or its stream nor a read of ClickHouse's durable: %s", line.fields["code"], line.raw)
 }
 
 func unansweredNotFoundLine(line keptLine) string {
 	return fmt.Sprintf("a %v line of %v answers no request in its window: %s", line.fields["code"], line.fields["caller"], line.raw)
 }
 
-func matchHeldLines(requests []consumerInfoRequest, lines []keptLine) []int {
+func matchHeldLines(requests []infoRequest, lines []keptLine) []int {
 	stamps := make([]time.Time, len(lines))
 	for i, line := range lines {
 		stamps[i], _ = time.Parse(time.RFC3339Nano, fmt.Sprint(line.fields["time"]))
@@ -153,8 +153,8 @@ func TestEachHeldLineAnswersOneRequestInItsWindow(t *testing.T) {
 	line := func(seconds int) keptLine {
 		return keptLine{fields: map[string]any{"time": at(seconds).Format(time.RFC3339Nano)}}
 	}
-	lookup := consumerInfoRequest{name: consumerName{bus.Stream, "delivery-events"}, index: 0, caller: heldLookupCaller, after: at(0), before: at(10)}
-	read := consumerInfoRequest{name: consumerName{bus.Stream, "delivery-events"}, index: 1, caller: heldLookupCaller, after: at(10), before: at(20)}
+	lookup := infoRequest{name: infoName{bus.Stream, "delivery-events"}, index: 0, caller: heldLookupCaller, after: at(0), before: at(10)}
+	read := infoRequest{name: infoName{bus.Stream, "delivery-events"}, index: 1, caller: heldLookupCaller, after: at(10), before: at(20)}
 	for _, row := range []struct {
 		name  string
 		lines []keptLine
@@ -170,7 +170,7 @@ func TestEachHeldLineAnswersOneRequestInItsWindow(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			if got := matchHeldLines([]consumerInfoRequest{lookup, read}, row.lines); !slices.Equal(got, row.want) {
+			if got := matchHeldLines([]infoRequest{lookup, read}, row.lines); !slices.Equal(got, row.want) {
 				t.Fatalf("matchHeldLines = %v, want %v", got, row.want)
 			}
 		})
@@ -183,21 +183,21 @@ func TestEachHeldLineAnswersOneRequestInItsWindow(t *testing.T) {
 func TestEachClickHouseReadAnsweredBeforeTheBoundHasOneLine(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
-	clickHouse := consumerName{bus.Stream, bus.ClickHouseDurable}
-	answered := consumerInfoRequest{name: clickHouse, caller: clickHouseReadCaller, code: consumerNotFound, after: start, before: start.Add(10 * time.Second), required: true}
-	late := consumerInfoRequest{name: clickHouse, caller: clickHouseReadCaller, code: consumerNotFound, after: start, before: start.Add(10 * time.Second)}
+	clickHouse := infoName{bus.Stream, bus.ClickHouseDurable}
+	answered := infoRequest{name: clickHouse, caller: clickHouseReadCaller, code: consumerNotFound, after: start, before: start.Add(10 * time.Second), required: true}
+	late := infoRequest{name: clickHouse, caller: clickHouseReadCaller, code: consumerNotFound, after: start, before: start.Add(10 * time.Second)}
 	read, unknown := notFoundLine(t, clickHouseReadCaller, consumerNotFound, 5), notFoundLine(t, "Client.OtherRead", consumerNotFound, 5)
 	for _, row := range []struct {
 		name  string
-		held  []consumerInfoRequest
+		held  []infoRequest
 		lines []keptLine
 		want  []string
 	}{
 		{"no answer and no line", nil, nil, nil},
-		{"an answer and its line", []consumerInfoRequest{answered}, []keptLine{read}, nil},
-		{"an answer with no line", []consumerInfoRequest{answered}, nil, []string{noHeldLine(answered)}},
-		{"an answer after the bound with no line", []consumerInfoRequest{late}, nil, nil},
-		{"an answer after the bound and its line", []consumerInfoRequest{late}, []keptLine{read}, nil},
+		{"an answer and its line", []infoRequest{answered}, []keptLine{read}, nil},
+		{"an answer with no line", []infoRequest{answered}, nil, []string{noHeldLine(answered)}},
+		{"an answer after the bound with no line", []infoRequest{late}, nil, nil},
+		{"an answer after the bound and its line", []infoRequest{late}, []keptLine{read}, nil},
 		{"a line and no answer", nil, []keptLine{read}, []string{unansweredNotFoundLine(read)}},
 		{"a line of a caller the check does not read", nil, []keptLine{unknown}, []string{unknownNotFoundLine(unknown)}},
 	} {
@@ -211,37 +211,44 @@ func TestEachClickHouseReadAnsweredBeforeTheBoundHasOneLine(t *testing.T) {
 	}
 }
 
-// The CI lanes share a caller, and the rig's server answers the copy and receipt lanes 10059 and
-// the notification lane 10014. The clause matches a line only to a request whose answer has the
+// The CI lanes share a caller for the read of the durable and another for the read of the stream,
+// and the rig's server answers the copy and receipt lanes' reads 10059 and the notification lane's
+// first read of its durable 10014. The clause matches a line only to a request whose answer has the
 // line's code, and to one request alone. A request answered before the capture bound takes a line
 // before any request answered after it, and a request answered after it takes a line that the
 // requests answered before it can spare.
 func TestEachCILaneReadHasOneLineOfItsAnswersCode(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
-	read := func(lane ciIntakeLane, index, from, to int, required bool) consumerInfoRequest {
-		return consumerInfoRequest{name: lane.name, index: index, caller: ciReadCaller, code: lane.code,
+	read := func(lane ciIntakeLane, index, from, to int, required bool) infoRequest {
+		return infoRequest{name: lane.name, index: index, caller: ciReadCaller, code: lane.code,
 			after: start.Add(time.Duration(from) * time.Second), before: start.Add(time.Duration(to) * time.Second), required: required}
 	}
+	copyStream := read(ciLanes[0], 0, 0, 10, true)
+	copyStream.name, copyStream.caller = ciLanes[0].reads()[1], ciStreamReadCaller
+	noCopyStream := notFoundLine(t, ciStreamReadCaller, streamNotFound, 5)
 	copies, receipts, notifications := read(ciLanes[0], 0, 0, 10, true), read(ciLanes[1], 0, 0, 10, true), read(ciLanes[2], 0, 0, 10, true)
 	lateCopy := read(ciLanes[0], 0, 0, 8, false)
 	noStream, noDurable := notFoundLine(t, ciReadCaller, streamNotFound, 5), notFoundLine(t, ciReadCaller, consumerNotFound, 5)
 	for _, row := range []struct {
 		name  string
-		held  []consumerInfoRequest
+		held  []infoRequest
 		lines []keptLine
 		want  []string
 	}{
-		{"each lane's answer and its line", []consumerInfoRequest{copies, receipts, notifications}, []keptLine{noStream, noStream, noDurable}, nil},
-		{"a 10059 line for the notification lane's 10014 answer", []consumerInfoRequest{notifications}, []keptLine{noStream},
+		{"each lane's answer and its line", []infoRequest{copies, receipts, notifications}, []keptLine{noStream, noStream, noDurable}, nil},
+		{"the answers to the copy lane's reads of its durable and its stream, and their lines", []infoRequest{copies, copyStream}, []keptLine{noStream, noCopyStream}, nil},
+		{"two lines of the durable's read for the answers to the copy lane's two reads", []infoRequest{copies, copyStream}, []keptLine{noStream, noStream},
+			[]string{unansweredNotFoundLine(noStream), noHeldLine(copyStream)}},
+		{"a 10059 line for the notification lane's 10014 answer", []infoRequest{notifications}, []keptLine{noStream},
 			[]string{noHeldLine(notifications), unansweredNotFoundLine(noStream)}},
-		{"one 10059 line for the copy and receipt lanes' answers", []consumerInfoRequest{copies, receipts}, []keptLine{noStream},
+		{"one 10059 line for the copy and receipt lanes' answers", []infoRequest{copies, receipts}, []keptLine{noStream},
 			[]string{noHeldLine(receipts)}},
 		{"a 10059 line and no answer", nil, []keptLine{noStream}, []string{unansweredNotFoundLine(noStream)}},
 		{"one 10059 line for the copy lane's answer after the bound and the receipt lane's before it, whose window ends later",
-			[]consumerInfoRequest{lateCopy, receipts}, []keptLine{noStream}, nil},
+			[]infoRequest{lateCopy, receipts}, []keptLine{noStream}, nil},
 		{"two rounds of reads whose lines go to the receipt lane's answers before the bound and to the copy lane's after it that the receipt lane can spare",
-			[]consumerInfoRequest{lateCopy, receipts, read(ciLanes[0], 1, 20, 28, false), read(ciLanes[1], 1, 20, 40, true)},
+			[]infoRequest{lateCopy, receipts, read(ciLanes[0], 1, 20, 28, false), read(ciLanes[1], 1, 20, 40, true)},
 			[]keptLine{noStream, notFoundLine(t, ciReadCaller, streamNotFound, 25), notFoundLine(t, ciReadCaller, streamNotFound, 35)}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -257,7 +264,7 @@ func TestEachCILaneReadHasOneLineOfItsAnswersCode(t *testing.T) {
 func notFoundLine(t *testing.T, caller string, code, second int) keptLine {
 	t.Helper()
 	fields := map[string]any{
-		"event": "envoy.jetstream_api_error", "family": "CONSUMER.INFO", "code": float64(code), "caller": caller,
+		"event": "envoy.jetstream_api_error", "family": familyOf(caller), "code": float64(code), "caller": caller,
 		"time": time.Date(2026, 12, 22, 12, 0, second, 0, time.UTC).Format(time.RFC3339Nano),
 	}
 	raw, err := json.Marshal(fields)

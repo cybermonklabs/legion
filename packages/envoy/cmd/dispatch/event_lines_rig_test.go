@@ -23,10 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/session"
 	envoystore "github.com/sjawhar/envoy/internal/store"
@@ -61,15 +60,10 @@ const (
 	unresponsiveRole = "evl-unresponsive"
 	echoRole         = "evl-echo"
 	invalidRole      = "-evl-invalid"
-	droppedRole      = "evl-dropped"
 	skippedRole      = "evl-skipped"
-	blockedRole      = "evl-blocked"
 	behindRole       = "evl-behind"
-	rowRole          = "evl-row"
 	twinRole         = "evl-twin"
 	releasedRole     = "evl-released"
-	unnamedFirst     = "evl-unnamed-first"
-	unnamedSecond    = "evl-unnamed-second"
 	twinClaimant     = "ses_evl_twin_claimant"
 )
 
@@ -95,7 +89,7 @@ type eventLinesRun struct {
 	routes  map[string]routeFact
 	marks   map[string]int
 	acks    []ackFact
-	held    []consumerInfoRequest
+	held    []infoRequest
 }
 
 func (r *eventLinesRun) route(fact routeFact) {
@@ -117,21 +111,21 @@ func (r *eventLinesRun) answered(facts ...ackFact) {
 }
 
 type eventLinesRig struct {
-	server     *testnats.Server
-	database   *store.Store
-	process    *dispatchProcess
-	listener   *eventLinesListener
-	publisher  *bus.Client
-	roles      *envoystore.Registry
-	sessions   *session.SessionRegistry
-	started    time.Time
-	project    string
-	issues     map[string]string
-	child      string
-	rowComment string
-	run        *eventLinesRun
-	liveMu     sync.Mutex
-	live       map[string]bool
+	server    *testnats.Server
+	database  *store.Store
+	process   *dispatchProcess
+	listener  *eventLinesListener
+	publisher *bus.Client
+	roles     *envoystore.Registry
+	sessions  *session.SessionRegistry
+	started   time.Time
+	project   string
+	issues    map[string]string
+	child     string
+	keptRole  string
+	run       *eventLinesRun
+	liveMu    sync.Mutex
+	live      map[string]bool
 }
 
 func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
@@ -148,7 +142,7 @@ func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 		run: &eventLinesRun{replica: replica, routes: map[string]routeFact{}, marks: map[string]int{}},
 	}
 	proxy := testnats.StartProxy(t, natsURL)
-	watch := watchConsumerInfoAnswers(t, natsURL, proxy)
+	watch := watchInfoAnswers(t, natsURL, proxy)
 
 	rig.database = storetest.Open(t)
 	seedDeliverySettings(t, rig.database)
@@ -171,18 +165,20 @@ func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 	for _, durable := range heldDurables {
 		rig.process.awaitLog(t, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
 	}
-	firstAnswers := "Dispatch's first read of each CI lane's durable to be answered"
+	firstAnswers := "Dispatch's first read of each CI lane's durable, and of the stream where the server holds none, to be answered"
 	if clickHouse {
 		firstAnswers += ", and its first read through " + clickHouseReadCaller + " to receive 10014"
 	}
 	testwait.Until(t, firstAnswers, func() ([]string, bool) {
 		var waiting []string
 		for _, lane := range ciLanes {
-			if watch.answeredReads(lane.name) == 0 {
-				waiting = append(waiting, lane.name.String())
+			for _, name := range lane.reads() {
+				if watch.answeredReads(name) == 0 {
+					waiting = append(waiting, name.String())
+				}
 			}
 		}
-		if clickHouse && !slices.ContainsFunc(watch.answered(time.Now()), func(request consumerInfoRequest) bool {
+		if clickHouse && !slices.ContainsFunc(watch.answered(time.Now()), func(request infoRequest) bool {
 			return request.caller == clickHouseReadCaller
 		}) {
 			waiting = append(waiting, clickHouseConsumer.String())
@@ -210,7 +206,7 @@ func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 	})
 	marked := time.Now()
 	rig.run.mark("10014", rig.linesBefore(t, marked))
-	testwait.Until(t, "the watch to see the answer to each CONSUMER.INFO request Dispatch sent before the 10014 mark", func() (int, bool) {
+	testwait.Until(t, "the watch to see the answer to each watched CONSUMER.INFO and STREAM.INFO request Dispatch sent before the 10014 mark", func() (int, bool) {
 		unanswered := watch.unanswered(marked)
 		return unanswered, unanswered == 0
 	})
@@ -246,10 +242,13 @@ func (r *eventLinesRig) stageIssues(t *testing.T) {
 	r.project = uniqueProjectKey(t, "EVL")
 	r.process.createProject(t, r.project, "Event lines")
 	for _, role := range []string{heldRole, unclaimedRole, unackedRole, unresponsiveRole, echoRole, invalidRole,
-		droppedRole, skippedRole, blockedRole, behindRole, rowRole, twinRole, releasedRole} {
+		skippedRole, behindRole, twinRole, releasedRole} {
 		key, _ := r.process.createIssueIn(t, r.project, "Routed to "+role, "The issue routed to "+role+".")
 		r.issues[role] = key
 	}
+	ownIssue, _ := r.process.createIssueIn(t, r.project, "Routed to a role of its own", "The issue routed to its implementer.")
+	r.keptRole = legionclaim.RoleToken(strings.ToLower(r.project), ownIssue, "implementer")
+	r.issues[r.keptRole] = ownIssue
 	r.child, _ = r.process.createIssueIn(t, r.project, "The echo route's child", "A child the echo route's holder files.")
 	waitForEveryEventPublished(t, r.database)
 	ctx := context.Background()
@@ -262,7 +261,7 @@ func (r *eventLinesRig) stageIssues(t *testing.T) {
 		r.issues[twinRole], fmt.Sprintf(`{"kind":"session","id":%q}`, twinClaimant)); err != nil {
 		t.Fatalf("claim the twin route's issue for %s: %v", twinClaimant, err)
 	}
-	for _, role := range []string{heldRole, unackedRole, echoRole, droppedRole, skippedRole, blockedRole, behindRole, rowRole, twinRole, releasedRole} {
+	for _, role := range []string{heldRole, unackedRole, echoRole, skippedRole, behindRole, twinRole, releasedRole} {
 		r.hold(t, role, holderOf(role))
 	}
 }
@@ -402,81 +401,16 @@ func (r *eventLinesRig) awaitEvent(t *testing.T, eventID, what, condition string
 func (r *eventLinesRig) comment(t *testing.T, key, body string, targets ...string) (commentID, eventID string) {
 	t.Helper()
 	commentID = r.process.mention(t, key, body, targets...)
-	return commentID, r.eventOf(t, "comment.created", commentID)
+	return commentID, r.eventOf(t, commentID)
 }
 
-type olderBuildMention struct {
-	target, session string
-	sent            bool
-}
-
-func (r *eventLinesRig) olderBuildComment(t *testing.T, key, body string, mentions ...olderBuildMention) (commentID, eventID string) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	author := model.Actor{Kind: "user", ID: dispatchTestLogin}
-	encoded, err := json.Marshal(author)
-	if err != nil {
-		t.Fatalf("encode the comment's author: %v", err)
-	}
-	tx, err := r.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the older build's comment: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	var route *string
-	if err := tx.QueryRow(ctx, `select route from issues where key = $1`, key).Scan(&route); err != nil {
-		t.Fatalf("read the route of %s: %v", key, err)
-	}
-	if err := tx.QueryRow(ctx, `
-		insert into comments (issue_key, author, body) values ($1, $2, $3) returning id::text
-	`, key, encoded, body).Scan(&commentID); err != nil {
-		t.Fatalf("write the older build's comment on %s: %v", key, err)
-	}
-	payload := model.CommentEventPayload{Comment: model.Comment{ID: commentID, IssueKey: &key, Author: author, Body: body}}
-	for _, mention := range mentions {
-		var session *string
-		if mention.session != "" {
-			session = &mention.session
-		}
-		state := "pending"
-		if mention.sent {
-			state = "sent"
-		}
-		payload.Mentions = append(payload.Mentions, model.Mention{Target: mention.target, Delivery: "steer", SessionID: session})
-		if route != nil && *route == mention.target {
-			payload.SuppressRoute, payload.SuppressedRoute, payload.SuppressedRouteSessionID = true, *route, session
-		}
-		if _, err := tx.Exec(ctx, `
-			insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, $2, 'steer', $3)
-		`, commentID, mention.target, session); err != nil {
-			t.Fatalf("write the mention of %s: %v", mention.target, err)
-		}
-		if _, err := tx.Exec(ctx, `
-			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at)
-			values ($1, $2, 1, 'steer', $3, $4, now())
-		`, commentID, mention.target, session, state); err != nil {
-			t.Fatalf("write the attempt of the mention of %s: %v", mention.target, err)
-		}
-	}
-	event, err := events.NewBroker().Append(ctx, tx, model.Event{
-		IssueKey: &key, Type: "comment.created", Actor: author, Payload: payload,
-	})
-	if err != nil {
-		t.Fatalf("append the comment.created event of %s: %v", commentID, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the older build's comment: %v", err)
-	}
-	return commentID, strconv.FormatInt(event.ID, 10)
-}
-
-func (r *eventLinesRig) eventOf(t *testing.T, typ, commentID string) string {
+func (r *eventLinesRig) eventOf(t *testing.T, commentID string) string {
 	t.Helper()
 	var id int64
 	if err := r.database.Pool.QueryRow(context.Background(), `
-		select id from events where type = $1 and payload ->> 'id' = $2 order by id limit 1
-	`, typ, commentID).Scan(&id); err != nil {
-		t.Fatalf("read the %s event of comment %s: %v", typ, commentID, err)
+		select id from events where type = 'comment.created' and payload ->> 'id' = $1 order by id limit 1
+	`, commentID).Scan(&id); err != nil {
+		t.Fatalf("read the comment.created event of comment %s: %v", commentID, err)
 	}
 	return strconv.FormatInt(id, 10)
 }
@@ -570,11 +504,12 @@ type eventLinesListener struct {
 	mu      sync.Mutex
 	holders map[string]string
 	taken   map[string]bool
+	kept    map[string]bool
 }
 
 func newEventLinesListener(t *testing.T) *eventLinesListener {
 	t.Helper()
-	l := &eventLinesListener{holders: map[string]string{}, taken: map[string]bool{}}
+	l := &eventLinesListener{holders: map[string]string{}, taken: map[string]bool{}, kept: map[string]bool{}}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		session, lookup := strings.CutPrefix(r.URL.Path, "/v1/registry/")
@@ -595,13 +530,21 @@ func newEventLinesListener(t *testing.T) *eventLinesListener {
 		case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/send" || r.URL.Path == "/v1/messages/publish"):
 			var request struct {
 				TargetSession string `json:"target_session"`
+				Topic         string `json:"topic"`
 			}
 			body := new(bytes.Buffer)
 			_, _ = body.ReadFrom(r.Body)
 			_ = json.Unmarshal(body.Bytes(), &request)
 			l.mu.Lock()
 			taken := request.TargetSession != "" && l.taken[request.TargetSession]
+			kept := l.kept[strings.TrimPrefix(request.Topic, contracts.RoleTopicPrefix)]
 			l.mu.Unlock()
+			if kept {
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = fmt.Fprintf(w, `{"event_id":"kept-envelope","topic":%q,"kept":true,"kept_reason":"unclaimed","kept_until":%d}`,
+					request.Topic, time.Now().Add(time.Hour).UnixMilli())
+				return
+			}
 			if !taken {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_, _ = fmt.Fprint(w, `{"error":"service starting"}`)
@@ -623,19 +566,25 @@ func (l *eventLinesListener) names(role, holder string) {
 	l.holders[role] = holder
 }
 
+func (l *eventLinesListener) keeps(role string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.kept[role] = true
+}
+
 func (l *eventLinesListener) takes(session string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.taken[session] = true
 }
 
-type consumerInfoAnswers struct {
+type infoAnswers struct {
 	mu      sync.Mutex
 	proxy   *testnats.Proxy
-	answers map[string]consumerInfoAnswer
+	answers map[string]infoAnswer
 }
 
-type consumerInfoAnswer struct {
+type infoAnswer struct {
 	at   time.Time
 	code int
 }
@@ -647,54 +596,84 @@ const (
 
 var notFoundCodes = []int{consumerNotFound, streamNotFound}
 
-type consumerName struct{ stream, durable string }
+// infoName is what a read asks the state of: a stream's durable, or the stream itself where
+// durable is empty.
+type infoName struct{ stream, durable string }
 
-func (n consumerName) String() string { return n.stream + "." + n.durable }
+func (n infoName) String() string {
+	if n.durable == "" {
+		return n.stream
+	}
+	return n.stream + "." + n.durable
+}
 
 var heldDurables = []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
 
 const heldLookups = 2
 
 type ciIntakeLane struct {
-	name consumerName
+	name infoName
 	code int
 }
 
 func (l ciIntakeLane) binds() bool { return l.code == consumerNotFound }
 
-var ciLanes = [...]ciIntakeLane{
-	{consumerName{cievidence.CopiesStream, bus.DispatchCIDurable}, streamNotFound},
-	{consumerName{cievidence.ReceiptsStream, cievidence.ReceiptsDurable}, streamNotFound},
-	{consumerName{bus.Stream, bus.DispatchCINotificationsDurable}, consumerNotFound},
+// reads is what the lane reads the state of on the rig's fresh server: its durable, and then the
+// stream itself where the server holds none.
+func (l ciIntakeLane) reads() []infoName {
+	if l.binds() {
+		return []infoName{l.name}
+	}
+	return []infoName{l.name, {stream: l.name.stream}}
 }
 
-var clickHouseConsumer = consumerName{bus.Stream, bus.ClickHouseDurable}
+var ciLanes = [...]ciIntakeLane{
+	{infoName{cievidence.CopiesStream, bus.DispatchCIDurable}, streamNotFound},
+	{infoName{cievidence.ReceiptsStream, cievidence.ReceiptsDurable}, streamNotFound},
+	{infoName{bus.Stream, bus.DispatchCINotificationsDurable}, consumerNotFound},
+}
+
+var clickHouseConsumer = infoName{bus.Stream, bus.ClickHouseDurable}
 
 const (
 	heldLookupCaller     = "heldDurable.consumerInfo"
 	heldCreateCaller     = "refusalReads.AddConsumer"
 	ciReadCaller         = "Client.CIConsumerInfoOn"
+	ciStreamReadCaller   = "Client.CIStreamInfo"
 	clickHouseReadCaller = "Client.ClickHouseDurableReads"
 )
 
-var asynchronousReaders = []string{ciReadCaller, clickHouseReadCaller}
+var asynchronousReaders = []string{ciReadCaller, ciStreamReadCaller, clickHouseReadCaller}
 
-func ciLaneDurable(name consumerName) bool {
+func familyOf(caller string) string {
+	if caller == ciStreamReadCaller {
+		return "STREAM.INFO"
+	}
+	return "CONSUMER.INFO"
+}
+
+func ciLaneDurable(name infoName) bool {
 	return slices.ContainsFunc(ciLanes[:], func(lane ciIntakeLane) bool { return lane.name == name })
 }
 
-func heldDurable(name consumerName) bool {
+func ciLaneStream(name infoName) bool {
+	return name.durable == "" && slices.ContainsFunc(ciLanes[:], func(lane ciIntakeLane) bool { return slices.Contains(lane.reads(), name) })
+}
+
+func heldDurable(name infoName) bool {
 	return name.stream == bus.Stream && slices.Contains(heldDurables, name.durable)
 }
 
-func watched(name consumerName) bool {
-	return ciLaneDurable(name) || name == clickHouseConsumer || heldDurable(name)
+func watched(name infoName) bool {
+	return ciLaneDurable(name) || ciLaneStream(name) || name == clickHouseConsumer || heldDurable(name)
 }
 
-func readerOf(name consumerName, index int) string {
+func readerOf(name infoName, index int) string {
 	switch {
 	case ciLaneDurable(name):
 		return ciReadCaller
+	case ciLaneStream(name):
+		return ciStreamReadCaller
 	case name == clickHouseConsumer:
 		return clickHouseReadCaller
 	case index == heldLookups:
@@ -704,15 +683,15 @@ func readerOf(name consumerName, index int) string {
 	}
 }
 
-func watchConsumerInfoAnswers(t *testing.T, url string, proxy *testnats.Proxy) *consumerInfoAnswers {
+func watchInfoAnswers(t *testing.T, url string, proxy *testnats.Proxy) *infoAnswers {
 	t.Helper()
-	watch := &consumerInfoAnswers{proxy: proxy, answers: map[string]consumerInfoAnswer{}}
+	watch := &infoAnswers{proxy: proxy, answers: map[string]infoAnswer{}}
 	conn := testnats.Connect(t, url)
 	if _, err := conn.Subscribe(">", func(msg *natsgo.Msg) {
-		if !bytes.Contains(msg.Data, []byte(`"type":"io.nats.jetstream.api.v1.consumer_info_response"`)) {
+		if !bytes.Contains(msg.Data, []byte(`"type":"io.nats.jetstream.api.v1.consumer_info_response"`)) &&
+			!bytes.Contains(msg.Data, []byte(`"type":"io.nats.jetstream.api.v1.stream_info_response"`)) {
 			return
 		}
-		seen := time.Now()
 		var answer struct {
 			Error struct {
 				Code int `json:"err_code"`
@@ -723,7 +702,7 @@ func watchConsumerInfoAnswers(t *testing.T, url string, proxy *testnats.Proxy) *
 		}
 		watch.mu.Lock()
 		if _, ok := watch.answers[msg.Subject]; !ok {
-			watch.answers[msg.Subject] = consumerInfoAnswer{at: seen, code: answer.Error.Code}
+			watch.answers[msg.Subject] = infoAnswer{at: time.Now(), code: answer.Error.Code}
 		}
 		watch.mu.Unlock()
 	}); err != nil {
@@ -735,8 +714,8 @@ func watchConsumerInfoAnswers(t *testing.T, url string, proxy *testnats.Proxy) *
 	return watch
 }
 
-type consumerInfoRequest struct {
-	name     consumerName
+type infoRequest struct {
+	name     infoName
 	index    int
 	caller   string
 	code     int
@@ -745,16 +724,19 @@ type consumerInfoRequest struct {
 	required bool
 }
 
-func (h consumerInfoRequest) holds(stamp time.Time) bool {
+func (h infoRequest) holds(stamp time.Time) bool {
 	return (h.after.IsZero() || !stamp.Before(h.after)) && (h.before.IsZero() || stamp.Before(h.before))
 }
 
-func (w *consumerInfoAnswers) requests() map[consumerName][]testnats.APIRequest {
-	requests := map[consumerName][]testnats.APIRequest{}
+func (w *infoAnswers) requests() map[infoName][]testnats.APIRequest {
+	requests := map[infoName][]testnats.APIRequest{}
 	for _, request := range w.proxy.Traffic().APIRequests {
 		named, ok := strings.CutPrefix(request.Subject, "$JS.API.CONSUMER.INFO.")
+		if !ok {
+			named, ok = strings.CutPrefix(request.Subject, "$JS.API.STREAM.INFO.")
+		}
 		stream, durable, _ := strings.Cut(named, ".")
-		name := consumerName{stream, durable}
+		name := infoName{stream, durable}
 		if ok && request.Reply != "" && watched(name) {
 			requests[name] = append(requests[name], request)
 		}
@@ -762,7 +744,7 @@ func (w *consumerInfoAnswers) requests() map[consumerName][]testnats.APIRequest 
 	return requests
 }
 
-func (w *consumerInfoAnswers) answeredReads(name consumerName) int {
+func (w *infoAnswers) answeredReads(name infoName) int {
 	requests := w.requests()[name]
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -775,7 +757,7 @@ func (w *consumerInfoAnswers) answeredReads(name consumerName) int {
 	return n
 }
 
-func (w *consumerInfoAnswers) unanswered(at time.Time) int {
+func (w *infoAnswers) unanswered(at time.Time) int {
 	requests := w.requests()
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -790,12 +772,12 @@ func (w *consumerInfoAnswers) unanswered(at time.Time) int {
 	return n
 }
 
-func (w *consumerInfoAnswers) answered(bound time.Time) []consumerInfoRequest {
+func (w *infoAnswers) answered(bound time.Time) []infoRequest {
 	requests := w.requests()
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	var held []consumerInfoRequest
-	for _, name := range slices.SortedFunc(maps.Keys(requests), func(a, b consumerName) int {
+	var held []infoRequest
+	for _, name := range slices.SortedFunc(maps.Keys(requests), func(a, b infoName) int {
 		return strings.Compare(a.String(), b.String())
 	}) {
 		replies := requests[name]
@@ -808,7 +790,7 @@ func (w *consumerInfoAnswers) answered(bound time.Time) []consumerInfoRequest {
 			if !ok || !slices.Contains(notFoundCodes, answer.code) {
 				continue
 			}
-			request := consumerInfoRequest{name: name, index: i, caller: readerOf(name, i), code: answer.code, after: reply.At, required: true}
+			request := infoRequest{name: name, index: i, caller: readerOf(name, i), code: answer.code, after: reply.At, required: true}
 			if slices.Contains(asynchronousReaders, request.caller) {
 				request.required = answer.at.Before(bound)
 			}

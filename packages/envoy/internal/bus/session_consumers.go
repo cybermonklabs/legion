@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
@@ -820,7 +819,6 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (co
 		return consumerListPage{}, err
 	}
 	if page.Error != nil {
-		eventline.APIErrorCode("SessionConsumers.listConsumerPage", "CONSUMER.LIST", int(page.Error.ErrorCode))
 		return consumerListPage{}, fmt.Errorf("bus: list the consumers of %s: %w", Stream, page.Error)
 	}
 	return page, nil
@@ -1211,10 +1209,10 @@ func withoutContained(subjects []string) []string {
 }
 
 func filterIntersection(a, b string) string {
-	left, right := strings.Split(a, "."), strings.Split(b, ".")
-	if !tokensOverlap(left, right) {
+	if !subjectsOverlap(a, b) {
 		return ""
 	}
+	left, right := strings.Split(a, "."), strings.Split(b, ".")
 	for i := range left {
 		switch {
 		case left[i] == ">":
@@ -1568,22 +1566,80 @@ func (c *Client) upsertConsumer(ctx context.Context, name string, config jetstre
 		return nil, err
 	}
 	if response.Error != nil {
-		eventline.APIErrorCode("Client.upsertConsumer", "CONSUMER.CREATE", int(response.Error.ErrorCode))
 		return nil, response.Error
 	}
 	return &response.ConsumerInfo, nil
 }
 
+var (
+	consumerReadRepeatsAfter = [...]time.Duration{2 * time.Second, 3 * time.Second}
+	openConsumerReadRepeats  = make(chan struct{}, 2)
+)
+
+const consumerReadRepeatWait = 250 * time.Millisecond
+
+type consumerRead struct {
+	response consumerResponse
+	err      error
+}
+
 func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	var response consumerResponse
-	if err := c.consumerRequest(ctx, consumerAPI("INFO", name), nil, &response); err != nil {
-		return nil, err
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	reads := make(chan consumerRead, 1+len(consumerReadRepeatsAfter))
+	ask := func() {
+		var read consumerRead
+		read.err = c.consumerRequest(ctx, consumerAPI("INFO", name), nil, &read.response)
+		reads <- read
 	}
-	if response.Error != nil {
-		eventline.APIErrorCode("Client.consumerInfo", "CONSUMER.INFO", int(response.Error.ErrorCode))
-		return nil, response.Error
+	clk := c.ownClock()
+	began := clk.Now()
+	repeats := consumerReadRepeatsAfter[:]
+	timer := clk.NewTimerAt(began.Add(repeats[0]))
+	defer timer.Stop()
+	var places chan<- struct{}
+	endRepeat := func() {
+		places = nil
+		if repeats = repeats[1:]; len(repeats) > 0 {
+			timer.ResetAt(began.Add(repeats[0]))
+		} else {
+			timer.Stop()
+		}
 	}
-	return &response.ConsumerInfo, nil
+	go ask()
+	for requests := 1; ; {
+		select {
+		case read := <-reads:
+			if requests > 1 {
+				c.log().Info("consumer read asked again, since no server had answered it",
+					slog.String("consumer", name),
+					slog.Int("requests", requests),
+					slog.Int64("waited_ms", clk.Now().Sub(began).Milliseconds()),
+					slog.Bool("answered", read.err == nil))
+			}
+			if read.err != nil {
+				return nil, read.err
+			}
+			if read.response.Error != nil {
+				return nil, read.response.Error
+			}
+			return &read.response.ConsumerInfo, nil
+		case <-timer.C():
+			if places != nil {
+				endRepeat()
+				continue
+			}
+			places = openConsumerReadRepeats
+			timer.ResetAt(began.Add(repeats[0] + consumerReadRepeatWait))
+		case places <- struct{}{}:
+			requests++
+			go func() {
+				defer func() { <-openConsumerReadRepeats }()
+				ask()
+			}()
+			endRepeat()
+		}
+	}
 }
 
 var errDeleteUnanswered = errors.New("bus: the delete of a session consumer brought no answer")
@@ -1617,7 +1673,6 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) (bool, error
 		return false, fmt.Errorf("%w: %s: %w", errDeleteUnanswered, name, err)
 	}
 	if response.Error != nil {
-		eventline.APIErrorCode("SessionConsumers.delete", "CONSUMER.DELETE", int(response.Error.ErrorCode))
 		if response.Error.ErrorCode == jetstream.JSErrCodeConsumerNotFound {
 			return false, nil
 		}

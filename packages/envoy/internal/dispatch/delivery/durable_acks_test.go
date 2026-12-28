@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -97,6 +98,56 @@ func TestTheDeliveryIntakeWritesALineForEachAnswerToItsDurable(t *testing.T) {
 		fmt.Sprintf("%d github nak 3", lost),
 		fmt.Sprintf("%d github give_up 4", lost),
 	))
+}
+
+// A merge's last delivery ends in one line even where its window record and its timeline row both
+// failed. The record was stored by the first delivery, which the last one's ended deadline kept it
+// from reading, and the intake keeps the envelope for reconcile: nothing is lost, so the line is ack.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAMergeWhoseWindowRecordAnEarlierDeliveryStoredWritesAnAckLineAtTheCap(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
+	m := newWindowCapMerge(t)
+	m.deliverPastTheLastDeadline(t, nil)
+	if saved := owedCount(t, m.ctx, m.pool); saved != 1 {
+		t.Fatalf("after the last delivery's deadline: %d saved envelopes, want one", saved)
+	}
+	merge := streamLastSeq(t, m.nats)
+	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, []string{
+		fmt.Sprintf("%d github nak 1", merge),
+		fmt.Sprintf("%d github ack 2", merge),
+	})
+}
+
+// A merge whose window record no delivery stored is given up at the cap, and its line is give_up
+// though the intake keeps the envelope for reconcile.
+//
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestAMergeWhoseWindowRecordIsGivenUpWritesAGiveUpLineThoughItsEnvelopeIsKept(t *testing.T) {
+	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	seedWindowRepository(t, ctx, pool)
+	refuseFirstInsert(t, ctx, pool, "pull_request_window_facts")
+	fake := newFakeGitHub(t)
+	answerGitHub(t, fake, nil)
+	var labeled atomic.Bool
+	var reads atomic.Int32
+	answerUnlabeledMergedPull(t, fake, 42, &labeled, &reads)
+	natsClient := intakeTestClient(t)
+	tuning := tuningFor(t)
+	tuning.headWriteMaxDeliveries = 1
+	intake := newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.windowRepos = []string{"acme/widgets"}
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+	merge := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, deployMergePayload(42))
+	awaitAcknowledged(t, natsClient)
+	if saved := owedCount(t, ctx, pool); saved != 1 {
+		t.Fatalf("after the merge's one delivery: %d saved envelopes, want one", saved)
+	}
+	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, []string{fmt.Sprintf("%d github give_up 1", merge)})
 }
 
 // The job intake acknowledges each job message as it takes it, and writes that acknowledgement's

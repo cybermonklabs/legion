@@ -22,8 +22,12 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 ## Invariants
 
 - As in pi-envoy, inbound renders only through `renderInbound`, a person's turn comes only through `acceptUserTurn`, and role records go through `roleHeldBy` and `mayActOnRoleRecord`.
-  Claude Code holds a message that waits for the running turn in memory alone, so its frame stays open and `turns/<session>.json` keeps the text that `acceptUserTurn` returned, until the message has its row or a Stop withdraws it.
+  Claude Code holds a message that waits for the running turn in memory, a person's prompt and a row of the mod alike, so its frame stays open until a request of the model carried it or Claude Code says that the conversation kept it, and the transcript holds it, or until a Stop withdraws it.
+  Of the cards of other agents, the newest eight wait so, and an older one closes at once.
+  For a person's message `turns/<session>.json` keeps the text that `acceptUserTurn` returned until then.
+  `src/mod-session.ts` decides from the mod's events when a request carried it, the frame then waits until the transcript holds its row, for a person's message at most 30 seconds, and the frame of a session that ended or was switched away from goes back to Envoy.
   A repeat of that open frame takes its turn from the kept text, since Dispatch accepts an attempt once.
+  A message that comes again is written only where the conversation in the transcript does not hold it: Claude Code can save a waiting row as it exits, and a row of a turn that it took back can stand in the file outside the conversation.
 
 - The Codex bridge registers and readies the daemon claim with the thread ID and transcript path returned by the native app server before accepting the first task.
   The role server compares Codex's per-call `_meta.threadId` with the bridge marker and binds the daemon's claim to that thread, boot token and launch generation.
@@ -113,10 +117,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - `.omp-plugin/plugin.json` declares an empty `mcpServers`, so Oh My Pi starts no server from this plugin: the server needs Claude Code's session identity, and Oh My Pi gets Envoy from pi-envoy.
 
-- A Codex plugin server copies its build's `dist/` and `package.json` out of Codex's plugin cache into the plugin's state directory and runs its children from the copy (`src/codex/codex-runtime.ts`): Codex deletes an old version's directory when it installs a new one, also under running servers.
+- A Codex plugin server copies its installed version out of Codex's plugin cache into the plugin's state directory and runs its children from the copy (`src/codex/codex-runtime.ts`): Codex deletes an old version's directory when it installs a new one, also under running servers.
   The copy is per build, not per version, since a local marketplace installs different builds under one version.
   Each process that runs from a copy records itself in it, and a copy goes only when none of the processes it records still runs and it was last touched three days ago or more; a deleting server moves the copy away whole first, and when a starting server touched it meanwhile, puts it back, or leaves it where it moved it when the path was made again, since that server may work in it.
-  Codex's hook check reads the version's own directory, so nothing in the plugin keeps a running session's hooks after that deletion.
+  Codex runs a turn's hooks from the directory of the version the turn started on and checks them against its files, so the server puts a deleted version back there, whole, while a newer version is installed.
+  It puts nothing back otherwise: Codex starts new sessions on the greatest version installed, so a version put back after a rollback would undo the rollback, and one put back after a removal would undo the removal.
 
 ## Build and deploy
 

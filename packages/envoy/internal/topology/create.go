@@ -7,7 +7,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -32,8 +31,7 @@ func unanswered(change Change, err error) error {
 
 func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Change, []Difference, error) {
 	name := store.Name()
-	held, found, code, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
-	eventline.APIErrorCode("CreateOnly", "STREAM.INFO", code)
+	held, found, err := readConfig(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
@@ -44,9 +42,7 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 		case err == nil:
 			changes = append(changes, Change{Stream: name})
 		case isAPIError(err, errCodeStreamNameExists):
-			held, found, code, err = heldAfterCreate(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound, named(name, ""), err)
-			eventline.APIErrorCode("CreateOnly", "STREAM.INFO", code)
-			if err != nil {
+			if held, found, err = heldAfterCreate(ctx, conn, streamInfoSubject(name), errCodeStreamNotFound, named(name, ""), err); err != nil {
 				return nil, nil, err
 			}
 		default:
@@ -66,8 +62,7 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 	for _, consumer := range store.Consumers {
 		durable := consumer.Config.Durable
 		subject := consumerInfoSubject(name, durable)
-		held, found, code, err := readConfig(ctx, conn, subject, errCodeConsumerNotFound)
-		eventline.APIErrorCode("CreateOnly", "CONSUMER.INFO", code)
+		held, found, err := readConfig(ctx, conn, subject, errCodeConsumerNotFound)
 		if err != nil {
 			return changes, differences, fmt.Errorf("read %s: %w", named(name, durable), err)
 		}
@@ -78,9 +73,7 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 				changes = append(changes, change)
 				continue
 			case isAPIError(err, errCodeConsumerExists):
-				held, _, code, err = heldAfterCreate(ctx, conn, subject, errCodeConsumerNotFound, named(name, durable), err)
-				eventline.APIErrorCode("CreateOnly", "CONSUMER.INFO", code)
-				if err != nil {
+				if held, _, err = heldAfterCreate(ctx, conn, subject, errCodeConsumerNotFound, named(name, durable), err); err != nil {
 					return changes, differences, err
 				}
 			default:
@@ -96,13 +89,13 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 	return changes, differences, nil
 }
 
-func heldAfterCreate(ctx context.Context, conn Requester, subject string, missing uint16, what string, refused error) (rawConfig, bool, int, error) {
-	held, found, code, err := readConfig(ctx, conn, subject, missing)
+func heldAfterCreate(ctx context.Context, conn Requester, subject string, missing uint16, what string, refused error) (rawConfig, bool, error) {
+	held, found, err := readConfig(ctx, conn, subject, missing)
 	if err != nil {
-		return nil, false, code, fmt.Errorf("read %s again after its create: %w", what, err)
+		return nil, false, fmt.Errorf("read %s again after its create: %w", what, err)
 	}
 	if !found {
-		return nil, false, code, fmt.Errorf("%s exists (its create answered %q) and a second read still found none", what, refused.Error())
+		return nil, false, fmt.Errorf("%s exists (its create answered %q) and a second read still found none", what, refused.Error())
 	}
-	return held, true, code, nil
+	return held, true, nil
 }

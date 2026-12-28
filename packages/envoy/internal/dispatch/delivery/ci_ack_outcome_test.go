@@ -18,6 +18,7 @@ func TestTheCIIntakeGivesUpOnlyTheMessagesItWillNeverApply(t *testing.T) {
 	}{
 		{"applied", cievents.Result{}, eventline.AckAck},
 		{"parked for a missing handler", cievents.Result{Parked: cievents.ParkedNoHandler}, eventline.AckAck},
+		{"parked for a lock conflict", cievents.Result{Parked: cievents.ParkedLockConflict}, eventline.AckAck},
 		{"refused as a duplicate", cievents.Result{Refused: cievents.RefusedDuplicate}, eventline.AckAck},
 		{"parked poison", cievents.Result{Parked: cievents.ParkedPoison}, eventline.AckGiveUp},
 		{"parked undecodable", cievents.Result{Parked: cievents.ParkedUndecodable}, eventline.AckGiveUp},
