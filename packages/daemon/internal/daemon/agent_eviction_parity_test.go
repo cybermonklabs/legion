@@ -120,6 +120,11 @@ func agentEvictionOutcome(t *testing.T, keep bool, route string) agentEvictionRe
 	if err != nil || !found {
 		t.Fatalf("read claim after %s settled: found=%t err=%v", route, found, err)
 	}
+	if route == "/legion/v1/claims/fresh-session" &&
+		(settled.State != stored.State || settled.Session != stored.Session || settled.Failure != stored.Failure) {
+		t.Fatalf("keep=%t: %s changed the claim after its spawn: read under the held spawn %s %q %q, settled %s %q %q",
+			keep, route, stored.State, stored.Session, stored.Failure, settled.State, settled.Session, settled.Failure)
+	}
 	result.settledState, result.settledSession, result.settledFailure = settled.State, settled.Session, settled.Failure
 	return result
 }
