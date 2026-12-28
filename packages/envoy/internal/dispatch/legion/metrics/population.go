@@ -424,6 +424,14 @@ func read(ctx context.Context, pool *store.Pool, project string, to time.Time, k
 	if kept != nil {
 		kept.keep(project, population, plan, since, through, keys, placed)
 	}
+	// MUTATION MB (INFRA-6417 G22 control, never merged): Issue.Tree from the read's own tree marks.
+	for _, key := range population.Keys {
+		issue := population.Issues[key]
+		issue.Tree = ""
+		if marks := issue.Observed[legion.FieldTree]; len(marks) > 0 {
+			issue.Tree = legion.JSONString([]byte(marks[len(marks)-1].Value))
+		}
+	}
 	population.linkTrees()
 	population.keepTreeAsks()
 	return population, nil
