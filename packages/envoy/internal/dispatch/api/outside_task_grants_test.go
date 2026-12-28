@@ -85,9 +85,15 @@ func TestOutsideTaskRosterReturnsOnlyTheExecutingProjectGrants(t *testing.T) {
 	if code := responseCode(t, anonymous); code != apicode.NoIdentity.Name() {
 		t.Fatalf("anonymous roster refusal = %s, want %s", code, apicode.NoIdentity.Name())
 	}
-	for _, caller := range []tourCaller{rig.daemon, tourPerson("alice")} {
-		wantStatus(t, "another caller cannot read the daemon's roster", rig.send(t, route, tourRequest{As: caller}, ""), http.StatusForbidden)
+	wantStatus(t, "a person cannot read the daemon's roster", rig.send(t, route, tourRequest{As: tourPerson("alice")}, ""), http.StatusForbidden)
+	missingRoute := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v2/projects/NOPE/outside-task-grants"}}
+	forbidden := rig.send(t, route, tourRequest{As: rig.daemon}, "")
+	requireRefused(t, forbidden, http.StatusForbidden, apicode.RunReportForbidden.Name())
+	missing := rig.send(t, missingRoute, tourRequest{As: rig.daemon}, "")
+	if missing.Body.String() != forbidden.Body.String() {
+		t.Fatalf("a daemon from another project got different refusals for the existing and missing roster: %s and %s", forbidden.Body, missing.Body)
 	}
+	requireRefused(t, missing, http.StatusForbidden, apicode.RunReportForbidden.Name())
 	visibility, err := rig.database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)

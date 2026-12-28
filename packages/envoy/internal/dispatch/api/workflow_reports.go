@@ -149,12 +149,12 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 			return
 		}
 	}
-	answer, events, err := s.commitRunReport(prepared, daemonOnly, run, nil)
+	answer, events, err := s.commitRunReport(r, writer, target, daemonOnly, run, prepared.defaultHead, nil)
 	var missing *runReportPullRead
 	if errors.As(err, &missing) {
 		// The provider call must run after the first transaction releases the issue lock.
 		s.readRunReportPull(r.Context(), missing)
-		answer, events, err = s.commitRunReport(prepared, daemonOnly, run, missing)
+		answer, events, err = s.commitRunReport(r, writer, target, daemonOnly, run, prepared.defaultHead, missing)
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -170,17 +170,16 @@ func (s *server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) commitRunReport(write runReportWrite, daemonOnly bool,
-	run func(*runReportWrite) (any, error), pullRead *runReportPullRead,
+func (s *server) commitRunReport(r *http.Request, writer issueWriter, target runReportTarget, daemonOnly bool,
+	run func(*runReportWrite) (any, error), defaultHead taskLaunchHead, pullRead *runReportPullRead,
 ) (any, []model.Event, error) {
-	ctx := write.request.Context()
+	ctx := r.Context()
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer tx.Rollback(ctx)
-	write.tx, write.pullRead = tx, pullRead
-	target, writer := write.runReportTarget, write.writer
+	write := runReportWrite{runReportTarget: target, request: r, tx: tx, writer: writer, defaultHead: defaultHead, pullRead: pullRead}
 	teamProject, teamIssue, err := taskRunAuthority(ctx, tx, target.issue, target.run)
 	if err != nil {
 		return nil, nil, err
@@ -1039,7 +1038,10 @@ func (s *server) acceptRunReport(write *runReportWrite) (any, error) {
 		if !input.Facts.SameAs(receipt.Facts) {
 			return write.keepRefusal(launch.Number, errorf(apicode.RunReportConflict, "this submission already holds different report facts"))
 		}
-		answer := originalRunReportAnswer(receipt)
+		answer, err := originalRunReportAnswer(ctx, write.tx, receipt)
+		if err != nil {
+			return nil, err
+		}
 		return answer, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID, Answer: &answer})
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -1225,11 +1227,31 @@ func (s *server) retainAssignedSideReview(write *runReportWrite, launch workflow
 	return true, receipt, bindRequestKeyRecovery(ctx, write.tx, runReportRecovery{Receipt: receipt.ID, Answer: &receipt})
 }
 
-func originalRunReportAnswer(receipt report.Receipt) report.Receipt {
-	if receipt.Status != report.Historical {
-		receipt.Status, receipt.Reason = report.Accepted, ""
+func originalRunReportAnswer(ctx context.Context, tx pgx.Tx, receipt report.Receipt) (report.Receipt, error) {
+	var stored []byte
+	err := tx.QueryRow(ctx, `
+		select original_reply from workflow_run_report_acceptances
+		where receipt_id = $1
+		order by (convert_from(original_reply, 'UTF8')::jsonb->>'status' = 'accepted') desc nulls last
+		limit 1
+	`, receipt.ID).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if receipt.Status != report.Historical {
+			receipt.Status, receipt.Reason = report.Accepted, ""
+		}
+		return receipt, nil
 	}
-	return receipt
+	if err != nil {
+		return report.Receipt{}, fmt.Errorf("read the original report answer: %w", err)
+	}
+	if len(stored) == 0 {
+		return report.Receipt{}, errors.New("the receipt has no original report answer")
+	}
+	var answer report.Receipt
+	if err := json.Unmarshal(stored, &answer); err != nil {
+		return report.Receipt{}, fmt.Errorf("decode the original report answer: %w", err)
+	}
+	return answer, nil
 }
 
 func checkReportHandoffText(body string) error {

@@ -164,11 +164,16 @@ func TestTaskReviewerReportReplaysImportedReceiptWithoutCommit(t *testing.T) {
 	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, body), importID, planID, 1)
 	replayed := decodeBody[report.Receipt](t, wantStatus(t, "retry the previously accepted review without adding a commit",
 		rig.submit(t, attempt, binding, worker, facts), http.StatusOK))
+	current := decodeBody[report.Receipt](t, wantStatus(t, "read the current disposition of the imported receipt",
+		rig.call(t, http.MethodGet, "/runs/"+attempt+"/reports/"+old.ID, worker, nil), http.StatusOK))
 	workflow := rig.snapshot(t)
-	if replayed.ID != old.ID || replayed.Status != old.Status || replayed.Commit != "" ||
+	if replayed.ID != old.ID || replayed.Status != report.Accepted || !replayed.Facts.SameAs(facts) {
+		t.Fatalf("retry = %+v, want original accepted reply for %s without a commit", replayed, old.ID)
+	}
+	if current.ID != old.ID || current.Status != old.Status || !current.Facts.SameAs(facts) ||
 		len(workflow.Attempts) != 1 || workflow.Attempts[0].Decision != "pass" || workflow.Attempts[0].Report == nil ||
 		workflow.Attempts[0].Report.ID != old.ID {
-		t.Fatalf("retry = %+v, attempts = %+v, want original applied receipt %s without a commit", replayed, workflow.Attempts, old.ID)
+		t.Fatalf("current receipt = %+v, attempts = %+v, want original applied receipt %s without a commit", current, workflow.Attempts, old.ID)
 	}
 }
 
@@ -198,8 +203,9 @@ func TestImportedSideReviewFinishesWithoutDecidingEitherPull(t *testing.T) {
 		PullRequest: &report.ResultPullRequest{Repository: repo, Number: 77}}
 	wantStatus(t, "a worker cannot attach a side review to the original launch", rig.submit(t, attempt, binding, worker, facts), http.StatusBadRequest)
 	submit := func() *report.Receipt {
-		response := rig.call(t, http.MethodPut, "/runs/"+attempt+"/report", rig.daemon,
-			report.Submission{Launch: 1, BindingID: binding, Session: worker.Token, Facts: facts})
+		request := rig.reportRequest(t, attempt, rig.daemon,
+			report.Submission{Launch: 1, BindingID: binding, Session: worker.Token, Facts: facts}, uuid.NewString())
+		response := rig.serve(request)
 		receipt := decodeBody[report.Receipt](t, wantStatus(t, "retain the original review at its assigned pull", response, http.StatusOK))
 		if !receipt.ForLaunch(rig.issue.Key, attempt, 1, worker.Token) || receipt.Status != report.Historical || !receipt.Facts.SameAs(facts) {
 			t.Fatalf("side review receipt = %+v, want the original launch and historical work on #77", receipt)

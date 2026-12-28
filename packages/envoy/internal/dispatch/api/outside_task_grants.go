@@ -2,6 +2,8 @@ package api
 
 import (
 	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 type outsideTaskGrant struct {
@@ -27,6 +29,15 @@ func (s *server) listOutsideTaskGrants(w http.ResponseWriter, r *http.Request) {
 	}
 	if !writer.provesProjectDaemon(project) {
 		s.writeHandlerError(w, r, errReportDaemon)
+		return
+	}
+	_, found, err := projectVisibility(ctx, s.deps.Store.Pool, project)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if !found {
+		writeError(w, r, apicode.ProjectNotFound, "project not found")
 		return
 	}
 	credential := listedCredential(ctx, writer.callerProject)

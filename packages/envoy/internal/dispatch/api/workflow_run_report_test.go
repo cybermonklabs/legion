@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -144,7 +145,7 @@ func loseReportAnswer(t *testing.T, handler http.Handler, signed *http.Request, 
 
 func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	t.Parallel()
-	rig := newLegionStatusRig(t)
+	rig := newLegionStatusRigOn(t, testServerOptions{testHooks: true})
 	issue := rig.issue(t, nil, "", "")
 	daemon := rig.credential(t, legionDaemonToken)
 	const session = "ses-reporting-worker"
@@ -234,11 +235,11 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	start(current, withFields(started, map[string]any{"started_at": stepEnd}))
 	provisional := withFields(report, map[string]any{"launch": 1, "binding_id": firstBinding})
 	requireRefused(t, writeReport(path, provisional, uuid.NewString()), http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
+	binding := map[string]any{"session": session, "start": 2, "binding_id": firstBinding}
+	unmarked := launchPath(current, 1)
+	wantStatus(t, "record the earlier binding without durable report authority",
+		daemon.send(t, http.MethodPut, unmarked, binding), http.StatusOK)
 	t.Run("the current daemon cannot promote an earlier binding", func(t *testing.T) {
-		binding := map[string]any{"session": session, "start": 2, "binding_id": firstBinding}
-		unmarked := launchPath(current, 1)
-		wantStatus(t, "record the earlier binding without durable report authority",
-			daemon.send(t, http.MethodPut, unmarked, binding), http.StatusOK)
 		wantStatus(t, "exactly replay the earlier binding",
 			daemon.send(t, http.MethodPut, unmarked, binding), http.StatusOK)
 		marked := unmarked + durableReportBind
@@ -513,7 +514,6 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	}
 	commentPath := "/api/v1/issues/" + issue + "/comments"
 	commentBody := map[string]any{"body": "An unrelated write under an expired report key"}
-	commentAnswer := make(chan *httptest.ResponseRecorder, 1)
 	t.Run("a live comment key cannot hide the exact report refusal", func(t *testing.T) {
 		release := make(chan struct{})
 		defer close(release)
@@ -525,7 +525,12 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 			return r
 		}
 		comment := commentRequest()
+		commentAnswer := make(chan *httptest.ResponseRecorder, 1)
 		go func() { commentAnswer <- rig.serve(comment) }()
+		t.Cleanup(func() {
+			wantStatus(t, "the unrelated comment used the ordinary expired key",
+				testwait.Receive(t, "the unrelated comment's response", commentAnswer), http.StatusCreated)
+		})
 		testwait.Eventually(t, "the comment to claim the expired key", func() bool {
 			return countRows(t, rig.database, `
 				select count(*) from request_keys
@@ -549,8 +554,6 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 			t.Fatalf("the report retry left %d acceptance events, want one", got)
 		}
 	})
-	wantStatus(t, "the unrelated comment used the ordinary expired key",
-		testwait.Receive(t, "the unrelated comment's response", commentAnswer), http.StatusCreated)
 
 	t.Run("a new comment can reuse an expired key without hiding the exact report acceptance", func(t *testing.T) {
 		commentRequest := func() *http.Request {
@@ -567,13 +570,14 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 			}
 		}
 		commentAnswer := make(chan *httptest.ResponseRecorder, 1)
+		release := make(chan struct{})
+		releaseComment := sync.OnceFunc(func() { close(release) })
+		defer releaseComment()
+		rig.served.slowWrites.Store(http.MethodPost+" "+commentPath,
+			&slowWriteArm{delay: contracts.IdempotencyRunLimit, released: release})
+		comment := commentRequest()
+		go func() { commentAnswer <- rig.serve(comment) }()
 		t.Run("while the comment holds the key", func(t *testing.T) {
-			release := make(chan struct{})
-			defer close(release)
-			rig.served.slowWrites.Store(http.MethodPost+" "+commentPath,
-				&slowWriteArm{delay: contracts.IdempotencyRunLimit, released: release})
-			comment := commentRequest()
-			go func() { commentAnswer <- rig.serve(comment) }()
 			testwait.Eventually(t, "the comment to claim the swept report key", func() bool {
 				return countRows(t, rig.database, `
 					select count(*) from request_keys
@@ -587,6 +591,7 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 			request.Header.Set("Expect", "100-continue")
 			assertAcceptance(t, request)
 		})
+		releaseComment()
 		written := wantStatus(t, "the comment used the swept report key",
 			testwait.Receive(t, "the unrelated comment's response", commentAnswer), http.StatusCreated)
 		assertAcceptance(t, signedRunReport(t, worker, "reporting-worker", path, report, ordinaryKey))
@@ -1129,10 +1134,12 @@ func TestReportDowngradeReturnsStrandedAcceptedReceipts(t *testing.T) {
 				"commit": "0123456789abcdef0123456789abcdef01234567", "body": `{"summary":"Work held by the original session"}`}
 			wantStatus(t, "start the original run", daemon.send(t, http.MethodPut, stepPath, implementerStart(actor)), http.StatusOK)
 			wantStatus(t, "bind the original launch", daemon.send(t, http.MethodPut, launchPath+durableReportBind, binding), http.StatusOK)
-			writeReport := func() *httptest.ResponseRecorder {
-				return rig.serve(signedRunReport(t, worker, "obsolete-report-worker", runPath+"/reports", submission, uuid.NewString()))
+			writeReport := func(key string) *httptest.ResponseRecorder {
+				return rig.serve(signedRunReport(t, worker, "obsolete-report-worker", runPath+"/reports", submission, key))
 			}
-			accepted := decodeBody[report.Receipt](t, wantStatus(t, "accept the original report", writeReport(), http.StatusOK))
+			originalKey := uuid.NewString()
+			original := wantStatus(t, "accept the original report", writeReport(originalKey), http.StatusOK)
+			accepted := decodeBody[report.Receipt](t, original)
 			if !accepted.ForLaunch(issue, run, 1, token.Session) || accepted.Status != report.Accepted {
 				t.Fatalf("the fixture did not accept the exact report: %+v", accepted)
 			}
@@ -1175,11 +1182,21 @@ func TestReportDowngradeReturnsStrandedAcceptedReceipts(t *testing.T) {
 				terminal.HandoffID != accepted.HandoffID || terminal.Body != accepted.Body || terminal.Session != accepted.Session {
 				t.Errorf("expected the original report, returned with its reason, got %+v", terminal)
 			}
-			if replay := decodeBody[report.Receipt](t, wantStatus(t, "replay the original submission", writeReport(), http.StatusOK)); replay.ID != terminal.ID ||
-				replay.Status != terminal.Status || replay.Reason != terminal.Reason || replay.Body != terminal.Body {
-				t.Errorf("replaying the original submission changed the receipt: %+v", replay)
+			freshKey := wantStatus(t, "submit the same facts under a fresh key", writeReport(uuid.NewString()), http.StatusOK)
+			if freshKey.Body.String() != original.Body.String() {
+				t.Errorf("a fresh key changed the accepted answer: %s", freshKey.Body)
 			}
-			wantStatus(t, "replay the original exact binding", daemon.send(t, http.MethodPut, launchPath, binding), http.StatusOK)
+			sameKey := wantStatus(t, "retry with the original acceptance key", writeReport(originalKey), http.StatusOK)
+			if !replayed(sameKey) || sameKey.Body.String() != original.Body.String() {
+				t.Errorf("the original key failed to replay its accepted answer: %s", sameKey.Body)
+			}
+			if current := readExact(); current.ID != terminal.ID || current.Status != terminal.Status ||
+				current.Reason != terminal.Reason || !current.Facts.SameAs(terminal.Facts) {
+				t.Errorf("the retries changed the current returned receipt: %+v", current)
+			}
+			requireRefused(t, daemon.send(t, http.MethodPut, launchPath, binding), http.StatusConflict, "RUN_REPORT_CONFLICT")
+			wantStatus(t, "replay the original exact durable binding",
+				daemon.send(t, http.MethodPut, launchPath+durableReportBind, binding), http.StatusOK)
 		})
 	}
 }

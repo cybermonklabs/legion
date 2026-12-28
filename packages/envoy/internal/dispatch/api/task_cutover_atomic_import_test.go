@@ -225,7 +225,7 @@ func TestReportReplayKeepsItsOriginalAnswerAfterSignedImport(t *testing.T) {
 				"placement": map[string]any{"workspace": "issue", "place_key": "default/change"}}}}},
 	}
 	checkImportReceipt(t, rig.call(t, http.MethodPut, "/workflow/import", rig.daemon, input), importID, planID, 1)
-	readCurrent := func() {
+	readCurrent := func(t *testing.T) {
 		t.Helper()
 		current := decodeBody[report.Receipt](t, wantStatus(t, "read the current exact report",
 			rig.call(t, http.MethodGet, path+"/reports/"+accepted.ID, worker, nil), http.StatusOK))
@@ -233,7 +233,7 @@ func TestReportReplayKeepsItsOriginalAnswerAfterSignedImport(t *testing.T) {
 			t.Fatalf("current exact report = %+v, want the original report now historical", current)
 		}
 	}
-	readCurrent()
+	readCurrent(t)
 	wrongWorker := rig.worker(t, "session-fedcba9876543210")
 	wantStatus(t, "refuse another session before disclosing the saved reply", send(wrongWorker), http.StatusForbidden)
 	removed, err := rig.database.Pool.Exec(t.Context(), `delete from request_keys where idempotency_key = $1`, key)
@@ -244,7 +244,30 @@ func TestReportReplayKeepsItsOriginalAnswerAfterSignedImport(t *testing.T) {
 	if retry.Body.String() != first.Body.String() || retry.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
 		t.Fatalf("replay after signed import = %s, want original accepted answer %s", retry.Body.String(), first.Body.String())
 	}
-	readCurrent()
+	readCurrent(t)
+
+	t.Run("recover the original acceptance under a fresh key", func(t *testing.T) {
+		freshKey := uuid.NewString()
+		request := func(caller tourCaller) *httptest.ResponseRecorder {
+			return rig.serve(rig.reportRequest(t, attempt, caller, submission, freshKey))
+		}
+		wantStatus(t, "refuse a different session on the fresh key", request(wrongWorker), http.StatusForbidden)
+		wantStatus(t, "refuse a different session reading the exact receipt",
+			rig.call(t, http.MethodGet, path+"/reports/"+accepted.ID, wrongWorker, nil), http.StatusForbidden)
+		fresh := wantStatus(t, "recover the acceptance under the fresh key", request(worker), http.StatusOK)
+		if fresh.Body.String() != first.Body.String() || fresh.Header().Get(contracts.IdempotencyKeyHeader) != freshKey {
+			t.Errorf("fresh key after signed import returned %s, want original accepted answer %s", fresh.Body.String(), first.Body.String())
+		}
+		readCurrent(t)
+		if count := countRows(t, rig.database, `select count(*) from workflow_run_reports
+			where issue_key = $1 and run_id = $2`, issue, attempt); count != 1 {
+			t.Errorf("the original and fresh keys left %d receipts, want one", count)
+		}
+		if count := countRows(t, rig.database, `select count(*) from events
+			where issue_key = $1 and type = $2 and payload->>'run' = $3`, issue, report.Event, attempt); count != 1 {
+			t.Errorf("the original and fresh keys left %d acceptance events, want one", count)
+		}
+	})
 
 	if _, err := rig.database.Pool.Exec(t.Context(), `
 		create table test_report_acceptance_after_claim (like workflow_run_report_acceptances);

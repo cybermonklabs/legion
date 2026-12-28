@@ -72,11 +72,16 @@ type tourMissing struct {
 	Param string
 	Value string
 	Code  apicode.Code
+	As    func(*testing.T, *routeTour, string) tourCaller
 }
 
-func (missing tourMissing) naming(route apiRoute, request tourRequest) tourRequest {
+func (missing tourMissing) naming(t *testing.T, tour *routeTour, route apiRoute, request tourRequest) tourRequest {
+	t.Helper()
 	request.Path = maps.Clone(request.Path)
 	request.Path[missing.Param] = missing.Value
+	if missing.As != nil {
+		request.As = missing.As(t, tour, missing.Value)
+	}
 	if body, ok := request.Body.(map[string]any); ok && judgesItsWriterByBody(route.Caller.Kind) && missing.Param == "key" {
 		body = maps.Clone(body)
 		body["actor"] = map[string]any{"kind": "session", "id": legionDaemonSessionOf(missing.Value)}
@@ -284,7 +289,7 @@ func TestV2RouteTour(t *testing.T) {
 						t.Fatalf("names {%s} of %s, which names no object Dispatch stores: it keeps today's answer (ruling A)",
 							missing.Param, route.Pattern)
 					}
-					request = missing.naming(route, request)
+					request = missing.naming(t, tour, route, request)
 					response := tour.send(t, route, request, "")
 					if route.ProjectScopedCallers {
 						existing := maps.Clone(request.Path)

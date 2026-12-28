@@ -162,7 +162,7 @@ func (f taskSettlementFixture) confirmRevision(t *testing.T, attempt string, wor
 	t.Helper()
 	binding := uuid.NewString()
 	wantStatus(t, "confirm the task with a revision and no pull request",
-		f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon, report.Binding{
+		f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon, report.Binding{
 			TeamRun: f.team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding,
 			Repository: settlementRepo, Revision: head, ReadinessRevision: f.launchRevision(t, attempt),
 		}), http.StatusOK)
@@ -177,7 +177,7 @@ func TestHistoricalTesterWithoutATestedHeadKeepsNoOtherHeadsPass(t *testing.T) {
 	attempt := f.take(t, "test", f.team)
 	worker := f.worker(t, "session-headless-tester")
 	binding := uuid.NewString()
-	wantStatus(t, "confirm the issue workspace without inventing a tested head", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", f.daemon,
+	wantStatus(t, "confirm the issue workspace without inventing a tested head", f.call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+durableReportBind, f.daemon,
 		map[string]any{"team_run": f.team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
 			"repository": settlementRepo, "readiness_revision": f.launchRevision(t, attempt)}), http.StatusOK)
 	var head string
