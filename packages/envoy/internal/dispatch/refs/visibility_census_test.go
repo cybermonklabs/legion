@@ -262,7 +262,7 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 				index+1, read.call, statementTests, statementMarks, statement)
 		}
 		for _, kind := range markedKinds(statement) {
-			if kind == "every kind" || kind == "the row's own kind" {
+			if kind == "every kind" || kind == "the row's own kind" || kind == "the kinds a scope reads" {
 				continue
 			}
 			if !slices.Contains(declared, kind) {

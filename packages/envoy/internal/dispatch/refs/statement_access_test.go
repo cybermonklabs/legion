@@ -267,7 +267,7 @@ var ruleProbedTables = []string{
 
 var ruleAliases = []string{
 	"source_document", "source_block", "source_component", "source_result", "source_item",
-	"owner_issue", "owner_document", "source_node", "clause_issue", "message_node", "hidden_node",
+	"owner_document", "source_node", "clause_issue", "message_node", "hidden_node",
 }
 
 var ownRowRuleAliases = []string{"source_node", "message_node"}
@@ -297,6 +297,10 @@ func requireRuleReadsKeyed(tb testing.TB, keys *explaintest.IndexKeys, name stri
 		case node.Relation != "graph_nodes":
 		case alias == "hidden_node" && node.Index != "graph_nodes_hidden":
 			faults = append(faults, read+": the reserved-rows predicate reads other than graph_nodes_hidden")
+		case alias == listedStoredNodeAlias:
+			if node.Index != storedUnlikeAbsentIndex || !condNamesID.MatchString(node.IndexCond) {
+				faults = append(faults, read+" under `"+node.IndexCond+"`: a loader reads its list's stored rows other than by (kind, id) of "+storedUnlikeAbsentIndex)
+			}
 		case alias != "hidden_node" && node.Index != "graph_nodes_pkey":
 			faults = append(faults, read+": reads other than graph_nodes' primary key")
 		case slices.Contains(ownRowRuleAliases, alias) && !(condNamesKind.MatchString(node.IndexCond) && condNamesID.MatchString(node.IndexCond)):
@@ -338,12 +342,115 @@ func unkeyedRead(tb testing.TB, keys *explaintest.IndexKeys, node explaintest.No
 	return ""
 }
 
+func TestAnItemsRuleReadsItsProjectFromItsIssuesKeyWithNoReadOfTheIssue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	argument := access.VisibilityArgument(model.Viewer{Person: "bob", Open: true, Sees: []string{"PUB"}, AnyPrivate: true})
+	for _, item := range []ItemKind{ItemAsk, ItemComment, ItemMessage} {
+		for _, kind := range []string{string(item), item.BlockKind()} {
+			statement := explaintest.Statement{
+				SQL:  "select " + nodeRegistry[kind].access("$1::text", false, func() string { return "$2" }),
+				Args: []any{accessPublicComment, argument},
+			}
+			for _, mode := range explaintest.PlanCacheModes {
+				plan := explaintest.ExplainAfter(t, ctx, database.Pool, nil, statement, mode, "json")
+				for _, node := range explaintest.Nodes(t, plan) {
+					if node.Relation == "issues" {
+						t.Errorf("the %s rule under %s reads issues once for each %s it holds to a reader\n%s", kind, mode, kind, explaintest.Outline(t, plan))
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestTheLinksInStatementLooksACitingDocumentUpOnce(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedStatementAccess(t, ctx, database.Pool)
+	const issue = "PUB-2"
+	seedInOneTransaction(t, ctx, database.Pool, "citing documents", []struct{ what, statement string }{
+		{"cite PUB-2 from a document of PUB and one of PRIV", `insert into refs (from_kind, from_id, to_kind, to_id, kind)
+			select 'artifact', id::text, 'issue', '` + issue + `', 'mentions' from artifacts where ref_key in ('PUB-1/open', 'PRIV-1/secret')`},
+	})
+	if _, in := closureStatementLines(t, ctx, database.Pool, accessOutsider, issue); len(in) != 1 || !strings.Contains(in[0], "PUB-1/open") {
+		t.Fatalf("the documents that cite %s are answered to bob as %q, want PUB-1/open alone", issue, in)
+	}
+	argument, err := readerAccess(accessOutsider)
+	if err != nil {
+		t.Fatalf("bind bob's access: %v", err)
+	}
+	statement := explaintest.Statement{SQL: ClosureTag + heldLinksInQuery(), Args: append(closureArgs(issue, accessOutsider), argument)}
+	for _, mode := range explaintest.PlanCacheModes {
+		plan := explaintest.ExplainAfter(t, ctx, database.Pool, nil, statement, mode, "json")
+		for _, node := range explaintest.Nodes(t, plan) {
+			if planAlias(node) == "source_document" && node.Loops > 0 {
+				t.Errorf("under %s the rule looks a citing document up again, %v times\n%s", mode, node.Loops, explaintest.Outline(t, plan))
+			}
+		}
+	}
+}
+
+func TestALoaderHoldsARowToItsRuleWithNoSecondReadOfIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedNodeAccess(t, ctx, database.Pool)
+	kinds := []string{"issue", "artifact", "block"}
+	for _, item := range itemKinds {
+		kinds = append(kinds, string(item), item.BlockKind())
+	}
+	covered := map[string]bool{}
+	for _, kindCase := range nodeAccessCases() {
+		if !slices.Contains(kinds, kindCase.kind) {
+			continue
+		}
+		covered[kindCase.kind] = true
+		var rows []edgeRow
+		for _, id := range slices.Concat(kindCase.hidden, kindCase.readable) {
+			rows = append(rows, edgeRow{otherKind: kindCase.kind, otherID: id})
+		}
+		recorder := &statementRecorder{Queryer: database.Pool}
+		if _, err := resolveNodes(ctx, recorder, kindCase.outsider, kindCase.byRefKey, allScopes, rows); err != nil {
+			t.Fatalf("resolve the %s nodes for %s: %v", kindCase.kind, kindCase.outsider.ID, err)
+		}
+		held := 0
+		for _, sent := range recorder.statements {
+			if !strings.Contains(sent.sql, access.Marker) {
+				continue
+			}
+			held++
+			for _, mode := range explaintest.PlanCacheModes {
+				plan := explaintest.ExplainAfter(t, ctx, database.Pool, nil, explaintest.Statement{SQL: sent.sql, Args: sent.args}, mode, "json")
+				for _, node := range explaintest.Nodes(t, plan) {
+					if slices.Contains([]string{"source_document", "source_block", "source_item", "clause_issue"}, planAlias(node)) {
+						t.Errorf("the %s loader under %s reads %s again as %s to hold a row to its rule\n%s",
+							kindCase.kind, mode, node.Relation, node.Alias, explaintest.Outline(t, plan))
+					}
+				}
+			}
+		}
+		if held == 0 {
+			t.Errorf("the %s loader (by ref_key: %t) sends no statement that binds its rule", kindCase.kind, kindCase.byRefKey)
+		}
+	}
+	for _, kind := range kinds {
+		if !covered[kind] {
+			t.Errorf("the table holds no case of the kind %s", kind)
+		}
+	}
+}
+
 // TestTheHeldReferencesStatementsReadEachRuleByItsKey reads the plan of every statement a held
 // read sends - the edge statement of each arm, both closure statements and each loader's (the block
 // loader's at batches below and above blockNodesKeptPlan) - under both plan cache modes, with
 // sequential and bitmap scans off, so a read no index can key shows as a sequential scan or an index
 // scan under no condition. The reasoning loader's part_of walk reads graph_tuples by an index's key
-// too.
+// too. The issue, artifact, ask, comment and message loaders read the stored rows of their list
+// through graph_nodes_unlike_absent, which holds every row of those kinds that is not live or not
+// project-visible, so a node it lacks is live and reserved for nobody.
 func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 	t.Parallel()
 	ctx := WithResultNodes(context.Background())
@@ -467,6 +574,8 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 			"a probe of artifacts by its key from a read of every row"},
 		{"the store node rule probed by its id alone", "source_node.kind = '", "source_node.kind || '' = '",
 			"a probe of a node's own row by (kind, id) from one by its id alone"},
+		{"the store node rule through the loaders' index", "source_node.kind = '", "(source_node.state <> 'live' or source_node.visibility <> 'project') and source_node.kind = '",
+			"a rule's probe of graph_nodes' primary key from one of the index that lacks the live, project-visible rows"},
 		{"the reserved-rows predicate over an expression of visibility", "hidden_node.visibility", "(hidden_node.visibility || '')",
 			"a read of the reserved rows from a read of graph_nodes' primary key"},
 	} {
@@ -478,6 +587,39 @@ func TestTheHeldReferencesStatementsReadEachRuleByItsKey(t *testing.T) {
 			planned := plan(spliced, mode)
 			explaintest.RequireControlFails(t, control.name+" under "+mode, "the control", control.cannotTell, planned,
 				func(tb testing.TB) { requireRuleReadsKeyed(tb, keys, control.name+" under "+mode, planned) })
+		}
+	}
+
+	loaders := held(listedStoredNodeAlias)
+	for _, kind := range []string{"issue", "artifact", "ask", "comment", "message"} {
+		if !slices.ContainsFunc(loaders, func(statement explaintest.Statement) bool {
+			return strings.Contains(statement.SQL, listedStoredNodeAlias+".kind = '"+kind+"'")
+		}) {
+			t.Errorf("no held statement of the %s loader reads %s", kind, listedStoredNodeAlias)
+		}
+	}
+	for index, statement := range loaders {
+		for _, control := range []struct {
+			name  string
+			parts [][2]string
+		}{
+			{"with no condition on (kind, id)", [][2]string{{".kind = '", ".kind || '' = '"}, {".id = any(", ".id || '' = any("}}},
+			{"by kind alone", [][2]string{{".id = any(", ".id || '' = any("}}},
+		} {
+			sql := statement.SQL
+			for _, part := range control.parts {
+				from := listedStoredNodeAlias + part[0]
+				if strings.Count(sql, from) != 1 {
+					t.Fatalf("loader statement %d holds %q %d times, not once: %s", index+1, from, strings.Count(sql, from), statementHead(sql))
+				}
+				sql = strings.Replace(sql, from, listedStoredNodeAlias+part[1], 1)
+			}
+			for _, mode := range explaintest.PlanCacheModes {
+				name := fmt.Sprintf("loader statement %d reading its stored rows %s under %s", index+1, control.name, mode)
+				planned := plan(explaintest.Statement{SQL: sql, Args: statement.Args}, mode)
+				explaintest.RequireControlFails(t, name, "the control", "a read of the list's stored rows by (kind, id) from one of every row of the index", planned,
+					func(tb testing.TB) { requireRuleReadsKeyed(tb, keys, name, planned) })
+			}
 		}
 	}
 
