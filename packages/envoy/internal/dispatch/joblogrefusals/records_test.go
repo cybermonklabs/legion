@@ -1,0 +1,244 @@
+package joblogrefusals
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// recordsOf answers Scan's records for lines, one a line, each as "class credential request
+// identity".
+func recordsOf(t *testing.T, lines ...string) ([]string, error) {
+	t.Helper()
+	records, err := Scan(strings.NewReader(strings.Join(lines, "\n") + "\n"))
+	shown := make([]string, 0, len(records))
+	for _, r := range records {
+		shown = append(shown, fmt.Sprintf("%s %s %s %s", r.Class, r.Credential, r.Request, r.Identity))
+	}
+	return shown, err
+}
+
+// stamped puts the time GitHub writes before each line of a log, one tenth of a second apart from
+// at, before each line.
+func stamped(at string, lines ...string) []string {
+	out := make([]string, len(lines))
+	for i, line := range lines {
+		out[i] = fmt.Sprintf("2026-12-28T%s.%07dZ %s", at, i, line)
+	}
+	return out
+}
+
+// One refused answer is one record whatever prints of it the log holds, and its class is decided
+// once from all of them: a script's copy of its mark, GitHub's words for it and the mark the mark
+// step prints name the same request and are one record, under the mark's class (the mark read the
+// answer's headers; the log holds none). A mark of a class this reader does not know yields to the
+// class GitHub's words give. A copy that names no request is joined with GitHub's words by the
+// words it carries (words=) and with its file mark by its answer number (answer=), so two answers
+// with the same words are two records. An error an action prints and the annotation that repeats
+// it are one record. Mutant m-R1 (copies joined with GitHub's words by class, the scanner before
+// this change): the first case counts primary and secondary, or loses one; fails.
+func TestOneRefusedAnswerIsOneRecordWhateverItsPrints(t *testing.T) {
+	const id = "1D2C:3B4A:5E6F:7A8B:9C0D"
+	const forbidden = "gh: Forbidden (HTTP 403)"
+	primaryWords := "gh: API rate limit exceeded for installation ID 7. If you reach out to GitHub Support for help, please include the request ID " +
+		id + " and timestamp 2026-12-28 03:00:01 UTC. (HTTP 403)"
+	read := runStep("bash .github/scripts/read-runs.sh")
+	for _, c := range []struct {
+		name        string
+		step, marks []string
+		want        []string
+	}{{
+		name:  "a copy of a secondary mark, GitHub's primary words of the same request, and its file mark",
+		step:  stamped("03:00:01", "github-rate-refusal class=secondary credential=installation:7 request="+id, primaryWords),
+		marks: stamped("03:00:09", "github-rate-refusal class=secondary credential=installation:7 request="+id),
+		want:  []string{"secondary installation:7 " + id + " request"},
+	}, {
+		name:  "a legacy graphql mark naming the request, and GitHub's words",
+		step:  stamped("03:00:01", "github-rate-refusal class=graphql credential=installation:7 request="+id, primaryWords),
+		marks: stamped("03:00:09", "github-rate-refusal class=graphql credential=installation:7 request="+id),
+		want:  []string{"primary installation:7 " + id + " request"},
+	}, {
+		name:  "a copy that names no request, joined by its words and its answer",
+		step:  stamped("03:00:01", "github-rate-refusal class=secondary credential=installation:7 answer=1 words="+forbidden, forbidden),
+		marks: stamped("03:00:09", "github-rate-refusal class=secondary credential=installation:7 answer=1 words="+forbidden),
+		want:  []string{"secondary installation:7  mark"},
+	}, {
+		name: "two answers with the same words",
+		step: stamped("03:00:01",
+			"github-rate-refusal class=secondary credential=installation:7 answer=1 words="+forbidden, forbidden,
+			"github-rate-refusal class=secondary credential=installation:7 answer=2 words="+forbidden, forbidden),
+		marks: stamped("03:00:09",
+			"github-rate-refusal class=secondary credential=installation:7 answer=1 words="+forbidden,
+			"github-rate-refusal class=secondary credential=installation:7 answer=2 words="+forbidden),
+		want: []string{"secondary installation:7  mark", "secondary installation:7  mark"},
+	}, {
+		name: "an action's error and the annotation that repeats it",
+		step: stamped("03:00:01", "HttpError: API rate limit exceeded for installation ID 7.", "    at /home/runner/work/_actions/x/dist/index.js:1:1",
+			"##[error]API rate limit exceeded for installation ID 7."),
+		want: []string{"primary installation:7  echo"},
+	}} {
+		t.Run(c.name, func(t *testing.T) {
+			lines := slices.Concat(read, c.step)
+			if c.marks != nil {
+				lines = slices.Concat(lines, markStep, c.marks)
+			}
+			got, err := recordsOf(t, lines...)
+			if err != nil {
+				t.Fatalf("Scan answered %v", err)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("records %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// A refusal GitHub's words name is a record whatever happened to the marks: a copy whose mark the
+// mark step does not print, a mark step that found no marks file, a copy in a job whose mark step
+// never ran, and a script's loss token each leave the records the log holds and answer
+// ErrMarksLost beside them, so the census reads the job as unknown, never as clean. Mutant m-R2
+// (a copy's raw words dropped where the mark step ran and its mark is missing, the restore rule
+// before this change): the first and second cases lose the primary record; fails.
+func TestARecognizedRefusalSurvivesLostMarks(t *testing.T) {
+	const words = "gh: API rate limit exceeded for installation ID 7. (HTTP 403)"
+	read := runStep("bash .github/scripts/read-runs.sh")
+	for _, c := range []struct {
+		name        string
+		step, marks []string
+		markStep    bool
+		want        []string
+	}{{
+		name:     "the mark step prints another mark, not this copy's",
+		step:     stamped("03:00:01", "github-rate-refusal class=primary credential=installation:7 answer=1 words="+words, words),
+		markStep: true,
+		marks:    stamped("03:00:09", "github-rate-refusal class=secondary credential=app-key:deploy-app answer=2"),
+		want:     []string{"primary installation:7  mark", "secondary app-key:deploy-app  mark"},
+	}, {
+		name:     "a legacy copy whose mark the mark step does not print",
+		step:     stamped("03:00:01", "github-rate-refusal class=primary credential=installation:7", words),
+		markStep: true,
+		marks:    stamped("03:00:09", "github-rate-refusal class=secondary credential=app-key:deploy-app"),
+		want:     []string{"primary installation:7  none", "primary installation:7  line", "secondary app-key:deploy-app  none"},
+	}, {
+		name:     "the mark step found no marks file",
+		step:     stamped("03:00:01", "github-rate-refusal class=primary credential=installation:7 answer=1 words="+words, words),
+		markStep: true,
+		marks: stamped("03:00:09", "cat: /home/runner/work/_temp/github-rate-refusals: No such file or directory",
+			"##[error]Process completed with exit code 1."),
+		want: []string{"primary installation:7  mark"},
+	}, {
+		name: "no mark step ran",
+		step: stamped("03:00:01", "github-rate-refusal class=primary credential=installation:7 answer=1 words="+words, words),
+		want: []string{"primary installation:7  mark"},
+	}, {
+		name: "a script's loss token",
+		step: stamped("03:00:01", "gh: Forbidden (HTTP 403)", "github-rate-refusal lost=env answer=1"),
+		want: []string{"unclassified unknown  line"},
+	}} {
+		t.Run(c.name, func(t *testing.T) {
+			lines := slices.Concat(read, c.step)
+			if c.markStep {
+				lines = slices.Concat(lines, markStep, c.marks)
+			}
+			got, err := recordsOf(t, lines...)
+			if !errors.Is(err, ErrMarksLost) {
+				t.Errorf("Scan answered %v, want ErrMarksLost", err)
+			}
+			if !slices.Equal(got, c.want) {
+				t.Errorf("records %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// refusalCase is one row of testdata/refusal-cases.tsv, the one table of what is a refusal and of
+// which class: the line a log shows of an answer and its class there (log_class), and the class
+// .github/scripts/gh-read.sh marks for that status, those headers and that message
+// (producer_class). "none" is no refusal; "skip" a line no gh-read.sh answer prints; "-" a field
+// the answer does not have. A line's "\n" separates the lines of one print (curl -i).
+type refusalCase struct {
+	name, status, remaining, retryAfter, message, line, logClass, producerClass string
+}
+
+func refusalCases(t *testing.T) []refusalCase {
+	t.Helper()
+	file, err := os.Open("testdata/refusal-cases.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	var cases []refusalCase
+	lines := bufio.NewScanner(file)
+	for n := 1; lines.Scan(); n++ {
+		fields := strings.Split(lines.Text(), "\t")
+		if len(fields) != 8 {
+			t.Fatalf("testdata/refusal-cases.tsv:%d has %d fields, want 8", n, len(fields))
+		}
+		if n == 1 {
+			continue
+		}
+		cases = append(cases, refusalCase{fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6], fields[7]})
+	}
+	if err := lines.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) == 0 {
+		t.Fatal("testdata/refusal-cases.tsv holds no case")
+	}
+	return cases
+}
+
+// Each row of the case file scans, as the only refusal-like line of a failed job's step, to the
+// record its log_class names, or to none. The order of the one rule: a documented message that is
+// no rate limit's decides no refusal whatever else the line holds; a status other than 403 or 429
+// decides none; remaining 0 decides primary and Retry-After secondary where the log shows them;
+// then the words; a 403, a 429, "Too Many Requests" or RATE_LIMITED that names no limit is
+// unclassified, never clean. Mutants: m-R3a (no unclassified default: "gh: Forbidden (HTTP 403)"
+// scans to no record; fails); m-R3b (the permission sentence read after the words: the row that
+// quotes rate words scans primary; fails).
+func TestEachCaseFileRowScansToItsClass(t *testing.T) {
+	for _, c := range refusalCases(t) {
+		t.Run(c.name, func(t *testing.T) {
+			lines := runStep("bash .github/scripts/publish.sh")
+			lines = append(lines, stamped("03:00:01", strings.Split(c.line, `\n`)...)...)
+			lines = append(lines, "2026-12-28T03:00:02.0000000Z ##[error]Process completed with exit code 1.")
+			got, err := recordsOf(t, lines...)
+			if err != nil {
+				t.Fatalf("Scan answered %v", err)
+			}
+			var classes []string
+			for _, record := range got {
+				classes = append(classes, strings.Fields(record)[0])
+			}
+			want := []string{c.logClass}
+			if c.logClass == "none" {
+				want = nil
+			}
+			if !slices.Equal(classes, want) {
+				t.Errorf("%q scans to the classes %q (records %q), want %q", c.line, classes, got, want)
+			}
+		})
+	}
+}
+
+// A mark that names no request, no answer and no words cannot be joined with GitHub's words for the
+// same answer, so the two count apart; the mark's record is marked identity none, which the census
+// counts apart as the possible over-count. Its copy and its file mark are one record (the same
+// line, the i-th copy with the i-th mark), and no mark is lost. Mutant: identity not set (the
+// census cannot tell the over-count; fails).
+func TestAMarkWithNoIdentityIsARecordTheCensusCountsApart(t *testing.T) {
+	const words = "gh: API rate limit exceeded for installation ID 7. (HTTP 403)"
+	got, err := recordsOf(t, slices.Concat(runStep("bash .github/scripts/read-runs.sh"),
+		stamped("03:00:01", "github-rate-refusal class=primary credential=installation:7", words),
+		markStep, stamped("03:00:09", "github-rate-refusal class=primary credential=installation:7"))...)
+	if err != nil {
+		t.Fatalf("Scan answered %v, want no loss", err)
+	}
+	if want := []string{"primary installation:7  none", "primary installation:7  line"}; !slices.Equal(got, want) {
+		t.Errorf("records %q, want %q", got, want)
+	}
+}

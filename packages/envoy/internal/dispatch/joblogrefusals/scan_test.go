@@ -14,7 +14,7 @@ func TestScanCountsAnActionsTokensRefusalsAsOnePrimaryFinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer log.Close()
-	findings, err := Scan(log)
+	findings, err := scanFindings(log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestClassifyCountsOnlyTheShapesAClientPrintsARefusalIn(t *testing.T) {
 // scanLines answers Scan's findings for lines, one a line.
 func scanLines(t *testing.T, lines ...string) []Finding {
 	t.Helper()
-	findings, err := Scan(strings.NewReader(strings.Join(lines, "\n") + "\n"))
+	findings, err := scanFindings(strings.NewReader(strings.Join(lines, "\n") + "\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +406,7 @@ func TestScanSkipsTheScriptOfARunStepsHeaderAndCountsAScriptsOwnGroup(t *testing
 		"2026-12-20T21:49:41.0000000Z ##[endgroup]",
 		"2026-12-20T21:49:42.0000000Z fatal: unable to access 'https://github.com/a/b/': The requested URL returned error: 429",
 	}, "\n")
-	findings, err := Scan(strings.NewReader(log))
+	findings, err := scanFindings(strings.NewReader(log))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,7 +426,7 @@ func TestScanSkipsBazelsTestOutput(t *testing.T) {
 		"2026-12-22T10:00:00.3000000Z " + strings.Repeat("=", 80),
 		"2026-12-22T10:00:01.0000000Z gh: API rate limit exceeded for installation ID 4. (HTTP 403)",
 	}, "\n")
-	findings, err := Scan(strings.NewReader(log))
+	findings, err := scanFindings(strings.NewReader(log))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,7 +438,7 @@ func TestScanSkipsBazelsTestOutput(t *testing.T) {
 
 func TestScanJudgesALineLongerThanItsBufferByItsStartAndReadsTheNextLine(t *testing.T) {
 	long := "HttpError: API rate limit exceeded for installation ID 5. " + strings.Repeat("y", 3*scanBuffer)
-	findings, err := Scan(strings.NewReader(long + "\ngh: You have exceeded a secondary rate limit. (HTTP 403)\n"))
+	findings, err := scanFindings(strings.NewReader(long + "\ngh: You have exceeded a secondary rate limit. (HTTP 403)\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +456,7 @@ func TestScanAnswersEachClassAndCredentialInItsOrder(t *testing.T) {
 		"gh: API rate limit exceeded for installation ID 3. (HTTP 403)",
 		"gh: API rate limit exceeded for installation. (HTTP 403)",
 	}, "\n")
-	findings, err := Scan(strings.NewReader(log))
+	findings, err := scanFindings(strings.NewReader(log))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -671,7 +671,7 @@ func TestScanAnswersMarksLost(t *testing.T) {
 			"2026-12-28T03:00:02.0000000Z cat: /tmp/github-rate-refusals: No such file or directory",
 		}), false},
 	} {
-		findings, err := Scan(strings.NewReader(strings.Join(c.lines, "\n") + "\n"))
+		findings, err := scanFindings(strings.NewReader(strings.Join(c.lines, "\n") + "\n"))
 		if lost := errors.Is(err, ErrMarksLost); lost != c.lost || err != nil && !lost {
 			t.Errorf("%s: Scan answered the error %v, want marks lost %v", c.name, err, c.lost)
 		}

@@ -67,6 +67,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 // The classes of a refusal. Unclassified is a refusal whose words name no limit, which leaves that
@@ -573,12 +574,35 @@ func (s *scanner) classify(text []byte, inMarkStep bool) (hit, bool) {
 	return s.tick()
 }
 
-// Scan reads log to its end and answers its findings, one a class and credential, in the order of
-// Primary, Secondary, GitTransport and Unclassified, and within a class in the order each credential
-// first counted. A line longer than 64 KiB is judged by its first 64 KiB. It answers the findings
-// of what it read with any error of the read, or, where it read the log whole and the log shows the
-// job lost marks, with ErrMarksLost.
-func Scan(log io.Reader) ([]Finding, error) {
+// Record is one refused answer a log holds (red skeleton: the findings of scanFindings, one record
+// a line, with no identity, request or time).
+type Record struct {
+	Class      string
+	Credential string
+	Request    string
+	Identity   string
+	RefusedAt  time.Time
+	Line       int
+}
+
+// Scan answers the records of log (red skeleton over scanFindings).
+func Scan(log io.Reader) ([]Record, error) {
+	findings, err := scanFindings(log)
+	var records []Record
+	for _, f := range findings {
+		for range f.Lines {
+			records = append(records, Record{Class: f.Class, Credential: f.Credential})
+		}
+	}
+	return records, err
+}
+
+// scanFindings reads log to its end and answers its findings, one a class and credential, in the
+// order of Primary, Secondary, GitTransport and Unclassified, and within a class in the order each
+// credential first counted. A line longer than 64 KiB is judged by its first 64 KiB. It answers the
+// findings of what it read with any error of the read, or, where it read the log whole and the log
+// shows the job lost marks, with ErrMarksLost.
+func scanFindings(log io.Reader) ([]Finding, error) {
 	s := &scanner{found: tally{found: map[findingKey]*Finding{}}, answers: map[string]*answer{}}
 	s.at.reset()
 	var header []hit

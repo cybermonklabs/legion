@@ -2,6 +2,7 @@ package cievents
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -117,5 +118,86 @@ func TestAFailedJobOrOneThatRanTheRefusalMarkIsOwedOneReadOfItsLog(t *testing.T)
 	}
 	if got := owedJobs(t, pool); !maps.Equal(got, map[int64]int64{7102: 8102, 7107: 8107, 7108: 8108}) {
 		t.Fatalf("after a second delivery of job 7101 the unread jobs are %v, want 7102, 7107 and 7108", got)
+	}
+}
+
+// receiptJob is a completed job whose steps are a set-up step that ran, then each named step with
+// its conclusion.
+func receiptJob(t *testing.T, id int64, conclusion string, delivery uint64, steps ...[2]string) Message {
+	t.Helper()
+	ran := []map[string]any{{"name": "Set up job", "conclusion": "success"}}
+	for _, step := range steps {
+		ran = append(ran, map[string]any{"name": step[0], "conclusion": step[1]})
+	}
+	return completedJobDelivery(t, id, conclusion, ran, delivery)
+}
+
+// A job's refusal receipt, the last step's name as GitHub expanded it ("github-rate-refusals <n>
+// whole|lost", or "github-rate-refusals unknown" where the count was not taken), read from the
+// delivery with no GitHub call, decides which logs are downloaded: a failed job always; any job
+// whose receipt counts a refusal, says lost or says unknown; no other passing or cancelled job. A job
+// cancelled after a step ran with no receipt (a job past its timeout arrives cancelled) is owed an
+// unread line with no download. A receipt GitHub did not expand, or a receipt step that did not run,
+// is no receipt. Each row carries the receipt and the job's start and end. Mutants: m-R6a (the
+// receipt not read: job 7303 not owed; fails); m-R6b (a cancelled job with no receipt downloaded:
+// job 7307 download true; fails); m-R6c ("0 whole" suppressing a failed job: 7302 not owed; fails).
+func TestAJobsReceiptDecidesWhetherItsLogIsDownloaded(t *testing.T) {
+	t.Parallel()
+	pool, _ := testPool(t)
+	const unexpanded = "github-rate-refusals ${{ steps.github-rate-refusals.outputs.receipt || 'unknown' }}"
+	ran := func(name string) [2]string { return [2]string{name, "success"} }
+	work := [2]string{"Run the tests", "cancelled"}
+	applyOwed(t, pool,
+		receiptJob(t, 7301, "failure", 1),
+		receiptJob(t, 7302, "failure", 2, ran("github-rate-refusals 0 whole")),
+		receiptJob(t, 7303, "success", 3, ran("github-rate-refusals 2 whole")),
+		receiptJob(t, 7304, "success", 4, ran("github-rate-refusals 0 lost")),
+		receiptJob(t, 7305, "success", 5, ran("github-rate-refusals 0 whole")),
+		receiptJob(t, 7306, "success", 6),
+		receiptJob(t, 7307, "cancelled", 7, work),
+		receiptJob(t, 7308, "cancelled", 8, work, ran("github-rate-refusals 1 whole")),
+		receiptJob(t, 7309, "cancelled", 9, work, ran("github-rate-refusals 0 whole")),
+		receiptJob(t, 7310, "cancelled", 10, work, ran("github-rate-refusals unknown")),
+		receiptJob(t, 7311, "success", 11, ran(unexpanded)),
+		receiptJob(t, 7312, "cancelled", 12, work, [2]string{unexpanded, ""}),
+		completedJobDelivery(t, 7313, "cancelled", []map[string]any{{"name": "Set up job", "conclusion": "skipped"}}, 13),
+		receiptJob(t, 7314, "success", 14, [2]string{"github-rate-refusals 3 whole", "skipped"}),
+		receiptJob(t, 7315, "timed_out", 15, ran("github-rate-refusals 0 whole")))
+	rows, err := pool.Query(t.Context(), `select job_id, download, coalesce(receipt, ''), job_started_at, job_completed_at
+		from ci_job_logs_owed where repo = $1`, testRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	got := map[int64]string{}
+	for rows.Next() {
+		var job int64
+		var download bool
+		var receipt string
+		var started, completed time.Time
+		if err := rows.Scan(&job, &download, &receipt, &started, &completed); err != nil {
+			t.Fatal(err)
+		}
+		if !started.Equal(stamp(1)) || !completed.Equal(stamp(2)) {
+			t.Errorf("job %d's row carries the times %s and %s, want the job's %s and %s", job, started, completed, stamp(1), stamp(2))
+		}
+		got[job] = fmt.Sprintf("%v %s", download, receipt)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	want := map[int64]string{
+		7301: "true ",
+		7302: "true 0 whole",
+		7303: "true 2 whole",
+		7304: "true 0 lost",
+		7307: "false ",
+		7308: "true 1 whole",
+		7310: "true unknown",
+		7312: "false ",
+		7315: "true 0 whole",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("owed rows %v, want %v", got, want)
 	}
 }

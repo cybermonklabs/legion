@@ -23,7 +23,9 @@ go_test(
     timeout = "short",
     srcs = [
         "main_test.go",
+        "queue_test.go",
         "reader_test.go",
+        "records_test.go",
         "scan_test.go",
     ],
     data = glob(["testdata/**"]),
@@ -31,8 +33,10 @@ go_test(
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/metrics",
     ],
 )

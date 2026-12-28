@@ -95,7 +95,17 @@ type Reader struct {
 	Log    *slog.Logger
 	Reads  *metrics.Counter
 	Quota  Quota
+	// Now is the reader's clock (red skeleton: unused).
+	Now func() time.Time
 }
+
+// Red skeleton: the names the round 9 tests use, with no behavior yet.
+const (
+	HourlyCap       = 1000
+	Lease           = 10 * time.Minute
+	ResultNoReceipt = "no_receipt"
+	QueueMsg        = "github_job_log_queue"
+)
 
 // ReadsCounter is the count of owed logs by their result, on registry, each result's series declared
 // at zero, so a reader of the series tells a reader that read no log from one that runs no reader.
@@ -247,7 +257,7 @@ func (r *Reader) scan(ctx context.Context, token, owner, repo string, jobID int6
 	var lost error
 	body, status, header, err := r.GitHub.JobLog(ctx, token, owner, repo, jobID, LogLimit, func(log io.Reader) error {
 		var scanErr error
-		findings, scanErr = Scan(log)
+		findings, scanErr = scanFindings(log)
 		if errors.Is(scanErr, ErrMarksLost) {
 			lost, scanErr = scanErr, nil
 		}
