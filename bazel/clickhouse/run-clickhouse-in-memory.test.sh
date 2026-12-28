@@ -42,21 +42,26 @@ cat >"$work/bin/stat" <<'SH'
 if [[ ${*: -1} == "$ON_DISK" ]]; then
   echo ext2/ext3
 elif [[ $* == *%a* ]]; then
-  echo "25600 ${FREE_BLOCKS:-25600} 4096"
+  read -r free <"$FREE_BLOCKS"
+  [[ ! -e $FREE_BLOCKS.slow ]] || sleep 0.5
+  echo "25600 $free 4096"
 else
   PATH=${PATH#*:} exec stat "$@"
 fi
 SH
 chmod +x "$work/launcher" "$work/bin/stat"
 
-start() {
+launch() {
   local name=$1 mib=$2 own=${3:-$work/$1/tmp}
   mkdir -p -- "$work/$name/tmp"
-  env PATH="$work/bin:$PATH" ON_DISK="$work/$name/tmp" WHERE="$work/$name/where" CLICKHOUSE_SHM="$shm" \
+  env PATH="$work/bin:$PATH" FREE_BLOCKS="$work/free-blocks" ON_DISK="$work/$name/tmp" WHERE="$work/$name/where" CLICKHOUSE_SHM="$shm" \
     CLICKHOUSE_SHM_MIB="$mib" CLICKHOUSE_LAUNCHER=launcher RUNFILES_DIR="$work" TEST_TMPDIR="$own" \
     "$launcher" 2>"$work/$name/stderr" &
   launched=$!
   launchers+=("$launched")
+}
+await() {
+  local name=$1
   until [[ -e $work/$name/where ]]; do
     if ! kill -0 "$launched" 2>/dev/null; then
       cat -- "$work/$name/stderr" >&2
@@ -66,14 +71,21 @@ start() {
   done
   read -r inner server directory <"$work/$name/where"
 }
+start() {
+  launch "$@"
+  await "$1"
+}
 absent() { [[ ! -e $1 ]] && echo true || echo false; }
 present() { [[ -e $1/data ]] && echo true || echo false; }
 
+echo 25600 >"$work/free-blocks"
 start no-room 101
 check "without room for it, the server keeps its files in the test's directory" "$(is "$directory" "$work/no-room/tmp")"
 check "and one line says why" "$(is "$(grep -c 'using disk: ' "$work/no-room/stderr")" 1)"
 
-FREE_BLOCKS=0 start full 1
+echo 0 >"$work/free-blocks"
+start full 1
+echo 25600 >"$work/free-blocks"
 check "memory that others have filled is no room" "$(is "$directory" "$work/full/tmp")"
 
 start own-memory 1 "$shm/own-memory"
@@ -92,6 +104,27 @@ check "the room of the servers that run is taken, used or not" "$(is "$directory
 kill -TERM "$most_launcher"
 wait "$most_launcher" || true
 check "a stopped server's files are gone" "$(absent "$most")"
+
+touch "$work/free-blocks.slow"
+launch together-1 60
+launch together-2 60
+await together-1
+together=$directory
+await together-2
+rm "$work/free-blocks.slow"
+in_memory=0
+for directory in "$together" "$directory"; do
+  [[ $directory != "$shm"/* ]] || in_memory=$((in_memory + 1))
+done
+check "of two servers that start together and do not both fit, one gets the room" "$(is "$in_memory" 1)"
+
+start filled 1
+echo 0 >"$work/free-blocks"
+kill -TERM "$launched"
+wait "$launched" || true
+echo 25600 >"$work/free-blocks"
+check "a server that ends with the memory full says so" "$(contains "$(cat "$work/filled/stderr")" "ClickHouse: $shm is full")"
+check "and one that ends with room left does not" "$(is "$(grep -c 'is full' "$work/most/stderr")" 0)"
 
 start killed-server 1
 kill -KILL "$server"

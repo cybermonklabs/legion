@@ -68,11 +68,13 @@ A ClickHouse service that restores a state keeps its server's files in a private
 `clickhouse_ci_wait_volume` and `clickhouse_github_use_volume` stay on the disk: their stores grow to 195 MiB and 82 MiB.
 `bazel/clickhouse/BUILD.bazel` gives each of these services the room that its server may fill: 24 MiB, 48 MiB for `clickhouse_migrated` and `clickhouse_volume_migrated`, and 256 MiB for `clickhouse_volume_timeline`.
 A server gets that room where `/dev/shm` can hold it beside the room of every such server that already runs there, used or not.
+The launchers count and take the room under one lock, so of two that start together only one can take the last of it.
 Otherwise the launcher logs why in one line and uses the test's disk directory, where only the settings that turn syncs off protect the test from a busy disk.
 Where `TEST_TMPDIR` is in memory already, as on GitHub Actions, the files stay there.
 Both routes use the same replicated fixture and table settings.
 The single-server services set Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.
 Put a test on such a service only where its server's directory stays under the room: past it, a small `/dev/shm` can run full, and the test fails with "No space left on device".
+Where `/dev/shm` is full when a server ends, the launcher says so in the test's log.
 These files are memory, so the target's `resources:memory` tag has to cover the room beside the server's own limit.
 The health check follows the test directory's restore marker to the memory-backed data directory.
 An earlier marker cannot authorize a new restore; after falling back to disk, the launcher removes the old memory-backed marker link.

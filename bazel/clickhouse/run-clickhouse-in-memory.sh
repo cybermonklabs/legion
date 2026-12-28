@@ -8,9 +8,17 @@ shm=${CLICKHOUSE_SHM:-/dev/shm}
 servers="$shm/legion-clickhouse-$UID"
 memory=
 reason=
+total=
+free=
+
+measure() {
+  local blocks free_blocks block_size
+  read -r blocks free_blocks block_size < <(stat -f -c '%b %a %S' -- "$shm")
+  total=$((blocks * block_size / 1048576)) free=$((free_blocks * block_size / 1048576))
+}
 
 take_memory() {
-  local entry gate lock taken=0 blocks free_blocks block_size total free
+  local entry gate lock taken=0
   if [[ $(stat -f -c %T -- "$shm" 2>/dev/null) != tmpfs ]]; then
     reason="$shm is not tmpfs"
     return
@@ -29,8 +37,7 @@ take_memory() {
     fi
     exec {lock}<&-
   done
-  read -r blocks free_blocks block_size < <(stat -f -c '%b %a %S' -- "$shm")
-  total=$((blocks * block_size / 1048576)) free=$((free_blocks * block_size / 1048576))
+  measure
   if ((taken + room > total || room > free)); then
     reason="$shm has $free of $total MiB free, its servers may use $taken MiB, and this one needs $room MiB"
   elif memory=$(mktemp -d "$servers/$room.XXXXXXXX" 2>/dev/null); then
@@ -40,6 +47,16 @@ take_memory() {
     reason="cannot create a private directory in $servers"
   fi
   exec {gate}<&-
+}
+
+finish() {
+  [[ -n $memory ]] || return 0
+  measure
+  if ((free < 4)); then
+    printf 'ClickHouse: %s is full: %d of %d MiB free, and this server used %s of its %d MiB; a statement that found no space failed for that\n' \
+      "$shm" "$free" "$total" "$(du -sm -- "$memory" 2>/dev/null | cut -f1)" "$room" >&2
+  fi
+  rm -rf -- "$memory"
 }
 
 stop() {
@@ -54,7 +71,7 @@ stop() {
 if [[ $(stat -f -c %T -- "${TEST_TMPDIR:?}") == tmpfs ]]; then
   exec "$launcher"
 fi
-trap '[[ -z $memory ]] || rm -rf -- "$memory"' EXIT
+trap finish EXIT
 trap 'stop 129' HUP
 trap 'stop 130' INT
 trap 'stop 143' TERM
