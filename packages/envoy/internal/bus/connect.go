@@ -328,6 +328,20 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 
 const connectTimeout = 5 * time.Second
 
+func withHandshakeDeadline(dial func(ctx context.Context, network, address string) (net.Conn, error), timeout time.Duration) func(ctx context.Context, network, address string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		conn, err := dial(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		if err := conn.SetDeadline(time.Now().Add(timeout)); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return conn, nil
+	}
+}
+
 const (
 	connectTries     = 10
 	connectRetryWait = time.Second
@@ -357,6 +371,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			}
 		}
 		attemptDialer := dialer
+		handshakeTimeout := next.Timeout
 		if deadline, ok := ctx.Deadline(); ok {
 			remaining := time.Until(deadline)
 			if remaining <= 0 {
@@ -373,7 +388,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		if attemptDialer != nil {
 			dial = attemptDialer.DialContext
 		}
-		next.CustomDialer = newSeverableDialer(dial)
+		next.CustomDialer = newSeverableDialer(withHandshakeDeadline(dial, handshakeTimeout))
 		next.SkipHostLookup = true
 		type connectionResult struct {
 			conn *nats.Conn

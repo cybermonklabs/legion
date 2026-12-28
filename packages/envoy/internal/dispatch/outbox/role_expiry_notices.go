@@ -28,7 +28,13 @@ import (
 
 // KeptExpiryNoticeReader reads the listeners' expiry notices (bus.KeptExpiredSubject) from the
 // stream: the first one it holds at or after sequence, whose absence is an error matching
-// natsgo.ErrMsgNotFound. envoybus.KeptExpiries, Envoy's public reader, is what cmd/dispatch passes.
+// natsgo.ErrMsgNotFound. While it has no connection it answers natsgo.ErrDisconnected at once.
+// envoybus.KeptExpiries, Envoy's public reader, is what cmd/dispatch passes: it reads on a
+// connection of its own, so a loss of that one alone leaves the publisher hold where it is. Nor is
+// that loss, or a read with no answer within its bound, a failure of the pass, which would make the
+// outbox scan again each retry.BaseDelay: the cursor stays, and the first scan or tick of
+// keptExpiryReadEvery reads from it once the reader is back and its rest is over. With this reader or
+// Deps.KeptLanes nil, the pass reads no notice.
 type KeptExpiryNoticeReader interface {
 	Next(ctx context.Context, sequence uint64) (envoybus.KeptExpiryEvent, error)
 }
@@ -56,6 +62,13 @@ func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed
 	for range batchSize {
 		notice, err := deps.KeptExpiryNotices.Next(ctx, after+1)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			return false, false
+		}
+		silent := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+		if silent {
+			slog.Warn("dispatch outbox: a read of the expiry notices had no answer in time; they wait at the cursor", "after", after, "error", err)
+		}
+		if silent || errors.Is(err, natsgo.ErrDisconnected) {
 			return false, false
 		}
 		if err != nil {
@@ -211,8 +224,6 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 				}
 				if !held {
 					refusal = fmt.Errorf("the store holds no delivery of the %s %s to role %s", post.Kind, post.ID, notice.Role)
-				} else if err := markKeptExpiry(ctx, tx, stored.DeliveryID); err != nil {
-					return nil, err
 				}
 				appended = receipts
 			case bus.KeptCopyOutbox:
@@ -224,15 +235,16 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 					refusal = fmt.Errorf("event %d was never routed to role %s", eventID, notice.Role)
 					break
 				}
-				if err := markKeptExpiry(ctx, tx, stored.DeliveryID); err != nil {
-					return nil, err
-				}
 				if appended, err = oneEvent(recordExpiry(ctx, deps, tx, eventID, notice, eventType == model.ControllerFeedEventType)); err != nil {
 					return nil, err
 				}
 			}
 		}
-		if refusal != nil {
+		if refusal == nil {
+			if err := markKeptExpiry(ctx, tx, stored.DeliveryID); err != nil {
+				return nil, err
+			}
+		} else {
 			slog.Error("dispatch outbox: an expiry notice names no copy this outbox answers for on a role; it is passed over",
 				"sequence", stored.Sequence, "subject", stored.Subject, "event_id", notice.EventID, "role", notice.Role,
 				"copy_sequence", notice.Sequence, "error", refusal)
@@ -258,7 +270,7 @@ func markKeptExpiry(ctx context.Context, tx pgx.Tx, deliveryID string) error {
 	_, err := tx.Exec(ctx, `
 		insert into outbox_role_expiry_deliveries (delivery_key, delivery_id) values ($1, $2)
 		on conflict (delivery_key) do nothing
-	`, key[:], deliveryID)
+	`, key[:], []byte(deliveryID))
 	return err
 }
 
