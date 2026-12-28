@@ -26,6 +26,8 @@ type Runs struct {
 		} `json:"roles"`
 		AnswerAfter    seconds            `json:"answer_after"`
 		Slow           map[string]seconds `json:"slow"`
+		ArrivesAfter   map[string]seconds `json:"arrives_after"`
+		TakenInAfter   map[string]seconds `json:"taken_in_after"`
 		PageLooksAt    int                `json:"page_looks_at"`
 		PushAgainEvery seconds            `json:"push_again_every"`
 		LiveFor        seconds            `json:"live_for"`
@@ -54,6 +56,7 @@ type Step struct {
 	Do       string   `json:"do"`
 	Role     string   `json:"role"`
 	Messages []string `json:"messages"`
+	Count    int      `json:"count"`
 	Every    seconds  `json:"every"`
 	For      seconds  `json:"for"`
 	Rights   string   `json:"rights"`
@@ -76,13 +79,18 @@ type At struct {
 
 func (a At) String() string { return a.Call + ", " + a.Fault.Name }
 
-// Run is one run of the list.
+// Run is one run of the list. Stuck names the calls that get no answer for the whole run, such as
+// "claim a", or is empty.
 type Run struct {
 	Script Script
 	Faults []At
+	Stuck  string
 }
 
 func (r Run) String() string {
+	if r.Stuck != "" {
+		return r.Script.Name + "/" + r.Stuck + ", never answered"
+	}
 	if len(r.Faults) == 0 {
 		return r.Script.Name + "/as it stands"
 	}
@@ -134,6 +142,23 @@ func (r Runs) Single() []Run {
 	return out
 }
 
+// StuckRuns is each script once for each kind of call and role in its Hit, with no answer to any of
+// these calls. A push is left out, since it has no answer.
+func (r Runs) StuckRuns() []Run {
+	var out []Run
+	for _, s := range r.Scripts {
+		seen := map[string]bool{"end": true}
+		for _, call := range s.Hit {
+			kind := call[:strings.LastIndex(call, " ")]
+			if !seen[kind] && !strings.HasPrefix(kind, "push") {
+				seen[kind] = true
+				out = append(out, Run{Script: s, Stuck: kind})
+			}
+		}
+	}
+	return out
+}
+
 // MixedRuns is the fixed list of runs with several faults. Both libraries pick by the same rule, so
 // run i is one run in both.
 func (r Runs) MixedRuns() []Run {
@@ -145,7 +170,10 @@ func (r Runs) MixedRuns() []Run {
 		}
 		run := Run{Script: r.Scripts[pick(0, len(r.Scripts))]}
 		for j := range r.Mixed.Faults {
-			call := run.Script.Hit[pick(2*j+1, len(run.Script.Hit))]
+			left := slices.DeleteFunc(slices.Clone(run.Script.Hit), func(call string) bool {
+				return slices.ContainsFunc(run.Faults, func(a At) bool { return a.Call == call })
+			})
+			call := left[pick(2*j+1, len(left))]
 			faults := r.faultsAt(call)
 			run.Faults = append(run.Faults, At{call, faults[pick(2*j+2, len(faults))]})
 		}

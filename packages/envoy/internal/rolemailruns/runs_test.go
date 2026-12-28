@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/rolemailruns"
 )
@@ -28,7 +29,7 @@ func TestEachScriptAsItStands(t *testing.T) {
 	runs := read(t)
 	for _, s := range runs.Scripts {
 		t.Run(s.Name, func(t *testing.T) {
-			out := rolemailruns.Play(t, runs, rolemailruns.Run{Script: s}, start(os.Getenv("BREAKS")))
+			out := rolemailruns.Play(t, runs, rolemailruns.Run{Script: s}, 20*time.Second, start(os.Getenv("BREAKS")))
 			if len(out.Broken) > 0 || os.Getenv("LOG") != "" {
 				t.Log("\n" + strings.Join(out.Log, "\n"))
 			}
@@ -42,7 +43,10 @@ func TestEachScriptAsItStands(t *testing.T) {
 func TestTheFaultRuns(t *testing.T) {
 	runs := read(t)
 	list := runs.Single()
-	if os.Getenv("MIXED") != "" {
+	switch os.Getenv("MIXED") {
+	case "stuck":
+		list = runs.StuckRuns()
+	case "1":
 		list = runs.MixedRuns()
 	}
 	only, broken := os.Getenv("ONLY"), os.Getenv("BREAKS")
@@ -52,7 +56,7 @@ func TestTheFaultRuns(t *testing.T) {
 		}
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			t.Parallel()
-			out := rolemailruns.Play(t, runs, r, start(broken))
+			out := rolemailruns.Play(t, runs, r, 20*time.Second, start(broken))
 			if os.Getenv("LOG") != "" {
 				t.Log("\n" + strings.Join(out.Log, "\n"))
 			}

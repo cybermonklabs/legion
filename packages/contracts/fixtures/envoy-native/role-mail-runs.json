@@ -1,5 +1,5 @@
 {
-  "description": "Fault runs for role mail, for the runner that each client library has. A runner plays each script on a model of the role service: once as it stands, and once for each call in `hit` with each fault whose `on` names that kind of call. The clock is the test's. Then come the mixed runs. A run is judged from outside alone: what the host is called with, what goes out, and what is left in the mailbox. A failure names its script, call and fault. A run whose call never goes out fails too. A call is named by its kind, its role and its number, repeats counted: `claim a 2` is the second claim that goes out for role a, `host a 1` the first message or gap that the host gets for it, `push a 1` its first push. Times are in seconds.",
+  "description": "Fault runs for role mail, for the runner that each client library has. A runner plays them on its own model of the role service and of the host, on a clock that the test moves. The single runs are each script as it stands, and once for each call in its `hit` with each fault whose `on` names that kind of call. The stuck runs are each script once for each kind of call and role in its `hit`, `push` and `end` left out: no call of that kind and role is answered in the whole run, and for `host` the oldest open call never ends. Then come the mixed runs. A run is judged from outside alone: what the host is called with, what goes out, and what is left in the mailbox. A failure names its script, call and fault. A run whose call never goes out fails too. A call is named by its kind, its role and its number, counted when it starts and with repeats: `claim a 2` is the second claim that goes out for role a, `host a 3` the third message or gap that starts for its host, `push a 1` its first push, and `heartbeat 2` has no role. Times are in seconds, each a whole number of milliseconds. Of two events of one instant the one that was asked for first comes first. The runner fixes the library's random source, so that a run repeats; no call in `hit` depends on what is drawn. `host` of a script is what the host answers in the run as it stands, in order, `b6-b9 handled` for four messages in a row. It proves the model before the model judges a library. It is left out where the place of a gap in a page, which is not fixed, would change it.",
   "world": {
     "roles": {
       "a": {
@@ -26,15 +26,37 @@
       "narrow": "sees neither role b nor a hidden message"
     },
     "messages": {
-      "plain": "the host handles it after 1 second",
-      "put_off": "the host says `not now` twice, each after 1 second, and then handles it",
-      "long": "the host needs 40 seconds, and then has handled it",
+      "plain": "the host handles it; it needs 1 second",
+      "long": "the host handles it; it needs 40 seconds",
+      "put_off": "the host needs 1 second and puts it off, twice, and then handles it",
+      "off_late": "the host needs 6.2 seconds and puts it off, once, and then handles it",
+      "fails": "the call fails after 1 second, whatever is open before it, twice, and then the host handles it",
       "refused": "the host refuses it for good, and says so again if it gets it again",
       "broken": "its format is known and it does not parse: the library refuses it",
       "newer": "its format is higher than the library knows: it stays",
       "hidden": "plain, and the rights `narrow` do not see it"
     },
-    "gap": "the host puts each new gap off once, and then saves it"
+    "gap": "the host needs 1 second and puts each new gap off, once, and then saves it",
+    "taken_in_after": {
+      "a": 0.2,
+      "b": 1.5
+    },
+    "arrives_after": {
+      "b": 0.3
+    },
+    "text": {
+      "answer_after": "from a request to its answer, half on the way to the service",
+      "slow": "the answer to these calls takes longer by this",
+      "page_looks_at": "how many messages one page looks at, those that it leaves out counted",
+      "push_again_every": "while mail waits or a gap is younger than 300 seconds the holder is pushed again",
+      "live_for": "a process counts as live for so long after its last heartbeat or, if it has sent `end`, no longer",
+      "restart_after": "after a crash the next process starts",
+      "reconnect_after": "after a break the connection stands again",
+      "arrives_after": "from the start of a call to the moment at which the host has it",
+      "taken_in_after": "from the host's answer to the moment at which the library takes it in, and gives the number of `not now`s back"
+    },
+    "host": "The host works in steps for each role. A step begins with the oldest open call, takes the time of that one's message, and ends with an answer to each call that is open then, in stored order. From the first that it puts off, it puts off each later one. Until it has the number back it shows nothing that comes later. A call that carries a lower number than the last one that it has back it puts off at once. When it is told that a role is not held any more, it puts off every open call of that role. A message that it has recorded as handled it answers `handled before`, also in a later process.",
+    "service": "Leases, epochs and pages by the contract's calls. `read` names the lease to the session that holds it, also under rights that do not see the role. A push names the role and its epoch, and goes to the connection and rights of the last claim that the holder made."
   },
   "steps": {
     "start": "a process of the session starts, the first one under the rights `full`; its host wants both roles, and later those that it still wants",
@@ -49,7 +71,11 @@
     "rights": "the session goes on under these rights, on a new connection",
     "break": "the connection breaks",
     "new_session": "the same process goes on in a new session, while its last session still counts as live",
-    "stop": "the program ends in order; its host answers what is open"
+    "stop": "the program ends in order; its host answers what is open",
+    "try_take": "another live session claims the role softly, which must be refused while the host takes the role for held",
+    "take_own": "another process of the same session claims the role, and counts as live",
+    "end_own": "that process ends in order",
+    "open": "nothing happens; in a run without a fault the host has `count` calls of the role open now"
   },
   "scripts": [
     {
@@ -63,13 +89,16 @@
         },
         { "at": 0, "do": "store", "role": "b", "messages": ["plain", "refused", "plain"] },
         { "at": 1, "do": "start" },
+        { "at": 20, "do": "store", "role": "b", "messages": ["long"] },
         {
-          "at": 20,
+          "at": 20.1,
           "do": "store",
           "role": "b",
-          "messages": ["plain", "plain", "plain", "plain", "plain", "plain", "plain", "plain"],
+          "messages": ["plain"],
+          "count": 18,
           "every": 0.02
-        }
+        },
+        { "at": 50, "do": "open", "role": "b", "count": 16 }
       ],
       "hit": [
         "claim a 1",
@@ -91,7 +120,11 @@
         "push b 8",
         "heartbeat 1",
         "heartbeat 2"
-      ]
+      ],
+      "host": {
+        "a": "a1 handled, a2 not now, a5 not now, a2 not now, a5 not now, a2 handled, a5 handled",
+        "b": "b1 handled, b2 never, b3-b22 handled"
+      }
     },
     {
       "name": "the leases are lost",
@@ -118,7 +151,8 @@
         "host b 4",
         "push a 1",
         "heartbeat 2"
-      ]
+      ],
+      "host": { "a": "a1-a3 handled", "b": "b1 handled, b2 not now, b2 not now, b2-b4 handled" }
     },
     {
       "name": "the holder changes",
@@ -164,7 +198,8 @@
         "read b 2",
         "claim b 4",
         "catchup b 5"
-      ]
+      ],
+      "host": { "a": "a1-a5 handled", "b": "b3 handled" }
     },
     {
       "name": "the host gives a role up",
@@ -176,8 +211,8 @@
         { "at": 30, "do": "store", "role": "a", "messages": ["long", "plain"] },
         { "at": 33, "do": "host_hand_back", "role": "a" },
         { "at": 35, "do": "host_claim", "role": "a" },
-        { "at": 118.5, "do": "store", "role": "b", "messages": ["plain"] },
-        { "at": 119.8, "do": "host_release", "role": "b" },
+        { "at": 118.5, "do": "store", "role": "b", "messages": ["plain", "plain"] },
+        { "at": 119.2, "do": "host_release", "role": "b" },
         { "at": 122, "do": "lose_leases" },
         { "at": 125, "do": "host_claim", "role": "b" },
         { "at": 125.05, "do": "host_release", "role": "b" }
@@ -198,7 +233,8 @@
         "host a 6",
         "host b 1",
         "push b 1"
-      ]
+      ],
+      "host": { "a": "a1-a2 not now, a1-a2 not now, a1-a4 handled", "b": "b1-b2 handled" }
     },
     {
       "name": "gaps",
@@ -211,7 +247,8 @@
         { "at": 7, "do": "store", "role": "a", "messages": ["plain"] },
         { "at": 42.5, "do": "gap", "role": "a" },
         { "at": 43, "do": "store", "role": "a", "messages": ["plain"] },
-        { "at": 44, "do": "break" }
+        { "at": 44, "do": "break" },
+        { "at": 60, "do": "store", "role": "b", "messages": ["plain"] }
       ],
       "hit": [
         "catchup a 2",
@@ -241,6 +278,7 @@
         { "at": 3, "do": "rights", "rights": "narrow" },
         { "at": 3.03, "do": "rights", "rights": "other" },
         { "at": 100, "do": "store", "role": "a", "messages": ["plain"] },
+        { "at": 250, "do": "try_take", "role": "b" },
         { "at": 300, "do": "store", "role": "a", "messages": ["plain"] }
       ],
       "hit": [
@@ -257,8 +295,13 @@
         "host b 2",
         "push a 1",
         "heartbeat 2",
-        "heartbeat 3"
-      ]
+        "heartbeat 3",
+        "read b 1"
+      ],
+      "host": {
+        "a": "a1 handled, a2-a4 not now, a2-a4 not now, a2-a6 handled",
+        "b": "b1-b2 handled"
+      }
     },
     {
       "name": "the rights shrink",
@@ -280,8 +323,11 @@
         "host a 1",
         "host b 1",
         "push a 1",
-        "heartbeat 2"
-      ]
+        "heartbeat 2",
+        "read b 1",
+        "read b 2"
+      ],
+      "host": { "a": "a1-a4 handled, a7 handled", "b": "b1-b2 not now" }
     },
     {
       "name": "a new session",
@@ -305,7 +351,8 @@
         "host a 2",
         "host a 3",
         "push b 1"
-      ]
+      ],
+      "host": { "a": "a1-a3 handled", "b": "b1-b2 handled" }
     },
     {
       "name": "the program ends",
@@ -334,7 +381,115 @@
         "host b 2",
         "host b 3",
         "host a 7"
-      ]
+      ],
+      "host": {
+        "a": "a1 handled, a2-a3 not now, a2-a3 not now, a2-a5 handled, a4-a5 handled before",
+        "b": "b1-b4 handled"
+      }
+    },
+    {
+      "name": "the host puts off",
+      "steps": [
+        {
+          "at": 0,
+          "do": "store",
+          "role": "a",
+          "messages": ["off_late", "plain", "fails", "plain"]
+        },
+        {
+          "at": 0,
+          "do": "store",
+          "role": "b",
+          "messages": ["off_late", "plain", "fails", "plain"]
+        },
+        { "at": 1, "do": "start" },
+        { "at": 40, "do": "store", "role": "b", "messages": ["long", "put_off"] },
+        { "at": 40, "do": "store", "role": "b", "messages": ["plain"], "count": 16 },
+        { "at": 100, "do": "store", "role": "b", "messages": ["fails"] },
+        { "at": 101.25, "do": "store", "role": "b", "messages": ["plain"] },
+        { "at": 130, "do": "store", "role": "a", "messages": ["long", "plain"] },
+        { "at": 132, "do": "store", "role": "a", "messages": ["plain"] },
+        { "at": 132.06, "do": "take", "role": "a" },
+        { "at": 134, "do": "let_go", "role": "a" },
+        { "at": 136, "do": "host_release", "role": "a" },
+        { "at": 137, "do": "host_claim", "role": "a" },
+        { "at": 140, "do": "store", "role": "a", "messages": ["plain"] },
+        { "at": 200, "do": "store", "role": "a", "messages": ["long", "fails"] },
+        { "at": 203, "do": "open", "role": "a", "count": 1 },
+        { "at": 206.9, "do": "open", "role": "a", "count": 2 }
+      ],
+      "hit": [
+        "claim b 1",
+        "claim a 2",
+        "catchup b 1",
+        "catchup b 2",
+        "catchup b 5",
+        "catchup a 3",
+        "receipt a 1",
+        "receipt b 1",
+        "receipt b 5",
+        "receipt b 6",
+        "read a 1",
+        "host a 1",
+        "host b 3",
+        "host b 5",
+        "host b 7",
+        "host b 16",
+        "push b 3",
+        "heartbeat 2"
+      ],
+      "host": {
+        "a": "a3-a4 not now, a1-a4 not now, a3-a4 not now, a1-a4 handled, a5-a6 not now, a8 handled, a10 not now, a10 not now, a9-a10 handled",
+        "b": "b3-b4 not now, b1-b4 not now, b3-b4 not now, b1-b5 handled, b6-b21 not now, b6-b21 not now, b6-b24 handled"
+      }
+    },
+    {
+      "name": "a gap alone",
+      "steps": [
+        { "at": 1, "do": "start" },
+        { "at": 5, "do": "gap", "role": "a" },
+        { "at": 100, "do": "gap", "role": "b" },
+        { "at": 100.5, "do": "break" }
+      ],
+      "hit": [
+        "claim a 1",
+        "catchup a 1",
+        "catchup a 2",
+        "catchup b 1",
+        "catchup b 2",
+        "host a 1",
+        "host a 2",
+        "host b 1",
+        "push a 1",
+        "push b 1",
+        "heartbeat 2"
+      ],
+      "host": { "a": "gap not now, gap handled", "b": "gap not now, gap handled" }
+    },
+    {
+      "name": "another process of the session",
+      "steps": [
+        { "at": 0, "do": "store", "role": "a", "messages": ["plain", "plain"] },
+        { "at": 1, "do": "start" },
+        { "at": 10, "do": "store", "role": "a", "messages": ["plain"] },
+        { "at": 10.06, "do": "take_own", "role": "a" },
+        { "at": 40, "do": "end_own" },
+        { "at": 60, "do": "store", "role": "b", "messages": ["plain"] }
+      ],
+      "hit": [
+        "claim a 1",
+        "catchup a 1",
+        "catchup a 3",
+        "read a 1",
+        "claim a 2",
+        "claim a 3",
+        "receipt a 1",
+        "receipt a 3",
+        "host a 1",
+        "host a 3",
+        "push a 1"
+      ],
+      "host": { "a": "a1-a3 handled", "b": "b1 handled" }
     }
   ],
   "faults": [
@@ -346,7 +501,7 @@
     {
       "name": "request_late",
       "on": ["claim", "read", "catchup", "receipt", "refuse", "release", "heartbeat", "end"],
-      "after": 240,
+      "after": 30,
       "text": "the request arrives after `after` seconds"
     },
     {
@@ -406,21 +561,37 @@
       "name": "crash_after_record",
       "on": ["host"],
       "text": "the process ends once the host has its record, before it answers"
+    },
+    {
+      "name": "host_fails",
+      "on": ["host"],
+      "text": "after 1 second the host's call fails, whatever is open before it, and the host says `not now` for it and for each later one that is open"
+    },
+    {
+      "name": "host_not_given",
+      "on": ["host"],
+      "text": "the call that gives the host the message or gap fails at once, and the host has nothing"
     }
   ],
   "mixed": {
     "runs": 300,
     "faults": 3,
-    "text": "Run i, counted from 0, takes script p(0), and for j = 0, 1, 2 the call p(2j+1) of its `hit` with the fault p(2j+2) of those that are for this kind of call, in the order of this file. p(k) is the first four bytes of SHA-256 of the text `i.k`, read as a big-endian number, modulo the length of the list. A call that is not reached is no failure here."
+    "text": "Run i, counted from 0, takes script p(0). For j = 0, 1, 2 it takes the call p(2j+1) of those in `hit` that it has not taken yet, in the order of this file, with the fault p(2j+2) of those that are for this kind of call. p(k) is the first four bytes of SHA-256 of the text `i.k`, read as a big-endian number, modulo the length of the list. Where two faults are for one call, since one of them lasts for several, the one taken first holds. A call that is not reached is no failure here."
   },
   "quiet_for": 540,
   "statements": {
     "no loss": "The service ends a message only after the host has recorded it as handled, or has refused it, or after the library has refused a broken one. A newer one is never ended.",
-    "order": "The host gets a message only after it has answered for each earlier one that it may get, except one that a page left out. No message comes back while its receipt or refusal has no answer. In one process, a gap that the host has saved does not come again.",
-    "epoch": "The host gets nothing of a role after the word that the role is not held, and nothing that was read before the present hold. Nothing goes out for an epoch that was answered `superseded`. The host is not told of a loss while the service has its session and process as the holder.",
-    "one at a time": "For each role at most one claim, release or read of the holder is open, at most one read of its mail in one hold, and at most one message or gap is with the host.",
-    "no spin": "The same request goes out at most three times within one second, and none goes again before the time that the service named.",
-    "only what it may get": "No broken message reaches the host, no newer one, and none that the present rights do not see.",
-    "at the end": "When nothing has happened for `quiet_for` seconds: the library and the lease agree on who holds each role. A role that the host wants, that the rights allow and that no other session holds is held; its mailbox is empty but for newer messages and those that the rights do not see; and its last gap is saved. A role that the host does not want, or may not have, is not held."
+    "order": "The calls of the host start in stored order, except for one that a page left out, and none starts beside an open call for the same message or gap. The first call that carries a new number starts 5 seconds after the last answer for the message that was put off or a later one, once no later one is open. No message comes back while its receipt or refusal has no answer. In one process a gap that the host has saved does not come again.",
+    "the number": "A call carries how many `not now`s of the role the library had taken in when it started, and the library gives that count back for each. The host never shows a message past one that it has put off.",
+    "only a new read": "The host gets only what a page has brought in the present hold, connection and rights, and what it has put off from before them comes by a page read after that.",
+    "epoch": "The host gets nothing of a role that it was not told is held. Nothing goes out for an epoch that the answer to its newest try called superseded, and within 5.5 seconds of that the host is told. It is not told of a loss while the service has its session and process as the holder, or another process of its session. A claim by force takes a role only from a holder that was there when the host asked.",
+    "one at a time": "For each role at most one claim, release or read of the holder is open, and at most one read of its mail in one hold.",
+    "the limits": "At most 16 messages and gaps of a role are with the host at one time.",
+    "no spin": "The same request goes again only after 0.4 seconds, or for a cause since it last went: a new connection, new rights, a push, a new hold, a page, a message that ended, and for a claim a heartbeat or the host's word alone. None goes again before the time that the service named for that kind of call, role and message.",
+    "only what it may get": "No broken message reaches the host, no newer one, and none that the present rights do not see. After a `not_allowed` for the present rights no claim and no read of the mail goes out for the role, unless the host asks.",
+    "only what it has to hear": "The host is told that a role has no answer only after 2 minutes without one.",
+    "heartbeat first": "On each connection a heartbeat goes out before the first claim.",
+    "the end": "After the last heartbeat nothing goes out. At the program's end no role is released that the host wants. A role that the host gives up is released once no call is open and no receipt has no answer, or after the library's own bound.",
+    "at the end": "When nothing has happened for `quiet_for` seconds: a role that the host wants, that the rights allow and that no other session holds is held, and the host was told so; its mailbox is empty but for newer messages and those that the rights do not see; and its last gap is saved. A role that the host does not want, or may not have, is not held. In a stuck run this is asked of the other role alone."
   }
 }

@@ -1,6 +1,7 @@
 package rolemailruns
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -34,6 +35,7 @@ const (
 	ToldLost       Told = "lost"
 	ToldNotAllowed Told = "not allowed"
 	ToldNewer      Told = "a message waits for a newer release"
+	ToldSilent     Told = "no answer"
 )
 
 // Role names a role as every call does.
@@ -104,8 +106,17 @@ type stored struct {
 }
 
 type hostCall struct {
-	what string
-	at   time.Time
+	what    string
+	place   uint64 // orders the role's messages and gaps
+	number  int
+	mood    mood
+	decide  func() Answer
+	answer  func(Answer) int
+	fault   string
+	off     bool
+	failed  bool
+	arrived bool
+	begun   int // which beginning of the role's reading brought it
 }
 
 type going struct {
@@ -120,6 +131,8 @@ type sent struct {
 }
 
 const (
+	silentAfter  = 2 * time.Minute // so long a role has no answer before the host is told
+	gapPushes    = 5 * time.Minute // so long a gap counts as mail that waits
 	otherSession = "01a2a80a-e8ad-7241-9081-1218b905fdad"
 	sessionBase  = "01a2a80a-e8ad-7241-9081-1218b905fe"
 )
@@ -131,6 +144,7 @@ type World struct {
 	data   Runs
 	begin  time.Time
 	run    Run
+	bound  time.Duration
 	client Client
 	log    []string
 	broken []string
@@ -159,25 +173,43 @@ type World struct {
 	hits      map[string]bool
 	lastFault time.Time
 
-	wants    map[string]bool
-	record   map[string]Answer
-	saved    map[string]uint64
-	asked    map[string]int
-	told     map[string]Told
-	toldAt   map[string]time.Time
-	open     map[string]hostCall
-	inWork   map[string]bool
-	holdOpen map[string]sent
-	mailOpen map[string]sent
-	went     map[string]going
-	causes   map[string]int
-	beats    []time.Time
-	beaten   bool // a heartbeat has gone out on this connection
-	notUntil map[string]time.Time
-	dead     map[string]bool
-	savedIn  map[string]string
-	heard    map[string]uint64 // the epoch of the last hold that the library heard of
-	make     Start
+	wants        map[string]bool
+	record       map[string]Answer
+	saved        map[string]uint64
+	asked        map[string]int
+	told         map[string]Told
+	toldAt       map[string]time.Time
+	open         map[string][]*hostCall // the host's row for each role
+	working      map[string]bool        // a step of the host is under way
+	back         map[string]int         // the last number that the host was given back
+	underWay     map[string][]*hostCall // each "not now" that the library has not taken in yet
+	waits        map[string]bool        // the messages that the host has put off and not handled since
+	untaken      map[string]bool        // those of them whose answer the library has not taken in yet
+	furthest     map[string]uint64
+	taken        map[string]int       // how many "not now"s the library has taken in
+	carried      map[string]int       // the highest number that a call has carried
+	lastOff      map[string]time.Time // when the library took in the last answer since then
+	offs         map[string]uint64    // the place of the first that was put off since then
+	begun        map[string]int       // how often rule 9 began the role's reading anew
+	gaveUp       map[string]time.Time // when the host gave the role up
+	inWork       map[string]bool
+	holdOpen     map[string]sent
+	mailOpen     map[string]sent
+	went         map[string]going
+	causes       map[string]int
+	asks         map[string]int  // the causes for a claim: a connection, rights, the host's word, a heartbeat
+	barred       map[string]bool // the present rights got a not_allowed for the role
+	supersededAt map[string]time.Time
+	beats        []time.Time // since the last new connection
+	beatCause    int
+	beaten       bool // a heartbeat has gone out on this connection
+	notUntil     map[string]time.Time
+	dead         map[string]bool
+	savedIn      map[string]string
+	heard        map[string]uint64    // the epoch of the last hold that the library heard of
+	heardAt      map[string]time.Time // when the role last had an answer, or last had no call open
+	unanswered   map[string]map[string]bool
+	make         Start
 }
 
 func (w *World) say(format string, args ...any) {
@@ -210,6 +242,10 @@ func (w *World) fault(kind, l string) Fault {
 	w.count[key]++
 	n := w.count[key]
 	call := fmt.Sprintf("%s %d", key, n)
+	if key == w.run.Stuck {
+		w.hits[key] = true
+		return Fault{Name: "request_lost"}
+	}
 	for _, a := range w.run.Faults {
 		if a.Call == call {
 			w.hits[call] = true
@@ -218,11 +254,18 @@ func (w *World) fault(kind, l string) Fault {
 		if _, err := fmt.Sscanf(a.Call, key+" %d", &first); err != nil || n < first || n >= first+max(a.Fault.Times, 1) {
 			continue
 		}
-		w.lastFault = time.Now().Add(a.Fault.After.d())
+		w.faultAt(time.Now().Add(a.Fault.After.d()))
 		w.say("     fault: %s", a.Fault.Name)
 		return a.Fault
 	}
 	return Fault{}
+}
+
+// faultAt moves the end of the run's faults to t, if that is later.
+func (w *World) faultAt(t time.Time) {
+	if t.After(w.lastFault) {
+		w.lastFault = t
+	}
 }
 
 func (w *World) sees(rights, l string, m *stored) bool {
@@ -259,10 +302,15 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 	}
 	w.say("%s %s %s", verb, l, brief(verb, epoch, copyOf, body))
 	f := w.fault(verb, l)
+	if len(w.unanswered[l]) == 0 {
+		w.heardAt[l] = time.Now()
+	}
 	w.judgeCall(verb, l, epoch, copyOf, string(body))
+	w.unanswered[l][verb+copyOf] = true
 	if !w.up {
 		return
 	}
+	sentAt := time.Now()
 	conn, half, under := w.conn, w.data.World.AnswerAfter.d()/2, w.conn0()
 	slow := w.data.World.Slow[verb+" "+l].d()
 	reply := func(raw []byte, after time.Duration) {
@@ -272,7 +320,11 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 				w.mu.Unlock()
 				return
 			}
-			w.judgeAnswer(verb, l, under, epoch, copyOf, raw)
+			if f.Name != "answer_unreadable" {
+				delete(w.unanswered[l], verb+copyOf)
+			}
+			w.heardAt[l] = time.Now()
+			w.judgeAnswer(verb, l, under, epoch, copyOf, raw, w.went[verb+string(body)].at.Equal(sentAt))
 			w.mu.Unlock()
 			answer(raw)
 		})
@@ -341,10 +393,11 @@ func (w *World) breakConnection() {
 
 func (w *World) push(l string) {
 	x := w.leases[l]
-	if x == nil || x.released || x.session == otherSession || !w.live(x) {
+	if x == nil || x.released || x.session == otherSession {
 		return
 	}
-	if !slices.ContainsFunc(w.mail[l], func(m *stored) bool { return !m.ended && w.sees(x.rights, l, m) }) {
+	gap := time.Since(time.UnixMilli(int64(w.gapAt[l]))) < gapPushes
+	if !gap && !slices.ContainsFunc(w.mail[l], func(m *stored) bool { return !m.ended && w.sees(x.rights, l, m) }) {
 		return
 	}
 	f := w.fault("push", l)
@@ -422,7 +475,7 @@ func (w *World) serve(verb, l string, env Env, rights string, body []byte, sentA
 	case native.RoleCallVerbRead:
 		a := native.RoleLeaseRead{Result: native.LeaseResultNoLease}
 		switch {
-		case !w.sees(rights, l, nil):
+		case !w.sees(rights, l, nil) && (x == nil || x.released || x.session != env.Session):
 			a.Result = native.LeaseResultNotAllowed
 		case x != nil && x.released:
 			a = native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: x.epoch}
@@ -513,97 +566,245 @@ func (w *World) store(l, kind string) {
 	w.say("%s is stored (%s)", name, kind)
 }
 
-// Handle gives the host one message.
-func (o *Outside) Handle(r Role, c native.RoleMailCopy, answer func(Answer)) {
+// Handle gives the host one message. It returns false where the giving itself fails and the host has
+// nothing: the library counts that as a "not now", and answer is not called. The call carries number, how many "not now"s of the role the
+// library had taken in when it started, and answer gives that count back.
+func (o *Outside) Handle(r Role, c native.RoleMailCopy, number int, answer func(Answer) int) bool {
 	w := o.World
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if o != w.out {
-		return
+		return true
 	}
 	l := w.letter(r)
 	i := slices.IndexFunc(w.mail[l], func(m *stored) bool { return m.copy.Copy == c.Copy })
 	if i < 0 {
 		w.fail("order", "the host gets a message that role %s never had", l)
-		return
+		return true
 	}
 	m := w.mail[l][i]
-	w.say("host gets %s", m.name)
+	w.say("host gets %s with %d", m.name, number)
 	w.judgeHandle(l, m)
-	w.host(o, l, m.name, answer, func() Answer {
-		switch w.record[m.name] {
-		case Handled:
-			return HandledBefore
-		case Never:
-			return Never
-		}
-		w.asked[m.name]++
+	return w.host(o, l, &hostCall{what: m.name, place: 2 * c.Seq, number: number, answer: answer, mood: moods[m.kind], decide: func() Answer {
 		switch {
-		case m.kind == "put_off" && w.asked[m.name] <= 2:
-			return NotNow
+		case w.record[m.name] == Handled:
+			return HandledBefore
 		case m.kind == "refused":
 			w.record[m.name] = Never
 			return Never
 		}
+		w.judgeShown(l, m)
 		w.record[m.name] = Handled
 		return Handled
-	}, m.kind == "long" && w.record[m.name] == "")
+	}})
 }
 
 // Gap tells the host that mail of the role expired or can have been lost, last at the time at.
-func (o *Outside) Gap(r Role, at uint64, answer func(Answer)) {
+func (o *Outside) Gap(r Role, at uint64, number int, answer func(Answer) int) bool {
 	w := o.World
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if o != w.out {
-		return
+		return true
 	}
 	l := w.letter(r)
-	w.say("host gets a gap of %s", l)
+	w.say("host gets a gap of %s with %d", l, number)
 	w.judgeGap(l, at)
 	key := fmt.Sprintf("gap %s %d", l, at)
-	w.host(o, l, key, answer, func() Answer {
-		w.asked[key]++
-		if w.asked[key] == 1 {
-			return NotNow
-		}
+	return w.host(o, l, &hostCall{what: key, place: 2*w.furthest[l] + 1, number: number, answer: answer, mood: mood{takes: 1, off: 1}, decide: func() Answer {
 		w.saved[l], w.savedIn[l] = max(w.saved[l], at), o.env.Process
 		return Handled
-	}, false)
+	}})
 }
 
-func (w *World) host(o *Outside, l, what string, answer func(Answer), decide func() Answer, long bool) {
-	f := w.fault("host", l)
-	if o, busy := w.open[l]; busy {
-		w.fail("one at a time", "the host gets %s while it still has %s", what, o.what)
+// mood is how the host takes a message: how many seconds it needs, and how often it does not take it.
+// Where it fails, its call ends after its time whatever is open before it.
+type mood struct {
+	takes seconds
+	off   int
+	fails bool
+}
+
+var moods = map[string]mood{
+	"plain": {takes: 1}, "hidden": {takes: 1}, "refused": {takes: 1}, "broken": {takes: 1}, "newer": {takes: 1},
+	"long":     {takes: 40},
+	"put_off":  {takes: 1, off: 2},
+	"off_late": {takes: 6.2, off: 1},
+	"fails":    {takes: 1, off: 2, fails: true},
+}
+
+// host puts one more call into the host's row for the role.
+//
+// The host works in steps. A step begins with the oldest open call, takes that one's time, and ends
+// with an answer to each call that is open then, in order. From the first that the host puts off, it
+// puts off each later one, and it shows none of them before it has the number back. A call that carries
+// a lower number than that it puts off at once: the library started it before it knew.
+func (w *World) host(o *Outside, l string, c *hostCall) bool {
+	c.fault = w.fault("host", l).Name
+	c.begun = w.begun[l]
+	if len(w.open[l]) >= mostOpen {
+		w.fail("the limits", "%d calls of role %s are with the host", len(w.open[l])+1, l)
 	}
-	w.open[l] = hostCall{what, time.Now()}
-	d := time.Second
-	if long {
-		d = 40 * time.Second
+	w.judgeStart(l, c)
+	w.furthest[l] = max(w.furthest[l], c.place/2)
+	switch c.fault {
+	case "host_not_given":
+		w.say("the host does not get %s", c.what)
+		c.begun, w.untaken[c.what] = w.begun[l], true
+		w.judgeTaken(l, c, NotNow)
+		return false
+	case "host_fails":
+		c.mood = mood{takes: 1, off: w.asked[c.what] + 1, fails: true}
 	}
-	w.later(d, func() {
+	w.open[l] = append(w.open[l], c)
+	w.later(w.data.World.ArrivesAfter[l].d(), func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if o == w.out && slices.Contains(w.open[l], c) {
+			w.arrives(o, l, c)
+		}
+	})
+	return true
+}
+
+// arrives is the moment at which the host meets a call.
+func (w *World) arrives(o *Outside, l string, c *hostCall) {
+	c.arrived = true
+	switch {
+	case c.number < w.back[l]:
+		w.later(0, func() {
+			w.mu.Lock()
+			w.putOff(o, l, []*hostCall{c})
+		})
+	case c.mood.fails && w.asked[c.what] < c.mood.off && w.record[c.what] == "":
+		w.later(c.mood.takes.d(), func() {
+			w.mu.Lock()
+			if w.isOpen(l, c.what) {
+				w.asked[c.what]++
+				c.failed = true
+			}
+			w.putOff(o, l, append([]*hostCall{c}, w.behind(l, c)...))
+		})
+	default:
+		w.work(o, l)
+	}
+}
+
+// behind is every open call for a later message or gap than c's.
+func (w *World) behind(l string, c *hostCall) []*hostCall {
+	var out []*hostCall
+	for _, x := range w.open[l] {
+		if x.arrived && x.place > c.place {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+// row is what the host works on: its open calls in order. With a "not now" on its way to the library,
+// nothing behind that one is in it.
+func (w *World) row(l string) []*hostCall {
+	row := slices.SortedFunc(slices.Values(w.open[l]), func(x, y *hostCall) int { return cmp.Compare(x.place, y.place) })
+	row = slices.DeleteFunc(row, func(c *hostCall) bool { return !c.arrived })
+	return slices.DeleteFunc(row, func(c *hostCall) bool {
+		return slices.ContainsFunc(w.underWay[l], func(x *hostCall) bool { return x.place < c.place })
+	})
+}
+
+func (w *World) work(o *Outside, l string) {
+	open := w.row(l)
+	if w.working[l] || len(open) == 0 {
+		return
+	}
+	w.working[l] = true
+	first := open[0]
+	if w.run.Stuck == "host "+l {
+		return // the oldest call never ends, and nothing behind it is shown before it
+	}
+	w.later(first.mood.takes.d(), func() {
 		w.mu.Lock()
 		if o != w.out {
 			w.mu.Unlock()
 			return
 		}
-		if f.Name == "crash_before_record" {
-			w.mu.Unlock()
-			w.crash()
-			return
+		w.working[l] = false
+		row := w.row(l)
+		off := false
+		for _, c := range row {
+			if !off && !c.mood.fails && w.asked[c.what] < c.mood.off && w.record[c.what] == "" {
+				w.asked[c.what]++
+				off = true
+			}
+			c.off = off
 		}
-		a := decide()
-		w.say("host answers %s: %s", what, a)
-		if f.Name == "crash_after_record" {
-			w.mu.Unlock()
-			w.crash()
-			return
-		}
-		delete(w.open, l)
-		w.mu.Unlock()
-		answer(a)
+		w.answers(o, l, row)
 	})
+}
+
+func (w *World) putOff(o *Outside, l string, calls []*hostCall) {
+	if o != w.out {
+		w.mu.Unlock()
+		return
+	}
+	calls = slices.DeleteFunc(calls, func(c *hostCall) bool { return !slices.Contains(w.open[l], c) })
+	for _, c := range calls {
+		c.off = true
+	}
+	w.answers(o, l, calls)
+}
+
+// answers gives the library the host's answer to each of calls, and unlocks w. The library takes each
+// in after the time that is set for the role, and gives its number back for a "not now", and for a call
+// that failed.
+func (w *World) answers(o *Outside, l string, calls []*hostCall) {
+	for _, c := range calls {
+		if c.fault == "crash_before_record" {
+			w.mu.Unlock()
+			w.crash()
+			return
+		}
+		a := NotNow
+		if !c.off {
+			a = c.decide()
+		} else if w.record[c.what] == "" && !strings.HasPrefix(c.what, "gap") {
+			w.waits[c.what] = true
+			w.untaken[c.what] = true
+		}
+		w.say("host answers %s: %s", c.what, a)
+		if c.fault == "crash_after_record" {
+			w.mu.Unlock()
+			w.crash()
+			return
+		}
+		w.open[l] = slices.DeleteFunc(slices.Clone(w.open[l]), func(x *hostCall) bool { return x == c })
+		if a == NotNow {
+			w.underWay[l] = append(w.underWay[l], c)
+		}
+		w.later(w.data.World.TakenInAfter[l].d(), func() {
+			w.mu.Lock()
+			if o != w.out {
+				w.mu.Unlock()
+				return
+			}
+			w.judgeTaken(l, c, a)
+			w.mu.Unlock()
+			number := c.answer(a)
+			w.mu.Lock()
+			w.underWay[l] = slices.DeleteFunc(slices.Clone(w.underWay[l]), func(x *hostCall) bool { return x == c })
+			if o != w.out || a != NotNow {
+				w.mu.Unlock()
+				return
+			}
+			if number != w.taken[l] {
+				w.fail("the number", "the library gives %d back for %s, and it has taken in %d", number, c.what, w.taken[l])
+			}
+			w.back[l] = number
+			// what came while the library did not know
+			w.putOff(o, l, slices.DeleteFunc(w.behind(l, c), func(x *hostCall) bool { return x.number >= number }))
+		})
+	}
+	w.work(o, l)
+	w.mu.Unlock()
 }
 
 // Tell is a word of the library to its host about a role.
@@ -619,14 +820,30 @@ func (o *Outside) Tell(r Role, t Told) {
 	if t == ToldNewer {
 		return
 	}
+	if t == ToldSilent {
+		if since := time.Since(w.answeredAt(l)); since < silentAfter {
+			w.fail("only what it has to hear", "the host is told that role %s has no answer, %v after the last one", l, since)
+		}
+		return
+	}
 	w.judgeTold(l, t)
+	if t != ToldHeld {
+		row := slices.DeleteFunc(slices.Clone(w.open[l]), func(c *hostCall) bool { return !c.arrived })
+		w.later(0, func() {
+			w.mu.Lock()
+			w.putOff(o, l, row)
+		})
+	}
 	w.told[l], w.toldAt[l] = t, time.Now()
 }
+
+// answeredAt is when role l last had an answer, or made its first call since it had nothing open.
+func (w *World) answeredAt(l string) time.Time { return w.heardAt[l] }
 
 func (w *World) crash() {
 	w.mu.Lock()
 	w.say("== the process ends")
-	w.lastFault = time.Now()
+	w.faultAt(time.Now())
 	w.halt()
 	w.mu.Unlock()
 	w.later(w.data.World.RestartAfter.d(), func() {
@@ -728,7 +945,20 @@ func (w *World) forget() {
 	for _, m := range []map[string]sent{w.holdOpen, w.mailOpen} {
 		clear(m)
 	}
+	for _, m := range []map[string]int{w.back, w.taken, w.carried} {
+		clear(m)
+	}
 	clear(w.open)
+	clear(w.working)
+	clear(w.waits)
+	clear(w.barred)
+	for _, open := range w.unanswered {
+		clear(open)
+	}
+	clear(w.underWay)
+	clear(w.untaken)
+	clear(w.lastOff)
+	clear(w.offs)
 	clear(w.brought)
 	clear(w.heard)
 	clear(w.inWork)

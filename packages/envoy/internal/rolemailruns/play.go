@@ -1,6 +1,7 @@
 package rolemailruns
 
 import (
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -14,17 +15,19 @@ type Outcome struct {
 	Calls  []string
 }
 
-// Play plays run on a client that start starts, on a clock that the run moves.
-func Play(t *testing.T, runs Runs, run Run, start Start) (out Outcome) {
+// Play plays run on a client that start starts, on a clock that the run moves. For what is open when a
+// role or the program ends, the client waits for bound at most.
+func Play(t *testing.T, runs Runs, run Run, bound time.Duration, start Start) (out Outcome) {
 	t.Helper()
 	synctest.Test(t, func(*testing.T) {
 		w := &World{
-			data: runs, run: run, begin: time.Now(), make: start,
+			data: runs, bound: bound, run: run, begin: time.Now(), make: start,
 			leases: map[string]*lease{}, mail: map[string][]*stored{}, gapAt: map[string]uint64{}, beat: map[string]time.Time{},
 			count: map[string]int{}, hits: map[string]bool{}, wants: map[string]bool{}, record: map[string]Answer{},
 			saved: map[string]uint64{}, savedIn: map[string]string{}, asked: map[string]int{}, told: map[string]Told{}, toldAt: map[string]time.Time{},
-			open: map[string]hostCall{}, inWork: map[string]bool{}, holdOpen: map[string]sent{}, mailOpen: map[string]sent{},
-			went: map[string]going{}, causes: map[string]int{}, notUntil: map[string]time.Time{}, dead: map[string]bool{}, heard: map[string]uint64{}, brought: map[string]bool{}, forced: map[string]time.Time{}, rights: "full",
+			open: map[string][]*hostCall{}, working: map[string]bool{}, back: map[string]int{}, underWay: map[string][]*hostCall{}, waits: map[string]bool{}, untaken: map[string]bool{}, furthest: map[string]uint64{}, taken: map[string]int{}, carried: map[string]int{},
+			lastOff: map[string]time.Time{}, offs: map[string]uint64{}, begun: map[string]int{}, gaveUp: map[string]time.Time{}, inWork: map[string]bool{}, holdOpen: map[string]sent{}, mailOpen: map[string]sent{},
+			went: map[string]going{}, causes: map[string]int{}, asks: map[string]int{}, barred: map[string]bool{}, supersededAt: map[string]time.Time{}, notUntil: map[string]time.Time{}, dead: map[string]bool{}, heard: map[string]uint64{}, heardAt: map[string]time.Time{}, unanswered: map[string]map[string]bool{"a": {}, "b": {}}, brought: map[string]bool{}, forced: map[string]time.Time{}, rights: "full",
 		}
 		var over atomic.Bool
 		w.every(&over, runs.World.PushAgainEvery.d(), func() {
@@ -36,7 +39,7 @@ func Play(t *testing.T, runs Runs, run Run, start Start) (out Outcome) {
 		for _, s := range run.Script.Steps {
 			time.Sleep(s.At.d() - time.Since(w.begin))
 			w.step(s)
-			last = max(last, s.At.d()+s.For.d()+time.Duration(len(s.Messages))*s.Every.d())
+			last = max(last, s.At.d()+s.For.d()+time.Duration(len(s.Messages)*max(s.Count, 1))*s.Every.d())
 		}
 		for {
 			w.mu.Lock()
@@ -99,7 +102,11 @@ func (w *World) step(s Step) {
 	after := func() {}
 	switch s.Do {
 	case "store":
-		for i, kind := range s.Messages {
+		messages := s.Messages
+		if s.Count > 0 {
+			messages = slices.Repeat(messages, s.Count)
+		}
+		for i, kind := range messages {
 			if s.Every == 0 {
 				w.store(l, kind)
 				continue
@@ -112,7 +119,7 @@ func (w *World) step(s Step) {
 			})
 		}
 		if s.Every == 0 {
-			for range s.Messages {
+			for range messages {
 				w.push(l)
 			}
 		}
@@ -136,27 +143,42 @@ func (w *World) step(s Step) {
 				}
 			}
 		})
+	case "try_take":
+		if x := w.leases[l]; w.wants[l] && w.told[l] == ToldHeld && (x == nil || x.released) {
+			w.fail("epoch", "another session gets role %s by a soft claim, and the host takes it for held", l)
+		}
+	case "take_own":
+		w.beat[w.session()+"other process"] = now
+		w.leases[l] = &lease{session: w.session(), process: "other process", epoch: w.nextEpoch(), at: now}
+	case "end_own":
+		delete(w.beat, w.session()+"other process")
+	case "open":
+		if len(w.run.Faults) == 0 && w.run.Stuck == "" && len(w.open[l]) != s.Count {
+			w.fail("the limits", "the host has %d calls of role %s open, and it should have %d", len(w.open[l]), l, s.Count)
+		}
 	case "let_go":
 		if x := w.leases[l]; x != nil && x.session == otherSession {
 			x.released = true
 		}
 	case "host_claim":
 		w.moves(l)
+		w.asks[l]++
+		w.barred[l] = false
 		w.wants[l] = true
 		if s.ByForce {
 			w.forced[l] = now
 		}
 		after = func() { client.Claim(w.Named(l), s.ByForce) }
 	case "host_release":
-		w.wants[l] = false
+		w.wants[l], w.gaveUp[l] = false, now
 		w.told[l] = ""
-		w.settled(l, "")
 		after = func() { client.Release(w.Named(l)) }
 	case "host_hand_back":
 		w.moves(l)
-		w.wants[l] = false
+		w.asks[l]++
+		w.barred[l] = false
+		w.wants[l], w.gaveUp[l] = false, now
 		w.told[l] = ""
-		w.settled(l, "")
 		after = func() { client.HandBack(w.Named(l)) }
 	case "stop":
 		w.stopping = true
@@ -166,6 +188,7 @@ func (w *World) step(s Step) {
 		w.rights, w.rightsAt = s.Rights, now
 		w.up, w.beaten = running, false
 		w.moves("")
+		clear(w.barred)
 		clear(w.holdOpen)
 		clear(w.mailOpen)
 		clear(w.brought)

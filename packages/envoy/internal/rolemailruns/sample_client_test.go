@@ -1,10 +1,13 @@
 package rolemailruns_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"maps"
 	"math/rand/v2"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +28,7 @@ type sample struct {
 	roles   map[rolemailruns.Role]*held
 	order   []*held
 	dead    bool
+	ending  string // what is giving calls up now
 	down    bool
 	rand    *rand.Rand
 	events  int
@@ -57,8 +61,13 @@ type held struct {
 	release    uint64
 	releaseBy  time.Time
 	handBack   bool
-	who        string // why it asks who holds the role: "lost", "heartbeat"
+	who        string // why it has to ask who holds the role: "lost", "heartbeat", "barred", "force"
+	why        string // the same of the last read that went out
 
+	losses    int
+	heard     time.Time // the last answer, or the first call since nothing was open
+	silent    bool
+	barred    bool // the present rights do not allow the role
 	noLease   bool // claim_again: nothing is read before the next hold
 	reading   *call
 	read      bool // a read is wanted
@@ -66,18 +75,25 @@ type held struct {
 	next      uint64
 	started   time.Time // the last read from the start
 
-	page    []native.RoleMailCopy
-	busy    bool // a host call is open
-	run     int  // counts what rule 9 ends: a hold, a connection, a set of rights
-	gave    int  // the run in which the open host call began
-	putOff  func()
-	inWork  map[string]bool
-	ends    map[string]*call
-	newer   map[string]bool
-	waits   map[string]time.Time
-	gap     uint64
-	gapDone uint64
-	gapPage uint64
+	page     []native.RoleMailCopy
+	open     map[uint64]bool // the calls that the host has, by place
+	gapOpen  bool
+	run      int  // counts what rule 9 ends: a hold, a connection, a set of rights
+	off      bool // the host said not now
+	put      []item
+	offs     int    // how many "not now"s it has taken in
+	first    uint64 // the place of the first that the host put off
+	last     time.Time
+	furthest uint64
+	leaving  bool // the host gave the role up, and calls or receipts are still open
+	reread   bool // what the host put off comes by a new read alone
+	inWork   map[string]bool
+	ends     map[string]*call
+	newer    map[string]bool
+	waits    map[string]time.Time
+	gap      uint64
+	gapDone  uint64
+	gapPage  uint64
 }
 
 type call struct {
@@ -90,12 +106,13 @@ type call struct {
 	named  bool // waits out an interval that the service named
 	idle   bool // waits for the claim that claim_again asked for
 	over   bool
+	by     string // what gave it up: "rights", "hold"
 	timer  *time.Timer
 }
 
 func start(broken string) rolemailruns.Start {
 	return func(w *rolemailruns.Outside, env rolemailruns.Env) rolemailruns.Client {
-		c := &sample{w: w, env: env, rights: env.Rights, broken: broken, roles: map[rolemailruns.Role]*held{}, rand: rand.New(rand.NewPCG(1, 2))}
+		c := &sample{w: w, env: env, rights: env.Rights, broken: broken, roles: map[rolemailruns.Role]*held{}, rand: rand.New(rand.NewPCG(seed(), 2))}
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		for _, r := range env.Roles {
@@ -121,7 +138,7 @@ func (c *sample) breaks(rule string) bool { return c.broken == rule }
 func (c *sample) role(r rolemailruns.Role) *held {
 	h := c.roles[r]
 	if h == nil {
-		h = &held{c: c, role: r, inWork: map[string]bool{}, ends: map[string]*call{}, newer: map[string]bool{}, waits: map[string]time.Time{}}
+		h = &held{c: c, role: r, inWork: map[string]bool{}, open: map[uint64]bool{}, ends: map[string]*call{}, newer: map[string]bool{}, waits: map[string]time.Time{}}
 		c.roles[r] = h
 		c.order = append(c.order, h)
 	}
@@ -159,8 +176,19 @@ func (c *sample) send(k *call) *call {
 		return k
 	}
 	k.named, k.idle = false, false
+	switch { // what goes now covers every earlier wish for it
+	case k.verb == native.RoleCallVerbCatchup:
+		k.r.read = false
+	case k.verb == native.RoleCallVerbClaim && !k.r.force && !c.breaks("C4"):
+		k.r.claim = false
+	case k.verb == native.RoleCallVerbRead && k.r.who != "":
+		k.r.why, k.r.who = k.r.who, ""
+	}
 	k.try++
 	try := k.try
+	if k.r.asking == nil && k.r.reading == nil && len(k.r.ends) <= 1 && try == 1 {
+		k.r.heard = time.Now()
+	}
 	raw, err := k.body()
 	if err != nil {
 		panic(err)
@@ -168,9 +196,10 @@ func (c *sample) send(k *call) *call {
 	c.w.Call(k.verb, c.rights, raw, func(raw []byte) {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if c.dead || (k.over || k.try != try) && !c.breaks("K6") && !c.breaks("A6") {
+		if c.dead || k.try != try || k.over && !(k.by == "rights" && c.breaks("A6")) && !(k.by == "hold" && c.breaks("K6")) {
 			return
 		}
+		k.r.heard, k.r.silent = time.Now(), false
 		if word, retry := resultOf(raw); word == "unavailable" {
 			k.timer.Stop()
 			k.try = 0
@@ -192,7 +221,13 @@ func (c *sample) send(k *call) *call {
 		k.timer = c.later(0, func() {})
 		return k
 	}
-	k.timer = c.later(c.spread(doubled(5*time.Second, try-1, 5*time.Minute)), func() { c.again(k) })
+	k.timer = c.later(c.spread(doubled(5*time.Second, try-1, 5*time.Minute)), func() {
+		if since := time.Since(k.r.heard); !k.r.silent && (since >= 2*time.Minute || c.breaks("P11")) {
+			k.r.silent = true
+			c.w.Tell(k.r.role, rolemailruns.ToldSilent)
+		}
+		c.again(k)
+	})
 	return k
 }
 
@@ -241,7 +276,7 @@ func (h *held) step() {
 		switch {
 		case h.who != "":
 			h.askWho()
-		case h.release != 0 && (len(h.ends) == 0 || !time.Now().Before(h.releaseBy)):
+		case h.release != 0 && (len(h.ends)+len(h.open) == 0 || !time.Now().Before(h.releaseBy) || c.breaks("E3")):
 			h.sendRelease()
 		case h.claim && h.want && c.mayClaim() && !time.Now().Before(h.claimAfter) && (h.release == 0 || c.breaks("K5")):
 			h.sendClaim()
@@ -382,7 +417,9 @@ func (h *held) gotHold(epoch uint64) {
 		epoch = h.epoch
 	}
 	h.held, h.epoch = true, epoch
+	h.c.ending = "hold"
 	h.fresh()
+	h.c.ending = ""
 	h.tell(rolemailruns.ToldHeld)
 	for _, id := range slices.Sorted(maps.Keys(h.ends)) {
 		k := h.ends[id]
@@ -400,14 +437,18 @@ func (h *held) fresh() {
 	}
 	h.page, h.next = nil, 0
 	h.run++
-	h.putOff = nil
+	h.put = nil
+	if h.c.breaks("C10") {
+		h.offs = 0
+	}
 	if h.reading != nil {
+		h.reading.by = h.c.ending
 		h.reading.end()
 		h.reading = nil
 	}
 }
 
-func (h *held) readStart() { h.read, h.fromStart = true, true }
+func (h *held) readStart() { h.read, h.fromStart, h.reread = true, true, false }
 
 // drop ends the hold, before anything else is told or sent.
 func (h *held) drop() {
@@ -419,9 +460,7 @@ func (h *held) drop() {
 		k.end()
 		delete(h.ends, id)
 	}
-	if !h.busy {
-		clear(h.inWork)
-	}
+	clear(h.inWork)
 	clear(h.newer)
 }
 
@@ -430,9 +469,19 @@ func (h *held) notAllowed() {
 	epoch := h.epoch
 	h.drop()
 	h.claim = false
+	if h.asking != nil && h.asking.named && h.asking.verb == native.RoleCallVerbClaim {
+		h.asking.end()
+		h.asking = nil
+	}
+	if !h.barred && !h.c.breaks("A8") {
+		h.barred, h.who = true, "barred" // an earlier claim can have won
+	}
 	h.tell(rolemailruns.ToldNotAllowed)
-	if was && !h.c.breaks("A1") {
+	if was {
 		h.releaseEpoch(epoch, false)
+	}
+	if h.c.breaks("A1") {
+		h.claimIn(time.Minute)
 	}
 }
 
@@ -447,11 +496,9 @@ func (h *held) sendRelease() {
 	if h.handBack {
 		mode = native.RoleReleaseModeHandBack
 	}
-	for _, id := range slices.Sorted(maps.Keys(h.ends)) {
-		k := h.ends[id]
-		k.end()
-		delete(h.ends, id)
-		delete(h.inWork, id)
+	if h.leaving {
+		h.leaving = false
+		h.drop()
 	}
 	h.asking = h.c.send(&call{r: h, verb: native.RoleCallVerbRelease, key: native.RoleCallVerbRelease,
 		body: func() ([]byte, error) {
@@ -479,8 +526,6 @@ func (h *held) sendRelease() {
 }
 
 func (h *held) askWho() {
-	why := h.who
-	h.who = ""
 	h.asking = h.c.send(&call{r: h, verb: native.RoleCallVerbRead, key: native.RoleCallVerbRead,
 		body: func() ([]byte, error) {
 			return native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: h.role.Name, Project: h.role.Project})
@@ -491,6 +536,7 @@ func (h *held) askWho() {
 				return false
 			}
 			h.asking = nil
+			why := h.why
 			if h.force {
 				why = "force"
 			}
@@ -519,11 +565,11 @@ func (h *held) learnWho(why string, a native.RoleLeaseRead) {
 			h.notAllowed()
 		}
 	case mine && h.held && a.HolderEpoch == h.epoch:
-	case mine && h.want:
+	case mine && h.want && !h.barred:
 		h.claimIn(0)
 	case mine:
 		h.releaseEpoch(a.HolderEpoch, false)
-	case !h.held && why == "heartbeat":
+	case !h.held && (why == "heartbeat" || why == "barred"):
 	case own:
 		h.drop()
 		h.tell(rolemailruns.ToldPending)
@@ -545,11 +591,15 @@ func (h *held) superseded(epoch uint64) {
 	if (!h.held || h.epoch != epoch) && !h.c.breaks("K6") {
 		return
 	}
+	if h.release == epoch {
+		h.release, h.leaving = 0, false
+	}
 	h.drop()
 	h.who = "lost"
-	run := h.run
+	h.losses++
+	loss := h.losses
 	h.c.later(5*time.Second, func() {
-		if h.run == run && !h.held && h.told == rolemailruns.ToldHeld && !h.c.breaks("rule 8") {
+		if h.losses == loss && !h.held && h.told == rolemailruns.ToldHeld && !h.c.breaks("rule 8") {
 			h.tell(rolemailruns.ToldLost)
 		}
 	})
@@ -605,42 +655,64 @@ func (h *held) sendRead() {
 		}})
 }
 
-// give gives the host its next item of the role.
+// item is a message or a gap that goes to the host, and its place in the role's order.
+type item struct {
+	copy  native.RoleMailCopy
+	gap   uint64
+	place uint64
+	run   int
+}
+
+// give gives the host what waits, in order, while fewer than 16 calls of the role are open.
 func (h *held) give() {
 	c := h.c
-	if c.stopping || !h.held || h.busy && !c.breaks("C7") || h.putOff != nil && !c.breaks("R12") {
-		return
+	most := 16
+	if c.breaks("R16") {
+		most = 1
 	}
-	if h.gap > h.gapDone || c.breaks("R8") && h.gap != 0 && len(h.page) > 0 && h.gapPage != h.next {
-		h.gapPage = h.next
-		h.giveGap(h.gap)
-		return
+	if c.breaks("limit") {
+		most = 17
 	}
-	for len(h.page) > 0 {
-		m := h.page[0]
-		h.page = h.page[1:]
-		if h.inWork[m.Copy] && !c.breaks("R5") {
+	for !c.stopping && !h.leaving && h.held && len(h.open) < most {
+		if h.off && !c.breaks("R12") {
+			return
+		}
+		gap := h.gap > h.gapDone || c.breaks("R8") && h.gap != 0 && len(h.page) > 0 && h.gapPage != h.next
+		if len(h.put) > 0 {
+			x := h.put[0]
+			h.put = h.put[1:]
+			h.start(x)
 			continue
 		}
-		switch kind := formatOf(m.Body); {
-		case kind == "newer" && c.breaks("R9"), kind == "broken" && !c.breaks("R10"):
-			h.inWork[m.Copy] = true
-			h.finish(m, native.RoleCallVerbRefuse)
+		if gap && !h.gapOpen {
+			h.gapPage = h.next
+			h.start(item{gap: h.gap, place: 2*h.furthest + 1})
 			continue
-		case kind == "newer":
+		}
+		if len(h.page) == 0 {
+			break
+		}
+		m := h.page[0]
+		if kind := formatOf(m.Body); kind == "broken" && c.breaks("R10") {
+			return
+		} else if kind == "newer" && !c.breaks("R9") {
 			if !h.newer[m.Copy] {
 				h.newer[m.Copy] = true
 				c.w.Tell(h.role, rolemailruns.ToldNewer)
 			}
+		} else if h.open[2*m.Seq] && !c.breaks("C7") {
+		} else if h.inWork[m.Copy] && !c.breaks("R5") {
+		} else if kind != "" {
+			h.inWork[m.Copy] = true
+			h.finish(m, native.RoleCallVerbRefuse)
+		} else {
+			h.page = h.page[1:]
+			h.start(item{copy: m, place: 2 * m.Seq})
 			continue
-		case kind == "broken" && c.breaks("R10"):
-			h.page = append([]native.RoleMailCopy{m}, h.page...)
-			return
 		}
-		h.giveCopy(m)
-		return
+		h.page = h.page[1:]
 	}
-	if h.read && h.reading == nil && !h.noLease {
+	if h.held && !h.leaving && h.read && h.reading == nil && !h.noLease && (len(h.page) == 0 || h.fromStart) {
 		h.sendRead()
 	}
 }
@@ -655,61 +727,108 @@ func formatOf(body string) string {
 	return ""
 }
 
-func (h *held) giveCopy(m native.RoleMailCopy) {
-	h.inWork[m.Copy] = true
-	h.busy, h.gave = true, h.run
-	if h.c.breaks("C1") {
-		h.finish(m, native.RoleCallVerbReceipt)
-	}
-	h.c.w.Handle(h.role, m, func(a rolemailruns.Answer) {
-		h.answered(a, func() { h.giveCopy(m) }, func() {
-			if a == rolemailruns.Never {
-				h.finish(m, native.RoleCallVerbRefuse)
-			} else if !(h.c.breaks("R6") && a == rolemailruns.HandledBefore) {
-				h.finish(m, native.RoleCallVerbReceipt)
-			}
-		}, m.Copy)
-	})
-}
-
-func (h *held) giveGap(at uint64) {
-	h.busy, h.gave = true, h.run
-	h.c.w.Gap(h.role, at, func(a rolemailruns.Answer) {
-		if h.c.breaks("G1") {
-			a = rolemailruns.Handled
-		}
-		h.answered(a, func() { h.giveGap(at) }, func() { h.gapDone = max(h.gapDone, at) }, "")
-	})
-}
-
-func (h *held) answered(a rolemailruns.Answer, again, done func(), id string) {
+// start gives the host one item, with the number of "not now"s that the library has taken in.
+func (h *held) start(x item) {
 	c := h.c
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.dead || c.ended {
+	x.run = h.run
+	h.open[x.place] = true
+	h.furthest = max(h.furthest, x.place/2)
+	number := h.offs
+	if c.breaks("R19") {
+		number = h.offs + 1
+	}
+	if x.gap != 0 {
+		h.gapOpen = true
+		if !c.w.Gap(h.role, x.gap, number, func(a rolemailruns.Answer) int {
+			defer c.lock()()
+			return h.answered(x, a, func() { h.gapDone = max(h.gapDone, x.gap) })
+		}) {
+			h.answered(x, rolemailruns.NotNow, nil)
+		}
 		return
 	}
-	h.busy = false
-	if a == rolemailruns.NotNow {
-		if id != "" {
-			delete(h.inWork, id)
-		}
-		run := h.run
-		if h.held && (h.gave == run || h.c.breaks("rule 9")) {
-			h.putOff = again
-			c.later(5*time.Second, func() {
-				if h.run == run && h.putOff != nil && !h.busy {
-					h.putOff = nil
-					again()
-				}
-			})
-		}
-	} else if h.held || id == "" || c.breaks("C5") {
-		done()
-	} else {
-		delete(h.inWork, id)
+	h.inWork[x.copy.Copy] = true
+	if c.breaks("C1") {
+		h.finish(x.copy, native.RoleCallVerbReceipt)
 	}
+	if !c.w.Handle(h.role, x.copy, number, func(a rolemailruns.Answer) int {
+		defer c.lock()()
+		return h.answered(x, a, func() {
+			switch {
+			case !h.held && !c.breaks("C5"):
+				delete(h.inWork, x.copy.Copy)
+			case a == rolemailruns.Never && !c.breaks("R15"):
+				h.finish(x.copy, native.RoleCallVerbRefuse)
+			case !(c.breaks("R6") && a == rolemailruns.HandledBefore):
+				h.finish(x.copy, native.RoleCallVerbReceipt)
+			}
+		})
+	}) {
+		h.answered(x, rolemailruns.NotNow, nil)
+	}
+}
+
+// answered takes in the host's answer to x and gives the number back.
+func (h *held) answered(x item, a rolemailruns.Answer, done func()) int {
+	c := h.c
+	if c.dead || c.ended {
+		return h.offs
+	}
+	delete(h.open, x.place)
+	if x.gap != 0 {
+		h.gapOpen = false
+	}
+	if a == rolemailruns.NotNow {
+		h.offs++
+		if c.breaks("G1") && x.gap != 0 {
+			h.gapDone = x.gap
+			return h.offs
+		}
+		delete(h.inWork, x.copy.Copy)
+		if !h.off || x.place < h.first {
+			h.first = x.place
+		}
+		h.off = true
+		switch {
+		case x.run == h.run || c.breaks("rule 9"):
+			i, _ := slices.BinarySearchFunc(h.put, x, func(x, y item) int { return cmp.Compare(x.place, y.place) })
+			h.put = slices.Insert(h.put, i, x)
+		default:
+			h.reread = true // another session may have handled it meanwhile
+		}
+	} else {
+		done()
+	}
+	if h.off && (a == rolemailruns.NotNow || x.place > h.first) {
+		h.last = time.Now()
+	}
+	h.rest()
 	h.step()
+	return h.offs
+}
+
+// rest: nothing more starts until every later call than the first that was put off has ended, and then
+// for 5 seconds. A new hold, connection or set of rights does not end this.
+func (h *held) rest() {
+	if !h.off {
+		return
+	}
+	for place := range h.open {
+		if place > h.first || h.c.breaks("R17") {
+			return
+		}
+	}
+	last := h.last
+	h.c.later(time.Until(last.Add(5*time.Second)), func() {
+		if h.off && h.last.Equal(last) {
+			h.off = false
+			if h.reread && h.held {
+				h.put, h.page = nil, nil
+				h.readStart()
+			}
+			h.step()
+		}
+	})
 }
 
 // finish sends the receipt or the refusal of a copy until the service has answered it.
@@ -748,7 +867,7 @@ func (h *held) finish(m native.RoleMailCopy, verb string) {
 		delete(h.inWork, m.Copy)
 		return true
 	}
-	h.ends[m.Copy] = k
+	h.ends[m.Copy], h.inWork[m.Copy] = k, true
 	h.c.send(k)
 }
 
@@ -802,7 +921,7 @@ func (c *sample) giveUp(r rolemailruns.Role, handBack bool) {
 		h.asking = nil
 	}
 	if h.held {
-		h.held, h.read = false, false
+		h.read, h.leaving = false, true
 		h.fresh()
 		h.releaseEpoch(h.epoch, handBack)
 	}
@@ -815,15 +934,21 @@ func (c *sample) Rights(rights string) {
 		c.rights = rights
 	}
 	c.changed, c.down = time.Now(), false
+	for _, h := range c.order {
+		h.barred = false
+	}
 	c.heartbeat()
 	for _, h := range c.order {
 		if !c.breaks("A3") {
+			c.ending = "rights"
 			h.fresh()
+			c.ending = ""
 		}
 		if h.asking != nil {
 			if h.asking.verb == native.RoleCallVerbRelease {
 				c.again(h.asking)
 			} else {
+				h.asking.by = "rights"
 				h.asking.end()
 				h.asking = nil
 			}
@@ -916,7 +1041,7 @@ func (c *sample) Stop() {
 func (c *sample) finishStop() {
 	open := false
 	for _, h := range c.order {
-		open = open || h.busy || len(h.ends) > 0 || h.asking != nil
+		open = open || len(h.open) > 0 || len(h.ends) > 0 || h.asking != nil
 	}
 	if open && time.Now().Before(c.stopBy) {
 		c.later(100*time.Millisecond, c.finishStop)
@@ -953,4 +1078,9 @@ func (c *sample) sendEnd(n int) {
 func (c *sample) Crash() {
 	defer c.lock()()
 	c.dead = true
+}
+
+func seed() uint64 {
+	n, _ := strconv.ParseUint(os.Getenv("SEED"), 10, 64)
+	return n + 1
 }
