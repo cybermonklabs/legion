@@ -384,7 +384,7 @@ func liveOperator(t *testing.T) (string, core.User) {
 
 func provisionAsOperator(t *testing.T, uri, seed string) {
 	t.Helper()
-	conn, err := testnats.ConnectSeed(t, uri, seed)
+	conn, err := testnats.AwaitConnectSeed(t, uri, seed)
 	require.NoError(t, err)
 	defer conn.Close()
 	js, err := conn.JetStream(testnats.MaxWait(t))
