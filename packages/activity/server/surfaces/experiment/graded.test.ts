@@ -244,30 +244,40 @@ describe("grades whose run the grade registry does not admit", () => {
   });
 });
 
-test("experiment.004 leaves a grade kept before it with its admission unknown", () => {
-  const { db } = openModel(
-    ":memory:",
-    migrations.filter((migration) => migration.id !== "experiment.004")
-  );
-  db.run("INSERT INTO surface_preparations VALUES (?, 'g1', ?, NULL, NULL, NULL)", [
-    gradesSurface,
-    to,
-  ]);
-  db.run(
-    `INSERT INTO experiment_grades (repo, ci_run, commit_sha, pushed_at, graded_at, functions, points)
-     VALUES ('acme/linux-exp-one', 'run-1', 'c1', ?1, ?1, 90, 2)`,
-    [at("2026-12-27T06:00:00Z")]
-  );
-  migrate(db, migrations);
-  const unchecked = model();
-  grades(unchecked, [
-    { pushed: "2026-12-27T06:00:00Z", functions: 90, points: 2, registered: null },
-  ]);
-  const [kept, control] = [db, unchecked].map(
-    (model) => readGraded(model, ["linux-exp-one"], from, to, "acme").repositories[0]?.grades[0]
-  );
-  expect(kept).toMatchObject({ functions: null, points: null });
-  expect(kept?.reason).toBe(control?.reason ?? "");
+describe("a read model that applied an earlier experiment.004", () => {
+  const kept = (db: Database) =>
+    readGraded(db, ["linux-exp-one"], from, to, "acme").repositories[0]?.grades[0];
+
+  test("a grade kept before experiment.004 reads its admission unknown", () => {
+    const { db } = openModel(
+      ":memory:",
+      migrations.filter(({ id }) => id !== "experiment.004" && id !== "experiment.006")
+    );
+    db.run("INSERT INTO surface_preparations VALUES (?, 'g1', ?, NULL, NULL, NULL)", [
+      gradesSurface,
+      to,
+    ]);
+    db.run(
+      `INSERT INTO experiment_grades (repo, ci_run, commit_sha, pushed_at, graded_at, functions, points)
+       VALUES ('acme/linux-exp-one', 'run-1', 'c1', ?1, ?1, 90, 2)`,
+      [at("2026-12-27T06:00:00Z")]
+    );
+    migrate(db, migrations);
+    const unchecked = model();
+    grades(unchecked, [
+      { pushed: "2026-12-27T06:00:00Z", functions: 90, points: 2, registered: null },
+    ]);
+    expect(kept(db)).toMatchObject({ functions: null, points: null });
+    expect(kept(db)?.reason).toBe(kept(unchecked)?.reason ?? "");
+  });
+
+  test("a model whose experiment.004 already made the admission nullable keeps each grade's admission", () => {
+    const db = model();
+    db.run("DELETE FROM schema_migrations WHERE id = 'experiment.006'");
+    grades(db, [{ pushed: "2026-12-27T06:00:00Z", functions: 90, points: 2, registered: true }]);
+    migrate(db, migrations);
+    expect(kept(db)).toMatchObject({ functions: 90, points: 2, reason: null });
+  });
 });
 
 test("a grade's counts it does not hold read unknown, never zero", () => {
