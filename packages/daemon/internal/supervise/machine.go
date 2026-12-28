@@ -74,6 +74,7 @@ type Claim struct {
 	Issue                        string
 	Role                         claim.Role
 	Generation                   uint64
+	NativeTaskStartBinding       string `json:"-"`
 	TreeEpoch                    uint64
 	WakePlace                    *wakepace.SavedPlace `json:"-"`
 	Session                      string
@@ -1076,18 +1077,18 @@ func prepareTaskProcess(ctx context.Context, spec runtime.SpawnSpec) error {
 	return nil
 }
 
-func (m *Machine) StartTaskProcess(ctx context.Context, prepare func(context.Context, uint64, string) error) error {
-	return m.startTaskProcess(ctx, nil, nil, prepare)
+func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, prepare func(context.Context, uint64, string) error) error {
+	return m.startTaskProcess(ctx, startBinding, nil, nil, prepare)
 }
 
 // StartTaskProcessWithRecoveryNotice confirms the replacement before clearing its predecessor's process end.
-func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, matches func(Claim) bool,
+func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, startBinding string, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
-	return m.startTaskProcess(ctx, matches, confirm, prepare)
+	return m.startTaskProcess(ctx, startBinding, matches, confirm, prepare)
 }
 
-func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool,
+func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
 	m.mu.Lock()
@@ -1159,7 +1160,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, matches func(Claim) bool
 		m.forgetSession("the shared slot ended its outside task process")
 	}
 	m.awaitRecord(m.letGo(ctx, noEnd))
-	boot, err := m.writeTry(starting, launchTry{charged: charged}, waited)
+	boot, err := m.writeTry(starting, launchTry{charged: charged, nativeTaskStartBinding: startBinding}, waited)
 	if err != nil {
 		return err
 	}
@@ -1387,6 +1388,30 @@ func retriesParkedLaunch(ev Event, dropped *wake) bool {
 }
 
 func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
+	return m.releaseUnfinishedLaunch(ctx, nil)
+}
+
+// ReleaseUnfinishedLaunchAt requeues only the generation whose process lookup finished.
+func (m *Machine) ReleaseUnfinishedLaunchAt(ctx context.Context, generation uint64) (bool, error) {
+	return m.releaseUnfinishedLaunch(ctx, func(context.Context) (bool, error) {
+		return m.claim.Generation == generation, nil
+	})
+}
+
+// ReleaseUnboundTaskStart requeues its exact native generation if its reservation is still unbound.
+func (m *Machine) ReleaseUnboundTaskStart(ctx context.Context, generation uint64, binding string,
+	unbound func(context.Context) (bool, error),
+) (bool, error) {
+	return m.releaseUnfinishedLaunch(ctx, func(ctx context.Context) (bool, error) {
+		c := m.claim
+		if c.State != StateLaunching || c.Generation != generation || binding == "" || c.NativeTaskStartBinding != binding {
+			return false, nil
+		}
+		return unbound(ctx)
+	})
+}
+
+func (m *Machine) releaseUnfinishedLaunch(ctx context.Context, check func(context.Context) (bool, error)) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "ReleaseUnfinishedLaunch"
@@ -1398,6 +1423,11 @@ func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
 	}
 	if until, waits := m.writesWait(); waits {
 		return false, writesHeldUntil(until)
+	}
+	if check != nil {
+		if unbound, err := check(ctx); !unbound || err != nil {
+			return false, err
+		}
 	}
 	restored := m.claim.State
 	m.claim.State = StateQueued
@@ -2358,6 +2388,7 @@ type launchTry struct {
 	intent                                                 *pluginIntent
 	charged, exempt, requested, waiting, stopFirst, review bool
 	credentialWaits                                        int
+	nativeTaskStartBinding                                 string
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
@@ -2574,6 +2605,7 @@ func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (
 	m.claim.State = StateLaunching
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
+	m.claim.NativeTaskStartBinding = l.nativeTaskStartBinding
 	m.claim.CapabilityHash = nil
 	if !m.claim.StartOwedSince.IsZero() {
 		m.claim.StartOwedGeneration = m.claim.Generation
