@@ -98,7 +98,7 @@ func (a *SignInAuthority) Current(ctx context.Context) (*Authority, error) {
 		code := "invalid_grant"
 		var refusal *RefusedError
 		if errors.As(err, &refusal) {
-			code = a.BrokerURL.Words(redact.Code(refusal.Code))
+			code = a.BrokerURL.Words(redact.Code(refusal.saidCode()))
 		}
 		a.markRefused(name, record.Person, code)
 		return nil, nil

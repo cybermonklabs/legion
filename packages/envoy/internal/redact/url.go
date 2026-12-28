@@ -336,14 +336,15 @@ func transport(err error) bool {
 	return tlsError(err)
 }
 
-const (
-	descriptionNotPrinted = "(description not printed: it may hold a credential)"
-	answerLimit           = 1 << 20
-)
+// AnswerLimit is the most of an answer that a client reads, golang.org/x/oauth2's own among them.
+const AnswerLimit = 1 << 20
+
+const descriptionNotPrinted = "(description not printed: it may hold a credential)"
 
 var (
 	errorCode      = regexp.MustCompile(`^[A-Za-z_]{1,64}$`)
 	plainWord      = regexp.MustCompile("^[\\p{L}\\p{N}.,;!()'\"`*>\\[\\]—_-]+:?$")
+	authorization  = regexp.MustCompile(`(?i)^[^\pL]*(?:bearer|basic|authorization[^\pL]*:)[^\pL]*$`)
 	serviceAccount = regexp.MustCompile(`^system:serviceaccount:[a-z0-9.-]{1,63}:[a-z0-9.-]{1,63}('s)?[.,;)]*$`)
 	mailbox        = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,32}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+('s)?[.,;)]*$`)
 )
@@ -357,26 +358,39 @@ func Code(code string) string {
 	return ""
 }
 
-// Description returns the description of a server's refusal where each word of it is plain, and a
-// fixed text in its place otherwise. A mailbox beside a URL is not plain: a password with a space in
-// it splits into the two.
+// Description returns the description of a server's refusal where each word of it is plain or it is
+// one of the broker's own refusals (refusalTemplates), and a fixed text in its place otherwise.
 func Description(text string) string {
+	if plainWords(text) || brokersRefusal(text) {
+		return text
+	}
+	return descriptionNotPrinted
+}
+
+// Cut reports whether body reached AnswerLimit, so that what it holds may end inside a value.
+func Cut(body []byte) bool { return len(body) >= AnswerLimit }
+
+func plainWords(text string) bool {
 	addressed, mailed := false, false
 	for word := range strings.SplitSeq(text, " ") {
+		if holdsToken(word) {
+			return false
+		}
 		switch {
-		case word == "" || plainWord.MatchString(word):
+		case word == "":
+		case plainWord.MatchString(word):
+			if tokenSized(word) || authorization.MatchString(word) {
+				return false
+			}
 		case clean(word) || serviceAccount.MatchString(word):
 			addressed = true
 		case mailbox.MatchString(word):
 			mailed = true
 		default:
-			return descriptionNotPrinted
+			return false
 		}
 	}
-	if addressed && mailed {
-		return descriptionNotPrinted
-	}
-	return text
+	return !addressed || !mailed
 }
 
 func trustedAnswer(err error) bool {
@@ -386,10 +400,8 @@ func trustedAnswer(err error) bool {
 
 func codedAnswer(err error) (*oauth2.RetrieveError, bool) {
 	re, ok := err.(*oauth2.RetrieveError)
-	return re, ok && Code(re.ErrorCode) != "" && re.ErrorURI == "" && !cut(re)
+	return re, ok && Code(re.ErrorCode) != "" && re.ErrorURI == "" && !Cut(re.Body)
 }
-
-func cut(re *oauth2.RetrieveError) bool { return len(re.Body) >= answerLimit }
 
 type classified struct {
 	text string

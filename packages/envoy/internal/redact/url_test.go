@@ -626,6 +626,7 @@ func TestErrorPrintsADescriptionOnlyWhenEachWordIsPlain(t *testing.T) {
 		"a code that holds a URL":       {"https://" + user + ":" + password + "@issuer.example.test", "no answer", "the broker answered HTTP 400"},
 		"a code that is a token":        {token, "no answer", "the broker answered HTTP 400"},
 		"a code of 65 letters":          {strings.Repeat("a", 65), "no answer", "the broker answered HTTP 400"},
+		"a code with a digit":           {"DEMO1", "no answer", "the broker answered HTTP 400"},
 		"ordinary words, a longer code": {strings.Repeat("a", 64), "no answer", `oauth2: "` + strings.Repeat("a", 64) + `" "no answer"`},
 	}
 	for name, description := range map[string]string{
@@ -675,6 +676,17 @@ func TestErrorPrintsADescriptionOnlyWhenEachWordIsPlain(t *testing.T) {
 		"two lines":                              "the client's secret has expired.\r\nTrace ID 0000-demo",
 		"a tab":                                  "the client's secret\thas expired",
 		"a zero-width space":                     "the client's secret \u200b has expired",
+		"a Bearer header":                        "Authorization: Bearer DEMO_TOKEN",
+		"a Basic header":                         "the request sent authorization: Basic ZGVtbw",
+		"a header's value alone":                 "no answer for bearer DEMO",
+		"a header's value in quotes":             `no answer for "BASIC" DEMO`,
+		"a header in JSON":                       `no answer for "Authorization": DEMO`,
+		"a word of 33 characters":                "no entry lists " + strings.Repeat("a", 33),
+		"a word of 13 letters and digits":        "no entry lists word-12345678",
+		"a token in a URL's path":                "no answer from https://issuer.example.test/demo1demo2demo3",
+		"a token before an @":                    "no entry lists demo1demo2demo3@example.test",
+		"a service account's own, and more":      "no entry lists system:serviceaccount:legion:daemon'sDEMO",
+		"a mailbox's own, and more":              "no entry lists ops@example.test's:DEMO",
 	} {
 		answers[name] = answer{"invalid_request", description, `oauth2: "invalid_request"` + withheld}
 	}
@@ -687,8 +699,13 @@ func TestErrorPrintsADescriptionOnlyWhenEachWordIsPlain(t *testing.T) {
 		"ordinary words, a mailbox of 32":          "ask " + strings.Repeat("a", 32) + "@example.test",
 		"ordinary words, a service account":        "system:serviceaccount:legion:legion-daemon is listed by no exchange entry",
 		"ordinary words, a service account's end":  "no entry lists the service account system:serviceaccount:legion:daemon.",
-		"ordinary words, a service account of 63":  "no entry lists system:serviceaccount:legion:" + strings.Repeat("a", 63),
+		"ordinary words, a service account of 63":  "no entry lists system:serviceaccount:legion:" + strings.Repeat("a-", 31) + "a",
+		"ordinary words, a service account's own":  "system:serviceaccount:legion:daemon's tokens are bound to no pod",
 		"ordinary words, plain URLs":               "The token is for https://broker.example.test and https://issuer.example.test:8443/realms/demo names another.",
+		"ordinary words, no header":                "the authorization of this request has ended",
+		"ordinary words, 32 characters":            "no entry lists " + strings.Repeat("a", 32),
+		"ordinary words, 12 letters and digits":    "no entry lists word-1234567",
+		"ordinary words, the broker's template":    "A read trade makes or moves no launcher credential, so it cannot send launcher_credential=true. Trade for read without the parameter.",
 	} {
 		answers[name] = answer{"invalid_request", description, fmt.Sprintf("oauth2: %q %q", "invalid_request", description)}
 	}

@@ -18,7 +18,7 @@ func Class(err error) error {
 	text := class(err, "the server")
 	var worded *classified
 	var re *oauth2.RetrieveError
-	if !errors.As(err, &worded) && errors.As(err, &re) && re.Response != nil && RegisteredCode(re.ErrorCode) && !cut(re) {
+	if !errors.As(err, &worded) && errors.As(err, &re) && re.Response != nil && RegisteredCode(re.ErrorCode) && !Cut(re.Body) {
 		text += " " + re.ErrorCode
 	}
 	return &classified{text, err}

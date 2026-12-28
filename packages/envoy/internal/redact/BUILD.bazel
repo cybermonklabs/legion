@@ -4,6 +4,7 @@ go_library(
     name = "redact",
     srcs = [
         "failure.go",
+        "refusals.go",
         "url.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/redact",

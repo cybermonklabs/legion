@@ -1,17 +1,63 @@
 package redact
 
-import "testing"
+import (
+	"encoding/base64"
+	"net/http"
+	"regexp"
+	"strings"
+	"testing"
+
+	"golang.org/x/oauth2"
+)
 
 func TestDescriptionPrintsTheBrokersOwnRefusals(t *testing.T) {
-	for _, before := range []string{"", "LOGIN_REFUSED: ", "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. "} {
+	for _, before := range []string{"", "LOGIN_REFUSED: ", "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. ", "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. "} {
 		for _, refusal := range brokerRefusals {
 			if got := Description(before + refusal); got != before+refusal {
 				t.Errorf("Description(%q) = %q, want it as it came", before+refusal, got)
 			}
 		}
-		for _, refusal := range brokerRefusalsNotPrinted {
-			if got := Description(before + refusal); got == before+refusal {
-				t.Errorf("Description(%q) prints it, so it belongs in brokerRefusals", got)
+	}
+}
+
+func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
+	jwt := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`)) + "." + base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"demo"}`)) + "."
+	credentials := []string{
+		"https://demouser7q:demopass9z@id.example.test", "https://id.example.test/?access_token=demo", "?access_token=demo", "https://id.example.test/" + jwt,
+		jwt, "ops/" + jwt, ".github/workflows/" + jwt, "refs/heads/" + jwt, "system:serviceaccount:legion:" + strings.ToLower(jwt), strings.Repeat("a1", 20), strings.Repeat("a", 33),
+	}
+	samples := map[string]string{
+		"account": "system:serviceaccount:legion:daemon", "days": "30", "machine": "node-12", "machines": "node-[0-9]*", "mailbox": "ada@example.test",
+		"project": "fleet-prod-1", "ref": "refs/heads/main", "refs": "refs/heads/release-*, refs/tags/v*", "repository": "ops/fleet",
+		"session": "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000", "url": "https://broker.example.test/v1", "workflow": ".github/workflows/deploy.yaml",
+	}
+	slot := regexp.MustCompile(`\{[a-z]+\}`)
+	printed := func(description string) string {
+		return Error(&oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusBadRequest}, ErrorCode: "invalid_request", ErrorDescription: description}, "http://127.0.0.1:1").Error()
+	}
+	for _, template := range refusalTemplates {
+		filled := func(at int, value string) string {
+			n := -1
+			return slot.ReplaceAllStringFunc(template, func(name string) string {
+				if n++; n == at {
+					return value
+				}
+				return samples[strings.Trim(name, "{}")]
+			})
+		}
+		if whole := filled(-1, ""); Description(whole) != whole {
+			t.Errorf("Description(%q) does not print it", whole)
+		}
+		for at := range slot.FindAllString(template, -1) {
+			for _, credential := range credentials {
+				if got, want := printed(filled(at, credential)), `oauth2: "invalid_request" `+descriptionNotPrinted; got != want {
+					t.Errorf("the refusal prints %q, want the code alone", got)
+				}
+			}
+		}
+		for _, around := range []string{"DEMO=1 " + filled(-1, ""), filled(-1, "") + " DEMO=1"} {
+			if Description(around) == around {
+				t.Errorf("Description(%q) prints it, want the words beside the refusal to withhold it", around)
 			}
 		}
 	}
@@ -109,9 +155,6 @@ var brokerRefusals = []string{
 	"The subject token was refused: exchange: a restricted member's machine login names exactly one project: ada@example.test is a restricted member, who sees only the projects that name them, and the trade asked for 129; set AGENT_SECRETS_PROJECTS to the one project this session works on.",
 	"The subject token was refused: exchange: the machine login's approver is of no member kind the decision was told: ada@example.test's machine login was decided with member kind 129.",
 	"The subject token was refused: exchange: a restricted member's Dispatch sign-in is given no token: ada@example.test is a restricted member, whose machine's token is held to one project, and a Dispatch sign-in acts in every project its person may reach; sign in to Dispatch in a browser instead.",
-}
-
-var brokerRefusalsNotPrinted = []string{
 	"The Google account this token was minted for no longer holds ada@example.test: another account holds that address now, and the broker takes no sign-in of the account it replaced.",
 	"The session name '0190aaaa-demo' belongs to another identity of ada@example.test: one of their Dispatch sign-ins, which holds it until 30 days after the last token minted under it expires. Trade under it with that sign-in, or ask under a name of your own.",
 	"A read trade makes or moves no launcher credential, so it cannot send launcher_credential=true. Trade for read without the parameter.",
@@ -123,11 +166,11 @@ var brokerRefusalsNotPrinted = []string{
 	"The subject token was refused: exchange: no entry lists this identity: a run of ops/fleet on refs/heads/main ran a job written in ops/fleet/.github/workflows/deploy.yaml@refs/heads/main, and the result entry of that workflow takes it at refs/heads/main: a copy at any other ref, the branch's own among them, is not the entry's workflow, since a push to that ref can change it.",
 	"The subject token was refused: exchange: no entry lists this identity: a run of ops/fleet on refs/heads/main ran a job written in ops/fleet/.github/workflows/deploy.yaml@refs/heads/main, the workflow of a result entry of ops/fleet, and a result entry takes the runs of its own repository alone.",
 	"The subject token was refused: exchange: no entry lists this identity: the deploy entry of ops/fleet/.github/workflows/deploy.yaml@refs/heads/main requires job_workflow_ref ops/fleet/.github/workflows/deploy.yaml@refs/heads/main.",
-	"The subject token was refused: exchange: two entries list this identity: the result entries of the workflow .github/workflows/deploy.yaml of ops/fleet under the ref patterns refs/heads/release-?/*, refs/tags/v* all match refs/heads/main; list the workflow under patterns no ref matches two of.",
+	"The subject token was refused: exchange: two entries list this identity: the result entries of the workflow .github/workflows/deploy.yaml of ops/fleet under the ref patterns refs/heads/release-*, refs/tags/v* all match refs/heads/main; list the workflow under patterns no ref matches two of.",
 	"The subject token was refused: exchange: the subject token carries no such claim: the subject token carries no email claim, so it names no account (ask for it with format=full).",
-	"The subject token was refused: exchange: the subject token carries no Compute Engine claims: box@fleet.iam.gserviceaccount.com presented a token carrying no Compute Engine identity, and its entry takes machines of the project fleet-prod-1 named node-?[0-9]*.",
-	"The subject token was refused: exchange: the machine is not one the entry allows: box@fleet.iam.gserviceaccount.com presented a token minted on the instance node-12, and its entry takes the names node-?[0-9]*.",
-	"The subject token was refused: exchange: the person's token came with no machine acting for them: a person signs in on a machine, so the machine's own Google identity token is presented as the actor token (https://broker.example.test/v1).",
+	"The subject token was refused: exchange: the subject token carries no Compute Engine claims: box@fleet.iam.gserviceaccount.com presented a token carrying no Compute Engine identity, and its entry takes machines of the project fleet-prod-1 named node-[0-9]*.",
+	"The subject token was refused: exchange: the machine is not one the entry allows: box@fleet.iam.gserviceaccount.com presented a token minted on the instance node-12, and its entry takes the names node-[0-9]*.",
+	"The subject token was refused: exchange: the person's token came with no machine acting for them: a person signs in on a machine, so the machine's own Google identity token is presented as the actor token (urn:envoy:params:oauth:token-type:machine-google-identity).",
 	"The subject token was refused: exchange: the subject token carries no such claim: the actor token carries no email claim, so it names no machine (ask for it with format=full).",
 	"The subject token was refused: exchange: the request names a session the entry does not fix: box@fleet.iam.gserviceaccount.com's tokens name the session legion-daemon:ops/fleet.",
 	"The subject token was refused: exchange: the request names an unusable session: box@fleet.iam.gserviceaccount.com named a session that opens legion-daemon:, which only a Legion daemon's own entry fixes, so no request names one for itself.",
