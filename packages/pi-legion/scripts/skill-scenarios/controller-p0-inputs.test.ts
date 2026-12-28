@@ -56,7 +56,6 @@ const LISTED: readonly string[] = [
   "packages/pi-legion/agents",
   "packages/pi-legion/extensions",
   "packages/pi-legion/preload",
-  "packages/pi-legion/scripts/forward-count",
   "packages/pi-legion/scripts/skill-scenarios",
   "packages/pi-legion/scripts/skill-scenarios/controls",
   "packages/pi-legion/scripts/skill-scenarios/controls/drops",
