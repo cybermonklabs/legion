@@ -35,8 +35,14 @@ type lexer struct {
 	before lexState
 	depth  int
 	dolq   string
-	lit    strings.Builder
-	emit   func(sqlToken)
+
+	litFrom, litTo int
+	lit            strings.Builder
+	litCopied      bool
+
+	emit func(sqlToken)
+	tok  sqlToken
+	have bool
 
 	sawNonASCII bool
 
@@ -50,141 +56,177 @@ type lexer struct {
 }
 
 type lexRule struct {
-	name  string
-	match func(l *lexer, i int) int
-	act   func(l *lexer, i, n int)
+	name    string
+	matcher lexMatcher
+	action  lexAction
 }
+
+func (r lexRule) match(l *lexer, i int) int { return r.matcher.match(l, i) }
+
+func (r lexRule) act(l *lexer, i, n int) { r.action.act(l, i, n) }
 
 var lexRules = [lexStates][]lexRule{
 	lexInitial: {
-		{"{whitespace}", matchWhitespace, actWhitespace},
-		{"{xcstart}", matchXcstart, actXcstart},
-		{"{xbstart}", matchXbstart, actXbstart},
-		{"{xhstart}", matchXhstart, actXhstart},
-		{"{xnstart}", matchXnstart, actXnstart},
-		{"{xqstart}", matchQuote, actXqstart},
-		{"{xestart}", matchXestart, actXestart},
-		{"{xusstart}", matchXusstart, actXusstart},
-		{"{dolqdelim}", matchDolqdelim, actDolqdelim},
-		{"{dolqfailed}", matchDolqfailed, actDolqfailed},
-		{"{xdstart}", matchDquote, actXdstart},
-		{"{xuistart}", matchXuistart, actXuistart},
-		{"{xufailed}", matchXufailed, actXufailed},
-		{"{typecast}", literal("::"), actOneToken(sqlOther)},
-		{"{dot_dot}", literal(".."), actOneToken(sqlOther)},
-		{"{colon_equals}", literal(":="), actOneToken(sqlOther)},
-		{"{equals_greater}", literal("=>"), actOneToken(sqlOther)},
-		{"{less_equals}", literal("<="), actOneToken(sqlOther)},
-		{"{greater_equals}", literal(">="), actOneToken(sqlOther)},
-		{"{less_greater}", literal("<>"), actOneToken(sqlOther)},
-		{"{not_equals}", literal("!="), actOneToken(sqlOther)},
-		{"{self}", matchSelf, actOneToken(sqlOther)},
-		{"{operator}", matchOperator, actOperator},
-		{"{param}", matchParam, actParam},
-		{"{param_junk}", matchParamJunk, actJunk(sqlParam)},
-		{"{decinteger}", matchDecinteger, actOneToken(sqlNumber)},
-		{"{hexinteger}", matchHexinteger, actOneToken(sqlNumber)},
-		{"{octinteger}", matchOctinteger, actOneToken(sqlNumber)},
-		{"{bininteger}", matchBininteger, actOneToken(sqlNumber)},
-		{"{hexfail}", matchHexfail, actJunk(sqlNumber)},
-		{"{octfail}", matchOctfail, actJunk(sqlNumber)},
-		{"{binfail}", matchBinfail, actJunk(sqlNumber)},
-		{"{numeric}", matchNumeric, actOneToken(sqlNumber)},
-		{"{numericfail}", matchNumericfail, actNumericfail},
-		{"{real}", matchReal, actOneToken(sqlNumber)},
-		{"{realfail}", matchRealfail, actJunk(sqlNumber)},
-		{"{integer_junk}", matchIntegerJunk, actJunk(sqlNumber)},
-		{"{numeric_junk}", matchNumericJunk, actJunk(sqlNumber)},
-		{"{real_junk}", matchRealJunk, actJunk(sqlNumber)},
-		{"{identifier}", matchIdentifier, actOneToken(sqlWord)},
-		{"{other}", matchOther, actOneToken(sqlOther)},
+		{"{whitespace}", matcherWhitespace, actionWhitespace},
+		{"{xcstart}", matcherXcstart, actionXcstart},
+		{"{xbstart}", matcherXbstart, actionXbstart},
+		{"{xhstart}", matcherXhstart, actionXhstart},
+		{"{xnstart}", matcherXnstart, actionXnstart},
+		{"{xqstart}", matcherQuote, actionXqstart},
+		{"{xestart}", matcherXestart, actionXestart},
+		{"{xusstart}", matcherXusstart, actionXusstart},
+		{"{dolqdelim}", matcherDolqdelim, actionDolqdelim},
+		{"{dolqfailed}", matcherDolqfailed, actionDolqfailed},
+		{"{xdstart}", matcherDquote, actionXdstart},
+		{"{xuistart}", matcherXuistart, actionXuistart},
+		{"{xufailed}", matcherXufailed, actionXufailed},
+		{"{typecast}", matcherTypecast, actionOther},
+		{"{dot_dot}", matcherDotDot, actionOther},
+		{"{colon_equals}", matcherColonEquals, actionOther},
+		{"{equals_greater}", matcherEqualsGreater, actionOther},
+		{"{less_equals}", matcherLessEquals, actionOther},
+		{"{greater_equals}", matcherGreaterEquals, actionOther},
+		{"{less_greater}", matcherLessGreater, actionOther},
+		{"{not_equals}", matcherNotEquals, actionOther},
+		{"{self}", matcherSelf, actionOther},
+		{"{operator}", matcherOperator, actionOperator},
+		{"{param}", matcherParam, actionParam},
+		{"{param_junk}", matcherParamJunk, actionParamJunk},
+		{"{decinteger}", matcherDecinteger, actionNumber},
+		{"{hexinteger}", matcherHexinteger, actionNumber},
+		{"{octinteger}", matcherOctinteger, actionNumber},
+		{"{bininteger}", matcherBininteger, actionNumber},
+		{"{hexfail}", matcherHexfail, actionNumberJunk},
+		{"{octfail}", matcherOctfail, actionNumberJunk},
+		{"{binfail}", matcherBinfail, actionNumberJunk},
+		{"{numeric}", matcherNumeric, actionNumber},
+		{"{numericfail}", matcherNumericfail, actionNumericfail},
+		{"{real}", matcherReal, actionNumber},
+		{"{realfail}", matcherRealfail, actionNumberJunk},
+		{"{integer_junk}", matcherIntegerJunk, actionNumberJunk},
+		{"{numeric_junk}", matcherNumericJunk, actionNumberJunk},
+		{"{real_junk}", matcherRealJunk, actionNumberJunk},
+		{"{identifier}", matcherIdentifier, actionWord},
+		{"{other}", matcherOther, actionOther},
 	},
 	lexXC: {
-		{"<xc>{xcstart}", matchXcstart, actXcDeeper},
-		{"<xc>{xcstop}", matchXcstop, actXcstop},
-		{"<xc>{xcinside}", matchXcinside, actSkip},
-		{"<xc>{op_chars}", matchOpChar, actSkip},
-		{`<xc>\*+`, matchStars, actSkip},
+		{"<xc>{xcstart}", matcherXcstart, actionXcDeeper},
+		{"<xc>{xcstop}", matcherXcstop, actionXcstop},
+		{"<xc>{xcinside}", matcherXcinside, actionSkip},
+		{"<xc>{op_chars}", matcherOpChar, actionSkip},
+		{`<xc>\*+`, matcherStars, actionSkip},
 	},
 	lexXB: {
-		{"<xb>{xbinside}", matchXbinside, actSkip},
-		{"<xb>{quote}", matchQuote, actQuoteStop},
+		{"<xb>{xbinside}", matcherXbinside, actionSkip},
+		{"<xb>{quote}", matcherQuote, actionQuoteStop},
 	},
 	lexXH: {
-		{"<xh>{xhinside}", matchXhinside, actSkip},
-		{"<xh>{quote}", matchQuote, actQuoteStop},
+		{"<xh>{xhinside}", matcherXhinside, actionSkip},
+		{"<xh>{quote}", matcherQuote, actionQuoteStop},
 	},
 	lexXQ: {
-		{"<xq>{quote}", matchQuote, actQuoteStop},
-		{"<xq>{xqdouble}", literal("''"), actSkip},
-		{"<xq>{xqinside}", matchXqinside, actSkip},
+		{"<xq>{quote}", matcherQuote, actionQuoteStop},
+		{"<xq>{xqdouble}", matcherXqdouble, actionSkip},
+		{"<xq>{xqinside}", matcherXqinside, actionSkip},
 	},
 	lexXE: {
-		{"<xe>{quote}", matchQuote, actQuoteStop},
-		{"<xe>{xqdouble}", literal("''"), actXqdouble},
-		{"<xe>{xeinside}", matchXeinside, actAddLit},
-		{"<xe>{xeunicode}", matchXeunicode, actXeunicode},
-		{"<xe>{xeunicodefail}", matchXeunicodefail, actXeunicodefail},
-		{"<xe>{xeescape}", matchXeescape, actXeescape},
-		{"<xe>{xeoctesc}", matchXeoctesc, actXeoctesc},
-		{"<xe>{xehexesc}", matchXehexesc, actXehexesc},
-		{"<xe>.", matchDot, actAddLit},
+		{"<xe>{quote}", matcherQuote, actionQuoteStop},
+		{"<xe>{xqdouble}", matcherXqdouble, actionXqdouble},
+		{"<xe>{xeinside}", matcherXeinside, actionAddLit},
+		{"<xe>{xeunicode}", matcherXeunicode, actionXeunicode},
+		{"<xe>{xeunicodefail}", matcherXeunicodefail, actionXeunicodefail},
+		{"<xe>{xeescape}", matcherXeescape, actionXeescape},
+		{"<xe>{xeoctesc}", matcherXeoctesc, actionXeoctesc},
+		{"<xe>{xehexesc}", matcherXehexesc, actionXehexesc},
+		{"<xe>.", matcherDot, actionAddLit},
 	},
 	lexXEU: {
-		{"<xeu>{xeunicode}", matchXeunicode, actXeuSecond},
-		{"<xeu>.", matchDot, actXeuFail},
-		{`<xeu>\n`, matchNewlineByte, actXeuFail},
-		{"<xeu>{xeunicodefail}", matchXeunicodefail, actXeunicodefail},
+		{"<xeu>{xeunicode}", matcherXeunicode, actionXeuSecond},
+		{"<xeu>.", matcherDot, actionXeuFail},
+		{`<xeu>\n`, matcherNewlineByte, actionXeuFail},
+		{"<xeu>{xeunicodefail}", matcherXeunicodefail, actionXeunicodefail},
 	},
 	lexXUS: {
-		{"<xus>{quote}", matchQuote, actQuoteStop},
-		{"<xus>{xqdouble}", literal("''"), actSkip},
-		{"<xus>{xqinside}", matchXqinside, actSkip},
+		{"<xus>{quote}", matcherQuote, actionQuoteStop},
+		{"<xus>{xqdouble}", matcherXqdouble, actionSkip},
+		{"<xus>{xqinside}", matcherXqinside, actionSkip},
 	},
 	lexXDolq: {
-		{"<xdolq>{dolqdelim}", matchDolqdelim, actXdolqDelim},
-		{"<xdolq>{dolqinside}", matchDolqinside, actSkip},
-		{"<xdolq>{dolqfailed}", matchDolqfailed, actSkip},
-		{"<xdolq>.", matchDot, actSkip},
+		{"<xdolq>{dolqdelim}", matcherDolqdelim, actionXdolqDelim},
+		{"<xdolq>{dolqinside}", matcherDolqinside, actionSkip},
+		{"<xdolq>{dolqfailed}", matcherDolqfailed, actionSkip},
+		{"<xdolq>.", matcherDot, actionSkip},
 	},
 	lexXD: {
-		{"<xd>{xdstop}", matchDquote, actXdstop},
-		{"<xd>{xddouble}", literal(`""`), actXddouble},
-		{"<xd>{xdinside}", matchXdinside, actXdinside},
+		{"<xd>{xdstop}", matcherDquote, actionXdstop},
+		{"<xd>{xddouble}", matcherXddouble, actionXddouble},
+		{"<xd>{xdinside}", matcherXdinside, actionXdinside},
 	},
 	lexXUI: {
-		{"<xui>{dquote}", matchDquote, actXdstop},
-		{"<xui>{xddouble}", literal(`""`), actXddouble},
-		{"<xui>{xdinside}", matchXdinside, actXdinside},
+		{"<xui>{dquote}", matcherDquote, actionXdstop},
+		{"<xui>{xddouble}", matcherXddouble, actionXddouble},
+		{"<xui>{xdinside}", matcherXdinside, actionXdinside},
 	},
 }
 
 func lexSQL(text string, standardConformingStrings bool, emit func(sqlToken), hooks *lexHooks) int {
-	l := &lexer{text: text, standardConformingStrings: standardConformingStrings, emit: emit, failAt: -1, hooks: hooks}
+	l := lexer{text: text, standardConformingStrings: standardConformingStrings, emit: emit, failAt: -1, hooks: hooks}
 	for l.pos < len(text) {
-		if l.state == lexXQS {
-			if n := matchQuotecontinue(l, l.pos); n > 0 {
-				actQuotecontinue(l, l.pos, n)
-			} else {
-				actQuoteStopFail(l, l.pos, 0)
-			}
-			continue
-		}
-		best, length := -1, 0
-		for r := range lexRules[l.state] {
-			if n := lexRules[l.state][r].match(l, l.pos); n > length {
-				best, length = r, n
-			}
-		}
-		if best < 0 {
-			l.fail()
-			l.pos++
-			continue
-		}
-		lexRules[l.state][best].act(l, l.pos, length)
+		l.step()
 	}
 	l.atEOF()
 	return l.failAt
+}
+
+func (l *lexer) step() {
+	if l.state == lexXQS {
+		if n := matchQuotecontinue(l, l.pos); n > 0 {
+			actQuotecontinue(l, l.pos, n)
+		} else {
+			actQuoteStopFail(l, l.pos, 0)
+		}
+		return
+	}
+	at, next := l.pos, -1
+	if at+1 < len(l.text) {
+		next = int(l.text[at+1])
+	}
+	var action lexAction
+	length := 0
+	candidates := lexCandidates[l.state][l.text[at]]
+	for i := range candidates {
+		if candidate := &candidates[i]; candidate.mayWin(length, next) {
+			var n int
+			switch candidate.matcher {
+			case matcherIdentifier:
+				n = matchIdentifier(l, at)
+			case matcherWhitespace:
+				n = matchWhitespace(l, at)
+			case matcherSelf:
+				n = matchSelf(l, at)
+			default:
+				n = candidate.matcher.match(l, at)
+			}
+			if n > length {
+				action, length = candidate.action, n
+			}
+		}
+	}
+	if length == 0 {
+		l.fail()
+		l.pos++
+		return
+	}
+	switch action {
+	case actionWord:
+		actOneToken(l, at, length, sqlWord)
+	case actionWhitespace:
+		actWhitespace(l, at, length)
+	case actionOther:
+		actOneToken(l, at, length, sqlOther)
+	default:
+		action.act(l, at, length)
+	}
 }
 
 func (l *lexer) atEOF() {
@@ -223,13 +265,56 @@ func (l *lexer) fail() {
 }
 
 func (l *lexer) ret(kind sqlTokenKind, end int) {
-	token := sqlToken{kind: kind, start: l.start, end: end}
+	identifier := ""
 	if kind == sqlQuotedIdentifier {
-		token.identifier = l.lit.String()
+		identifier = l.literal()
 	}
-	l.emit(token)
+	if l.emit != nil {
+		l.emit(sqlToken{kind: kind, start: l.start, end: end, identifier: identifier})
+	} else {
+		l.tok.kind, l.tok.start, l.tok.end, l.tok.identifier = kind, l.start, end, identifier
+		l.have = true
+	}
 	l.state = lexInitial
 	l.pos = end
+}
+
+func (l *lexer) startlit() {
+	l.litFrom, l.litTo, l.litCopied = 0, 0, false
+	l.lit.Reset()
+}
+
+func (l *lexer) addlit(i, n int) {
+	switch {
+	case l.litCopied:
+		l.lit.WriteString(l.text[i : i+n])
+	case l.litFrom == l.litTo:
+		l.litFrom, l.litTo = i, i+n
+	case l.litTo == i:
+		l.litTo = i + n
+	default:
+		l.copylit()
+		l.lit.WriteString(l.text[i : i+n])
+	}
+}
+
+func (l *lexer) addlitchar(c byte) {
+	l.copylit()
+	l.lit.WriteByte(c)
+}
+
+func (l *lexer) copylit() {
+	if !l.litCopied {
+		l.lit.WriteString(l.text[l.litFrom:l.litTo])
+		l.litCopied = true
+	}
+}
+
+func (l *lexer) literal() string {
+	if l.litCopied {
+		return l.lit.String()
+	}
+	return l.text[l.litFrom:l.litTo]
 }
 
 func isLexSpace(c byte) bool {
@@ -546,11 +631,13 @@ type lexHooks struct {
 	opRunScanned func(run opRun, slash, dash int)
 }
 
+func isLexOpChar(c byte) bool { return strings.IndexByte("~!@#^&|`?+-*/%<>=", c) >= 0 }
+
 func (l *lexer) isOpChar(c byte) bool {
 	if l.hooks != nil && l.hooks.opCharRead != nil {
 		l.hooks.opCharRead()
 	}
-	return strings.IndexByte("~!@#^&|`?+-*/%<>=", c) >= 0
+	return isLexOpChar(c)
 }
 
 func matchOpChar(l *lexer, i int) int {
@@ -826,13 +913,11 @@ func matchNewlineByte(l *lexer, i int) int {
 	return -1
 }
 
-func literal(s string) func(*lexer, int) int {
-	return func(l *lexer, i int) int {
-		if strings.HasPrefix(l.text[i:], s) {
-			return len(s)
-		}
-		return -1
+func matchLiteral(text string, i int, s string) int {
+	if strings.HasPrefix(text[i:], s) {
+		return len(s)
 	}
+	return -1
 }
 
 func runUntilByte(text string, i int, stop byte) int {
@@ -846,14 +931,204 @@ func runUntilByte(text string, i int, stop byte) int {
 	return j - i
 }
 
+type lexMatcher uint8
+
+const (
+	matcherWhitespace lexMatcher = iota
+	matcherXcstart
+	matcherXbstart
+	matcherXhstart
+	matcherXnstart
+	matcherQuote
+	matcherXestart
+	matcherXusstart
+	matcherDolqdelim
+	matcherDolqfailed
+	matcherDquote
+	matcherXuistart
+	matcherXufailed
+	matcherTypecast
+	matcherDotDot
+	matcherColonEquals
+	matcherEqualsGreater
+	matcherLessEquals
+	matcherGreaterEquals
+	matcherLessGreater
+	matcherNotEquals
+	matcherSelf
+	matcherOperator
+	matcherParam
+	matcherParamJunk
+	matcherDecinteger
+	matcherHexinteger
+	matcherOctinteger
+	matcherBininteger
+	matcherHexfail
+	matcherOctfail
+	matcherBinfail
+	matcherNumeric
+	matcherNumericfail
+	matcherReal
+	matcherRealfail
+	matcherIntegerJunk
+	matcherNumericJunk
+	matcherRealJunk
+	matcherIdentifier
+	matcherOther
+	matcherXcstop
+	matcherXcinside
+	matcherOpChar
+	matcherStars
+	matcherXbinside
+	matcherXhinside
+	matcherXqdouble
+	matcherXqinside
+	matcherXeinside
+	matcherXeunicode
+	matcherXeunicodefail
+	matcherXeescape
+	matcherXeoctesc
+	matcherXehexesc
+	matcherDot
+	matcherNewlineByte
+	matcherDolqinside
+	matcherXddouble
+	matcherXdinside
+	lexMatchers
+)
+
+var lexLiterals = [lexMatchers]string{
+	matcherTypecast:      "::",
+	matcherDotDot:        "..",
+	matcherColonEquals:   ":=",
+	matcherEqualsGreater: "=>",
+	matcherLessEquals:    "<=",
+	matcherGreaterEquals: ">=",
+	matcherLessGreater:   "<>",
+	matcherNotEquals:     "!=",
+	matcherXqdouble:      "''",
+	matcherXddouble:      `""`,
+}
+
+func (m lexMatcher) match(l *lexer, i int) int {
+	switch m {
+	case matcherWhitespace:
+		return matchWhitespace(l, i)
+	case matcherXcstart:
+		return matchXcstart(l, i)
+	case matcherXbstart:
+		return matchXbstart(l, i)
+	case matcherXhstart:
+		return matchXhstart(l, i)
+	case matcherXnstart:
+		return matchXnstart(l, i)
+	case matcherQuote:
+		return matchQuote(l, i)
+	case matcherXestart:
+		return matchXestart(l, i)
+	case matcherXusstart:
+		return matchXusstart(l, i)
+	case matcherDolqdelim:
+		return matchDolqdelim(l, i)
+	case matcherDolqfailed:
+		return matchDolqfailed(l, i)
+	case matcherDquote:
+		return matchDquote(l, i)
+	case matcherXuistart:
+		return matchXuistart(l, i)
+	case matcherXufailed:
+		return matchXufailed(l, i)
+	case matcherTypecast, matcherDotDot, matcherColonEquals, matcherEqualsGreater, matcherLessEquals,
+		matcherGreaterEquals, matcherLessGreater, matcherNotEquals, matcherXqdouble, matcherXddouble:
+		return matchLiteral(l.text, i, lexLiterals[m])
+	case matcherSelf:
+		return matchSelf(l, i)
+	case matcherOperator:
+		return matchOperator(l, i)
+	case matcherParam:
+		return matchParam(l, i)
+	case matcherParamJunk:
+		return matchParamJunk(l, i)
+	case matcherDecinteger:
+		return matchDecinteger(l, i)
+	case matcherHexinteger:
+		return matchHexinteger(l, i)
+	case matcherOctinteger:
+		return matchOctinteger(l, i)
+	case matcherBininteger:
+		return matchBininteger(l, i)
+	case matcherHexfail:
+		return matchHexfail(l, i)
+	case matcherOctfail:
+		return matchOctfail(l, i)
+	case matcherBinfail:
+		return matchBinfail(l, i)
+	case matcherNumeric:
+		return matchNumeric(l, i)
+	case matcherNumericfail:
+		return matchNumericfail(l, i)
+	case matcherReal:
+		return matchReal(l, i)
+	case matcherRealfail:
+		return matchRealfail(l, i)
+	case matcherIntegerJunk:
+		return matchIntegerJunk(l, i)
+	case matcherNumericJunk:
+		return matchNumericJunk(l, i)
+	case matcherRealJunk:
+		return matchRealJunk(l, i)
+	case matcherIdentifier:
+		return matchIdentifier(l, i)
+	case matcherOther:
+		return matchOther(l, i)
+	case matcherXcstop:
+		return matchXcstop(l, i)
+	case matcherXcinside:
+		return matchXcinside(l, i)
+	case matcherOpChar:
+		return matchOpChar(l, i)
+	case matcherStars:
+		return matchStars(l, i)
+	case matcherXbinside:
+		return matchXbinside(l, i)
+	case matcherXhinside:
+		return matchXhinside(l, i)
+	case matcherXqinside:
+		return matchXqinside(l, i)
+	case matcherXeinside:
+		return matchXeinside(l, i)
+	case matcherXeunicode:
+		return matchXeunicode(l, i)
+	case matcherXeunicodefail:
+		return matchXeunicodefail(l, i)
+	case matcherXeescape:
+		return matchXeescape(l, i)
+	case matcherXeoctesc:
+		return matchXeoctesc(l, i)
+	case matcherXehexesc:
+		return matchXehexesc(l, i)
+	case matcherDot:
+		return matchDot(l, i)
+	case matcherNewlineByte:
+		return matchNewlineByte(l, i)
+	case matcherDolqinside:
+		return matchDolqinside(l, i)
+	case matcherXdinside:
+		return matchXdinside(l, i)
+	}
+	panic("pgmigrate: lexMatcher " + strconv.Itoa(int(m)) + " has no matcher")
+}
+
 func actWhitespace(l *lexer, i, n int) {
 	if l.text[i] == '-' {
 		l.start = i
 		l.ret(sqlComment, i+n)
 		return
 	}
-	for j := i; j < i+n; j++ {
-		l.emit(sqlToken{kind: sqlSpace, start: j, end: j + 1})
+	if l.emit != nil {
+		for j := i; j < i+n; j++ {
+			l.emit(sqlToken{kind: sqlSpace, start: j, end: j + 1})
+		}
 	}
 	l.pos = i + n
 }
@@ -913,7 +1188,7 @@ func (l *lexer) beginLiteral(i, n int, state lexState, kind sqlTokenKind) {
 	l.start = i
 	l.kind = kind
 	l.state = state
-	l.lit.Reset()
+	l.startlit()
 	l.pos = i + n
 }
 
@@ -929,7 +1204,7 @@ func actQuotecontinue(l *lexer, i, n int) {
 }
 
 func actQuoteStopFail(l *lexer, i, n int) {
-	if (l.before == lexXQ || l.before == lexXE) && l.sawNonASCII && !verifymbstr(l.lit.String()) {
+	if (l.before == lexXQ || l.before == lexXE) && l.sawNonASCII && !verifymbstr(l.literal()) {
 		l.fail()
 	}
 	l.ret(l.kind, i)
@@ -994,6 +1269,7 @@ func (l *lexer) addUnicode(c int) {
 		l.fail()
 		return
 	}
+	l.copylit()
 	l.lit.WriteRune(rune(c))
 }
 
@@ -1006,12 +1282,12 @@ func octValue(s string) int {
 }
 
 func actXqdouble(l *lexer, i, n int) {
-	l.lit.WriteByte('\'')
+	l.addlitchar('\'')
 	l.pos = i + n
 }
 
 func actAddLit(l *lexer, i, n int) {
-	l.lit.WriteString(l.text[i : i+n])
+	l.addlit(i, n)
 	l.pos = i + n
 }
 
@@ -1039,7 +1315,7 @@ func actXeoctesc(l *lexer, i, n int) { l.addEscaped(i, n, byte(octValue(l.text[i
 func actXehexesc(l *lexer, i, n int) { l.addEscaped(i, n, byte(hexValue(l.text[i+2:i+n]))) }
 
 func (l *lexer) addEscaped(i, n int, c byte) {
-	l.lit.WriteByte(c)
+	l.addlitchar(c)
 	if c == 0 || c >= 0x80 {
 		l.sawNonASCII = true
 	}
@@ -1070,7 +1346,7 @@ func actXdolqDelim(l *lexer, i, n int) {
 func actXdstart(l *lexer, i, n int) {
 	l.start = i
 	l.kind = sqlQuotedIdentifier
-	l.lit.Reset()
+	l.startlit()
 	l.state = lexXD
 	l.pos = i + n
 }
@@ -1078,7 +1354,7 @@ func actXdstart(l *lexer, i, n int) {
 func actXuistart(l *lexer, i, n int) {
 	l.start = i
 	l.kind = sqlUnicodeEscape
-	l.lit.Reset()
+	l.startlit()
 	l.state = lexXUI
 	l.pos = i + n
 }
@@ -1089,29 +1365,27 @@ func actXufailed(l *lexer, i, n int) {
 }
 
 func actXdstop(l *lexer, i, n int) {
-	if l.lit.Len() == 0 {
+	if l.literal() == "" {
 		l.fail()
 	}
 	l.ret(l.kind, i+n)
 }
 
 func actXddouble(l *lexer, i, n int) {
-	l.lit.WriteByte('"')
+	l.addlitchar('"')
 	l.pos = i + n
 }
 
 func actXdinside(l *lexer, i, n int) {
-	l.lit.WriteString(l.text[i : i+n])
+	l.addlit(i, n)
 	l.pos = i + n
 }
 
 func actSkip(l *lexer, i, n int) { l.pos = i + n }
 
-func actOneToken(kind sqlTokenKind) func(*lexer, int, int) {
-	return func(l *lexer, i, n int) {
-		l.start = i
-		l.ret(kind, i+n)
-	}
+func actOneToken(l *lexer, i, n int, kind sqlTokenKind) {
+	l.start = i
+	l.ret(kind, i+n)
 }
 
 func actParam(l *lexer, i, n int) {
@@ -1122,12 +1396,10 @@ func actParam(l *lexer, i, n int) {
 	l.ret(sqlParam, i+n)
 }
 
-func actJunk(kind sqlTokenKind) func(*lexer, int, int) {
-	return func(l *lexer, i, n int) {
-		l.start = i
-		l.fail()
-		l.ret(kind, i+n)
-	}
+func actJunk(l *lexer, i, n int, kind sqlTokenKind) {
+	l.start = i
+	l.fail()
+	l.ret(kind, i+n)
 }
 
 func actNumericfail(l *lexer, i, n int) {
@@ -1148,4 +1420,130 @@ func actOperator(l *lexer, i, n int) {
 		l.fail()
 	}
 	l.ret(sqlOther, i+nchars)
+}
+
+type lexAction uint8
+
+const (
+	actionWhitespace lexAction = iota
+	actionXcstart
+	actionXbstart
+	actionXhstart
+	actionXnstart
+	actionXqstart
+	actionXestart
+	actionXusstart
+	actionDolqdelim
+	actionDolqfailed
+	actionXdstart
+	actionXuistart
+	actionXufailed
+	actionOther
+	actionOperator
+	actionParam
+	actionParamJunk
+	actionNumber
+	actionNumberJunk
+	actionNumericfail
+	actionWord
+	actionXcDeeper
+	actionXcstop
+	actionSkip
+	actionQuoteStop
+	actionXqdouble
+	actionAddLit
+	actionXeunicode
+	actionXeunicodefail
+	actionXeescape
+	actionXeoctesc
+	actionXehexesc
+	actionXeuSecond
+	actionXeuFail
+	actionXdolqDelim
+	actionXdstop
+	actionXddouble
+	actionXdinside
+)
+
+func (a lexAction) act(l *lexer, i, n int) {
+	switch a {
+	case actionWhitespace:
+		actWhitespace(l, i, n)
+	case actionXcstart:
+		actXcstart(l, i, n)
+	case actionXbstart:
+		actXbstart(l, i, n)
+	case actionXhstart:
+		actXhstart(l, i, n)
+	case actionXnstart:
+		actXnstart(l, i, n)
+	case actionXqstart:
+		actXqstart(l, i, n)
+	case actionXestart:
+		actXestart(l, i, n)
+	case actionXusstart:
+		actXusstart(l, i, n)
+	case actionDolqdelim:
+		actDolqdelim(l, i, n)
+	case actionDolqfailed:
+		actDolqfailed(l, i, n)
+	case actionXdstart:
+		actXdstart(l, i, n)
+	case actionXuistart:
+		actXuistart(l, i, n)
+	case actionXufailed:
+		actXufailed(l, i, n)
+	case actionOther:
+		actOneToken(l, i, n, sqlOther)
+	case actionOperator:
+		actOperator(l, i, n)
+	case actionParam:
+		actParam(l, i, n)
+	case actionParamJunk:
+		actJunk(l, i, n, sqlParam)
+	case actionNumber:
+		actOneToken(l, i, n, sqlNumber)
+	case actionNumberJunk:
+		actJunk(l, i, n, sqlNumber)
+	case actionNumericfail:
+		actNumericfail(l, i, n)
+	case actionWord:
+		actOneToken(l, i, n, sqlWord)
+	case actionXcDeeper:
+		actXcDeeper(l, i, n)
+	case actionXcstop:
+		actXcstop(l, i, n)
+	case actionSkip:
+		actSkip(l, i, n)
+	case actionQuoteStop:
+		actQuoteStop(l, i, n)
+	case actionXqdouble:
+		actXqdouble(l, i, n)
+	case actionAddLit:
+		actAddLit(l, i, n)
+	case actionXeunicode:
+		actXeunicode(l, i, n)
+	case actionXeunicodefail:
+		actXeunicodefail(l, i, n)
+	case actionXeescape:
+		actXeescape(l, i, n)
+	case actionXeoctesc:
+		actXeoctesc(l, i, n)
+	case actionXehexesc:
+		actXehexesc(l, i, n)
+	case actionXeuSecond:
+		actXeuSecond(l, i, n)
+	case actionXeuFail:
+		actXeuFail(l, i, n)
+	case actionXdolqDelim:
+		actXdolqDelim(l, i, n)
+	case actionXdstop:
+		actXdstop(l, i, n)
+	case actionXddouble:
+		actXddouble(l, i, n)
+	case actionXdinside:
+		actXdinside(l, i, n)
+	default:
+		panic("pgmigrate: lexAction " + strconv.Itoa(int(a)) + " has no action")
+	}
 }

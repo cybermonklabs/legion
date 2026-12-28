@@ -87,6 +87,7 @@ type outbox struct {
 	gitOrigin               workspace.GitOrigin
 	gatedSteps              []record.DesignStep
 	engine                  *workflow.Engine
+	ownerStepWorkingCopy    func(context.Context, record.Issue, supervise.Claim, string) (string, ownerStepPlacement, error)
 	log                     *slog.Logger
 	alerts                  *alertline.Route
 	owedDelivered           func(ctx context.Context, issue string, id core.EffectID, at time.Time) error
@@ -2184,6 +2185,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if withheld != nil {
 		withholding = &record.Withholding{Key: key, Withheld: *withheld}
 	}
+	dedupeKey, err := r.sendKey(ctx, row)
+	if err != nil {
+		return err
+	}
 	var told supervise.Claim
 	if payload.OwnerStep != nil {
 		view, err := r.heldClaim(ctx, nil, architect)
@@ -2191,6 +2196,22 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return err
 		}
 		told = view.Claim
+		if row.FirstPublish == nil && r.ownerStepWorkingCopy != nil {
+			reason, placement, err := r.ownerStepWorkingCopy(ctx, issue, told, payload.Reason)
+			if err != nil {
+				return fmt.Errorf("locate the working copy of %s's owner-step: %w", row.Issue, err)
+			}
+			switch placement {
+			case ownerStepNoHolder:
+				return r.noticeAnswered(ctx, row, payload, tree, architect, dedupeKey, notify.ErrNoHolder)
+			case ownerStepWaitsForCheckout:
+				if err := r.wakeRootForNotice(ctx, tree, architect); err != nil {
+					return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
+				}
+				return fmt.Errorf("%w: the owner-step of %s waits for the architect %s's receiving checkout", errNoticeWaits, row.Issue, architect)
+			}
+			payload.Reason, notice.Reason = reason, reason
+		}
 	}
 	if payload.GoalCheck != nil {
 		link := r.goalCheckPlanLink(ctx, row.Issue, tree.goalPlan)
@@ -2211,10 +2232,6 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		payload.Reason = workflow.GoalCheckReason(row.Issue, link)
 		notice.Reason = payload.Reason
-	}
-	dedupeKey, err := r.sendKey(ctx, row)
-	if err != nil {
-		return err
 	}
 	topic := notify.RoleTopicPrefix + string(architect)
 	if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
