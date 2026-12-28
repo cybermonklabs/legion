@@ -1091,6 +1091,99 @@ func (h *leaseHolds) Strike(context.Context, string, time.Duration, ratelimit.Ca
 	return ratelimit.Limit{}, nil
 }
 
+// A loss range does not finish while one of its receipts holds a claim whose lease has not ended:
+// the claim's read may have lost its answer, and the release of a lapsed claim opens no range that
+// has finished. acme's one object is read once and GitHub cuts off the answer, so its receipt keeps
+// its claim. The range's coverage window then ends, 73 hours after the loss was observed, and a pass
+// scans no owed receipt: the range stays ready. Once the claim is 31 minutes old the pass reads the
+// object again, and the pass after that, with the read's lease ended, finishes the range. The
+// control: a range that finishes with the claim held never reads the object again.
+func TestALossRangeDoesNotFinishWhileAClaimInItHoldsALease(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newLeaseRig(t, 1)
+	rig.drop("70000", true)
+	phase := func() string {
+		t.Helper()
+		var p string
+		if err := rig.pool.QueryRow(ctx, `select phase from ci_loss_recovery where first_seq = 1`).Scan(&p); err != nil {
+			t.Fatalf("read the range's phase: %v", err)
+		}
+		return p
+	}
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if got := rig.github.taken(); got.drops != 1 || rig.owed() != 0 {
+		t.Fatalf("the first pass cut off %d answers and left %d receipts owed, want the one read whose answer GitHub cut"+
+			" off and its claim kept", got.drops, rig.owed())
+	}
+	rig.drop("70000", false)
+	if _, err := rig.pool.Exec(ctx, `update ci_loss_recovery set observed_at = observed_at - interval '73 hours'`); err != nil {
+		t.Fatalf("end the range's coverage window: %v", err)
+	}
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if got := phase(); got != "ready" {
+		t.Fatalf("after its coverage window, with its one receipt claimed under a lease, the range is %s, want ready:"+
+			" the claim's answer may be lost", got)
+	}
+	rig.ageClaims(31 * time.Minute)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if reads := rig.github.reads()["70000"]; reads != 1 || rig.owed() != 0 {
+		t.Fatalf("with the claim 31 minutes old the pass read the object %d times and left %d receipts owed, want one"+
+			" read and none owed", reads, rig.owed())
+	}
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if got := phase(); got != "finished" {
+		t.Errorf("with the read's lease ended the range is %s, want finished", got)
+	}
+}
+
+// A pass settles a claimed receipt that an answer of its object missed. The CI intake applies an
+// answer to the receipts it sees, and a receipt inserted beside that apply copies the claim and its
+// ended lease but not the answer; unsettled, it keeps its commit's CI evidence incomplete for as long
+// as it is kept. acme's one object is read and its answer applied, which settles receipt-1. A second
+// receipt of copy 1 then holds the claim and its ended lease with no answer, as that race leaves it.
+// The next pass settles it and sends no read. The control: a repair that settles receipts only as
+// answers apply leaves it uncovered.
+func TestAPassSettlesAClaimedReceiptAnAnswerMissed(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newLeaseRig(t, 1)
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if settled := rig.applyStoredAnswer(); settled != 1 {
+		t.Fatalf("the read's answer settled %d receipts, want receipt-1", settled)
+	}
+	tag, err := rig.pool.Exec(ctx, `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context,
+		attempt, delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream, claimed_through, claimed_at,
+		lease_through, answer_after, answered_through)
+		select repo, repository_id, head_sha, kind, object_id, context, attempt, 'receipt-late', stream_epoch, raw_seq,
+			received_at, receipt_seq + 100, raw_stream, claimed_through, claimed_at, lease_through, answer_after, 0
+		from ci_receipt_debts where delivery_guid = 'receipt-1' and claimed_at = 'infinity'`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("add the receipt the answer missed: %v", err)
+	}
+	uncovered := func() int {
+		t.Helper()
+		var n int
+		if err := rig.pool.QueryRow(ctx, `select count(*) from ci_receipt_uncovered where delivery_guid = 'receipt-late'`).
+			Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := uncovered(); n != 1 {
+		t.Fatalf("before the pass the receipt the answer missed is uncovered %d times, want once", n)
+	}
+	before := rig.github.taken()
+	rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+	if n := uncovered(); n != 0 {
+		t.Fatalf("after the pass the receipt the answer missed is uncovered %d times, want none: the answer through"+
+			" the claim's boundary covers it", n)
+	}
+	if got := rig.github.taken(); got.reads+got.drops != before.reads+before.drops {
+		t.Errorf("the pass sent %d reads, want none", got.reads+got.drops-before.reads-before.drops)
+	}
+}
+
 type leaseSetup struct {
 	objects int
 	// cuts splits the rig's one lost range after each of these sequences.
