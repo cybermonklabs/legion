@@ -232,11 +232,12 @@ const (
 	idleInTransactionSetting = "idle_in_transaction_session_timeout"
 )
 
-// Open answers the database at databaseURL without a connection to it, so that the broker starts while
-// it is away, and names setting in each error. The schema of its tables is the one search_path of the
-// URL, or else public. No attempt to connect lasts longer than dial, unless the URL sets a
-// connect_timeout. Its TCP connection has to stand within dialLimit all the same. The server ends a connection that says nothing for a minute within a transaction, unless
-// the URL sets idle_in_transaction_session_timeout: a dead one would keep its locks.
+// Open answers the database at databaseURL without a connection to it, so that the broker starts while it
+// is away, and names setting in each error. The schema of its tables is the one search_path of the URL, or
+// else public. No attempt to connect lasts longer than dial, unless the URL sets a connect_timeout. Its
+// TCP connection has to stand within dialLimit all the same. The server ends a connection that says
+// nothing for a minute within a transaction, unless the URL sets idle_in_transaction_session_timeout: a
+// dead one would keep its locks.
 func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, opts ...store.Option) (*Database, error) {
 	var schema string
 	var fault error

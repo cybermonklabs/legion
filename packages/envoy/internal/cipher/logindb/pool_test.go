@@ -3,6 +3,7 @@ package logindb_test
 import (
 	"context"
 	"fmt"
+	"log"
 	"log/slog"
 	"slices"
 	"strings"
@@ -283,9 +284,13 @@ func (l *logLines) naming(text string) []string {
 
 func TestThePreparationOfAPoolEndsInTimeAndSaysWhatItLeft(t *testing.T) {
 	t.Parallel()
-	said, before := &logLines{}, slog.Default()
+	said, before, out, flags := &logLines{}, slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(slog.NewTextHandler(said, nil)))
-	t.Cleanup(func() { slog.SetDefault(before) })
+	t.Cleanup(func() {
+		slog.SetDefault(before)
+		log.SetOutput(out)
+		log.SetFlags(flags)
+	})
 	login := open(t, storetest.URL(t))
 	var asked atomic.Int64
 	pool, err := login.OpenPool("the unanswered use", 2, func(ctx context.Context, _ *pgx.Conn) error {
