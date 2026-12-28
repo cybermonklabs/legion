@@ -1,12 +1,12 @@
 Fan-out answers although it does not know the session's newest copy.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -404,7 +404,7 @@
-     if (op.at == 1) go(x, f, { ...op, mark: x.marks.get(op.s) })
-     else if (op.at == 2) go(x, f, { ...op, serial: if (isNew) x.seqs.get("log") else 0, n: fill(x) })
+@@ -403,7 +403,7 @@
+     else if (op.at == 1) go(x, f, { ...op, mark: x.marks.get(op.s) })
+     else if (op.at == 2) go(x, f, { ...op, serial: if (isNew) x.seqs.get("log") else 0 })
      else if (op.at == 3) {
 -      if (x.passed < op.serial or x.newest.get(op.s) < 0) x
 +      if (x.passed < op.serial) x
        else go(x, f, { ...op, verdict: judgeMail(x, op), newest: x.newest.get(op.s), gen: x.lists.get(op.s).gen })
      } else if (op.verdict == "ended") {
-       if (fill(x) < LIMIT and op.mark.rev == x.marks.get(op.s).rev)
+       if (op.mark.rev == x.marks.get(op.s).rev)

@@ -1,7 +1,7 @@
 After a loss the owner writes `complete` before its marks.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -280,7 +280,8 @@
+@@ -276,7 +276,8 @@
    pure def recover(x: World, p: str): World = {
      val c = x.complete.get(sessionOf(p))
      if (not(owns(x, p)) or c.store == x.ids.get("marks")) x

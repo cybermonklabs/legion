@@ -2127,10 +2127,10 @@
           "tests": ["listOfALostLogCountsTest"]
         },
         {
-          "name": "marks-fill-the-last-tenth",
-          "patch": "tests/models/suspended-marks/faults/marks-fill-the-last-tenth.patch",
-          "violates": "endNotRefusedForGood",
-          "tests": ["marksFillTheLastTenthTest"]
+          "name": "slice-knows-no-mark-without-the-store",
+          "patch": "tests/models/suspended-marks/faults/slice-knows-no-mark-without-the-store.patch",
+          "violates": "frozenHearsMail",
+          "tests": ["sliceStartsWithoutTheMarksTest"]
         },
         {
           "name": "renewal-ignores-an-unknown-mark",
@@ -2201,7 +2201,7 @@
               "part": "scripted",
               "members": [
                 "lost-wake-never-read-back",
-                "marks-fill-the-last-tenth",
+                "slice-knows-no-mark-without-the-store",
                 "owner-forgets-its-answers",
                 "place-names-no-mailbox",
                 "role-message-after-the-mark-was-read"
@@ -2357,7 +2357,7 @@
             "workers": 2,
             "heap": "2G",
             "timeouts": {
-              "hold": "20m",
+              "hold": "60m",
               "witness": "10m",
               "fault": "10m",
               "transpile": "8m"

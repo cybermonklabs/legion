@@ -18,6 +18,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   Each can be lost alone, all can be lost together, and so can fan-out's store with the mailbox.
   The log can also come back from an older backup.
   The servers can lose the last write of a store under the same identity, and tell nobody.
+  Fan-out can also get no answer from the store of marks for a time, as while it has no leader.
 
 - **Steps:** each read that decides and each write is a step of its own, except those that "What it leaves out" names.
   A write names the revision that its process read, and the store refuses it once the key has changed.
@@ -30,8 +31,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   A soft claim is asked for in every state, and each of its reads sees that state.
   The second process takes over within any act of the first, and from then on the first only goes on with that act.
   TLC visits every state that these steps reach, and takes states as one that differ only in what no later step reads.
-  That merging takes two rules for granted: a write is compared only with the present revision of its key, and an answer counts only with the id of the mark.
-  A change of the model that breaks one of them can hide there, and shows in its scripted run.
+  That merging takes one thing for granted: a revision is compared only with the present one of its key, never with another as higher or lower.
 
 - **By chance:** everything else.
   A search takes random orders of steps from the start states in `SCENES`.
@@ -55,6 +55,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 | `wakesTold` | An agent hears of mail that ended unread or was lost while it slept. |
 
 "Once every part runs" is a state of its own: from any state of a search, each part ends the acts under way and makes its passes by the same steps, and nothing else happens (`settle`).
+A store of marks that gives fan-out no answer stays so there, since mail has to wake its agent meanwhile.
 The search looks at that state in every sixteenth step.
 
 ### The exceptions
@@ -93,8 +94,8 @@ The third case that the design accepts, a loss of the role service's leases toge
 - A role message counts as sent when the role has its holder.
   A message that waited in the mailbox of a role before the agent took the role is a new message for the agent.
 
-- A loss meets a store of marks that is at most half full, so the marks that are written again find room.
-  The scene `room` fills the store without a loss.
+- The store of marks has room.
+  A full one refuses a mark, and its agent stays awake, or an end, which is tried again.
 
 ## What it leaves out
 
@@ -117,7 +118,7 @@ The third case that the design accepts, a loss of the role service's leases toge
   They count like missing ones.
 
 - A value that a server cannot read.
-  A reader stops there, so the owner takes every key that did not come for unknown, and fan-out compares with the leader's list of keys.
+  A reader stops there, so the owner takes every key that did not come for unknown and freezes no agent, and fan-out compares with the leader's list of keys.
   The tests of `packages/envoy/marks/markstore` show both against a real server.
 
 ## Faults

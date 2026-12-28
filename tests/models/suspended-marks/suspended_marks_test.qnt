@@ -23,7 +23,7 @@ module suspended_marks_test {
   // F stops between the copy and its answer, and G takes the slice. G has asked for the marks before the
 
   // start of its slice, or learns of the mark after it.
-  run sliceStartsWithoutComparisonTest = from(asleep).then(do(ask(w, "G", false))).then(mails)
+  run sliceStartsWithoutComparisonTest = from(asleep).then(do(ask(w, "G"))).then(mails)
     .then(do(stop(w, "F"))).then(do(takeOver(w, "G"))).then(rests)
     .expect(frozenHearsMail)
   run answeredMarkIsNotComparedTest = from(asleep).then(mails)
@@ -31,7 +31,7 @@ module suspended_marks_test {
     .expect(frozenHearsMail)
 
   // A message is copied after F judged that nothing waits, and before F writes it.
-  run answerNamesALaterCopyTest = from(ready).then(marks("P")).then(do(look(ask(w, "F", false), "F", "a")))
+  run answerNamesALaterCopyTest = from(ready).then(marks("P")).then(do(look(ask(w, "F"), "F", "a")))
     .then(steps("F", 3)).then(mails).then(steps("F", 1)).then(whole(judge(compareRoles(w), "a"), "judge"))
     .then(hearsAll("P")).then(whole(freeze(w, "P"), "P")).then(rests)
     .expect(frozenHearsMail)
@@ -77,15 +77,10 @@ module suspended_marks_test {
   run ownEndOfALostLogTest = from(second).then(freezes("P")).then(do(restoreLog(w))).then(looks("F"))
     .expect(lateEndHarmless)
 
-  // Other owners set marks one after the other until none is let through. Then P gives its suspend up.
-  run marksFillTheLastTenthTest = from({ ...marked, others: 3 })
-    .then(do(range(0, LIMIT).foldl(w, (x, _) => through(markOther(x, "X"), "X")))).then(hearsAll("P")).then(gives("P")).then(rests)
-    .expect(endNotRefusedForGood)
-
-  // The store is fuller than the line when P sets its mark.
-  run markAboveTheLineIsRefusedTest = from({ ...ready, others: LINE }).then(freezes("P"))
-    .expect(w.mail.get("a").st == "refused" and w.records.get("a").st == "suspending").then(rests)
-    .expect(endNotRefusedForGood)
+  // A slice starts on a process that knows no mark, while the store of marks has no leader.
+  run sliceStartsWithoutTheMarksTest = from({ ...asleep, isMute: true }).then(do(stop(w, "F"))).then(do(takeOver(w, "G")))
+    .then(do(publish(w, "a"))).then(do(copy(w, "G"))).then(rests)
+    .expect(frozenHearsMail)
 
   // The read service judges a silent session while the owner is down after a loss.
   run renewalIgnoresAnUnknownMarkTest = from(asleep).then(do(ageList(lose(w, Set("marks")), "a")))

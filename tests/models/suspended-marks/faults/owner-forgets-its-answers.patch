@@ -1,7 +1,7 @@
 The owner takes any "nothing waits" for the one on which it froze the agent.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -232,7 +232,7 @@
+@@ -228,7 +228,7 @@
      val s = sessionOf(p)
      val v = x.views.get(p)
      val r = x.records.get(s)

@@ -11,32 +11,16 @@ module suspended_marks_small {
   // revision only with the present one, and an id with that of the record or of a mark that stands. So
   // OLD stands for every revision and id that no key and no record will have again.
   pure val OLD = -1
-  // The act writes nothing any more: its condition is gone for good.
-  pure def isSpent(x: S::World, op: S::Op): bool = {
-    val isOld = op.mark.rev != x.marks.get("a").rev
-    val r = x.records.get("a")
-    if (op.kind == "end") op.at > 1 and isOld
-    else if (op.kind == "mark") op.at == 3 and isOld
-    else if (op.kind == "recover") (op.at == 3 and isOld) or (op.at == 4 and op.complete.rev != x.complete.get("a").rev)
-    else op.kind == "freeze" and (r.st != "suspending" or r.id != op.id)
+  pure def plainOp(x: S::World, op: S::Op): S::Op = {
+    pure def since(read: int, present: int): int = if (read != present) OLD else if (read > 0) 1 else 0
+    if (op.kind == "idle") op
+    else { ...op, mark: { ...op.mark, rev: since(op.mark.rev, x.marks.get("a").rev) },
+      complete: { ...op.complete, rev: since(op.complete.rev, x.complete.get("a").rev) } }
   }
-  pure def plainOp(x: S::World, op: S::Op): S::Op =
-    if (isSpent(x, op)) S::IDLE
-    else {
-      val isOld = op.mark.rev != x.marks.get("a").rev
-      val writes = op.kind == "mark" and op.at == 3
-      val rev = if (isOld) OLD else if (op.mark.rev > 0) 1 else 0
-      val mark = if (op.at == 1 or op.at == 4) S::NO_MARK
-        else if (writes or (isOld and op.kind == "recover")) { ...S::NO_MARK, rev: rev } else { ...op.mark, rev: rev }
-      { ...op, mark: mark, id: if (op.at == 4) 0 else op.id,
-        complete: { store: 0, rev: if (op.kind != "recover") 0 else if (op.complete.rev != x.complete.get("a").rev) OLD
-          else if (op.complete.rev > 0) 1 else 0 } }
-    }
-  // What a view of the owner says about an earlier mark than that of the record tells no step more.
+  // Of what the owner saw about an earlier mark than that of the record, no step reads more than its state.
   pure def plainView(r: S::Record, v: S::View): S::View = {
-    val nothing = { ...S::NO_ANSWER, id: OLD }
     pure def ofAnswer(seen: S::Answer, frozenOn: S::Answer): S::Answer =
-      if (if (r.st == "suspended") seen == frozenOn else r.st == "suspending" and r.id > 0 and seen.id == r.id) seen else nothing
+      if (if (r.st == "suspended") seen == frozenOn else r.st == "suspending" and r.id > 0 and seen.id == r.id) seen else { ...S::NO_ANSWER, st: seen.st, id: OLD }
     { known: v.known, mark: { ...S::NO_MARK, st: v.mark.st, id: if (r.id > 0 and v.mark.id == r.id) r.id else OLD },
       mail: ofAnswer(v.mail, r.mail), roles: ofAnswer(v.roles, r.roles) }
   }
