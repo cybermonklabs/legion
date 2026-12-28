@@ -86,8 +86,8 @@ func (w *frameFlushRecorder) Flush() {
 }
 
 // TestHTTPAnswerGoingRunStreamFlushesEachFrame proves that the going-run stream flushes each
-// frame before it writes the next, so each frame's write budget ends with its own flush and the
-// client gets each frame without waiting for the rest of its batch.
+// frame before it writes the next, so the client gets each frame without waiting for the rest of
+// its batch.
 func TestHTTPAnswerGoingRunStreamFlushesEachFrame(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
