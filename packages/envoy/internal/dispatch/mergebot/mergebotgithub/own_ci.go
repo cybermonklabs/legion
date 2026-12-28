@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -24,8 +25,6 @@ import (
 
 const (
 	ownCIEvent          = "pull_request"
-	ownCITimeoutLevel   = "failure"
-	ownCITimeoutMessage = "The action '" + runner.BazelBuildStep + "' has timed out after 20 minutes."
 	ownCIEventFile      = "event.json"
 	ownCIBuildFile      = "build.json"
 	ownCITestBuildFile  = "test-build.json"
@@ -34,7 +33,32 @@ const (
 	ownCIBaseKindOption = "--repo_env=LEGION_BASE_KIND="
 	ownCIBaseSHAOption  = "--repo_env=LEGION_BASE_SHA="
 	ownCIStreamLineMost = 64 << 20
+	// The record CI writes of how each Bazel command of the job ended (version 1 of
+	// docs/testing/which-tests-a-ci-job-ran.md), which ci.yaml writes as this producer.
+	ownCIEndingVersion  = 1
+	ownCIEndingProducer = "github-actions"
+	ownCIEndingLimit    = FailedTargetsLimit
+	ownCITimedOut       = "timed_out"
+	ownCIExited         = "exited"
+	ownCINotStarted     = "not_started"
+	// Bazel's exit of a command its client cancelled, as the deadline does.
+	ownCIStopExit     = "INTERRUPTED"
+	ownCIStopExitCode = 8
 )
+
+// ownCIStopAborts is the reasons Bazel aborts the targets of a command its client cancelled:
+// USER_INTERRUPTED, or INCOMPLETE where the command runs with --keep_going=0, as a pull request's
+// last build does (Bazel's description of such an abort reads "Multiple abort reasons reported:
+// [USER_INTERRUPTED, INCOMPLETE]"). A failure that stops a --keep_going=0 build also aborts the
+// targets it leaves as INCOMPLETE, and shows itself as a failed target or action.
+var ownCIStopAborts = []string{"USER_INTERRUPTED", "INCOMPLETE"}
+
+// ownCIEndingFiles is the record of how each Bazel command ended, by the stream of that command.
+var ownCIEndingFiles = []struct{ stream, ending string }{
+	{ownCITestBuildFile, "ci-failed-targets-test-build.json"},
+	{runner.BazelBEPFile, "ci-failed-targets.json"},
+	{ownCIBuildFile, "ci-failed-targets-build.json"},
+}
 
 const ownCIKeptMost = 4096
 
@@ -97,27 +121,36 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 // own records:
 //
 //   - the jobs of the attempt (GET .../runs/<run>/attempts/<attempt>/jobs) hold one job ci of that
-//     attempt at head, which concluded failure. Every step completed, Build and test failed
-//     and all other steps succeeded or were skipped;
-//   - its check run's annotations (GET .../check-runs/<check run>/annotations) hold exactly one
-//     failure: GitHub's report that Build and test timed out after 20 minutes;
-//   - the run has one attempt: a rerun's artifact cannot be tied to one attempt, so a timeout of a
-//     run with more than one attempt is unread;
+//     attempt at head, which concluded failure. Every step completed, one step failed and all
+//     other steps succeeded or were skipped;
 //   - one artifact bazel-bep, which GitHub's listing ties to that run at head and made after the
-//     attempt started, holds ownCIEventFile, which names this pull request and baseRef, and
-//     GitHub still answers the run's attempt 1 once the artifact is read;
+//     attempt started and still holds, and GitHub still answers the run's same attempt once the
+//     artifact is read. An attempt that left no such artifact, or whose artifact GitHub no longer
+//     holds, did not pass;
+//   - CI's own record of how each Bazel command of the job ended (ownCIEndingFiles), one for each
+//     stream and always one for bep.json. Each is version 1 of the producer github-actions and
+//     names this repository, run, attempt and job. Exactly one says that its command timed out,
+//     which only the job's own deadline records, and no record names a failed target: an attempt
+//     whose records show no such stop did not pass. That record read the events its stream held
+//     when the step ended. Each other record says that its command exited or did not start. The
+//     stream of each command that started is there and holds the command its record names, and
+//     no command that did not start has one;
+//   - the artifact's ownCIEventFile names this pull request and baseRef, and the commit the job
+//     tested, which each record of an ending names too;
 //   - its Bazel streams, each read to its last whole line, whatever order the job wrote them in:
 //     bep.json, the bazel test invocation, or the bazel build of a run that built first and started
 //     no test (the job then renames build.json to bep.json); build.json, the bazel build; and
 //     test-build.json, the build of the small tests that a pull request's job ran before them and
-//     kept because that build did not succeed. No stream shows a failed or aborted target or a
-//     failed test, and every stream but one finished with success (for bazel test, also with no
-//     eligible test, which ci.yaml passes). That one, the one the limit stopped, has no finished
-//     event and started after each other stream. A build.json with no bep.json is unread: the test
-//     invocation, which runs before a test-first build, left no stream;
-//   - each stream's optionsParsed holds the comparison kind pull-request and the same base, the
-//     merge base of head with the base commit the event's record names, the base at the event,
-//     not at the read.
+//     kept because that build did not succeed. No stream shows a failed target, action or test,
+//     or a target aborted for a reason other than the stop's own (ownCIStopAborts) in the stream
+//     the deadline stopped. Every other stream finished with success (for bazel test, also with
+//     no eligible test, which ci.yaml passes). The stopped one has no finished event or Bazel's
+//     interrupted one, and started after each other stream. A build.json with no bep.json is
+//     unread: the test invocation, which runs before a test-first build, left no stream;
+//   - each stream's optionsParsed holds the comparison kind pull-request and the same base, which
+//     each record of an ending names. The commit the job tested is GitHub's merge of head into
+//     the base branch: its parents are that base and head. The base commit the event's record
+//     names is that base or comes before it: the base at the event or later, not at the read.
 //
 // A read that fails, and a timeout these records do not tie to this pull request, is
 // mergebot.OwnCIUnread. Each read is the bot's call to GitHub (botRepo), and a complete read of a
@@ -238,7 +271,7 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	if !passed && !failedExactly(job.Conclusion) {
 		return fact(mergebot.OwnCINotPassed, *job.Conclusion), nil
 	}
-	buildFailed := false
+	stepFailed := false
 	for _, step := range job.Steps {
 		if step.Status != "completed" || step.Conclusion == nil || !cievidence.Conclusion(*step.Conclusion).Ended() {
 			return fact(mergebot.OwnCIUnread, "steps"), errors.New("the completed ci job has an unfinished step")
@@ -249,43 +282,16 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 		if passed {
 			return fact(mergebot.OwnCIUnread, "steps"), errors.New("a step contradicts the ci job's success")
 		}
-		if buildFailed || step.Name != runner.BazelBuildStep || !failedExactly(step.Conclusion) {
+		if stepFailed || !failedExactly(step.Conclusion) {
 			return fact(mergebot.OwnCINotPassed, "other_step"), nil
 		}
-		buildFailed = true
+		stepFailed = true
 	}
 	if passed {
 		return fact(mergebot.OwnCIPassed, ""), nil
 	}
-	if !buildFailed {
+	if !stepFailed {
 		return fact(mergebot.OwnCIUnread, "steps"), errors.New("the failed ci job has no unsuccessful step")
-	}
-	token, err := r.client.RepositoryToken(ctx, owner, name)
-	if err != nil {
-		return fact(mergebot.OwnCIUnread, "annotations"), err
-	}
-	annotations, err := r.client.CheckRunAnnotations(ctx, token, owner, name, job.CheckRunID)
-	if err != nil {
-		return fact(mergebot.OwnCIUnread, "annotations"), err
-	}
-	foundTimeout := false
-	for _, annotation := range annotations {
-		switch annotation.Level {
-		case ownCITimeoutLevel:
-			if foundTimeout || annotation.Message != ownCITimeoutMessage {
-				return fact(mergebot.OwnCINotPassed, "other_failure_annotation"), nil
-			}
-			foundTimeout = true
-		case "notice", "warning":
-		default:
-			return fact(mergebot.OwnCIUnread, "annotations"), errors.New("check-run annotation has no recognized level")
-		}
-	}
-	if !foundTimeout {
-		return fact(mergebot.OwnCINotPassed, "no_timeout"), nil
-	}
-	if attempt != 1 {
-		return fact(mergebot.OwnCIUnread, "rerun"), nil
 	}
 	if run.RunStartedAt == nil {
 		return fact(mergebot.OwnCIUnread, "attempt_start"), errors.New("the run's listing holds no run_started_at")
@@ -295,13 +301,29 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 		return fact(mergebot.OwnCIUnread, "artifact"), err
 	}
 	var tied []delivery.FetchedArtifact
+	untied, expired := false, 0
 	for _, a := range artifacts {
-		if a.Name == runner.BazelBEPArtifact && a.RunID == run.RunID && a.HeadSHA == head && !a.CreatedAt.IsZero() && !a.CreatedAt.Before(*run.RunStartedAt) {
+		switch {
+		case a.Name != runner.BazelBEPArtifact:
+		case !a.CreatedAt.IsZero() && a.CreatedAt.Before(*run.RunStartedAt):
+			// An earlier attempt's.
+		case a.Expired:
+			// GitHub no longer holds its bytes, and may list it with no run or head.
+			expired++
+		case a.RunID == run.RunID && a.HeadSHA == head && !a.CreatedAt.IsZero():
 			tied = append(tied, a)
+		default:
+			untied = true
 		}
 	}
-	if len(tied) != 1 {
-		return fact(mergebot.OwnCIUnread, "artifact"), errors.New("GitHub's listing ties no one bazel-bep artifact to the run at the head after the attempt started")
+	switch {
+	case untied || len(tied)+expired > 1:
+		return fact(mergebot.OwnCIUnread, "artifact"), errors.New("GitHub's listing holds a bazel-bep artifact of the attempt that it does not tie to the run at the head, or more than one")
+	case expired > 0:
+		return fact(mergebot.OwnCINotPassed, "record_expired"), nil
+	case len(tied) == 0:
+		// The attempt left no record that could show a stop at the limit.
+		return fact(mergebot.OwnCINotPassed, "no_record"), nil
 	}
 	var records ownCIRecords
 	if err := delivery.VisitArtifactArchive(ctx, r.clock, r.client, owner, name, tied[0], bepZipLimit, records.read); err != nil {
@@ -317,18 +339,28 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	if latest.Status != "completed" || latest.HeadSHA != head || !failedExactly(latest.Conclusion) {
 		return fact(mergebot.OwnCIUnread, "run_conclusion"), errors.New("the attempt no longer reports failure at the head")
 	}
-	if why := records.unreadEvent(number, baseRef); why != "" {
-		return fact(mergebot.OwnCIUnread, why), nil
-	}
-	state, why := records.streams()
+	state, why := records.ended(fmt.Sprintf("%s/%s/%d/%d/%s", owner, name, run.RunID, attempt, job.Name), number, baseRef)
 	if state != mergebot.OwnCIStoppedAtLimit {
 		return fact(state, why), nil
 	}
-	base, err := r.client.MergeBase(ctx, token, owner, name, records.event.BaseSHA, head)
+	token, err := r.client.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return fact(mergebot.OwnCIUnread, "tested_commit"), err
+	}
+	// The job tested GitHub's merge of head into the base branch, whose first parent is the base the
+	// streams and records name, and the base commit the event's record names comes before it.
+	tested, err := r.client.GitCommit(ctx, token, owner, name, records.event.HeadSHA)
+	if err != nil {
+		return fact(mergebot.OwnCIUnread, "tested_commit"), err
+	}
+	if !slices.Equal(tested.Parents, []string{records.base, head}) {
+		return fact(mergebot.OwnCIUnread, "tested_commit"), nil
+	}
+	base, err := r.client.MergeBase(ctx, token, owner, name, records.event.BaseSHA, records.base)
 	if err != nil {
 		return fact(mergebot.OwnCIUnread, "merge_base"), err
 	}
-	if records.base != base {
+	if base != records.event.BaseSHA {
 		return fact(mergebot.OwnCIUnread, "base"), nil
 	}
 	return fact(mergebot.OwnCIStoppedAtLimit, ""), nil
@@ -339,6 +371,8 @@ type ownCIRecords struct {
 	hasEvent     bool
 	bazel        []ownCIStream
 	unreadStream bool
+	endings      map[string]ownCIEnding
+	unreadEnding bool
 	base         string
 }
 
@@ -346,6 +380,22 @@ type ownCIEventRecord struct {
 	PullRequest int    `json:"pull_request"`
 	BaseRef     string `json:"base_ref"`
 	BaseSHA     string `json:"base_sha"`
+	HeadSHA     string `json:"head_sha"`
+}
+
+// ownCIEnding is CI's record of how one Bazel command of the job ended, in the fields the bot
+// reads. A field a record leaves out reads as nil, so a record of an older version is not read as
+// one that read its events or named no failed target.
+type ownCIEnding struct {
+	Version       int                `json:"version"`
+	Producer      string             `json:"producer"`
+	RunID         string             `json:"run_id"`
+	HeadSHA       string             `json:"head_sha"`
+	BaseSHA       *string            `json:"base_sha"`
+	Command       *string            `json:"command"`
+	Termination   string             `json:"termination"`
+	EventsRead    *bool              `json:"events_read"`
+	FailedTargets *[]json.RawMessage `json:"failed_targets"`
 }
 
 func (o *ownCIRecords) read(archive *zip.Reader) error {
@@ -382,6 +432,29 @@ func (o *ownCIRecords) read(archive *zip.Reader) error {
 			return err
 		}
 	}
+	for _, f := range ownCIEndingFiles {
+		if !held(f.ending) {
+			continue
+		}
+		if err := delivery.VisitArtifactEntry(archive, f.ending, ownCIEndingLimit, func(input io.Reader) error {
+			data, err := io.ReadAll(input)
+			if err != nil {
+				return err
+			}
+			var ending ownCIEnding
+			if json.Unmarshal(data, &ending) != nil {
+				o.unreadEnding = true
+				return nil
+			}
+			if o.endings == nil {
+				o.endings = map[string]ownCIEnding{}
+			}
+			o.endings[f.stream] = ending
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -391,10 +464,88 @@ func (o *ownCIRecords) unreadEvent(number int, baseRef string) string {
 		return "event_record"
 	case o.event.PullRequest != number || o.event.BaseRef != baseRef:
 		return "event_names_another"
-	case !commitid.Valid(o.event.BaseSHA):
+	case !commitid.Valid(o.event.BaseSHA) || !commitid.Valid(o.event.HeadSHA):
 		return "event_record"
 	}
 	return ""
+}
+
+// ended reads how the job's Bazel commands ended from CI's own record of each (ownCIEndingFiles),
+// ties the records to pull request number at baseRef by the event's record, then reads the streams
+// against the records. Each record must name runID, the repository, run, attempt and job. A stop
+// is the one record whose command timed out, which ci.yaml records only where its own deadline
+// stopped Bazel, where no record names a failed target: an attempt whose records show no such
+// stop, or that holds no record, did not pass. The records of a stop must name the commit the
+// event's record names, which the job tested, and the record of the stopped command must have read
+// the events its stream held when the step ended.
+func (o *ownCIRecords) ended(runID string, number int, baseRef string) (mergebot.OwnCIState, string) {
+	if o.unreadEnding {
+		return mergebot.OwnCIUnread, "ending_record"
+	}
+	stopped, failed := "", false
+	for _, f := range ownCIEndingFiles {
+		e, ok := o.endings[f.stream]
+		switch {
+		case !ok:
+			continue
+		case e.Version != ownCIEndingVersion || e.Producer != ownCIEndingProducer || e.RunID != runID || e.FailedTargets == nil:
+			return mergebot.OwnCIUnread, "ending_record"
+		case e.Termination == ownCITimedOut && stopped != "":
+			return mergebot.OwnCIUnread, "ending_records"
+		case e.Termination == ownCITimedOut:
+			stopped = f.stream
+		}
+		failed = failed || len(*e.FailedTargets) > 0
+	}
+	switch {
+	case failed:
+		return mergebot.OwnCINotPassed, "failed_target"
+	case stopped == "":
+		return mergebot.OwnCINotPassed, "no_timeout"
+	}
+	if why := o.unreadEvent(number, baseRef); why != "" {
+		return mergebot.OwnCIUnread, why
+	}
+	if _, ok := o.endings[runner.BazelBEPFile]; !ok {
+		return mergebot.OwnCIUnread, "ending_record"
+	}
+	for _, e := range o.endings {
+		if e.HeadSHA != o.event.HeadSHA {
+			return mergebot.OwnCIUnread, "ending_record"
+		}
+	}
+	if e := o.endings[stopped]; e.EventsRead == nil || !*e.EventsRead {
+		return mergebot.OwnCINotPassed, "events_unread"
+	}
+	if o.unreadStream {
+		return mergebot.OwnCIUnread, "streams"
+	}
+	for _, f := range ownCIEndingFiles {
+		e, recorded := o.endings[f.stream]
+		held := o.holds(f.stream)
+		switch {
+		case !recorded || e.Termination == ownCINotStarted:
+			if held {
+				return mergebot.OwnCIUnread, "ending_streams"
+			}
+		case e.Termination != ownCITimedOut && e.Termination != ownCIExited:
+			return mergebot.OwnCIUnread, "ending_records"
+		case !held && e.Termination == ownCIExited:
+			// A command that exited and left no stream ended before Bazel wrote its events.
+			return mergebot.OwnCINotPassed, "exited_without_stream"
+		case !held || e.Command == nil || *e.Command != o.stream(f.stream).command:
+			return mergebot.OwnCIUnread, "ending_streams"
+		}
+	}
+	if state, why := o.streams(stopped); state != mergebot.OwnCIStoppedAtLimit {
+		return state, why
+	}
+	for _, e := range o.endings {
+		if e.BaseSHA == nil || *e.BaseSHA != o.base {
+			return mergebot.OwnCIUnread, "ending_base"
+		}
+	}
+	return mergebot.OwnCIStoppedAtLimit, ""
 }
 
 // ownCIStreamCommands is the commands the job writes to each stream file.
@@ -404,38 +555,34 @@ var ownCIStreamCommands = map[string][]string{
 	ownCITestBuildFile:  {"build"},
 }
 
-// streams reads the run's Bazel streams by what each shows, not by the order the job wrote them in.
-// A failure in any stream, or a stream that finished without success, is a failure. A stop at the
-// limit is one stream with no finished event that started after each other stream, every other one
-// finished with success, and the same base record in each. A build.json with no bep.json is unread:
-// in a test-first job the test invocation before the build left no stream, and a build-first job
-// renames build.json to bep.json where it started no test.
-func (o *ownCIRecords) streams() (mergebot.OwnCIState, string) {
-	if o.unreadStream || len(o.bazel) == 0 || slices.ContainsFunc(o.bazel, func(s ownCIStream) bool {
+// streams reads the run's Bazel streams by what each shows, not by the order the job wrote them in,
+// where stopped is the stream of the command the deadline stopped. A failure in any stream, or a
+// stream that finished without success, is a failure; in the stopped stream, targets aborted with
+// the stop's own reason and Bazel's interrupted finish are the stop. The stopped stream started
+// after each other stream, every other one finished with success, and each holds the same base
+// record. A build.json with no bep.json is unread: in a test-first job the test invocation before
+// the build left no stream, and a build-first job renames build.json to bep.json where it started
+// no test.
+func (o *ownCIRecords) streams(stopped string) (mergebot.OwnCIState, string) {
+	if o.unreadStream || !o.holds(stopped) || slices.ContainsFunc(o.bazel, func(s ownCIStream) bool {
 		return !slices.Contains(ownCIStreamCommands[s.file], s.command)
 	}) {
 		return mergebot.OwnCIUnread, "streams"
 	}
-	if slices.ContainsFunc(o.bazel, func(s ownCIStream) bool { return s.failure || s.finished && !s.passed() }) {
+	if slices.ContainsFunc(o.bazel, func(s ownCIStream) bool { return s.failed(s.file == stopped) }) {
 		return mergebot.OwnCINotPassed, "bazel_failure"
 	}
-	stopped := 0
-	for _, s := range o.bazel {
-		if !s.finished {
-			stopped++
-		}
-	}
+	last := o.stream(stopped)
 	switch {
-	case stopped == 0:
+	case last.finished && !last.stopEnd:
 		return mergebot.OwnCINotPassed, "bazel_finished"
-	case stopped > 1:
+	case slices.ContainsFunc(o.bazel, func(s ownCIStream) bool { return s.file != stopped && !s.finished }):
 		return mergebot.OwnCIUnread, "streams"
 	case o.holds(ownCIBuildFile) && !o.holds(runner.BazelBEPFile):
 		return mergebot.OwnCIUnread, "build_stream_without_test_stream"
 	}
-	last := o.bazel[slices.IndexFunc(o.bazel, func(s ownCIStream) bool { return !s.finished })]
 	if len(o.bazel) > 1 && slices.ContainsFunc(o.bazel, func(s ownCIStream) bool {
-		return s.started.IsZero() || s.finished && !s.started.Before(last.started)
+		return s.started.IsZero() || s.file != stopped && !s.started.Before(last.started)
 	}) {
 		return mergebot.OwnCIUnread, "stopped_stream_not_last"
 	}
@@ -459,17 +606,39 @@ func (o *ownCIRecords) holds(file string) bool {
 	return slices.ContainsFunc(o.bazel, func(s ownCIStream) bool { return s.file == file })
 }
 
+// stream is the stream of file, which the records hold.
+func (o *ownCIRecords) stream(file string) ownCIStream {
+	return o.bazel[slices.IndexFunc(o.bazel, func(s ownCIStream) bool { return s.file == file })]
+}
+
 type ownCIStream struct {
 	file, command                       string
 	started                             time.Time
 	finished, success, noTests, failure bool
-	kind, base                          string
+	// interrupted is a target or test aborted with the stop's own reason; stopEnd is Bazel's
+	// finish of an interrupted command.
+	interrupted, stopEnd bool
+	kind, base           string
 }
 
 // passed is a finished stream whose command succeeded. ci.yaml also passes bazel test's exit 4,
 // where no selected target is an eligible test.
 func (s ownCIStream) passed() bool {
 	return s.success || s.command == "test" && s.noTests
+}
+
+// failed is a stream that shows a failure. In the stream the deadline stopped, targets aborted with
+// the stop's own reason and Bazel's interrupted finish are the stop, not a failure.
+func (s ownCIStream) failed(stopped bool) bool {
+	switch {
+	case s.failure, s.interrupted && !stopped:
+		return true
+	case !s.finished:
+		return false
+	case stopped && s.stopEnd:
+		return false
+	}
+	return !s.passed()
 }
 
 type ownCIBazelEvent struct {
@@ -494,8 +663,10 @@ type ownCIBazelEvent struct {
 	Completed *struct {
 		Success bool `json:"success"`
 	} `json:"completed"`
-	Aborted *json.RawMessage `json:"aborted"`
-	Action  *struct {
+	Aborted *struct {
+		Reason string `json:"reason"`
+	} `json:"aborted"`
+	Action *struct {
 		Success bool `json:"success"`
 	} `json:"action"`
 	TestResult *struct {
@@ -533,6 +704,7 @@ func readOwnCIStream(input io.Reader) (ownCIStream, error) {
 			s.finished = true
 			s.success = f.ExitCode != nil && f.ExitCode.Name == "SUCCESS" && f.ExitCode.Code == 0
 			s.noTests = f.ExitCode != nil && f.ExitCode.Name == "NO_TESTS_FOUND" && f.ExitCode.Code == 4
+			s.stopEnd = f.ExitCode != nil && f.ExitCode.Name == ownCIStopExit && f.ExitCode.Code == ownCIStopExitCode
 		}
 		if o := event.OptionsParsed; o != nil {
 			for _, option := range o.CmdLine {
@@ -548,6 +720,8 @@ func readOwnCIStream(input io.Reader) (ownCIStream, error) {
 			return ownCIStream{}, errors.New("a test result or summary of the stream holds no status")
 		}
 		switch {
+		case event.Aborted != nil && slices.Contains(ownCIStopAborts, event.Aborted.Reason):
+			s.interrupted = true
 		case event.Aborted != nil,
 			event.Action != nil && !event.Action.Success,
 			event.ID.TargetCompleted != nil && event.ID.TargetCompleted.Aspect == "" && event.Completed != nil && !event.Completed.Success,

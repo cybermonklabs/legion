@@ -10,9 +10,10 @@ const (
 	// OwnCIPassed is a passing ci job in the selected pull_request run's latest attempt at the
 	// head. The reader passes over completed runs that skipped every job and have no ci job.
 	OwnCIPassed OwnCIState = "passed"
-	// OwnCIStoppedAtLimit is that run's job ci, of one attempt, failed only because its step Build
-	// and test reached its limit, as the run's own records show, with the record of the event that
-	// started the run naming this pull request and its base branch.
+	// OwnCIStoppedAtLimit is that run's job ci, of its newest attempt, failed only because the job's
+	// own deadline stopped Bazel, as CI's own record of how Bazel ended and the run's other records
+	// show, with the record of the event that started the run naming this pull request and its base
+	// branch.
 	OwnCIStoppedAtLimit OwnCIState = "stopped_at_limit"
 	// OwnCINotPassed is any other state of that ci: another failure, a cancelled or unfinished run,
 	// or no run.

@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,7 +42,11 @@ const (
 	ownCILowerBase   = "1111111111111111111111111111111111111111"
 	ownCIOtherHead   = "2222222222222222222222222222222222222222"
 	ownCIFixture     = "testdata/own-ci-run-51692048607"
-	ownCITimeoutNote = "The action 'Build and test' has timed out after 20 minutes."
+	// ownCITested is the commit the job tested, GitHub's merge of the head into the base branch;
+	// ownCIEventBase is a base commit the event named that comes before ownCIBase.
+	ownCITested    = "3333333333333333333333333333333333333333"
+	ownCIEventBase = "4444444444444444444444444444444444444444"
+	ownCITree      = "5555555555555555555555555555555555555555"
 )
 
 var ownCIStart = time.Date(2026, 12, 25, 0, 12, 39, 0, time.UTC)
@@ -53,27 +59,23 @@ const (
 	ownCINotReady
 )
 
-type ownCIAnnotationPages []any
-
 type ownCIWorld struct {
-	mu          sync.Mutex
-	runs        []map[string]any
-	jobs        map[string]any
-	annotations map[int64]any
-	artifacts   map[int64][]map[string]any
-	zips        map[int64][]byte
-	gone        map[int64]bool
-	latest      map[int64]map[string]any
-	mergeBases  map[string]string
-	requests    map[string]int
-
-	annotationLastLinkOnly bool
-	firstAnnotationLinks   []string
+	mu         sync.Mutex
+	runs       []map[string]any
+	jobs       map[string]any
+	artifacts  map[int64][]map[string]any
+	zips       map[int64][]byte
+	gone       map[int64]bool
+	latest     map[int64]map[string]any
+	mergeBases map[string]string
+	// commits is the parents of each commit, by its sha; GitHub answers no commit held as nil.
+	commits  map[string][]string
+	requests map[string]int
 }
 
 func newOwnCIWorld() *ownCIWorld {
-	return &ownCIWorld{jobs: map[string]any{}, annotations: map[int64]any{}, artifacts: map[int64][]map[string]any{},
-		zips: map[int64][]byte{}, gone: map[int64]bool{}, latest: map[int64]map[string]any{}, mergeBases: map[string]string{}, requests: map[string]int{}}
+	return &ownCIWorld{jobs: map[string]any{}, artifacts: map[int64][]map[string]any{}, zips: map[int64][]byte{}, gone: map[int64]bool{},
+		latest: map[int64]map[string]any{}, mergeBases: map[string]string{}, commits: map[string][]string{}, requests: map[string]int{}}
 }
 
 func (w *ownCIWorld) count(kind string) int {
@@ -117,35 +119,6 @@ func (w *ownCIWorld) serve(t *testing.T) func(http.ResponseWriter, *http.Request
 				return
 			}
 			write("jobs", jobs)
-		case strings.HasPrefix(path, prefix+"/check-runs/") && strings.HasSuffix(path, "/annotations"):
-			id, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(path, prefix+"/check-runs/"), "/annotations"), 10, 64)
-			annotations, ok := w.annotations[id]
-			if !ok {
-				w.requests["annotations"]++
-				http.Error(rw, `{"message":"Not Found"}`, http.StatusNotFound)
-				return
-			}
-			if pages, paged := annotations.(ownCIAnnotationPages); paged {
-				page, err := strconv.Atoi(r.URL.Query().Get("page"))
-				if err != nil || page < 1 || page > len(pages) || pages[page-1] == nil {
-					w.requests["annotations"]++
-					http.NotFound(rw, r)
-					return
-				}
-				link := fmt.Sprintf("<%s>; rel=\"last\"", githubtest.URL(r, path+"?page="+strconv.Itoa(len(pages))))
-				if page < len(pages) && !w.annotationLastLinkOnly {
-					link += fmt.Sprintf(", <%s>; rel=\"next\"", githubtest.URL(r, path+"?page="+strconv.Itoa(page+1)))
-				}
-				if page == 1 && w.firstAnnotationLinks != nil {
-					for _, field := range w.firstAnnotationLinks {
-						rw.Header().Add("Link", strings.ReplaceAll(field, "{url}", githubtest.URL(r, path)))
-					}
-				} else {
-					rw.Header().Set("Link", link)
-				}
-				annotations = pages[page-1]
-			}
-			write("annotations", annotations)
 		case strings.HasPrefix(path, prefix+"/actions/runs/") && strings.HasSuffix(path, "/artifacts"):
 			id, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(path, prefix+"/actions/runs/"), "/artifacts"), 10, 64)
 			listed := w.artifacts[id]
@@ -180,6 +153,24 @@ func (w *ownCIWorld) serve(t *testing.T) func(http.ResponseWriter, *http.Request
 				return
 			}
 			write("compare", map[string]any{"status": "ahead", "merge_base_commit": map[string]any{"sha": base}})
+		case strings.HasPrefix(path, prefix+"/git/commits/"):
+			sha := strings.TrimPrefix(path, prefix+"/git/commits/")
+			parents, ok := w.commits[sha]
+			switch {
+			case !ok:
+				t.Errorf("unexpected commit read %s", path)
+				http.NotFound(rw, r)
+				return
+			case parents == nil:
+				w.requests["commit"]++
+				http.Error(rw, `{"message":"Not Found"}`, http.StatusNotFound)
+				return
+			}
+			listed := []any{}
+			for _, parent := range parents {
+				listed = append(listed, map[string]any{"sha": parent})
+			}
+			write("commit", map[string]any{"sha": sha, "tree": map[string]any{"sha": ownCITree}, "parents": listed})
 		default:
 			t.Errorf("unexpected GitHub request %s %s", r.Method, r.URL)
 			http.NotFound(rw, r)
@@ -280,6 +271,14 @@ func ownCITestOutcome(status string) []string {
 	}
 }
 
+// ownCIStopAborted is a target that Bazel aborted with reason when its client cancelled the command.
+func ownCIStopAborted(reason string) string {
+	return fmt.Sprintf(`{"id":{"targetCompleted":{"label":"//packages/envoy/x:x_test","configuration":{"id":"k8"}}},"aborted":{"reason":%q,"description":"Build was interrupted."}}`, reason)
+}
+
+// ownCIInterrupted is Bazel's finish of a command its client cancelled.
+const ownCIInterrupted = `{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"INTERRUPTED","code":8}}}`
+
 // The finished events of a bazel test whose test failed, which found no eligible test (ci.yaml
 // passes exit 4), and which stopped on an error of the runner with no target or test failed.
 const (
@@ -293,10 +292,106 @@ type ownCIEventRecord struct {
 	BaseRef, BaseSHA string
 }
 
+// file is the record of the event, as ci.yaml writes it: head_sha is the commit the job tested.
 func (e ownCIEventRecord) file() []byte {
 	data, _ := json.Marshal(map[string]any{"pull_request": e.Number, "base_ref": e.BaseRef, "base_sha": e.BaseSHA,
-		"head_sha": ownCIHead, "kind": "pull-request", "base": e.BaseSHA})
+		"head_sha": ownCITested, "kind": "pull-request", "base": e.BaseSHA})
 	return data
+}
+
+// ownCIEndingFiles is each Bazel stream of the job and CI's record of how its command ended.
+var ownCIEndingFiles = [][2]string{
+	{"test-build.json", "ci-failed-targets-test-build.json"},
+	{"bep.json", "ci-failed-targets.json"},
+	{"build.json", "ci-failed-targets-build.json"},
+}
+
+// ownCIRecordChange alters CI's record of how a Bazel command ended, by the record's file name. A
+// nil change leaves the record out of the artifact.
+type ownCIRecordChange struct {
+	file   string
+	change func(record map[string]any)
+}
+
+// withEndings is files with CI's record of how each Bazel command of run ("<repo>/<run>/<attempt>/
+// <job>") ended, as .github/scripts/ci-build-and-test.sh writes them, where files holds none: the
+// command of the stream the deadline stopped timed out, which is the stream with no finished
+// event, the latest started of several, or else the last the job writes. The command of each
+// other stream exited, and a command with no stream did not start. A test-build is recorded only
+// where it left a stream, and the build always, but for a build that let no test start, whose
+// stream is bep.json. changes then alter the records.
+func withEndings(files map[string][]byte, run string, changes []ownCIRecordChange) map[string][]byte {
+	files = maps.Clone(files)
+	var unfinished []string
+	stopped, base := "", ownCIBase
+	for _, f := range slices.Backward(ownCIEndingFiles) {
+		if stream, held := files[f[0]]; held {
+			stopped = cmp.Or(stopped, f[0])
+			base = cmp.Or(ownCIStreamBase(stream), base)
+			if !bytes.Contains(stream, []byte(`"finished":{`)) {
+				unfinished = append(unfinished, f[0])
+			}
+		}
+	}
+	if len(unfinished) > 0 {
+		stopped = slices.MaxFunc(unfinished, func(a, b string) int {
+			return ownCIStreamStart(files[a]).Compare(ownCIStreamStart(files[b]))
+		})
+	}
+	for _, f := range ownCIEndingFiles {
+		if _, given := files[f[1]]; given {
+			continue
+		}
+		stream, held := files[f[0]]
+		record := map[string]any{"version": 1, "producer": "github-actions", "run_id": run, "head_sha": ownCITested,
+			"base_sha": cmp.Or(ownCIStreamBase(stream), base), "command": nil, "termination": "not_started", "exit_code": nil,
+			"events_read": false, "failed_targets": []any{}, "event_file": "missing"}
+		if held {
+			record["command"], record["termination"], record["exit_code"], record["events_read"], record["event_file"] =
+				ownCIStreamCommand(stream), "exited", 0, true, "complete"
+		}
+		if f[0] == stopped {
+			record["termination"], record["exit_code"], record["event_file"] = "timed_out", 124, "incomplete"
+		}
+		kept := held || f[0] == "bep.json" || f[0] == "build.json" && ownCIStreamCommand(files["bep.json"]) != "build"
+		i := slices.IndexFunc(changes, func(c ownCIRecordChange) bool { return c.file == f[1] })
+		switch {
+		case i >= 0 && changes[i].change == nil, i < 0 && !kept:
+			continue
+		case i >= 0:
+			changes[i].change(record)
+		}
+		files[f[1]], _ = json.Marshal(record)
+	}
+	return files
+}
+
+// ownCIStreamCommand is the command a Bazel stream started, or "" for no stream.
+func ownCIStreamCommand(stream []byte) string {
+	_, started, _ := bytes.Cut(stream, []byte(`"started":{`))
+	_, command, found := bytes.Cut(started, []byte(`"command":"`))
+	if !found {
+		return ""
+	}
+	command, _, _ = bytes.Cut(command, []byte(`"`))
+	return string(command)
+}
+
+// ownCIStreamStart is the start of the command of a Bazel stream, or zero.
+func ownCIStreamStart(stream []byte) time.Time {
+	_, start, _ := bytes.Cut(stream, []byte(`"startTime":"`))
+	start, _, _ = bytes.Cut(start, []byte(`"`))
+	at, _ := time.Parse(time.RFC3339Nano, string(start))
+	return at
+}
+
+// ownCIStreamBase is the base a Bazel stream's options name, or "".
+func ownCIStreamBase(stream []byte) string {
+	_, base, _ := bytes.Cut(stream, []byte("--repo_env=LEGION_BASE_SHA="))
+	if len(base) < 40 {
+		return ""
+	}
+	return string(base[:40])
 }
 
 func ownCIArtifactZip(t *testing.T, files map[string][]byte) []byte {
@@ -324,29 +419,24 @@ func ownCIArtifactZip(t *testing.T, files map[string][]byte) []byte {
 	return out.Bytes()
 }
 
-func (w *ownCIWorld) timeout(t *testing.T, run map[string]any, files map[string][]byte, base string) {
+// timeout is a run of ci whose job failed in its step Build and test, with an artifact that holds
+// files and CI's record of how each Bazel command ended (withEndings, which changes alter). Where
+// base is set, the commit the job tested is GitHub's merge of the head into base, and the event's
+// base_sha (ownCIEventRecord) is base.
+func (w *ownCIWorld) timeout(t *testing.T, run map[string]any, files map[string][]byte, base string, changes ...ownCIRecordChange) {
 	t.Helper()
 	id := int64(run["id"].(float64))
+	attempt := int(run["run_attempt"].(float64))
 	head := run["head_sha"].(string)
-	checkRun := int64(ownCICheckRun)
 	jobs := ownCIFixtureJSON(t, "jobs-attempt-1.json")
-	if id != ownCIRun {
-		checkRun = id + 7
-		for _, job := range jobs["jobs"].([]any) {
-			job := job.(map[string]any)
-			job["head_sha"] = head
-			job["check_run_url"] = fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", ownCIRepo, checkRun)
-		}
+	for _, job := range jobs["jobs"].([]any) {
+		job := job.(map[string]any)
+		job["head_sha"], job["run_attempt"] = head, attempt
 	}
 	w.runs = append(w.runs, run)
 	w.latest[id] = run
-	w.jobs[fmt.Sprintf("%d/1", id)] = jobs
-	var annotations []any
-	if err := json.Unmarshal(mustRead(t, filepath.Join(ownCIFixture, "annotations.json")), &annotations); err != nil {
-		t.Fatal(err)
-	}
-	w.annotations[checkRun] = annotations
-	zipped := ownCIArtifactZip(t, files)
+	w.jobs[fmt.Sprintf("%d/%d", id, attempt)] = jobs
+	zipped := ownCIArtifactZip(t, withEndings(files, fmt.Sprintf("%s/%d/%d/ci", ownCIRepo, id, attempt), changes))
 	artifact := ownCIFixtureJSON(t, "artifacts.json")["artifacts"].([]any)[0].(map[string]any)
 	artifactID := int64(ownCIArtifact)
 	if id != ownCIRun {
@@ -360,7 +450,8 @@ func (w *ownCIWorld) timeout(t *testing.T, run map[string]any, files map[string]
 	w.artifacts[id] = []map[string]any{artifact}
 	w.zips[artifactID] = zipped
 	if base != "" {
-		w.mergeBases[ownCIBase+"..."+head] = base
+		w.commits[ownCITested] = []string{base, head}
+		w.mergeBases[base+"..."+base] = base
 	}
 }
 
@@ -462,7 +553,7 @@ func TestOwnCILateDraftRuns(t *testing.T) {
 	}{
 		{name: "draft_after_green_rerun", status: "completed", conclusion: "success", attempt: 2, checkCache: true, want: passed},
 		{name: "draft_after_red", status: "completed", conclusion: "failure", attempt: 1, olderPass: true,
-			want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: realRun, Why: "no_timeout"}},
+			want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: realRun, Why: "no_record"}},
 		{name: "draft_after_cancelled", status: "completed", conclusion: "cancelled", attempt: 1, olderPass: true,
 			want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: realRun, Why: "cancelled"}},
 		{name: "draft_after_running", status: "in_progress", attempt: 2, olderPass: true,
@@ -494,7 +585,6 @@ func TestOwnCILateDraftRuns(t *testing.T) {
 				switch row.conclusion {
 				case "failure":
 					check, steps = 161848033409, onlyBuildFailed
-					w.annotations[check] = []any{}
 				case "cancelled":
 					check, steps = 161869143538, nil
 				}
@@ -536,33 +626,36 @@ func TestOwnCILateDraftRuns(t *testing.T) {
 func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 	t.Parallel()
 	event := ownCIEventRecord{Number: ownCINumber, BaseRef: "main", BaseSHA: ownCIBase}
-	fixture := func(t *testing.T, w *ownCIWorld, files map[string][]byte) {
+	fixture := func(t *testing.T, w *ownCIWorld, files map[string][]byte, changes ...ownCIRecordChange) {
 		t.Helper()
-		w.timeout(t, fixtureRun(t), files, ownCIBase)
+		w.timeout(t, fixtureRun(t), files, ownCIBase, changes...)
 	}
 	timeoutFiles := func(t *testing.T) map[string][]byte {
 		return map[string][]byte{"bep.json": ownCIBuildStream(t), "event.json": event.file()}
 	}
-	withAnnotations := func(annotations any) func(*testing.T, *ownCIWorld) {
+	// withRecord is the stop at the limit of timeoutFiles, where change alters CI's record file of
+	// how a Bazel command ended.
+	withRecord := func(file string, change func(record map[string]any)) func(*testing.T, *ownCIWorld) {
+		return func(t *testing.T, w *ownCIWorld) { fixture(t, w, timeoutFiles(t), ownCIRecordChange{file, change}) }
+	}
+	set := func(field string, value any) func(map[string]any) {
+		return func(record map[string]any) { record[field] = value }
+	}
+	failedTarget := []any{map[string]any{"kind": "build_failure", "label": "//packages/envoy/x:x_test", "phase": "build", "status": "FAILED_TO_BUILD"}}
+	testsPassed := func() []byte { return ownCITestRun(append(ownCITestOutcome("PASSED"), ownCIBuildSucceeded)...) }
+	// rerun is attempt 2 of the fixture's run, which started an hour after attempt 1; its artifact
+	// was made after it started where made is set.
+	rerun := func(made bool, changes ...ownCIRecordChange) func(*testing.T, *ownCIWorld) {
 		return func(t *testing.T, w *ownCIWorld) {
-			fixture(t, w, timeoutFiles(t))
-			w.annotations[ownCICheckRun] = annotations
+			run := fixtureRun(t)
+			run["run_attempt"] = float64(2)
+			run["run_started_at"] = ownCIStart.Add(time.Hour).Format(time.RFC3339)
+			w.timeout(t, run, timeoutFiles(t), ownCIBase, changes...)
+			if made {
+				w.artifacts[ownCIRun][0]["created_at"] = ownCIStart.Add(2 * time.Hour).Format(time.RFC3339)
+			}
 		}
 	}
-	timeout := map[string]any{"annotation_level": "failure", "message": ownCITimeoutNote}
-	warning := map[string]any{"annotation_level": "warning", "message": "The runner is low on disk space."}
-	failure := map[string]any{"annotation_level": "failure", "message": "The checkout failed to write a file."}
-	withLinks := func(first, second any, fields ...string) func(*testing.T, *ownCIWorld) {
-		return func(t *testing.T, w *ownCIWorld) {
-			withAnnotations(ownCIAnnotationPages{[]any{first}, []any{second}})(t, w)
-			w.firstAnnotationLinks = fields
-		}
-	}
-	const (
-		lastOne = `<{url}?page=1>; rel="last"`
-		lastTwo = `<{url}?page=2>; rel="last"`
-		nextTwo = `<{url}?page=2>; rel="next"`
-	)
 	withJob := func(green bool, change func(run, job map[string]any)) func(*testing.T, *ownCIWorld) {
 		return func(t *testing.T, w *ownCIWorld) {
 			if green {
@@ -594,13 +687,13 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 					fmt.Sprintf(`{"id":{"testSummary":{"label":"//:x","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":%q}}`, summary)))})
 		}
 	}
-	// withStreams is a stop at the limit whose artifact holds the record of the event and the Bazel
-	// streams that files makes.
-	withStreams := func(files func(*testing.T) map[string][]byte) func(*testing.T, *ownCIWorld) {
+	// withStreams is a stop at the limit whose artifact holds the record of the event, the Bazel
+	// streams that files makes and CI's record of how each command ended, which changes alter.
+	withStreams := func(files func(*testing.T) map[string][]byte, changes ...ownCIRecordChange) func(*testing.T, *ownCIWorld) {
 		return func(t *testing.T, w *ownCIWorld) {
 			streams := files(t)
 			streams["event.json"] = event.file()
-			fixture(t, w, streams)
+			fixture(t, w, streams, changes...)
 		}
 	}
 	type row struct {
@@ -620,7 +713,7 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "stopped_at_limit_not_required", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) { fixture(t, w, timeoutFiles(t)) },
 			check: func(t *testing.T, w *ownCIWorld, reads mergebotgithub.Reads, pr mergewindow.PullRequest) {
 				before := map[string]int{}
-				for _, kind := range []string{"runs", "jobs", "annotations", "artifacts", "zip", "run", "compare"} {
+				for _, kind := range []string{"runs", "jobs", "artifacts", "zip", "run", "commit", "compare"} {
 					before[kind] = w.count(kind)
 				}
 				if fact := reads.OwnCI(t.Context(), ownCIRepo, pr.Number, pr.Head, pr.BaseRef); fact.State != mergebot.OwnCIStoppedAtLimit {
@@ -639,38 +732,168 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "stopped_at_limit_required", want: ownCINotReady, required: []string{"ci", "private-names"},
 			world: func(t *testing.T, w *ownCIWorld) { fixture(t, w, timeoutFiles(t)) },
 			pr:    func(p *mergewindow.PullRequest) { p.FailedChecks = []string{"ci"} }},
-		{name: "additional_failure_annotation", want: ownCINotReady, world: withAnnotations([]any{timeout, warning, failure})},
-		{name: "additional_failure_annotation_first", want: ownCINotReady, world: withAnnotations([]any{failure, warning, timeout})},
-		{name: "duplicate_timeout_annotation", want: ownCINotReady, world: withAnnotations([]any{timeout, timeout})},
-		{name: "empty_annotations", want: ownCINotReady, world: withAnnotations([]any{})},
-		{name: "malformed_annotation", want: ownCIUnreadFact, world: withAnnotations([]any{timeout, map[string]any{"annotation_level": true}})},
-		{name: "annotation_level_missing", want: ownCIUnreadFact, world: withAnnotations([]any{timeout, map[string]any{"message": "The checkout failed to write a file."}})},
-		{name: "timeout_annotation_on_later_page", want: ownCIReady, world: withAnnotations(ownCIAnnotationPages{[]any{warning}, []any{timeout}})},
-		{name: "additional_failure_annotation_on_later_page", want: ownCINotReady, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any{failure}})},
-		{name: "annotation_last_link_without_next", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
-			withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any{failure}})(t, w)
-			w.annotationLastLinkOnly = true
+		// A newer draft run at the head that skipped every job (#15400) does not hide the stop.
+		{name: "stopped_at_limit_then_skipped_draft_run", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			var jobs map[string]any
+			if err := json.Unmarshal(mustRead(t, "testdata/own-ci-run-52336976012/jobs-attempt-1.json"), &jobs); err != nil {
+				t.Fatal(err)
+			}
+			jobs["jobs"].([]any)[0].(map[string]any)["head_sha"] = ownCIHead
+			w.finished(ownCIRunOf(ownCIRun+1, 1, ownCIHead, ownCIHeadBranch, "completed", "skipped", ownCIStart.Add(time.Minute), ownCINumber), jobs)
+		}, check: func(t *testing.T, w *ownCIWorld, reads mergebotgithub.Reads, pr mergewindow.PullRequest) {
+			want := mergebot.OwnCI{State: mergebot.OwnCIStoppedAtLimit, Run: ownCIRun}
+			if fact := reads.OwnCI(t.Context(), ownCIRepo, pr.Number, pr.Head, pr.BaseRef); fact != want {
+				t.Errorf("the fact on its own ci is %+v; want %+v", fact, want)
+			}
+			if got := w.count("jobs"); got != 2 {
+				t.Errorf("read the jobs of %d runs, want 2: the draft run and the stopped run", got)
+			}
 		}},
-		{name: "annotation_page_unread", want: ownCIUnreadFact, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, nil})},
-		{name: "annotation_linked_page_empty_after_timeout", want: ownCIUnreadFact, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any{}})},
-		{name: "annotation_page_empty_before_later_failure", want: ownCIUnreadFact, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any{}, []any{failure}})},
-		{name: "annotation_page_null_after_timeout", want: ownCIUnreadFact, world: withAnnotations(ownCIAnnotationPages{[]any{timeout}, []any(nil)})},
-		{name: "annotation_failure_before_timeout_across_pages", want: ownCINotReady, world: withAnnotations(ownCIAnnotationPages{[]any{failure}, []any{timeout}})},
-		{name: "annotation_last_two_then_one", want: ownCIUnreadFact, world: withLinks(timeout, failure, lastTwo+", "+lastOne)},
-		{name: "annotation_last_one_then_two", want: ownCIUnreadFact, world: withLinks(timeout, failure, lastOne+", "+lastTwo)},
-		{name: "annotation_split_last_one_then_two", want: ownCIUnreadFact, world: withLinks(timeout, failure, lastOne, lastTwo)},
-		{name: "annotation_split_last_two_then_one", want: ownCIUnreadFact, world: withLinks(timeout, failure, lastTwo, lastOne)},
-		{name: "annotation_multiple_next", want: ownCIUnreadFact, world: withLinks(timeout, warning, nextTwo, `<{url}?page=3>; rel="next"`)},
-		{name: "annotation_multiple_page_numbers", want: ownCIUnreadFact, world: withLinks(timeout, failure, `<{url}?page=1&page=2>; rel="last"`)},
-		{name: "annotation_invalid_page_number", want: ownCIUnreadFact, world: withLinks(timeout, failure, `<{url}?page=-1>; rel="last"`)},
-		{name: "annotation_unquoted_last_only", want: ownCIUnreadFact, world: withLinks(timeout, failure, `<{url}?page=2>; rel=last`)},
-		{name: "annotation_unquoted_next_failure", want: ownCINotReady, world: withLinks(timeout, failure, `<{url}?page=2>; rel=next`)},
-		{name: "annotation_split_links_valid", want: ownCIReady, world: withLinks(warning, timeout, lastTwo, nextTwo)},
-		{name: "annotation_last_changed", want: ownCIUnreadFact, world: withLinks(timeout, warning, nextTwo, `<{url}?page=3>; rel="last"`)},
-		{name: "annotation_last_before_next", want: ownCIUnreadFact, world: withLinks(timeout, warning, lastOne+", "+nextTwo)},
-		{name: "annotation_skipped_next", want: ownCIUnreadFact, world: withLinks(timeout, failure, `<{url}?page=3>; rel="next"`)},
-		{name: "annotation_malformed_relation", want: ownCIUnreadFact, world: withLinks(timeout, failure, `<{url}?page=2>; rel="next`)},
-		{name: "annotation_other_origin", want: ownCIUnreadFact, world: withLinks(timeout, failure, `<https://other.invalid/?page=2>; rel=next`)},
+		// CI's own record of how each Bazel command ended (ci-failed-targets*.json) decides the stop.
+		{name: "record_missing", want: ownCINotReady, why: "no_timeout", world: withRecord("ci-failed-targets.json", nil)},
+		{name: "stop_without_record_of_tests", want: ownCIUnreadFact, why: "ending_record", world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"test-build.json": ownCIBuildStream(t)}
+		}, ownCIRecordChange{"ci-failed-targets.json", nil})},
+		// A job that failed before it wrote the event's record or started Bazel.
+		{name: "failed_before_bazel", want: ownCINotReady, why: "no_timeout", world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{})
+		}},
+		{name: "no_artifact", want: ownCINotReady, why: "no_record", world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			w.artifacts[ownCIRun] = nil
+		}},
+		{name: "artifact_expired", want: ownCINotReady, why: "record_expired", world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			w.artifacts[ownCIRun][0]["expired"] = true
+		}},
+		{name: "artifact_expired_without_run", want: ownCINotReady, why: "record_expired", world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			w.artifacts[ownCIRun][0]["expired"] = true
+			delete(w.artifacts[ownCIRun][0], "workflow_run")
+		}},
+		{name: "record_unreadable", want: ownCIUnreadFact, why: "ending_record", world: func(t *testing.T, w *ownCIWorld) {
+			files := timeoutFiles(t)
+			files["ci-failed-targets.json"] = []byte(`{"version":1,`)
+			fixture(t, w, files)
+		}},
+		{name: "record_of_other_version", want: ownCIUnreadFact, why: "ending_record", world: withRecord("ci-failed-targets.json", set("version", 2))},
+		{name: "record_of_other_producer", want: ownCIUnreadFact, why: "ending_record", world: withRecord("ci-failed-targets.json", set("producer", "local"))},
+		{name: "record_of_other_attempt", want: ownCIUnreadFact, why: "ending_record",
+			world: withRecord("ci-failed-targets.json", set("run_id", fmt.Sprintf("%s/%d/2/ci", ownCIRepo, ownCIRun)))},
+		{name: "record_of_other_job", want: ownCIUnreadFact, why: "ending_record",
+			world: withRecord("ci-failed-targets.json", set("run_id", fmt.Sprintf("%s/%d/1/main-cache", ownCIRepo, ownCIRun)))},
+		{name: "record_of_other_commit", want: ownCIUnreadFact, why: "ending_record", world: withRecord("ci-failed-targets.json", set("head_sha", ownCIHead))},
+		{name: "record_without_failed_targets", want: ownCIUnreadFact, why: "ending_record",
+			world: withRecord("ci-failed-targets.json", func(record map[string]any) { delete(record, "failed_targets") })},
+		{name: "record_names_failed_target", want: ownCINotReady, why: "failed_target", world: withRecord("ci-failed-targets.json", set("failed_targets", failedTarget))},
+		{name: "earlier_record_names_failed_target", want: ownCINotReady, why: "failed_target", world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"test-build.json": withLines(ownCIBuildStream(t), `{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}`),
+				"bep.json": afterBuild(ownCITestStream())}
+		}, ownCIRecordChange{"ci-failed-targets-test-build.json", set("failed_targets", failedTarget)})},
+		{name: "interrupted_not_timed_out", want: ownCINotReady, why: "no_timeout", world: withRecord("ci-failed-targets.json", set("termination", "interrupted"))},
+		// GRAPH's run 52258862102 attempt 1: the record of a stop before #15187 holds no events_read,
+		// and its termination is interrupted.
+		{name: "record_before_events_read", want: ownCINotReady, why: "no_timeout", world: withRecord("ci-failed-targets.json", func(record map[string]any) {
+			record["termination"], record["exit_code"] = "interrupted", 137
+			delete(record, "events_read")
+		})},
+		{name: "timed_out_without_events_read", want: ownCINotReady, why: "events_unread",
+			world: withRecord("ci-failed-targets.json", func(record map[string]any) { delete(record, "events_read") })},
+		{name: "timed_out_events_unread", want: ownCINotReady, why: "events_unread", world: withRecord("ci-failed-targets.json", set("events_read", false))},
+		{name: "two_records_timed_out", want: ownCIUnreadFact, why: "ending_records", world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"bep.json": testsPassed(), "build.json": ownCIBuildStream(t)}
+		}, ownCIRecordChange{"ci-failed-targets.json", set("termination", "timed_out")})},
+		{name: "record_of_other_termination", want: ownCIUnreadFact, why: "ending_records", world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"bep.json": testsPassed(), "build.json": ownCIBuildStream(t)}
+		}, ownCIRecordChange{"ci-failed-targets.json", set("termination", "interrupted")})},
+		{name: "record_not_started_with_stream", want: ownCIUnreadFact, why: "ending_streams", world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"bep.json": testsPassed(), "build.json": ownCIBuildStream(t)}
+		}, ownCIRecordChange{"ci-failed-targets.json", func(record map[string]any) { record["termination"], record["command"] = "not_started", nil }})},
+		{name: "stream_without_record", want: ownCIUnreadFact, why: "ending_streams", world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"build.json": withLines(ownCIBuildStream(t), ownCIBuildSucceeded), "bep.json": afterBuild(ownCITestStream())}
+		}, ownCIRecordChange{"ci-failed-targets-build.json", nil})},
+		// A test that ended (exit 37) before Bazel wrote bep.json, then a build that the limit stopped.
+		{name: "test_exited_without_stream", want: ownCINotReady, why: "exited_without_stream", world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"build.json": ownCIBuildStream(t)}
+		}, ownCIRecordChange{"ci-failed-targets.json", func(record map[string]any) {
+			record["termination"], record["command"], record["exit_code"] = "exited", "test", 37
+		}})},
+		// The deadline stopped the build before Bazel wrote build.json.
+		{name: "timed_out_without_stream", want: ownCIUnreadFact, why: "ending_streams", world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"bep.json": testsPassed()}
+		}, ownCIRecordChange{"ci-failed-targets.json", set("termination", "exited")}, ownCIRecordChange{"ci-failed-targets-build.json", func(record map[string]any) {
+			record["termination"], record["command"], record["exit_code"], record["events_read"] = "timed_out", "build", 124, true
+		}})},
+		{name: "stopped_record_names_other_command", want: ownCIUnreadFact, why: "ending_streams", world: withRecord("ci-failed-targets.json", set("command", "test"))},
+		{name: "exited_record_names_other_command", want: ownCIUnreadFact, why: "ending_streams", world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"bep.json": testsPassed(), "build.json": ownCIBuildStream(t)}
+		}, ownCIRecordChange{"ci-failed-targets.json", set("command", "build")})},
+		{name: "record_names_other_base", want: ownCIUnreadFact, why: "ending_base", world: withRecord("ci-failed-targets.json", set("base_sha", ownCILowerBase))},
+		{name: "record_without_base", want: ownCIUnreadFact, why: "ending_base",
+			world: withRecord("ci-failed-targets.json", func(record map[string]any) { delete(record, "base_sha") })},
+		{name: "not_started_record_names_other_base", want: ownCIUnreadFact, why: "ending_base", world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"test-build.json": ownCIBuildStream(t)}
+		}, ownCIRecordChange{"ci-failed-targets.json", set("base_sha", ownCILowerBase)})},
+		// The job tested GitHub's merge of the head into the base the streams name, and the event
+		// named that base or one before it.
+		{name: "tested_commit_of_other_head", want: ownCIUnreadFact, why: "tested_commit", world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			w.commits[ownCITested] = []string{ownCIBase, ownCIOtherHead}
+		}},
+		{name: "tested_commit_on_other_base", want: ownCIUnreadFact, why: "tested_commit", world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			w.commits[ownCITested] = []string{ownCILowerBase, ownCIHead}
+		}},
+		{name: "tested_commit_not_a_merge", want: ownCIUnreadFact, why: "tested_commit", world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			w.commits[ownCITested] = []string{ownCIBase}
+		}},
+		{name: "tested_commit_unread", want: ownCIUnreadFact, why: "tested_commit", world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, timeoutFiles(t))
+			w.commits[ownCITested] = nil
+		}},
+		{name: "event_base_before_tested_base", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"bep.json": ownCIBuildStream(t), "event.json": ownCIEventRecord{Number: ownCINumber, BaseRef: "main", BaseSHA: ownCIEventBase}.file()})
+			w.mergeBases[ownCIEventBase+"..."+ownCIBase] = ownCIEventBase
+		}},
+		{name: "event_base_after_tested_base", want: ownCIUnreadFact, why: "base", world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"bep.json": ownCIBuildStream(t), "event.json": ownCIEventRecord{Number: ownCINumber, BaseRef: "main", BaseSHA: ownCIEventBase}.file()})
+			w.mergeBases[ownCIEventBase+"..."+ownCIBase] = ownCIBase
+		}},
+		{name: "event_record_without_tested_commit", want: ownCIUnreadFact, why: "event_record", world: func(t *testing.T, w *ownCIWorld) {
+			fixture(t, w, map[string][]byte{"bep.json": ownCIBuildStream(t),
+				"event.json": bytes.Replace(event.file(), []byte(`"head_sha":"`+ownCITested+`"`), []byte(`"head_sha":""`), 1)})
+		}},
+		// The streams of a real stop: Bazel aborts what the deadline left with the stop's own reason
+		// and finishes the command as interrupted.
+		{name: "tests_stopped_interrupted", want: ownCIReady, world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"bep.json": ownCITestRun(ownCIStopAborted("USER_INTERRUPTED"), ownCIInterrupted)}
+		})},
+		{name: "test_build_stopped_interrupted", want: ownCIReady, world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"test-build.json": withLines(ownCIBuildStream(t), ownCIStopAborted("USER_INTERRUPTED"), ownCIInterrupted)}
+		})},
+		// A pull request's last build runs with --keep_going=0, where Bazel aborts the targets the
+		// stop left as INCOMPLETE.
+		{name: "last_build_stopped_incomplete", want: ownCIReady, world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"bep.json": testsPassed(), "build.json": withLines(ownCIBuildStream(t), ownCIStopAborted("INCOMPLETE"), ownCIInterrupted)}
+		})},
+		{name: "interrupted_finish_before_stopped_stream", want: ownCINotReady, why: "bazel_failure", world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"bep.json": ownCITestRun(append(ownCITestOutcome("PASSED"), ownCIInterrupted)...), "build.json": ownCIBuildStream(t)}
+		})},
+		{name: "interrupted_before_stopped_stream", want: ownCINotReady, why: "bazel_failure", world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"bep.json": ownCITestRun(ownCIStopAborted("USER_INTERRUPTED"), ownCIBuildSucceeded), "build.json": ownCIBuildStream(t)}
+		})},
+		{name: "stopped_stream_finished_with_failure", want: ownCINotReady, why: "bazel_failure", world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"bep.json": withLines(ownCIBuildStream(t), `{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}`)}
+		})},
+		{name: "stop_abort_and_failure_in_stopped_stream", want: ownCINotReady, why: "bazel_failure", world: withStreams(func(t *testing.T) map[string][]byte {
+			return map[string][]byte{"bep.json": withLines(ownCIBuildStream(t), ownCIStopAborted("INCOMPLETE"),
+				`{"id":{"actionCompleted":{"primaryOutput":"bazel-out/k8-fastbuild/bin/packages/envoy/x/x.a","label":"//packages/envoy/x:x","configuration":{"id":"k8"}}},"action":{"success":false,"label":"//packages/envoy/x:x","exitCode":1,"type":"GoCompilePkg"}}`,
+				ownCIInterrupted)}
+		})},
+		// No step name decides the stop: the one failed step of the job is the job's own.
+		{name: "renamed_step_stopped_at_limit", want: ownCIReady, world: withStep(false, "Build and test", "name", "Run the affected targets")},
 		{name: "run_failed_job_passed", want: ownCIUnreadFact, world: withJob(true, func(run, _ map[string]any) { run["conclusion"] = "failure" })},
 		{name: "run_passed_job_failed", want: ownCIUnreadFact, world: withJob(false, func(run, _ map[string]any) { run["conclusion"] = "success" })},
 		{name: "run_missing_conclusion", want: ownCIUnreadFact, world: withJob(false, func(run, _ map[string]any) { delete(run, "conclusion") })},
@@ -796,8 +1019,8 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 			early := newOwnCIWorld()
 			fixture(t, early, timeoutFiles(t))
 			early.artifacts[ownCIRun][0]["created_at"] = ownCIStart.Add(-time.Minute).Format(time.RFC3339)
-			if fact := ownCIReads(t, early).OwnCI(t.Context(), ownCIRepo, pr.Number, pr.Head, pr.BaseRef); fact.State != mergebot.OwnCIUnread {
-				t.Fatalf("an artifact made before the attempt started gave %+v, want unread", fact)
+			if fact := ownCIReads(t, early).OwnCI(t.Context(), ownCIRepo, pr.Number, pr.Head, pr.BaseRef); fact.State != mergebot.OwnCINotPassed || fact.Why != "no_record" {
+				t.Fatalf("an artifact made before the attempt started gave %+v, want not passed: the attempt left no record", fact)
 			}
 		}},
 		{name: "artifact_of_other_head", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
@@ -816,10 +1039,6 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 				t.Fatalf("after a failed artifact read, the next read answered %+v after %d downloads; want it read again", fact, w.count("zip")-n)
 			}
 		}},
-		{name: "annotation_unread", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
-			fixture(t, w, timeoutFiles(t))
-			delete(w.annotations, ownCICheckRun)
-		}},
 		{name: "jobs_of_other_attempt", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, timeoutFiles(t))
 			w.jobs[fmt.Sprintf("%d/1", ownCIRun)].(map[string]any)["jobs"].([]any)[0].(map[string]any)["run_attempt"] = 2
@@ -830,7 +1049,6 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "job_limit", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			w.finished(ownCIRunOf(1001, 1, ownCIHead, ownCIHeadBranch, "completed", "failure", ownCIStart, ownCINumber),
 				ciJobs(1, ownCIHead, "failure", 1008, [2]string{"Set up job", "success"}, [2]string{"Build and test", "cancelled"}, [2]string{"Collect test reports", "skipped"}))
-			w.annotations[1008] = []any{map[string]any{"annotation_level": "failure", "message": "The job running on runner GitHub Actions 1000 has exceeded the maximum execution time of 45 minutes."}}
 		}},
 		{name: "cancelled", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			w.finished(ownCIRunOf(1001, 1, ownCIHead, ownCIHeadBranch, "completed", "cancelled", ownCIStart, ownCINumber), ciJobs(1, ownCIHead, "cancelled", 1008, passedSteps[:1]...))
@@ -851,14 +1069,10 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 			w.finished(ownCIRunOf(1001, 2, ownCIHead, ownCIHeadBranch, "completed", "success", ownCIStart, ownCINumber), ciJobs(2, ownCIHead, "success", 1009, passedSteps...))
 			w.jobs["1001/1"] = ciJobs(1, ownCIHead, "failure", 1008, onlyBuildFailed...)
 		}},
-		{name: "timeout_rerun_unread", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
-			run := fixtureRun(t)
-			run["run_attempt"] = float64(2)
-			run["run_started_at"] = ownCIStart.Add(time.Hour).Format(time.RFC3339)
-			fixture(t, w, timeoutFiles(t))
-			w.runs[0], w.latest[ownCIRun] = run, run
-			w.jobs[fmt.Sprintf("%d/2", ownCIRun)] = ciJobs(2, ownCIHead, "failure", ownCICheckRun, onlyBuildFailed...)
-		}},
+		{name: "rerun_stopped_at_limit", want: ownCIReady, world: rerun(true)},
+		{name: "rerun_artifact_of_first_attempt", want: ownCINotReady, why: "no_record", world: rerun(false)},
+		{name: "rerun_record_of_first_attempt", want: ownCIUnreadFact, why: "ending_record",
+			world: rerun(true, ownCIRecordChange{"ci-failed-targets.json", set("run_id", fmt.Sprintf("%s/%d/1/ci", ownCIRepo, ownCIRun))})},
 		{name: "upper_layer_timeout_ready", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
 			lower := ownCIEventRecord{Number: 6801, BaseRef: ownCILowerBranch, BaseSHA: ownCILowerBase}
 			build := withLines(bytes.ReplaceAll(ownCIBuildStream(t), []byte(ownCIBase), []byte(ownCILowerBase)),
@@ -866,8 +1080,7 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 			run := fixtureRun(t)
 			run["pull_requests"] = []any{map[string]any{"number": 6801}}
 			tests := afterBuild(bytes.ReplaceAll(ownCITestStream(), []byte(ownCIBase), []byte(ownCILowerBase)))
-			w.timeout(t, run, map[string][]byte{"event.json": lower.file(), "build.json": build, "bep.json": tests}, "")
-			w.mergeBases[ownCILowerBase+"..."+ownCIHead] = ownCILowerBase
+			w.timeout(t, run, map[string][]byte{"event.json": lower.file(), "build.json": build, "bep.json": tests}, ownCILowerBase)
 		}, pr: func(p *mergewindow.PullRequest) { p.Number, p.BaseRef = 6801, ownCILowerBranch }},
 		{name: "field_empty_own_record", want: ownCIReady, world: func(t *testing.T, w *ownCIWorld) {
 			run := fixtureRun(t)
@@ -887,16 +1100,14 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "same_branch_other_base", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			other := ownCIEventRecord{Number: ownCINumber, BaseRef: ownCILowerBranch, BaseSHA: ownCILowerBase}
 			w.timeout(t, fixtureRun(t), map[string][]byte{"event.json": other.file(),
-				"bep.json": bytes.ReplaceAll(ownCIBuildStream(t), []byte(ownCIBase), []byte(ownCILowerBase))}, "")
-			w.mergeBases[ownCILowerBase+"..."+ownCIHead] = ownCILowerBase
+				"bep.json": bytes.ReplaceAll(ownCIBuildStream(t), []byte(ownCIBase), []byte(ownCILowerBase))}, ownCILowerBase)
 		}},
 		{name: "both_prs_listed_other_base", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
 			run := fixtureRun(t)
 			run["pull_requests"] = []any{map[string]any{"number": ownCINumber}, map[string]any{"number": 6950}}
 			other := ownCIEventRecord{Number: 6950, BaseRef: ownCILowerBranch, BaseSHA: ownCILowerBase}
 			w.timeout(t, run, map[string][]byte{"event.json": other.file(),
-				"bep.json": bytes.ReplaceAll(ownCIBuildStream(t), []byte(ownCIBase), []byte(ownCILowerBase))}, "")
-			w.mergeBases[ownCILowerBase+"..."+ownCIHead] = ownCILowerBase
+				"bep.json": bytes.ReplaceAll(ownCIBuildStream(t), []byte(ownCIBase), []byte(ownCILowerBase))}, ownCILowerBase)
 		}},
 		{name: "base_record_missing", want: ownCIUnreadFact, why: "base_record", world: func(t *testing.T, w *ownCIWorld) {
 			stream := bytes.ReplaceAll(ownCIBuildStream(t), []byte("LEGION_BASE_SHA"), []byte("LEGION_GONE_SHA"))
@@ -941,14 +1152,6 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 		{name: "aborted_pattern", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": withLines(ownCIBuildStream(t),
 				`{"id":{"pattern":{"pattern":["//packages/envoy/gone/..."]}},"aborted":{"reason":"LOADING_FAILURE","description":"no such package"}}`)})
-		}},
-		{name: "annotation_not_failure", want: ownCINotReady, world: func(t *testing.T, w *ownCIWorld) {
-			fixture(t, w, timeoutFiles(t))
-			w.annotations[ownCICheckRun] = []any{map[string]any{"annotation_level": "warning", "message": ownCITimeoutNote}}
-		}},
-		{name: "base_not_merge_base", want: ownCIUnreadFact, world: func(t *testing.T, w *ownCIWorld) {
-			fixture(t, w, timeoutFiles(t))
-			w.mergeBases[ownCIBase+"..."+ownCIHead] = ownCILowerBase
 		}},
 		{name: "last_stream_finished", want: ownCINotReady, why: "bazel_finished", world: func(t *testing.T, w *ownCIWorld) {
 			fixture(t, w, map[string][]byte{"event.json": event.file(), "bep.json": withLines(ownCIBuildStream(t),

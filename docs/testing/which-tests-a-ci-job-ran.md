@@ -32,7 +32,9 @@ After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
 The `ci` job publishes it for pull requests and merge-bot staging pushes.
 For a push to `main`, each `main-cache` job publishes the record of its part of the targets as `bazel-bep-<part>`, and `run.env` and `parts/` in the `selection` artifact name the comparison base and each part's targets.
-The record is diagnostic evidence, not a queue verdict or a replacement for the exact query's target list.
+The record is diagnostic evidence, not a replacement for the exact query's target list.
+The merge bot reads it for one queue fact (INFRA-7964's R16): a pull request's `ci` that failed only because its own deadline stopped Bazel.
+That needs exactly one record that says `timed_out` with `events_read` true, no record that names a failed target, and `run_id`, `head_sha` and `base_sha` that tie each record to the job's attempt, the commit the job tested and the base its event files name.
 A job killed before it can upload anything has no record.
 An absent artifact or an artifact without `ci-failed-targets.json` means the result is unknown, not an empty failure list.
 
