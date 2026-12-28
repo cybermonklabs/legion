@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -215,6 +217,45 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	if got := machine.Claim(); got.State != supervise.StateWorking || got.Tree != rootKey {
 		t.Fatalf("the implementer while its turn runs = %s in tree %s; want working in %s", got.State, got.Tree, rootKey)
 	}
+	// The task workflow launches the implementer in its new tree: it takes the task, and once Dispatch confirms the launch
+	// (task_launch.go:514-554) it starts the implementer, but never while the implementer's turn runs (:422-424).
+	take, err := trees.ReserveTaskTake(ctx, childKey, carriedTask, 5)
+	if err != nil {
+		t.Fatalf("reserve the take of %s task %s: %v", childKey, carriedTask, err)
+	}
+	if err := trees.RecordTaskTake(ctx, take, carriedTaskAttempt); err != nil {
+		t.Fatalf("record the take of %s task %s: %v", childKey, carriedTask, err)
+	}
+	dispatchTasks := &carriedTaskClient{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}, issue: childKey}
+	tasks := &workflowRuntime{pool: trees.Pool(), bootStore: trees, dispatch: dispatchTasks, dispatchProject: "LEGION", projectID: "legion", outbox: runner}
+	snapshot := dispatch.WorkflowSnapshot{Issue: childKey, Project: "LEGION", Open: true,
+		Attempts: []dispatch.WorkflowAttempt{{ID: carriedTaskAttempt, TaskKey: carriedTask, TeamRun: take.TeamRun,
+			Definition: dispatch.WorkflowTask{ID: carriedTask, Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer)}, Current: true}}}
+	slot := dispatch.WorkflowTaskSlot{Key: carriedTask, TeamRun: take.TeamRun, Attempt: carriedTaskAttempt, LaunchReady: true, ReadinessRevision: 6}
+	launchTask := func(what string) {
+		t.Helper()
+		if err := tasks.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	// implementerCalls answers, in the runtime's call order, the launches of the implementer and the stops of its processes.
+	implementerCalls := func() (launches, stops []int, calls []fake.Call) {
+		calls = rt.Calls()
+		for i, call := range calls {
+			switch {
+			case (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == implementer:
+				launches = append(launches, i)
+			case call.Method == "Stop" && call.Locator.Claim == implementer:
+				stops = append(stops, i)
+			}
+		}
+		return launches, stops, calls
+	}
+	launchTask("the task workflow's launch while the implementer's turn runs")
+	if launches, _, calls := implementerCalls(); len(launches) != 1 || dispatchTasks.confirmations != 0 {
+		t.Fatalf("while the implementer's turn runs in tree %s, Dispatch confirmed %d launches and the runtime launched the implementer at calls %v of %+v; want no confirmation and only the rig's first spawn",
+			rootKey, dispatchTasks.confirmations, launches, calls)
+	}
 
 	endTurn(ctx, t, machine, implementer)
 	if got := machine.Claim(); got.State == supervise.StateWorking || got.Locator == nil ||
@@ -235,6 +276,37 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 		got.Session != "ses-implementer" || got.SessionFile != "/tmp/implementer.jsonl" {
 		t.Fatalf("the implementer after the old tree's suspend = %+v; want it suspended in tree %s with its session kept", got, rootKey)
 	}
+	launchTask("the task workflow's launch once the old tree's rows suspended the implementer")
+	launches, stops, calls := implementerCalls()
+	if len(launches) != 2 || dispatchTasks.confirmations != 1 {
+		t.Fatalf("Dispatch confirmed %d launches and the runtime launched the implementer at calls %v of %+v; want the rig's first spawn and exactly one launch Dispatch confirmed",
+			dispatchTasks.confirmations, launches, calls)
+	}
+	if launched := calls[launches[1]]; launched.Spec.Tree != childKey {
+		t.Fatalf("the task workflow launched the implementer as %+v; want it in its new tree %s", launched, childKey)
+	}
+	if !slices.ContainsFunc(stops, func(i int) bool { return i > launches[0] && i < launches[1] }) {
+		t.Fatalf("the runtime stopped the implementer's processes at calls %v and launched it in tree %s at call %d of %+v; want its process of tree %s stopped before that launch",
+			stops, childKey, launches[1], calls, rootKey)
+	}
+}
+
+const carriedTask, carriedTaskAttempt = "default", "6b7d1e52-3c4f-4a8b-9e21-7f0d5c3a9b14"
+
+// carriedTaskClient is Dispatch confirming the launch of the carried child's task attempt.
+type carriedTaskClient struct {
+	taskConfirmationTestClient
+	issue string
+}
+
+func (c *carriedTaskClient) ConfirmTaskLaunch(_ context.Context, issue, attempt string, number uint64, binding report.Binding) (report.Confirmation, error) {
+	if issue != c.issue || attempt != carriedTaskAttempt || number != 1 || binding.TeamRun != c.team ||
+		binding.BindingID == "" || binding.ReadinessRevision != c.acceptedRevision {
+		return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict}
+	}
+	c.confirmations++
+	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue, Repository: binding.Repository,
+		PullRequest: binding.PullRequest, Revision: binding.Revision}}, nil
 }
 
 func TestAStartOfAnIssueInItsOwnTreeWaitsOnNoSiblingsLaunch(t *testing.T) {
