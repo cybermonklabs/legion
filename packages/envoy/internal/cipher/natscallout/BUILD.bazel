@@ -693,7 +693,7 @@ go_srcs(
 # keep
 oci_file(
     name = "hub_image_nats_server",
-    image = "@ci_nats_hub",
+    image = "@ci_nats_2_15_4_alpine",
     path = "/usr/local/bin/nats-server",
 )
 
