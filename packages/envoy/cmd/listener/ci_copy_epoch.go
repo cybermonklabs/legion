@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -23,10 +22,9 @@ const (
 type ciCopyEpoch struct {
 	epoch  atomic.Int64
 	logger *logging.Logger
+	conn   atomic.Pointer[nats.Conn] // Set under mu; Read loads it without the lock.
 
-	mu   sync.Mutex // Serialize reads, and ignore callbacks from a replaced connection.
-	conn *nats.Conn
-	js   nats.JetStreamContext
+	mu   sync.Mutex // Serialize the reads that store, and ignore callbacks from a replaced connection.
 	subs [2]*nats.Subscription
 }
 
@@ -35,15 +33,11 @@ func (c *ciCopyEpoch) Load() int64 { return c.epoch.Load() }
 func (c *ciCopyEpoch) bind(ctx context.Context, conn *nats.Conn) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.conn != conn {
-		js, err := conn.JetStream()
-		if err != nil {
-			return err
-		}
+	if c.conn.Load() != conn {
 		changed := func(*nats.Msg) {
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			if c.conn == conn {
+			if c.conn.Load() == conn {
 				c.logRefreshError(c.read(context.Background()))
 			}
 		}
@@ -61,38 +55,49 @@ func (c *ciCopyEpoch) bind(ctx context.Context, conn *nats.Conn) error {
 				_ = sub.Unsubscribe()
 			}
 		}
-		c.conn, c.js, c.subs = conn, js, [2]*nats.Subscription{created, deleted}
+		c.subs = [2]*nats.Subscription{created, deleted}
+		c.conn.Store(conn)
 	}
 	// Send both subscriptions before STREAM.INFO so a change after the read
 	// cannot fall between the startup read and the subscriptions.
 	return c.read(ctx)
 }
 
+// Read asks the copy stream's leader for its epoch (0 when there is no stream)
+// and returns the answer. The webhook calls it after each copy's
+// acknowledgement, so it sends its own request even while another read holds
+// the lock. It stores the answer only when it holds the lock, so stored answers
+// keep the order of their requests. It keeps ctx's deadline: the webhook's
+// answer waits for it.
 func (c *ciCopyEpoch) Read(ctx context.Context) (int64, error) {
 	if !c.mu.TryLock() {
-		return c.epoch.Load(), nil // A refresh or connection bind is already in progress.
+		return c.ask(ctx)
 	}
 	defer c.mu.Unlock()
-	c.logRefreshError(c.read(context.WithoutCancel(ctx)))
-	return c.epoch.Load(), nil
+	epoch, err := c.ask(ctx)
+	if err == nil {
+		c.epoch.Store(epoch)
+	}
+	return epoch, err
 }
 
+// read stores the server's answer. The caller holds mu.
 func (c *ciCopyEpoch) read(ctx context.Context) error {
+	epoch, err := c.ask(ctx)
+	if err == nil {
+		c.epoch.Store(epoch)
+	}
+	return err
+}
+
+func (c *ciCopyEpoch) ask(ctx context.Context) (int64, error) {
+	conn := c.conn.Load()
+	if conn == nil {
+		return 0, fmt.Errorf("read %s stream identity: no bound connection", cievidence.CopiesStream)
+	}
 	ctx, cancel := context.WithTimeout(ctx, storeRequestWaitOr(3*time.Second))
 	defer cancel()
-	info, err := c.js.StreamInfo(cievidence.CopiesStream, nats.Context(ctx))
-	if errors.Is(err, nats.ErrStreamNotFound) {
-		c.epoch.Store(0)
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read %s stream identity: %w", cievidence.CopiesStream, err)
-	}
-	if epoch := bus.StreamEpoch(info.Created); epoch > 0 {
-		c.epoch.Store(epoch)
-		return nil
-	}
-	return fmt.Errorf("%s stream info has no valid creation time", cievidence.CopiesStream)
+	return bus.StreamEpochFromLeader(ctx, conn, cievidence.CopiesStream)
 }
 
 func (c *ciCopyEpoch) logRefreshError(err error) {
