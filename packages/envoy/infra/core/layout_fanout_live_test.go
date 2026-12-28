@@ -60,8 +60,6 @@ func createIn(t *testing.T, conn *natsgo.Conn, stream string, subjects ...string
 	return s
 }
 
-const pullAwaitingOne = `{"batch":1,"expires":5000000000}`
-
 func storeOn(t *testing.T, conn *natsgo.Conn, subject, body string) uint64 {
 	t.Helper()
 	ack, err := rigJetStream(t, conn).Publish(rigContext(t), subject, []byte(body))
@@ -443,9 +441,9 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 			return got
 		}
 		t.Run(r.Durable, func(t *testing.T) {
-			pulled := answered(t, f.Conn, "$JS.API.CONSUMER.MSG.NEXT."+consumer, []byte(pullAwaitingOne))
-			require.Len(t, pulled, 1, "FANOUT's pull of %s", consumer)
-			require.Equal(t, "stored", string(pulled[0].Data), "FANOUT's pull of %s", consumer)
+			pulled := requireAPIAnswer(t, f.Conn, "$JS.API.CONSUMER.MSG.NEXT."+consumer, pullUntilDelivered(t))
+			requireDeliveredBy(t, r.Stream, r.Durable, pulled)
+			require.Equal(t, "stored", string(pulled.Data), "FANOUT's pull of %s", consumer)
 			require.EqualValues(t, 1, info(t).Delivered.Stream, "FANOUT's pull of %s delivered nothing", consumer)
 			var named struct {
 				Name string `json:"name"`
