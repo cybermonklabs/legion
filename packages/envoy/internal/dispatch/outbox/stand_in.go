@@ -14,9 +14,6 @@ func routedEnvelope(send *chainSend) contracts.Envelope {
 		routed = *send.standIn
 	}
 	routed.Topic = send.dest.subject
-	if send.dest.dedupeKey != "" {
-		routed.DedupeKey = send.dest.dedupeKey
-	}
 	if send.intentKey != "" {
 		routed.DedupeKey = send.intentKey
 	}
