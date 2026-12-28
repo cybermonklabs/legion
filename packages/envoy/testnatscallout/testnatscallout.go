@@ -61,10 +61,6 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 	if err != nil {
 		t.Fatalf("testnatscallout: read the services the hub lists: %v", err)
 	}
-	protected, err := calloutinventory.Of(listed)
-	if err != nil {
-		t.Fatalf("testnatscallout: read the protected-consumer inventory: %v", err)
-	}
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
 	admin, err := nkeys.FromSeed([]byte(adminSeed))
@@ -92,7 +88,6 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 			URLs:     []string{url},
 			SeedFile: write("service.seed", keys.ServiceSeed), IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 			XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: listed,
-			Protected: protected,
 		},
 	}
 	h.deps = natscallout.Deps{
@@ -116,11 +111,26 @@ func Start(t testing.TB, services string, verify Verifier, options ...Option) *H
 	for _, option := range options {
 		option(t, &h.deps)
 	}
+	h.settings.Protected, err = calloutinventory.Of(listed, h.deps.DaemonProjects)
+	if err != nil {
+		t.Fatalf("testnatscallout: read the protected-consumer inventory: %v", err)
+	}
 	h.StartService(t)
 	return h
 }
 
 type Option func(testing.TB, *natscallout.Deps)
+
+func DaemonProjects(account string, projects ...string) Option {
+	return func(_ testing.TB, deps *natscallout.Deps) {
+		deps.DaemonProjects = func(caller, _ string) ([]string, bool) {
+			if caller != account {
+				return nil, false
+			}
+			return slices.Clone(projects), true
+		}
+	}
+}
 
 func Held() Option {
 	return func(t testing.TB, deps *natscallout.Deps) {
