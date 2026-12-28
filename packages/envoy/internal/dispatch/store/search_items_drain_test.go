@@ -74,6 +74,9 @@ func queuedSearchItems(t *testing.T, store *Store) (texts []string) {
 // The queue holds and loses an earlier backlog before its statistics are taken, so that they say one
 // row in the pages of many: with one page PostgreSQL hashes a list of the batch's ids and reads the
 // queue twice, whichever way the batch takes its rows.
+//
+// Negative control: a batch that deletes the ids in (select id ... order by id limit n) reads the
+// backlog again for each row it takes, far past the bound.
 func TestABatchReadsABacklogOnceWhenTheQueueWasAnalyzedAlmostEmpty(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

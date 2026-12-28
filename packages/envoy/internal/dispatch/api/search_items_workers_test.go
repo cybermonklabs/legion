@@ -292,7 +292,7 @@ func TestARefusedSearchWorkerPassesAgainWithNoWake(t *testing.T) {
 }
 
 // A refused pass between two failed ones leaves the wait after a failure to grow, so two workers that
-// fail on the same row wait longer each time.
+// fail on the same row wait longer each time, up to searchItemsWorkerRetryMax.
 //
 // Negative control: a refused pass that starts the wait again makes the second failure wait as the first.
 func TestARefusedPassLeavesTheWaitAfterAFailureToGrow(t *testing.T) {

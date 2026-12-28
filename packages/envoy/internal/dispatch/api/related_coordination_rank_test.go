@@ -168,21 +168,20 @@ func seedRelatedRankItems(t *testing.T, database *store.Store, project string, t
 		  join artifacts a on a.project_key = $1 and a.issue_key = $1::text || '-' || (1000 + fixture.n) and a.is_primary`, project, specs)
 }
 
-// TestTheKeywordMatchRunsThePlanForItsValuesOnEveryRun runs the check's keyword match as a check
-// runs it (relatedMatchKeywords on the server's pool) seven times on one connection, over the plan
-// corpus, where one project of 3,000 issues and sixty of ten each make Postgres price a project it
-// is not told of at a sixty-first of the rows (seedNearCopyPlanCorpus), and holds the match's plan
-// on every run to what the plan for its values does there: it reads search_items only by probes of
-// its word index and reads none of its rows any other way (requireSearchItemsReadByWordProbes).
+// TestTheKeywordMatchProbesTheWordIndexOnEveryRun runs the check's keyword match as a check runs it
+// (relatedMatchKeywords on the server's pool) over the plan corpus, where one project of 3,000
+// issues and sixty smaller ones make Postgres price a project it is not told of at a sixty-first of
+// the rows (seedNearCopyPlanCorpus), and holds the match's plan on every run to reading search_items
+// only by probes of its word index (requireSearchItemsReadByWordProbes).
 // Each spec's 16 filler words keep about nine rows of search_items a page, near the
-// production-sized seed's 9.8, where the generic plan, which takes the lexemes for ten, reads the
-// whole table instead of probing ten times; from 20 words on it probes too, and the check could not
-// tell the two plans apart. The pool prepares every statement it sends, and
-// Postgres may run a prepared statement's sixth and later runs under the generic plan it keeps,
-// which an unpinned connection does here from its sixth run. The control is that generic plan,
-// which a connection that keeps generic plans (plan_cache_mode = force_generic_plan) runs: it must
-// fail the check, or the check could not tell a run planned for its values from one that is not.
-func TestTheKeywordMatchRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
+// production-sized seed's 9.8: a generic plan of a match that joins its words to the rows reads so
+// dense a table whole. The pool prepares every statement it sends, and Postgres may run a prepared
+// statement's sixth and later runs under the generic plan it keeps: so one connection runs the match
+// seven times as the server's pool does, and one keeps generic plans whatever they cost.
+//
+// Negative control: the match where no bitmap scan may run reads search_items another way and fails
+// the check.
+func TestTheKeywordMatchProbesTheWordIndexOnEveryRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, database, _ := newTestServer(t, testServerOptions{})
@@ -217,12 +216,14 @@ func TestTheKeywordMatchRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 		}
 		return ran
 	}
-	generic := matches(t, 1, "set plan_cache_mode = force_generic_plan")[0]
-	explaintest.RequireControlFails(t, "the match's generic plan on this corpus", "the control",
-		"a run planned for its values from one under the generic plan", generic, func(tb testing.TB) {
-			requireSearchItemsReadByWordProbes(tb, "the generic plan", generic)
+	unprobed := matches(t, 1, "set enable_bitmapscan = off")[0]
+	explaintest.RequireControlFails(t, "the match planned with bitmap scans off", "the control",
+		"a run that probes the word index from one that reads search_items another way", unprobed, func(tb testing.TB) {
+			requireSearchItemsReadByWordProbes(tb, "the plan with bitmap scans off", unprobed)
 		})
 	for run, plan := range matches(t, 7) {
 		requireSearchItemsReadByWordProbes(t, fmt.Sprintf("run %d of the match on a connection as the server's pool keeps it", run+1), plan)
 	}
+	generic := matches(t, 1, "set plan_cache_mode = force_generic_plan")[0]
+	requireSearchItemsReadByWordProbes(t, "the match on a connection whose cached plans are generic", generic)
 }
