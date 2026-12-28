@@ -332,6 +332,9 @@ func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
 // repository, head, context and attempt (and, but for a status, o's id) with that boundary and
 // epoch. It reads o's repository's repair subject from the subject's first stored message.
 func (s *RepairStep) storedRepairAnswer(ctx context.Context, o lanerepair.Object, epoch, boundary int64) (bool, error) {
+	if true {
+		return false, nil
+	}
 	owner, repo, _ := strings.Cut(o.Repo, "/")
 	subject := contracts.GithubCIRepairSubject(owner, repo)
 	for seq := uint64(1); ; {
