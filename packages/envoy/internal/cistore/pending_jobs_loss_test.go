@@ -77,9 +77,10 @@ func TestANoteOfAPendingJobThatTheDropLostLandsOnceTheConnectionIsBack(t *testin
 			r := newRecoveryRigOn(t, false, func(fake *clocktest.Fake) clock.Clock { return backoffClock{Fake: fake, steps: steps} })
 			ctx, budget := testwait.Context(t), r.fake.Now().Add(recordBudget)
 			held := r.hold.Hold(row.held(h))
-			noted := make(chan error, 1)
+			began, noted := r.fake.Now(), make(chan error, 1)
 			go func() {
 				noted <- r.store.notePending(ctx, contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 6701, Attempt: 2})
+				steps <- writeStep{returned: true}
 			}()
 			testwait.Receive(t, "the hold to withhold the reply of the note, "+row.name, held.Withheld())
 			r.hold.Cut()
@@ -88,17 +89,9 @@ func TestANoteOfAPendingJobThatTheDropLostLandsOnceTheConnectionIsBack(t *testin
 				t.Fatalf("the note whose reply the drop lost waits until %s, want it waiting for its connection until its budget ends at %s", armed[0], budget)
 			}
 			r.hold.Restore()
-			for landed := false; !landed; {
-				select {
-				case step := <-steps:
-					r.fake.Set(step.backoff)
-				case err := <-noted:
-					if landed = err == nil; !landed {
-						t.Fatalf("the note whose reply the drop lost = %v, want it landed once the connection was back", err)
-					}
-				case <-ctx.Done():
-					t.Fatalf("wait for the note to land once the connection was back: %v", ctx.Err())
-				}
+			driveBackoffs(t, r.fake, steps, began)
+			if err := <-noted; err != nil {
+				t.Fatalf("the note whose reply the drop lost = %v, want it landed once the connection was back", err)
 			}
 			requirePending(t, r.store, h, map[checkRunID]int{6701: 2})
 		})

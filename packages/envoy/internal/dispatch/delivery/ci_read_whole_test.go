@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -153,6 +155,82 @@ func TestAWholeReadIsAskedOnTheRowThatWinsAcrossSpellings(t *testing.T) {
 	}
 	if asked, _ := wholeReadRow(t, ctx, pool, loser, 5); asked != head {
 		t.Fatalf("the clear reached the row under %s, which names %q, want %.7s", loser, asked, head)
+	}
+
+	if _, err := pool.Exec(ctx, `update pull_request_heads set ci_read_whole_sha = null where number = 5`); err != nil {
+		t.Fatalf("clear both rows' requests: %v", err)
+	}
+	if err := OweCIWholeRead(ctx, pool, CIWholeRead{loser, 5, head}); err != nil {
+		t.Fatalf("owe #5 its whole read under %s: %v", loser, err)
+	}
+	won, _ := wholeReadRow(t, ctx, pool, winner, 5)
+	if lost, _ := wholeReadRow(t, ctx, pool, loser, 5); won != head || lost != "" {
+		t.Fatalf("owed under %s, the row under %s names %q and the row under %s %q, want the winner's alone to name %.7s", loser, winner, won, loser, lost, head)
+	}
+}
+
+func TestAHeadIsOwedAWholeReadOnTheOpenRowThatHoldsIt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	head, other := sha("f"), sha("0")
+	const parent, spelled = "acme-upstream/widgets", "Acme/Widgets"
+	owed := func(repo string, number int) (marked bool, version pgtype.Int8) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `
+			select coalesce(ci_read_whole_sha = head_sha and ci_read_sha is null and ci_record_expires_at = '-infinity', false), ci_head_version
+			from pull_request_heads where repo = $1 and number = $2`, repo, number).Scan(&marked, &version); err != nil {
+			t.Fatalf("read the row of %s#%d: %v", repo, number, err)
+		}
+		return marked, version
+	}
+	for _, row := range []struct {
+		name, stored, state, head, via string
+		number                         int
+		marked                         bool
+	}{
+		{name: "an open row that holds the commit", number: 20, stored: wholeReadRepo, state: "open", head: head, marked: true},
+		{name: "a closed row", number: 21, stored: wholeReadRepo, state: "closed", head: head},
+		{name: "a row that moved on", number: 22, stored: wholeReadRepo, state: "open", head: other},
+		{name: "a row read through the repository", number: 23, stored: parent, via: spelled, state: "open", head: head, marked: true},
+	} {
+		storeWholeReadHead(t, ctx, pool, row.stored, row.number, row.state, row.head)
+		if _, err := pool.Exec(ctx, `update pull_request_heads set read_via = nullif($3, ''), ci_read_sha = head_sha, ci_read_version = ci_head_version,
+			ci_record_expires_at = now() + interval '1 day' where repo = $1 and number = $2`, row.stored, row.number, row.via); err != nil {
+			t.Fatalf("stamp %s: %v", row.name, err)
+		}
+		_, before := owed(row.stored, row.number)
+		if err := OweCIWholeRead(ctx, pool, CIWholeRead{wholeReadRepo, row.number, head}); err != nil {
+			t.Fatalf("owe %s its whole read: %v", row.name, err)
+		}
+		marked, after := owed(row.stored, row.number)
+		if marked != row.marked || (after != before) != row.marked {
+			t.Fatalf("%s is owed a whole read %t, its version %v after %v, want owed %t and a new version only then", row.name, marked, after.Int64, before.Int64, row.marked)
+		}
+		if !row.marked {
+			continue
+		}
+
+		if err := ClearCIWholeRead(ctx, pool, row.stored, row.number, head); err != nil {
+			t.Fatalf("clear the request of %s as a settle does: %v", row.name, err)
+		}
+		if err := EndCIWholeRead(ctx, pool, CIWholeRead{row.stored, row.number, head}, before); err != nil {
+			t.Fatalf("end the request of %s for a read of the version before: %v", row.name, err)
+		}
+		if marked, version := owed(row.stored, row.number); !marked || version != after {
+			t.Fatalf("after a settle's clear and the end of a read that began before, %s is owed its whole read %t at version %v, want it owed at %v", row.name, marked, version.Int64, after.Int64)
+		}
+		if err := EndCIWholeRead(ctx, pool, CIWholeRead{row.stored, row.number, head}, after); err != nil {
+			t.Fatalf("end the request of %s for a read of its version: %v", row.name, err)
+		}
+		asked, _ := wholeReadRow(t, ctx, pool, row.stored, row.number)
+		var passed bool
+		if err := pool.QueryRow(ctx, `select coalesce(ci_record_expires_at = '-infinity', false) from pull_request_heads where repo = $1 and number = $2`,
+			row.stored, row.number).Scan(&passed); err != nil {
+			t.Fatalf("read the deadline of %s: %v", row.name, err)
+		}
+		if asked != "" || passed != (row.via == "") {
+			t.Fatalf("after the end of its whole read %s asks one of %q and its deadline is passed for good %t, want none asked, and the deadline only for the reconcile's stamp to move", row.name, asked, passed)
+		}
 	}
 }
 

@@ -178,7 +178,8 @@ func (r *Reconciler) keepExpiry(ctx context.Context, writer Writer, head unreadH
 	if _, err := r.Pool.Exec(ctx, `
 		update pull_request_heads set ci_record_expires_at = `+keptExpiry+`
 		where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is distinct from `+keptExpiry+`
-	`, head.repo, head.number, head.sha, expires, landed); err != nil {
+		  and ci_head_version is not distinct from $6::bigint
+	`, head.repo, head.number, head.sha, expires, landed, head.headVersion); err != nil {
 		r.Logger.Warn("ci reconcile did not keep when a head's CI record expires", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
 }
@@ -435,17 +436,17 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 	}
 }
 
-func (r *Reconciler) askWholeRead(ctx context.Context, head unreadHead) {
+func (r *Reconciler) oweWholeRead(ctx context.Context, repo string, number int, sha string) {
 	clock := r.deadlineClock()
 	write, cancel := clock.WithDeadline(context.WithoutCancel(ctx), clock.Now().Add(rowWriteTimeout))
 	defer cancel()
-	if err := delivery.RequestCIWholeReads(write, r.Pool, []delivery.CIWholeRead{{Repo: head.repo, Number: head.number, SHA: head.sha}}); err != nil {
-		r.Logger.Warn("ci reconcile did not ask a whole read of a head whose writes did not all land", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
+	if err := delivery.OweCIWholeRead(write, r.Pool, delivery.CIWholeRead{Repo: repo, Number: number, SHA: sha}); err != nil {
+		r.Logger.Warn("ci reconcile did not ask a whole read of a head whose writes did not all land", "repository", repo, "pr", number, "sha", sha, "error", err)
 	}
 }
 
 func (r *Reconciler) clearWholeRead(ctx context.Context, head unreadHead) {
-	if err := delivery.ClearCIWholeRead(ctx, r.Pool, head.repo, head.number, head.sha); err != nil {
+	if err := delivery.EndCIWholeRead(ctx, r.Pool, delivery.CIWholeRead{Repo: head.repo, Number: head.number, SHA: head.sha}, head.headVersion); err != nil {
 		r.Logger.Warn("ci reconcile did not clear the whole-read request of a head it read whole", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
 }
@@ -646,7 +647,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	}
 	switch {
 	case wrote && err != nil:
-		r.askWholeRead(ctx, head)
+		r.oweWholeRead(ctx, head.repo, head.number, head.sha)
 		if c.disconnected = connectionDown(err); c.disconnected {
 			return nil
 		}
@@ -838,6 +839,7 @@ func (r *Reconciler) takeUpWholeReadVia(ctx context.Context, writer Writer, head
 	}
 	switch {
 	case wrote && err != nil:
+		r.oweWholeRead(ctx, head.repo, head.number, head.sha)
 		if c.disconnected = connectionDown(err); c.disconnected {
 			return nil
 		}
@@ -962,7 +964,7 @@ func (r *Reconciler) advanceExpiry(ctx context.Context, head unreadHead, expires
 	if _, err := r.Pool.Exec(ctx, `
 		update pull_request_heads
 		set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz, now() + make_interval(secs => $5::float8))
-		where repo = $1 and number = $2 and head_sha = $3
+		where repo = $1 and number = $2 and head_sha = $3 and ci_record_expires_at is distinct from `+passedForGood+`
 	`, head.repo, head.number, head.sha, expires, Interval.Seconds()); err != nil {
 		r.Logger.Warn("ci reconcile did not move on when a head's CI record expires", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 	}
@@ -995,8 +997,7 @@ func (r *Reconciler) markDueWithoutBucket(ctx context.Context, c *counts) {
 		  select h.repo, h.number, h.head_sha, h.ci_record_expires_at as observed
 		  from pull_request_heads h
 		  where h.state = 'open' and h.head_sha <> '' and h.ci_gave_up_sha is distinct from h.head_sha
-		    and h.ci_record_expires_at is not null and h.ci_record_expires_at <= now()
-		    and `+notLeftUnread+`
+		    and h.ci_record_expires_at > `+passedForGood+` and h.ci_record_expires_at <= now()
 		    and `+authoritativeRow+`
 		  order by h.ci_record_expires_at, h.repo, h.number
 		  limit $1

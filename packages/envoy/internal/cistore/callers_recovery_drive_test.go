@@ -584,6 +584,42 @@ func TestALostGiveUpThatTheListenersCopyDoesNotShowYetIsLogged(t *testing.T) {
 	}
 }
 
+func TestAGiveUpLostTwiceIsLoggedOnceWhicheverTryLanded(t *testing.T) {
+	t.Parallel()
+	h := head{"example-org", "example-repo", "72", "7272727272727272727272727272727272727272"}
+	lostRead, lostUpdate := lossesOf(h)
+	for _, row := range []struct {
+		name          string
+		first, second loss
+	}{
+		{"the first", lostUpdate, lostRead},
+		{"the second", lostRead, lostUpdate},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRecoveryRig(t, true)
+			r.loseGiveUp(t, h, row.first)
+			kept, waiting := r.z.waitOf(h.key())
+			if !waiting {
+				t.Fatal("the pass whose stop the drop lost dropped its wait")
+			}
+			stale, _ := r.store.cached(h.key())
+			r.fake.Advance(authorizationRetry)
+			r.lose(t, "the second try's "+row.second.name, r.holding(row.second.prefix), func() {
+				r.z.giveUp(context.Background(), r.logger, h.key(), stale, kept, r.fake.Now().UnixMilli(), "Dispatch deleted the verify request unanswered")
+			})
+			waitCached(t, r.store, h.key(), func(cached State) bool { return cached.Claim == nil })
+
+			r.fake.Advance(authorizationRetry)
+			r.pass(r.pub)
+			stopped := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			if lines := warnings(r.logs, gaveUpLine); len(lines) != 1 || stopped.VerifyStops != 1 {
+				t.Fatalf("after two lost tries, of which one landed, the listener logged %d give-ups and the record holds %d stops, want one of each:\n%s", len(lines), stopped.VerifyStops, r.logs)
+			}
+		})
+	}
+}
+
 func TestAReadRequestWhoseCreateLostItsConnectionIsAskedAgainAMinuteOn(t *testing.T) {
 	t.Parallel()
 	r := newRecoveryRig(t, false)

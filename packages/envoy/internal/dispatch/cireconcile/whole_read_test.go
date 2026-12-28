@@ -55,10 +55,15 @@ func (h *harness) askWholeRead(pull fakePull) {
 
 func (h *harness) wholeReadAsked(pull fakePull) string {
 	h.t.Helper()
+	return h.wholeReadAskedOf(gitHubRepository, pull)
+}
+
+func (h *harness) wholeReadAskedOf(repository string, pull fakePull) string {
+	h.t.Helper()
 	var asked *string
 	if err := h.pool.QueryRow(h.ctx, `select ci_read_whole_sha from pull_request_heads where repo = $1 and number = $2`,
-		gitHubRepository, pull.number).Scan(&asked); err != nil {
-		h.t.Fatalf("read the whole-read request of #%d: %v", pull.number, err)
+		repository, pull.number).Scan(&asked); err != nil {
+		h.t.Fatalf("read the whole-read request of %s#%d: %v", repository, pull.number, err)
 	}
 	if asked == nil {
 		return ""

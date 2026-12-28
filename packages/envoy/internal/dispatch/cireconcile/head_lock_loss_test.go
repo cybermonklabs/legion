@@ -272,14 +272,11 @@ func TestARecordWriteThatMeetsItsConnectionDownEndsThePassAndFreesItsLease(t *te
 	}
 }
 
-func (h *harness) wholeAsked(repository string, number int64) bool {
+func (h *harness) settleEndsTheRequest(repository string, pull fakePull) {
 	h.t.Helper()
-	var stands bool
-	if err := h.pool.QueryRow(h.ctx, `select coalesce(ci_read_whole_sha = head_sha, false) from pull_request_heads where repo = $1 and number = $2`,
-		repository, number).Scan(&stands); err != nil {
-		h.t.Fatalf("read the whole-read request of %s#%d: %v", repository, number, err)
+	if err := delivery.ClearCIWholeRead(h.ctx, h.pool, repository, int(pull.number), pull.sha); err != nil {
+		h.t.Fatalf("clear the request of %s#%d as a settle clears it: %v", repository, pull.number, err)
 	}
-	return stands
 }
 
 func (h *harness) workflowRunDelivered(pull fakePull) {
@@ -357,10 +354,15 @@ func TestAHeadsWritesStopAtTheOneThatMetItsConnectionDown(t *testing.T) {
 			if lines := h.lines("ci reconcile pass"); len(lines) == 0 || lines[len(lines)-1]["records"] != row.records {
 				t.Fatalf("the pass whose write of %s met its connection down logged the lines %v, want the last to count %v changed records", row.at, lines, row.records)
 			}
-			if read := h.ciReadSHA(gitHubRepository, pull.number); read != "" || !h.wholeAsked(gitHubRepository, pull.number) {
-				t.Fatalf("the pass whose write of %s met its connection down left the head read at %q and a whole read asked %t, want it unread and asked",
-					row.at, read, h.wholeAsked(gitHubRepository, pull.number))
+			if read, asked := h.ciReadSHA(gitHubRepository, pull.number), h.wholeReadAsked(pull); read != "" || asked != pull.sha {
+				t.Fatalf("the pass whose write of %s met its connection down left the head read at %q and a whole read asked of %q, want it unread and asked", row.at, read, asked)
 			}
+			sent := h.github.count()
+			h.reconciler.Pass(h.ctx)
+			if again := h.github.count(); again != sent {
+				t.Fatalf("a pass while the connection was still down sent GitHub %d requests, want none", again-sent)
+			}
+			h.settleEndsTheRequest(gitHubRepository, pull)
 
 			l.restore(t)
 			h.reconciler.Pass(h.ctx)
@@ -368,8 +370,8 @@ func TestAHeadsWritesStopAtTheOneThatMetItsConnectionDown(t *testing.T) {
 			if state == nil || state.Checks["ci-ok"].Conclusion != "success" || !state.SuiteFacts["900"].Known() || len(state.Suites) != 2 || len(state.Statuses) != 2 {
 				t.Fatalf("the head's record is %+v, want its run, its workflow run's facts, both suites and both statuses written by the pass after the connection was back", state)
 			}
-			if h.wholeAsked(gitHubRepository, pull.number) {
-				t.Fatal("the pass that wrote the head whole left its whole-read request standing")
+			if row, asked := h.ciRow(gitHubRepository, pull.number), h.wholeReadAsked(pull); !row.expires.Valid || row.passed || asked != "" {
+				t.Fatalf("the pass that wrote the head whole left its row %+v and a whole read asked of %q, want its deadline ahead and none asked", row, asked)
 			}
 		})
 	}
@@ -409,10 +411,11 @@ func TestAHeadOneOfWhoseWritesFailedIsReadWholeAgain(t *testing.T) {
 	if state := h.stateAt(gitHubRepository, pull.number, pull.sha); !failing.failed || state == nil || len(state.Checks) != 1 || len(state.Suites) != 1 {
 		t.Fatalf("after the pass whose suite write failed (%t) the head's record is %+v, want its run and the one suite that landed", failing.failed, state)
 	}
+	h.settleEndsTheRequest(gitHubRepository, pull)
 	h.advanceSummaryTo(h.ciClock.Now().Add(verifyRetryAfter(1)))
 	h.pass()
-	if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || len(state.Suites) != 2 || h.wholeAsked(gitHubRepository, pull.number) {
-		t.Fatalf("after the pass at the failed head's wait its record is %+v and a whole read stands asked %t, want both suites and no request", state, h.wholeAsked(gitHubRepository, pull.number))
+	if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || len(state.Suites) != 2 || h.wholeReadAsked(pull) != "" {
+		t.Fatalf("after the pass at the failed head's wait its record is %+v and a whole read is asked of %q, want both suites and no request", state, h.wholeReadAsked(pull))
 	}
 }
 
@@ -504,9 +507,10 @@ func TestAWholeReadThroughAForkThatMeetsItsConnectionDownKeepsItsRequestAndCount
 			if err := delivery.RequestCIWholeReads(h.ctx, h.pool, []delivery.CIWholeRead{{Repo: parent, Number: int(pull.number), SHA: pull.sha}}); err != nil {
 				t.Fatalf("ask a whole read of %s#%d: %v", parent, pull.number, err)
 			}
+			given := h.ciRow(parent, pull.number)
 			asked := func() bool {
 				t.Helper()
-				return h.wholeAsked(parent, pull.number)
+				return h.wholeReadAskedOf(parent, pull) == pull.sha
 			}
 			l.arm(cut, pull)
 			passed := make(chan struct{})
@@ -523,12 +527,19 @@ func TestAWholeReadThroughAForkThatMeetsItsConnectionDownKeepsItsRequestAndCount
 			if len(h.reconciler.headWaits) != 0 || !asked() {
 				t.Fatalf("the pass whose write met its connection down left the waits %+v and the request standing %t, want no wait and the request", h.reconciler.headWaits, asked())
 			}
+			h.settleEndsTheRequest(parent, pull)
+			if !asked() {
+				t.Fatal("a settle ended the request of a read through a fork whose writes had not landed, and no pass takes the row up without it")
+			}
 
 			l.restore(t)
 			h.reconciler.Pass(h.ctx)
 			state := h.stateAt(gitHubRepository, pull.number, pull.sha)
 			if state == nil || state.Checks["ci-ok"].Conclusion != "success" || !state.SuiteFacts["900"].Known() || asked() {
 				t.Fatalf("after the pass once the connection was back the fork's record is %+v and the request stands %t, want the record written and the request cleared", state, asked())
+			}
+			if row := h.ciRow(parent, pull.number); row.passed || row.gaveUp != given.gaveUp {
+				t.Fatalf("after the pass once the connection was back the parent's row is %+v, want no deadline passed and the give-up %q as it was", row, given.gaveUp)
 			}
 		})
 	}
@@ -585,6 +596,65 @@ func TestAVerifyAnswerWhoseRecordWriteLostItsConnectionEndsThePassAndFreesItsLea
 			state := h.stateAt(gitHubRepository, pull.number, pull.sha)
 			if state == nil || state.Checks["test"].Conclusion != "success" || state.VerifiedRev < request.Revision {
 				t.Fatalf("the head's record is %+v, want the missed test and the answer at revision %d, written by the verify pass after the connection was back", state, request.Revision)
+			}
+		})
+	}
+}
+
+func TestAVerifyAnswerWhoseSuiteWriteWasLostIsWrittenWholeByTheNextPass(t *testing.T) {
+	t.Parallel()
+	const parent = "acme-upstream/widgets"
+	pull := head(57)
+	asked := contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: "57", SHA: pull.sha}
+	for _, row := range []struct {
+		name, repository string
+		via              bool
+	}{
+		{name: "a head of its own repository", repository: gitHubRepository},
+		{name: "a head whose row is read through a fork", repository: parent, via: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			l := newHeadLockCut(t)
+			h := l.h
+			h.startListener()
+			h.besideAListenerThatMarksRecords()
+			h.seedHead(row.repository, pull.number, pull.sha, "open", longAgo)
+			if row.via {
+				h.exec(`update pull_request_heads set read_via = $3 where repo = $1 and number = $2`, row.repository, pull.number, gitHubRepository)
+			}
+			lint := runAt(pull, 2, "lint", "completed", "success", "2026-11-05T02:50:00Z")
+			h.post("check_run", webhookFor("check_run", lint, pull.number), "d1")
+			h.pass()
+			if before := h.ciRow(row.repository, pull.number); before.read != pull.sha {
+				t.Fatalf("the pass before the verify request left the row %+v, want it stamped at the head, so no pass takes it up by itself", before)
+			}
+			h.answersTwoSuites(pull)
+			h.github.setCheckRuns(gitHubRepository, pull.sha, lint, actionsRun(pull, 1, "ci-ok"))
+			h.requestVerify(asked)
+			l.armAt(suiteWrite, connectionCuts[1], pull, recordReadOf(pull))
+			verified := make(chan struct{})
+			go func() {
+				defer close(verified)
+				h.reconciler.Verify(h.ctx)
+			}()
+
+			l.cut(t)
+			testwait.Receive(t, "the verify pass whose suite write met its connection down to end", verified)
+			l.restore(t)
+			if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || len(state.Checks) != 2 || len(state.Suites) != 0 {
+				t.Fatalf("after the lost suite write the head's record is %+v, want the run that was new to it and no suite", state)
+			}
+			if err := h.ciBucket().Delete(verifyRequestKey(asked)); err != nil {
+				t.Fatalf("delete the verify request as the listener deletes that of an episode a new run ended: %v", err)
+			}
+
+			h.reconciler.Pass(h.ctx)
+			if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || len(state.Suites) != 2 {
+				t.Fatalf("after the next pass the head's record is %+v, want both suites that GitHub lists", state)
+			}
+			if request := h.wholeReadAskedOf(row.repository, pull); request != "" {
+				t.Fatalf("after the pass that wrote the head whole a whole read is asked of %q, want none", request)
 			}
 		})
 	}

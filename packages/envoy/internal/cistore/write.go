@@ -332,16 +332,27 @@ func kvCall[T any](ctx context.Context, logger *logging.Logger, rewatched <-chan
 			}
 		}()
 	}
-	select {
-	case a := <-answered:
+	take := func(a answer) (T, error) {
 		if a.panicked != nil {
 			panic(a.panicked)
 		}
+		if end := ctx.Err(); end != nil && errors.Is(a.err, end) && !IsConnectionDown(a.err) {
+			return zero, fmt.Errorf("%w: %w", errKVUnanswered, a.err)
+		}
 		return a.value, a.err
+	}
+	select {
+	case a := <-answered:
+		return take(a)
 	case <-rewatched:
 		giveUp("a rewatch")
 		return zero, errKVRewatched
 	case <-ctx.Done():
+		select {
+		case a := <-answered:
+			return take(a)
+		default:
+		}
 		giveUp("its context's end")
 		return zero, fmt.Errorf("%w: %w", errKVUnanswered, ctx.Err())
 	}

@@ -526,10 +526,13 @@ func (z *summarizer) authorize(ctx context.Context, pub Publisher, logger *loggi
 }
 
 func (z *summarizer) giveUp(ctx context.Context, logger *logging.Logger, key string, st cachedRecord, wait verifyWait, now int64, reason string) {
-	stopped, marked, err := z.store.stopVerify(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt, now)
+	if wait.givingUp == "" {
+		wait.gaveUpAt = now
+	}
+	stopped, marked, err := z.store.stopVerify(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt, wait.gaveUpAt)
 	if err != nil {
 		logger.Warn("checks verify give-up not written", slog.String("sha", st.SHA), slog.String("error", err.Error()))
-		wait.retryAt, wait.givingUp, wait.gaveUpAt = now+authorizationRetry.Milliseconds(), reason, now
+		wait.retryAt, wait.givingUp = now+authorizationRetry.Milliseconds(), reason
 		z.keepWait(key, wait)
 		return
 	}
@@ -549,7 +552,7 @@ func (s *Store) stopLanded(st cachedRecord, wait verifyWait) bool {
 func logGaveUp(logger *logging.Logger, st cachedRecord, wait verifyWait, now int64, reason string) {
 	next := "at its next observation"
 	if st.VerifyRetryAt != 0 {
-		next = "in " + (time.Duration(st.VerifyRetryAt-now) * time.Millisecond).String() + " or at its next observation"
+		next = "in " + (time.Duration(max(st.VerifyRetryAt-now, 0)) * time.Millisecond).String() + " or at its next observation"
 	}
 	logger.Error("checks verify gave up; the head is not announced until Dispatch answers a later episode",
 		slog.String("owner", st.Owner),

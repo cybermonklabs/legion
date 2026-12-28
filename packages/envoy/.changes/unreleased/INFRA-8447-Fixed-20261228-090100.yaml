@@ -11,9 +11,10 @@ body: |-
   and the lost answer of a verify request counted as a failed one.
   A pass that such a write ended reads `cancelled` in `ci_reconcile_passes`, as one that a shutdown
   ended does.
-  When only some of a head's writes land, for a lost connection or any other failure, the pass asks a
-  whole read of the head. Before, a pass could take a head as read once its record held a check run,
-  although its check suites or commit statuses were missing.
+  When only some of a head's writes land, for a lost connection or any other failure, the pass or the
+  verify loop records that the head is owed a whole read, and only such a read that lands ends that.
+  Before, a pass could take a head as read once its record held a check run, although its check
+  suites or commit statuses were missing.
   A record made just before the drop could stay without the attempts of its re-run jobs, and its head
   was then never announced. Now any later write of a record whose completed suite is short of its
   re-run's jobs reads those attempts again, also after a restart.

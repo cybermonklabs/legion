@@ -1857,11 +1857,12 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 
 	for _, exit := range []struct {
 		name  string
+		owed  bool
 		apply func(h *harness, pull fakePull)
 	}{
-		{"GitHub's 500", func(h *harness, pull fakePull) { h.github.answerStatus(runsOf(pull), http.StatusInternalServerError) }},
-		{"a rate limit GitHub answers", func(h *harness, pull fakePull) { h.github.rateLimitNext(runsOf(pull)) }},
-		{"a write that does not land", func(h *harness, pull fakePull) {
+		{"GitHub's 500", false, func(h *harness, pull fakePull) { h.github.answerStatus(runsOf(pull), http.StatusInternalServerError) }},
+		{"a rate limit GitHub answers", false, func(h *harness, pull fakePull) { h.github.rateLimitNext(runsOf(pull)) }},
+		{"a write that does not land", true, func(h *harness, pull fakePull) {
 			h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, 3, "ci-ok", "completed", "success", "2026-11-05T05:01:00Z"))
 			h.failWrites(1)
 		}},
@@ -1892,8 +1893,9 @@ func TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes(t *testing.T) 
 					t.Fatalf("the pass asked for the head's check runs %d times, want once", len(asked))
 				}
 				h.requireMarks(mark, map[string]int{issue: 1}, "a read that wrote no record of a head the bucket holds none of")
-				if row := h.ciRow(gitHubRepository, pull.number); row.read != "" || row.passedForGood() != stamped || (!stamped && row.expires.Valid) {
-					t.Fatalf("the head after the mark is %+v, want it unread, with its deadline passed for good where its record expired and with none where it held none (stamped %t)", row, stamped)
+				passed := stamped || exit.owed
+				if row := h.ciRow(gitHubRepository, pull.number); row.read != "" || row.passedForGood() != passed || (!passed && row.expires.Valid) {
+					t.Fatalf("the head after the mark is %+v, want it unread, with its deadline passed for good where its record expired or what GitHub answered did not land, and with none elsewhere (stamped %t)", row, stamped)
 				}
 			})
 		}

@@ -4191,6 +4191,50 @@ func (w *gatedRecordWriter) RecordHeadRuns(ctx context.Context, head contracts.C
 	return w.Writer.RecordHeadRuns(ctx, head, observations)
 }
 
+type lostSuiteWriter struct {
+	cireconcile.Writer
+	lost *bool
+}
+
+func (w lostSuiteWriter) RecordSuite(ctx context.Context, suite contracts.CIObservation) (bool, error) {
+	if !*w.lost {
+		*w.lost = true
+		return false, fmt.Errorf("the row's write of a check suite: %w", bus.ErrRequestLostWithConnection)
+	}
+	return w.Writer.RecordSuite(ctx, suite)
+}
+
+func TestASettleAfterALostSuiteWriteLeavesTheHeadItsWholeRead(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRigWith(t, checkStatesWithCI, checkStatesRigOptions{})
+	owner, name := ciSettlementOwner, ciSettlementName
+	standIn, client := newReconcileStandIn(t)
+	standIn.set(eachHeadH1, checkRunAnswer(eachHeadH1, checkStatesJob, 901, "completed", "success"), checkRunAnswer(eachHeadH1, "acme-lint", 902, "completed", "success"))
+	rig.listener.actionsRun(owner, name, 70, eachHeadH1, checkStatesJob, 901, 901, "completed", "success", ciRunStartedAt, ciRunCompletedAt)
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	rig.exec(t, `update pull_request_heads set event_at = now() - interval '1 hour' where repo = $1 and number = 70`, ciJobRepository)
+	settleOwed(t, rig)
+	if asked := wholeReadAsked(t, rig, 70); asked != eachHeadH1 {
+		t.Fatalf("the settle of a head whose suite 901 has no facts asks a whole read of %q, want H1", asked)
+	}
+
+	var lost bool
+	rig.reconciler(t, client, func(writer cireconcile.Writer) cireconcile.Writer { return lostSuiteWriter{writer, &lost} }).Pass(t.Context())
+	if state := rig.listener.state(owner, name, 70, eachHeadH1); !lost || len(state.Checks) != 2 || len(state.Suites) != 0 || !state.RunsWhole || !state.HoldsEverySuite() {
+		t.Fatalf("after the pass whose first suite write was lost (%t) the head's record is %+v, want both runs, no suite, and all that a settle ends a whole-read request for", lost, state)
+	}
+	rig.owe(t, rig.issue)
+	settleOwed(t, rig)
+
+	rig.reconciler(t, client, nil).Pass(t.Context())
+	if state := rig.listener.state(owner, name, 70, eachHeadH1); len(state.Suites) != 2 {
+		t.Fatalf("after a settle between the lost write and the next pass the head's record holds the suites %v, want both that GitHub lists", state.Suites)
+	}
+	if asked := wholeReadAsked(t, rig, 70); asked != "" {
+		t.Fatalf("after the pass that wrote the head whole its row asks a whole read of %q, want none", asked)
+	}
+}
+
 func (r *ciSettlementRig) awaitRecordProcessed(t *testing.T, number int, sha string) {
 	t.Helper()
 	r.awaitRecordProcessedOf(t, ciJobRepository, number, sha)

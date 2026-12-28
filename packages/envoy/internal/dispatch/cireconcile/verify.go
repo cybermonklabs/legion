@@ -651,6 +651,9 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 			}
 			return standing == *before, nil
 		}, write)
+		if wrote && !landed {
+			r.oweWholeRead(ctx, head.Owner+"/"+head.Repo, number, head.SHA)
+		}
 		if c.disconnected = connectionDown(err); c.disconnected {
 			return requestedRead{stopped: true}
 		}
