@@ -441,8 +441,11 @@ func ownerCalls(statements ...string) []OwnerFunctionCall {
 
 var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_agent_standings": {
-		Rows:  []string{catalogueProject, catalogueSession, catalogueUnseenProject, catalogueUnseenAccess},
-		Calls: ownerCalls(`select * from public.dispatch_agent_standings(array['cat-session', 'no-session'], array['a', null])`),
+		Rows: []string{catalogueProject, catalogueSession},
+		Calls: []OwnerFunctionCall{{
+			Setup: []string{catalogueLimitedViewer, catalogueUnseenProject, catalogueUnseenAccess},
+			SQL:   `select * from public.dispatch_agent_standings(array['cat-session', 'no-session'], array['a', null])`,
+		}},
 	},
 	"dispatch_approval_document_event_keys": {
 		Rows:  []string{catalogueEvents},
