@@ -321,7 +321,7 @@ func TestAStoppedRowKeepsNoPrivateStreamSubject(t *testing.T) {
 	const team = "notifications.team.stopped-inventory"
 	for i, pattern := range bus.PrivateStreamSubjects() {
 		t.Run(pattern, func(t *testing.T) {
-			private := strings.TrimSuffix(pattern, ">") + "stopped-inventory"
+			private := concreteSubject(pattern, "stopped-inventory")
 			if !bus.StreamCaptures(private) || !bus.ReachesPrivateStreamSubject("ses_inventory", private, nil) {
 				t.Fatalf("%q is not a concrete private subject under %q", private, pattern)
 			}
@@ -334,6 +334,21 @@ func TestAStoppedRowKeepsNoPrivateStreamSubject(t *testing.T) {
 			requireStoppedInterest(t, reg, id, at, "", team)
 		})
 	}
+}
+
+// concreteSubject fills each wildcard token of pattern: `*` with a project token and a final `>`
+// with tail, so a pattern of either last token gives one subject it captures.
+func concreteSubject(pattern, tail string) string {
+	tokens := strings.Split(pattern, ".")
+	for i, token := range tokens {
+		switch token {
+		case "*":
+			tokens[i] = "p1"
+		case ">":
+			tokens[i] = tail
+		}
+	}
+	return strings.Join(tokens, ".")
 }
 
 // If this test fails because it is brittle, delete it.
