@@ -3030,7 +3030,7 @@ func oversizedShortChildNearTheEnd(t *testing.T, r *oversizedRow) {
 	requireLargeSpan(t, r.database, r.document.ID, "child", spanIn("holder", holder, len(body), child))
 	for _, step := range []string{copyStepCheck, copyStepVerify} {
 		compared := r.large.of(step, "child")
-		if len(compared) == 0 || compared[0].ended != copyStageCommitted || compared[0].bytes != oversizedBytes {
+		if !slices.ContainsFunc(compared, func(tx largeKeyTx) bool { return tx.ended == copyStageCommitted && tx.bytes == oversizedBytes }) {
 			t.Errorf("the child's %s ran in no committed transaction of its own scaled to its holder's %d bytes: %d ran", step, oversizedBytes, len(compared))
 		}
 	}
@@ -3268,7 +3268,7 @@ func newOversizedRow(t *testing.T) *oversizedRow {
 	database := storetest.Open(t)
 	document := newCopyDocument(t, database, "oversized")
 	service, logs := copyService(t, database)
-	large := &largeKeyTxs{t: t, database: database, document: document.ID}
+	large := &largeKeyTxs{document: document.ID}
 	service.blockTextsCopy.duringOversizedCopy = large.hook
 	return &oversizedRow{database: database, document: document, service: service, logs: logs, loop: &copyLoop{service: service}, large: large}
 }
@@ -3321,8 +3321,6 @@ func (tx largeKeyTx) work() time.Duration { return tx.held - tx.paused }
 func (tx largeKeyTx) rate() float64 { return float64(tx.bytes) / tx.work().Seconds() }
 
 type largeKeyTxs struct {
-	t        *testing.T
-	database *store.Store
 	document string
 	txs      []largeKeyTx
 	open     *largeKeyTx
@@ -3335,16 +3333,25 @@ func (r *largeKeyTxs) hook(ctx context.Context, event copyEvent) error {
 		switch event.Stage {
 		case copyStageLocked:
 			r.lockedAt = time.Now()
-			r.open = &largeKeyTx{owner: holdsIssueOwnerLock(r.t, r.database, event.Tx.Conn().PgConn().PID(), blocktexttest.Issue)}
+			r.open = &largeKeyTx{}
 			if deadline, ok := ctx.Deadline(); ok {
 				r.open.deadline = time.Until(deadline)
 			}
+			// One statement of the copy's own transaction: a read on another connection leaves that
+			// transaction idle, and the server ends it once it has been idle for copyIdleBound.
 			if err := event.Tx.QueryRow(ctx, `
-				select (select setting::bigint from pg_settings where name = 'statement_timeout'),
+				select exists (
+				         select from pg_locks l where l.pid = pg_backend_pid() and l.granted and l.locktype = 'advisory' and l.objsubid = 2
+				           and l.database = (select oid from pg_database where datname = current_database())
+				           and l.classid = ($2::bigint & 4294967295)::oid
+				           and l.objid = (hashtext($1)::bigint & 4294967295)::oid
+				       ),
+				       (select setting::bigint from pg_settings where name = 'statement_timeout'),
 				       (select setting::bigint from pg_settings where name = 'transaction_timeout'),
 				       (select setting::bigint from pg_settings where name = 'idle_in_transaction_session_timeout'),
 				       (select setting::bigint from pg_settings where name = 'lock_timeout')
-			`).Scan(&r.open.bounds[0], &r.open.bounds[1], &r.open.bounds[2], &r.open.bounds[3]); err != nil {
+			`, store.IssueOwner(blocktexttest.Issue).LockKey(), int64(store.OwnerLockNamespace)).
+				Scan(&r.open.owner, &r.open.bounds[0], &r.open.bounds[1], &r.open.bounds[2], &r.open.bounds[3]); err != nil {
 				return err
 			}
 			r.open.read = true
@@ -4417,22 +4424,6 @@ func readPoolDefaults(t *testing.T, database *store.Store, after string) []uint3
 		}
 	}
 	return pids
-}
-
-func holdsIssueOwnerLock(t *testing.T, database *store.Store, pid uint32, issue string) bool {
-	t.Helper()
-	var held bool
-	if err := database.Pool.QueryRow(context.Background(), `
-		select exists (
-			select from pg_locks l where l.pid = $3 and l.granted and l.locktype = 'advisory' and l.objsubid = 2
-			  and l.database = (select oid from pg_database where datname = current_database())
-			  and l.classid = ($2::bigint & 4294967295)::oid
-			  and l.objid = (hashtext($1)::bigint & 4294967295)::oid
-		)
-	`, store.IssueOwner(issue).LockKey(), int64(store.OwnerLockNamespace), int32(pid)).Scan(&held); err != nil {
-		t.Fatalf("read whether backend %d holds the owner lock of %s: %v", pid, issue, err)
-	}
-	return held
 }
 
 func takeOwnerLock(ctx context.Context, database *store.Store, document string) error {
