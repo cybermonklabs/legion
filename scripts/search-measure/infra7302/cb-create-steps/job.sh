@@ -16,7 +16,10 @@
 #                gate that leaves out the issues the worker has not taken, and a create held 300 ms
 #                after its gate's step
 #   creates      the picker's timing alone: the counts' fill with no load beside it
-#                (TestSearchWordCountsFillOnTheSeededDatabase), which that timing needs, then the timing
+#                (TestSearchWordCountsFillOnTheSeededDatabase), which that timing needs, then the timing.
+#                The head is built with controls/unpaced-walk.patch, which lets a batch of the walk hold
+#                the search items lock for an hour and not 150 ms, so the walk soon reads its most rows
+#                a batch; no other code reads that target
 # All read the commit stamps of migration 20261224201702, so a head without it is refused before
 # anything is built or restored. Both embed after production's query embedding times, which the Job's
 # command carries as INFRA7302_SPEED_DELAYS and INFRA7302_SPEED_DELAYS_SHA256
@@ -97,6 +100,7 @@ if [[ -n ${INFRA7302_SPEED_DELAYS:-} || -z ${SEED_SMOKE:-} ]]; then
 	step delays query_delays || exit "$first"
 fi
 step place-head place_measurement "$head_root" || exit "$first"
+[[ $part != creates ]] || step unpaced-walk git -C "$head_root" apply -v "$here/controls/unpaced-walk.patch" || exit "$first"
 step build-head build_test "$head_root" api /work/tmp/bin/api-head.test || exit "$first"
 step restore restore_seed || exit "$first"
 DISPATCH_BENCH_DATABASE_URL=$(admin_url "$seed_database")
