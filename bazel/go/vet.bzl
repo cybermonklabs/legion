@@ -4,11 +4,12 @@ MODULE.bazel's go_sdk.nogo makes //bazel/go:nogo, the analyzers of the SDK's cmd
 and packages/envoy's code rules (//packages/envoy/internal/lint:analyzers.bzl), run beside each
 compile of a Go package in the configured modules as a validation action:
 a finding fails that target's build, and Bazel keeps each package's result until its sources, the
-files its build constraints leave out among them, or the facts and export data of its imports
-change, so a change re-vets the packages it changes and those whose imports' export data changed,
-nothing else. Every other Go package is analyzed only for the facts those packages import, as go
-vet does a package's dependencies. A code rule reports only in packages/envoy's own files
-(nogo_config.bzl).
+files its build constraints leave out among them, or the facts and types of its imports change, so a
+change re-vets the packages it changes and those whose imports' facts or types changed, nothing
+else. The analysis of a package writes both to its facts file (rules_go-nogo-types-in-facts.patch),
+so a vet needs a package's compile only for the Go files that cgo generates. Every other Go package
+is analyzed only for the facts those packages import, as go vet does a package's dependencies. A
+code rule reports only in packages/envoy's own files (nogo_config.bzl).
 
 A vet test reads nogo's findings under each requested platform and tag set.
 Its vet twins keep the test's build inputs without its runfiles, race flag or tags;
