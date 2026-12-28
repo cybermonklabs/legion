@@ -2298,7 +2298,11 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			continue
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
-			m.refuse(run, streamID, msg, read.Role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
+			role := read.Role
+			if verdict.reason == withheldAnotherSessionForm {
+				role = ""
+			}
+			m.refuse(run, streamID, msg, role, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
 			continue
 		}
 		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
@@ -2758,7 +2762,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	live := frame != nil
 	var receipt relayReceipt
 	if live {
-		receipt = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: frame.identity, delivered: frame.delivered, notice: notice}
+		receipt = frame.receiptOf(notice)
 	} else {
 		if !withheld && !isClass && !isSummary {
 			if proofToken, ok := relayTransportProofToken(token); ok {

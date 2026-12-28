@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -110,7 +111,10 @@ func (r *ciRepairs) pull(ctx context.Context) {
 	for ctx.Err() == nil {
 		messages, err := r.client.FetchCI(ctx, bus.ListenerCIRepairsDurable, ciRepairsPull, ciRepairsWait)
 		for _, msg := range messages {
-			r.settle(msg, r.fold(ctx, msg.Subject, msg.Data))
+			outcome := r.fold(ctx, msg.Subject, msg.Data)
+			if r.settle(msg, outcome) {
+				eventline.NewDurableAck(bus.ListenerCIRepairsDurable, msg.Subject, msg.Metadata(), outcome).Write()
+			}
 		}
 		if err != nil {
 			if ctx.Err() == nil {
@@ -126,39 +130,40 @@ type ciRepairMessage interface {
 	NakWithDelay(time.Duration) error
 }
 
-func (r *ciRepairs) settle(msg ciRepairMessage, done bool) {
+func (r *ciRepairs) settle(msg ciRepairMessage, outcome eventline.AckOutcome) bool {
 	var err error
-	if done {
-		err = msg.Ack()
-	} else {
+	if outcome == eventline.AckNak {
 		err = msg.NakWithDelay(r.retry)
+	} else {
+		err = msg.Ack()
 	}
 	if err != nil {
-		r.logger.Warn("listener ci repairs: an answer was not settled; the durable delivers it again", "acknowledged", done, "error", err)
+		r.logger.Warn("listener ci repairs: an answer was not settled; the durable delivers it again", "acknowledged", outcome != eventline.AckNak, "error", err)
 	}
+	return err == nil
 }
 
-func (r *ciRepairs) fold(ctx context.Context, subject string, data []byte) bool {
+func (r *ciRepairs) fold(ctx context.Context, subject string, data []byte) eventline.AckOutcome {
 	var envelope contracts.Envelope
 	if err := json.Unmarshal(data, &envelope); err != nil {
 		r.unread("the message is no envelope", nil, err)
-		return true
+		return eventline.AckGiveUp
 	}
 	if laneControl(subject, envelope) {
-		return true
+		return eventline.AckAck
 	}
 	answer, err := contracts.DecodeCIRepair([]byte(envelope.Payload))
 	if err != nil {
 		r.unread("the envelope carries no repair message", nil, err)
-		return true
+		return eventline.AckGiveUp
 	}
 	switch {
 	case !answer.IsRead():
 		r.unread("a replay is no read", &answer, nil)
-		return true
+		return eventline.AckAck
 	case len(answer.Body) == 0:
 		r.unread("the answer carries no body", &answer, nil)
-		return true
+		return eventline.AckAck
 	}
 	owner, repo, _ := strings.Cut(answer.Repo, "/")
 	switch answer.Kind {
@@ -166,37 +171,37 @@ func (r *ciRepairs) fold(ctx context.Context, subject string, data []byte) bool 
 		var object map[string]any
 		if err := json.Unmarshal(answer.Body, &object); err != nil {
 			r.unread("the body does not decode", &answer, err)
-			return true
+			return eventline.AckGiveUp
 		}
 		observation, ok := contracts.GithubCIObservation(answer.Kind, object, owner, repo, "")
 		if !ok {
 			r.unread("the body names nothing the record keeps", &answer, nil)
-			return true
+			return eventline.AckAck
 		}
 		return r.foldCheck(ctx, &answer, observation)
 	case contracts.GithubStatusKind:
 		list, err := contracts.DecodeStatusListAnswer(answer.Body)
 		if err != nil {
 			r.unread("the body does not decode", &answer, err)
-			return true
+			return eventline.AckGiveUp
 		}
 		return r.foldStatuses(ctx, &answer, owner, repo, list.Statuses)
 	case contracts.GithubWorkflowRun:
 		var run map[string]any
 		if err := json.Unmarshal(answer.Body, &run); err != nil {
 			r.unread("the body does not decode", &answer, err)
-			return true
+			return eventline.AckGiveUp
 		}
 		observation, ok := contracts.GithubWorkflowRunObservation(owner, repo, run)
 		if !ok {
 			r.unread("the body names nothing the record keeps", &answer, nil)
-			return true
+			return eventline.AckAck
 		}
 		records, err := r.store.RecordSuiteEventHeld(ctx, observation)
 		return r.written(&answer, changedRecords(records), err)
 	}
 	r.unread("the listener folds no answer of this kind", &answer, nil)
-	return true
+	return eventline.AckAck
 }
 
 func laneControl(subject string, envelope contracts.Envelope) bool {
@@ -207,27 +212,27 @@ func laneControl(subject string, envelope contracts.Envelope) bool {
 	return err == nil
 }
 
-func (r *ciRepairs) foldStatuses(ctx context.Context, answer *contracts.CIRepair, owner, repo string, statuses []contracts.StatusObservation) bool {
+func (r *ciRepairs) foldStatuses(ctx context.Context, answer *contracts.CIRepair, owner, repo string, statuses []contracts.StatusObservation) eventline.AckOutcome {
 	if len(statuses) == 0 || !contracts.TerminalStatusState(statuses[0].State) {
 		r.unread("the answer's newest status is in no state the record keeps", answer, nil)
-		return true
+		return eventline.AckAck
 	}
 	observation := statuses[0]
 	observation.Owner, observation.Repo, observation.SHA = owner, repo, answer.HeadSHA
 	observation, ok := contracts.NormalizeStatusObservation(observation)
 	if !ok {
 		r.unread("the answer names no commit", answer, nil)
-		return true
+		return eventline.AckAck
 	}
 	records, err := r.store.RecordStatusHeld(ctx, observation)
 	return r.written(answer, changedRecords(records), err)
 }
 
-func (r *ciRepairs) foldCheck(ctx context.Context, answer *contracts.CIRepair, observation contracts.CIObservation) bool {
+func (r *ciRepairs) foldCheck(ctx context.Context, answer *contracts.CIRepair, observation contracts.CIObservation) eventline.AckOutcome {
 	if observation.CheckName == "" {
 		if observation.Status != "completed" || !contracts.GithubSuiteCanHold(observation.AppID) || contracts.VerdictAppsOwnSuite(observation, r.verdictAppID) {
 			r.unread("the record takes no such suite", answer, nil)
-			return true
+			return eventline.AckAck
 		}
 		records, err := r.store.RecordHeld(ctx, observation)
 		return r.written(answer, changedRecords(records), err)
@@ -258,18 +263,18 @@ func changedRecords(records []cistore.HeldRecord) int {
 	return changed
 }
 
-func (r *ciRepairs) written(answer *contracts.CIRepair, records int, err error) bool {
+func (r *ciRepairs) written(answer *contracts.CIRepair, records int, err error) eventline.AckOutcome {
 	attributes := append(answerAttributes(answer), "records", records)
 	switch {
 	case errors.Is(err, bus.ErrTooLarge):
 		r.logger.Warn("listener ci repairs: a record's bounds refused the answer", append(attributes, "error", err.Error())...)
-		return true
+		return eventline.AckGiveUp
 	case err != nil:
 		r.logger.Warn("listener ci repairs: the answer was not written; it is folded again later", append(attributes, "retry_in", r.retry, "error", err.Error())...)
-		return false
+		return eventline.AckNak
 	}
 	r.logger.Info("listener ci repairs: folded an answer", attributes...)
-	return true
+	return eventline.AckAck
 }
 
 func (r *ciRepairs) unread(why string, answer *contracts.CIRepair, err error) {

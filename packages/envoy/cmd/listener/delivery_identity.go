@@ -49,8 +49,17 @@ type relayReceipt struct {
 	sessionID string
 	relay     *relayRecord
 	identity  *relayIdentity
-	delivered uint64
+	copied    countedDelivery
 	notice    bool
+}
+
+func (f *relayFrame) counted() countedDelivery {
+	return countedDelivery{streamSeq: f.streamSeq, subject: f.subject, role: f.role,
+		session: f.run.sessionID, deliveryCount: f.delivered}
+}
+
+func (f *relayFrame) receiptOf(notice bool) relayReceipt {
+	return relayReceipt{sessionID: f.run.sessionID, relay: f.relay, identity: f.identity, copied: f.counted(), notice: notice}
 }
 
 type relayConsumerFloor struct {
@@ -298,8 +307,7 @@ func (m *sessionRelays) framePublished(frame *relayFrame) {
 			m.awaitingReceipts++
 		}
 	}
-	m.outcomes().sent(countedDelivery{streamSeq: frame.streamSeq, subject: frame.subject, role: frame.role,
-		session: record.sessionID, deliveryCount: frame.delivered}, frame.again)
+	m.outcomes().sent(frame.counted(), frame.again)
 }
 
 func (m *sessionRelays) framePublishFailed(frame *relayFrame) {
@@ -406,11 +414,10 @@ func (m *sessionRelays) retireLocked(record *relayRecord, identity *relayIdentit
 }
 
 func (m *sessionRelays) replyCountedLocked(receipt relayReceipt, reply string, withheld bool, reason string) {
-	record, identity, delivered := receipt.relay, receipt.identity, receipt.delivered
+	record, identity, delivered := receipt.relay, receipt.identity, receipt.copied.deliveryCount
 	if record == nil || record.ended {
 		return
 	}
-	naked := identity
 	if identity != nil && identity.settled {
 		identity = nil
 	}
@@ -426,11 +433,7 @@ func (m *sessionRelays) replyCountedLocked(receipt relayReceipt, reply string, w
 	}
 	switch reply {
 	case bus.RelayReplyNak:
-		if naked != nil {
-			m.outcomes().nak(naked.delivery(record, delivered))
-		} else {
-			m.outcomes().nakOf(record.sessionID)
-		}
+		m.outcomes().nak(receipt.copied)
 		if identity != nil {
 			identity.nakPending = true
 		}
@@ -492,10 +495,10 @@ func (m *sessionRelays) forgottenLocked(token string, frame *relayFrame) {
 	if m.forgotten == nil {
 		m.forgotten = map[string]relayReceipt{}
 	}
-	m.forgotten[token] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, delivered: frame.delivered}
+	m.forgotten[token] = frame.receiptOf(false)
 	identity.forgotten = append(identity.forgotten, token)
 	if notice := frame.noticeToken(); notice != "" {
-		m.forgotten[notice] = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: identity, delivered: frame.delivered, notice: true}
+		m.forgotten[notice] = frame.receiptOf(true)
 		identity.forgotten = append(identity.forgotten, notice)
 	}
 	if drop := len(identity.forgotten) - relayForgottenTokensKept; drop > 0 {

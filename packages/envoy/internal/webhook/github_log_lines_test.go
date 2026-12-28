@@ -417,3 +417,45 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 		}
 	})
 }
+
+//nolint:paralleltest // eventlinetest.Install replaces the process's Log.
+func TestASignedGitHubDeliveryWithAHeaderMissingWritesARefusedLine(t *testing.T) {
+	const created, malformed = `{"action":"created"}`, `{"action":`
+	for _, row := range []struct {
+		name, delivery, event, body, secret string
+		status                              int
+		answer                              string
+		want                                []string
+	}{
+		{"no event", "d-1", "", created, "s", http.StatusBadRequest, "missing github headers", []string{`refused of "" "created", 20 bytes`}},
+		{"no delivery", "", "issue_comment", created, "s", http.StatusBadRequest, "missing github headers", []string{`refused of "issue_comment" "created", 20 bytes`}},
+		{"no delivery, a body that is no JSON", "", "issue_comment", malformed, "s", http.StatusBadRequest, "missing github headers", []string{`refused of "issue_comment" "", 10 bytes`}},
+		{"both headers, a body that is no JSON", "d-1", "issue_comment", malformed, "s", http.StatusBadRequest, "invalid json", []string{`refused of "issue_comment" "", 10 bytes`}},
+		{"no event, wrong signature", "d-1", "", created, "other", http.StatusBadRequest, "missing github headers", nil},
+		{"no delivery, wrong signature", "", "issue_comment", created, "other", http.StatusBadRequest, "missing github headers", nil},
+		{"both headers, wrong signature", "d-1", "issue_comment", created, "other", http.StatusUnauthorized, "invalid signature", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Listener, "missing-header", time.Hour)
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+			req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(row.body))
+			for name, value := range map[string]string{"X-GitHub-Delivery": row.delivery, "X-GitHub-Event": row.event} {
+				if value != "" {
+					req.Header.Set(name, value)
+				}
+			}
+			req.Header.Set("X-Hub-Signature-256", githubSign(row.secret, []byte(row.body)))
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, req)
+			var got []string
+			for _, entry := range lines.Entries(t) {
+				if entry["event"] == "envoy.webhook" {
+					got = append(got, fmt.Sprintf("%v of %q %q, %v bytes", entry["result"], entry["webhook_event"], entry["action"], entry["body_bytes"]))
+				}
+			}
+			if answer := strings.TrimSpace(response.Body.String()); response.Code != row.status || answer != row.answer || !slices.Equal(got, row.want) {
+				t.Errorf("answered %d %q with lines %q, want %d %q with %q", response.Code, answer, got, row.status, row.answer, row.want)
+			}
+		})
+	}
+}
