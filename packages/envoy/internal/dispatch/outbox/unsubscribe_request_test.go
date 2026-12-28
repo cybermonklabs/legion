@@ -138,6 +138,11 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 					t.Errorf("the stored type is %q (%v), want %q as written", stored, err, tc.event.Type)
 				}
 				if tc.want == nil {
+					var rows int
+					if err := rig.database.Pool.QueryRow(t.Context(),
+						`select count(*) from event_recipients where event_id = $1 and addressee = 'planner'`, event.ID).Scan(&rows); err != nil || rows != 0 {
+						t.Errorf("the half-done request has %d recipient rows for its session (%v), want none", rows, err)
+					}
 					return
 				}
 
