@@ -291,6 +291,20 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 	// Each post moves the document's and the project's last_seq. Beside an open transaction the
 	// versions it leaves could not be pruned, and the artifacts table the issue's reads scan would
 	// grow pages the base did not have.
+	release := func() {}
+	if size.name == "ten times the history" {
+		holder, err := shape.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("hold a snapshot: %v", err)
+		}
+		if _, err := holder.Exec(ctx, "set transaction isolation level repeatable read"); err != nil {
+			t.Fatalf("hold a snapshot: %v", err)
+		}
+		if _, err := holder.Exec(ctx, "select 1"); err != nil {
+			t.Fatalf("hold a snapshot: %v", err)
+		}
+		release = func() { _ = holder.Rollback(ctx) }
+	}
 	post := shape.commentOnDocument(t)
 	authors := []string{"bob", "carol", "dana", "erin"}
 	for g := shape.documentThreads + 1; g <= size.documentThreads; g++ {
@@ -298,6 +312,7 @@ func (shape *threadScaleShape) grow(t *testing.T, size threadScaleSize) {
 		answer := post(fmt.Sprintf("An answer to remark %d.", g), root.ID, authors[(g+1)%len(authors)])
 		post(fmt.Sprintf("An answer to that answer on remark %d.", g), answer.ID, authors[(g+2)%len(authors)])
 	}
+	release()
 	shape.issueThreads, shape.documentThreads = size.issueThreads, size.documentThreads
 	if _, err := shape.database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
 		t.Fatalf("analyze at %s: %v", size.name, err)
