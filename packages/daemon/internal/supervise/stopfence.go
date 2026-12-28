@@ -26,9 +26,9 @@ func (c Claim) StopOutlives(row int64) bool {
 	return c.StoppedStartRow != 0 && row <= c.StoppedStartRow
 }
 
-func (m *Machine) stopFenceRefusal(request string) error {
+func (m *Machine) stopFenceRefusal(request, refused string) error {
 	c := m.claim
-	m.log.Info("supervise: a stop released this claim's session and no start has been handed to it since; its launch is refused",
+	m.log.Info("supervise: a stop released this claim's session and no start has been handed to it since; "+refused+" is refused",
 		"request", request, "stoppedStartRow", c.StoppedStartRow, "lastStartRow", c.LastStartRow, "state", c.State)
 	return &RefusedError{State: c.State, Request: request, Err: fmt.Errorf(
 		"the claim is %s: %w: the stop at outbox row %d released its session (its last start row is %d); a start queued after the stop, a task taken after it, or a retry, starts it",
@@ -41,7 +41,7 @@ func (m *Machine) refuseStopFencedTry(ctx context.Context) error {
 		m.claim.State = StateQueued
 		unwritten = m.persist(ctx)
 	}
-	refusal := m.stopFenceRefusal("launch")
+	refusal := m.stopFenceRefusal("launch", "its launch")
 	if unwritten != nil {
 		return fmt.Errorf("the stop refused the claim's launch, and the write of its return to queued failed: %w", unwritten)
 	}

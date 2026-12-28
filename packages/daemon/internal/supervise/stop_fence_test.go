@@ -394,6 +394,14 @@ func TestATaskTakenAfterTheStopHandsItsStartOverAndAnOlderOneDoesNot(t *testing.
 
 			wantRefusedOrNone(t, err)
 			h.wantStarts(h.token, tc.starts)
+			if tc.stopped != 0 && tc.starts == 0 {
+				const fenced = "supervise: a stop released this claim's session and no start has been handed to it since; "
+				launch, started := h.records.of(fenced+"its launch is refused"), h.records.of(fenced+"the start of its task's process is refused")
+				if len(started) != 1 || len(launch) != 0 {
+					t.Fatalf("the refused task process start logged %d lines naming that start and %d naming a launch; want one naming that start and none naming a launch",
+						len(started), len(launch))
+				}
+			}
 			if got := h.store.load(h.token).LastStartRow; got != tc.last {
 				t.Fatalf("the claim's last start row is %d, want %d", got, tc.last)
 			}
@@ -435,6 +443,14 @@ func TestADeliverToAStoppedClaimIsRefusedUntilAStartIsHandedOverAfterTheStop(t *
 			}
 			if refused != nil && (refused.State != StateQueued || refused.Request != "deliver") {
 				t.Fatalf("the refusal = %+v, want one of the deliver to a queued claim", *refused)
+			}
+			if tc.refused {
+				const fenced = "supervise: a stop released this claim's session and no start has been handed to it since; "
+				launch, delivered := h.records.of(fenced+"its launch is refused"), h.records.of(fenced+"the task delivered to it is refused")
+				if len(delivered) != 1 || len(launch) != 0 {
+					t.Fatalf("the refused deliver logged %d lines naming the deliver and %d naming a launch; want one naming the deliver and none naming a launch",
+						len(delivered), len(launch))
+				}
 			}
 			for where, got := range map[string]Claim{"the machine": h.claim(), "the store": h.store.load(h.token)} {
 				if queued := got.Pending != nil && got.Pending.Task == task; queued == tc.refused {
