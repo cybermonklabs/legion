@@ -193,7 +193,7 @@ func queueDeletedPostSettlement(b *store.WriteBatch, itemID string, read pending
 }
 
 func (s *server) getCommentHistory(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
+	if !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
 	s.writePostHistory(w, r, refs.ItemComment)

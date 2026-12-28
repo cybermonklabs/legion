@@ -3,7 +3,6 @@ package telemetry_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -22,12 +21,7 @@ import (
 var sharedStore telemetrytest.SharedStore
 
 func TestMain(m *testing.M) {
-	status := testwait.Run(m)
-	if err := sharedStore.Close(); err != nil {
-		fmt.Fprintln(os.Stderr, "remove the shared event store:", err)
-		status = 1
-	}
-	os.Exit(status)
+	os.Exit(testwait.Run(m))
 }
 
 func migratedStore(t *testing.T) *telemetrytest.Store {

@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Dispatch reads stored task run starts instead of walking older document versions. Before serving, startup fills missing starts, rejects unreadable versions in plan histories, and checks a sample of the stored starts against document history.
+  Dispatch uses saved plan task starts when the versions in each run agree and the reader can read their stored renderings. It reads the stored text when these checks fail.
 time: 2026-12-24T22:10:22Z
 custom:
     Issue: INFRA-3570

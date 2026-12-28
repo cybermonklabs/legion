@@ -14,7 +14,7 @@ func FillTaskRunStarts(ctx context.Context, pool *Pool) (int64, error) {
 	return fillTaskRunStarts(ctx, pool, nil)
 }
 
-func HasPendingTaskRunStarts(ctx context.Context, pool *Pool) (bool, error) {
+func FillReadableTaskRunStarts(ctx context.Context, pool *Pool) (int64, error) {
 	var pending bool
 	if err := pool.QueryRow(ctx, `
 		select exists (
@@ -23,15 +23,10 @@ func HasPendingTaskRunStarts(ctx context.Context, pool *Pool) (bool, error) {
 			where f.task_run_starts is null
 			  and coalesce(octet_length(v.markdown), f.text_length, 0) > 0
 		)`).Scan(&pending); err != nil {
-		return false, fmt.Errorf("find versions without task run starts: %w", err)
+		return 0, fmt.Errorf("find versions without task run starts: %w", err)
 	}
-	return pending, nil
-}
-
-func FillReadableTaskRunStarts(ctx context.Context, pool *Pool) (int64, error) {
-	pending, err := HasPendingTaskRunStarts(ctx, pool)
-	if err != nil || !pending {
-		return 0, err
+	if !pending {
+		return 0, nil
 	}
 	var lastDeferred string
 	return fillTaskRunStarts(ctx, pool, func(version versions.TaskRunStartsCursor, err error) {
