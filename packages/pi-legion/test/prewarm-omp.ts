@@ -10,14 +10,9 @@ import {
   writeOrdinaryCacheSize,
 } from "@legion/pi-shared/test/omp-natives";
 import { keepParseCache, preparePrewarmParseCache } from "@legion/pi-shared/test/omp-parse-cache";
+import { useBazelDeadline } from "@legion/test-fixtures/deadline";
 
-const { LEGION_DEADLINE_END: end } = process.env;
-if (end === undefined || !/^[0-9]+$/.test(end) || !Number.isSafeInteger(Number(end) * 1_000)) {
-  throw new Error(
-    `LEGION_DEADLINE_END is ${JSON.stringify(end)}, not whole epoch seconds, so Oh My Pi cache setup has no deadline`
-  );
-}
-process.env.LEGION_PROOF_DEADLINE_MS = String(Number(end) * 1_000);
+useBazelDeadline("Oh My Pi cache setup");
 requireOmpCacheTime("Oh My Pi cache setup start");
 const binary = Bun.which("omp");
 if (!binary) throw new Error("Oh My Pi cache setup finds no omp on PATH");
