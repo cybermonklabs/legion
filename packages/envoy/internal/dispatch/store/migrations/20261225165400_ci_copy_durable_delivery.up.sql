@@ -9,6 +9,10 @@ alter table ci_event_positions add column delivered_at timestamptz;
 -- not know these columns cannot relabel it as a replacement consumer's delivery.
 alter table ci_event_positions add column delivered_epoch bigint;
 alter table ci_event_positions add column delivered_consumer_created bigint;
+-- The spans the lane holds because an earlier reader may still deliver their
+-- copies. Kept with the position, so the next holder records a span the one
+-- that stopped held once no reader can deliver it.
+alter table ci_event_positions add column held_jumps jsonb not null default '[]';
 -- A range the durable itself proved lost needs no agreement from the stream's
 -- metadata, whose replicas expire on their own timers.
 alter table ci_loss_recovery add column durable_proved boolean not null default false;

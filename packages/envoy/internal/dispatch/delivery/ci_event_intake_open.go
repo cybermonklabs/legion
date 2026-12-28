@@ -67,6 +67,24 @@ func (o *ciOpenMessages) quiet() bool {
 	return len(o.inFlight) == 0 && len(o.handedBack) == 0 && len(o.holding) == 0
 }
 
+// quietButHandedBack reports whether this lane holds no delivery in flight or held back, and then
+// the first copy it handed back for a retry, or 0. The caller has read that the broker holds
+// nothing for any reader, so those copies were applied elsewhere or left the stream.
+func (o *ciOpenMessages) quietButHandedBack() (bool, uint64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.inFlight) != 0 || len(o.holding) != 0 {
+		return false, 0
+	}
+	var first uint64
+	for seq := range o.handedBack {
+		if first == 0 || seq < first {
+			first = seq
+		}
+	}
+	return true, first
+}
+
 // unacknowledged counts this lane's deliveries the durable still holds unacknowledged: those in
 // flight and those held back.
 func (o *ciOpenMessages) unacknowledged() int {

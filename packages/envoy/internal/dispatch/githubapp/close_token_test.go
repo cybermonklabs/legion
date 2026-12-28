@@ -210,7 +210,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true, "CheckRunAnnotations": true,
 		"CheckRunJSON": true, "CheckSuiteJSON": true, "WorkflowRunJSON": true, "WorkflowRunAttemptJSON": true,
 		"WorkflowJobJSON":    true,
-		"ListSuiteCheckRuns": true, "StatusContextJSON": true, "CommitStatusList": true,
+		"ListSuiteCheckRuns": true, "StatusContextJSON": true, "CommitStatusList": true, "CommitStatusPageJSON": true,
 		"AppID": true, "GitCommit": true, "SquashMergePullRequest": true, "MergePullRequestAsync": true, "MergeRequestStatus": true,
 	}
 	noActionsItems := func([]byte) (int, int, error) { return 0, 0, nil }
@@ -260,7 +260,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			return err
 		}},
 		{"ListWorkflowRuns", "", "", func(ctx context.Context, c *Client) error {
-			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, -1, nil, nil, noActionsItems)
+			_, err := c.ListWorkflowRuns(ctx, "acme", "web", "ci.yaml", "", time.Time{}, time.Time{}, 0, -1, nil, nil, noActionsItems)
 			return err
 		}},
 		{"ListWorkflowRunsAtHead", "", "", func(ctx context.Context, c *Client) error {

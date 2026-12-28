@@ -10,7 +10,7 @@ import (
 const headStatuses = `select ` + statusColumns + ` from ci_commit_statuses
 	where lower(repo) = lower($1) and head_sha = $2 order by context`
 
-const laneGapRule = `select (select max(gap_to) from ci_event_gaps),
+const laneGapRule = `select ci_lane_gap_to(),
 	exists (select 1 from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 and state = 'open'),
 	exists (select 1 from ci_workflow_runs where lower(repo) = lower($1) and head_sha = $2 and event = 'merge_group'
 		and first_stored_at > now() - interval '30 days')`
@@ -35,7 +35,7 @@ func (h *Head) readStatuses(ctx context.Context, q store.Queryer, repo, sha stri
 		} else if r.State != nil {
 			h.Statuses = append(h.Statuses, r.status(r.Context))
 		}
-		if ruled && gapTo != nil && r.LastMessageAt.Before(*gapTo) {
+		if ruled && gapTo != nil && r.knownAt().Before(*gapTo) {
 			h.Missing = append(h.Missing, Gap{Name: r.Context, Reason: GapStatusBeforeLaneGap, FromStatus: true})
 		}
 		if lane && !madeAfter(r.CreatedAt, cutoff) {
@@ -43,4 +43,17 @@ func (h *Head) readStatuses(ctx context.Context, q store.Queryer, repo, sha stri
 		}
 	}
 	return nil
+}
+
+func (r *statusRow) knownAt() time.Time {
+	proved := r.KnownAt != nil && sameInstant(r.KnownStatusCreatedAt, r.CreatedAt) && sameStatusID(r.KnownStatusID, r.StatusID)
+	switch {
+	case proved && (r.CreatedAt == nil || r.KnownAt.After(*r.CreatedAt)):
+		return *r.KnownAt
+	case r.CreatedAt != nil:
+		return *r.CreatedAt
+	case proved:
+		return *r.KnownAt
+	}
+	return time.Time{}
 }
