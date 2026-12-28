@@ -91,6 +91,7 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		}{
 			{"results-only", "RESULTS_ONLY_TOKEN", resultsOnlyToken(caller.jkt, resultsTokenProject)},
 			{"approve-only", "APPROVE_ONLY_TOKEN", approveOnlyAnswer(caller.jkt)},
+			{"deploys-only", "DEPLOYS_ONLY_TOKEN", deploysOnlyToken(caller.jkt)},
 			{"cut", "AS_OF_TOKEN_NOT_SERVED", cutTokenAnswer(t, caller.jkt, cut)},
 		} {
 			t.Run(row.name, func(t *testing.T) {
@@ -130,15 +131,30 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 				}
 			}
 		}
+		wantDeployRefusal := func(name string, codes map[string]any) {
+			if got := codes["DEPLOYS_ONLY_TOKEN"]; got != http.StatusForbidden && got != float64(http.StatusForbidden) {
+				t.Errorf("%s lists DEPLOYS_ONLY_TOKEN at %v, want 403", name, got)
+			}
+		}
 		check(introspectionDocument, operation("/api/v2/openapi").RefusalCodes, true)
+		wantDeployRefusal(introspectionDocument, operation("/api/v2/openapi").RefusalCodes)
 		for _, route := range future {
 			check(route.Method+" "+route.Pattern, openAPIOperationCodes(route), false)
+			wantDeployRefusal(route.Method+" "+route.Pattern, openAPIOperationCodes(route))
 		}
 		me := operation("/api/v2/me")
 		for _, code := range limited[:2] {
 			if got := me.RefusalCodes[code]; got != float64(http.StatusForbidden) {
 				t.Errorf("GET /api/v2/me lists %s at %v, want 403", code, got)
 			}
+		}
+		if _, listed := me.RefusalCodes["DEPLOYS_ONLY_TOKEN"]; listed {
+			t.Error("GET /api/v2/me lists DEPLOYS_ONLY_TOKEN, which the route does not answer")
+		}
+		if deploy, exists := document.Paths["/api/v2/deploys"]["post"]; !exists {
+			t.Errorf("POST /api/v2/deploys has no operation")
+		} else if got := deploy.RefusalCodes["DEPLOYS_ONLY_TOKEN"]; got != float64(http.StatusForbidden) {
+			t.Errorf("POST /api/v2/deploys lists DEPLOYS_ONLY_TOKEN at %v, want 403", got)
 		}
 	})
 
@@ -195,11 +211,11 @@ func introspectionRoute(t *testing.T, table []apiRoute, name string) apiRoute {
 
 func futureIntrospectionRoutes() []apiRoute {
 	check := mountRow(routeRow{
-		Method: http.MethodPost, Pattern: "/me/capability-checks", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/me/capability-checks", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Resource: "capability-checks", Kind: kindComputation, CallerIntrospection: true,
 	})[0]
 	read := mountRow(routeRow{
-		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/me/invocations/{id}", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Resource: "invocations", Kind: kindItem, Key: "{id}", Read: readNoHistory, CallerIntrospection: true,
 	})[0]
 	return []apiRoute{check, read}

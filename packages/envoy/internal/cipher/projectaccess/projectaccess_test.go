@@ -529,6 +529,14 @@ func TestAnOlderAnswerDoesNotReplaceANewerOne(t *testing.T) {
 	}
 }
 
+func awaitJoined(t *testing.T, joined *atomic.Int32, calls func() int, want int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d reads to join the one in flight, or a second call to reach Dispatch", want), func() (string, bool) {
+		joinedReads, made := int(joined.Load()), calls()
+		return fmt.Sprintf("%d of %d reads joined, %d calls to Dispatch", joinedReads, want, made), joinedReads == want || made > 1
+	})
+}
+
 func TestOnePersonsMemberKindReadsInFlightTogetherShareOneCall(t *testing.T) {
 	const readers = 8
 	var mu sync.Mutex
@@ -561,10 +569,7 @@ func TestOnePersonsMemberKindReadsInFlightTogetherShareOneCall(t *testing.T) {
 			reads <- read{kind, err}
 		}()
 	}
-	testwait.Until(t, fmt.Sprintf("the other %d reads to join the one in flight, or a second call to reach Dispatch", readers-1), func() (string, bool) {
-		joinedReads, made := joined.Load(), called()
-		return fmt.Sprintf("%d of %d reads joined, %d calls to Dispatch", joinedReads, readers-1, made), joinedReads == readers-1 || made > 1
-	})
+	awaitJoined(t, &joined, called, readers-1)
 	free()
 	for range readers {
 		if got := testwait.Receive(t, "a read in flight with others to answer", reads); got.err != nil || got.kind != projectaccess.MemberRestricted {

@@ -1,0 +1,5 @@
+{
+  "envoy": {
+    "natsUrls": [" nats://one.internal.example:4222 ", "nats://two.internal.example:4222\n"]
+  }
+}
