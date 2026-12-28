@@ -1410,6 +1410,7 @@ test("a result the ring drops again counts as the newest outside the ring, so it
     transcript.push(message);
     stream.record(SUBJECT, message, false);
   };
+  write({ ...result("again", 0), content: [{ text: "older output", type: "text" }] });
   write(result("again", 1));
   for (let index = 0; index < 3_000; index += 1) write(result(`older-${index}`, 2 + index));
   stream.record(SUBJECT, result("again", 3_002), false);
@@ -1424,4 +1425,8 @@ test("a result the ring drops again counts as the newest outside the ring, so it
     frames.flatMap((frame) => (frame.kind === "tool-result" ? [frame] : []));
   await until("the redrawn result", () => resultsOf(published).length > 0);
   expect(resultsOf(published).map(({ result }) => result.toolCallId)).toEqual(["again"]);
+  expect(resultsOf(published)[0]?.result).toMatchObject({
+    at: 1,
+    output: "running in the background",
+  });
 });

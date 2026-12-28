@@ -48,6 +48,45 @@ test("a message another agent sends over IRC names that agent and carries its wo
   expect(JSON.stringify(projected?.content ?? null)).toContain(words);
 });
 
+test("hidden goal steering reports activity without publishing the model instructions", () => {
+  const steer = "<!-- Hidden continuation steer. role=user, suppressed from visible transcript. -->";
+  const timestamp = new Date().toISOString();
+  for (const [customType, content] of [
+    ["goal-continuation", `${steer}\n\nContinue active goal.\nPrivate steering`],
+    ["goal-mode-context", "<goal_context>\nPrivate steering\n</goal_context>"],
+  ] as const) {
+    const hidden = { attribution: "agent", content, customType, display: false };
+    const record = { id: "task", timestamp };
+    for (const entry of [
+      { ...record, ...hidden, type: "custom_message" },
+      {
+        ...record,
+        type: "message",
+        message: { ...hidden, role: "custom", content: [{ type: "text", text: content }] },
+      },
+    ]) {
+      const event = transcriptMessage(entry) as Projected;
+      expect(event?.origin).toBe("Oh My Pi goal mode");
+      expect(event?.content).toBeTruthy();
+      expect(JSON.stringify(event)).not.toContain("Private steering");
+      expect(JSON.stringify(event)).not.toContain(steer);
+    }
+    const visible = transcriptMessage({
+      ...record,
+      ...hidden,
+      type: "custom_message",
+      display: true,
+    }) as Projected;
+    expect(visible?.content).toBe(content);
+    const pasted = transcriptMessage({
+      ...record,
+      type: "message",
+      message: { role: "user", content, timestamp: Date.now() },
+    }) as Projected;
+    expect(pasted?.content).toBe(content);
+  }
+});
+
 test("a reminder the Oh My Pi runtime writes is not attributed to a plug-in or hook", () => {
   const projected = transcriptMessage({
     id: "4eda77eb",

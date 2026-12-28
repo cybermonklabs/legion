@@ -86,6 +86,83 @@ function assistant(timestamp: number, content: unknown[]) {
 }
 
 describe("AgentStreamPublisher", () => {
+  test("distinct turns keep both committed results when the model reuses its call ID", () => {
+    const { published, publisher } = journalHarness();
+    const call = { type: "toolCall", id: "reused", name: "bash" };
+    const rows = [
+      assistant(100, [call]),
+      { role: "toolResult", timestamp: 110, toolCallId: call.id, content: "first output" },
+      assistant(200, [call]),
+      { role: "toolResult", timestamp: 210, toolCallId: call.id, content: "second output" },
+    ];
+    const outputs = (frames: readonly LiveFrame[]) => frames.flatMap((frame) =>
+      frame.kind === "tool-result" ? [[frame.result.toolCallId, frame.result.output]] : []
+    );
+    const expected = [["reused", "first output"], ["reused", "second output"]];
+    publisher.noteViewer();
+    for (const row of rows) publisher.record(SUBJECT, row, false, undefined, "journal");
+    expect(outputs(published)).toEqual(expected);
+    expect(outputs(publisher.replay("s1").frames)).toEqual(expected);
+    const resumed = journalHarness().publisher;
+    resumed.restore(rows);
+    resumed.noteViewer();
+    expect(outputs(resumed.replay("s1").frames)).toEqual(expected);
+    const page = resumed.adapterPage("s1", rows, () => undefined, true);
+    expect(outputs(page.page.frames)).toEqual(expected);
+  });
+
+  test("only a compatible viewer renews the native decision surface", () => {
+    const { advance, publisher } = harness();
+    publisher.noteViewer();
+    expect(publisher.approvalSurfaceReady).toBe(false);
+    publisher.noteViewer(true);
+    expect(publisher.approvalSurfaceReady).toBe(true);
+    advance(AGENT_STREAM_WATCH_TTL_MS - 1);
+    publisher.noteViewer();
+    advance(1);
+    expect(publisher.watched).toBe(true);
+    expect(publisher.approvalSurfaceReady).toBe(false);
+  });
+
+  test("two requests on one call keep their own inputs and decisions through replay", () => {
+    const { publisher, published } = harness();
+    publisher.noteViewer(true);
+    const request = {
+      id: "command",
+      input: { command: "cat" },
+      state: "pending",
+      toolCallId: "call",
+      toolName: "shell",
+      turnId: "turn",
+    } as const;
+    publisher.setToolApproval(request);
+    const call = { type: "toolCall", name: "shell", id: "call" };
+    publisher.record(SUBJECT, assistant(42, [call]), false);
+    expect(published.at(-1)).toMatchObject({ message: { parts: [{ approvals: [request] }] } });
+    const first = { ...request, state: "approved", decider: { kind: "terminal" } } as const;
+    const second = { ...request, id: "stdin", input: { chars: "extra" } };
+    publisher.setToolApproval(first);
+    publisher.setToolApproval(second);
+    publisher.setToolApproval(request);
+    expect(published.at(-1)).toMatchObject({ message: { parts: [{ approvals: [first, second] }] } });
+    publisher.record(
+      SUBJECT,
+      { role: "toolResult", toolCallId: "call", toolName: "shell", timestamp: 43, content: [] },
+      false
+    );
+    const denied = { ...second, state: "denied", decider: { kind: "person", name: "alex" } } as const;
+    publisher.setToolApproval(denied);
+    expect(published.at(-1)).toMatchObject({ result: { approvals: [first, denied] } });
+    expect(publisher.replay("s1").frames).toMatchObject([
+      { message: { parts: [{ approvals: [first, denied] }] } },
+      { result: { approvals: [first, denied] } },
+    ]);
+    publisher.reset();
+    publisher.noteViewer();
+    publisher.record(SUBJECT, assistant(44, [call]), false);
+    expect(JSON.stringify(published.at(-1))).not.toContain("extra");
+  });
+
   test("a replay says the host streams the card of a delivery that names a Dispatch message only where the publisher's deps say so, before a viewer too", () => {
     const replayed = (watched: boolean, dispatchCards?: true) => {
       const publisher = new AgentStreamPublisher({

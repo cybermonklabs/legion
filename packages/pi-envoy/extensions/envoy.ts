@@ -37,6 +37,7 @@ import {
   normalizeSubscriptionTopic,
   type OpenAsk,
   type OpenAsksResponse,
+  parseAgentStreamApprovalDecision,
   parseAgentStreamControlMessage,
   parseAgentStreamHistoryRequest,
   parseAgentStreamInterrupt,
@@ -349,6 +350,7 @@ import type { OmpLiveBinding, OmpLiveLeft } from "../src/omp-live-binding";
 import { TASK_SUBAGENT_LIFECYCLE } from "../src/omp-live-frames";
 import { OmpLiveRuns } from "../src/omp-live-runs";
 import { watchChildSession } from "../src/omp-session-file";
+import { OmpToolApprovals } from "../src/omp-tool-approvals";
 import { entryTime } from "../src/omp-turn-rules";
 import { opensAsk } from "../src/opens-ask";
 import { registrationProofStore } from "../src/registration-proof";
@@ -1037,6 +1039,7 @@ interface EnvoyExtensionLater {
   agentStreamOf: (session: string) => AgentStreamPublisher;
   liveFacts: OmpLiveBinding;
   stopAgentStreamTools: (session: string) => void;
+  endToolApprovals: () => void;
   takeUpKeptStream: (session: string, context: SessionContext) => void;
   matchStreamTurn: (session: string, message: unknown, daemonRpc: boolean) => string | undefined;
   refreshAgentStreamBranch: (
@@ -1690,6 +1693,7 @@ function installSessionRestore(
     vars.sessionID = context.sessionManager.getSessionId();
     later.liveFacts.served(context.agent, vars.sessionID);
     if (previousSessionID !== vars.sessionID) {
+      later.endToolApprovals();
       later.stopAgentStreamTools(previousSessionID);
       undoPendingFollows();
       clearSubagentTopics();
@@ -5631,9 +5635,11 @@ function installAgentStream(
     const ring = agentStreamOf(session);
     const subject = agentStreamFramesSubject(session);
     if (replace) {
+      if (sessionOpen(session)) toolApprovals.end();
       ring.resetConversation();
       ring.replaceConversation(subject, undefined, undefined, false);
     }
+    toolApprovals.restore(session, ring, branch, historyStart);
     const entries = known?.entries ?? manager.getEntries();
     agentStreamUserOrigins
       .get(ring)
@@ -6156,6 +6162,28 @@ function installAgentStream(
     }
   };
 
+  const toolApprovals = new OmpToolApprovals(pi, {
+    currentTurn: (session) => {
+      const turn = vars.agentStreamTurn;
+      return !vars.shuttingDown &&
+        scope.inbound &&
+        !liveViewOff({ vars }) &&
+        sessionOpen(session) &&
+        turn?.session === session &&
+        vars.activeSessionContext?.isIdle?.() !== true &&
+        (turn.stop === undefined || turn.stop.failure !== undefined)
+        ? turn.id
+        : undefined;
+    },
+    isOpen: (session) => sessionOpen(session),
+    publisher: (session) => agentStreams.get(session),
+    warn: (error) =>
+      logger.warn("envoy: could not mirror an Oh My Pi tool approval", {
+        error: messageFor(error),
+      }),
+  });
+  later.endToolApprovals = () => toolApprovals.end();
+
   const publishAgentStreamTurn = (session: string, turnId?: string): void => {
     if (vars.shuttingDown || session === "" || liveViewOff({ vars })) return;
     try {
@@ -6233,6 +6261,7 @@ function installAgentStream(
       turn.stop.phase = "ended";
       return;
     }
+    toolApprovals.end();
     vars.agentStreamTurn = undefined;
     if (turn.stop?.timer !== undefined) clearTimeout(turn.stop.timer);
     if (vars.shuttingDown) return;
@@ -6400,6 +6429,7 @@ function installAgentStream(
     stop.withdrawn.push(...withdrawal.keys());
     try {
       const pending = abort.call(context);
+      if (vars.agentStreamTurn === turn) toolApprovals.stop();
       finishStopWithdrawal(turn, withdrawal, true);
       const ended = stop.phase === "ended";
       stop.phase = "waiting";
@@ -6486,6 +6516,25 @@ function installAgentStream(
         try {
           const parsed: unknown = JSON.parse(codec.decode(message.data));
           if (typeof parsed !== "object" || parsed === null) continue;
+          const decision = parseAgentStreamApprovalDecision(parsed, session);
+          if (decision !== null) {
+            const reply = message.reply;
+            if (reply === undefined || reply === "" || transport.isClosed()) continue;
+            const outcome =
+              !shuttingDown &&
+              connection === transport &&
+              agentStreamControl === subscription &&
+              agentStreamControlSession === session &&
+              sessionOpen(session) &&
+              agentStreams.get(session)?.approvalSurfaceReady
+                ? toolApprovals.submit(decision)
+                : "unavailable";
+            transport.publish(
+              reply,
+              codec.encode(JSON.stringify({ v: AGENT_STREAM_PROTOCOL, outcome }))
+            );
+            continue;
+          }
           const interrupt = parseAgentStreamInterrupt(parsed);
           if (interrupt !== null) {
             if (
@@ -6556,7 +6605,7 @@ function installAgentStream(
               ? JSON.stringify(ring.replay(session, request.frames))
               : undefined;
           const arming = !ring.watched;
-          ring.noteViewer();
+          ring.noteViewer(request.approvals === true);
           vars.agentStreamViewerAttached = true;
           const subject = agentStreamFramesSubject(session);
           if (arming) ring.publishState(subject);
@@ -6814,6 +6863,7 @@ function installAgentStream(
     settleAgentStreamTurn,
     watchAgentStream,
     eventSessionID,
+    toolApprovals,
   };
 }
 
@@ -9288,6 +9338,7 @@ function installRunHooks(
     recordStreamBranchEvents,
     publishAgentStreamTurn,
     settleAgentStreamTurn,
+    toolApprovals,
     eventSessionID,
     dispatchTitleWriter,
     isSubagent,
@@ -9517,6 +9568,7 @@ function installRunHooks(
     }
     if (context.agent?.kind !== "main") return undefined;
     writeToolCallTitle(context);
+    toolApprovals.prepare(event, context);
     return undefined;
   });
 
