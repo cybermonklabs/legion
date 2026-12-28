@@ -44,7 +44,7 @@ import { expectOpeningLanded, expectViewTookFocus, focusThePage } from "./issue-
 import { focusedNodeId } from "./issue-page-i";
 import { seedTallSpec } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
-import { expect, type Locator, type Page, type Request, test } from "./test";
+import { expect, type Locator, type Page, type Request, type Route, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
