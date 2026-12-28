@@ -1,8 +1,42 @@
 # How it is built — and the iteration rule
 
 Production builds run in `release.yaml` on pushes to `main`.
+The reusable `release-plan-reserve.yaml` workflow holds `release-production` with `queue: max` and `cancel-in-progress: false`.
+Before checkout, its read-only job lists this workflow's main-push runs with `actions: read`.
+It ends without a plan only if a non-completed run is at a strict descendant of its source.
+A failed run-list or ancestry read fails without reserving anything.
+Every later production job requires `planned=true`; manual chosen-commit builds are independent of this admission and lock.
+Its read-only job allocates the six automatic-version families together from one checkout.
+It freezes their versions, public previous releases, notes and embedded plugin versions before any production build.
+The next job reserves each planned tag at the run's exact source commit with its own GitHub token, without dependency setup or a deploy key.
+Production builds start after that workflow finishes and run outside the shared lock.
+A production build or publisher requires its family's reservation and any new plugin versions it embeds to be reserved.
+Skipped plugin plans use their previous public versions.
+A superseded plugin has no resolved version and cannot be embedded.
+Manual chosen-commit image builds run this workflow from `main` with `source_commit`, without production planning, reservation or the production lock.
+They create no production release tag.
+
+GitHub can refuse a new tag when its source's workflow files no longer match `main`.
+If tag creation returns 403 and authenticated reads prove that difference, the family is deferred and publishes no package or version image.
+The next eligible push includes its unreleased changes.
+An unproved 403, a read failure or another reservation failure stops the job.
+An existing lightweight or annotated tag at the same source is accepted unchanged; a different source is refused.
+Each versioned publisher reacquires `release-production` with the same queue settings before its first public write.
+It rechecks the exact remote tag and refuses a missing or moved tag.
+For an automatic-version family, a higher public release or a public release containing this source also stops publication.
+The fixed-version AWS provider checks only its exact tag.
+Publication never recreates the tag and creates the release without naming a target commit.
+An interrupted publication can reuse its same-source reservation without advancing the notes boundary when the run is admitted to planning.
+An older rerun with a bare reservation follows the same active-descendant rule.
+
+Only the Listener's isolated comparison-pin writer receives the deploy key, after release publication.
+
 The build exports an image archive without registry credentials.
-Both worker build workflows stage third-party notice sources from Bazel's repository cache.
+The workflow runs its notice preparation action before the selected checkout's release planning scripts.
+The versions in the selected `bazel/images/worker_notice_sources.bzl` and `.omp-pin` determine the notice sources.
+If the Dockerfile uses the named notice context, the action stages it from the selected checkout with Bazel's repository cache.
+For a test image, the action verifies the selected checkout's Bazel pin against the official release if it differs from the workflow's pin.
+A self-contained Dockerfile collects its notice sources during its build.
 For tools listed in `bazel/images/worker_notice_sources.bzl`, update the notice version and any changed source digests when the Dockerfile pin changes. The image build rejects a version that differs from the notice sources.
 The protected job in `worker-image.yaml` runs after Pi Envoy and Pi Legion publication and any required Claude Envoy content scan.
 For a new worker image, it verifies the local archive's digest and attests that digest before tagging.
@@ -10,7 +44,7 @@ Claude Envoy or Codex Envoy publication failures do not stop the worker.
 It publishes the commit and Legion version tags from that archive without reading a newly uploaded manifest back from the registry.
 It assigns `sha-<first 12 hex of commit>` before adding the Legion version tag and publishing the Legion archives.
 
-For a test image, [run the release workflow on your ref](../deployment.md).
+For a test image, [run the release workflow from `main` and pass the source commit](../deployment.md).
 The publisher records the `test-<full commit SHA>` tag and its digest without a production attestation.
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
@@ -45,10 +79,12 @@ inside the namespace it runs as root, so it does not prove a launch as the built
 Pin deployments only to an attested digest from `main`.
 Read a failed build's log before you retry it.
 Only retry the newest push-triggered production release after the cutover with `gh run rerun <run-id> --failed`.
-GitHub reruns use the original workflow and trigger, and an older rerun can replace the newest pending release.
-The release concurrency group keeps one running release and one waiter.
-A new push replaces the waiter without cancelling the running release.
-Versioned packages compare their release inputs and fragments with their last published GitHub release.
+GitHub reruns use the original workflow and trigger, so an older rerun can attempt an obsolete release.
+The `release-production` queue keeps up to 100 waiting entries without cancelling a running publisher; GitHub cancels additional entries.
+The read-only source check runs again inside that lock because GitHub does not guarantee start order.
+Bare reservations never stop an in-flight publisher, but a newer public release stops an obsolete versioned publication.
+Versioned packages compare their release inputs and fragments with their last public GitHub release.
+Bare reservations, drafts and prereleases do not advance that comparison.
 
 The build has no prerequisites outside this repository.
 After the first push there is one human action:

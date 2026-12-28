@@ -10,7 +10,8 @@ ci_tools_archive: a row's asset, from each source the row names, in the row's or
   of 504s on GitHub's release assets otherwise holds every merge. An archive is extracted (tar.gz,
   tgz, tar.xz, tar.zst or zip); a single-file asset, or the member of an archive a row's digest is
   of (jj), is written as one executable. An archive a member is taken out of is first held to the
-  row's `primary_digest`, so no unverified archive is extracted.
+  row's `primary_digest` or `second_digest`, by the source that served it, so no unverified archive
+  is extracted.
 pinned_release_archive: an asset that a pin file of its own names (Oh My Pi: .omp-pin), held to
   the digest in the manifest's no_second_source row.
 npm_pinned_tarball: an npm package at the version a pin file names (Claude Code's .claude-code-pin,
@@ -138,7 +139,10 @@ def _row_sides(row, name, registry):
         ))
     elif second in _URL_SOURCES:
         second_url = row.get("second_url", "")
-        sides.append(struct(word = second, url = second_url, member = row.get("second_member", ""), served_digest = "", file = _base_name(second_url), token = ""))
+        member = row.get("second_member", "")
+        if member and not row.get("second_digest"):
+            fail("ci_tools_archive: the row %s of .github/ci-tools.yaml takes %s out of %s and pins no second_digest for that archive, which would be extracted unverified" % (name, member, second_url))
+        sides.append(struct(word = second, url = second_url, member = member, served_digest = row.get("second_digest", ""), file = _base_name(second_url), token = ""))
     else:
         fail("ci_tools_archive: the row %s of .github/ci-tools.yaml reads its second source with %r, and this rule reads ghcr-mirror or %s" % (name, second, ", ".join(_URL_SOURCES)))
     return sides

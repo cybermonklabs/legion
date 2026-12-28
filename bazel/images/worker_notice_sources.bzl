@@ -1,7 +1,5 @@
 """Checksum-pinned source inputs for the worker's third-party notices."""
 
-# Only the versions used to fetch notices belong here. The image build checks
-# the receipt against its actual arguments before it assembles those notices.
 _NOTICE_PINS = {
     "AGENT_BROWSER_VERSION": "0.45.0",
     "AWS_CLI_VERSION": "2.38.4",
