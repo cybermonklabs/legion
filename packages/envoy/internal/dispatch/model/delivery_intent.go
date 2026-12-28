@@ -193,8 +193,9 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // release took the attempt (LeftToLaterRelease).
 type IntentOutcome struct {
 	// LeftToLaterRelease is true where a later release took the attempt after the outbox read the
-	// intent: that release sends it, and no later read of this build's gives the intent again. The
-	// relay leaves both rows as they are.
+	// intent: that release sends it, and no later read of this build's gives the intent again. It is
+	// true too where the attempt changed hands between the relay's claim and its send, whoever took
+	// it. The relay leaves both rows as they are, and nothing failed.
 	LeftToLaterRelease bool
 
 	Settled bool

@@ -134,11 +134,11 @@ func (s *server) tryIntent(
 	}
 	if state.firstTry(intent) == nil {
 		stamped, err := s.stampFirstTry(ctx, intent.ID)
-		if err != nil {
+		if err != nil || stamped == nil {
 			if undoErr := attempt.undoStopped(ctx); undoErr != nil {
 				return model.IntentOutcome{}, undoErr
 			}
-			return model.IntentOutcome{}, err
+			return model.IntentOutcome{LeftToLaterRelease: err == nil}, err
 		}
 		state.firstTried = stamped
 	}

@@ -234,8 +234,9 @@ func TestAFirstTryThatOutlastsTheFirstDayIsTheLast(t *testing.T) {
 	}
 }
 
-// An attempt that a later release takes between the relay's claim and its send gets no first try.
-func TestAnAttemptALaterReleaseTakesBeforeItsSendGetsNoFirstTry(t *testing.T) {
+// An attempt that a later release takes between the relay's claim and its send gets no first try
+// and no send.
+func TestAnAttemptALaterReleaseTakesBeforeItsSendIsLeftToIt(t *testing.T) {
 	t.Parallel()
 	listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
 		"s-outage": {title: "outage", capabilities: []string{"steer"}, answer: readAsBeforeOutage},
@@ -245,8 +246,11 @@ func TestAnAttemptALaterReleaseTakesBeforeItsSendGetsNoFirstTry(t *testing.T) {
 	message := rig.issueMessage(t, "a message to s-outage", "session:s-outage")
 	intent := intentsOf(t, rig.database, message)[0]
 	stamp.Arm(stampsAFirstTry, func(context.Context, *pgx.Conn) { laterReleaseTakesTheAttempt(t, rig.database, message) })
-	if _, err := rig.served.background().RelayIntent(t.Context(), intent, nil, model.Fence{}); err != nil {
-		t.Fatalf("relay the message: %v", err)
+	if outcome, err := rig.served.background().RelayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || outcome != (model.IntentOutcome{LeftToLaterRelease: true}) {
+		t.Errorf("the relay answered %+v, %v; want the attempt left to the later release", outcome, err)
+	}
+	if sends := rig.listened.sendsOf("a message to s-outage"); len(sends) != 0 {
+		t.Errorf("the listener took %v, want no send", sends)
 	}
 	pair := intentsOf(t, rig.database, message)
 	if len(pair) != 2 {
@@ -266,8 +270,8 @@ func stampsAFirstTry(data pgx.TraceQueryStartData) bool {
 func laterReleaseTakesTheAttempt(t *testing.T, database *store.Store, message string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into delivery_intents (post_kind, post_id, target, attempt, delivery, dedupe_id)
-		select 'comment', post_id, target, attempt, delivery, dedupe_id from delivery_intents where post_id = $1
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id)
+		select 'comment', post_id, target, attempt, addressee, reason, delivery, dedupe_id from delivery_intents where post_id = $1
 	`, message); err != nil {
 		t.Errorf("commit the later release's intent over the attempt of message %s: %v", message, err)
 	}
@@ -477,7 +481,7 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 	t.Run("a first try that no send made", func(t *testing.T) {
 		const stamped = `
 			update delivery_intents set last_error = $2, attempt_count = $3 where post_id = $1 and attempt = 1 and state = 'failed'`
-		exec(t, stamped, refusedMessage, intentPastBoundText, 0)
+		exec(t, stamped, refusedMessage, fmt.Sprintf(intentPastBoundFormat, 72), 0)
 		_, stop, _ := strings.Cut(intentTimes(t, rig.database, refusedMessage, refuses, 1), ", stop ")
 		requireTimes(t, "the message", world.readNow(t, messageAt+refusedMessage), refusedMessage, refuses, 1, "first try left out, stop "+stop)
 		exec(t, stamped, comment, mentionSupersededError, 1)
