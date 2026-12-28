@@ -3,8 +3,8 @@
 The leak guard's recording push tests require `LEGION_PREPUSH_STRACE` to name an absolute path to an executable regular file.
 They never search `PATH` and never skip for a missing recorder.
 Parser-only tests and pushes with recording disabled need no recorder.
-Only `//packages/daemon/internal/leakguard:leakguard_prepush_record_test` gets this variable under Bazel.
-That target is tagged `requires-ptrace`, so Bazel runs it on its own machine: an executor's seccomp filter can refuse `ptrace`, and strace then fails with `PTRACE_TRACEME: Operation not permitted`.
+Only the `leakguard_prepush_record_*` targets of `//packages/daemon/internal/leakguard` get this variable under Bazel.
+Those targets are tagged `requires-ptrace`, so Bazel runs them on its own machine: an executor's seccomp filter can refuse `ptrace`, and strace then fails with `PTRACE_TRACEME: Operation not permitted`.
 
 ## Install locally
 

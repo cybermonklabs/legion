@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -129,7 +130,7 @@ func (state *startupState) prepareServer() {
 		TestCutoverHoldDirectory: boot.TestCutoverHoldDirectory,
 	})
 
-	routesHandler, background := routes.New(appCtx, boot.Roles)
+	routesHandler, background := routes.New(appCtx, app.MountAPI, boot.Roles)
 	if boot.Roles.Has(dispatchroles.API) {
 		if err := background.PrepareOpenAPI(); err != nil {
 			slog.Error("dispatch: prepare the /api/v2 OpenAPI document", "error", err)
@@ -186,6 +187,7 @@ func (state *startupState) prepareServer() {
 		waitCounts()
 		waitShares()
 		waitCancel()
+		state.waitMergeReads()
 		waitPush()
 		state.stopGitHubRate()
 		state.exitBoot()
@@ -245,6 +247,7 @@ func (state *startupState) serve() {
 				waitCounts()
 				waitShares()
 				waitCancel()
+				state.waitMergeReads()
 				state.waitPush()
 				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
 				return
@@ -300,6 +303,7 @@ func (state *startupState) serve() {
 		{"search_coverage_counts", waitCounts},
 		{"caller_shares", waitShares},
 		{"merge_group_cancel", waitCancel},
+		{"merge_state_reads", state.waitMergeReads},
 		{"push_sender", state.waitPush},
 		{"deferred_indexes", func() { waitForJob(deferredIndexesDone) }},
 	}
