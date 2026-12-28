@@ -2285,10 +2285,7 @@ where no model can be called, and production's embedder does not answer a develo
   server logged, or no input and output tokens makes the whole run UNKNOWN, and so does an answered
   run whose input or output tokens are 0, since the run record writes a count its provider never
   reported as 0; so does a line with no thinking tokens under `--need-thinking`, or a set with no
-  question. `--server <url>` and `--server-log <file>` use a server already running instead. Since
-  `--binary` and `--server` can name any build, `ask` reads the log in either form, through
-  `scripts/e2e/lib/dispatch_log_line.py`: slog's text line, as this tree's server writes it, or
-  one JSON object of `logging.NewCloudHandler`.
+  question. `--server <url>` and `--server-log <file>` use a server already running instead.
 
 Any subcommand that cannot measure is UNKNOWN (exit 2): a server that does not build, start or
 answer, a missing tool or `DATABASE_URL`, a corpus that does not load, or any other failure. Exit 1

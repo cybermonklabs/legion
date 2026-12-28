@@ -251,7 +251,6 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/cmd/github-native-cost",
     "//packages/envoy/dispatchlog:testdata/json.stderr",
     "//packages/envoy/dispatchlog:testdata/text.stderr",
-    "//packages/envoy/githubrate:all_files",
     "//packages/envoy/githubreceipts:all_files",
     "//packages/envoy/going:decision_models.json",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
