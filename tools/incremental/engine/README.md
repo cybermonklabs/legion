@@ -231,6 +231,7 @@ Name a program that loads the project in the same way:
 - A unit that is kept on an answer that rests on the load stands only where the load holds: each answer is the same, the recorder saw all that the load used, and all of it is still as the load read it, also after a unit wrote it or the engine put an output back.
   Where the load does not hold, standard error says `load: nothing that rests on it is kept: …` with why, your program starts anew, and the engine decides the units once more: each unit that rests on the load runs, after what it needs, and each behind it is decided again.
   The load program does not start again in that run.
+  So where your program, started anew, read an output that a unit of the same run then wrote anew, a unit can end with a result made from the old output. The run still ends as a success, and the next run repairs it.
   Before your program starts anew, the engine ends the old process and every process that it started, so that a worker of the old one holds no lock that the new one waits for.
   Each start of your program has to say which plug-in it is within two minutes of its start, or within the seconds that `INCREMENTAL_GREETING_S` says. Else the engine ends that process and ends with an error that names it and which start it was. A load program that does not say it in time is a load that does not hold.
   An answer that says it is not all, a null, a gap, or a load that fails is such a reason.
