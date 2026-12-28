@@ -110,6 +110,7 @@ type roleSend struct {
 	sender         requestSender
 	unanswered     bool
 	unacknowledged error
+	missUnread     error
 }
 
 func (s *roleSend) shownHolder(result roles.Resolution) roles.Resolution {
@@ -248,6 +249,10 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	}
 	refuseNoSourceSession := tellsNobody && !s.d.keepRoleWithoutSourceSession
 	keeps := keepable && !refuseNoSourceSession
+	if s.missUnread != nil && !keeps {
+		s.unresolved(s.missUnread)
+		return
+	}
 	if keeps {
 		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
 			s.keepNotSent(refusal)
@@ -273,7 +278,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			s.refused(err)
 			return
 		}
-		if notSent(err) || keepUnanswered(err) {
+		if notSent(err) || keepUnanswered(err) || errors.Is(err, errStoredCopyUnread) {
 			s.record.charge.keepFailed(err)
 			s.keepNotSent(err)
 			return
@@ -324,14 +329,29 @@ func (s *roleSend) missConfirmed() bool {
 	ctx, cancel := clock.WithShownTimeout(s.d.clk(), s.ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
 	confirmed, err := resolveRoleHolderFromLeaders(ctx, s.d, s.role)
-	if err != nil {
-		s.d.delivery.logger.Warn("listener role send could not confirm from the leader that its role has no live holder, so nothing is handed off",
-			slog.String("role", s.role),
-			slog.String("event_id", s.item.EventID),
-			slog.String("error", err.Error()))
+	if err == nil && confirmed.State != roles.Live {
+		return true
+	}
+	shown := confirmed.Holder == ""
+	switch {
+	case err == nil:
+		shown = s.shownHolder(confirmed).State != roles.Unclaimed
+		err = fmt.Errorf("the leader names a live holder of role %s, which this listener's own read did not", s.role)
+	case !shown:
+		shown = s.shownRecipient(confirmed.Holder) != ""
+	}
+	s.d.delivery.logger.Warn("listener role send could not confirm from the leader that its role has no live holder, so nothing is handed off",
+		slog.String("role", s.role),
+		slog.String("event_id", s.item.EventID),
+		slog.String("error", err.Error()))
+	if !shown {
 		return false
 	}
-	return confirmed.State != roles.Live
+	s.missUnread = err
+	if s.unanswered {
+		s.missUnread = mayBeOwnUnread{err}
+	}
+	return false
 }
 
 func (s *roleSend) kept(result roles.Resolution, kept keptRoleCopy) {
