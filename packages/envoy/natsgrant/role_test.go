@@ -56,7 +56,11 @@ func TestARoleDispatchIsBoundToItsMachineID(t *testing.T) {
 }
 
 func TestOnlyACallersOwnGrantPublishesItsSend(t *testing.T) {
-	kinds := map[string]string{"RoleSession": "session", "RoleDispatch": "dispatch"}
+	kinds := map[string]string{"RoleSession": "session", "RoleDispatch": "dispatch", "WithinProjects": "daemon"}
+	var ofProjects []string
+	for _, project := range tableProjects {
+		ofProjects = append(ofProjects, strings.ToLower(project))
+	}
 	callers := map[string]bool{}
 	for name, grant := range grantTable(t) {
 		for _, entry := range grant.Publish {
@@ -65,7 +69,11 @@ func TestOnlyACallersOwnGrantPublishesItsSend(t *testing.T) {
 			}
 			builder, caller, _ := strings.Cut(strings.TrimSuffix(name, ")"), "(")
 			require.Contains(t, kinds, builder, "%s publishes a role send by %q", name, entry)
-			require.Equal(t, "envoy.roles.v1.send."+kinds[builder]+"."+strings.ReplaceAll(caller, ", ", "."), entry, name)
+			own := []string{strings.ReplaceAll(caller, ", ", ".")}
+			if builder == "WithinProjects" {
+				own = ofProjects
+			}
+			require.Contains(t, own, strings.TrimPrefix(entry, "envoy.roles.v1.send."+kinds[builder]+"."), name)
 			callers[builder] = true
 		}
 	}
