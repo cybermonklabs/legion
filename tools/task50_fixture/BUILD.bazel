@@ -1,0 +1,40 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+_BUSYBOX = "//bazel/images:ci_busybox"
+
+_LINUX = ["@platforms//os:linux"]
+
+tool_harness_test(
+    name = "docker_normal_test",
+    size = "small",
+    src = "run.sh",
+    args = ["normal"],
+    data = ["action.py"],
+    env = {"TASK50_IMAGE": IMAGE_TAGS[_BUSYBOX]},
+    images = [_BUSYBOX],
+    tags = ["requires-docker"],
+    target_compatible_with = _LINUX,
+)
+
+sh_test(
+    name = "early_failure_test",
+    size = "small",
+    srcs = ["run.sh"],
+    args = ["failure"],
+    data = ["action.py"],
+    target_compatible_with = _LINUX,
+)
+
+tool_harness_test(
+    name = "docker_interrupted_test",
+    size = "enormous",
+    src = "run.sh",
+    args = ["interrupted"],
+    data = ["action.py"],
+    env = {"TASK50_IMAGE": IMAGE_TAGS[_BUSYBOX]},
+    images = [_BUSYBOX],
+    tags = ["requires-docker"],
+    target_compatible_with = _LINUX,
+)
