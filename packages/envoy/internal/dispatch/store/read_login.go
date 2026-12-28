@@ -76,6 +76,10 @@ func readLoginSQL(classes RowSecurityList, tables []string) (string, error) {
 // request items hold what the server works out other rows' keys from, for no reader.
 var readerWithheld = []string{"merge_bot_groups", "merge_bot_queue_reads", "pull_request_item_heads", "pull_request_items"}
 
+// readerWithheldEvent is the type of the events that copy a row of merge_bot_groups. The package that writes them imports
+// this one, so the name stands here too.
+const readerWithheldEvent = "merge_bot.group_recorded"
+
 // readerNamedNodes lists the columns by which a row names a graph node, by kind and id. A row of graph_nodes names itself.
 var readerNamedNodes = map[string][][2]string{
 	"ask_block_refs":     {{"to_kind", "to_id"}},
@@ -149,8 +153,12 @@ func readerPredicate(classes RowSecurityList, name, alias string) (string, error
 	if err != nil {
 		return "", fmt.Errorf("read login: public.%s: %w", name, err)
 	}
-	return predicate + readerKeyPredicate(table, name, projects, column) + readerKeptPredicate(name, column) +
-		readerAgentPredicate(name, projects, column) + readerPostPredicate(name, projects, column), nil
+	ruled := cmp.Or(table.PartitionOf, name)
+	if ruled == "events" {
+		predicate += " and " + column("type") + " <> '" + readerWithheldEvent + "'"
+	}
+	return predicate + readerKeyPredicate(table, ruled, projects, column) + readerKeptPredicate(ruled, column) +
+		readerAgentPredicate(ruled, projects, column) + readerPostPredicate(ruled, projects, column), nil
 }
 
 // CheckPolicyRole refuses attributes, memberships, owned objects and explicit privileges on the policy-only role.

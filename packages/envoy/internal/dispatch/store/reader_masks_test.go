@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -134,5 +135,38 @@ func TestTheEventsReaderJudgesTheAgentOfEachEvent(t *testing.T) {
 				t.Errorf("control: without %s, %s stays hidden", control.part, event.what)
 			}
 		}
+	}
+}
+
+func TestTheReadLoginReadsNoEventOfAMergeBotsGroup(t *testing.T) {
+	tx, classes := readerFixture(t)
+	rules, err := readLoginSQL(classes, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mask, err := readerMaskDefinition(classes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readerExec(t, tx, `insert into public.events (id, seq, type, actor, payload, notify, subject_project, owner, target_project_keys) values
+		(20, 1, 'merge_bot.group_recorded', '{"kind":"system","id":"merge-bot"}', '{}', false, 'PUB', null, '{}'),
+		(21, 1, 'merge_bot.other', '{"kind":"system","id":"merge-bot"}', '{}', false, 'PUB', null, '{}');
+		grant usage on schema public to dispatch_reader;
+		grant dispatch_row_limited to dispatch_reader`)
+	shown := func(ddl string) []string {
+		t.Helper()
+		readerExec(t, tx, `savepoint rules`)
+		defer readerExec(t, tx, `rollback to savepoint rules`)
+		readerExec(t, tx, ddl+`grant select on public.events, public.events_fixture_partition, public.events_reader to dispatch_reader; set local role dispatch_reader`)
+		return readerStrings(t, tx, `select 'events ' || id from public.events where id in (20, 21)
+			union all select 'events_fixture_partition ' || id from public.events_fixture_partition where id in (20, 21)
+			union all select 'events_reader ' || id from public.events_reader where id in (20, 21) order by 1`)
+	}
+	if got, want := shown(rules+mask), []string{"events 21", "events_fixture_partition 21", "events_reader 21"}; !slices.Equal(got, want) {
+		t.Errorf("the login reads %q, want %q", got, want)
+	}
+	without := strings.ReplaceAll(rules+mask, ` <> 'merge_bot.group_recorded'`, ` <> ''`)
+	if got, want := shown(without), []string{"events 20", "events 21", "events_fixture_partition 20", "events_fixture_partition 21", "events_reader 20", "events_reader 21"}; !slices.Equal(got, want) {
+		t.Errorf("control: without the condition the login reads %q, want %q", got, want)
 	}
 }
