@@ -367,6 +367,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.
   Every update is a compare-and-set on the object's Cloud Storage generation, so a write lands only on the copy it was decided from.
   The package imports neither NATS nor Pulumi, so a recovery runs it, through `envoy-infra roles generation`, with neither the store nor the role service up.
+  No program reads this object yet, and the role service of `cmd/role-service` needs no such step.
 
 - A hand-over from the role service speaks for another caller, so a listener believes one only where the auth callout guards its subject: where the listener connects with a service credential of its own, to a hub that asks each client for one.
   On any other hub each client could forge a hand-over in another's name, so the listener takes none there, and an edge listener, which holds narrower rights, takes none anywhere.
