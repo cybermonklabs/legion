@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -128,18 +129,26 @@ func TestTheCloseJudgeWaitsForAnOpenChildAfterItsOwnStop(t *testing.T) {
 	}
 }
 
-// A stop leaves the child at done; Dispatch's status, not that phase, says whether the child is open.
 func TestCloseRootWaitsForAStoppedChildWhileDispatchShowsItOpen(t *testing.T) {
 	t.Parallel()
+	const iceboxed = "LEGION-1330"
 	for _, tc := range []struct {
 		name    string
+		working bool
 		moves   []string
+		icebox  bool
 		refused bool
+		code    string
+		names   string
 	}{
 		{name: "a child its own backlog stopped", refused: true},
 		{name: "a stopped child Dispatch shows in progress again", moves: []string{"in_progress"}, refused: true},
 		{name: "a stopped child Dispatch shows in icebox", moves: []string{"icebox"}, refused: true},
 		{name: "control: a stopped child Dispatch shows done", moves: []string{record.DoneStatus}},
+		{name: "a working child of its own tree, before a child only Dispatch shows, in icebox", working: true, icebox: true, refused: true,
+			code: signOffChildInWorkflow, names: waitChild},
+		{name: "a child only Dispatch shows, in icebox, once the child of its own tree is done", moves: []string{record.DoneStatus}, icebox: true,
+			refused: true, code: signOffChildOpen, names: iceboxed + " (icebox)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -162,12 +171,17 @@ func TestCloseRootWaitsForAStoppedChildWhileDispatchShowsItOpen(t *testing.T) {
 				mirrorChild(t, rig.pool, waitChild, waitRoot, status, seq)
 				seq, shows = seq+1, status
 			}
-			move("backlog")
-			if got := rig.issue(waitChild); got.StoppedBy != waitChild || got.Phase != phase.Done {
-				t.Fatalf("the person's backlog left %s at %s, stopped by %q; want done, stopped by itself", waitChild, got.Phase, got.StoppedBy)
+			if !tc.working {
+				move("backlog")
+				if got := rig.issue(waitChild); got.StoppedBy != waitChild || got.Phase != phase.Done {
+					t.Fatalf("the person's backlog left %s at %s, stopped by %q; want done, stopped by itself", waitChild, got.Phase, got.StoppedBy)
+				}
 			}
 			for _, status := range tc.moves {
 				move(status)
+			}
+			if tc.icebox {
+				mirrorChild(t, rig.pool, iceboxed, waitRoot, "icebox", 1)
 			}
 
 			result := rig.fact(intake.CloseRoot{Issue: waitRoot, Reason: "moot"})
@@ -180,7 +194,8 @@ func TestCloseRootWaitsForAStoppedChildWhileDispatchShowsItOpen(t *testing.T) {
 				}
 				return
 			}
-			refusedWith(t, result, signOffChildOpen, waitChild+" ("+shows+")")
+			code, names := cmp.Or(tc.code, signOffChildOpen), cmp.Or(tc.names, waitChild+" ("+shows+")")
+			refusedWith(t, result, code, names)
 			if root.Phase != phase.Admitted || root.Status == record.DoneStatus || root.Lingers() {
 				t.Fatalf("%s after the refused close stands at %s, status %s, linger %v; want it admitted as it stood", waitRoot, root.Phase, root.Status, root.LingerUntil)
 			}
