@@ -369,14 +369,13 @@ func (c *comparisonReader) mergeCommitOf(ctx context.Context, pull delivery.Merg
 }
 
 func (c *comparisonReader) holds(ctx context.Context, repo, commit, merge string) delivery.HoldAnswer {
-	if commit == merge {
-		return delivery.Holds
-	}
-	key := [3]string{strings.ToLower(repo), commit, merge}
-	if answer, memoized := c.holdAnswers[key]; memoized {
+	return delivery.LandingHolds(commit, merge, func() delivery.HoldAnswer {
+		key := [3]string{strings.ToLower(repo), commit, merge}
+		if answer, memoized := c.holdAnswers[key]; memoized {
+			return answer
+		}
+		answer := c.facts.Holds(ctx, repo, commit, merge)
+		c.holdAnswers[key] = answer
 		return answer
-	}
-	answer := c.facts.Holds(ctx, repo, commit, merge)
-	c.holdAnswers[key] = answer
-	return answer
+	})
 }

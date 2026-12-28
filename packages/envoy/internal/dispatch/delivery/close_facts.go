@@ -49,10 +49,11 @@ type CloseBasisEdit struct {
 // CloseFactQueries names the stored facts a close's decision reads besides the issue's
 // repository, heads, merges and linked merges, which every read takes, and the edit whose
 // proposed view the same statement reads. The statement walks Landings: from each landing whose
-// head storage holds, or Held names, as holding the key's merge commit, it reads the landings of
-// that landing's base branch and merge commit too, to Depth landing sets deep, the empty ones
-// included. Commits are the result commits whose ancestry of each candidate merge commit (an own
-// merge's, a linked merge's or a walked landing's) the statement reads.
+// head holds the key's merge commit as LandingHolds answers, with storage's answer, or Held's, as
+// its lookup, it reads the landings of that landing's base branch and merge commit too, to Depth
+// landing sets deep, the empty ones included. Commits are the result commits whose ancestry of
+// each candidate merge commit (an own merge's, a linked merge's or a walked landing's) the
+// statement reads.
 type CloseFactQueries struct {
 	Heads    []CloseHeadQuery
 	Branches []CloseBranchQuery
@@ -114,13 +115,29 @@ func (fact CloseHoldFact) Answer() (HoldAnswer, bool) {
 	return holdAnswerOf(*fact.Holds), true
 }
 
+// LandingHolds answers whether a landing's head, or a result commit, holds the merge commit a
+// close's decision follows: with no merge commit it answers HoldUnknown, a head that is the merge
+// commit holds it without asking lookup, and any other head holds it as lookup answers.
+// ReadCloseFacts walks a landing exactly where this answers Holds, and reads the stored ancestry
+// of a walked landing's head or a result commit exactly where this would ask lookup.
+func LandingHolds(head, merge string, lookup func() HoldAnswer) HoldAnswer {
+	switch {
+	case merge == "":
+		return HoldUnknown
+	case head == merge:
+		return Holds
+	}
+	return lookup()
+}
+
 // CloseFacts holds one view of a close's stored facts, read from one statement snapshot.
 // RepoTooDeep reports that the issue's parent chain passes its repository bound, so Repo is no
 // repository the issue resolves to. Landings holds each landing set the walk of
 // CloseFactQueries.Landings reads. Merged holds the merged row of each CloseFactQueries.Merged
 // key that storage holds. Holds holds each ancestry pair the statement looked up: each
-// CloseFactQueries.Holds key, each landing head of a walked landing set with a merge commit, and
-// each result commit of CloseFactQueries.Commits against each candidate merge commit.
+// CloseFactQueries.Holds key, and each landing head of a walked landing set against its merge
+// commit and each result commit of CloseFactQueries.Commits against each candidate merge commit
+// where LandingHolds would ask its lookup.
 type CloseFacts struct {
 	Repo        *string
 	RepoTooDeep bool
@@ -150,12 +167,12 @@ type CloseSnapshot struct {
 // chain returns to the issue reads the issue's stored parent there; every other fact of the
 // proposed view is the stored view's, and its Holds add the ancestry of each result commit of
 // queries.Commits against each merge commit of its own linked merges. The landings a walked
-// landing set leads to, the ancestry of each landing of a walked set with a merge commit and the
-// ancestry of each result commit of queries.Commits against each candidate merge commit are read
-// with it, so a landing stored after the keys were chosen is answered in the same snapshot, and a
-// looked-up pair storage holds no answer for comes back answered as absent. answers is laid on
-// the stored rows as a writer reads the rows its own read stored (HeadAnswers): a dry run passes
-// the answers its read would have stored as a writer, and a close passes none.
+// landing set leads to, and the ancestry of each landing of a walked set and of each result commit
+// of queries.Commits against each candidate merge commit where LandingHolds would ask its lookup,
+// are read with it, so a landing stored after the keys were chosen is answered in the same
+// snapshot, and a looked-up pair storage holds no answer for comes back answered as absent.
+// answers is laid on the stored rows as a writer reads the rows its own read stored (HeadAnswers):
+// a dry run passes the answers its read would have stored as a writer, and a close passes none.
 func ReadCloseFacts(ctx context.Context, q store.Queryer, issue string, queries CloseFactQueries, answers HeadAnswers) (CloseSnapshot, error) {
 	keys := closeKeysOf(queries)
 	args := []any{issue, keys.headRepos, keys.headCommits, keys.branchRepos, keys.branches, keys.branchCommits,
@@ -298,6 +315,14 @@ func closeHoldKeysOf(queries []CloseHoldQuery) (repos, commits, merges []string)
 	return repos, commits, merges
 }
 
+func landingHoldsSQL(head, merge, lookup string) string {
+	return "(" + merge + " <> '' and (" + head + " = " + merge + " or " + lookup + "))"
+}
+
+func landingAsksSQL(head, merge string) string {
+	return "(" + merge + " <> '' and " + head + " <> " + merge + ")"
+}
+
 const closeHeadsCTE = `close_heads ("Repo", "Number", "HeadSHA", "HeadRef", "BaseRef", "MergeCommitSHA", "Open", "CheckedAt", "EventAt",
 			"LinkedRepo", "PullRepo", "MergedAt", "AttributionRule", "MergeRank", "InRepo", "CIReadWholeSHA") as (
 			`
@@ -351,8 +376,8 @@ var closeFactsStoredTail = `,
 			left join commit_holds stored on stored.repo = walk.repo and stored.commit_sha = h.head_sha and stored.merge_sha = walk.merge
 			left join unnest($15::text[], $16::text[], $17::text[]) held(repo, commit, merge)
 				on held.repo = walk.repo and held.commit = h.head_sha and held.merge = walk.merge
-			where walk.depth < $19::int and walk.merge <> '' and coalesce(h.base_ref, '') <> ''
-				and (stored.holds or held.commit is not null)
+			where walk.depth < $19::int and coalesce(h.base_ref, '') <> ''
+				and ` + landingHoldsSQL("h.head_sha", "walk.merge", "stored.holds or held.commit is not null") + `
 		), close_walked as (
 			select distinct repo, branch, merge from close_walk
 		), close_landed as (
@@ -384,11 +409,11 @@ var closeFactsStoredTail = `,
 				select key.repo, key.commit as commit_sha, key.merge as merge_sha
 				from unnest($12::text[], $13::text[], $14::text[]) key(repo, commit, merge)
 				union
-				select landed.repo, landed.head_sha, landed.merge from close_landed landed where landed.merge <> ''
+				select landed.repo, landed.head_sha, landed.merge from close_landed landed where ` + landingAsksSQL("landed.head_sha", "landed.merge") + `
 				union
 				select candidate.repo, result.commit, candidate.merge
 				from close_candidates candidate cross join unnest($18::text[]) result(commit)
-				where coalesce(candidate.merge, '') <> '' and result.commit <> candidate.merge
+				where ` + landingAsksSQL("result.commit", "candidate.merge") + `
 			) wanted
 			left join commit_holds stored
 				on stored.repo = wanted.repo and stored.commit_sha = wanted.commit_sha and stored.merge_sha = wanted.merge_sha
@@ -430,7 +455,7 @@ var closeFactsProposedTail = `,
 				select distinct lower(element.pull->>'Repo') as repo, result.commit as commit_sha, element.pull->>'MergeCommitSHA' as merge_sha
 				from close_linked linked cross join lateral jsonb_array_elements(linked.pulls) element(pull)
 				cross join unnest($18::text[]) result(commit)
-				where coalesce(element.pull->>'MergeCommitSHA', '') <> '' and result.commit <> element.pull->>'MergeCommitSHA'
+				where ` + landingAsksSQL("result.commit", "element.pull->>'MergeCommitSHA'") + `
 			) wanted
 			left join commit_holds stored
 				on stored.repo = wanted.repo and stored.commit_sha = wanted.commit_sha and stored.merge_sha = wanted.merge_sha
