@@ -182,6 +182,10 @@ session that subscribed to an issue's topic subscribed for exactly that activity
 `quiet` was published before Dispatch stated it and is judged by `notify`, so a frame from the 72
 hours the stream still holds shows no receipts.
 
+`lostAnswerNotice` (`@legion/envoy-client/lost-answer`) writes what a host tells its session when no
+try of an answer to a direct post is stored: the post, the answer's text and the command on the
+post's card. After a write that may have landed, it says to read the conversation first.
+
 ## Consumer delivery
 
 `createConsumerDelivery` (`@legion/envoy-client/consumer-delivery`) is a session's side of the
@@ -523,7 +527,8 @@ refuses before it makes its database. Among the tests that run on it,
 `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
-`--mention`, `src/__tests__/result-role.live.test.ts` proves that the CLI sends no role, that a
+`--mention`, a bare `--reply-to` and `dispatch read --comment`,
+`src/__tests__/result-role.live.test.ts` proves that the CLI sends no role, that a
 recorded result stores the role its session holds on the issue,
 and what the CLI prints of it, `src/__tests__/typed-block-insert.live.test.ts` proves that
 `dispatch doc-edit`'s insert anchored on a paragraph of a requirement lands inside that
@@ -2447,11 +2452,11 @@ Every other command refuses to run with no host, with the usage error below.
 
 `runDispatchCli` (`dispatch-cli.ts`) runs one call per process, or for `dispatch proxy` one proxy
 for the life of its command. The rest of this paragraph is not about `dispatch login` (above),
-which reads no host, no session and no envoy.json. The host plugin sets `DISPATCH_HOST` (`omp` or
-`claude`) and the session's id (`CLAUDE_CODE_SESSION_ID` under Claude Code, where claude-envoy's
-QA override `ENVOY_SESSION_ID` wins as it does on the
-session's claim; `DISPATCH_SESSION_ID` elsewhere); with either missing the command exits 2
-naming it, unless it also runs with no host (above), and an empty variable counts as unset.
+which reads no host, no session and no envoy.json. The host plugin sets `DISPATCH_HOST` (`omp`,
+`claude` or `codex`) and the session id. For Claude Code, `ENVOY_SESSION_ID` takes precedence over
+`CLAUDE_CODE_SESSION_ID`. Codex uses the pod's registered `AGENT_SESSION_OMP_ID` when present,
+otherwise `CODEX_THREAD_ID`; Oh My Pi uses `DISPATCH_SESSION_ID`. With the host or session missing,
+the command exits 2 unless it also runs with no host (above). An empty variable counts as unset.
 `DISPATCH_SESSION_TITLE`, or the session
 directory's `title` file, names the session on what it writes. It resolves Dispatch from the
 envoy.json its session's plugin chose (above): with Dispatch off it prints `dispatch: <notice>` for
@@ -2584,6 +2589,23 @@ So at a cut such a read's `Left out at` line names only the fields Dispatch left
 It reads the list after a slug that has a UUID's shape in any spelling: in Dispatch's own spelling of an id, lower case with hyphens, such a slug can be another artifact's id, and a slug in another spelling reads the list too, where it changes nothing.
 It reads it after a filename, which can be another artifact's id, or a picture's or file's filename too, which makes the reference ambiguous.
 It reads it after Dispatch's 404, where only the list names the document, or the documents a refusal lists.
+Live project-list reads use every page of `GET /api/v2/projects/{key}/artifacts?issue=none` (`listProjectDocuments`, `src/dispatch-http.ts`).
+The `total` of the first page plans the others, which the client reads together, at most four at a time.
+Each page after the first starts at the last row of the page before it, and only a page of fewer than 200 rows ends the read.
+The list changed when a page does not start with that row, when two pages give different totals, or when a page before the last is short.
+The repeated row shows a change because Dispatch answers the pages in one fixed order, by creation time and then by id.
+The client then reads the list again from its first row.
+When three readings each meet a change, the command fails with that reason: it reports no document as absent and uploads nothing.
+Resolution adds `reference=<reference>`, and its deleted-document lookup also adds `include_deleted=true`.
+An older Dispatch refuses that key with `400 QUERY_KEY_UNKNOWN` and names it in `key`.
+The client then reads `GET /api/v1/projects/{key}/artifacts?unlinked=true`, which every older Dispatch answers in one read, and keeps the rows whose id, slug or file name equals the text.
+It adds `include_deleted=true` only for the deleted-document lookup, so the lookup of a live document reads no deleted one, and it reads each of the two lists at most once per command.
+A not-found refusal takes its count and nearest-name hints from the first of them.
+On a Dispatch that takes `reference=`, a not-found refusal reads every ordinary page for them, and no lookup scans the full inclusive list.
+The upload name check filters by the stored name and preserves slug-before-name matching.
+A named read prints `version_count` from a summary.
+Only a matched file or image read, a document's explicit-version read that must distinguish saved bytes from text, or a held-name refusal obtains version detail by id, when neither the route nor the v1 list of an older Dispatch has already supplied it.
+A project-list read of `read` or `doc-read` at a cut stays on `/api/v1`.
 
 A read that sends no `as_of` reads the present, but Dispatch answers a token that carries a cut at
 that cut whatever the read sends. `DispatchClient` tells such a read the cut its answer names and

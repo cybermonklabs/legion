@@ -455,7 +455,7 @@ func (r *liveRig) checkRoleIsolation() error {
 		}
 	}
 	note("operator", "inside %s: %s lists %v; %s is empty (the container's lists %v)", second.role, GHConfigDir, strings.Fields(own), RolesDir, strings.Fields(inContainer))
-	const processes = `for d in /proc/[0-9]*; do printf '%s\t%s\t%s\t%s\n' "${d#/proc/}" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 2p)" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 3p)" "$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null)"; done`
+	const processes = `l=; for d in /proc/[0-9]*; do [ "$d" != "$l" ] || continue; l=$d; printf '%s\t%s\t%s\t%s\n' "${d#/proc/}" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 2p)" "$(tr '\0' '\n' <"$d/cmdline" 2>/dev/null | sed -n 3p)" "$(tr '\0' ' ' <"$d/cmdline" 2>/dev/null)"; done`
 	listing, err := r.exec(second, "sh", "-c", processes)
 	if err != nil {
 		return err
@@ -760,8 +760,9 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 const descendants = `want=" $1 "; found=1
 while [ -n "$found" ]; do
-  found=
+  found= last=
   for d in /proc/[0-9]*; do
+    [ "$d" != "$last" ] || continue; last=$d
     p=${d#/proc/}; case $want in *" $p "*) continue ;; esac
     parent=$(sed -n 's/^PPid:[[:space:]]*//p' "$d/status" 2>/dev/null) || continue
     case $want in *" $parent "*) want="$want$p "; found=1 ;; esac
