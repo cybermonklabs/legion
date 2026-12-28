@@ -188,28 +188,28 @@ func enrolPod(ctx context.Context, clk podClock, service, tokenFile, out string,
 		projects: projects, prefix: prefix, stdout: stdout, stderr: stderr, asked: slices.Sorted(slices.Values(projects.keys)),
 		outages: &podOutages{ctx: ctx, clock: clk, started: started, end: started.Add(podOutageBudget)}}
 	if err := r.readToken(); err != nil {
-		return r.stop(err)
+		return stopPod(r, err)
 	}
 	identity, err := podClaims(r.token)
 	if err != nil {
-		return r.stop(r.stopLine(err))
+		return stopPod(r, r.stopLine(err))
 	}
 	r.identity = identity
 	if r.launcherKey, err = proof.NewKey(); err != nil {
-		return r.stop(&podStop{fmt.Sprintf("%s --pod: generate the login key: %v", prefix, err)})
+		return stopPod(r, &podStop{fmt.Sprintf("%s --pod: generate the login key: %v", prefix, err)})
 	}
 	key, thumbprint, made, err := loadPodKey(out, r.asked)
 	if err != nil {
-		return r.stop(r.stopLine(err))
+		return stopPod(r, r.stopLine(err))
 	}
 	r.bind(made)
 	if err := r.outages.call(r.logIn); err != nil {
-		return r.stop(err)
+		return stopPod(r, err)
 	}
 	if key == nil {
 		made = clk.Now()
 		if key, thumbprint, err = makePodKey(out, made, r.asked); err != nil {
-			return r.stop(r.stopLine(err))
+			return stopPod(r, r.stopLine(err))
 		}
 		r.bind(made)
 	}
@@ -223,12 +223,12 @@ func enrolPod(ctx context.Context, clk podClock, service, tokenFile, out string,
 		held := slotHeld(err)
 		if held == nil || made.IsZero() {
 			if err != nil {
-				return r.stop(err)
+				return stopPod(r, err)
 			}
-			return r.keep(key, enrollmentID, alreadyLive)
+			return keepPod(r, key, enrollmentID, alreadyLive)
 		}
 		if !clk.Now().Add(lostKeyPoll).Before(r.deadline) {
-			return r.stop(&podStop{fmt.Sprintf("%s --pod: this pod (%s) could not enrol: an enrollment of another key for this pod stayed live through every ask up to %s, %s after enroll --pod made the key in %s (%s), so something still renews that enrollment or a broker outage holds its lease; asked %s",
+			return stopPod(r, &podStop{fmt.Sprintf("%s --pod: this pod (%s) could not enrol: an enrollment of another key for this pod stayed live through every ask up to %s, %s after enroll --pod made the key in %s (%s), so something still renews that enrollment or a broker outage holds its lease; asked %s",
 				prefix, identity, r.deadline.UTC().Format(time.RFC3339), lostKeyWait, outDir, refusalWords(held), brokerSource(base))})
 		}
 		if !r.waiting {
@@ -327,18 +327,18 @@ func (r *podEnrolment) readToken() error {
 	return nil
 }
 
-func (r *podEnrolment) keep(key *ecdsa.PrivateKey, enrollmentID string, alreadyLive bool) int {
+func keepPod(r *podEnrolment, key *ecdsa.PrivateKey, enrollmentID string, alreadyLive bool) int {
 	if alreadyLive {
 		session := &fileSigner{key: key, enrollmentID: enrollmentID}
 		if err := r.ask(stepRenew, false, func(ctx context.Context) error {
 			_, err := r.c.RenewEnrollment(ctx, session, enrollmentID, r.token)
 			return err
 		}); err != nil {
-			return r.stop(err)
+			return stopPod(r, err)
 		}
 	}
 	if err := writeFileAtomic(filepath.Join(r.out, enrollmentFile), []byte(enrollmentID+"\n")); err != nil {
-		return r.stop(&podStop{fmt.Sprintf("%s --pod: write %s in %s: %v", r.prefix, enrollmentFile, outDir, redact.File(err))})
+		return stopPod(r, &podStop{fmt.Sprintf("%s --pod: write %s in %s: %v", r.prefix, enrollmentFile, outDir, redact.File(err))})
 	}
 	for _, file := range []struct{ name, what string }{
 		{enrollmentErrorFile, "the earlier refusal in " + enrollmentErrorFile},
@@ -360,7 +360,7 @@ func (r *podEnrolment) stopLine(err error) *podStop {
 	return &podStop{fmt.Sprintf("%s --pod: %v", r.prefix, err)}
 }
 
-func (r *podEnrolment) stop(err error) int {
+func stopPod(r *podEnrolment, err error) int {
 	var stop *podStop
 	switch {
 	case errors.As(err, &stop):
