@@ -279,9 +279,9 @@ func (r *StoreReport) Refused() bool {
 
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
-// transaction is read only, and every statement it runs is a select, but for the `set local jit =
-// off` and `set local statement_timeout = 0` it opens with and the savepoint the growth pass reads
-// the store's type nodes in (installStoreBlockSchema).
+// transaction is read only, and every statement it runs is a select, but for the settings it opens
+// with (`set local`: no JIT, no statement_timeout and a longer idle limit, store.CommandReadIdle)
+// and the savepoint the growth pass reads the store's type nodes in (installStoreBlockSchema).
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds
@@ -330,6 +330,9 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 	}
 	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
 		return nil, fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
+	}
+	if err := store.AllowIdle(ctx, tx, store.CommandReadIdle); err != nil {
+		return nil, err
 	}
 	report := &StoreReport{}
 	// The store is looked up before any kind is read, so a database this build's migrations have
