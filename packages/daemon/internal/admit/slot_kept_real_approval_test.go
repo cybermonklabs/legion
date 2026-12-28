@@ -60,6 +60,89 @@ func startsNoQueuedWork(t *testing.T, pool *pgxpool.Pool, why string) {
 	}
 }
 
+func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
+	t.Parallel()
+	t.Run("approval of an earlier head restores no slot", func(t *testing.T) {
+		pool := migratedPool(t)
+		admission := pwAdmission(t, 1)
+		const reviewed, prerequisite = "LEGION-220", "LEGION-920"
+		reviewedRoot(t, pool, reviewed, 0, prerequisite)
+		seedMirror(t, pool, prerequisite, "in_progress")
+		seedWaiting(t, pool, "LEGION-91", "Z")
+		inTx(t, pool, func(tx pgx.Tx) {
+			records, ctx := record.NewStore(), t.Context()
+			pr, err := records.PullRequestOnBranch(ctx, tx, reviewed, claim.IssueBranch(reviewed))
+			if err != nil || pr == nil {
+				t.Fatalf("read the pull request of %s: %v", reviewed, err)
+			}
+			pr.HeadSHA = "head-after-the-review"
+			if err := records.PutPullRequest(ctx, tx, *pr); err != nil {
+				t.Fatalf("record the pull request's newer head: %v", err)
+			}
+		})
+		tick(t, pool, admission, "release-before-approval")
+		heldWithNoSlot(t, pool, reviewed)
+		holders := slots(t, pool)
+
+		review := pwReview("APPROVED", "the earlier head is right")
+		review.HeadSHA = "head-after-the-review"
+		pwApplied(t, pool, admission, "github", "approval-of-earlier-head", review)
+		standsIn(t, pool, reviewed, phase.Reviewing, "the reviewer's round and the approval concern an earlier head")
+		heldWithNoSlot(t, pool, reviewed)
+		assertSlots(t, pool, holders)
+	})
+
+	for _, tc := range []struct {
+		name  string
+		next  phase.Phase
+		steps []string
+	}{
+		{"an owner plan has no review", phase.Retro, []string{"implementer", "acceptance:owner"}},
+		{"an owner plan accepts before review", phase.Reviewing, []string{"implementer", "acceptance:owner", "reviewer"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			admission := pwAdmission(t, 1)
+			const work, prerequisite = "LEGION-230", "LEGION-930"
+			slottedRoot(t, pool, work, phase.Implementing, "in_progress", "B", 0, prerequisite)
+			seedGate(t, pool, record.DesignGate{Issue: work, ArtifactID: "spec-" + work, LatestVersion: 1, ApprovedVersion: new(1)})
+			pwPullRequest(t, pool, work, record.PullRequestOpen)
+			seedKeptSlotPlan(t, pool, work, 1, tc.steps...)
+			seedMirror(t, pool, prerequisite, "in_progress")
+			seedWaiting(t, pool, "LEGION-91", "Z")
+			tick(t, pool, admission, "release-in-implementing")
+			heldWithNoSlot(t, pool, work)
+			holders := slots(t, pool)
+
+			accepted(t, pool, "implementation-complete", intake.HandoffComplete{Issue: work, Role: claim.RoleImplementer,
+				Generation: 1, Claim: roleToken(t, work, claim.RoleImplementer), Commit: "head-42", Summary: "implemented",
+				HandoffRecord: "implement-1", HandoffVersion: 1}, admission.engine, admission)
+			standsIn(t, pool, work, phase.Accepting, "the implementer handed work to its owner, not a reviewer")
+			heldWithNoSlot(t, pool, work)
+			assertSlots(t, pool, holders)
+
+			signOffForKeptSlot(t, pool, admission, work)
+			standsIn(t, pool, work, tc.next, "the owner signed off without a reviewer approval")
+			assertSlots(t, pool, holders)
+			role := recordtest.LineRole(tc.next)
+			id, marked := keptWorkerStart(t, pool, work, role)
+			if tc.next == phase.Reviewing {
+				if !marked || keptDue(t, pool, work, id) {
+					t.Fatalf("the review start %d is marked %t, want it marked and not due: review still needs an ordinary slot", id, marked)
+				}
+				if _, claimed := keptClaim(t, pool, id); claimed {
+					t.Fatalf("the review start %d was claimed before it got an ordinary slot", id)
+				}
+			} else {
+				claimableWithoutSlot(t, pool, work, role, "an owner's sign-off alone does not bind a slot")
+				if _, claimed := keptClaim(t, pool, id); !claimed {
+					t.Fatalf("the unmarked retro start %d could not be claimed without a slot", id)
+				}
+			}
+		})
+	}
+}
+
 func seedKeptSlotPlan(t *testing.T, pool *pgxpool.Pool, key string, position int, words ...string) {
 	t.Helper()
 	version, tasks, _ := ownersPlanRows(t, key, key, 1, record.PlanTask{State: record.TaskWaiting})
