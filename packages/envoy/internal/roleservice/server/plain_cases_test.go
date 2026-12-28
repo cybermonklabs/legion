@@ -80,6 +80,7 @@ type programs struct {
 	admin    *nats.Conn
 	stream   nats.JetStreamContext
 	broker   string
+	service  *cmdtest.Process
 	listener *listenertest.Listener
 	roles    int
 
@@ -87,7 +88,7 @@ type programs struct {
 	dispatch, daemon sender
 }
 
-func startPrograms(t *testing.T) *programs {
+func startPrograms(t *testing.T, side roles.GroupSide) *programs {
 	t.Helper()
 	p := &programs{dir: t.TempDir(), issuer: oidctest.New(t), http: &http.Client{Transport: &http.Transport{}}}
 	t.Cleanup(p.http.CloseIdleConnections)
@@ -115,7 +116,7 @@ func startPrograms(t *testing.T) *programs {
 			rolestoretest.Make(t, cluster, admin, config)
 		}
 	}
-	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupListener}, roles.Group{Side: roles.GroupListener})
+	rolestoretest.Serve(t, admin, roles.Group{Side: side}, roles.Group{Side: side})
 
 	p.startAuthService(t, keys)
 	p.open = p.newSession(t, "ses_open", openWorkerAccount, daemonAccount)
@@ -214,8 +215,8 @@ func (p *programs) startRoleService(t *testing.T) {
 		"ENVOY_ROLE_LISTEN_ADDR=" + address,
 		"ENVOY_ROLE_TRUSTED_SCOPES=[" + daemon + "]",
 	}
-	process := cmdtest.Start(t, "the role service", command)
-	showWhenFailed(t, "the role service", process)
+	p.service = cmdtest.Start(t, "the role service", command)
+	showWhenFailed(t, "the role service", p.service)
 	p.awaitReady(t, "the role service", "http://"+address)
 }
 
@@ -460,10 +461,8 @@ func (p *programs) publish(t *testing.T, s *session, item contracts.Envelope) (i
 	return p.post(t, s, "/v1/messages/publish", request)
 }
 
-func (p *programs) hold(t *testing.T, role string) *session {
+func (p *programs) listen(t *testing.T, s *session) {
 	t.Helper()
-	p.roles++
-	s := p.newSession(t, "ses_holder_"+strconv.Itoa(p.roles), openWorkerAccount, daemonAccount)
 	_, err := s.conn.Subscribe(bus.DeliverSubject(s.identity), func(message *nats.Msg) {
 		if message.Header.Get(bus.ConnectionProbeHeader) == "" {
 			frame := relayed{sequence: message.Header.Get(bus.RelayHeaderStreamSeq)}
@@ -481,7 +480,14 @@ func (p *programs) hold(t *testing.T, role string) *session {
 		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "epoch-1"},
 	})
 	require.Equal(t, http.StatusOK, status, "%s", body)
-	status, body = p.post(t, s, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: s.identity, Role: role})
+}
+
+func (p *programs) hold(t *testing.T, role string) *session {
+	t.Helper()
+	p.roles++
+	s := p.newSession(t, "ses_holder_"+strconv.Itoa(p.roles), openWorkerAccount, daemonAccount)
+	p.listen(t, s)
+	status, body := p.post(t, s, "/v1/roles/set", listenerwire.RoleSetRequest{SessionID: s.identity, Role: role})
 	require.Equal(t, http.StatusOK, status, "%s", body)
 	var claim struct {
 		HolderEpoch uint64 `json:"holder_epoch"`
@@ -656,7 +662,7 @@ func (p *programs) keptSendings() []sending {
 
 func TestTheBuiltProgramsPassARoleSendOn(t *testing.T) {
 	t.Parallel()
-	p := startPrograms(t)
+	p := startPrograms(t, roles.GroupListener)
 	t.Run("sign-in-answer", p.signInAnswer)
 	t.Run("live-holder", p.liveHolder)
 	t.Run("no-holder", p.noHolder)
