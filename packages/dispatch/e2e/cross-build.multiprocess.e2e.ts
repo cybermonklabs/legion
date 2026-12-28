@@ -1415,7 +1415,7 @@ test(`a comment edit (b): an edit a page of ${builds.b} kept unsent is never sen
     ]);
     const made = answerTo(page, "PATCH", editPath);
     const rolledBack = commentWrites.length;
-    await auditedLoad(page, "b", "b", () => page.reload());
+    await auditedLoad(page, "a", "b", () => page.reload());
     await expect(entry, `the page rolled back to is ${builds.b}'s`).toHaveAttribute(
       "src",
       entryChunkOf(webDistOf("b"))
