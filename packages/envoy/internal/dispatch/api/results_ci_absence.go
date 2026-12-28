@@ -54,7 +54,17 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 	if tested == nil {
 		return resolution, refused(fmt.Sprintf("Dispatch knows no current or former pull request head of %s at commit %s", check.IssueKey, sha))
 	}
-	if err := s.requireCIAbsence(ctx, check, *tested); err != nil {
+	facts := &standingFacts{server: s}
+	if scope == "" {
+		elsewhere, err := facts.hiddenHeadElsewhere(ctx, check.IssueKey, *tested)
+		if err != nil {
+			return resolution, err
+		}
+		if elsewhere {
+			return resolution, refused(fmt.Sprintf("commit %s belongs to pull requests in more than one repository; scope the check with ci_repo", sha))
+		}
+	}
+	if err := s.requireCIAbsence(ctx, facts, check, *tested); err != nil {
 		return resolution, err
 	}
 	if err := refuseSupersededCIResult(ctx, s.deps.Store.Pool, check, tested.repo, sha); err != nil {
@@ -65,25 +75,32 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 	return resolution, nil
 }
 
-func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, tested checkStateSubject) error {
-	name, sha := check.Attributes.CICheck, tested.head
+// requireCIAbsence judges by the CI record and the checks map that the results read judges by. By the caller's own rows
+// a job whose run or map they may not read would count as absent.
+func (s *server) requireCIAbsence(ctx context.Context, facts *standingFacts, check resolvedCheck, tested checkStateSubject) error {
+	name, sha, repo := check.Attributes.CICheck, tested.head, refs.RepoKey(tested.repo)
 	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
 	event, err := s.deps.eventCIServing(ctx)
 	if err != nil {
 		return err
 	}
+	head := delivery.NewestHead{Repo: tested.repo, HeadSHA: sha, Number: tested.pullRequests[0].number}
 	if event {
-		recorded, err := s.deps.ciEvidence().Read(ctx, tested.repo, sha)
+		recorded, hidden, err := facts.ciRecord(ctx, tested.repo, sha)
 		if err != nil {
 			return refused(ciRecordUnreadDetail(tested.repo, sha, err))
 		}
-		maps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, []string{refs.RepoKey(tested.repo)})
+		judged, own, err := facts.ciMaps(ctx, s.deps.Store.Pool, []string{repo})
 		if err != nil {
 			return err
 		}
-		head := delivery.NewestHead{Repo: tested.repo, HeadSHA: sha, Number: tested.pullRequests[0].number}
-		answers, _ := ciSelect(recorded, s.deps.DispatchChecks, maps[refs.RepoKey(tested.repo)], []string{name}, tested.current, head)
-		selected := answers[name]
+		selected := judgedSelection(judged[repo], own[repo], func(ciMap cichecks.Map) cichecks.Answer {
+			answers, _ := ciSelect(recorded, s.deps.DispatchChecks, ciMap, []string{name}, tested.current, head)
+			return answers[name]
+		})
+		if hidden {
+			selected.Detail = ""
+		}
 		ignored := cichecks.IsWholeSuiteJob(name)
 		if !ignored && eventBridgeMarker(selected).id != 0 {
 			return refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.repo))
@@ -94,25 +111,34 @@ func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, test
 		return nil
 	}
 	bucket := readHeadCIRecords(ctx, s.deps.CIRecords, checkStateHead{repo: tested.repo, sha: sha, pullRequests: tested.pullRequests})
+	if bucket.problem != "" {
+		return refused(bucket.problem)
+	}
 	if cichecks.IsWholeSuiteJob(name) {
-		if bucket.problem != "" {
-			return refused(bucket.problem)
-		}
 		return nil
 	}
-	maps, err := cichecks.ReadHeads(ctx, s.deps.Store.Pool, []string{refs.RepoKey(tested.repo)})
+	judged, own, err := facts.ciMaps(ctx, s.deps.Store.Pool, []string{repo})
 	if err != nil {
 		return err
 	}
-	head := delivery.NewestHead{Repo: tested.repo, HeadSHA: sha, Number: tested.pullRequests[0].number}
-	selected, _, problem := bucket.selection(maps[refs.RepoKey(tested.repo)], name, tested.current, head)
-	if problem != "" {
-		return refused(problem)
-	}
+	selected := judgedSelection(judged[repo], own[repo], func(ciMap cichecks.Map) cichecks.Answer {
+		answer, _, _ := bucket.selection(ciMap, name, tested.current, head)
+		return answer
+	})
 	if !selected.AbsenceEligible {
 		return refused(eventAbsenceDetail(selected))
 	}
 	return nil
+}
+
+// judgedSelection is choose's answer by the judged checks map. Where the caller's own map gives another answer, the
+// detail names jobs of a map that they may not read, so it is left out.
+func judgedSelection(judged, own cichecks.Map, choose func(cichecks.Map) cichecks.Answer) cichecks.Answer {
+	selected := choose(judged)
+	if !reflect.DeepEqual(judged, own) && !reflect.DeepEqual(choose(own), selected) {
+		selected.Detail = ""
+	}
+	return selected
 }
 
 func resultCheckWords(check resolvedCheck) displaymodel.CheckBlock {

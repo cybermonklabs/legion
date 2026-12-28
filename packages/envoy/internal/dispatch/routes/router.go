@@ -430,8 +430,8 @@ func (ctx *AppContext) ConflictWorker() *api.ForwardMergeWorker {
 const oauthStateTTL = oauthStateMaxAge * time.Second
 
 type router struct {
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 	ctx                *AppContext
+	noRooms            bool
 	retainedHeld       *semaphore.Weighted
 	assets             *assetCache
 	eventHead          func(context.Context) (int64, error)
@@ -442,17 +442,6 @@ type router struct {
 	observedPRQueuer   func(login string) api.ObservedPullRequestQueuer
 	cspReportRate      *rate.Limiter
 	apiV1Ending        apiV1Ending
-=======
-	ctx           *AppContext
-	noRooms       bool
-	retainedHeld  *semaphore.Weighted
-	assets        *assetCache
-	eventHead     func(context.Context) (int64, error)
-	pagePolicies  pagePolicies
-	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
-	cspReportRate *rate.Limiter
-	apiV1Ending   apiV1Ending
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 }
 
 func newRouter(ctx *AppContext) *router {

@@ -101,22 +101,13 @@ func (state *startupState) configureWakes() {
 		pushEvents = wakeFor(jobPushSender, api.EventsChannel)
 		pushReleased = wakeFor(jobPushSender, duty.HoldReleasedChannel)
 	}
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	searchItemsEventsWake := listenerHub.Wake(api.EventsChannel)
-	taskProgressOwedWake := listenerHub.Wake(docs.TaskProgressOwedChannel)
-	taskProgressMembershipWake := listenerHub.Wake(processes.MembershipChannel)
-	announcerMembershipWake := listenerHub.Wake(processes.MembershipChannel)
-	announcerAnnouncedWake := listenerHub.Wake(startup.AnnouncedChannel)
-	keptCountsWake := listenerHub.Wake(refs.KeptCountsChannel)
-	itemClaimMarksWake := listenerHub.Wake(store.ItemClaimMarksChannel)
-=======
 	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, api.EventsChannel)
 	taskProgressOwedWake := wakeFor(jobTaskProgressReconciliation, docs.TaskProgressOwedChannel)
 	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
 	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
 	announcerAnnouncedWake := wakeFor(jobStartupAnnouncer, startup.AnnouncedChannel)
 	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
+	itemClaimMarksWake := wakeFor(jobItemClaimMarks, store.ItemClaimMarksChannel)
 	state.wakes = startupWakes{
 		ciServing:              wakeFor(jobCIReconcile, cievents.ServingChannel),
 		embeddings:             embeddingsWake,

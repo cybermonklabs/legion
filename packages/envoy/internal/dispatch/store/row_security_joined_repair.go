@@ -16,30 +16,22 @@ const (
 
 var joinedGains map[string][]RowSecurityParent
 
-// joinedSourceGains are the edges that a table has in the joined registry and not at the stage that first installed its
-// stamp. A row written in between holds complete keys without them, so FillKeys does not select it. They leave out the
-// live undelivered sources, which undeliveredLineage reaches, and the repository targets, which the item claim fills
-// restamp through propagation.
+// joinedSourceGains are the edges that a table has in the joined registry and not in the content stages, which install the
+// first stamps. A row written in between holds complete keys without them, so FillKeys does not select it. A table without
+// a stamp until the joined stage gains none: its row holds no keys, and FillKeys selects it. The edges leave out the live
+// undelivered sources, which undeliveredLineage reaches.
 func joinedSourceGains(classes RowSecurityList) map[string][]RowSecurityParent {
 	content := contentSQLRegistry()
-	graph, _ := graphStageRegistry()
 	gains := map[string][]RowSecurityParent{}
 	for name, table := range classes {
-		if !repairsJoinedSources(name, table) {
-			continue
-		}
-		first := content
-		if !content[name].installed() {
-			first = graph
-		}
-		if !first[name].installed() {
+		if !repairsJoinedSources(name, table) || !content[name].installed() {
 			continue
 		}
 		for _, edge := range table.edges() {
 			if !classes.gives(edge) || slices.Contains(liveRowSecurityChanges[name].addedTargets, edge) {
 				continue
 			}
-			held := first.gives(edge) && slices.ContainsFunc(first[name].edges(), func(prior RowSecurityParent) bool {
+			held := content.gives(edge) && slices.ContainsFunc(content[name].edges(), func(prior RowSecurityParent) bool {
 				return prior.Table == edge.Table && prior.On == edge.On && prior.Second == edge.Second && prior.Copy == edge.Copy
 			})
 			if !held {

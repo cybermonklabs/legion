@@ -89,30 +89,31 @@ func TestPullRequestItemAdmissionHasOnlyMetadataAuthority(t *testing.T) {
 	t.Parallel()
 	rig := newItemProtectionRig(t)
 	for _, function := range []string{"public.pull_request_item_admission(text,integer)", "public.pull_request_items_admission(text[],integer[])"} {
-		var stable, definer, pinned, public, request, reader bool
+		var stable, definer, pinned, request, other bool
 		if err := rig.pool.QueryRow(rig.ctx, `select p.provolatile = 's', p.prosecdef,
 			coalesce(p.proconfig @> array['search_path=pg_catalog, public, pg_temp'], false),
-			exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0 and a.privilege_type = 'EXECUTE'),
 			has_function_privilege('dispatch_app', p.oid, 'EXECUTE'),
-			has_function_privilege('dispatch_reader', p.oid, 'EXECUTE')
-			from pg_proc p where p.oid = $1::text::regprocedure`, function).Scan(&stable, &definer, &pinned, &public, &request, &reader); err != nil {
+			exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+				where a.grantee not in (p.proowner, 'dispatch_app'::regrole::oid, 'dispatch_open'::regrole::oid))
+			from pg_proc p where p.oid = $1::text::regprocedure`, function).Scan(&stable, &definer, &pinned, &request, &other); err != nil {
 			t.Fatal(err)
 		}
-		if !stable || !definer || !pinned || public || !request || reader {
-			t.Errorf("%s stable=%t definer=%t pinned=%t public=%t request=%t reader=%t", function, stable, definer, pinned, public, request, reader)
+		if !stable || !definer || !pinned || !request || other {
+			t.Errorf("%s stable=%t definer=%t pinned=%t request=%t other=%t", function, stable, definer, pinned, request, other)
 		}
 	}
 	for _, raw := range []string{
 		"public.pull_request_item_claims(text,integer)", "public.pull_request_item_current_claims(text,integer)",
 		"public.pull_request_repository_named_unseen(text,text[])",
 	} {
-		var request, reader bool
-		if err := rig.pool.QueryRow(rig.ctx, `select has_function_privilege('dispatch_app', $1::text::regprocedure, 'EXECUTE'),
-			has_function_privilege('dispatch_reader', $1::text::regprocedure, 'EXECUTE')`, raw).Scan(&request, &reader); err != nil {
+		var other bool
+		if err := rig.pool.QueryRow(rig.ctx, `select exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+				where a.grantee <> p.proowner)
+			from pg_proc p where p.oid = $1::text::regprocedure`, raw).Scan(&other); err != nil {
 			t.Fatal(err)
 		}
-		if request || reader {
-			t.Errorf("%s, which names issues and projects, request=%t reader=%t, want neither", raw, request, reader)
+		if other {
+			t.Errorf("%s names issues and projects, and a role other than its owner may call it", raw)
 		}
 	}
 	ctx := store.WithViewer(rig.ctx, store.Viewer{Person: "reader@example.com", Sees: []string{deliveryProject, "GDGT"}, Open: true})

@@ -2,6 +2,7 @@ package api
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -336,4 +337,32 @@ func TestQueuedFreshnessFrameIsDroppedWhenReaderBecomesLimited(t *testing.T) {
 		t.Fatalf("restricted live agent frame = %s, want %s", got, liveAgent)
 	}
 	sendMarker(t, turning)
+}
+
+// TestALegionBoardIsReadForAReaderWhoStaysOnItsView: two full members share a board's view, and the one it was first read
+// for becomes limited without a notice. The other's page is still sent the board's next change. Control: let runDue keep
+// the reader of the view's first read, and that page is sent nothing more.
+func TestALegionBoardIsReadForAReaderWhoStaysOnItsView(t *testing.T) {
+	t.Parallel()
+	const turning = "full@example.com"
+	world := newHeldLegionIssue(t)
+	world.subscribe(t, model.BrowserActor(turning), legionView("SEEN"))
+	page := world.subscribe(t, model.BrowserActor("alice"), legionView("SEEN"))
+	world.rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
+	settleLegionHub(t, world.rig)
+	world.rig.hub.mu.Lock()
+	views := len(world.rig.hub.generation.views)
+	world.rig.hub.mu.Unlock()
+	if views != 1 {
+		t.Fatalf("the two pages hold %d views, want one that they share", views)
+	}
+	sentTo(page)
+
+	seedMember(t, world.rig.database, world.rig.deps, turning, "restricted", "SEEN")
+	for minute := range 3 {
+		world.touch(t, 5+minute)
+	}
+	if sent := sentTo(page); !strings.Contains(sent, `"roles":["architect"]`) {
+		t.Errorf("the page of the member who stayed is sent %q, want the board with its architect at work", sent)
+	}
 }

@@ -17,6 +17,11 @@ func (l RowSecurityList) sourceLock(source stampSource, guardParent bool) source
 	return sourceLock{orders: l[source.Table].FixedKeys == "" && !posts, requires: guardParent && source.Required != ""}
 }
 
+// copyRequires says that a stamp of name also refuses a missing required source when it copies its sources again.
+func (l RowSecurityList) copyRequires(name string, source stampSource) bool {
+	return l[name].Surface == "live" || name == "events" && source.Table == "events"
+}
+
 func (l RowSecurityList) lockCondition(name string, source stampSource, lock sourceLock) (string, error) {
 	followed := source.live || source.reversed
 	if followed && l[source.Table].FixedKeys == "" && !l.stampsAgain(name, source) {
@@ -26,6 +31,9 @@ func (l RowSecurityList) lockCondition(name string, source stampSource, lock sou
 		return "", nil
 	}
 	if !lock.orders {
+		if l.copyRequires(name, source) {
+			return "tg_op = 'INSERT' or replacing or copy_replacing", nil
+		}
 		return "tg_op = 'INSERT' or replacing", nil
 	}
 	named, err := columnsRead(source.On, "t")

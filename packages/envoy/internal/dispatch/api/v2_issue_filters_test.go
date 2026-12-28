@@ -2277,9 +2277,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					t.Errorf("inventory row %q (%s) never executed builder text %q", row.name, row.target, row.name)
 				}
 			}()
-			run, wait := sideBySide(t)
-			defer wait()
-			for _, cred := range rowCreds {
+			readAs := func(run func(string, func(*testing.T)), cred accessCred) {
 				run(cred.name, func(t *testing.T) {
 					if row.pinned && !cred.hasPerson {
 						resp := cred.send(row.target)
@@ -2298,15 +2296,6 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 						if page := decodeV2IssueListPage(t, resp); len(page.Items) != 0 || page.Total == nil || *page.Total != len(want) {
 							t.Fatalf("%s as %s, the first page past the end of %d issues: %d items, total %v", target, cred.name, len(want), len(page.Items), page.Total)
 						}
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-						for _, st := range sent.Statements()[before:] {
-							holdV2TextToReader(t, target+" as "+cred.name, st.SQL, cred.seesPB)
-							if wantSQL != "" && st.SQL == wantSQL {
-								sawExpectedSQL = true
-							}
-						}
-=======
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 						return
 					}
 					read := func(target string) ([]v2IssueListTestItem, int) {
@@ -2348,19 +2337,6 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 								t.Fatalf("%s as %s: item[%d]=%s, want %s", target, cred.name, i, item.Key, want[i].Key)
 							}
 						}
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-						checkReadableFields(t, target+" as "+cred.name, got, issues, blockers, stated, seesOf(cred))
-					}
-					before := len(sent.Statements())
-					sawText := func() {
-						for _, st := range sent.Statements()[before:] {
-							holdV2TextToReader(t, row.target+" as "+cred.name, st.SQL, cred.seesPB)
-							if wantSQL != "" && st.SQL == wantSQL {
-								sawExpectedSQL = true
-							}
-						}
-=======
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 					}
 					if row.refused {
 						resp := cred.send(row.target)
@@ -2421,6 +2397,20 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 						hold(target, got, total, kept)
 					}
 				})
+			}
+			// A sent statement does not say whose it is, so the readers of each form of a text go apart from the others.
+			for _, seesPB := range []bool{true, false} {
+				before := sent.StatementCount()
+				run, wait := sideBySide(t)
+				for _, cred := range rowCreds {
+					if cred.seesPB == seesPB {
+						readAs(run, cred)
+					}
+				}
+				wait()
+				for _, st := range sent.StatementsSince(before) {
+					holdV2TextToReader(t, row.target, st.SQL, seesPB)
+				}
 			}
 		})
 	}

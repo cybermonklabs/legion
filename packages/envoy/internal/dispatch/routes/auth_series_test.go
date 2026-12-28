@@ -18,11 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-=======
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )

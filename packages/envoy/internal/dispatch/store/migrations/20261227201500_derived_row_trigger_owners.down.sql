@@ -75,7 +75,9 @@ grant execute on function public.graph_nodes_question_revisions() to public;
 alter function public.graph_tuples_question_revisions() security invoker;
 alter function public.graph_tuples_question_revisions() reset search_path;
 grant execute on function public.graph_tuples_question_revisions() to public;
--- issue_facts_changed() is left as it is: it runs as its owner from 20261226065701 on.
+alter function public.issue_facts_changed() security invoker;
+alter function public.issue_facts_changed() reset search_path;
+grant execute on function public.issue_facts_changed() to public;
 alter function public.issues_search() security invoker;
 alter function public.issues_search() reset search_path;
 grant execute on function public.issues_search() to public;

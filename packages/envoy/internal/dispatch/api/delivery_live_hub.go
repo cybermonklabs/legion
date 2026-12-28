@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -289,15 +288,9 @@ func (spec *deliveryLiveSpec) seenBy(visible []string) *LiveError {
 func (spec *deliveryLiveSpec) forReader(reader model.Actor) {
 	spec.key, _, _ = strings.Cut(spec.key, "\x00")
 	spec.reader = &reader
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	if reader.Viewer == nil || viewerSeesEveryRow(*reader.Viewer) {
-=======
-	if spec.shared() {
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
-		return
+	if key := liveReaderKey(reader); key != "" {
+		spec.key += "\x00" + key
 	}
-	key, _ := json.Marshal(reader.Viewer)
-	spec.key += "\x00" + string(key) + access.CallerKey(reader)
 }
 
 func (spec deliveryLiveSpec) readerKey() string {
@@ -387,28 +380,8 @@ func (spec deliveryLiveSpec) readAs(caller model.Actor, viewer model.Viewer) del
 	return spec
 }
 
-func (view *deliveryView) takeReaderLocked(checks []legionSubCheck) {
-	for _, check := range checks {
-		if _, held := view.subs[check.sub]; held {
-			reader := check.sub.caller
-			reader.Viewer = &check.viewer
-			view.spec.reader = &reader
-			return
-		}
-	}
-}
-
 func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, viewer model.Viewer, now time.Time) {
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	spec := sub.view.spec
-	spec.key, spec.visible = legionBoardView+"|"+spec.project+"|", nil
-	_ = spec.seenBy(viewer.Sees)
-	reader := sub.caller
-	reader.Viewer = &viewer
-	spec.forReader(reader)
-=======
 	spec := sub.view.spec.readAs(sub.caller, viewer)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	g.leaveLocked(sub)
 	view := g.views[spec.key]
 	if view == nil {

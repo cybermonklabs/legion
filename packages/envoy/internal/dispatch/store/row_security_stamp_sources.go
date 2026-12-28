@@ -446,7 +446,7 @@ func (c *stampSourceCache) readSQL(guardParent bool) (string, error) {
 	var sql strings.Builder
 	for _, source := range c.sources {
 		order := c.classes[source.Table].KeyOrder
-		live := c.classes[c.name].Surface == "live" || c.name == "events" && source.Table == "events"
+		live := c.classes.copyRequires(c.name, source.stampSource)
 		requires := guardParent || live
 		lock := c.classes.sourceLock(source.stampSource, requires)
 		when, err := c.classes.lockCondition(c.name, source.stampSource, lock)

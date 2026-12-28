@@ -17,11 +17,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-=======
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"

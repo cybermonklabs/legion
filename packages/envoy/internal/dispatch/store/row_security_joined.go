@@ -11,14 +11,14 @@ import (
 )
 
 const (
-	joinedFunctions   = "20261227123701_joined_row_security_functions"
-	joinedRowSecurity = "20261227123702_joined_row_security"
+	joinedFunctions   = "20261227143659_joined_row_security_functions"
+	joinedRowSecurity = "20261227143700_joined_row_security"
 )
 
-const joinedRowSecurityHeader = `-- The stamps, the propagation and the owner-run readers of every surface, from one registry. The stage of each surface
--- installed the functions that its own registry knew, and a later stage left some of them without a source of an earlier
--- one. This installs each function and trigger that differs from the registry's, and nothing else. The key fills whose
--- progress ends in _joined_retained and _joined_sources repair the rows that the earlier functions stamped.
+const joinedRowSecurityHeader = `-- The stamps, the propagation and the owner-run readers of every surface, from one registry. The content stages installed
+-- those that their own registry knew, and this replaces each one that differs. A row that was written to a table without a
+-- stamp holds no keys until the key fill, and the fills whose progress ends in _joined_retained and _joined_sources repair
+-- the rows that a content stage stamped.
 set local lock_timeout = '500ms';
 `
 
@@ -110,14 +110,13 @@ func installedObjects(files fs.FS, version string) (map[string]installedObject, 
 	return installed, text.String(), nil
 }
 
-// registryObjects renders each function and trigger of RowSecurityClasses, for the stage that is above all that create one.
+// registryObjects renders each function and trigger of RowSecurityClasses.
 func registryObjects() ([]string, map[string]string, error) {
-	return joinedObjects(RowSecurityClasses, RowSecurityKeyLookupSQL)
+	return joinedObjects(RowSecurityClasses)
 }
 
-// joinedObjects renders each function and trigger of classes, a function before those that call it. above renders those
-// that a migration above the joined stage creates.
-func joinedObjects(classes RowSecurityList, above ...func(RowSecurityList) (string, error)) ([]string, map[string]string, error) {
+// joinedObjects renders each function and trigger of classes, a function before those that call it.
+func joinedObjects(classes RowSecurityList) ([]string, map[string]string, error) {
 	keys, err := writerKeysSQL(classes)
 	if err != nil {
 		return nil, nil, err
@@ -128,9 +127,10 @@ func joinedObjects(classes RowSecurityList, above ...func(RowSecurityList) (stri
 	}
 	var sql strings.Builder
 	sql.WriteString(keys + statements.Stamps)
-	for _, render := range append([]func(RowSecurityList) (string, error){
+	for _, render := range []func(RowSecurityList) (string, error){
 		rowSecurityGoingLocksSQL, RowSecurityTextSearchSQL, RowSecurityBlockAnchorSQL, RowSecurityStatusCommentsSQL, RowSecurityEventKeySQL,
-	}, above...) {
+		RowSecurityKeyLookupSQL,
+	} {
 		rendered, err := render(classes)
 		if err != nil {
 			return nil, nil, err
@@ -159,18 +159,6 @@ func changedObjects(names []string, texts map[string]string, installed map[strin
 	}
 	slices.Reverse(restored)
 	return changed.String(), strings.Join(restored, "")
-}
-
-// changedStamps leaves out of stamps each function and trigger that already stands as stamps gives it before the migration
-// version, so that a stage locks no table for a trigger that it does not change.
-func changedStamps(files fs.FS, version, stamps string) (string, error) {
-	installed, _, err := installedObjects(files, version)
-	if err != nil {
-		return "", err
-	}
-	around, names, texts := createdObjects(stamps)
-	changed, _ := changedObjects(names, texts, installed)
-	return strings.TrimLeft(around, "\n") + changed, nil
 }
 
 var droppedTrigger = regexp.MustCompile(`(?m)^drop trigger [^;]*;\n`)
@@ -240,13 +228,31 @@ func closedPolicies(classes RowSecurityList, name string) (string, error) {
 	}
 	fmt.Fprintf(&sql, "alter table only %s disable row level security;\n", relation)
 	if classes[name].Class == RowSecurityServer {
-		fmt.Fprintf(&sql, "grant select, insert, update, delete on %s to %s;\n", relation, RequestRole)
+		fmt.Fprintf(&sql, "grant select, insert, update, delete on %s to %s, %s;\n", relation, RequestRole, OpenRole)
 	}
 	return sql.String(), nil
 }
 
-// RowSecurityJoinedMigrations renders what the joined registry installs above every migration before it, and nothing that
-// those already hold. Each Down restores the text that its Up replaced.
+// windowCheckVersionsSQL gives a row of the two tables a new version where a column of its checks is written, and not
+// where a stamp or a fill writes its keys.
+const windowCheckVersionsSQL = `create or replace trigger pull_request_window_checks_version
+  before insert or update of repo, number, head_sha, settlement, failed_checks, unread, updated_at, version on public.pull_request_window_checks
+  for each row execute function public.pull_request_window_checks_version();
+create or replace trigger pull_request_event_window_checks_version
+  before insert or update of repo, number, head_sha, settlement, failed_checks, unread, updated_at, version on public.pull_request_event_window_checks
+  for each row execute function public.pull_request_window_checks_version();
+`
+
+const windowCheckVersionsDownSQL = `create or replace trigger pull_request_window_checks_version
+  before insert or update on public.pull_request_window_checks
+  for each row execute function public.pull_request_window_checks_version();
+create or replace trigger pull_request_event_window_checks_version
+  before insert or update on public.pull_request_event_window_checks
+  for each row execute function public.pull_request_window_checks_version();
+`
+
+// RowSecurityJoinedMigrations renders each function and trigger of the registry that no migration before them holds. Each
+// Down restores the text that its Up replaced.
 func RowSecurityJoinedMigrations() ([]RowSecurityMigration, error) {
 	return rowSecurityJoinedMigrations(migrationFiles)
 }
@@ -256,12 +262,12 @@ func rowSecurityJoinedMigrations(files fs.FS) ([]RowSecurityMigration, error) {
 	if err != nil {
 		return nil, err
 	}
-	names, texts, err := joinedObjects(joinedMigrationRegistry)
+	names, texts, err := joinedObjects(repositoryEventRegistry)
 	if err != nil {
 		return nil, err
 	}
 	changed, restored := changedObjects(names, texts, installed)
-	migrations := stampMigrations(joinedFunctions, joinedRowSecurity, joinedRowSecurityHeader, changed, restored)
+	migrations := stampMigrations(joinedFunctions, joinedRowSecurity, joinedRowSecurityHeader, changed+windowCheckVersionsSQL, windowCheckVersionsDownSQL+restored)
 	migrations[len(migrations)-1].Up += "insert into public.backlink_pending (kind, key) values ('everything', '');\n"
 	return migrations, nil
 }

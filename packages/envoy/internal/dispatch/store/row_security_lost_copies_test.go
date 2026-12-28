@@ -72,19 +72,11 @@ func itemOfKind(kind, id string) string {
 	return id
 }
 
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-// TestACopyWhoseItemNobodyFindsIsReadByNobody stores copies of items that do not exist in each table that the registry marks
-// with NobodyWhen, one of each kind that the table takes: first without keys, as from before the release, and once the
-// key fill has ended with those of the table's own trigger. While everything is public they are read like any other row.
-// Beside a private project no reader reads one, not even a full member who sees every project, and each reader still reads
-// the copy whose message stands.
-=======
 // TestACopyWhoseItemNobodyFindsIsReadByNobody stores copies of items that do not exist in each table of itemCopies, one of
 // each kind that the table takes: first without keys, as from before the release, and once the key fill has ended with those
 // of the table's own trigger. While everything is public they are read like any other row. Beside a private project no
 // reader reads one, not even with the marker of a reader who sees every project, and each reader still reads the copy whose
 // message stands. The control gives the copies that marker.
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 func TestACopyWhoseItemNobodyFindsIsReadByNobody(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -94,16 +86,10 @@ func TestACopyWhoseItemNobodyFindsIsReadByNobody(t *testing.T) {
 	for name, entry := range RowSecurityClasses {
 		_, copies := itemCopies[name]
 		_, links := lostSources[name]
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 		// The tests of the events and of the repositories' rows cover what these hold.
 		elsewhere := append(slices.Clone(pullRequestClaimRoots), "pull_request_items", "events")
 		if len(entry.ownMarkers()) != 0 && !copies && !links && !slices.Contains(elsewhere, name) {
 			t.Errorf("the registry marks the rows of %s that lost their item, and neither itemCopies nor lostSources has one", name)
-=======
-		// A member who sees every project reads a row of events with the marker, which has a test of its own.
-		if len(entry.ownMarkers()) != 0 && !entry.EveryProjectReader && !copies && !links {
-			t.Errorf("the registry marks rows of %s, and neither itemCopies nor lostSources has a row for it", name)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 		}
 	}
 	tables := slices.Sorted(maps.Keys(itemCopies))

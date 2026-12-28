@@ -410,7 +410,7 @@ func TestARequestSearchesAPrivateNodeByItsID(t *testing.T) {
 func TestEdgeReadsKeepTheKeysOfTheNodeTheyRead(t *testing.T) {
 	t.Parallel()
 	request := storetest.Request(t, storetest.Open(t))
-	viewer := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
+	viewer, alice := readingAs(t.Context(), store.Viewer{Person: "alice", Open: true})
 	queries := []Query{
 		{Direction: "in", Kind: "artifact", ID: "CORE-1/spec"},
 		{Direction: "in", Kind: "ask", ID: uuid.NewString()},
@@ -425,7 +425,7 @@ func TestEdgeReadsKeepTheKeysOfTheNodeTheyRead(t *testing.T) {
 	}
 	ctx, sent := storetest.WithOwnRequestStatements(viewer)
 	for _, query := range queries {
-		if _, err := readEdgeRows(ctx, request.Pool, model.BrowserActor("alice"), query); err != nil {
+		if _, err := readEdgeRows(ctx, request.Pool, alice, query); err != nil {
 			t.Fatalf("read the edges %s of the %s: %v", query.Direction, query.Kind, err)
 		}
 	}

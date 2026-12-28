@@ -147,32 +147,6 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 			keySetRead{issuelistseed.Login(0), "/api/v1/issues?priority=none&limit=250", priorityKeySets},
 		)
 	}
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	trace := &speedTrace{}
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
-	var plainWorkMem int64
-	reader := withRequestViewer(ctx, model.BrowserActor(issuelistseed.Login(0)))
-	if err := served.inPlainReadSnapshot(reader, func(ctx context.Context, _ []byte, tx pgx.Tx) error {
-		plainWorkMem = workMemOf(t, ctx, tx)
-		return nil
-	}); err != nil {
-		t.Fatalf("read a plain read's work_mem: %v", err)
-	}
-	for _, read := range reads {
-		v2 := strings.HasPrefix(read.target, "/api/v2/")
-		storedText := v2 && !strings.Contains(read.target, "pinned=true")
-		workMem := databaseWorkMem
-		if v2 {
-			workMem = plainWorkMem
-		}
-		stressed := fmt.Sprintf("set local work_mem = '%dkB'", max(64, workMem*int64(corpus.Issues)/keySetTenfoldIssues/1024))
-		names := v2TextNamesBySight()[read.reader == issuelistseed.Login(0)]
-		for _, statement := range keySetStatements(t, handler, trace, names, read) {
-			name := cmp.Or(names[statement.sql], "the /api/v1 listing")
-			if stored := strings.Contains(name, "_stored"); stored != storedText {
-				t.Errorf("%s as %s sent %s, a stored text %t, want %t", read.target, read.reader, name, stored, storedText)
-=======
-	names := v2TextNames()
 	run, wait := sideBySide(t)
 	defer wait()
 	for server := range keySetServers {
@@ -180,12 +154,12 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 			trace := &speedTrace{}
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
 			var plainWorkMem int64
-			if err := served.inPlainReadSnapshot(asRequest(served), func(tx pgx.Tx) error {
+			reader := withRequestViewer(ctx, model.BrowserActor(issuelistseed.Login(0)))
+			if err := served.inPlainReadSnapshot(reader, func(ctx context.Context, _ []byte, tx pgx.Tx) error {
 				plainWorkMem = workMemOf(t, ctx, tx)
 				return nil
 			}); err != nil {
 				t.Fatalf("read a plain read's work_mem: %v", err)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 			}
 			for place := server; place < len(reads); place += keySetServers {
 				read := reads[place]
@@ -196,6 +170,7 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 					workMem = plainWorkMem
 				}
 				stressed := fmt.Sprintf("set local work_mem = '%dkB'", max(64, workMem*int64(corpus.Issues)/keySetTenfoldIssues/1024))
+				names := v2TextNamesBySight()[read.reader == issuelistseed.Login(0)]
 				for _, statement := range keySetStatements(t, handler, trace, names, read) {
 					name := cmp.Or(names[statement.sql], "the /api/v1 listing")
 					if stored := strings.Contains(name, "_stored"); stored != storedText {

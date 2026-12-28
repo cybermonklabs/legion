@@ -11,7 +11,8 @@ import (
 )
 
 // TestEachRouteThatReadsTheCIRecordDeclaresItsRules takes the routes that judge whether checks stand, and those that take
-// a result, which prove that its CI job is absent. The store refuses the CI record's read on a route without either rule.
+// a result, which prove that its CI job is absent. The store refuses the CI record's read on a route without either of its
+// rules, and the judgement of rows hidden from the caller on a route without the third.
 func TestEachRouteThatReadsTheCIRecordDeclaresItsRules(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -22,14 +23,14 @@ func TestEachRouteThatReadsTheCIRecordDeclaresItsRules(t *testing.T) {
 		if !judges && !records {
 			continue
 		}
-		if judges {
-			judging++
-		} else {
+		if records {
 			recording++
+		} else {
+			judging++
 		}
-		for _, rule := range []store.OwnerRule{store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps} {
+		for _, rule := range []store.OwnerRule{store.OwnerJudgesCheckStanding, store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps} {
 			if !slices.Contains(route.OwnerRules, rule) {
-				t.Errorf("%s %s reads the CI record and does not declare %q", route.Method, route.Pattern, rule)
+				t.Errorf("%s %s judges by the CI record and does not declare %q", route.Method, route.Pattern, rule)
 			}
 		}
 	}

@@ -177,8 +177,9 @@ from unnest(ref_from_kinds, ref_from_ids, ref_to_kinds, ref_to_ids)
   as input(from_kind, from_id, to_kind, to_id)`,
 		},
 		{
+			// The caller does not say the relation of a link, so the empty one here locks a person's node for each.
 			Table: "block_refs",
-			Rows: `select input.artifact_id, nullif(input.to_kind, '') as to_kind,
+			Rows: `select input.artifact_id, ''::text as kind, nullif(input.to_kind, '') as to_kind,
   nullif(input.to_id, '') as to_id
 from unnest(document_ids, document_to_kinds, document_to_ids)
   as input(artifact_id, to_kind, to_id)`,
@@ -210,6 +211,7 @@ from unnest(message_ids, message_to_kinds, message_to_ids)
 	return fmt.Sprintf(`create or replace function `+graphSourceLockSignature+` returns void
 language plpgsql volatile security definer
 set search_path = pg_catalog, public, pg_temp
+set plan_cache_mode = force_generic_plan
 as $graph_locks$
 %s
 $graph_locks$;

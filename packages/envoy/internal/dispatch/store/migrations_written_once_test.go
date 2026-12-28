@@ -13,11 +13,55 @@ import (
 // firstOfRequestRoles begins the migrations that put requests under row policies.
 const firstOfRequestRoles = "20261225163000"
 
+const (
+	keptFile            = "the release that made it keeps its file, and "
+	passesKeysFurther   = keptFile + "this form also passes keys on to tables that get theirs later"
+	answersByRepository = keptFile + "this form holds an event about a repository to the rule of that repository"
+	takesNoMark         = keptFile + "in this form an event about a repository passes no '*' on"
+)
+
 // writtenAgain names what a later migration writes again, with the reason why its first form stands until then.
 var writtenAgain = map[string]string{
-	"function dispatch_privacy_active": "the release that made it keeps its file, and the later form differs only for a value that no check allows yet",
-	"function dispatch_role_for_build": "the release that made it answers its own servers by the first form",
-	"function session_content_visible": "servers of the release before read a transcript by the first form until the tables behind the last one stand",
+	"function dispatch_privacy_active":                      "the release that made it keeps its file, and the later form differs only for a value that no check allows yet",
+	"function dispatch_role_for_build":                      "the release that made it answers its own servers by the first form",
+	"function session_content_visible":                      "servers of the release before read a transcript by the first form until the tables behind the last one stand",
+	"function agent_sessions_row_security_propagate":        passesKeysFurther,
+	"function artifact_versions_row_security_propagate":     keptFile + "in this form one version at a time passes its keys on below a file of a conversation",
+	"function artifacts_row_security_propagate":             passesKeysFurther,
+	"function asks_row_security_propagate":                  passesKeysFurther,
+	"function check_results_row_security_propagate":         passesKeysFurther,
+	"function comments_row_security_propagate":              passesKeysFurther,
+	"function components_row_security_propagate":            keptFile + "in this form a component that is stored again leaves alone what holds its keys already",
+	"function dispatch_approval_document_event_keys":        answersByRepository,
+	"function dispatch_artifact_deleted_event_keys":         answersByRepository,
+	"function dispatch_artifact_renamed_event_keys":         answersByRepository,
+	"function dispatch_artifact_version_event_keys":         answersByRepository,
+	"function dispatch_ask_event_keys":                      answersByRepository,
+	"function dispatch_ask_follower_event_keys":             answersByRepository,
+	"function dispatch_ask_state_event_keys":                answersByRepository,
+	"function dispatch_comment_created_event_keys":          answersByRepository,
+	"function dispatch_comment_state_event_keys":            answersByRepository,
+	"function dispatch_issue_blocker_event_keys":            answersByRepository,
+	"function dispatch_issue_inherited_values":              keptFile + "this form reads priorities by the policy that they get later",
+	"function dispatch_issue_parent_event_keys":             answersByRepository,
+	"function dispatch_lock_going_inputs":                   keptFile + "this form reads no table that its input does not name",
+	"function dispatch_message_state_event_keys":            answersByRepository,
+	"function dispatch_person_words_event_keys":             answersByRepository,
+	"function dispatch_session_failed_delivery_event_keys":  answersByRepository,
+	"function dispatch_session_last_event_keys":             answersByRepository,
+	"function dispatch_session_write_event_keys":            answersByRepository,
+	"function events_row_security_propagate":                keptFile + "in this form an event also passes the rule of its repository on",
+	"function events_row_security_stamp":                    keptFile + "in this form an event about a repository takes the rule of its row",
+	"function handoffs_row_security_propagate":              passesKeysFurther,
+	"function messages_row_security_propagate":              passesKeysFurther,
+	"function messages_row_security_stamp":                  keptFile + "in this form a message also takes the keys of its undelivered events",
+	"function outbox_role_copy_expiries_row_security_stamp": takesNoMark,
+	"function word_questions_row_security_stamp":            takesNoMark,
+	"function write_suggestions_row_security_stamp":         keptFile + "in this form a suggestion for a component takes no lock on it",
+	"trigger zz_row_security_propagate on components":       keptFile + "in this form a component passes its keys on at its insert alone",
+	"trigger zz_row_security_stamp on events":               keptFile + "in this form the rule of its repository stamps an event as well",
+	"trigger zz_row_security_stamp on messages":             keptFile + "in this form its undelivered events stamp a message as well",
+	"trigger zz_row_security_stamp_unfilled on events":      keptFile + "in this form an event without the rule of its repository is not filled",
 }
 
 var (

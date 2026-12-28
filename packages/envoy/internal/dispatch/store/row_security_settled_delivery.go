@@ -1,9 +1,6 @@
 package store
 
-import (
-	"fmt"
-	"io/fs"
-)
+import "fmt"
 
 const deliveryRowSecurity = "20261226065701_delivery_operational_row_security"
 
@@ -16,10 +13,6 @@ var deliveryPolicies = tableStage{
 // RowSecuritySettledDeliveryMigrations installs every settled delivery policy, including both server-only session-group
 // tables. A migration before them gives the views of the delivery records the rights of their reader.
 func RowSecuritySettledDeliveryMigrations(installed RowSecurityList) ([]RowSecurityMigration, error) {
-	return rowSecuritySettledDeliveryMigrations(migrationFiles, installed)
-}
-
-func rowSecuritySettledDeliveryMigrations(files fs.FS, installed RowSecurityList) ([]RowSecurityMigration, error) {
 	classes := beforeSessionTuples(installed)
 	var names []string
 	for _, name := range deliveryRowSecurityRelations {
@@ -38,11 +31,13 @@ func rowSecuritySettledDeliveryMigrations(files fs.FS, installed RowSecurityList
 	if err != nil {
 		return nil, err
 	}
-	stamps, err := stageStamps(files, "20261226065700", deliveryRowSecurity, "Delivery operations keep server-owned records behind their declared request boundaries.", statements.Stamps)
+	policies, err := classes.tableMigrations(deliveryPolicies, statements.Policies)
 	if err != nil {
 		return nil, err
 	}
-	stamps[len(stamps)-1].Up += deliveryMaintenanceFunctionsSQL + statements.Grants
-	policies, err := classes.tableMigrations(deliveryPolicies, statements.Policies)
-	return append(stamps, policies...), err
+	return append([]RowSecurityMigration{{
+		Name: deliveryRowSecurity,
+		Up: "-- Delivery operations keep server-owned records behind their declared request boundaries.\nset local lock_timeout = '500ms';\n" +
+			deliveryMaintenanceFunctionsSQL + statements.Grants,
+	}}, policies...), nil
 }

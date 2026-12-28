@@ -256,6 +256,16 @@ func (l RowSecurityList) withoutUnfilled(step propagationStep, on string) string
 	return "(" + on + ") and not (" + l.unfilledRow(step.table, row) + ")"
 }
 
+// holdsOtherKeys is true for a row t of the table whose stored keys differ from the expected ones.
+func (l RowSecurityList) holdsOtherKeys(name, expected string) string {
+	columns := l.KeyColumns(name)
+	stored, given := make([]string, len(columns)), make([]string, len(columns))
+	for index, column := range columns {
+		stored[index], given[index] = "t."+pgx.Identifier{column}.Sanitize(), "expected."+pgx.Identifier{"key_" + column}.Sanitize()
+	}
+	return "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(given, ", ") + ") from (" + expected + ") expected)"
+}
+
 func (l RowSecurityList) keysRead(parent string, step propagationStep) []string {
 	columns := l.KeyColumns(parent)
 	above, below := l[parent], l[step.table]
@@ -356,7 +366,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	// The rows below a parent whose keys never change need them at its insert alone.
 	passesUpdates := func(step propagationStep) bool { return step.above || l[parent].FixedKeys == "" }
 	var inserted, updated strings.Builder
-	if parent == "artifact_versions" {
+	if l[parent].ConversationFileLock {
 		inserted.WriteString(conversationFileLockSQL())
 	}
 	if l[parent].LeavesUnfilled {
@@ -388,6 +398,12 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 			switch {
 			case parent == "agent_sessions":
 				onInsert.on = l.withoutUnfilled(step, step.inserted)
+			case l[parent].StoredAgain:
+				expected, err := l.keysOfRow(step.table, false)
+				if err != nil {
+					return "", err
+				}
+				onInsert.on = "(" + step.inserted + ") and " + l.holdsOtherKeys(step.table, expected)
 			case l[parent].LeavesUnfilled && !step.above:
 				onInsert.on = "(" + step.inserted + ") and ('" + step.table + "' = any(started) or not (" + l.unfilledRow(step.table, "t") + "))"
 			}
@@ -415,13 +431,8 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		}
 	}
 	marks := ""
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	if sessionTuples || slices.ContainsFunc(steps, func(step propagationStep) bool { return !step.above }) {
-		marks = "  if " + l.firstKeys(parent) + " then\n    " + readStarted + "  end if;\n"
-=======
 	if sessionTuples || slices.ContainsFunc(steps, func(step propagationStep) bool { return !step.above && passesUpdates(step) }) {
-		marks = "  if " + l.firstKeys(parent) + " then\n    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n  end if;\n"
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
+		marks = "  if " + l.firstKeys(parent) + " then\n    " + readStarted + "  end if;\n"
 	}
 	declarations := ""
 	if sessionTuples {

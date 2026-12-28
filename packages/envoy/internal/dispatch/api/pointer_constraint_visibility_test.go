@@ -169,13 +169,15 @@ func TestConstraintPointerAdmissionRequiresCompletePlacement(t *testing.T) {
 	for _, open := range []bool{true, false} {
 		viewer := store.Viewer{Sees: []string{"CORE"}, Person: "alice", Session: "placement-session", Open: open}
 		ctx := store.WithOwnerRules(store.WithViewer(t.Context(), viewer), "POST /constraint-pointer", []store.OwnerRule{store.OwnerChecksConstraintPlacement})
-		ctx = withHeldViewer(ctx, model.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: open, Restricted: !open})
+		held := model.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: open, Restricted: !open}
+		ctx = withHeldViewer(ctx, held)
+		reader := model.Actor{Kind: "user", ID: "alice", Viewer: &held}
 		for name, id := range map[string]string{"hidden": hiddenConstraint, "author": authorConstraint, "gone": goneConstraint, "absent": uuid.NewString()} {
 			t.Run(fmt.Sprintf("open=%t/%s constraint", open, name), func(t *testing.T) {
 				calls := 0
 				q := constraintPlacementRead{Queryer: request.Pool, t: t, calls: &calls}
 				address := "dispatch://constraint/" + id
-				if _, _, err := pointerEnd(ctx, q, model.Actor{Kind: "user", ID: "alice"}, "CORE-1", graphstore.TupleConstrainedBy, address); err == nil || err.Error() != nodeNotFound("CORE-1", address).Error() {
+				if _, _, err := pointerEnd(ctx, q, reader, "CORE-1", graphstore.TupleConstrainedBy, address); err == nil || err.Error() != nodeNotFound("CORE-1", address).Error() {
 					t.Errorf("an unreadable constraint answers %v, want the missing-target refusal", err)
 				}
 				if calls != 0 {
@@ -194,7 +196,7 @@ func TestConstraintPointerAdmissionRequiresCompletePlacement(t *testing.T) {
 				q := constraintPlacementRead{Queryer: tx, t: t, calls: &calls}
 				id := ids[test.name]
 				address := "dispatch://constraint/" + id
-				node, end, err := pointerEnd(ctx, q, model.Actor{Kind: "user", ID: "alice"}, "CORE-1", graphstore.TupleConstrainedBy, address)
+				node, end, err := pointerEnd(ctx, q, reader, "CORE-1", graphstore.TupleConstrainedBy, address)
 				if test.want {
 					if err != nil || node.ID != id || end.id != id {
 						t.Fatalf("admit %s: node=%+v end=%+v error=%v", test.name, node, end, err)
@@ -211,7 +213,7 @@ func TestConstraintPointerAdmissionRequiresCompletePlacement(t *testing.T) {
 				}
 				mutatedCalls := 0
 				mutatedQ := constraintPlacementRead{Queryer: tx, t: t, calls: &mutatedCalls, projectedIssue: opposite}
-				mutatedNode, mutatedEnd, mutatedErr := pointerEnd(ctx, mutatedQ, model.Actor{Kind: "user", ID: "alice"}, "CORE-1", graphstore.TupleConstrainedBy, address)
+				mutatedNode, mutatedEnd, mutatedErr := pointerEnd(ctx, mutatedQ, reader, "CORE-1", graphstore.TupleConstrainedBy, address)
 				if test.want {
 					if mutatedErr != nil || mutatedNode.ID != id || mutatedEnd.id != id {
 						t.Fatalf("mutated projected issue key changed admission for %s: node=%+v end=%+v error=%v", test.name, mutatedNode, mutatedEnd, mutatedErr)
@@ -228,14 +230,14 @@ func TestConstraintPointerAdmissionRequiresCompletePlacement(t *testing.T) {
 					t.Fatalf("owner read widened later SQL: count=%d error=%v", hidden, err)
 				}
 				undeclared := store.WithOwnerRules(ctx, "POST /constraint-pointer", nil)
-				_, _, err = pointerEnd(undeclared, tx, model.Actor{Kind: "user", ID: "alice"}, "CORE-1", graphstore.TupleConstrainedBy, address)
+				_, _, err = pointerEnd(undeclared, tx, reader, "CORE-1", graphstore.TupleConstrainedBy, address)
 				if !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 					t.Errorf("readable node bypassed undeclared authority: %v", err)
 				}
 				assertSnapshotSettings(t, ctx, tx, "CORE", "alice", "placement-session", "", open)
 				if test.want {
 					q.fail = true
-					if _, _, err := pointerEnd(ctx, q, model.Actor{Kind: "user", ID: "alice"}, "CORE-1", graphstore.TupleConstrainedBy, address); err == nil || !store.ReadSQLState(err).Is("22012") {
+					if _, _, err := pointerEnd(ctx, q, reader, "CORE-1", graphstore.TupleConstrainedBy, address); err == nil || !store.ReadSQLState(err).Is("22012") {
 						t.Fatalf("canonical metadata failure became an unplaced constraint: %v", err)
 					}
 				}

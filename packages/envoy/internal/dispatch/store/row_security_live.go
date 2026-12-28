@@ -133,9 +133,7 @@ var (
 	}
 )
 
-const liveRowSecurity = "20261225225000_live_undelivered_source_protection"
-
-// RowSecurityLiveMigrations adds every source column before the stamps, and restates each policy that the sources change.
+// RowSecurityLiveMigrations adds every source column, and restates each policy that the sources change.
 func RowSecurityLiveMigrations() ([]RowSecurityMigration, error) {
 	return rowSecurityLiveMigrations(migrationFiles)
 }
@@ -174,15 +172,11 @@ func rowSecurityLiveMigrations(files fs.FS) ([]RowSecurityMigration, error) {
 	if err != nil {
 		return nil, err
 	}
-	stamps, err := stageStamps(files, "20261225224959", liveRowSecurity, "Undelivered role notices retain every copied source's project and owner protection.", statements.Stamps)
-	if err != nil {
-		return nil, err
-	}
 	policies, err := classes.tableMigrations(livePolicies, changed)
 	if err != nil {
 		return nil, err
 	}
-	migrations := slices.Concat(added, stamps, policies, []RowSecurityMigration{{
+	migrations := slices.Concat(added, policies, []RowSecurityMigration{{
 		Name: "20261225225141_live_reader_columns",
 		Up: "-- Named operator grants follow the policies that protect their rows.\nset local lock_timeout = '500ms';\n" + statements.Grants +
 			readerColumnGrantsSQL("    grant select (undelivered_role, undelivered_event_ids) on public.messages to dispatch_reader;\n") +

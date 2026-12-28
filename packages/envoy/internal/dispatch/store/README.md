@@ -429,16 +429,6 @@ So a table whose stamp cannot have its last form yet gets no stamp until then.
 No file of the row security names a table that marks a finished fill: another change drops those tables, and a database can run it first (`TestTheReleaseRunsWhereTheMarksOfFinishedFillsAreGone`).
 
 A full member reads each row that has no project, whoever owns it.
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-So a row whose item is not found does not fall to an owner: it takes a reserved target, `*` or `!`, that no project's key can be.
-`EveryProjectWhen` gives `*` to a link whose source is not found, and to an event that has no issue, document or project and whose type `ownerlessEventTypes` does not name.
-Such a row can name a hidden item, so once anything is private only a reader who sees every project reads it: `Viewer.EveryProject` puts `*` before the projects of that reader's settings.
-`NobodyWhen` gives `!` to a copy of an item's words, which can be from a message between other people: once anything is private, no request reads it.
-`Prepare` refuses a viewer whose own list names either target.
-A stored marker counts as not filled, so the row's next stamp and the key fill give it its real keys once the item exists.
-The insert of a document, a comment, a question or a message gives the item's keys to copies that came before it; the key fill does it for an issue.
-The server writes a link's source before the link, so `*` hides no link that is still being written.
-=======
 So a row whose item is not found does not fall to an owner: it takes a reserved target, `!` or `*`, that no project's key can be.
 `NobodyWhen` gives `!` to a row that holds words of its item, which can be from a message between other people: once anything is private, no request reads it.
 `EveryProjectWhen` gives `*` to a row that is only a link, and to an event that has no issue, document or project and whose type `ownerlessEventTypes` does not name.
@@ -447,7 +437,6 @@ In `refs`, `graph_tuples` and `priority_tuples` a condition names the kinds of r
 Once the item is there, its marker is a wrong key.
 The insert of a document, a comment, a question or a message gives its keys to copies that came before it.
 `issues` has no such trigger, because the server makes a copy of an issue from the stored issue; and no server writes a link before its source, so there the key fill or the next stamp of the row replaces the marker.
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 A table whose rows cannot miss their item, or may keep their owner without it, says why in `Unfound`; `refuseUnstatedSource` refuses an entry that says neither.
 
 `dispatch_privacy_active()` answers whether privacy is active: a project is not `public`, or some project's newest row of `project_privacy_preparations` is not `cancelled`.

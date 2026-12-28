@@ -536,6 +536,13 @@ func VisibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param s
 	return endPredicate(kinds, kindExpr, idExpr, byRefKey, param, visibleWhere)
 }
 
+// visibleLinkEnd is VisibleEnd of the to end of the link that alias names. The row policy shows a link of
+// store.PersonLinkKinds to whoever reads what it starts at, so such a link stands where the person's node is hidden.
+func visibleLinkEnd(alias, param string) string {
+	return `(` + store.PersonLinkSQL(alias+`.kind`, alias+`.to_kind`) + ` or ` +
+		VisibleEnd(AnyKind, alias+`.to_kind`, alias+`.to_id`, true, param) + `)`
+}
+
 // unreservedEnd is VisibleEnd without its test of the source's own row (unreservedWhere).
 func unreservedEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param string) string {
 	return endPredicate(kinds, kindExpr, idExpr, byRefKey, param, unreservedWhere)

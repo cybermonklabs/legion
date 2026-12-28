@@ -191,21 +191,6 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 	return nil
 }
 
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-=======
-func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
-	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
-	if err != nil {
-		return err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := tx.Exec(ctx, sql, args...); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 func execDiscoveryWriteAsOwner(ctx context.Context, pool *store.Pool, rule store.OwnerRule, sql string, args ...any) error {
 	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
 	if err != nil {

@@ -12,11 +12,20 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
+
+// readingAs is a person's request while some project is private: the context names the viewer to the row
+// policies, and the actor names it to the statements' own access rules.
+func readingAs(ctx context.Context, viewer store.Viewer) (context.Context, model.Actor) {
+	return store.WithViewer(ctx, viewer), model.Actor{Kind: "user", ID: viewer.Person, Viewer: &model.Viewer{
+		Person: viewer.Person, Open: viewer.Open, Restricted: !viewer.Open, AnyPrivate: true, Sees: viewer.Sees,
+	}}
+}
 
 func TestGraphReferenceVisibilityUsesCanonicalSourceAndRecordedGraphRows(t *testing.T) {
 	ctx := context.Background()
@@ -170,14 +179,13 @@ func TestGraphIssueParentRequiresItsOwnVisibility(t *testing.T) {
 		}
 	}
 	request := storetest.Request(t, database)
-	who := model.Actor{Kind: "user", ID: "alice"}
 	for _, open := range []bool{true, false} {
 		for _, seesParent := range []bool{false, true} {
 			projects := []string{"PCHILD"}
 			if seesParent {
 				projects = append(projects, "PHIDDEN")
 			}
-			read := store.WithViewer(ctx, store.Viewer{Person: "alice", Open: open, Sees: projects})
+			read, who := readingAs(ctx, store.Viewer{Person: "alice", Open: open, Sees: projects})
 			node, found, err := Node(read, request.Pool, who, "issue", "PCHILD-1", false)
 			if err != nil || !found || node.ID != "PCHILD-1" {
 				t.Fatalf("read visible child: open=%t seesParent=%t node=%+v found=%t error=%v", open, seesParent, node, found, err)
@@ -246,7 +254,8 @@ func TestWholeDocumentReferencesRequireVisibleCitingAskParts(t *testing.T) {
 		set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_project', '', true)`); err != nil {
 		t.Fatal(err)
 	}
-	edges, err := readEdgeRows(ctx, tx, hiddenAsk.Author, Query{
+	_, who := readingAs(ctx, store.Viewer{Person: hiddenAsk.Author.ID, Open: true, Sees: []string{"CORE"}})
+	edges, err := readEdgeRows(ctx, tx, who, Query{
 		Direction: "in", Kind: "artifact", ID: ref, Kinds: []string{"mentions"}, WholeDocuments: true,
 	})
 	if err != nil {
@@ -465,7 +474,7 @@ func TestAHiddenAgentIsReadAsOneThatNobodyHas(t *testing.T) {
 		{"a limited member", store.Viewer{Person: "bob", Sees: []string{"OPEN"}}, false, false},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
-			read, who := store.WithViewer(ctx, reader.viewer), model.Actor{Kind: "user", ID: "bob"}
+			read, who := readingAs(ctx, reader.viewer)
 			want := []string{shown}
 			if reader.sees {
 				want = []string{hidden, shown}
@@ -563,10 +572,9 @@ func TestAStandingNodeNamesNoIssueThatItsReaderMayNotSee(t *testing.T) {
 	}
 
 	request := storetest.Request(t, database)
-	who := model.Actor{Kind: "user", ID: "bob"}
 	check := func(t *testing.T, viewer store.Viewer, seesHidden, placementsReadable bool) {
 		t.Helper()
-		read := store.WithViewer(ctx, viewer)
+		read, who := readingAs(ctx, viewer)
 		for _, side := range sides {
 			nodes, err := Nodes(read, request.Pool, who, side.nodes)
 			if err != nil {
@@ -593,7 +601,7 @@ func TestAStandingNodeNamesNoIssueThatItsReaderMayNotSee(t *testing.T) {
 					t.Errorf("the %s of %s names %s=%t, want %t: %s", target.Kind, side.own, side.issue, named, seesHidden, answer)
 				}
 				var walked *string
-				if err := request.Pool.QueryRow(read, `select `+StandingIssueSQL("$1::text", "$2::text"), StoredKindOf(target.Kind), target.ID).Scan(&walked); err != nil {
+				if err := request.Pool.QueryRow(read, `select `+StandingIssueSQL("$1::text", "$2::text", "$3"), StoredKindOf(target.Kind), target.ID, access.VisibilityArgument(*who.Viewer)).Scan(&walked); err != nil {
 					t.Fatal(err)
 				}
 				if got := walked != nil && *walked == side.issue; got != (seesHidden || placementsReadable) {

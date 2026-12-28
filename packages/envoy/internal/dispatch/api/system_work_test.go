@@ -175,7 +175,7 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(ctx)
 			done := make(chan struct{})
-			go func() { defer close(done); RunIssueAskRepair(ctx, f.deps, leases, time.Minute) }()
+			go func() { defer close(done); RunIssueAskRepair(ctx, f.deps, leases, time.Minute, 0) }()
 			testwait.Eventually(t, "the repair to withdraw the ask of the closed issue", func() bool {
 				return readBlockAsk(t, f.handler, ask).State == "resolved"
 			})

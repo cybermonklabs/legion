@@ -207,7 +207,7 @@ with pending_rows as materialized (
 		join pg_proc p on p.oid = to_regprocedure(kept.signature)
 		union all
 		select concat_ws(' ', 'definition', p.proname, p.oid, p.xmin, md5(pg_get_functiondef(p.oid)))
-		from unnest(array['block_pointer_targets(text, text)', 'block_ref_listed(text[], text)', 'user_threads_login(text)', 'dispatch_graph_node_recorded(text, text)', 'dispatch_privacy_active()', 'dispatch_viewer_open()', 'dispatch_viewer_parties()', 'dispatch_viewer_person()', 'dispatch_viewer_projects()', 'dispatch_viewer_sees_every_project()']) as kept(signature)
+		from unnest(array['block_pointer_targets(text, text)', 'block_ref_listed(text[], text)', 'user_threads_login(text)', 'dispatch_graph_node_recorded(text, text)', 'dispatch_privacy_active()', 'dispatch_viewer_open()', 'dispatch_viewer_projects()', 'dispatch_viewer_sees_every_project()']) as kept(signature)
 		join pg_proc p on p.oid = to_regprocedure(kept.signature)
 		union all
 		select concat_ws(' ', 'epoch', epochs.epoch) from backlink_count_epochs epochs

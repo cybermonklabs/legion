@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 )
 
 func (s *server) redactHiddenActors(ctx context.Context, encoded []byte, kept ...string) ([]byte, bool, error) {
@@ -135,32 +136,7 @@ func (w *actorAnswer) finish() {
 	if w.held == nil {
 		return
 	}
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	ctx := withAnswerViewer(w.request.Context())
-	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried && !lazy.read.Load() &&
-		w.server.deps.System != nil && (contracts.MayNameDispatchSession(w.held.Bytes()) || len(namedPosts(w.held.Bytes())) > 0 || namesPlacedAgents(ctx, w.status)) {
-		_, _ = w.server.requestViewer(ctx)
-	}
-	redacted, changed, err := w.server.hidePlacedAgents(ctx, w.request, w.status, w.held.Bytes())
-	if err == nil {
-		var hidden bool
-		redacted, hidden, err = w.server.redactHiddenActors(ctx, redacted, agentsNamedBy(w.request)...)
-		changed = changed || hidden
-	}
-	if err != nil && w.status >= http.StatusBadRequest && !namesPlacedAgents(ctx, w.status) {
-		var agents contracts.DispatchAgents
-		if agents, err = contracts.FindDispatchAgents(w.held.Bytes()); err == nil {
-			redacted, changed = agents.Hide(namesAgent)
-		}
-	}
-	if err == nil {
-		var blanked bool
-		redacted, blanked, err = w.server.hideNamedPosts(ctx, redacted)
-		changed = changed || blanked
-	}
-=======
-	redacted, changed, err := w.server.hideNamed(withAnswerViewer(w.request.Context()), w.status, w.held.Bytes())
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
+	redacted, changed, err := w.server.hideNamed(w.request, w.status, w.held.Bytes())
 	header := w.Header()
 	switch {
 	case err != nil:
@@ -186,12 +162,19 @@ func (w *actorAnswer) finish() {
 	w.held = nil
 }
 
-func (s *server) hideNamed(ctx context.Context, status int, encoded []byte) ([]byte, bool, error) {
-	if !contracts.MayNameDispatchSession(encoded) && len(namedPosts(encoded)) == 0 {
+func (s *server) hideNamed(r *http.Request, status int, encoded []byte) ([]byte, bool, error) {
+	ctx := withAnswerViewer(r.Context())
+	placed := namesPlacedAgents(ctx, status)
+	if !placed && !contracts.MayNameDispatchSession(encoded) && len(namedPosts(encoded)) == 0 {
 		return encoded, false, nil
 	}
-	redacted, changed, err := s.redactHiddenActors(ctx, encoded)
-	if err != nil && status >= http.StatusBadRequest {
+	redacted, changed, err := s.hidePlacedAgents(ctx, r, status, encoded)
+	if err == nil {
+		var hidden bool
+		redacted, hidden, err = s.redactHiddenActors(ctx, redacted, agentsNamedBy(r)...)
+		changed = changed || hidden
+	}
+	if err != nil && status >= http.StatusBadRequest && !placed {
 		var agents contracts.DispatchAgents
 		if agents, err = contracts.FindDispatchAgents(encoded); err == nil {
 			redacted, changed = agents.Hide(namesAgent)
@@ -243,7 +226,7 @@ func (s *server) bodyNotModified(w http.ResponseWriter, r *http.Request, etag st
 	if answer == nil {
 		return answerNotModified(w, r, etag)
 	}
-	if viewer, err := s.requestViewer(withAnswerViewer(r.Context())); err == nil && viewerSeesEveryRow(viewer) {
+	if viewer, err := s.requestViewer(withAnswerViewer(r.Context())); err == nil && access.SeesEveryRow(viewer) {
 		return answerNotModified(w, r, etag)
 	}
 	answer.tagsBody = true

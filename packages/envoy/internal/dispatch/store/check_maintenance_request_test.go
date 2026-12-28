@@ -278,7 +278,7 @@ func TestCheckMaintenanceDoesNotGrantDirectRequestWorkAccess(t *testing.T) {
 func TestCheckMaintenanceRollbackKeepsTheAccessBeforeIt(t *testing.T) {
 	t.Parallel()
 	const (
-		ownerTriggers = 20261225191959
+		ownerTriggers = 20261225191957
 		maintenance   = 20261226000600
 		workflow      = "merge_window_workflow_rows()"
 	)

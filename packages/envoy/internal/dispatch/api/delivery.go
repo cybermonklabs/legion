@@ -247,7 +247,7 @@ func (s *server) readDeliveryRowsOn(ctx context.Context, pool store.Queryer, set
 	}
 	if withMeasures {
 		independent = append(independent, func(ctx context.Context) (err error) {
-			pop.unownedP0, err = delivery.ListUnownedP0(ctx, pool, "")
+			pop.unownedP0, err = delivery.ListUnownedP0(ctx, pool, "", viewerHidesRows(ctx))
 			return err
 		})
 	}

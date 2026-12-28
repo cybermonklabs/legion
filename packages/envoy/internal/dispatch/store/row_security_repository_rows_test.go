@@ -15,8 +15,6 @@ import (
 )
 
 const (
-	repositoryRowsVersion = 20261227134700
-
 	wordsNamingNothing = `attribution_title_keys = '{}', attribution_cited_issues = '{}', attribution_branch_keys = '{}', attribution_commit_keys = '{}',
 		attribution_body_trailer_keys = '{}', attribution_commit_trailer_keys = '{}', attribution_title_only_keys = '{}',
 		attribution_head_repo = repo, attribution_inputs_stale = false`
@@ -357,7 +355,7 @@ func TestABatchWithOneHiddenPullRequestIsRefusedWhole(t *testing.T) {
 			requireRepositoryRows(t, database, limitedMember, "as stored", "", query)
 			requireRepositoryRows(t, database, openMember, "as stored", "", query, every...)
 			requireRepositoryRows(t, database, noReader, "as stored", "", query)
-			anyMember := repositoryPolicyWith(t, batch.table, requestRowViewer, func(predicate string) string { return strings.Replace(predicate, " <@ ", " && ", 1) })
+			anyMember := repositoryPolicyWith(t, batch.table, requestRowViewer, func(predicate string) string { return strings.Replace(predicate, " ?& ", " ?| ", 1) })
 			requireRepositoryRows(t, database, openOutsider, "where one readable pull request is enough", anyMember, query, every...)
 		})
 	}
@@ -533,12 +531,13 @@ func TestTheRepositoryListsAnswerTheRequestRoleAlone(t *testing.T) {
 	for _, name := range viewerRepositoryLists {
 		var held string
 		if err := database.Pool.QueryRow(t.Context(), `select concat_ws(' ', prosecdef, provolatile, proparallel, proconfig,
-				has_function_privilege('dispatch_app', oid, 'EXECUTE'), has_function_privilege('dispatch_reader', oid, 'EXECUTE'),
-				has_function_privilege('dispatch_row_limited', oid, 'EXECUTE'), has_function_privilege('public'::name, oid, 'EXECUTE'))
+				has_function_privilege('dispatch_app', oid, 'EXECUTE'),
+				exists (select from aclexplode(coalesce(proacl, acldefault('f', proowner))) held
+					where held.grantee not in (proowner, 'dispatch_app'::regrole::oid, 'dispatch_open'::regrole::oid)))
 			from pg_proc where oid = ('public.' || $1 || '()')::regprocedure`, name).Scan(&held); err != nil {
 			t.Fatal(err)
 		}
-		if want := `t s s {"search_path=pg_catalog, public, pg_temp"} t f f f`; held != want {
+		if want := `t s s {"search_path=pg_catalog, public, pg_temp"} t f`; held != want {
 			t.Errorf("%s is %q, want %q", name, held, want)
 		}
 	}
@@ -883,5 +882,29 @@ func TestAChangedPullRequestSearchesForItsRowsOfALongHistory(t *testing.T) {
 	changeRow(t, database, `drop index deploys_commit`)
 	if found := problems(); len(found) != 1 || len(found["deploys"]) == 0 {
 		t.Errorf("without the index of its commits, the check finds %v, want deploys alone", found)
+	}
+}
+
+func TestAStampLeavesTheVersionOfAWindowCheck(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for _, table := range []string{"pull_request_window_checks", "pull_request_event_window_checks"} {
+		changeRow(t, database, `insert into `+table+` (repo, number, head_sha, settlement, failed_checks) values ('acme/widgets', 1, 'shared', '{}', '{}')`)
+		version := func() (version int64) {
+			t.Helper()
+			if err := database.Pool.QueryRow(t.Context(), `select version from `+table).Scan(&version); err != nil {
+				t.Fatal(err)
+			}
+			return version
+		}
+		inserted := version()
+		changeRow(t, database, `update `+table+unfillRepositoryKeys)
+		if held := version(); held != inserted {
+			t.Errorf("a stamp of %s moves the version of its checks from %d to %d", table, inserted, held)
+		}
+		changeRow(t, database, `update `+table+` set failed_checks = '{lint}'`)
+		if held := version(); held <= inserted {
+			t.Errorf("other checks of %s keep the version %d", table, held)
+		}
 	}
 }

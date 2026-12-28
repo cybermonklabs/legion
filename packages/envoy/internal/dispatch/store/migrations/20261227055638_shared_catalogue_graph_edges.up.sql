@@ -2,6 +2,19 @@
 -- exist stays listed to them. Every login reads the view, and PostgreSQL checks EXECUTE on each function that its plan
 -- names, so the view asks through a function that every login may call.
 set local lock_timeout = '3s';
+create function public.dispatch_viewer_graph_node_recorded(p_kind text, p_id text) returns boolean
+language plpgsql stable parallel safe security invoker
+set search_path = pg_catalog, public, pg_temp
+as $$
+begin
+  if current_user <> 'dispatch_app' then
+    return false;
+  end if;
+  return public.dispatch_graph_node_recorded(p_kind, p_id);
+end
+$$;
+grant execute on function public.dispatch_viewer_graph_node_recorded(text, text) to public;
+
 create function public.dispatch_viewer_reads_every_project() returns boolean
 language plpgsql stable parallel safe security invoker
 set search_path = pg_catalog, public, pg_temp
@@ -372,7 +385,9 @@ where
       join message_blocks source_row on source_row.node_id = source_key.key
       join messages source_parent on source_parent.id = source_row.message_id offset 0)
     else true end)
-  and (current_user <> 'dispatch_app' or coalesce((select true from (
+  and (current_user <> 'dispatch_app'
+    or g.to_kind = 'person' and g.kind in ('alias_of', 'answered_by', 'authored_by', 'decided_by', 'kept_by', 'removed_by')
+    or coalesce((select true from (
     select (case g.to_kind when 'lens_block' then 'block' else g.to_kind end) as kind, g.to_id as id offset 0
   ) endpoint_key join graph_nodes endpoint on endpoint.kind = endpoint_key.kind and endpoint.id = endpoint_key.id),
       ((select public.dispatch_viewer_reads_every_project())

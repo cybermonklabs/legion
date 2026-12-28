@@ -61,11 +61,8 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	config.MaxConns = size
 	config.MinConns = min(config.MinConns, size)
 	config.MinIdleConns = min(config.MinIdleConns, size)
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 	notesItemClaimMarks(config.ConnConfig)
-=======
 	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "standard_conforming_strings", "on")
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	if form == asRequestRole {
 		pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "role", RequestRole)
 		previousAfterConnect := config.AfterConnect
@@ -91,19 +88,15 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 			}
 		}
 	}
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
 	itemClaims, err := itemClaimMarksInstalled(ctx, system)
 	if err != nil {
 		opened.Close()
 		return nil, err
 	}
-	request := &Pool{pool: opened, sizes: system.sizes, request: &requestPart{system: system, form: form, itemClaims: itemClaims, observe: observeRequestStatement}}
-=======
 	request := (&Pool{
 		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
-		request: &requestPart{system: system, form: form, observe: observeRequestStatement},
+		request: &requestPart{system: system, form: form, itemClaims: itemClaims, observe: observeRequestStatement},
 	}).under(system.decorators)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	if err := system.adopt(request); err != nil {
 		opened.Close()
 		return nil, err
@@ -418,10 +411,6 @@ func (r *viewedRows) finish() {
 	}
 	r.ended = true
 	r.Rows.Close()
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	r.release()
-=======
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	r.err = r.end(r.Rows.Err())
 }
 func (r *viewedRows) Close() { r.finish() }

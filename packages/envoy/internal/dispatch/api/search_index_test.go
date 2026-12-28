@@ -1427,6 +1427,31 @@ func growWithTheData(t *testing.T, fixture documentSearchFixture) {
 			from artifacts a cross join generate_series(1, 5) n
 			where a.project_key = $1 and a.slug like 'sheet-%'
 		`},
+		{"their handoffs", `
+			insert into handoffs (issue_key, phase, version, body, author)
+			select $1 || '-' || (n + 1), 'plan', 1, 'Routine handoff ' || n, '{"kind":"user","id":"alice"}'
+			from generate_series(1, 200) n
+		`},
+		{"their check results", `
+			insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
+				role, commit_sha, verdict, actor)
+			select $1 || '-' || (n + 1), $1 || '-' || (n + 1), a.id, 'block-1', 1, repeat('0', 64),
+				'tester', repeat('0', 40), 'pass', '{"kind":"user","id":"alice"}'
+			from (select id from artifacts where project_key = $1 and slug like 'sheet-%' order by id limit 1) a
+			cross join generate_series(1, 200) n
+		`},
+		{"the project's components", `
+			with source as (
+				insert into architecture_sources (project_key, id, repo, branch, installation_id, created_by)
+				values ($1, 1, 'acme/survey', 'main', 1, '{"kind":"system","id":"test"}')
+				returning project_key, id
+			), snapshot as (
+				insert into architecture_snapshots (project_key, commit, files) values ($1, 'c1', '{}') returning id
+			)
+			insert into components (project_key, id, title, prose, snapshot_id, source_id)
+			select source.project_key, 'survey-' || n, 'Routine component ' || n, '', snapshot.id, source.id
+			from source cross join snapshot cross join generate_series(1, 200) n
+		`},
 	} {
 		if _, err := fixture.database.Pool.Exec(ctx, bulk.statement, fixture.project); err != nil {
 			t.Fatalf("seed %s: %v", bulk.what, err)

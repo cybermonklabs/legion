@@ -467,9 +467,12 @@ var (
 			listed = `create temp table listed on commit drop as select repo, number from public.pull_request_items`
 			asked  = `grant select on listed to dispatch_app`
 		)
+		// The harness plants marks by their ids from 1 on and leaves the sequence behind them, so these take ids below 0.
+		const marked = `insert into public.pull_request_item_claim_marks (id, repo, number) overriding system value
+			select -row_number() over (), repo, number from listed`
 		return []OwnerFunctionCall{
 			{Setup: []string{catalogueHushUnseen, listed, asked}, SQL: admission},
-			{Setup: []string{catalogueHushUnseen, listed, asked, `insert into public.pull_request_item_claim_marks (repo, number) select repo, number from listed`}, SQL: admission},
+			{Setup: []string{catalogueHushUnseen, listed, asked, marked}, SQL: admission},
 			{Setup: []string{catalogueHushUnseen, `create temp table listed on commit drop as select distinct repo, 999999 as number from public.deploys`, asked}, SQL: admission},
 		}
 	}

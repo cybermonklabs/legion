@@ -1292,9 +1292,13 @@ func checkOwnerlessRecordVisibility[T any](t *testing.T, kind string, write func
 	}
 }
 
-func TestALimitedMembersSocketSkipsTheRecordsItMayNotRead(t *testing.T) {
+// TestALimitedMembersEventsLeaveOutTheRecordsItMayNotRead: a limited member is sent the records of the project it sees and
+// none of the private one, live, resumed and in both lists. A record on an issue that it sees comes though its writer is an
+// agent of no project, and that agent goes out as the hidden one. Control: let hidesActorOf ask no agent's standing, and
+// each of the four names it.
+func TestALimitedMembersEventsLeaveOutTheRecordsItMayNotRead(t *testing.T) {
 	t.Parallel()
-	const limited = "limited-record-reader@example.com"
+	const limited, unplaced = "limited-record-reader@example.com", "a-daemon-of-no-project"
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context(), relay: true})
 	private := rig.issue(t, privateTestProject, "A private run", nil)
 	public := rig.issue(t, brokerTestProject, "A run the limited member sees", nil)
@@ -1315,7 +1319,7 @@ func TestALimitedMembersSocketSkipsTheRecordsItMayNotRead(t *testing.T) {
 	var projectless model.Event
 	accessWrite(t, rig.database, "append a record whose writer names no project", func(tx pgx.Tx) (err error) {
 		projectless, err = rig.deps.Events.Append(t.Context(), tx, model.Event{
-			Type: model.StepRecordedEventType, Actor: model.Actor{Kind: "session", ID: "a-daemon-of-no-project"},
+			Type: model.StepRecordedEventType, Actor: model.Actor{Kind: "session", ID: unplaced},
 			Payload: model.StepRecordedEventPayload{
 				StepRecord: model.StepRecord{ID: uuid.NewString(), Issue: public, Task: "default", Step: 1, Kind: "step", Role: "implementer"},
 				Changed:    []string{"issue", "role"},
@@ -1323,43 +1327,76 @@ func TestALimitedMembersSocketSkipsTheRecordsItMayNotRead(t *testing.T) {
 		})
 		return err
 	})
-	withheld := []int64{hiddenStep.ID, hiddenPlan.ID, projectless.ID}
+	withheld := []int64{hiddenStep.ID, hiddenPlan.ID}
 	readable := writeSignedSightStep(t, rig, brokerTestProject, public)
 	next := rig.issue(t, brokerTestProject, "The event after the records", nil)
+	isNext := func(row model.Event) bool {
+		return row.Type == "issue.created" && row.IssueKey != nil && *row.IssueKey == next
+	}
 
-	check := func(t *testing.T, client *socketClient) {
+	check := func(t *testing.T, rows []model.Event) {
 		t.Helper()
-		served := false
-		for range 64 {
-			frame, event := nextEvent(t, client, "events")
-			if slices.Contains(withheld, event.ID) {
-				t.Errorf("the limited member received the withheld %s event %d: %s", event.Type, event.ID, event.Payload)
-			}
-			if event.ID == readable.ID {
-				var row model.Event
-				if err := json.Unmarshal(frame.Event, &row); err != nil {
-					t.Fatal(err)
-				}
+		served := map[int64]bool{}
+		for _, row := range rows {
+			served[row.ID] = true
+			switch encoded, err := json.Marshal(row); {
+			case err != nil:
+				t.Fatal(err)
+			case strings.Contains(string(encoded), unplaced):
+				t.Errorf("the limited member is told the agent of no project: %s", encoded)
+			case slices.Contains(withheld, row.ID):
+				t.Errorf("the limited member received the withheld %s event %d: %s", row.Type, row.ID, encoded)
+			case row.ID == projectless.ID && (row.Actor.Kind != "system" || row.Actor.ID != contracts.DispatchHiddenWorkflowActorID):
+				t.Errorf("the record of an agent of no project came from %+v, want the hidden agent", row.Actor)
+			case row.ID == readable.ID:
 				checkOriginalRecord(t, row, readable)
-				served = true
-			}
-			if event.Type == "issue.created" && event.IssueKey != nil && *event.IssueKey == next {
-				if !served {
-					t.Errorf("the limited member did not receive record %d of the project it sees", readable.ID)
-				}
-				return
 			}
 		}
-		t.Fatal("the event after the records did not reach the limited member")
+		for _, id := range []int64{projectless.ID, readable.ID} {
+			if !served[id] {
+				t.Errorf("the limited member did not receive record %d of an issue that it sees", id)
+			}
+		}
 	}
-	t.Run("live", func(t *testing.T) { check(t, live) })
+	readSocket := func(t *testing.T, client *socketClient) []model.Event {
+		t.Helper()
+		var rows []model.Event
+		for range 64 {
+			frame, _ := nextEvent(t, client, "events")
+			var row model.Event
+			if err := json.Unmarshal(frame.Event, &row); err != nil {
+				t.Fatal(err)
+			}
+			if isNext(row) {
+				return rows
+			}
+			rows = append(rows, row)
+		}
+		t.Fatal("the event after the records did not reach the limited member")
+		return nil
+	}
+	t.Run("live", func(t *testing.T) { check(t, readSocket(t, live)) })
 	t.Run("resumed", func(t *testing.T) {
 		client := dial(t)
 		if start := subscribeEventsStart(t, client, "events", &since); !start.ReplayComplete {
 			t.Fatalf("the resumed read did not replay committed positions: %+v", start)
 		}
-		check(t, client)
+		check(t, readSocket(t, client))
 	})
+	for _, route := range []string{"/api/v1/events/log", "/api/v2/events"} {
+		t.Run(route, func(t *testing.T) {
+			check(t, awaitHorizonRead(t, rig.database, route, func() []model.Event {
+				path := fmt.Sprintf("%s?after=%d&limit=100", route, since)
+				response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, limited)
+				requireTaken(t, path, response, http.StatusOK)
+				if strings.HasPrefix(route, "/api/v1/") {
+					return decodeBody[[]model.Event](t, response)
+				}
+				return decodeBody[logPage[model.Event]](t, response).Items
+			}, func(rows []model.Event) bool { return slices.ContainsFunc(rows, isNext) },
+				func(rows []model.Event) string { return fmt.Sprintf("%d rows", len(rows)) }))
+		})
+	}
 	t.Run("control, no row read as a changed log", func(t *testing.T) {
 		delivery := socketEventDelivery{
 			server: rig.served, ctx: withRequestViewer(rig.served.requestContext(t.Context()), model.BrowserActor(limited)),

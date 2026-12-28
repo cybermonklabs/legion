@@ -4484,12 +4484,13 @@ type ArtifactReferences struct {
 // and tuple store holds for it (graphstore.NodeStates; graphstore.VisibilityProject or
 // VisibilityAuthor), which are live and project for a node the store holds no row of. A node
 // reserved for its author reaches that author alone, so only its author reads Visibility author.
-// Every answer of this build carries both, but a server of the release before answers the same
-// reads without them during a roll, so the OpenAPI document marks them optional (`omitempty`,
-// which drops neither from a node of this build, every node holding both) and a reader takes a
-// node that carries neither as live and project.
-// A fact Dispatch never recorded is empty: MadeBy and ChangedBy are then `[]`, never null, and
-// MadeAt, ChangedAt, Parent and ParentVersion null; State and Visibility always hold a value.
+// A person that a link names (store.PersonLinkKinds) to a reader who does not see that person's node
+// carries Kind and ID alone, so neither State nor Visibility. Every other node of this build carries
+// both, but a server of the release before answers the same reads without them during a roll. The
+// OpenAPI document therefore marks them optional (`omitempty`), and a reader takes a node that
+// carries neither as live and project.
+// A fact that Dispatch never recorded, or that the reader does not see, is empty: MadeBy and
+// ChangedBy are then `[]`, never null, and MadeAt, ChangedAt, Parent and ParentVersion null.
 //
 // A block node (kind `block`, id `<document ref_key>#<block id>`) also carries BlockID, its
 // document's reference as Document, and ChangedVersion, the document version in which its text

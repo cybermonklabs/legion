@@ -421,7 +421,7 @@ func TestGoingIssueLookupRetainsPriorityAtTheHistoricalCut(t *testing.T) {
 				viewer := model.Viewer{Open: true, AnyPrivate: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}
 				backend := &planBackend{
 					server: rig.served, q: q, viewer: viewer, visibility: access.VisibilityArgument(viewer),
-					issues: make(map[string]model.Issue), inherits: !viewerSeesEveryRow(viewer),
+					issues: make(map[string]model.Issue), inherits: !access.SeesEveryRow(viewer),
 				}
 				raw, err := backend.read(ctx, "issue", read.key)
 				if read.key == root {
@@ -459,7 +459,7 @@ func TestGoingIssueLookupRetainsPriorityAtTheHistoricalCut(t *testing.T) {
 		viewer := model.Viewer{Open: true, AnyPrivate: true, Person: brokerTestPerson, Sees: []string{brokerTestProject}}
 		backend := &planBackend{
 			server: rig.served, q: tx, viewer: viewer, visibility: access.VisibilityArgument(viewer),
-			issues: make(map[string]model.Issue), inherits: !viewerSeesEveryRow(viewer),
+			issues: make(map[string]model.Issue), inherits: !access.SeesEveryRow(viewer),
 		}
 		issue, err := backend.issue(ctx, child)
 		if err != nil || issue.Title != title {

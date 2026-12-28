@@ -31,11 +31,7 @@ func NewMergeBotTeller(deps Deps) *MergeBotTeller {
 }
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	ctx = withHeldViewer(ctx, *model.ServerViewer)
-=======
 	ctx = asServer(ctx)
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
 	s := t.s
 	tx, err := s.begin(ctx)
 	if err != nil {

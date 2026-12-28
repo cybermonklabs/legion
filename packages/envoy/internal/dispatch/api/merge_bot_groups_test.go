@@ -23,6 +23,8 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 	seedPeople(t, database, "alice", "bob")
 	createTestProject(t, handler, "PRIV")
 	seedExec(t, database, "PRIV made private", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
+	createTestProject(t, handler, "OPEN")
+	seedExec(t, database, "a visible project that holds the repository", `update projects set default_repo = 'cybermonklabs/legion' where key = 'OPEN'`)
 	seedRelationshipHead(t, database, "cybermonklabs/legion", 7, "head-7", "PRIV-7")
 	seedRelationshipHead(t, database, "cybermonklabs/legion", 10, "head-10", "PRIV-7")
 	seedReadPullRequest(t, database, "cybermonklabs/legion", 11, "head-11")

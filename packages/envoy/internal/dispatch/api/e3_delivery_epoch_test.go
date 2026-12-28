@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -248,6 +249,132 @@ func TestASharedDeliveryViewSplitsWhenAProjectTurnsPrivate(t *testing.T) {
 	hub.passQuiet(t)
 	for held = opened[alice].Body; !strings.Contains(string(held), renamed); {
 		held = applyLiveDelta(t, deliveryLiveTimeline, held, nextTimelineDelta(t, clients[alice], "timeline"))
+	}
+}
+
+// TestASharedDeliveryViewIsNotSentPastAnAccessChangeThatNoNoticeTold: two people share a view while every project is
+// public. VAULT turns private under Alice, no notice comes, and the next read of the view is made for her. Bob's page
+// shows nothing but what he may see, and hers shows VAULT's pull request. Control: let missedAccessChange answer false,
+// and Bob is sent what was read for Alice.
+func TestASharedDeliveryViewIsNotSentPastAnAccessChangeThatNoNoticeTold(t *testing.T) {
+	t.Parallel()
+	noon := noonToday()
+	for _, item := range deploymentDeliveryViews(noon) {
+		t.Run(item.sub, func(t *testing.T) {
+			t.Parallel()
+			sharedViewPastASilentChange(t, noon, item)
+		})
+	}
+}
+
+func sharedViewPastASilentChange(t *testing.T, noon time.Time, item namedLiveView) {
+	const alice, bob = "alice", "bob@example.com"
+	database := storetest.Open(t)
+	seedPeople(t, database, alice, bob)
+	clock := clocktest.New(noon)
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, clock: clock, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	hub := rig.hubOnClock(clock)
+	pause := pauseNotes(hub.hub)
+	open, vault := createPlainIssue(t, rig.handler, "OPEN"), createPlainIssue(t, rig.handler, "VAULT")
+	// VAULT's pull request names the repository, which closes it to Bob unless a project that he sees opens it.
+	seedExec(t, database, "let OPEN open the repository", `update projects set default_repo = 'acme/widgets' where key = 'OPEN'`)
+	seedHubSettings(t, database)
+	merge := func(number int, issue string) {
+		t.Helper()
+		pr := hubPR(number, noon.Add(-time.Duration(number)*time.Hour))
+		pr.IssueKey = &issue
+		upsertReadPR(t, database, pr)
+	}
+	merge(2, open)
+
+	clients, held := map[string]*socketClient{}, map[string]json.RawMessage{}
+	subscribe := func(login string) (*socketClient, json.RawMessage) {
+		t.Helper()
+		client := rig.dialBuild(t, "dev", asUser(login))
+		client.send(t, deliverySubscribe(item.sub, item.view))
+		return client, client.snapshot(t, item.sub).Body
+	}
+	for _, login := range []string{alice, bob} {
+		clients[login], held[login] = subscribe(login)
+		hub.settleConnected(t)
+		hub.settlePastQuiet(t)
+	}
+	// shown answers each body that login's page has shown since it was last asked.
+	shown := func(login string) []json.RawMessage {
+		t.Helper()
+		clients[login].send(t, LiveUnsubscribe{Type: "unsubscribe"})
+		var bodies []json.RawMessage
+		for {
+			switch frame := clients[login].next(t, login+"'s frames before the marker").(type) {
+			case LiveError:
+				if frame.Sub != "" {
+					t.Fatalf("%s's page was refused: %+v", login, frame)
+				}
+				return bodies
+			case DeliveryLiveFreshness:
+				continue
+			case DeliveryLiveSnapshot:
+				held[login] = frame.Body
+			case DeliveryLiveDelta:
+				held[login] = applyLiveDelta(t, item.view.Kind, held[login], frame)
+			default:
+				t.Fatalf("%s got %+v", login, frame)
+			}
+			bodies = append(bodies, held[login])
+		}
+	}
+
+	// The hub reads a shared view for any of its pages, so public changes go on until a read is Alice's.
+	var point *pausePoint
+	for number := 3; ; number++ {
+		point = pause.at(recomputeBegin(deliveryCauseChange))
+		testcleanup.Add(t, point.proceed)
+		merge(number, open)
+		hub.passQuiet(t)
+		point.wait(t, "that the shared view's read begins")
+		hub.hub.mu.Lock()
+		views, reader := len(hub.hub.generation.views), ""
+		for _, view := range hub.hub.generation.views {
+			reader = view.spec.reader.ID
+		}
+		hub.hub.mu.Unlock()
+		if views != 1 {
+			t.Fatalf("the two pages hold %d views, want one that they share", views)
+		}
+		if reader == alice {
+			break
+		}
+		point.proceed()
+		hub.settle(t)
+	}
+	shown(alice)
+	shown(bob)
+	epoch := rig.served.socketAccess.Epoch()
+	makeMessageProjectPrivate(t, rig.served.deps)
+	merge(1, vault)
+	if epochEnded(epoch) {
+		t.Fatal("a notice told that VAULT turned private, so the read does not show what happens without one")
+	}
+	point.proceed()
+	hub.settlePastQuiet(t)
+
+	compared := func(body json.RawMessage) map[string]any {
+		t.Helper()
+		return liveComparable(t, mustEncodeLive(t, item.view.Kind, body))
+	}
+	bobs, alices := shown(bob), shown(alice)
+	rig.served.socketAccess.Invalidate()
+	_, fresh := subscribe(bob)
+	mayShow := compared(fresh)
+	for _, body := range bobs {
+		if got := compared(body); !reflect.DeepEqual(got, mayShow) {
+			t.Errorf("Bob's page showed %v, want what he may see: %v", got, mayShow)
+		}
+	}
+	if len(alices) == 0 || reflect.DeepEqual(compared(alices[len(alices)-1]), mayShow) {
+		t.Errorf("Alice's page was sent %d bodies, want the last to show VAULT's pull request, which Bob may not see", len(alices))
 	}
 }
 

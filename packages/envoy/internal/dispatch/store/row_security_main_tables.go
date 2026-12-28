@@ -10,7 +10,7 @@ var repositoryEventRegistry RowSecurityList
 
 var issueListTables = []string{"issues_never_appended", "workflow_run_launch_seals", "workflow_run_launches", "workflow_run_reports"}
 
-var serverWorkTables = []string{"ci_lane_covers", "ci_receipt_debts", "merge_window_base_force_pushes"}
+var serverWorkTables = []string{"ci_head_evidence", "ci_lane_covers", "ci_receipt_debts", "merge_window_base_force_pushes"}
 
 var serverWorkPolicies = tableStage{
 	Step: "server_work_policy", First: "20261227153710", Other: "20261227153701", Wait: "3s",

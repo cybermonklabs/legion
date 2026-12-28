@@ -199,15 +199,10 @@ var WritingSQLFunctions = []string{
 	"issue_resolved_recompute", "issues_issue_resolved", "issues_priority_members_delete",
 	"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_rank",
 	"issues_priority_members_recompute", "issues_search_items_queue", "issues_search_term_queue",
-<<<<<<< 030a732c870940460bf332a19f036df67f7bf48a
-	"item_blocks_owe", "legion_observations_current", "merge_bot_index_staging_prefixes",
-	"merge_bot_mark_notice_told", "merge_bot_mirror_mark", "merge_bot_mirror_marker", "merge_bot_mirror_queue_read",
-	"merge_window_design_gate_rows", "merge_window_dispatch_rows",
-=======
 	"item_blocks_owe", "legion_observations_current", "meaning_vectors_fill_batch", "meaning_vectors_repair_owner",
 	"merge_bot_index_staging_prefixes",
-	"merge_bot_mark_notice_told", "merge_window_design_gate_rows", "merge_window_dispatch_rows",
->>>>>>> 8755107a1ac37a2b25ead0a2c8a5f29127a73597
+	"merge_bot_mark_notice_told", "merge_bot_mirror_mark", "merge_bot_mirror_marker", "merge_bot_mirror_queue_read",
+	"merge_window_design_gate_rows", "merge_window_dispatch_rows",
 	"merge_window_event_rows", "merge_window_group_rows",
 	"merge_window_journal_claimed_dispatch_changes", "merge_window_journal_dispatch_changes",
 	"merge_window_mirror_queue", "merge_window_workflow_rows", "messages_search_items_queue", "messages_search_term_queue",

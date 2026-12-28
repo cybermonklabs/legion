@@ -14,11 +14,6 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// askedAtEachRowKnown are the texts that may ask at each row, each with the bound of its rows.
-var askedAtEachRowKnown = map[string]string{
-	"function dispatch_search_coverage_facts()": "one row for each live agent session of the roster",
-}
-
 func visitSQL(message protoreflect.Message, above []protoreflect.Message, visit func(protoreflect.Message, []protoreflect.Message)) {
 	visit(message, above)
 	above = append(slices.Clip(above), message)
@@ -199,7 +194,7 @@ func TestPoliciesViewsAndFunctionsAskForTheViewerOnce(t *testing.T) {
 	if !slices.Contains(names, "dispatch_viewer_projects") || !slices.Contains(names, viewerClosedRepositories) {
 		t.Fatalf("the functions to look for are %v, without those that this test is for", names)
 	}
-	known, judged := map[string]bool{}, map[string]int{}
+	judged := map[string]int{}
 	for _, held := range append(collect(`
 			select 'policy ' || policyname || ' on ' || tablename, 'policy', 'select from checked where (' || coalesce(qual, 'true') || ') and (' || coalesce(with_check, 'true') || ')' from pg_policies
 			union all select 'view ' || oid::regclass::text, 'view', pg_get_viewdef(oid) from pg_class
@@ -226,18 +221,9 @@ func TestPoliciesViewsAndFunctionsAskForTheViewerOnce(t *testing.T) {
 			if err != nil {
 				t.Errorf("%s: %v in %s", held.Name, err, statement)
 			}
-			if _, listed := askedAtEachRowKnown[held.Name]; listed && len(asked) > 0 {
-				known[held.Name] = true
-				continue
-			}
 			for _, call := range asked {
 				t.Errorf("%s asks at each row it reads, or once more while it is planned, so write the call as (select …), here: %s", held.Name, call)
 			}
-		}
-	}
-	for name, bound := range askedAtEachRowKnown {
-		if !known[name] {
-			t.Errorf("%s (%s) no longer asks at each row, so take it from askedAtEachRowKnown", name, bound)
 		}
 	}
 	for _, kind := range []string{"policy", "sql", "plpgsql", "owner read"} {
