@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func redTeamJob(run int64, attempt, n int, name string, done *time.Time) map[string]any {
@@ -620,5 +622,381 @@ func TestDeliveryCheckCatchUpReadsARunWithAFractionalCreationAtTheSplitBoundary(
 	if !rig.gapKept(requested, fractional) {
 		t.Fatalf("the request kept no gap of run %d, created %s between the split's left upper edge and the right lower edge one second later; want it read: a fraction may not fall between two child windows",
 			fractional, run["created_at"])
+	}
+}
+
+const nightlyWorkflow = ".github/workflows/nightly.yml"
+
+func (r *checksRig) stopReason(requested time.Time) *string {
+	r.t.Helper()
+	var reason *string
+	if err := r.pool.QueryRow(r.ctx, `select to_jsonb(c) ->> 'stop_reason' from delivery_check_catchups c where repo = $1 and requested_at = $2`,
+		r.settings.DeployRepo, requested).Scan(&reason); err != nil {
+		r.t.Fatalf("read the request's stop reason: %v", err)
+	}
+	return reason
+}
+
+func (r *checksRig) pendingUntil(requested time.Time) *string {
+	r.t.Helper()
+	var until *string
+	if err := r.pool.QueryRow(r.ctx, `select to_jsonb(c) ->> 'pending_until' from delivery_check_catchups c where repo = $1 and requested_at = $2`,
+		r.settings.DeployRepo, requested).Scan(&until); err != nil {
+		r.t.Fatalf("read the request's pending window: %v", err)
+	}
+	return until
+}
+
+func (r *checksRig) storedWorkflowPath(id int64) *string {
+	r.t.Helper()
+	var path *string
+	if err := r.pool.QueryRow(r.ctx, `select workflow_path from delivery_runs where repo = $1 and run_id = $2`, r.settings.DeployRepo, id).Scan(&path); err != nil {
+		r.t.Fatalf("read the workflow path of run %d: %v", id, err)
+	}
+	return path
+}
+
+// storeAPathlessRunOf puts run id in progress under the workflow at path on GitHub, and stores it
+// as the release before stored a PR-checks run: in progress, with no workflow path.
+func (r *checksRig) storeAPathlessRunOf(id int64, path string, created time.Time) {
+	r.t.Helper()
+	run, jobs := checksRunAnswer(r.settings.DeployRepo, path, id, 1, created, created.Add(time.Minute), nil)
+	r.github.put(id, run, jobs)
+	if err := r.releaseBefore().upsertRun(r.ctx, StoredRun(r.settings.DeployRepo, DeliveryRunKindPRChecks, fetchedOf(r.t, run))); err != nil {
+		r.t.Fatalf("store run %d running as the release before does: %v", id, err)
+	}
+	if _, err := r.pool.Exec(r.ctx, `update delivery_runs set workflow_path = null where repo = $1 and run_id = $2`, r.settings.DeployRepo, id); err != nil {
+		r.t.Fatalf("leave run %d with no workflow path as an earlier writer did: %v", id, err)
+	}
+}
+
+// TestDeliveryCheckCatchUpCarriesNoGapOfARunALaterRequestFoundUnderAnotherWorkflow: the release
+// before stored run X as a PR-checks run with no workflow path, and GitHub names X under another
+// workflow. The first request records X as a gap from the stored runs, and GitHub fails X's read,
+// so that gap stays open. The second request records X again, reads it, records GitHub's path on
+// the stored row and drops its own gap. A third request carries no gap of X from the first: the
+// stored row names another workflow, so no PR-checks request owes X, and a gap of it could never
+// close. The third request reads nothing of X and ends with gaps 0.
+func TestDeliveryCheckCatchUpCarriesNoGapOfARunALaterRequestFoundUnderAnotherWorkflow(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const other = 70501
+	rig.storeAPathlessRunOf(other, nightlyWorkflow, checksStart.Add(-30*time.Minute))
+
+	first := checksStart.Add(-time.Minute)
+	rig.request(first)
+	rig.github.answerRunWith(other, http.StatusInternalServerError)
+	rig.catchUp(checksStart)
+	rig.requireGap("control: after the first request's pass, whose read of the run failed", first, other, "", "", 1)
+
+	rig.github.answerRunWith(other, 0)
+	second := checksStart.Add(4 * time.Minute)
+	rig.request(second)
+	rig.catchUp(checksStart.Add(5 * time.Minute))
+	if rig.gapKept(second, other) {
+		t.Fatalf("control: the second request kept its gap of run %d after GitHub's read named workflow %s; want it dropped", other, nightlyWorkflow)
+	}
+	if got := rig.storedWorkflowPath(other); describeText(got) != nightlyWorkflow {
+		t.Fatalf("control: run %d is stored with workflow path %s after the second request's read, want %s", other, describeText(got), nightlyWorkflow)
+	}
+
+	third := checksStart.Add(9 * time.Minute)
+	rig.request(third)
+	asked := rig.catchUp(checksStart.Add(10 * time.Minute))
+	if kept := rig.gapKept(third, other); kept || slices.Contains(asked, rig.runRead(other)) {
+		t.Fatalf("the third request kept a gap of run %d (%v) and asked GitHub %v; want no gap and no read of it: the stored row names GitHub's path %s, another workflow, so the first request's open gap of it is owed by no PR-checks request, and the third request could never pass the gate",
+			other, kept, asked, nightlyWorkflow)
+	}
+	rig.requireOutcomes("after the third request's pass", third, 0, 0, 0)
+}
+
+// TestDeliveryCheckCatchUpDropsTheGapOfARunGitHubsReadPlacesUnderAnotherWorkflow: the PR-checks
+// listing names run X, but GitHub's read of X by its id names another workflow. Dispatch stores no
+// row of X, or a row that already names that other workflow. The gap is no PR-checks run's: the
+// pass drops it (gaps 0, open 0) rather than keep it open for ever, and stores no new row.
+func TestDeliveryCheckCatchUpDropsTheGapOfARunGitHubsReadPlacesUnderAnotherWorkflow(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		stored bool
+	}{{"no stored row", false}, {"a stored row that names GitHub's path", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newChecksRig(t)
+			const moved = 70511
+			repo := rig.settings.DeployRepo
+			created := checksStart.Add(-30 * time.Minute)
+			if row.stored {
+				rig.storeAPathlessRunOf(moved, nightlyWorkflow, created)
+				if _, err := rig.pool.Exec(rig.ctx, `update delivery_runs set workflow_path = $3 where repo = $1 and run_id = $2`, repo, moved, nightlyWorkflow); err != nil {
+					t.Fatalf("record GitHub's path %s on run %d: %v", nightlyWorkflow, moved, err)
+				}
+			}
+			listed, jobs := checksRunAnswer(repo, rig.settings.PRChecksWorkflowPath, moved, 1, created, created.Add(time.Minute), nil)
+			rig.github.put(moved, listed, jobs)
+			rig.github.onRunRead(moved, func() { listed["path"] = nightlyWorkflow })
+			requested := checksStart.Add(-time.Minute)
+			rig.request(requested)
+
+			asked := rig.catchUp(checksStart)
+			if !slices.Contains(asked, rig.runRead(moved)) {
+				t.Fatalf("control: the pass asked GitHub %v, want the read of run %d, which its listing named", asked, moved)
+			}
+			if rig.gapKept(requested, moved) {
+				outcome, reason := rig.gapOutcome(requested, moved)
+				t.Fatalf("the request kept its gap of run %d (outcome %s, reason %s) after GitHub's read named workflow %s; want it dropped: a run of another workflow is no PR-checks gap, and no read can close it",
+					moved, describeText(outcome), describeText(reason), nightlyWorkflow)
+			}
+			rig.requireOutcomes("after the pass", requested, 0, 0, 0)
+			if _, found := readStoredRun(t, rig.ctx, rig.pool, repo, moved); found != row.stored {
+				t.Fatalf("run %d is stored %v after the pass, want %v: dropping the gap writes no row", moved, found, row.stored)
+			}
+		})
+	}
+}
+
+// TestDeliveryCheckCatchUpCarriesTheOwedGapOfARunDispatchNeverStored: the first request's listing
+// names run X, which Dispatch never stored, and GitHub answers X's read with 410, so the gap is
+// unavailable and no row of X exists. A newer request whose window starts after X's creation still
+// carries the gap, reads X again and closes it: a missing row is no sign of another workflow, and
+// leaving X out would let the newer request pass the gate with X never read.
+func TestDeliveryCheckCatchUpCarriesTheOwedGapOfARunDispatchNeverStored(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const unstored = 70521
+	created, done := checksStart.Add(-30*time.Minute), checksStart.Add(-20*time.Minute)
+	rig.putChecksRun(unstored, 1, created, created.Add(time.Minute), &done)
+	first := checksStart.Add(-time.Minute)
+	rig.request(first)
+	rig.github.answerRunWith(unstored, http.StatusGone)
+	rig.catchUp(checksStart)
+	rig.requireGap("control: after the first request's pass", first, unstored, "unavailable", "run_not_found", 1)
+	if _, found := readStoredRun(t, rig.ctx, rig.pool, rig.settings.DeployRepo, unstored); found {
+		t.Fatalf("control: run %d is stored after its only read answered 410, want no row", unstored)
+	}
+
+	scope := runsStepScope(rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath, rig.settings.Production())
+	if err := RecordReconcileProgress(rig.ctx, rig.pool, checksRunsStep, scope, checksStart.Add(50*time.Minute)); err != nil {
+		t.Fatalf("move the poll's cursor past run %d's creation: %v", unstored, err)
+	}
+	rig.github.answerRunWith(unstored, 0)
+	newest := checksStart.Add(55 * time.Minute)
+	rig.request(newest)
+	rig.catchUp(checksStart.Add(time.Hour))
+	if !rig.gapKept(newest, unstored) {
+		t.Fatalf("the newest request, whose window starts after run %d's creation, kept no gap of it, which the request at %s left unavailable with no stored row; want it carried: a missing row is no proof the run belongs to another workflow",
+			unstored, first.Format(time.RFC3339))
+	}
+	rig.requireGap("after the newest request's pass", newest, unstored, "closed", "", 1)
+	rig.requireCompleted(unstored, 1, done)
+}
+
+// TestDeliveryCheckCatchUpKeepsAJobsListingsRestartAcrossAClear: a gap's numbered jobs listing
+// changes its total_count between pages, so the pass lists it again from page 1 once; that page
+// then lists no job and proves nothing, which clears the listing and keeps the gap open. The next
+// pass finds the listing changed again: the one restart is spent, so the gap becomes unavailable
+// with reason jobs_listing_changed and failed_attempt 1, and the pass reads no further page. A
+// clear that lost the restart would list it again and close the gap on a later, stable listing.
+func TestDeliveryCheckCatchUpKeepsAJobsListingsRestartAcrossAClear(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const flaky = 70531
+	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
+	created, done := checksStart.Add(-30*time.Minute), checksStart.Add(-20*time.Minute)
+	rig.putChecksRun(flaky, 1, created, created.Add(time.Minute), nil)
+	rig.storeAsThePoll(flaky)
+	completed, _ := checksRunAnswer(repo, path, flaky, 1, created, created.Add(time.Minute), &done)
+	lint, build := redTeamJob(flaky, 1, 1, "lint", &done), redTeamJob(flaky, 1, 2, "build", &done)
+	rig.github.put(flaky, completed, []map[string]any{lint, build})
+	script := []struct {
+		page int
+		body map[string]any
+		next bool
+	}{
+		{1, map[string]any{"total_count": 2, "jobs": []any{lint}}, true},
+		{2, map[string]any{"total_count": 3, "jobs": []any{build}}, false},
+		{1, map[string]any{"jobs": []any{}}, false},
+		{1, map[string]any{"total_count": 2, "jobs": []any{lint}}, true},
+		{2, map[string]any{"total_count": 3, "jobs": []any{build}}, false},
+	}
+	served := 0
+	rig.github.answerJobsBy(flaky, func(w http.ResponseWriter, r *http.Request) {
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		page = max(page, 1)
+		body, next := map[string]any{"total_count": 2, "jobs": []any{[]any{lint, build}[min(page, 2)-1]}}, page == 1
+		if served < len(script) {
+			if script[served].page != page {
+				t.Errorf("jobs read %d asked page %d, want page %d", served+1, page, script[served].page)
+			}
+			body, next = script[served].body, script[served].next
+		}
+		served++
+		if next {
+			githubtest.LinkNextPage(w, r, page+1)
+		}
+		mustEncode(t, w, body)
+	})
+	requested := checksStart.Add(-time.Minute)
+	rig.request(requested)
+
+	rig.catchUp(checksStart)
+	if outcome, reason := rig.gapOutcome(requested, flaky); outcome != nil || served != 3 {
+		t.Fatalf("control: after the first pass the gap of run %d holds outcome %s (reason %s) and GitHub served %d jobs pages; want it open after 3 pages: a changed count, its restart, and an empty page that proves nothing",
+			flaky, describeText(outcome), describeText(reason), served)
+	}
+
+	rig.catchUp(checksStart.Add(5 * time.Minute))
+	if outcome, reason := rig.gapOutcome(requested, flaky); describeText(outcome) != "unavailable" || describeText(reason) != checkGapJobsListingChanged {
+		t.Fatalf("after the listing changed again in the next pass, the gap of run %d holds outcome %s and reason %s, with %d jobs pages served in all; want unavailable and %s: the restart from page 1 happens once, and the clear of the empty page's listing must not give the listing a second one",
+			flaky, describeText(outcome), describeText(reason), served, checkGapJobsListingChanged)
+	}
+	one := 1
+	rig.requireFailedAttempt("after the listing changed again", requested, flaky, &one)
+	if served != len(script) {
+		t.Fatalf("GitHub served %d jobs pages, want %d: the pass reads no page after the second change", served, len(script))
+	}
+}
+
+// TestDeliveryCheckCatchUpHalvesAWindowWhoseShortPagesOutrunOnePassBeforeStoppingIt: the request's
+// window holds 120 runs, spread over it, and GitHub lists them one to a page. The whole window
+// could be halved, so its 120 pages, more than one pass's budget, halve it rather than stop the
+// request: its halves of about 60 pages each are listed over two passes, and the request is
+// enumerated with gaps 120 and no stop_reason.
+func TestDeliveryCheckCatchUpHalvesAWindowWhoseShortPagesOutrunOnePassBeforeStoppingIt(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
+	const first, count = 70600, 120
+	since := checksStart.Add(-70 * time.Minute)
+	for n := range int64(count) {
+		at := since.Add(5*time.Minute + time.Duration(n)*30*time.Second)
+		run, jobs := checksRunAnswer(repo, path, first+n, 1, at, at, nil)
+		rig.github.put(first+n, run, jobs)
+	}
+	rig.github.pageListings(1)
+	requested := checksStart.Add(-time.Minute)
+	rig.request(requested)
+
+	for pass := range 3 {
+		rig.catchUp(checksStart.Add(time.Duration(pass) * time.Minute))
+		if reason := rig.stopReason(requested); reason != nil {
+			t.Fatalf("pass %d stopped the request with stop_reason %s; want the window halved: a window that can be halved is halved before a pass's budget stops it",
+				pass+1, *reason)
+		}
+	}
+	if got := newestCatchUpRequest(t, rig.ctx, rig.pool, repo); got.enumeratedAt == nil || got.gaps == nil || *got.gaps != count {
+		t.Fatalf("after 3 passes over a window of %d runs listed one to a page, the request is %s; want it enumerated with gaps %d", count, got, count)
+	}
+}
+
+// TestDeliveryCheckCatchUpListsAWindowThatCannotBeHalvedAcrossTheBudgetCut: 900 runs share one
+// second, so the listing halves the window down to parts of one second, which cannot be halved,
+// each of 90 pages: within the 98 pages a pass can spend on one, but not after the first pass's
+// token and halving pages. The budget cuts the first pass inside such a part, which it records as
+// pending_until with no stop; the next passes list each pending part first and whole, and the
+// request is enumerated with gaps 900 and no stop_reason.
+func TestDeliveryCheckCatchUpListsAWindowThatCannotBeHalvedAcrossTheBudgetCut(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
+	const first, count = 71000, 900
+	created := checksStart.Add(-30*time.Minute + time.Second)
+	for n := range int64(count) {
+		run, jobs := checksRunAnswer(repo, path, first+n, 1, created, created, nil)
+		rig.github.put(first+n, run, jobs)
+	}
+	requested := checksStart.Add(-time.Minute)
+	rig.request(requested)
+
+	rig.catchUp(checksStart)
+	if got := newestCatchUpRequest(t, rig.ctx, rig.pool, repo); got.enumeratedAt != nil || rig.stopReason(requested) != nil || rig.pendingUntil(requested) == nil {
+		t.Fatalf("control: after the first pass the request is %s with stop_reason %s and pending_until %s; want it unenumerated, unstopped, and the part the budget cut recorded as pending_until",
+			got, describeText(rig.stopReason(requested)), describeText(rig.pendingUntil(requested)))
+	}
+	for pass := 1; pass < 6 && newestCatchUpRequest(t, rig.ctx, rig.pool, repo).enumeratedAt == nil; pass++ {
+		rig.catchUp(checksStart.Add(time.Duration(pass) * time.Minute))
+		if reason := rig.stopReason(requested); reason != nil {
+			t.Fatalf("pass %d stopped the request with stop_reason %s; want each part of 90 pages listed whole by a later pass", pass+1, *reason)
+		}
+	}
+	if got := newestCatchUpRequest(t, rig.ctx, rig.pool, repo); got.enumeratedAt == nil || got.gaps == nil || *got.gaps != count {
+		t.Fatalf("after up to 6 passes over %d runs of one second, the request is %s; want it enumerated with gaps %d: a part that cannot be halved and fits one pass's pages is listed whole by the pass after the cut",
+			count, got, count)
+	}
+}
+
+// TestDeliveryCheckCatchUpKeepsAGapWhoseEmptyJobsListingNamesNoJobsKey: GitHub answers the read of
+// a gap's run with its attempt completed, and the attempt's numbered jobs listing with a total_count
+// of 0 and no jobs key at all. That page lists nothing GitHub said, so it proves no empty attempt:
+// the gap stays open through four passes and ends unavailable with reason jobs_empty_unproved at
+// the fifth, as an empty listing with no total_count does.
+func TestDeliveryCheckCatchUpKeepsAGapWhoseEmptyJobsListingNamesNoJobsKey(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const keyless = 70541
+	rig.storeARunWhoseCompletedAttemptsJobsAnswer(keyless, func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"total_count": 0})
+	})
+	requested := checksStart.Add(-time.Minute)
+	rig.request(requested)
+	rig.requireUnavailableAfterFiveTries(requested, keyless, "jobs_empty_unproved")
+}
+
+// narrowestListing answers the narrowest creation window among the listings in asked, and whether
+// asked holds a listing at all.
+func narrowestListing(t *testing.T, asked []string) (time.Duration, bool) {
+	t.Helper()
+	var narrowest time.Duration
+	found := false
+	for _, request := range asked {
+		_, created, listing := strings.Cut(request, "?created=")
+		if !listing {
+			continue
+		}
+		created, _, _ = strings.Cut(created, "&")
+		from, to, _ := strings.Cut(created, "..")
+		since, sinceErr := time.Parse(time.RFC3339, from)
+		until, untilErr := time.Parse(time.RFC3339, to)
+		if sinceErr != nil || untilErr != nil {
+			t.Fatalf("read the creation window of the listing %s: %v %v", request, sinceErr, untilErr)
+		}
+		if width := until.Sub(since); !found || width < narrowest {
+			narrowest, found = width, true
+		}
+	}
+	return narrowest, found
+}
+
+// TestDeliveryCheckCatchUpStopsOnlyAWindowThatCannotBeHalvedWhosePagesOutrunOnePass: 300 runs share
+// one second, and GitHub lists them two to a page. The whole window holds 300 runs, no more than a
+// window can hold, but its 150 pages outrun one pass; it can be halved, so the pass halves it down
+// to a part of under two seconds, which cannot be halved, and only that part's 150 pages stop the
+// request with stop_reason window_over_pass_budget. The request is finished, never enumerated.
+func TestDeliveryCheckCatchUpStopsOnlyAWindowThatCannotBeHalvedWhosePagesOutrunOnePass(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	repo, path := rig.settings.DeployRepo, rig.settings.PRChecksWorkflowPath
+	const first, count = 72000, 300
+	created := checksStart.Add(-30*time.Minute + time.Second)
+	for n := range int64(count) {
+		run, jobs := checksRunAnswer(repo, path, first+n, 1, created, created, nil)
+		rig.github.put(first+n, run, jobs)
+	}
+	rig.github.pageListings(2)
+	requested := checksStart.Add(-time.Minute)
+	rig.request(requested)
+
+	asked := rig.catchUp(checksStart)
+	if reason := rig.stopReason(requested); describeText(reason) != checkStopWindowOverPassBudget {
+		t.Fatalf("the pass left the request with stop_reason %s, want %s: a part of 300 runs in one second at two a page cannot be listed in one pass",
+			describeText(reason), checkStopWindowOverPassBudget)
+	}
+	narrowest, listed := narrowestListing(t, asked)
+	if !listed || narrowest >= 2*time.Second {
+		t.Fatalf("the pass stopped the request with %s, and the narrowest window it listed spans %s (listed %v); want a window of under two seconds first: a window that can be halved is halved before a pass's budget stops it, and only a part that cannot be halved stops the request",
+			checkStopWindowOverPassBudget, narrowest, listed)
+	}
+	if got := newestCatchUpRequest(t, rig.ctx, rig.pool, repo); got.enumeratedAt != nil {
+		t.Fatalf("the stopped request is %s, want it never enumerated", got)
 	}
 }
