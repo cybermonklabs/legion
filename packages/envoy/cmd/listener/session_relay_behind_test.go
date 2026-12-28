@@ -244,6 +244,12 @@ func TestAWaitingRelayTakesNoListThatBeganBeforeItsWait(t *testing.T) {
 	rig.waiting(t, late, 1)
 	rig.awaitWaiting(t, 1)
 	rig.fake.Advance(relayLookEvery)
+	testwait.Until(t, "the late relay to ask for a list of its own", func() (*relayLook, bool) {
+		rig.relays.lookMu.Lock()
+		defer rig.relays.lookMu.Unlock()
+		next := rig.relays.nextLook
+		return next, next != nil && next != early
+	})
 	close(answer)
 	rig.awaitWaiting(t, 2)
 	rig.waiting(t, late, 1)
