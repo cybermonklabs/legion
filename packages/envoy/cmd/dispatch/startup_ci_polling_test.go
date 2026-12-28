@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
@@ -103,6 +104,8 @@ func newLegacyPollingState(t *testing.T, database *store.Store) (s *startupState
 	t.Cleanup(ci.StopWatch)
 	github := startCIReconcileGitHub(t)
 	_, pem := githubtest.Key(t)
+	var leases bootLeases
+	leases.jobs[jobCIReconcile] = storetest.Leases(t, database.Pool)
 	return &startupState{
 		database:            database,
 		natsClient:          connectDispatchPublisher(t, natsURL, natsURL),
@@ -110,7 +113,8 @@ func newLegacyPollingState(t *testing.T, database *store.Store) (s *startupState
 		ciReconcileInterval: 3 * time.Second,
 		ciRecordClock:       clocktest.TimeoutsAtGiveUp(t, clock.Real()),
 		ciInstance:          &registeredInstance{},
-		leases:              startupLeases{ciReconcile: storetest.Leases(t, database.Pool)},
+		runner:              jobRunner{roles: roles.All},
+		leases:              leases,
 		boot: bootConfig{
 			CIReconcileAtStart:      true,
 			CIReconcilePassDeadline: clock.DeadlineAt(testwait.GiveUpAt(t)),

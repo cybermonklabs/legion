@@ -767,7 +767,7 @@ func TestAFailedPassAsksForAnotherARetryOn(t *testing.T) {
 	}
 
 	asked := time.Now()
-	due := runPass(t.Context(), run.deps, run.sched, heldBackoff(), clock.Real())
+	due := runPass(t.Context(), run.deps, run.sched, heldBackoff(PassRetry), clock.Real())
 	answered := time.Now()
 	if due.Before(asked.Add(PassRetry)) || due.After(answered.Add(PassRetry)) {
 		t.Errorf("the loop's pass over a table that refuses every write asks for its next %s after it was asked for, want PassRetry (%s) after it answered",

@@ -11,6 +11,6 @@ A `duty.RunWoken` loop with no work owed and no due time waits for a wake withou
 
 One shared **PostgreSQL listener** per process delivers notifications to document room sync, the delivery live hub and the woken loops registered with it.
 Features that need their own connection can still use a separate listener.
-The process's [event wake](/legion/dispatch/server/processes/#event-wake) signals the listener's readers of the event log too, from a read of its own every 250 ms, so they need no notification.
+The [event wake](/legion/dispatch/server/processes/#event-wake) of a process whose roles include `api` or `worker` signals the listener's readers of the event log too, from a read of its own every 250 ms, so they need no notification.
 
 [`internal/pglisten`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/pglisten) owns the shared listener.

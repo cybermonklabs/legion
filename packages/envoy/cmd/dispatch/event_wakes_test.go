@@ -45,6 +45,11 @@ type wakesRig struct {
 
 func newWakesRig(t *testing.T, trees int, startNATS func(testing.TB) (*testnats.Server, string)) *wakesRig {
 	t.Helper()
+	return newWakesRigOf(t, trees, startNATS, "all", "all")
+}
+
+func newWakesRigOf(t *testing.T, trees int, startNATS func(testing.TB) (*testnats.Server, string), rolesOfA, rolesOfB string) *wakesRig {
+	t.Helper()
 	database := storetest.Open(t)
 	if file := os.Getenv(eventWakesSetupEnv); file != "" {
 		setup, err := os.ReadFile(file)
@@ -61,7 +66,8 @@ func newWakesRig(t *testing.T, trees int, startNATS func(testing.TB) (*testnats.
 	rig := &wakesRig{dispatchPair: pairOver(database, server, url)}
 	rig.legion = legiontest.Seed(t, database.Pool, legiontest.Spec{Trees: trees})
 	dispatchSlots.reserve(t, 2)
-	rig.a, rig.b = rig.startProcessSettling(t, nil, settleSoon), rig.startProcessSettling(t, nil, settleSoon)
+	rig.a = rig.startProcessSettling(t, map[string]string{"DISPATCH_ROLES": rolesOfA}, settleSoon)
+	rig.b = rig.startProcessSettling(t, map[string]string{"DISPATCH_ROLES": rolesOfB}, settleSoon)
 	rig.a.waitHealthy(t)
 	rig.b.waitHealthy(t)
 	rig.project = uniqueProjectKey(t, "WK")
@@ -85,9 +91,10 @@ func (r *wakesRig) count(t *testing.T, query string, args ...any) (n int64) {
 }
 
 type wakesWrite struct {
-	name  string
-	try   func() error
-	later bool
+	name      string
+	try       func() error
+	later     bool
+	eventless bool
 }
 
 func (r *wakesRig) writes(t *testing.T) []wakesWrite {
@@ -132,7 +139,7 @@ func (r *wakesRig) writes(t *testing.T) []wakesWrite {
 				return err
 			})
 		}},
-		{name: "a search item with no event", try: func() error {
+		{name: "a search item with no event", eventless: true, try: func() error {
 			_, err := r.database.Pool.Exec(t.Context(), `insert into search_items_queue (kind, item_id) values ('issue', $1)`, r.issue)
 			return err
 		}},
@@ -231,16 +238,8 @@ func TestEachWriteReachesTheOtherProcessWithinASecond(t *testing.T) {
 	for _, write := range rig.writes(t) {
 		before := rig.count(t, `select coalesce(max(id), 0) from events`)
 		rig.make(t, write)
-		for _, event := range rig.eventsAbove(t, before) {
-			frame := live.await(t, fmt.Sprintf("event %d (%s) of %s on the other process's feed", event.id, event.kind, write.name), func(frame liveFrame) bool {
-				return frame.event.ID == event.id
-			})
-			if took := frame.at.Sub(event.at); took > wakesWithin {
-				t.Errorf("event %d (%s) of %s reached the other process's feed after %v, want at most %v", event.id, event.kind, write.name, took, wakesWithin)
-			}
-			if took := rig.published(t, event.id).Sub(event.at); took > wakesWithin {
-				t.Errorf("event %d (%s) of %s was published after %v, want at most %v", event.id, event.kind, write.name, took, wakesWithin)
-			}
+		if !write.eventless {
+			rig.requireActedWithinASecond(t, live, before, write.name)
 		}
 		queued := time.Now()
 		testwait.Until(t, "the search items' worker to take what "+write.name+" queued", func() (int64, bool) {
@@ -249,6 +248,55 @@ func TestEachWriteReachesTheOtherProcessWithinASecond(t *testing.T) {
 		})
 		if took := time.Since(queued); took > searchWithin {
 			t.Errorf("the search items that %s queued were taken after %v, want at most %v", write.name, took, searchWithin)
+		}
+	}
+}
+
+// TestAWriteInAnAPIProcessReachesAWorkerProcessWithinASecond runs one process with the api and rooms
+// roles beside one with worker, and comments in the first. The first process's own live feed shows
+// each comment's event, and the second process publishes it and stores the comment's search item,
+// each within a second of the start of the write. The comments are four seconds apart, so the search
+// items' worker, which rests for a second after a pass, is at rest when one commits.
+func TestAWriteInAnAPIProcessReachesAWorkerProcessWithinASecond(t *testing.T) {
+	t.Parallel()
+	rig := newWakesRigOf(t, 1, testnats.Start, "api,rooms", "worker")
+	live := rig.a.openLiveFrames(t)
+	live.subscribe(t, "events", map[string]any{"kind": "events"})
+	live.await(t, "the start of the feed", func(frame liveFrame) bool { return frame.sub == "events" })
+	waitForEveryEventPublished(t, rig.database)
+	next := time.NewTicker(4 * time.Second)
+	defer next.Stop()
+	for _, body := range []string{"The ibex", "The okapi", "The quokka"} {
+		<-next.C
+		before := rig.count(t, `select coalesce(max(id), 0) from events`)
+		began := time.Now()
+		rig.a.call(t, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments", fmt.Sprintf(`{"body":%q}`, body), http.StatusCreated)
+		testwait.Until(t, "the worker process to store the search item of the comment "+body, func() (int64, bool) {
+			stored := rig.count(t, `select count(*) from search_items where kind = 'comment' and strpos(text, $1) > 0`, body)
+			return stored, stored == 1
+		})
+		if took := time.Since(began); took > wakesWithin {
+			t.Errorf("the search item of the comment %q was stored after %v, want at most %v", body, took, wakesWithin)
+		}
+		rig.requireActedWithinASecond(t, live, before, "the comment "+body)
+	}
+}
+
+func (r *wakesRig) requireActedWithinASecond(t *testing.T, live *liveFrames, before int64, write string) {
+	t.Helper()
+	written := r.eventsAbove(t, before)
+	if len(written) == 0 {
+		t.Errorf("%s put no event in the log", write)
+	}
+	for _, event := range written {
+		frame := live.await(t, fmt.Sprintf("event %d (%s) of %s on the feed", event.id, event.kind, write), func(frame liveFrame) bool {
+			return frame.event.ID == event.id
+		})
+		if took := frame.at.Sub(event.at); took > wakesWithin {
+			t.Errorf("event %d (%s) of %s reached the feed after %v, want at most %v", event.id, event.kind, write, took, wakesWithin)
+		}
+		if took := r.published(t, event.id).Sub(event.at); took > wakesWithin {
+			t.Errorf("event %d (%s) of %s was published after %v, want at most %v", event.id, event.kind, write, took, wakesWithin)
 		}
 	}
 }
@@ -262,11 +310,11 @@ func TestEachWriteReachesTheOtherProcessWithinASecond(t *testing.T) {
 // acknowledgement and with it the outbox's record: the test says nothing of NATS on a disk.
 func TestAHundredEventsReachEachActingReaderWithinASecond(t *testing.T) {
 	t.Parallel()
-	const perView, spacing = 10, 210 * time.Millisecond
-	rig := newWakesRig(t, 10, testnats.LargeFileStoreLimit.StartOnMemoryFilesystem)
+	const perView, spacing = 5, 105 * time.Millisecond
+	rig := newWakesRig(t, 20, testnats.LargeFileStoreLimit.StartOnMemoryFilesystem)
 	issues := rig.legion.Open
-	if len(issues) != 10 {
-		t.Fatalf("the seed holds %d open issues, want 10", len(issues))
+	if len(issues) != 20 {
+		t.Fatalf("the seed holds %d open issues, want 20", len(issues))
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	views := make([]map[string]any, len(issues))

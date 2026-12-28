@@ -1,6 +1,7 @@
 package legionfacts
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -99,14 +100,15 @@ const Freshness = time.Minute
 const PassRetry = 10 * time.Second
 
 // heldRetry is how far on a pass that held an observation back asks for the next, the first time in
-// a row: each such pass after it doubles the wait, up to PassRetry (heldBackoff).
+// a row: each such pass after it doubles the wait, up to Deps.retry (heldBackoff).
 const heldRetry = 250 * time.Millisecond
 
 // heldBackoff is the schedule of the waits a pass that held an input back asks for, one such pass
-// in a row after another (runPass): heldRetry doubling up to PassRetry. Run takes a fresh one for
-// its loop, and a pass that held nothing back resets it.
-func heldBackoff() *duty.Backoff {
-	return &duty.Backoff{First: heldRetry, Max: PassRetry}
+// in a row after another (runPass): heldRetry doubling up to retry, its first wait no longer than
+// retry. Run takes a fresh one for its loop, with Deps.retry as retry, and a pass that held nothing
+// back resets it.
+func heldBackoff(retry time.Duration) *duty.Backoff {
+	return &duty.Backoff{First: min(heldRetry, retry), Max: retry}
 }
 
 // feedPage is the most rows one transaction reads of each feed. A pass whose page was full reads
@@ -160,7 +162,8 @@ type Deps struct {
 	// says to read whole.
 	Build string
 	// Leases is the pool a pass takes its lease connection from (duty.Exclusive).
-	Leases duty.Leases
+	Leases     duty.Leases
+	LeaseRetry time.Duration
 	// Events is signalled when an event commits, whichever process wrote it: in the server the
 	// pglisten.Hub wake on events.LogChannel.
 	Events <-chan struct{}
@@ -189,6 +192,8 @@ type Deps struct {
 	// (pass).
 	Logger *slog.Logger
 }
+
+func (d Deps) retry() time.Duration { return cmp.Or(d.LeaseRetry, PassRetry) }
 
 // schedule is what a test replaces of the loop: page is the most rows a page reads of each feed
 // (feedPage); now is the consumer's clock; started is when this process started, which a record
@@ -238,10 +243,11 @@ type process struct {
 // There is no minimum gap. A change during a pass earns the next pass when the current one
 // returns, with attempts to take the lease spaced by duty.Jittered(PassRetry) if it is busy.
 // A failed pass retries after PassRetry; a held observation retries after heldRetry, doubling
-// up to PassRetry. Otherwise there is no timer. A pass that finds no new work stamps only its
-// cursors, and one that finds every feed at its head and nothing else moved reads its head probes
-// and writes nothing (idlePass). A held observation leaves that feed's CursorAge stamp at the last
-// pass that held none.
+// up to PassRetry. A nonzero Deps.LeaseRetry replaces PassRetry in each of these waits.
+// Otherwise there is no timer. A pass that finds no new work stamps only its cursors, and one that
+// finds every feed at its head and nothing else moved reads its head probes and writes nothing
+// (idlePass). A held observation leaves that feed's CursorAge stamp at the last pass that held
+// none.
 //
 // A row stores its values closed at the newest input and how fast open values grow (as_of and
 // growth). Row.At closes them at the reader's clock. Recomputing unchanged inputs writes no facts.
@@ -293,7 +299,7 @@ type process struct {
 // computes its filed issue or its filer's issue (filingsToCompute), so its class, its filer's
 // phase and its root move with the inputs the rows move with.
 //
-// A pass that fails logs and leaves its cursors where they were, and asks for a pass PassRetry
+// A pass that fails logs and leaves its cursors where they were, and asks for a pass Deps.retry
 // later, which reads the same rows again unless a wake's pass has read them first (runPass).
 // Every pass is safe to run twice: a row whose values did not move is not rewritten (upsert), and
 // a cursor moves only in the transaction that wrote the rows it covers (passPage).
@@ -320,7 +326,8 @@ func run(ctx context.Context, deps Deps, sched schedule) {
 	}
 	deps.kept = newKeptInputs()
 	ctx = poolguard.WithTransactionTracking(ctx)
-	held := heldBackoff()
+	retry := deps.retry()
+	held := heldBackoff(retry)
 	// The loop's timer and each due time a pass answers read one clock (duty.WokenLoop.Clock), so
 	// a retry the pass asks for falls where the loop's timer waits for it.
 	loopClock := clock.Real()
@@ -328,7 +335,7 @@ func run(ctx context.Context, deps Deps, sched schedule) {
 		Lease:  Lease,
 		Leases: deps.Leases,
 		Wake:   duty.MergeWakes(ctx, deps.Events, deps.Observations, deps.Deliveries, deps.Workflow.wakes()),
-		Retry:  PassRetry,
+		Retry:  retry,
 		Clock:  loopClock,
 		Pass:   func(ctx context.Context) time.Time { return runPass(ctx, deps, sched, held, loopClock) },
 	})
@@ -336,8 +343,8 @@ func run(ctx context.Context, deps Deps, sched schedule) {
 
 // runPass is one pass as the loop runs it (pass), and the due time it answers the loop, on c, the
 // clock the loop's timer runs on (duty.WokenLoop.Clock), rather than sched's, which a test stands
-// still: PassRetry on for a pass that failed, as the suggestion outcomes retry theirs, held's next
-// wait on for a pass that ended holding an input back (PassRetry), and the zero time for every
+// still: Deps.retry on for a pass that failed, as the suggestion outcomes retry theirs, held's next
+// wait on for a pass that ended holding an input back (Deps.retry), and the zero time for every
 // other pass, which begins held's waits again. A failed pass left its cursors where they were, so
 // the event whose wake started it is still unread, and with no retry it would wait for an
 // unrelated wake. A pass whose context ended answers the zero time: the loop is stopping.
@@ -356,7 +363,7 @@ func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff,
 	}
 	if err != nil {
 		slog.Warn("dispatch: the Legion facts pass failed", "error", err)
-		return c.Now().Add(PassRetry)
+		return c.Now().Add(deps.retry())
 	}
 	if heldBack {
 		return c.Now().Add(held.Next())

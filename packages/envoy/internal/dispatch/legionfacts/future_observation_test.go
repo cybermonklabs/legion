@@ -136,7 +136,7 @@ func TestAPassThatHoldsAnObservationAsksForAnotherSoon(t *testing.T) {
 	run := newConsumer(t, 2)
 	run.pass(t)
 	run.observe(t, run.fixture.Open[0], legion.FieldPhase, legion.PhaseTesting, run.at.Add(time.Hour))
-	retry := heldBackoff()
+	retry := heldBackoff(PassRetry)
 	for i, want := range []time.Duration{heldRetry, 2 * heldRetry} {
 		asked := time.Now()
 		due := runPass(t.Context(), run.deps, run.sched, retry, clock.Real())
