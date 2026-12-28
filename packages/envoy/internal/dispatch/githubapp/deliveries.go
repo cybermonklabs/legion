@@ -326,8 +326,8 @@ func readGraphQLLimitEvidence(body []byte, keepWording bool) graphQLLimitEvidenc
 		Errors  []graphQLErrorEntry `json:"errors"`
 	}
 	if json.Unmarshal(body, &envelope) != nil {
-		envelope.Errors = cutOffGraphQLErrors(body)
-		if len(envelope.Errors) == 0 {
+		envelope.Message, envelope.Errors = cutOffGraphQLEnvelope(body)
+		if envelope.Message == "" && len(envelope.Errors) == 0 {
 			return graphQLLimitEvidence{}
 		}
 	}
@@ -365,38 +365,43 @@ type graphQLErrorEntry struct {
 	Message string `json:"message"`
 }
 
-func cutOffGraphQLErrors(body []byte) []graphQLErrorEntry {
+func cutOffGraphQLEnvelope(body []byte) (message string, entries []graphQLErrorEntry) {
 	reader := json.NewDecoder(bytes.NewReader(body))
 	if open, err := reader.Token(); err != nil || open != json.Delim('{') {
-		return nil
+		return "", nil
 	}
 	for {
 		key, err := reader.Token()
 		name, named := key.(string)
 		if err != nil || !named {
-			return nil
+			return message, entries
 		}
 		if name != "errors" {
 			var member json.RawMessage
 			if err := reader.Decode(&member); err != nil {
-				return nil
+				return message, entries
+			}
+			var text string
+			if name == "message" && json.Unmarshal(member, &text) == nil {
+				message = text
 			}
 			continue
 		}
 		if open, err := reader.Token(); err != nil || open != json.Delim('[') {
-			return nil
+			return message, entries
 		}
-		var entries []graphQLErrorEntry
 		for reader.More() {
 			entry, whole := cutOffGraphQLEntry(reader)
 			if whole || entry != (graphQLErrorEntry{}) {
 				entries = append(entries, entry)
 			}
 			if !whole {
-				break
+				return message, entries
 			}
 		}
-		return entries
+		if closed, err := reader.Token(); err != nil || closed != json.Delim(']') {
+			return message, entries
+		}
 	}
 }
 
