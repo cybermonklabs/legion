@@ -11,7 +11,7 @@ import { useIsHuman } from "../../hooks/useIsHuman";
 import { chipRemoveButton } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
-import { requestedFirst } from "../issue/SubscribedAgents";
+import { requestedFirst, subscriberProperty } from "../issue/SubscribedAgents";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import {
   UNFOLLOW_WHILE_REQUESTED,
@@ -278,7 +278,11 @@ export function AskRecipients({
       {followers.length === 0 ? null : (
         <ul aria-label="Followers" className="mt-2 flex flex-wrap gap-2">
           {followers.map((follower) => (
-            <li className={sessionChipClassName} key={follower.session_id}>
+            <li
+              className={sessionChipClassName}
+              data-details-property={`follower:${follower.session_id}`}
+              key={follower.session_id}
+            >
               <span title={tooltips ? follower.session_id : undefined}>
                 <AgentName sessionId={follower.session_id} storedTitle={undefined} />
               </span>
@@ -333,7 +337,11 @@ export function AskRecipients({
             className="mt-1 flex flex-wrap gap-2"
           >
             {subscribers.map((subscriber) => (
-              <li className={sessionChipClassName} key={subscriber.session_id}>
+              <li
+                className={sessionChipClassName}
+                data-details-property={subscriberProperty(subscriber.session_id)}
+                key={subscriber.session_id}
+              >
                 <span title={tooltips ? subscriber.session_id : undefined}>
                   <AgentName sessionId={subscriber.session_id} storedTitle={subscriber.title} />
                 </span>
