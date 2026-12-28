@@ -198,7 +198,9 @@ func startSessionStandIn(t *testing.T, url, sessionID string, answer func(relaye
 
 func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, answer func(relayedFrame) []string) *sessionStandIn {
 	t.Helper()
-	standIn := &sessionStandIn{t: t, conn: conn, flushes: testwait.Context(t), frames: make(chan relayedFrame, 256)}
+	flushes, release := clock.WithShownDeadline(testwait.Context(t))
+	t.Cleanup(release)
+	standIn := &sessionStandIn{t: t, conn: conn, flushes: flushes, frames: make(chan relayedFrame, 256)}
 	t.Cleanup(standIn.close)
 	if _, err := standIn.conn.Subscribe(bus.DeliverSubject(sessionID), func(msg *natsgo.Msg) {
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
