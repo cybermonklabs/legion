@@ -72,8 +72,8 @@ const POLL_FLOOR_MS = 250
 const FOREIGN_ROW =
   "A message for the session before this one was taken back. That session gets it when it is resumed."
 
-const SESSION_ID_TRIES = 10
 const SESSION_ID_WAIT_MS = 30
+const SESSION_ID_FOLLOW_MS = 5_000
 
 const EVENT_QUEUE_MAX = 2048
 
@@ -119,6 +119,7 @@ interface SessionLink {
   readonly followSessionId: () => Promise<void>
   readonly sessionEnded: (reason: ModSessionEndReason) => void
   readonly neutralRow: (row: SessionAppendInput) => SessionAppendInput["message"] | undefined
+  readonly neutralRowStored: () => void
   readonly endsForeignTurn: () => boolean
   readonly effortNow: () => ModEffort | null
 }
@@ -189,6 +190,9 @@ function createLink(): SessionLink {
   let submitting: string | undefined
   const personWrites = new Set<Promise<unknown>>()
   let currentSessionId: string | undefined
+  let lastEnded:
+    | { readonly sessionId: string | undefined; readonly followed: PromiseWithResolvers<void> }
+    | undefined
   let claudeVersion: string | undefined
   let startsForeignTurn = false
   let effort: ModEffort | null = null
@@ -300,6 +304,11 @@ function createLink(): SessionLink {
     send,
     sleep,
     sessionId: () => currentSessionId,
+    isSessionOver: async (sessionId) => {
+      if (sessionId !== lastEnded?.sessionId) return false
+      await lastEnded.followed.promise
+      return sessionId !== currentSessionId
+    },
   })
 
   const finishComposer = (
@@ -618,20 +627,21 @@ function createLink(): SessionLink {
   }
 
   const followSessionId = async (): Promise<void> => {
-    for (let attempt = 0; attempt < SESSION_ID_TRIES; attempt += 1) {
-      await sleep(SESSION_ID_WAIT_MS)
-      let id: string
-      try {
-        if (host === undefined) return
-        id = await host.sessionId()
-      } catch {
-        return
-      }
-      if (id !== currentSessionId) {
+    const ended = lastEnded
+    if (ended === undefined) return
+    const until = Date.now() + SESSION_ID_FOLLOW_MS
+    try {
+      while (host !== undefined && ended === lastEnded && Date.now() < until) {
+        await sleep(SESSION_ID_WAIT_MS)
+        const id = await host.sessionId()
+        if (id === ended.sessionId || ended !== lastEnded) continue
         currentSessionId = id
         send({ kind: "session-id", sessionId: id })
         return
       }
+    } catch {
+    } finally {
+      ended.followed.resolve()
     }
   }
 
@@ -649,9 +659,10 @@ function createLink(): SessionLink {
       claudeVersion = version.version
       const sessionId = await engine.sessionId()
       currentSessionId = sessionId
+      const configDir = await engine.configDirectory()
       const resolved = resolveModSocketPath(sessionId, {
         XDG_RUNTIME_DIR: await engine.runtimeDirectory(),
-        CLAUDE_CONFIG_DIR: await engine.configDirectory(),
+        CLAUDE_CONFIG_DIR: configDir,
         HOME: await engine.homeDirectory(),
       })
       if (resolved.path === undefined) {
@@ -728,8 +739,8 @@ function createLink(): SessionLink {
       prompt !== undefined &&
       arrived.message.content.some((part) => part.type === "text" && part["text"] === prompt)
     const stamp = isOwnPrompt(arrived.door, arrived.origin)
-      ? writer.claimRow(arrived.message.content)
-      : undefined
+      ? writer.claimRow(arrived.message.content, arrived.uuid)
+      : writer.appending(arrived.message.content)
     send({
       kind: "append",
       at: Date.now(),
@@ -753,11 +764,15 @@ function createLink(): SessionLink {
     sessionEnded(reason) {
       send({ kind: "session-end", reason })
       writer.sessionEnded()
+      lastEnded?.followed.resolve()
+      lastEnded = { sessionId: currentSessionId, followed: Promise.withResolvers<void>() }
     },
     neutralRow({ door, message, origin }) {
       if (!isOwnPrompt(door, origin) || !writer.claimForeignRow(message.content)) return undefined
-      startsForeignTurn = writer.turn() === undefined
       return { ...message, content: [{ type: "text", text: FOREIGN_ROW }] }
+    },
+    neutralRowStored() {
+      startsForeignTurn = writer.turn() === undefined
     },
     endsForeignTurn() {
       const ends = startsForeignTurn
@@ -814,16 +829,16 @@ function ofSubagent(e: { readonly agentId?: string }): boolean {
 
 const appended: SessionAppendHook = async (_, e, next) => {
   if (!ofSubagent(e) && isWatchedDoor(e.door)) {
-    if (e.door === "prompt" && e.origin.kind === "composer") {
-      const stored = await next(e)
+    const message = link.neutralRow(e)
+    if (e.door === "prompt" || message !== undefined) {
+      const stored = await next(message === undefined ? e : { ...e, message })
       if (stored.deny === undefined) {
         link.row({ uuid: stored.uuid, door: e.door, origin: e.origin, message: stored.message })
+        if (message !== undefined) link.neutralRowStored()
       }
       return stored
     }
-    const message = link.neutralRow(e)
-    link.row({ uuid: e.uuid, door: e.door, origin: e.origin, message: message ?? e.message })
-    if (message !== undefined) return await next({ ...e, message })
+    link.row({ uuid: e.uuid, door: e.door, origin: e.origin, message: e.message })
   }
   return await next(e)
 }

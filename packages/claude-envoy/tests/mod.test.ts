@@ -68,6 +68,7 @@ import {
 import { readUserTurnState, userTurnState } from "../src/user-turn-state"
 import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
 import { modSocketScratch } from "./mod-socket-scratch"
+import { NO_TRANSCRIPT } from "./no-transcript"
 
 const commandStateRoot = temporaryDirectory("claude-mod-commands-")
 
@@ -1407,6 +1408,7 @@ async function commandDelivery(
   })
   const file = join(commandStateRoot, `${fixtureSecret("router")}.json`)
   const router = createUserTurnRouter({
+    ...NO_TRANSCRIPT,
     taken: async () => undefined,
     session,
     state: userTurnState(file, await readUserTurnState(file)),
@@ -1880,6 +1882,7 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   const claude = modSession({ link: server, warn: () => undefined })
   const warned: string[] = []
   const router = createUserTurnRouter({
+    ...NO_TRANSCRIPT,
     dispatch: async () => undefined,
     effortPicked: () => undefined,
     refreshSettings: () => undefined,

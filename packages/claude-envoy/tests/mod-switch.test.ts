@@ -1,25 +1,31 @@
 import { expect, onTestFinished, test } from "bun:test"
 import { rm } from "node:fs/promises"
-import { settled } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import type {
   EngineInterface,
   HttpInit,
   On,
   PromptSubmitArgs,
   PromptSubmitResult,
+  SessionAppendArgs,
   SessionAppendHook,
   SessionAppendInput,
+  SessionAppendResult,
 } from "claude-code"
 import type { register } from "../hooks/mod"
-import { MOD_PLUGIN_NAME, MOD_TURN_PROMPT_CLAUDE_VERSION } from "../hooks/mod-protocol"
+import {
+  MOD_PLUGIN_NAME,
+  MOD_TURN_PROMPT_CLAUDE_VERSION,
+  type ModEvent,
+} from "../hooks/mod-protocol"
 import { startModLink } from "../src/mod-link"
 import { modSocketScratch } from "./mod-socket-scratch"
 
 const SESSION_ID = "mod-switch"
 const WORDS = "Not that file."
 
-/** A copy of the mod of this file's own: a mod starts once per module, and Bun shares modules between test files. */
 const OWN_MOD = "../hooks/mod.ts?mod-switch"
+let mods = 0
 
 type Hook = ($: EngineInterface, e: unknown, next: (e: unknown) => Promise<unknown>) => unknown
 
@@ -33,23 +39,41 @@ async function fetchOverSocket(url: string, init: HttpInit = {}) {
   return { status: response.status, ok: response.ok, headers: {}, text: await response.text() }
 }
 
-test("a message that waits when the session is switched never shows its words in the next session, and ends only the turn it starts itself", async () => {
+interface ModRig {
+  readonly sessionId?: () => string
+  readonly version?: string
+  readonly append?: (
+    args: SessionAppendArgs,
+    hooks: ReadonlyMap<string, unknown>,
+  ) => Promise<SessionAppendResult>
+}
+
+async function startMod({
+  sessionId = () => SESSION_ID,
+  version = MOD_TURN_PROMPT_CLAUDE_VERSION,
+  append = () => Promise.reject(new Error("no call of this test")),
+}: ModRig = {}) {
   const directory = await modSocketScratch("mod-switch-")
   const server = await startModLink({ sessionId: SESSION_ID, env: { XDG_RUNTIME_DIR: directory } })
   onTestFinished(async () => {
     await server.close()
     await rm(directory, { recursive: true, force: true })
   })
+  const events: ModEvent[] = []
+  void (async () => {
+    for await (const event of server.events) events.push(event)
+  })()
   const submits: PromptSubmitArgs[] = []
   const aborted: string[] = []
   const store = new Map<string, unknown>()
+  const hooks = new Map<string, unknown>()
   const unused = (): Promise<never> => Promise.reject(new Error("no call of this test"))
   const engine: EngineInterface = {
     session: {
-      id: async () => SESSION_ID,
-      version: async () => ({ version: MOD_TURN_PROMPT_CLAUDE_VERSION }),
+      id: async () => sessionId(),
+      version: async () => ({ version }),
       model: async () => "claude-opus-5-5",
-      append: unused,
+      append: async (args) => await append(args, hooks),
       messages: unused,
     },
     turn: { abort: async ({ turnId }) => void aborted.push(turnId) },
@@ -74,15 +98,19 @@ test("a message that waits when the session is switched never shows its words in
       keys: async () => [...store.keys()],
     },
   }
-  const hooks = new Map<string, unknown>()
   const collect: On = (pattern: string, ...rest: unknown[]) => {
     hooks.set(pattern, rest.at(-1))
     return { catch: () => undefined }
   }
-  const mod: { readonly register: typeof register } = await import(OWN_MOD)
+  const mod: { readonly register: typeof register } = await import(`${OWN_MOD}-${++mods}`)
   mod.register(collect)
   const run = async (pattern: string, e: unknown) =>
     await (hooks.get(pattern) as Hook)(engine, e, async (passed) => passed)
+  return { aborted, directory, engine, events, hooks, run, server, submits }
+}
+
+test("a message that waits when the session is switched never shows its words in the next session, and ends only the turn it starts itself", async () => {
+  const { aborted, directory, engine, hooks, run, server, submits } = await startMod()
   const waits = async () => {
     const answer = await settled(
       "the mod's answer to a message during a turn",
@@ -94,7 +122,7 @@ test("a message that waits when the session is switched never shows its words in
     expect(answer).toEqual({ as: "prompt", waits: true })
     expect(submits.at(-1)).toMatchObject({ text: WORDS, wait: false })
   }
-  const shown = async (door: SessionAppendInput["door"]): Promise<string> => {
+  const shown = async (door: SessionAppendInput["door"], deny?: string): Promise<string> => {
     const entered: SessionAppendInput[] = []
     const row: SessionAppendInput = {
       door,
@@ -104,7 +132,7 @@ test("a message that waits when the session is switched never shows its words in
     }
     await (hooks.get("session.append") as SessionAppendHook)(engine, row, async (e) => {
       entered.push(e)
-      return { message: e.message, uuid: e.uuid }
+      return deny === undefined ? { message: e.message, uuid: e.uuid } : { deny }
     })
     return JSON.stringify(entered)
   }
@@ -115,8 +143,14 @@ test("a message that waits when the session is switched never shows its words in
   await run("turn.start", { text: "go", turnId: "old" })
   await waits()
   await waits()
+  await waits()
   await ends("old")
   await run("session.end", { reason: "clear" })
+
+  await shown("prompt", "another plugin refused the row")
+  await run("turn.start", { text: "typed at once", turnId: "typed" })
+  await ends("typed")
+  expect(aborted).toEqual([])
 
   expect(await shown("prompt")).not.toContain(WORDS)
   await run("turn.start", { text: WORDS, turnId: "of-the-message" })
@@ -129,4 +163,73 @@ test("a message that waits when the session is switched never shows its words in
   await run("turn.start", { text: "mine too", turnId: "the-next-of-the-person" })
   expect(aborted).toEqual(["of-the-message"])
   expect(await shown("prompt")).toContain(WORDS)
+})
+
+test("a row whose hook Claude Code runs before it answers the append carries its message's id in the first event", async () => {
+  const uuid = "row-of-the-message"
+  const { directory, events, run, server } = await startMod({
+    version: "2.1.332",
+    append: async ({ message }, hooks) => {
+      const row = {
+        door: "note",
+        uuid,
+        origin: { kind: "plugin", name: MOD_PLUGIN_NAME },
+        message: { ...message, role: "user" },
+      }
+      await (hooks.get("session.append") as (...hook: unknown[]) => Promise<unknown>)(
+        undefined,
+        row,
+        async (e: unknown) => e,
+      )
+      return row as unknown as SessionAppendResult
+    },
+  })
+  await run("session.start", { cwd: directory, isInteractive: true })
+  await run("turn.start", { text: "go", turnId: "turn" })
+  const answer = await server.request("session.message", {
+    content: [{ type: "text", text: WORDS }],
+    message: { kind: "person", messageId: "m1", text: WORDS },
+  })
+  expect(answer).toEqual({ as: "row", uuid, waits: true })
+  const rows = () => events.filter((event) => event.kind === "append" && event.uuid === uuid)
+  await until("both events of the row", () => rows().length === 2)
+  expect(rows()).toMatchObject([
+    { wrote: "message", dispatchMessageId: "m1" },
+    { wrote: "message", dispatchMessageId: "m1" },
+  ])
+})
+
+test("a message is handed back only while its session is the one that Claude Code left, however long a resume takes", async () => {
+  let session = SESSION_ID
+  let reads = 0
+  let arrives: { readonly id: string; readonly atRead: number } | undefined
+  const { directory, run, server, submits } = await startMod({
+    sessionId: () => {
+      reads += 1
+      if (arrives !== undefined && reads >= arrives.atRead) session = arrives.id
+      return session
+    },
+  })
+  const leaveFor = async (id: string) => {
+    arrives = { id, atRead: reads + 40 }
+    await run("session.end", { reason: "resume" })
+  }
+  const send = async (sessionId: string) =>
+    await Promise.race([
+      server
+        .request("session.message", {
+          content: [{ type: "text", text: WORDS }],
+          message: { kind: "person", messageId: crypto.randomUUID(), text: WORDS },
+          sessionId,
+        })
+        .then(() => "answered"),
+      until("a prompt", () => submits.length > 0).then(() => "written"),
+    ])
+  await run("session.start", { cwd: directory, isInteractive: true })
+
+  await leaveFor("another")
+  expect(await send(SESSION_ID)).toBe("answered")
+  expect(submits).toEqual([])
+  await leaveFor(SESSION_ID)
+  expect(await send(SESSION_ID)).toBe("written")
 })

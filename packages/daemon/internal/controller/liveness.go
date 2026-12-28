@@ -28,9 +28,12 @@ const (
 	Unknown Liveness = "unknown"
 )
 
+// ProberOptions says whom a Prober asks. RoleHolder is set on a stack whose roles the listener does not serve, and the
+// probe then sends the listener nothing.
 type ProberOptions struct {
 	EnvoyURL, EnvoyToken string
 	Transport            http.RoundTripper
+	RoleHolder           func(ctx context.Context, role string) (notify.Holder, error)
 	Project              string
 	Log                  *slog.Logger
 }
@@ -41,17 +44,19 @@ type Prober struct {
 	token                     string
 	log                       *slog.Logger
 	client                    *http.Client
+	role                      string
+	roleHolder                func(ctx context.Context, role string) (notify.Holder, error)
 }
 
 func NewProber(opts ProberOptions) *Prober {
-	p := &Prober{token: opts.EnvoyToken, log: opts.Log, client: &http.Client{
+	p := &Prober{token: opts.EnvoyToken, log: opts.Log, role: string(claim.ControllerToken(opts.Project)), roleHolder: opts.RoleHolder, client: &http.Client{
 		Timeout:       probeTimeout,
 		Transport:     opts.Transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 	envoyURL := strings.TrimRight(opts.EnvoyURL, "/")
 	if parsed, err := url.Parse(envoyURL); err == nil {
-		path := "/v1/roles/" + url.PathEscape(string(claim.ControllerToken(opts.Project)))
+		path := "/v1/roles/" + url.PathEscape(p.role)
 		if parsed.User != nil {
 			p.host, p.port = parsed.Hostname(), parsed.Port()
 		}
@@ -73,7 +78,31 @@ func (p *Prober) errorShown(err error) string {
 	return redact.HostShown(p.host, p.port, err)
 }
 
+func (p *Prober) probeHolder(ctx context.Context, session string) Liveness {
+	asking, cancel := context.WithTimeout(ctx, probeTimeout)
+	defer cancel()
+	holder, err := p.roleHolder(asking, p.role)
+	switch {
+	case err != nil:
+		p.log.Warn("controller liveness: no answer says who holds the controller role; the controller is left as it is",
+			"role", p.role, "session", session, "error", err)
+		return Unknown
+	case holder.Session != "" && holder.State == notify.StateUnresponsive:
+		p.log.Info("controller liveness: the controller role's holder is unresponsive, not gone; the controller is left as it is",
+			"role", p.role, "session", session, "holder", holder.Session)
+		return Unknown
+	case holder.Session != session || holder.Gone:
+		p.log.Info("controller liveness: the recorded controller does not hold its role; the controller is gone",
+			"role", p.role, "session", session, "holder", holder.Session, "holderState", holder.State)
+		return Gone
+	}
+	return Live
+}
+
 func (p *Prober) Probe(ctx context.Context, session string) Liveness {
+	if p.roleHolder != nil {
+		return p.probeHolder(ctx, session)
+	}
 	if p.lookup == "" {
 		p.log.Warn("controller liveness: envoy_url does not parse as a URL, so the controller role lookup cannot be sent")
 		return Unknown

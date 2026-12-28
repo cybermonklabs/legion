@@ -319,7 +319,7 @@ describe("Dispatch command outcomes on a real connection", () => {
 
     const error = await follow(dispatch.url);
 
-    expect(dispatch.requests).toEqual([ASK_READ]);
+    expect(dispatch.requests).toEqual([ASK_READ, ASK_READ]);
     expect(error).toBeInstanceOf(DispatchUnreachableError);
     expect(writeOutcomeUnknown(error)).toBe(false);
   });
@@ -344,7 +344,7 @@ describe("Dispatch command outcomes on a real connection", () => {
 
       const error = await failed(dispatch.url, "dispatch_api", { path: API_ROUTE });
 
-      expect(dispatch.requests).toEqual([`GET ${API_ROUTE}`]);
+      expect(dispatch.requests).toEqual([`GET ${API_ROUTE}`, `GET ${API_ROUTE}`]);
       expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
     }
   );
@@ -368,7 +368,7 @@ describe("Dispatch command outcomes on a real connection", () => {
 
     const error = await follow(dispatch.url);
 
-    expect(dispatch.requests).toEqual([ASK_READ]);
+    expect(dispatch.requests).toEqual([ASK_READ, ASK_READ]);
     expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
   });
 });
