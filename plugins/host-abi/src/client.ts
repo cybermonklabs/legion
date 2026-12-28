@@ -18,7 +18,6 @@ export class HostAbiConnection {
   private buffer = "";
   private closed = false;
   private eventHandler: HostAbiEventHandler | undefined;
-  private closeHandler: (() => void) | undefined;
 
   constructor(socket: Socket) {
     this.socket = socket;
@@ -65,7 +64,6 @@ export class HostAbiConnection {
       for (const entry of this.pending.splice(0)) {
         entry.reject(closeErr);
       }
-      this.closeHandler?.();
     });
   }
 
@@ -91,10 +89,6 @@ export class HostAbiConnection {
 
   onEvent(handler: HostAbiEventHandler): void {
     this.eventHandler = handler;
-  }
-
-  onClose(handler: () => void): void {
-    this.closeHandler = handler;
   }
 
   private send(msg: unknown): Promise<HostAbiResponse> {

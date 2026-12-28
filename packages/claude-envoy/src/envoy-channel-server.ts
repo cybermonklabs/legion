@@ -4036,12 +4036,9 @@ export async function runEnvoyChannelServer(): Promise<void> {
           // TurnDelivery (the single executor) runs.
           //
           // Error categories from host-abi deliver():
-          //   NO_SUBSCRIBER  — no dispatch plugin has EVER subscribed for this
-          //                    session (truly standalone host). Fall through to
-          //                    TurnDelivery. The host-abi server tracks
-          //                    everSubscribed to distinguish this from disconnect.
-          //   SUBSCRIBER_DISCONNECTED — a dispatch subscriber was connected but
-          //                    the socket dropped or the session was cleared.
+          //   NO_SUBSCRIBER  — no dispatch plugin subscribed (standalone host).
+          //                    Fall through to TurnDelivery.
+          //   subscriber disconnected — dispatch was there but dropped.
           //                    Nak so NATS redelivers when it reconnects.
           //   DUPLICATE_DELIVERY — event already in flight (should not happen
           //                    with unique messageId). Nak.
@@ -4063,7 +4060,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
               gateResult = decision.accepted ? "accepted" : "rejected"
             } catch (err) {
               if (err instanceof HostAbiDeliveryError && err.code === "NO_SUBSCRIBER") {
-                // No dispatch plugin has EVER subscribed — truly standalone.
+                // No dispatch plugin subscribed — deliberately standalone.
                 gateResult = "standalone"
               } else {
                 // SUBSCRIBER_DISCONNECTED, DUPLICATE_DELIVERY, or unexpected

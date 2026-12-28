@@ -22,6 +22,13 @@ import type { HostAbiEvent } from "@legion/host-abi"
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 }
+import type {
+  DispatchStatusProjection,
+  PersonTurnAccepted,
+  PersonTurnRefused,
+  SubscriberPhase,
+} from "./host-dispatch-contract"
+import { HOST_ABI_METHODS, validatePersonTurnEvent } from "./host-dispatch-contract"
 import { configuredValue } from "./claude-session"
 
 const DISPATCH_INSTRUCTIONS =
@@ -93,45 +100,18 @@ export async function runDispatchServer(): Promise<void> {
   // TurnDelivery executor to run. Rejections cause Envoy to nak so NATS
   // redelivers when the subscriber reconnects.
   //
-  // Subscriber lifecycle:
-  //   "not-started"   — connectSubscriber has not been called yet.
-  //   "connecting"    — bind/subscribe in progress.
-  //   "connected"     — subscriber is live, events flow.
-  //   "disconnected"  — subscriber was connected and then lost. The host
-  //                     evidence (subscriber was here) distinguishes this
-  //                     from never having connected. Envoy's gate must nak
-  //                     on NO_SUBSCRIBER after a disconnect, not fall through
-  //                     to standalone.
-  //   "failed"        — initial setup failed (bind or subscribe rejected).
-  //                     The session may be unknown or the envoy plugin not
-  //                     ready. No host evidence exists.
-  //
-  // State tracked for the live projection (dispatch_status tool):
-  //   - subscriber lifecycle phase
-  //   - last processed turn (accepted: messageId, conversation, identity, time)
-  //   - last refused turn (rejected: messageId, reason, time)
-  //   - set of processed messageIds for idempotent re-acceptance
-  type SubscriberPhase = "not-started" | "connecting" | "connected" | "disconnected" | "failed"
-  interface ProcessedTurn {
-    readonly messageId: string
-    readonly conversation: string
-    readonly identity: string
-    readonly at: number
-  }
-  interface RefusedTurn {
-    readonly messageId: string
-    readonly reason: string
-    readonly at: number
-  }
+  // State uses the shared typed contract from host-dispatch-contract.ts.
+  // Both Claude Code and Codex Dispatch plugins share this contract.
 
   let subscriberPhase: SubscriberPhase = "not-started"
-  let lastProcessed: ProcessedTurn | undefined
-  let lastRefused: RefusedTurn | undefined
+  let lastProcessed: PersonTurnAccepted | undefined
+  let lastRefused: PersonTurnRefused | undefined
   const processed = new Set<string>()
   let subscriberConn: HostAbiConnection | undefined
 
   function refuse(event: HostAbiEvent, reason: string): { id: string; accepted: boolean } {
     lastRefused = {
+      kind: "refused",
       messageId: event.data.messageId ?? event.id,
       reason,
       at: Date.now(),
@@ -139,31 +119,11 @@ export async function runDispatchServer(): Promise<void> {
     return { id: event.id, accepted: false }
   }
 
-  // Person-turn event handler — the shared policy.
-  //
-  // Accept when:
-  //   - type is "person-turn"
-  //   - session matches this server's session (the event was intended for us)
-  //   - identity (dedupe key) is present and non-empty
-  //   - content is present
-  //   - messageId is new, or already processed (idempotent re-accept)
-  //
-  // Reject with reason otherwise. Envoy naks rejected events so NATS
-  // redelivers when the subscriber reconnects or standalone kicks in.
+  // Person-turn event handler — validates against the shared contract.
   function handlePersonTurn(event: HostAbiEvent): { id: string; accepted: boolean } {
-    if (event.data.type !== "person-turn") {
-      return refuse(event, "not a person-turn")
-    }
-    if (event.data.session !== session) {
-      return refuse(event, "wrong session")
-    }
-
-    const identity = event.data.identity
-    if (identity === undefined || identity === "") {
-      return refuse(event, "missing identity")
-    }
-    if (event.data.content === undefined) {
-      return refuse(event, "missing content")
+    const reason = validatePersonTurnEvent(event.data, session)
+    if (reason !== undefined) {
+      return refuse(event, reason)
     }
 
     const messageId = event.data.messageId ?? event.id
@@ -176,7 +136,14 @@ export async function runDispatchServer(): Promise<void> {
     }
 
     processed.add(messageId)
-    lastProcessed = { messageId, conversation, identity, at: Date.now() }
+    lastProcessed = {
+      kind: "processed",
+      messageId,
+      conversation,
+      // Narrowed from string | undefined by validatePersonTurnEvent above.
+      identity: event.data.identity as string,
+      at: Date.now(),
+    }
     return { id: event.id, accepted: true }
   }
 
@@ -184,15 +151,6 @@ export async function runDispatchServer(): Promise<void> {
     subscriberPhase = "connecting"
     try {
       subscriberConn = await client.connect(session)
-
-      // Track socket close — a connected subscriber that drops moves to
-      // "disconnected" (not "failed"), preserving host evidence.
-      subscriberConn.onClose(() => {
-        if (subscriberPhase === "connected") {
-          subscriberPhase = "disconnected"
-        }
-      })
-
       subscriberConn.onEvent(async (event: HostAbiEvent) => handlePersonTurn(event))
       await subscriberConn.subscribe()
       subscriberPhase = "connected"
@@ -247,7 +205,7 @@ export async function runDispatchServer(): Promise<void> {
             ],
           }
         }
-        const conversation = await hostAbi.call("conversation", session)
+        const conversation = await hostAbi.call(HOST_ABI_METHODS.conversation, session)
         return {
           content: [
             {
@@ -258,7 +216,7 @@ export async function runDispatchServer(): Promise<void> {
                 subscriber: subscriberPhase,
                 lastProcessed,
                 lastRefused,
-              }),
+              } satisfies DispatchStatusProjection),
             },
           ],
         }
