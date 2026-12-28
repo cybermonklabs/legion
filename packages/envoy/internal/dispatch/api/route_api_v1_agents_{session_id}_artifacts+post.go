@@ -20,14 +20,16 @@ var _ = declareRoute(routeDecl{
 		"their bytes and stores them as images using the detected type. It stores other files under their " +
 		"declared type, or its normal fallback if none is declared. The artifact has session_id, a null " +
 		"issue_key, and an empty project field. Its ref_key is agent/<session_id>/<slug> and its address is " +
-		"dispatch://agent/<session_id>/artifact/<slug>. The upload appends no event. Events belong to issues, " +
-		"documents or projects, not agent conversations. A credential that proves a session can upload only " +
+		"dispatch://agent/<session_id>/artifact/<slug>. The upload appends no event. A credential that proves a session can upload only " +
 		"to the conversation of that session. Only a broker-issued access token proves a session. A different " +
 		"session_id returns 403 SESSION_SCOPE, which names the target session and points at GET /api/v1/whoami " +
 		"for the credential's session. " +
 		"A person's cookie proves no session and can upload to a conversation that person may read. Agent " +
-		"conversation artifacts have no document comments, asks, events or subscribers. Their document item " +
-		"routes under /api/v1/artifacts/{id}/ return 400 ARTIFACT_AGENT_OWNED. A session_id that is empty or " +
+		"conversation artifacts take no new document comments, asks or subscribers. Their document item " +
+		"routes under /api/v1/artifacts/{id}/ return 400 ARTIFACT_AGENT_OWNED. An ask on such a file that an earlier build " +
+		"opened can still be answered (POST /api/v1/asks/{id}/answer, PUT /api/v2/asks/{id}/state): its ask.answered event " +
+		"is the file's, names no project, and reaches whoever asked, the ask's followers and each agent and role its text " +
+		"names, as an answer on a document does, but no topic of the file, which nobody can follow. A session_id that is empty or " +
 		"holds /, ?, #, whitespace, a control character or a character that ends a reference in text " +
 		"(<>\"'`[]|) is 400 INVALID_SESSION_ID on every agent artifact route. On this one, a caller that " +
 		"does not see every row gets the 404 of a conversation it may not read first, whatever the " +

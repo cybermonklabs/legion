@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  `POST /api/v1/asks/{id}/answer` and `PUT /api/v2/asks/{id}/state` answer an ask on a file an agent's
+  conversation holds, opened before such an ask was refused, where they answered 500 and stored nothing.
+  The answer is stored and its `ask.answered` event is written on the file with no project, as an
+  answer on a document is written on the document. The outbox sends it to whoever asked, the ask's
+  followers, and each agent and role the answer names, and the write's `write_recipients` name them. It
+  sends no copy on a topic of the file, since nobody can follow such a file, and none to the agent
+  whose conversation holds the file unless it is one of those recipients. The answer of an ask on a
+  document is unchanged.
+time: 2026-12-28T00:31:14Z
+custom:
+  Issue: INFRA-9398
