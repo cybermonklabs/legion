@@ -65,7 +65,8 @@ When `with-tools.sh` or `bazel run //bazel/tools:publish_bun_checkout` publishes
 The publisher stages missing install members in an ignored `.bun-checkout.*` directory at the checkout root so it can rename them into place on the same filesystem.
 
 Targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
-A Go test gets no package files by default. List the files it opens at runtime in `data`, including any Go source it reads as text.
+A Go test gets no package files by default.
+List the files it opens at runtime in `data`, including any Go source it reads as text.
 A tagged test still gets the local Go test sources that its tag selector scans.
 Declare any other file the test opens, such as an adjacent extract or the package's `BUILD.bazel`, in that target's `data`.
 An edit to an undeclared file does not invalidate the test; an edit to the test's own attributes, such as its arguments, dependencies or data, still does.
