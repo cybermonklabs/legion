@@ -393,6 +393,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
 		{"POST /legion/v1/reviews/submit", s.submitReview},
 		{"POST /legion/v1/reviews/retained-input", s.reportRetainedReview},
+		{"POST " + PullCreationRoute, s.pullCreation},
 		{"POST /legion/v1/issues/status", s.issueStatus},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
 		{"POST /legion/v1/claims/fresh-session", s.claimFreshSession},

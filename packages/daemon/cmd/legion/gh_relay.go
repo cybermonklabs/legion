@@ -67,6 +67,7 @@ type ghRelay struct {
 	kind      ghCallKind
 	configDir string
 	branch    ghconfig.BranchCredential
+	pullScope ghconfig.BranchCredential
 	socket    string
 	transport *http.Transport
 	quota     ghRelayQuota
@@ -119,8 +120,12 @@ func (r *ghRelays) child(environ []string, kind ghCallKind) ([]string, error) {
 	r.call.logSink()
 	child := &ghRelay{owner: r, environ: slices.Clone(environ), kind: kind,
 		configDir: dir, socket: socket, transport: transport, quota: ghRoutedQuota(environ, routed, r.call.sinkRoot, transport), cancel: cancel, done: make(chan struct{})}
+	child.pullScope = ghconfig.BranchCredentialIn(routed)
 	if kind == ghKindRun && (r.call.command == "pr create" || r.call.command == "api") {
-		child.branch = ghconfig.BranchCredentialIn(routed)
+		child.branch = child.pullScope
+	}
+	if child.pullScope.Branch == "" && routed != r.call.env["GH_CONFIG_DIR"] {
+		child.pullScope = ghconfig.BranchCredentialIn(r.call.env["GH_CONFIG_DIR"])
 	}
 	child.server = &http.Server{
 		Handler:     child,
@@ -231,7 +236,13 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		r.failed(upstream, err)
 		panic(http.ErrAbortHandler)
 	}
-	r.branchAuthorization(upstream)
+	if refusal := r.authorizeScopedPull(upstream); refusal != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(refusal.status)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": refusal.message})
+		return
+	}
+	r.branchRefAuthorization(upstream)
 	write := r.owner.writes.prepare(r, upstream)
 	defer write.done()
 	if write.recover(r, w, upstream) {
@@ -313,25 +324,12 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	}
 }
 
-func (r *ghRelay) branchAuthorization(request *http.Request) {
+func (r *ghRelay) branchRefAuthorization(request *http.Request) {
 	credential := r.branch
-	if credential.Token == "" || credential.Branch == "" ||
+	if r.owner.call.command != "api" || credential.Token == "" || credential.Branch == "" ||
 		!strings.EqualFold(r.owner.call.repository, credential.Repository) ||
 		request.Method != http.MethodPost || !strings.EqualFold(request.URL.Host, "api.github.com") ||
-		request.GetBody == nil {
-		return
-	}
-	command := r.owner.call.command
-	switch command {
-	case "api":
-		if !strings.EqualFold(request.URL.Path, "/repos/"+credential.Repository+"/git/refs") {
-			return
-		}
-	case "pr create":
-		if request.URL.Path != "/graphql" && !strings.EqualFold(request.URL.Path, "/repos/"+credential.Repository+"/pulls") {
-			return
-		}
-	default:
+		!strings.EqualFold(request.URL.Path, "/repos/"+credential.Repository+"/git/refs") || request.GetBody == nil {
 		return
 	}
 	body, err := request.GetBody()
@@ -340,25 +338,9 @@ func (r *ghRelay) branchAuthorization(request *http.Request) {
 	}
 	defer body.Close()
 	var write struct {
-		Ref       string `json:"ref"`
-		Head      string `json:"head"`
-		Query     string `json:"query"`
-		Variables struct {
-			Input struct {
-				Head string `json:"headRefName"`
-			} `json:"input"`
-		} `json:"variables"`
+		Ref string `json:"ref"`
 	}
-	if json.NewDecoder(body).Decode(&write) != nil {
-		return
-	}
-	matches := func(head string) bool {
-		owner, _, _ := strings.Cut(credential.Repository, "/")
-		return head == credential.Branch || head == owner+":"+credential.Branch
-	}
-	if command == "api" && write.Ref == "refs/heads/"+credential.Branch ||
-		command == "pr create" && ((request.URL.Path == "/graphql" && strings.Contains(write.Query, "createPullRequest(") && matches(write.Variables.Input.Head)) ||
-			(request.URL.Path != "/graphql" && matches(write.Head))) {
+	if json.NewDecoder(body).Decode(&write) == nil && write.Ref == "refs/heads/"+credential.Branch {
 		request.Header.Set("Authorization", "token "+credential.Token)
 	}
 }

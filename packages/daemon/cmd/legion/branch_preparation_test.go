@@ -134,6 +134,7 @@ func TestABranchPreparingWorkerUsesTheImplementAppThroughTheShippedWrappers(t *t
 	const reviewToken, writeToken = "ghs_branch_reviewer", "ghs_branch_preparer"
 	roleRoot := writePreparingPaneCredential(t, gh, branch, reviewToken, writeToken)
 	proxy := startCaptureProxy(t)
+	daemonURL, bootFile := ghPullTestDaemon(t, "acme/widgets", branch, func() int { return http.StatusOK })
 	home, bin, hooks, tmuxBin := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	legion := filepath.Join(bin, "legion")
 	hookLog := filepath.Join(hooks, "ran")
@@ -170,6 +171,7 @@ func TestABranchPreparingWorkerUsesTheImplementAppThroughTheShippedWrappers(t *t
 		"SSL_CERT_FILE=" + proxy.caFile, "GIT_SSL_CAINFO=" + proxy.caFile,
 		"GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "GH_TELEMETRY=false", "NO_COLOR=1",
 		"GH_CONFIG_DIR=" + ghconfig.Dir(roleRoot, "acme"), "LEGION_GH_OWNERS_DIR=" + roleRoot, "LEGION_GH_PATH=" + gh,
+		"LEGION_DAEMON_URL=" + daemonURL, "LEGION_BOOT_TOKEN_FILE=" + bootFile, "LEGION_GENERATION=1",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 		"JJ_USER=Legion test", "JJ_EMAIL=legion-test@example.invalid",
 		"PUBLIC_LEAK_CHECK=" + leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
@@ -289,7 +291,7 @@ func TestABranchPreparingWorkerUsesTheImplementAppThroughTheShippedWrappers(t *t
 				return true
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"full_name":"acme/widgets","fork":false,"visibility":"private"}`)
+			_, _ = io.WriteString(w, `{"full_name":"acme/widgets","fork":false,"visibility":"private","node_id":"R_1"}`)
 		case req.Method == "POST" && req.URL.Path == "/repos/acme/widgets/git/refs":
 			var create struct{ Ref, SHA string }
 			if json.Unmarshal(body, &create) != nil || create.Ref != joinRef || create.SHA != baseHead {

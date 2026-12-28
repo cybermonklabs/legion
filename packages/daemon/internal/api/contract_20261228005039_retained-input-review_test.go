@@ -12,6 +12,7 @@ func init() {
 		entry: retainedInputReviewContract,
 		requests: map[string]reflect.Type{
 			"POST /legion/v1/reviews/retained-input": reflect.TypeFor[RetainedReviewRequest](),
+			"POST " + PullCreationRoute:              reflect.TypeFor[PullCreationRequest](),
 		},
 		answers: func(*testing.T) map[AnswerID]answerFixture {
 			return map[AnswerID]answerFixture{
