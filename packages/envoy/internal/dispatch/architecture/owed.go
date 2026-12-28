@@ -39,7 +39,7 @@ const (
 	readStoppedMessage   = "dispatch architecture: the process stopped during a read; the source stays owed to the next claim"
 )
 
-const retryAfter = `now() + least(interval '1 hour', interval '1 minute' * power(2, least(read_failures, 6)))`
+const retryAfter = `null`
 
 var errFenced = errors.New("another read took the architecture source; this read stored nothing")
 
