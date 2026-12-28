@@ -682,20 +682,39 @@ func (c *comparer) sameComputed(left, right any) bool {
 	return lok && rok && c.behindRequest(lt, rt)
 }
 
+const (
+	lackingAge = "how many seconds the oldest item that lacks a vector had waited at the server's clock when it answered"
+	checkTimes = "read from the related checks' times, which the server measured on its own clock"
+)
+
 // leftOutAnswerMembers are the members of an answer's JSON whose value the run leaves out, by their JSON
 // pointer with each array index written *, each with its reason.
 var leftOutAnswerMembers = map[string]string{
-	"/calls/*/elapsed_ms":         "a duration the server measured on its own clock",
-	"/calls/*/queued_ms":          "a duration the server measured on its own clock",
-	"/items/*/calls/*/elapsed_ms": "a duration the server measured on its own clock",
-	"/items/*/calls/*/queued_ms":  "a duration the server measured on its own clock",
-	"/took_ms":                    "how long the server took to answer the search, by its own clock",
-	"/read_ms":                    "how long the near-copy check's read took, by the server's own clock",
-	"/items/*/read_ms":            "how long the near-copy check's read took, by the server's own clock",
-	"/items/*/total_us":           "how long the listed search took, by the server's own clock",
-	"/items/*/less_embed_us":      "how long the listed search took but for its embedding, by the server's own clock",
-	"/items/*/steps/*/us":         "how long the listed search's step took, by the server's own clock",
-	"/asks/*/age_seconds":         "the ask's age in whole seconds at the server's clock when it answered; created_at is compared",
+	"/calls/*/elapsed_ms":                          "a duration the server measured on its own clock",
+	"/calls/*/queued_ms":                           "a duration the server measured on its own clock",
+	"/items/*/calls/*/elapsed_ms":                  "a duration the server measured on its own clock",
+	"/items/*/calls/*/queued_ms":                   "a duration the server measured on its own clock",
+	"/took_ms":                                     "how long the server took to answer the search, by its own clock",
+	"/read_ms":                                     "how long the near-copy check's read took, by the server's own clock",
+	"/items/*/read_ms":                             "how long the near-copy check's read took, by the server's own clock",
+	"/items/*/total_us":                            "how long the listed search took, by the server's own clock",
+	"/items/*/less_embed_us":                       "how long the listed search took but for its embedding, by the server's own clock",
+	"/items/*/steps/*/us":                          "how long the listed search's step took, by the server's own clock",
+	"/asks/*/age_seconds":                          "the ask's age in whole seconds at the server's clock when it answered; created_at is compared",
+	"/total/oldest_lacking_seconds":                lackingAge,
+	"/kinds/issue/oldest_lacking_seconds":          lackingAge,
+	"/kinds/document_block/oldest_lacking_seconds": lackingAge,
+	"/kinds/comment_block/oldest_lacking_seconds":  lackingAge,
+	"/kinds/message_block/oldest_lacking_seconds":  lackingAge,
+	"/kinds/ask_part/oldest_lacking_seconds":       lackingAge,
+	"/keyword_ms/p50":                              checkTimes,
+	"/keyword_ms/p95":                              checkTimes,
+	"/keyword_ms/max":                              checkTimes,
+	"/keyword_ms/over_300ms":                       checkTimes,
+	"/total_ms/p50":                                checkTimes,
+	"/total_ms/p95":                                checkTimes,
+	"/total_ms/max":                                checkTimes,
+	"/total_ms/over_300ms":                         checkTimes,
 }
 
 // leftOutEnvelopeMembers are the members of a published envelope whose value the run leaves out, by their
