@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -196,7 +197,7 @@ func TestAPathIsAskedOnlyForASessionThatNothingElseRefuses(t *testing.T) {
 		{"a token that is not live", dead, released, nil, labelTokenNotLive},
 		{"a proof of another key", &other, released, nil, labelKeyMismatch},
 		{"a person whom Dispatch holds", held, released, nil, labelMembershipHeld},
-		{"an answer that holds no time", stale, released, nil, labelBrokerUnreachable},
+		{"an answer that holds no time", stale, released, nil, labelTokenNotLive},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var asked []string
@@ -268,6 +269,15 @@ func hangingDispatch(t *testing.T, asked chan<- struct{}) string {
 	return server.URL
 }
 
+type notHeldKeeper struct {
+	projectaccess.Keeper
+	asOf time.Time
+}
+
+func (k notHeldKeeper) PersonStanding(context.Context, string) (store.Standing, bool, error) {
+	return store.Standing{AsOf: k.asOf}, true, nil
+}
+
 func TestTheQuestionToDispatchLeavesTimeForTheHoldRowAndThePath(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -282,7 +292,9 @@ func TestTheQuestionToDispatchLeavesTimeForTheHoldRowAndThePath(t *testing.T) {
 			start := time.Now()
 			fake := clocktest.New(start)
 			dispatchAsked := make(chan struct{}, 1)
-			gate := hold.New(hold.Config{Access: projectaccess.New(hangingDispatch(t, dispatchAsked), projectaccesstest.StaticAccount("token"), nil), Clock: fake})
+			access := projectaccess.New(hangingDispatch(t, dispatchAsked), projectaccesstest.StaticAccount("token"), nil)
+			access.Keep(notHeldKeeper{asOf: start.Add(-time.Minute)}, nil, nil)
+			gate := hold.New(hold.Config{Access: access, Clock: fake})
 			s := newSession(t, "ses_a", 15*time.Minute)
 			base := introspector(s)
 			signer := newHoldSigner(t)
