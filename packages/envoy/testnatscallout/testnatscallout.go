@@ -123,7 +123,7 @@ type Option func(testing.TB, *natscallout.Deps)
 
 func DaemonProjects(account string, projects ...string) Option {
 	return func(_ testing.TB, deps *natscallout.Deps) {
-		deps.DaemonProjects = func(caller string) ([]string, bool) {
+		deps.DaemonProjects = func(caller, _ string) ([]string, bool) {
 			if caller != account {
 				return nil, false
 			}

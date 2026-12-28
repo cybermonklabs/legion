@@ -265,7 +265,7 @@ func TestDaemonDashGrantUsesTheVerifiedAccountsExchangeProjects(t *testing.T) {
 		ServiceToken: serviceTokens(map[string]platformToken{
 			"daemon-token": {account: daemonAccount, issued: now, expiry: now.Add(30 * time.Minute)},
 		}),
-		DaemonProjects: func(account string) ([]string, bool) {
+		DaemonProjects: func(account, _ string) ([]string, bool) {
 			require.Equal(t, daemonAccount, account)
 			return []string{"ACME"}, true
 		},
@@ -302,10 +302,10 @@ func TestDaemonDashGrantUsesTheVerifiedAccountsExchangeProjects(t *testing.T) {
 	request.ClientName = ""
 	for _, test := range []struct {
 		name    string
-		resolve func(string) ([]string, bool)
+		resolve func(account, issuer string) ([]string, bool)
 		want    string
 	}{
-		{"empty exchange list", func(string) ([]string, bool) { return nil, true }, "daemon account has no exchange projects"},
+		{"empty exchange list", func(string, string) ([]string, bool) { return nil, true }, "daemon account has no exchange projects"},
 		{"no resolver", nil, "held to exchange projects"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

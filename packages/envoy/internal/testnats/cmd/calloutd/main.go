@@ -70,7 +70,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	var projectLookup func(string) ([]string, bool)
+	var projectLookup func(account, issuer string) ([]string, bool)
 	if *daemonProjects != "" {
 		daemonAccount, projectList, ok := strings.Cut(*daemonProjects, "=")
 		if !ok || daemonAccount == "" {
@@ -82,7 +82,7 @@ func run(args []string) error {
 				return fmt.Errorf("-daemon-projects: %w", err)
 			}
 		}
-		projectLookup = func(caller string) ([]string, bool) {
+		projectLookup = func(caller, _ string) ([]string, bool) {
 			if caller != daemonAccount {
 				return nil, false
 			}
