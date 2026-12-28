@@ -332,7 +332,9 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 		},
 		{
 			name:  "a host's grant",
-			grant: func(*testing.T, string) natsgrant.Permissions { return natsgrant.Host(host) },
+			grant: func(*testing.T, string) natsgrant.Permissions {
+				return natsgrant.FamilyDeny(natsgrant.Host(host), natsgrant.FamilyGrantHost)
+			},
 			forging: func(url, _, seed, sessionID string) func(t *testing.T, lane []string) *forger {
 				return hostForger(url, seed, sessionID)
 			},
@@ -347,7 +349,7 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 			control := row.grant(t, controlling)
 			control.Publish = append(control.Publish, natsgrant.DispatchReplyPrefix(machine)+".>")
 			server := testnats.StartGranted(t,
-				testnats.GrantedUser{Public: dispatchKey, Grant: grantOf(natsgrant.Dispatch(machine))},
+				testnats.GrantedUser{Public: dispatchKey, Grant: grantOf(natsgrant.FamilyDeny(natsgrant.Dispatch(machine), natsgrant.FamilyGrantListener))},
 				testnats.GrantedUser{Public: sessionKey, Grant: grantOf(row.grant(t, forging))},
 				testnats.GrantedUser{Public: controlKey, Grant: grantOf(control)},
 			)

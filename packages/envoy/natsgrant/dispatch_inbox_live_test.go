@@ -46,10 +46,10 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 	require.NoError(t, err)
 	control.Publish = append(control.Publish, natsgrant.ReplyRoot+".dispatch."+bus.ListenerSpelling("outbox-inbox")+".>")
 	server := testnats.StartGranted(t,
-		testnats.GrantedUser{Public: dispatchKey, Grant: streamNamesServerGrant(natsgrant.Dispatch("outbox-inbox"))},
+		testnats.GrantedUser{Public: dispatchKey, Grant: streamNamesServerGrant(natsgrant.FamilyDeny(natsgrant.Dispatch("outbox-inbox"), natsgrant.FamilyGrantListener))},
 		testnats.GrantedUser{Public: sessionKey, Grant: streamNamesServerGrant(session)},
 		testnats.GrantedUser{Public: sharedKey, Grant: streamNamesServerGrant(natsgrant.SessionPattern())},
-		testnats.GrantedUser{Public: hostKey, Grant: streamNamesServerGrant(natsgrant.Host("outbox-inbox-host"))},
+		testnats.GrantedUser{Public: hostKey, Grant: streamNamesServerGrant(natsgrant.FamilyDeny(natsgrant.Host("outbox-inbox-host"), natsgrant.FamilyGrantHost))},
 		testnats.GrantedUser{Public: controlKey, Grant: streamNamesServerGrant(control)},
 	)
 	admin := testnats.Connect(t, server.AdminURL)

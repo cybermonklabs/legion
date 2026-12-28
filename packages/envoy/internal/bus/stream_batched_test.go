@@ -193,7 +193,7 @@ func TestAStreamOfTheGenerationBeforeKeepsAllowBatched(t *testing.T) {
 			if _, err := js.AddStream(&before); err != nil {
 				t.Fatalf("make the stream as the generation before wrote it: %v", err)
 			}
-			previous := retentionDurableName(streamConfigGeneration - 1)
+			previous := RetentionDurableName(streamConfigGeneration - 1)
 			if row.retention == nats.InterestPolicy {
 				durable := RetentionDurableConfig()
 				durable.Durable = previous
