@@ -377,6 +377,7 @@ The three share one module, which pins their dependency versions, and one image;
   A watch made while a write replaces a message can deliver its end marker before that key, with no error.
   A list that is refused, cut or late is an error and no empty list.
   A leader that cannot open the block that holds a message still lists its key and finds no message there, so a head's record that it lists and does not read is an error (`bus.KeyValue.GetListedFromLeader`) and no absent record.
+  The other servers can still hold such a message whole, and a purge deletes their copies too, so the pass that purges old interest markers purges nothing beside an unread row (`kvwatch.ScanFailOnUnread`).
   A listener's copy of a bucket that starts beside one is not complete, and is not served until the leader reads the message again or holds it no more.
 
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per private project and the completion marker `synced`.
