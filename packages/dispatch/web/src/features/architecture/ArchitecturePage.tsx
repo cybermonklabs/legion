@@ -412,7 +412,7 @@ function ArchitectureTreeView({
 
       <nav
         aria-label="Component level"
-        className={`flex flex-wrap items-center gap-1 text-sm ${textSecondaryOnCanvas}`}
+        className={`flex flex-wrap items-center gap-1 text-sm [overflow-wrap:anywhere] ${textSecondaryOnCanvas}`}
       >
         {view === "no-work" ? (
           <>
