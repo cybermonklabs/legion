@@ -87,22 +87,23 @@ test("a source ages from its publication time, also when it was read just now wi
 });
 
 test("a source whose publication time is null shows that its age is unknown, with its reason, and no age of its read", () => {
-  const reason = "the two saved publications of this scope disagree in this test";
-  for (const observedAt of [readLong, readNow]) {
+  const cases = [
+    { observedAt: readLong, reason: "saved publication batch 73 disagrees" },
+    { observedAt: readNow, reason: "saved publication batch 89 disagrees" },
+  ];
+  for (const { observedAt, reason } of cases) {
     const text = sourceAge({ observedAt, publishedAt: null, reason }, 600, now, "Merges");
     expect({
       observedAt,
       label: text?.includes("Merges"),
-      unknown: /unknown/i.test(text ?? ""),
-      reason: text?.includes(reason),
-      readClock: /02:16|05:23/.test(text ?? ""),
+      reasons: cases.filter((item) => text?.includes(item.reason)).map((item) => item.reason),
+      clock: /\d{2}:\d{2}/.test(text ?? ""),
       readMinutes: word(190).test(text ?? ""),
     }).toEqual({
       observedAt,
       label: true,
-      unknown: true,
-      reason: true,
-      readClock: false,
+      reasons: [reason],
+      clock: false,
       readMinutes: false,
     });
   }

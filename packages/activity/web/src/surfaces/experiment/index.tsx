@@ -1,5 +1,5 @@
 import { skipToken, useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   card,
   linkText,
@@ -15,7 +15,7 @@ import {
 } from "../../../../server/surfaces/experiment/contract";
 import { type Selection, selectionParams } from "../../../../shared/contract";
 import { hours, type TimeParts } from "../../../../shared/timeline";
-import { readActivity, readActivityResponse, untilWarm } from "../../api";
+import { isStaleGeneration, readActivity, readActivityResponse, untilWarm } from "../../api";
 import { CoverageNotice, receiptTime as clock, LoadError, useNow } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { sourceAge } from "./source-age";
@@ -36,12 +36,22 @@ const dollars = new Intl.NumberFormat("en-US", {
   currency: "USD",
   maximumFractionDigits: 0,
 });
+const cents = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+
+function usd(value: number) {
+  const magnitude = Math.abs(value);
+  if (magnitude > 0 && magnitude < 0.01) return "<$0.01";
+  return magnitude > 0 && magnitude < 1 ? cents.format(value) : dollars.format(value);
+}
+
+const sessionCount = (sessions: number) =>
+  `${count.format(sessions)} session${sessions === 1 ? "" : "s"}`;
+const mergeCount = (merges: number) => `${count.format(merges)} merge${merges === 1 ? "" : "s"}`;
 const panel = `min-w-0 rounded-lg border ${card} p-4`;
 const heading = "mb-3 text-sm font-semibold";
 const mergesHeading = "Merges by day";
 /** The tool table lists this many classes and sums the rest. */
 const tableClasses = 12;
-const noGradeRead = "No scoped grade read yet";
 const listLimit = 50;
 const numberCell = "px-2 py-1 text-end tabular-nums";
 const between = (from: string, to: string) =>
@@ -55,7 +65,8 @@ const why = (reason: string | null | undefined, known = false) =>
         ),
       ]
     : [];
-const hostList = new Intl.ListFormat("en", { type: "conjunction" });
+const measuredThrough = (through: string | null | undefined) =>
+  through ? [`Measured through ${clock.format(new Date(through))} UTC.`] : [];
 
 function perProofValue(
   value: number | null,
@@ -64,26 +75,6 @@ function perProofValue(
 ) {
   if (value !== null) return format(value);
   return proofs === 0 ? "No delivered proof" : "Unknown";
-}
-
-function callsGap(tools: Exclude<Experiment["tools"], { state: "costed" }>) {
-  if (tools.state === "partial") {
-    const read = `read only in part, from ${between(tools.from, tools.through)}`;
-    return {
-      cost: `Model cost ${read}`,
-      tools: `Tool time and model cost are ${read}, so they are not shown for this window.`,
-    };
-  }
-  if (tools.hosts.length === 0)
-    return {
-      cost: "Model cost not read yet",
-      tools: "Tool time and model cost are not read yet for this window.",
-    };
-  const missing = `${tools.hosts.length === 1 ? "a host" : "hosts"} whose calls were not read: ${hostList.format(tools.hosts)}`;
-  return {
-    cost: `Model cost misses ${missing}`,
-    tools: `Tool time and model cost miss ${missing}, so they are not shown for this window.`,
-  };
 }
 
 function timeOf(value: TimeParts | null, key: keyof TimeParts) {
@@ -162,21 +153,38 @@ function Notes({ texts }: { texts: readonly string[] }) {
 function Figure({
   value,
   reason,
-  note,
+  notes = [],
 }: {
-  value: string;
+  value: ReactNode;
   reason: string | null | undefined;
-  note?: string | null;
+  notes?: readonly string[];
 }) {
   return (
     <>
       {value}
-      {[...why(reason, true), ...why(note, true)].map((text) => (
+      {[...why(reason, true), ...notes].map((text) => (
         <span key={text} className={`block text-xs font-normal ${textMutedOnSurface}`}>
           {text}
         </span>
       ))}
     </>
+  );
+}
+
+function ChangedFiles({
+  files,
+}: {
+  files: NonNullable<Experiment["delivered"]["pulls"][number]["changedPaths"]>;
+}) {
+  return (
+    <span className={`col-start-2 col-end-[-1] text-xs wrap-anywhere ${textSecondaryOnSurface}`}>
+      {files.map(({ path, reason }) => (
+        <span key={path} className="block">
+          {path}
+          {reason !== null && `: ${reason}`}
+        </span>
+      ))}
+    </span>
   );
 }
 
@@ -209,7 +217,7 @@ function unmeasuredWorkNote(sessions: number | null): string | null {
   if (sessions === null)
     return "Sessions not measured: unknown for this data set, so some work may not be counted.";
   if (sessions === 0) return null;
-  return `${count.format(sessions)} session${sessions === 1 ? "" : "s"} not measured. Their work is not counted.`;
+  return `${sessionCount(sessions)} not measured. Their work is not counted.`;
 }
 
 function RoleRows({
@@ -220,6 +228,8 @@ function RoleRows({
   timelineWindow: Selection["window"];
 }) {
   const [open, setOpen] = useState(false);
+  const cutoff = role.parts === null ? [] : measuredThrough(role.workMeasuredThrough);
+  const missingWork = role.parts === null ? role.workMsReason : null;
   return (
     <tbody className="border-t border-line">
       <tr>
@@ -238,20 +248,21 @@ function RoleRows({
           <Figure
             value={role.parts ? hours(role.parts.work) : "Unknown"}
             reason={role.workMsReason}
-            note={unmeasuredWorkNote(role.unmeasured)}
+            notes={[...why(unmeasuredWorkNote(role.unmeasured), true), ...cutoff]}
           />
         </td>
         <td className={`${numberCell} ${textSecondaryOnSurface}`}>
-          {role.parts ? hours(role.parts.waiting) : "Unknown"}
+          <Figure
+            value={role.parts ? hours(role.parts.waiting) : "Unknown"}
+            reason={missingWork}
+            notes={cutoff}
+          />
         </td>
         <td className="px-2 py-1">
-          <TimeBar value={role.parts} />
+          <Figure value={<TimeBar value={role.parts} />} reason={missingWork} notes={cutoff} />
         </td>
         <td className={numberCell}>
-          <Figure
-            value={role.usd === null ? "Unknown" : dollars.format(role.usd)}
-            reason={role.usdReason}
-          />
+          <Figure value={role.usd === null ? "Unknown" : usd(role.usd)} reason={role.usdReason} />
         </td>
         <td />
       </tr>
@@ -281,12 +292,13 @@ function RoleRows({
             <Figure
               value={session.workMs === null ? "Unknown" : hours(session.workMs)}
               reason={session.workMsReason}
+              notes={session.workMs === null ? [] : measuredThrough(session.workMeasuredThrough)}
             />
           </td>
           <td colSpan={2} />
           <td className={`${numberCell} ${textSecondaryOnSurface}`}>
             <Figure
-              value={session.usd === null ? "Unknown" : dollars.format(session.usd)}
+              value={session.usd === null ? "Unknown" : usd(session.usd)}
               reason={session.usdReason}
             />
           </td>
@@ -361,8 +373,9 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
   const now = useNow(30_000);
   const ages = (...names: (keyof Experiment["sources"])[]) =>
     names.flatMap((name) => {
+      const source = experiment.sources[name];
       const text = sourceAge(
-        experiment.sources[name],
+        name === "grades" && source.reason === graded.reason ? { ...source, reason: null } : source,
         receipt.ageLimitSeconds,
         now,
         sourceLabels[name]
@@ -374,6 +387,9 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
   const noProof = perProof.proofs === 0;
   const sessionNotes = [...ages("sessions"), ...unmeasured];
   const callNotes = ages("calls");
+  const costReason =
+    cost !== null ? cost.usdReason : tools.state === "costed" ? null : tools.reason;
+  const workCutoff = work === null ? [] : measuredThrough(total.workMeasuredThrough);
   return (
     <main className="@container grid min-w-0 gap-4">
       <CoverageNotice receipt={receipt} />
@@ -389,16 +405,21 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
               delivered.merges === null
                 ? `Merges unknown; see ${mergesHeading}`
                 : delivered.proofChanges === null
-                  ? `${count.format(delivered.merges)} merges; delivered proofs unknown, see ${mergesHeading}`
-                  : `${count.format(delivered.merges)} merges, ${count.format(delivered.proofChanges)} change a proof`
+                  ? `${mergeCount(delivered.merges)}; delivered proofs unknown, see ${mergesHeading}`
+                  : `${mergeCount(delivered.merges)}, ${count.format(delivered.proofChanges)} change a proof`
             }
-            notes={ages("merges")}
+            notes={[...ages("merges"), ...why(delivered.reason, delivered.proofs !== null)]}
           />
           <Stat
             label="Agent work"
             value={work === null ? "Unknown" : hours(work)}
-            detail={`${count.format(total.sessions)} sessions; ${waiting === null ? "waiting unknown" : `${hours(waiting)} waiting`}`}
-            notes={[...ages("sessions"), ...unmeasured, ...why(total.workMsReason, work !== null)]}
+            detail={`${sessionCount(total.sessions)}; ${waiting === null ? "waiting unknown" : `${hours(waiting)} waiting`}`}
+            notes={[
+              ...ages("sessions"),
+              ...unmeasured,
+              ...why(total.workMsReason, work !== null),
+              ...workCutoff,
+            ]}
           />
           <Stat
             label="Work per delivered proof"
@@ -408,17 +429,18 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
               ...ages("sessions", "merges"),
               ...unmeasured,
               ...why(perProof.workMsReason, noProof),
+              ...(perProof.workMs === null ? [] : workCutoff),
             ]}
           />
           <Stat
             label="Model cost"
-            value={cost?.usd == null ? "Unknown" : dollars.format(cost.usd)}
-            detail={tools.state === "costed" ? "Model cost of the window" : callsGap(tools).cost}
-            notes={[...ages("calls"), ...why(cost?.usdReason, cost?.usd != null)]}
+            value={cost?.usd == null ? "Unknown" : usd(cost.usd)}
+            detail="Model cost of the window"
+            notes={[...ages("calls"), ...why(costReason, cost?.usd != null)]}
           />
           <Stat
             label="Cost per delivered proof"
-            value={perProofValue(perProof.usd, perProof.proofs, (usd) => dollars.format(usd))}
+            value={perProofValue(perProof.usd, perProof.proofs, usd)}
             detail={`The window's model cost ${divisor}`}
             notes={[...ages("calls", "merges"), ...why(perProof.usdReason, noProof)]}
           />
@@ -492,7 +514,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                   {experiment.others.hosts.join(" and ")}{" "}
                   {experiment.others.usd === null
                     ? "in the window; their cost is unknown"
-                    : `cost ${dollars.format(experiment.others.usd)} in the window`}
+                    : `cost ${usd(experiment.others.usd)} in the window`}
                 </p>
                 {why(experiment.others.usdReason, experiment.others.usd !== null).map((text) => (
                   <p key={text} className={`mt-1 text-xs ${textSecondaryOnSurface}`}>
@@ -512,7 +534,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
             )}
           </>
         ) : (
-          <p className={textSecondaryOnSurface}>{callsGap(tools).tools}</p>
+          <p className={textSecondaryOnSurface}>{sentence(tools.reason)}</p>
         )}
       </section>
 
@@ -541,9 +563,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
         )}
         {delivered.merges !== null &&
           (delivered.days.length === 0 ? (
-            <p className={textSecondaryOnSurface}>
-              {count.format(delivered.merges)} merges in the window.
-            </p>
+            <p className={textSecondaryOnSurface}>{mergeCount(delivered.merges)} in the window.</p>
           ) : (
             <table className="w-full text-sm tabular-nums">
               <thead>
@@ -605,6 +625,7 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                   >
                     {clock.format(new Date(pull.mergedAt))} UTC
                   </span>
+                  {pull.changedPaths !== null && <ChangedFiles files={pull.changedPaths} />}
                 </li>
               ))}
             </ol>
@@ -635,11 +656,13 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
                         : `${clock.format(new Date(commit.committedAt))} UTC`}
                     </span>
                   </span>
-                  <span className={`col-start-2 text-xs wrap-anywhere ${textSecondaryOnSurface}`}>
-                    {commit.changedPaths === null
-                      ? "The facts hold no file of this commit"
-                      : commit.changedPaths.join(", ")}
-                  </span>
+                  {commit.changedPaths === null ? (
+                    <span className={`col-start-2 text-xs ${textSecondaryOnSurface}`}>
+                      The facts hold no file of this commit
+                    </span>
+                  ) : (
+                    <ChangedFiles files={commit.changedPaths} />
+                  )}
                 </li>
               ))}
             </ol>
@@ -652,11 +675,9 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
           Graded output
         </h3>
         <Notes texts={ages("grades")} />
-        <p className={textSecondaryOnSurface}>
-          {graded.reason === null || graded.reason.toLowerCase() === noGradeRead.toLowerCase()
-            ? `${noGradeRead}.`
-            : sentence(`${noGradeRead}: ${graded.reason}`)}
-        </p>
+        {graded.reason !== null && (
+          <p className={textSecondaryOnSurface}>{sentence(graded.reason)}</p>
+        )}
       </section>
 
       <section
@@ -679,13 +700,19 @@ function ExperimentChooser({
   selection,
   setSelection,
 }: Pick<SurfaceProps, "selection" | "setSelection"> & { listWindow: Selection["window"] }) {
-  const [page, setPage] = useState({ offset: 0, window: listWindow });
+  const [page, setPage] = useState<{
+    offset: number;
+    window: Selection["window"];
+    generation?: string;
+    restartedFrom?: string;
+  }>({ offset: 0, window: listWindow });
   const query = useQuery({
     queryKey: ["experiment-list", page],
     queryFn: async ({ signal }) => {
       const params = selectionParams({ scope: { kind: "all" }, window: page.window });
       params.set("limit", String(listLimit));
       params.set("offset", String(page.offset));
+      if (page.generation !== undefined) params.set("generation", page.generation);
       return readActivityResponse(
         await untilWarm(`/api/experiment/list?${params}`, { signal }),
         experimentListSchema,
@@ -695,19 +722,25 @@ function ExperimentChooser({
     },
     retry: false,
   });
-  if (!query.data)
-    return query.error ? (
+  const expired = page.generation !== undefined && isStaleGeneration(query.error);
+  useEffect(() => {
+    if (expired) {
+      setPage({ offset: 0, window: page.window, restartedFrom: page.generation });
+    }
+  }, [expired, page]);
+  if (!query.data || expired)
+    return query.error && !expired ? (
       <LoadError error={query.error} reload={() => query.refetch()} />
     ) : (
       <p role="status" className="loading">
         Loading experiments…
       </p>
     );
-  const { items, total, limit, offset, window: answered } = query.data;
+  const { items, total, limit, offset, window: answered, generation } = query.data;
   const listed = wholeHours({ scope: { kind: "all" }, window: answered })?.window;
   const lastStart = Math.max(0, Math.floor((total - 1) / limit) * limit);
   const move = (to: number) => {
-    if (listed) setPage({ offset: to, window: listed });
+    if (listed) setPage({ offset: to, window: listed, generation });
   };
   return (
     <section className={`@container ${panel}`} aria-labelledby="experiment-choose">
@@ -742,7 +775,7 @@ function ExperimentChooser({
               </button>
               <span className={`text-sm tabular-nums ${textSecondaryOnSurface}`}>
                 {experiment.sessions !== null
-                  ? `${count.format(experiment.sessions)} sessions`
+                  ? sessionCount(experiment.sessions)
                   : experiment.sessionsReason
                     ? sentence(`Sessions unknown: ${experiment.sessionsReason}`)
                     : "Sessions unknown."}

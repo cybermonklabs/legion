@@ -19,6 +19,8 @@ export const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).
 export const sha = (digit: string) => digit.repeat(40);
 const window = { from: "2026-12-20T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" };
 export const gradesUnavailable = "the scoped grade read is not available to this fixture";
+export const callsNotRead = "the call archive has no window answer for fixture batch 61";
+export const callsPartial = "the call archive covers 23 Dec, 03:00 UTC to 25 Dec, 18:00 UTC";
 
 export function fixture({
   old = null,
@@ -48,6 +50,13 @@ export function fixture({
   const proofs = noProofs ? 0 : 9;
   const countsKnown = !kindsUnknown && !mergesUnknown;
   const costed = toolsState === "costed";
+  const callsReason = costed
+    ? null
+    : toolsState === "partial"
+      ? callsPartial
+      : unreadHosts.length > 0
+        ? `the calls archive is missing an import for ${unreadHosts.join(", ")}`
+        : callsNotRead;
   const kindsReason = "the store holds no changed files of these merges";
   const experiment: Experiment = {
     receipt: {
@@ -115,7 +124,7 @@ export function fixture({
               sha: sha("a"),
               mergedAt: "2026-12-21T09:00:00.000Z",
               kind: kindsUnknown ? "unknown" : noProofs ? "other" : "proof",
-              changedPaths: kindsUnknown ? null : ["Wren/Read/Proof.lean"],
+              changedPaths: kindsUnknown ? null : [{ path: "Wren/Read/Proof.lean", reason: null }],
             },
             {
               repo,
@@ -125,7 +134,7 @@ export function fixture({
               sha: sha("b"),
               mergedAt: "2026-12-21T12:00:00.000Z",
               kind: kindsUnknown ? "unknown" : "proofChange",
-              changedPaths: kindsUnknown ? null : ["Wren/Write/Proof.lean"],
+              changedPaths: kindsUnknown ? null : [{ path: "Wren/Write/Proof.lean", reason: null }],
             },
             {
               repo,
@@ -135,7 +144,7 @@ export function fixture({
               sha: sha("d"),
               mergedAt: "2026-12-21T15:00:00.000Z",
               kind: kindsUnknown ? "unknown" : "other",
-              changedPaths: kindsUnknown ? null : ["flake.lock"],
+              changedPaths: kindsUnknown ? null : [{ path: "flake.lock", reason: null }],
             },
           ],
           commits,
@@ -159,7 +168,7 @@ export function fixture({
             host: "box-1",
             sessionId: "s-1",
             role: "prover",
-            issueKey: "LINUX-1",
+            issueKey: "FIXTURE-1",
             title: "Prove wren_read",
             workMs: 3_600_000,
             parts: null,
@@ -203,11 +212,7 @@ export function fixture({
               workMs: 2.5 * hour,
               workMsReason: null,
               usd: costed ? 6 : null,
-              usdReason: costed
-                ? null
-                : toolsState === "partial"
-                  ? "tool time and model cost are read only in part, from 23 Dec, 03:00 UTC to 25 Dec, 18:00 UTC"
-                  : "tool time and model cost are not read yet for this window",
+              usdReason: callsReason,
               proofs: 9,
             }
         : {
@@ -230,8 +235,9 @@ export function fixture({
               state: "partial",
               from: "2026-12-23T03:00:00.000Z",
               through: "2026-12-25T18:00:00.000Z",
+              reason: callsPartial,
             }
-          : { state: "notRead", hosts: unreadHosts },
+          : { state: "notRead", hosts: unreadHosts, reason: callsReason ?? callsNotRead },
     cost: costed ? { usd: 54, usdReason: null, unpriced: 0, uncosted: 0 } : null,
     others: costed
       ? {
