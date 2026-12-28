@@ -86,7 +86,6 @@ packages/daemon/internal/daemon/outbox_provisions_test.go 5
 packages/daemon/internal/daemon/outbox_stop_cut_backoff_test.go 1
 packages/daemon/internal/daemon/owner_steps_client_live_test.go 1
 packages/daemon/internal/daemon/owner_steps_live_test.go 2
-packages/daemon/internal/daemon/parent_waits_live_test.go 2
 packages/daemon/internal/daemon/pause_checks_test.go 3
 packages/daemon/internal/daemon/pause_foreign_test.go 1
 packages/daemon/internal/daemon/pause_held_role_message_test.go 7
