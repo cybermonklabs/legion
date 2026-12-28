@@ -142,10 +142,6 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 // codedRefusal is the coded refusal err holds, a module's (routing.CodeError) or this package's
 // own (apiError), as one type, so the mapping answers both alike.
 func codedRefusal(err error) (*routing.CodeError, bool) {
-	var refusal *routing.CodeError
-	if errors.As(err, &refusal) {
-		return refusal, true
-	}
 	var own *apiError
 	if errors.As(err, &own) {
 		return &routing.CodeError{
