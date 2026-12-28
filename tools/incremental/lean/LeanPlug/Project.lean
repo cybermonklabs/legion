@@ -21,8 +21,10 @@ structure Source where
   sha256 : Lake.Sha256
   size : Nat
   imports : Array Import
-  /-- An import that several packages have. `lake build` compares what they have. -/
-  shared? : Option Name
+  /-- Why it can't be compiled here, as far as its file and the project's configuration say. -/
+  fault? : Option String := none
+  /-- The same, as far as the other modules say (`Project.clash?`). -/
+  clash? : Option String := none
   isModule : Bool
 
 /-- What one module sees, and how it is compiled. -/
@@ -98,7 +100,7 @@ def Project.unsupported? (p : Project) (s : Source) : Option String :=
     some "its library needs targets that `lake build` builds first, and this plug-in builds modules alone"
   else if let some file := [m.oleanFile, m.cFile].find? fun file => (FilePath.mk (p.name file)).isAbsolute then
     some s!"its package is at {m.pkg.dir} and would write {file}, and the engine keeps only files below the project"
-  else s.shared?.map fun i => s!"several packages have {i}, which it imports, and only `lake build` compares them"
+  else s.fault? <|> s.clash?
 
 /-- A file or directory that the library of `s` needs and that is not there. `lake build` fails then. -/
 def Project.missing? (p : Project) (s : Source) : IO (Option FilePath) := do
@@ -199,49 +201,95 @@ def Project.node? (p : Project) (m : Name) : IO (Option Node) := do
     isModule := c.isModule, imports := c.imports, content := held.hex
     forStrict? := ← p.check spec one true, forOthers? := ← p.check spec one false }
 
-/-- Reads the source of `m`, if it changed since it was last read. -/
+/-- Why `lake build` does something else with `import i` than this plug-in, if it does. -/
+def Project.importFault? (p : Project) (i : Name) : Option String :=
+  match (p.ws.findModules i).size with
+  | 0 => if p.ws.isBuildableModule i then some s!"{i}, which it imports, is the root of a program, which no module can import" else none
+  | 1 => none
+  | _ => some s!"several packages have {i}, which it imports, and only `lake build` compares them"
+
+/-- Reads the source of `m`, if it changed since it was last read. A module without a file, or with one that can't be read,
+is one that fails: the others are built, as Lake does. -/
 def Project.readSource (p : Project) (m : Lake.Module) : IO Source := do
-  let sha256 ← p.store.memo.sha256File m.leanFile
-  if let some s := (← p.sources.get)[m.name]? then
-    if s.sha256 == sha256 then return s
-  let text ← IO.FS.readFile m.leanFile
-  let header ← Lean.parseImports' text m.leanFile.toString
-  let shared? := if p.ws.packages.size == 1 then none else
-    header.imports.find? (fun i => (p.ws.findModules i.module).size > 1) |>.map (·.module)
-  return {module := m, sha256, size := text.utf8ByteSize, imports := header.imports, shared?, isModule := header.isModule}
+  let bad (sha256 : Lake.Sha256) (why : String) : Source :=
+    {module := m, sha256, size := 0, imports := #[], fault? := some why, isModule := false}
+  -- the digest of a file that is no source, so that nothing takes a file that comes later for this one, an empty one either
+  let noSource := p.compilerDigest
+  unless ← m.leanFile.pathExists do return bad noSource s!"there is no file {p.name m.leanFile}"
+  try
+    let mut sha256 ← p.store.memo.sha256File m.leanFile
+    if let some s := (← p.sources.get)[m.name]? then
+      if s.sha256 == sha256 then return {s with module := m, clash? := none}
+    let mut text ← IO.FS.readFile m.leanFile
+    repeat
+      -- somebody may write it just now, and the text has to be the one with this digest
+      let now ← p.store.memo.sha256File m.leanFile
+      if now == sha256 then break
+      sha256 := now
+      text ← IO.FS.readFile m.leanFile
+    match ← (Lean.parseImports' text (p.name m.leanFile)).toBaseIO with
+    | .error e => return bad sha256 (toString e)
+    | .ok header => return {
+      module := m, sha256, size := text.utf8ByteSize, imports := header.imports
+      fault? := header.imports.findSome? (p.importFault? ·.module), isModule := header.isModule }
+  catch e => return bad noSource s!"{p.name m.leanFile} can't be read: {e}"
 
 /-- The source of `m` as it is now. -/
 def Project.current (p : Project) (m : Name) : IO Source := do
   let some s := (← p.sources.get)[m]? | throw <| IO.userError s!"the project has no module {m}"
   let now ← p.readSource s.module
-  unless now.sha256 == s.sha256 do p.sources.modify (·.insert m now)
+  if now.sha256 == s.sha256 then return s
+  let now := {now with clash? := s.clash?}
+  p.sources.modify (·.insert m now)
   return now
 
-/-- What `lake build` builds when it is given no target: libraries, modules, and the names of everything else. -/
-def Project.defaults (p : Project) : Array LeanLib × Array Lake.Module × Array Name :=
+/-- What `lake build` builds when it is given no target, in its order: libraries, and single modules, of which one is the
+root of a program. Then what it makes beside modules, each by a name. -/
+def Project.defaults (p : Project) : Array (LeanLib ⊕ Lake.Module) × Array String :=
   let root := p.ws.root
-  root.defaultTargets.foldl (init := (#[], #[], #[])) fun (libs, modules, others) t =>
-    if let some lib := root.findLeanLib? t then (libs.push lib, modules, others)
-    else if (root.findTargetDecl? t).isSome then (libs, modules, others.push t)
-    else if let some m := root.findTargetModule? t then (libs, modules.push m, others)
-    else (libs, modules, others.push t)
+  root.defaultTargets.foldl (init := (#[], #[])) fun (targets, others) t =>
+    if let some lib := root.findLeanLib? t then
+      let more := lib.defaultFacets.filter (· != LeanLib.leanArtsFacet)
+      (targets.push (.inl lib), others ++ more.map fun f => s!"{f} of {t}")
+    else if let some exe := root.findLeanExe? t then (targets.push (.inr exe.root), others.push s!"the program {t}")
+    else if (root.findTargetDecl? t).isSome then (targets, others.push t.toString)
+    else if let some m := root.findTargetModule? t then (targets.push (.inr m), others)
+    else (targets, others)
+
+/-- Why this plug-in does not know in which of two ways `lake build` makes `s`, if there are two. A target names the module as
+one of its library, and an import finds it in another library, which compiles it in another way. Lake takes the one that it
+comes to first, and it goes through a library's modules by name, so the names of the importers decide. -/
+def Project.clash? (p : Project) (sources : Std.HashMap Name Source) (s : Source) : Option String := do
+  let m := s.module
+  let other ← p.ws.findModule? m.name
+  guard (other.lib.name != m.lib.name && sources.any fun _ t => t.imports.any (·.module == m.name))
+  guard ((compileIdentity (p.inputs {s with module := other})).hex != (compileIdentity (p.inputs s)).hex)
+  return s!"{m.lib.name} and {other.lib.name} both have it and compile it in different ways, and which one `lake build` takes depends on the names of the modules that import it"
 
 /-- The modules that `lake build` builds when it is given no target, with every module of the workspace that they import. -/
 def Project.readSources (p : Project) : IO (Std.HashMap Name Source) := do
-  let (libs, modules, _) := p.defaults
-  let mut todo := modules
-  for lib in libs do todo := todo ++ (← lib.getModuleArray)
+  let (targets, others) := p.defaults
   let mut out : Std.HashMap Name Source := {}
-  repeat
-    let some m := todo.back? | break
-    todo := todo.pop
-    if out.contains m.name then continue
-    let s ← p.readSource m
-    out := out.insert m.name s
-    for i in s.imports do
-      -- Lake finds a module of the library `A` for each name below `A`. The one that imports it fails without its file.
-      let some m := p.ws.findModule? i.module | continue
-      unless out.contains m.name do if ← m.leanFile.pathExists then todo := todo.push m
+  for target in targets do
+    -- Two libraries can hold a module. The first target that names it decides, and for an import that no target named,
+    -- Lake's search does.
+    let mut named : Std.HashMap Name Lake.Module := {}
+    let mut todo := #[]
+    for m in ← (match target with | .inl lib => lib.getModuleArray | .inr m => pure #[m]) do
+      named := named.insertIfNew m.name m
+      todo := todo.push m
+    repeat
+      let some m := todo.back? | break
+      todo := todo.pop
+      if out.contains m.name then continue
+      let s ← p.readSource m
+      out := out.insert m.name s
+      for i in s.imports do
+        let some m := p.ws.findModule? i.module | continue
+        unless out.contains m.name do todo := todo.push (named.getD m.name m)
+  if out.isEmpty && !others.isEmpty then
+    throw <| IO.userError s!"`lake build` makes {", ".intercalate others.toList}, and this plug-in builds modules alone"
+  out := out.map fun _ s => {s with clash? := p.clash? out s}
   p.sources.set out
   let outside := out.fold (init := ({} : Std.HashSet Name)) fun s _ src =>
     src.imports.foldl (init := s) fun s i => if out.contains i.module then s else s.insert i.module
@@ -321,9 +369,6 @@ def Project.load (cache : FilePath) : IO Project := do
   let (ws?, log) ← (loadWorkspace {lakeEnv, wsDir := dir}).captureLog
   let some ws := ws?
     | throw <| IO.userError s!"Lake cannot load the project: {"; ".intercalate (log.entries.map (·.message)).toList}"
-  -- what the compiles of a plug-in that was killed left there
-  for pkg in ws.packages do
-    if ← (stages pkg).pathExists then IO.FS.removeDirAll (stages pkg)
   let store ← Store.ofDir (cache / "usage" / "v1") dir
   let declared ← compileEnvOf lakeEnv.leanEnv lean.sysroot
   let env := if declared.any (·.1 == "PATH") then declared else declared.push ("PATH", leanCompilePath lean.lean)
@@ -346,7 +391,14 @@ def Project.load (cache : FilePath) : IO Project := do
     runtimeDigest := (← IO.wait runtime).bind Sha256.ofHex?
     toolchain, index, sources := ← IO.mkRef {}, graph := ← Graph.new, recent := ← IO.mkRef #[], answerers := ← IO.mkRef #[] }
   if ws.root.defaultTargets.isEmpty then IO.eprintln "leanplug: the project names no default target, so nothing is built"
-  for t in p.defaults.2.2 do IO.eprintln s!"leanplug: `lake build` makes {t} too, and this plug-in does not"
+  for t in ws.root.defaultTargets do
+    if (ws.root.findTargetDecl? t).isNone && (ws.root.findTargetModule? t).isNone then
+      throw <| IO.userError s!"the project has no target {t}, which it names as a default"
+  for t in p.defaults.2 do IO.eprintln s!"leanplug: `lake build` makes {t} too, and this plug-in does not"
+  -- what the compiles of a plug-in that was killed left there; another project may be at work in a package outside this one
+  for pkg in ws.packages do
+    unless (FilePath.mk (p.name pkg.dir)).isAbsolute && pkg.dir != ws.root.dir do
+      if ← (stages pkg).pathExists then IO.FS.removeDirAll (stages pkg)
   return p
 
 end LeanPlug

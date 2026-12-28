@@ -69,23 +69,29 @@ So a record begins with the lists of modules, which a changed import nearly alwa
 
 ## What it does not do
 
-It builds what `lake build` builds when you name no target, as far as that is libraries and modules.
-It says on standard error which other default targets, such as a program, it does not make.
+It builds what `lake build` builds when you name no target, as far as that is modules: a program counts as the module at its root, with what that imports.
+It says on standard error what else `lake build` makes, such as the program itself, and fails if that is all there is.
 
 A module fails here, with the reason, where this plug-in would not build it as `lake build` does:
 
 - its library is compiled to native code for Lean to load, loads plug-ins of Lean itself, or sets `compiler.postponeCompile`;
 - its library or package needs targets that are built first (`needs`, `extraDepTargets`); `needs` may name an `input_file` or an `input_dir` that is there, since the engine asks for what a compile reads there;
-- it imports a module that several packages have;
+- it imports a module that several packages have, or the root of a program;
+- a default target names it as a module of one library, and an import finds it in another one, which compiles it in another way: `lake build` takes the one that it comes to first, which the names of the importers decide, and this plug-in does not follow that;
 - its package lies outside the project's directory.
+
+Modules that import each other stop the whole build, and `lake build` builds the others.
 
 It has no reuse of single commands in a module that has to compile.
 
 **What is never kept:** a module that asks for something that no question of the engine stands for.
-That is one of the variables `PATH`, `LEAN_PATH` and `LD_LIBRARY_PATH`, a device, a file below `/proc`, or a lock on a file.
+That is one of the variables `PATH`, `LEAN_PATH` and `LD_LIBRARY_PATH`, a device, a file below `/proc`, `/sys` or `/dev`, or a lock on a file.
 
-**What a kept module can miss:** Lean does not write down that a compile asked it for random bytes (`IO.getRandomBytes`), and the clock only under `usage.strict`.
-Such a module is kept with the result of its last compile, by this plug-in and by Lake.
+**What a kept module can miss:**
+
+- Lean does not write down that a compile asked it for random bytes (`IO.getRandomBytes`), and the clock only under `usage.strict`.
+  Such a module is kept with the result of its last compile, by this plug-in and by Lake.
+- The plug-in sees that a file is below `/proc` by its path. It does not see it where a link elsewhere leads there.
 
 ## Tests
 

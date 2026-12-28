@@ -30,7 +30,7 @@ PARTS = (".olean", ".olean.server", ".olean.private", ".ilean", ".ir", ".ir.sig"
 UNIT = re.compile(r"(kept|restored|ran|failed|no run)\s+([\w.«»-]+)(.*)")
 ERROR = re.compile(r"(?:\./)?(Garden\S*\.lean:\d+:\d+: .*)")
 # a module that is not there, as the engine and Lake each say it
-NO_MODULE = re.compile(r"toolchain is named (Garden[\w.]*\w)|no such file or directory \(error code: 2\)\s+file: \S*?(Garden\S*)\.lean")
+NO_MODULE = re.compile(r"there is no file ((?:Garden|Lean/)\S*)\.lean|no such file or directory \(error code: 2\)\s+file: \S*?((?:Garden|Lean/)\S*)\.lean")
 MESSAGE = re.compile(r"\S*\.lean:\d+:\d+: ")
 
 
@@ -131,13 +131,23 @@ def compare(ours, theirs):
     return sorted(name for name in ours.keys() | theirs.keys() if ours.get(name) != theirs.get(name))
 
 
-def verdict(ours, our_errors, theirs, their_errors):
-    """What a build came to, beside the one from nothing. `errors` gives the errors. Where both fail in the same way, a module
-    that failed has no outputs, and our tree keeps older ones, so there all that could be built from nothing must be the same."""
+def has(done):
+    """The modules of which the engine says that it has a result."""
+    lines = (UNIT.match(line) for line in done.stdout.splitlines())
+    return {found[2].replace("«", "").replace("»", "") for found in lines if found and found[1] in ("kept", "restored", "ran")}
+
+
+def verdict(ours, our_errors, theirs, their_errors, our_modules=None):
+    """What a build came to, beside the one from nothing. `errors` gives the errors, and `has` the modules that the engine says
+    it has: they must be the ones that could be built from nothing. Where both fail in the same way, a module that failed has
+    no outputs, and our tree keeps older ones, so there all that could be built from nothing must be the same."""
     if our_errors != their_errors:
         return {"errors": our_errors, "from nothing": their_errors}
     if their_errors == []:
         return "unknown: neither build says what failed"
+    their_modules = {name.partition("lib/lean/")[2][: -len(".olean")].replace("/", ".") for name in theirs if name.endswith(".olean")}
+    if our_modules is not None and our_modules != their_modules:
+        return {"only the engine has": sorted(our_modules - their_modules), "only from nothing": sorted(their_modules - our_modules)}
     if their_errors is not None:
         ours = {name: one for name, one in ours.items() if name in theirs}
     return compare(ours, theirs) or ("equal" if their_errors is None else "fails the same")
@@ -250,7 +260,8 @@ def main():
         nothing[name] = {"built": fresh_built, "errors": fresh_errors}
         same = {}
         for who, done in (("engine", engine_done), ("lake", lake_done)):
-            same[who] = row[f"{who}_is"] = verdict(built(trees[who]), errors(done), fresh_built, fresh_errors)
+            modules = has(done) if who == "engine" else None
+            same[who] = row[f"{who}_is"] = verdict(built(trees[who]), errors(done), fresh_built, fresh_errors, modules)
         rows.append(row)
         (work / "rows.json").write_text(json.dumps(rows, indent=1, ensure_ascii=False))
         (work / "nothing.json").write_text(json.dumps(nothing))

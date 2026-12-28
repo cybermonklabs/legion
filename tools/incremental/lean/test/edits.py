@@ -27,6 +27,8 @@ def remove(path):
 
 
 TARGETS = 'defaultTargets = ["Garden"]\n'
+BODY = [replace("Garden/Num.lean", "def double (n : Nat) : Nat := n + n", "def double (n : Nat) : Nat := 2 * n")]
+BROKEN = [replace("Garden/Num.lean", "def triple (n : Nat) : Nat := n + double n", "def triple (n : Nat) : Nat := n + double n + 1")]
 other_directory = replace("lakefile.toml", TARGETS, TARGETS + 'buildDir = ".lake/out"\n')
 
 
@@ -175,10 +177,7 @@ EDITS = {
         "a module declares a name that another one has too, and a third imports both",
         [replace("Garden/Soil/Clay.lean", "import Garden.Soil.Kind\n", "import Garden.Soil.Kind\n\ndef Garden.grains : Nat := 0\n")],
     ),
-    "broken": (
-        "a theorem that no longer holds",
-        [replace("Garden/Num.lean", "def triple (n : Nat) : Nat := n + double n", "def triple (n : Nat) : Nat := n + double n + 1")],
-    ),
+    "broken": ("a theorem that no longer holds", BROKEN),
     "odd-name": (
         "a new module whose name is no plain word",
         [
@@ -191,6 +190,24 @@ EDITS = {
     "other-library": (
         "a second library, which `lake build` is not asked for, and which does not compile",
         [replace("lakefile.toml", 'name = "Garden"\n', 'name = "Garden"\n\n[[lean_lib]]\nname = "Shelf"\n'), write("Shelf.lean", "theorem wrong : 1 = 2 := rfl\n")],
+    ),
+    "same-name": (
+        "a library of the project takes the name of one of the toolchain, and has none of its modules",
+        [replace("lakefile.toml", 'name = "Garden"\n', 'name = "Garden"\n\n[[lean_lib]]\nname = "Lean"\n')],
+    ),
+    "bad-header": ("an import that nobody can read", [replace("Garden/Fast.lean", "import Garden.Num\n", "import Garden.Num\nimport 5\n")]),
+    "no-root": (
+        "the library names one more module, which has no file, and a definition changes",
+        [replace("lakefile.toml", 'name = "Garden"\n', 'name = "Garden"\nroots = ["Garden", "GardenShed"]\n'), *BODY],
+    ),
+    "program": (
+        "`lake build` is asked for a program only, and a theorem that the program never names no longer holds",
+        [
+            replace("lakefile.toml", TARGETS, 'defaultTargets = ["gardener"]\n'),
+            replace("lakefile.toml", 'name = "Garden"\n', 'name = "Garden"\n\n[[lean_exe]]\nname = "gardener"\nroot = "Gardener"\n'),
+            write("Gardener.lean", "import Garden\n\ndef main : IO Unit := IO.println (Garden.double 21)\n"),
+            *BROKEN,
+        ],
     ),
 }
 

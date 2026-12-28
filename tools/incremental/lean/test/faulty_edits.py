@@ -17,7 +17,7 @@ import shutil
 import sys
 
 import edits
-from run_edits import HERE, Builds, built, errors, replace_tree, verdict
+from run_edits import HERE, Builds, built, errors, has, replace_tree, verdict
 
 FAULTS = ["order", "flags", "empty", "still", "stale"]
 # The kinds that the garden's modules ask, of which the answer for all can change, but three. In each edit that changes one of
@@ -50,7 +50,7 @@ def one(options, nothing, fault):
             replace_tree(work / "base" / part.name, part)
         edits.apply(edits.EDITS[name][1] if name != "none" else [], tree)
         ran, done, _ = builds.with_engine(tree)
-        came_to = verdict(built(tree), errors(done), fresh["built"], fresh["errors"])
+        came_to = verdict(built(tree), errors(done), fresh["built"], fresh["errors"], has(done))
         if came_to not in ("equal", "fails the same"):
             found[name] = {"ran": sorted(ran), "is": came_to}
     shutil.rmtree(work)

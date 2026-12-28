@@ -8,7 +8,6 @@ It compiles a part of the garden through `run`, then changes files and asks agai
 
 import argparse
 import json
-import os
 import pathlib
 import shutil
 import subprocess
@@ -20,6 +19,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 
 def own(kind, key):
     return {"own": [kind, key]}
+
+
+class Ended(Exception):
+    """The plug-in ended, with its reason if it gave one."""
 
 
 class PlugIn:
@@ -37,10 +40,10 @@ class PlugIn:
     def read(self):
         line = self.process.stdout.readline()
         if not line:
-            sys.exit("the plug-in ended")
+            raise Ended("without a reason")
         message = json.loads(line)
         if isinstance(message, dict) and "failed" in message:
-            sys.exit(f"the plug-in failed: {message['failed']}")
+            raise Ended(message["failed"])
         return message
 
     def answer(self, *questions, asker=None):
@@ -216,6 +219,19 @@ def main():
     check("so what the module sees must show it (test 1)", before[1] != after[1])
     check("and so must the graph, four modules above the new one", before[2] != after[2])
 
+    # A record that is half written (test 18 of the contract)
+    questions = own("records", ""), own("graph", "Garden.Near"), {"may_keep": "Garden.Near"}
+    before = [*map(lean.one, questions)]
+    record = project / ".lake/build/lib/lean/Garden/Shed.qcontrib"
+    whole = record.read_bytes()
+    record.write_bytes(whole[: len(whole) // 2])
+    lean.answer({"units": None})
+    half = [*map(lean.one, questions)]
+    record.write_bytes(whole)
+    lean.answer({"units": None})
+    check("while the record of an import is half written, no answer rests on the rest", None not in before and half[0] != before[0] and half[1:] == [None, None], half)
+    check("and when it is whole, each answer is as it was", [*map(lean.one, questions)] == before)
+
     # A file that a compile looks for and does not find
     look = 'import Lean.Elab.Command\n\nrun_cmd do\n  Lean.logInfo m!"{← System.FilePath.pathExists "nowhere.txt"}"\n'
     (project / "Garden/Look.lean").write_text(look)
@@ -239,6 +255,8 @@ def main():
     unasked = {
         "Gate": (opened("notes.txt", "tryLock"), "lock"),
         "Self": ('discard <| IO.FS.readFile "/proc/self/cwd/notes.txt"', "/proc/self"),
+        "Twice": ('discard <| IO.FS.readFile "//proc/self/cwd/notes.txt"', "//proc/self"),
+        "Beside": ('discard <| IO.FS.readFile "/dev/fd/../cwd/notes.txt"', "/dev/fd"),
         "Dice": (opened("/dev/urandom", "read 4"), "/dev/urandom"),
     }
     for name, (act, _) in unasked.items():
@@ -316,6 +334,23 @@ def main():
             "Garden.SizeList",
             "several packages have Garden.Size",
         ),
+        (
+            "two-libraries",
+            'globs = ["Garden", "Garden.+"]\n\n[[lean_lib]]\nname = "Strict"\nroots = ["Garden.Size"]\nleanOptions = {maxRecDepth = 1000}\n',
+            {},
+            "Garden.Size",
+            "depends on the names of the modules that import it",
+        ),
+        ("two-libraries-alike", 'globs = ["Garden", "Garden.+"]\n\n[[lean_lib]]\nname = "Strict"\nroots = ["Garden.Basic"]\n', {}, "Garden.Basic", None),
+        (
+            "program-imported",
+            '\n[[lean_exe]]\nname = "tool"\nroot = "Tool"\n\n[[lean_lib]]\nname = "Toolbox"\n',
+            {"Tool.lean": "def main : IO Unit := pure ()\n", "Garden/Basic.lean": "import Tool\n"},
+            "Garden.Basic",
+            "Tool, which it imports, is the root of a program",
+        ),
+        # a source that somebody is writing
+        ("no-text", "", {"Garden/Basic.lean": b"\xff".decode(errors="surrogateescape")}, "Garden.Basic", "can't be read"),
         ("needs-nothing", 'needs = ["paper"]\n\n' + needs("nowhere.txt"), {}, "Garden.Basic", "nowhere.txt, which is not there"),
         ("needs-file", 'needs = ["paper"]\n\n' + needs("notes.txt"), {}, "Garden.Basic", None),
     ]
@@ -323,6 +358,10 @@ def main():
     beside.mkdir(exist_ok=True)
     (beside / "lakefile.toml").write_text('name = "tools"\n\n[[lean_lib]]\nname = "Tools"\n')
     (beside / "Tools.lean").write_text("def hammer : Nat := 1\n")
+    # what a compile of another project writes there just now
+    writing = beside / ".lake/build/leanplug/Tools.1/Tools.olean"
+    writing.parent.mkdir(parents=True, exist_ok=True)
+    writing.write_text("half")
     for name, config, starts, unit, refused in projects:
         project = pathlib.Path(options.work) / name
         if project.exists():
@@ -331,26 +370,49 @@ def main():
         for path, start in starts.items():
             file = project / path
             file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text(start + (file.read_text() if file.exists() else ""))
+            file.write_text(start + (file.read_text() if file.exists() else ""), errors="surrogateescape")
         lakefile = project / "lakefile.toml"
         # the library's own name comes last in the file
         lakefile.write_text(lakefile.read_text() + config)
-        lean = PlugIn(options, project)
-        lean.answer({"units": None})
-        ran = lean.ran(unit)
+        try:
+            lean = PlugIn(options, project)
+            lean.answer({"units": None})
+            ran = lean.ran(unit)
+        except Ended as why:
+            check(f"{name}: the plug-in goes on", False, why)
+            continue
         if refused:
             check(f"{name}: is refused, with why", ran["ended"] == "failed" and refused in ran["word"], ran.get("word"))
         else:
             check(f"{name}: is compiled", ran["ended"] == "done" and ran["complete"] is True, ran.get("word") or "")
+        if name == "needs-file":
             before = lean.one({"may_keep": unit})
             (project / "notes.txt").unlink()
             check(f"{name}: may be kept only while the file is there", (before, lean.one({"may_keep": unit})) == ("yes", None))
         lean.process.stdin.close()
         lean.process.wait()
+        if name == "package-beside":
+            check(f"{name}: what another project's compile is writing there stays", writing.exists())
 
-    lakefile.write_text(lakefile.read_text().replace('["Garden"]', '["Garden", "main"]') + '\n[[lean_exe]]\nname = "main"\nroot = "Garden.Basic"\n')
-    said = subprocess.run(lean.command, cwd=project, env=lean.env, input="", capture_output=True, text=True, check=False).stderr
-    check("it says which default target it does not make", "main" in said and "Garden" not in said, said.strip())
+    # Other default targets than the library
+    text = lakefile.read_text() + '\n[[lean_exe]]\nname = "main"\nroot = "Garden.Near"\n'
+    units = json.dumps({"answer": {"asker": None, "questions": [{"units": None}], "values": []}}) + "\n"
+
+    def with_targets(names):
+        lakefile.write_text(text.replace('["Garden"]', names))
+        done = subprocess.run(lean.command, cwd=project, env=lean.env, input=units, capture_output=True, text=True, check=False)
+        given = [json.loads(line) for line in done.stdout.splitlines()]
+        found = [{one["unit"] for one in line["answers"][0]["value"]} for line in given if "answers" in line]
+        return found[0] if found else None, done.stdout + done.stderr if not found else done.stderr
+
+    found, said = with_targets('["Garden", "main"]')
+    check("it says which default target it does not make", "Garden" in found and "main" in said and "Garden" not in said, said.strip())
+    found, said = with_targets('["main"]')
+    check("of a program it makes the root and what that imports", found and "Garden.Near" in found and "Garden.Shed" in found and "Garden" not in found, found)
+    found, said = with_targets('["paper"]')
+    check("it fails where no default target has a module", found is None and "builds modules alone" in said, said.strip()[-200:])
+    found, said = with_targets('["nobody"]')
+    check("it fails where a default target is not there", found is None and "has no target nobody" in said, said.strip()[-200:])
     print(f"{len(failures)} failed")
     return 1 if failures else 0
 

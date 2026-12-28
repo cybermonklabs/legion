@@ -51,6 +51,17 @@ def lostImports : TraceFlag → Bool
   | .heartbeats | .serverImports | .treeIncomplete | .io => true
   | .sealed | .runtime | .recorderHeap | .incrLoaded => false
 
+/-- Whether `path`, however it is spelled, goes through a directory in which the kernel says what is there: it can be
+something else for each process. -/
+def ofKernel (path : String) : Bool := Id.run do
+  unless path.startsWith "/" do return false
+  let mut there : List String := []
+  for part in path.splitOn "/" do
+    if part.isEmpty || part == "." then continue
+    there := if part == ".." then there.dropLast else there ++ [part]
+    if ["proc", "sys", "dev"].contains (there.headD "") then return true
+  return false
+
 /-- What the read record at `file` says that the compile used, besides the imports of `setup`, the scratch directory
 `stage` and the setup file: files and directories, and what no question can stand for. -/
 def readsOf (p : Project) (file : FilePath) (setup : ModuleSetup) (stage setupFile : FilePath) :
@@ -81,8 +92,7 @@ def readsOf (p : Project) (file : FilePath) (setup : ModuleSetup) (stage setupFi
     if state == "varied" || read == "varied" then
       missing := missing.push s!"{path} changed while it compiled, or it asked who holds a lock on it"
       continue
-    -- a device, or a file that holds something else for each process
-    if state.startsWith "other" || path.startsWith "/proc/" then
+    if state.startsWith "other" || ofKernel path then
       missing := missing.push s!"no question stands for what it read from {path}"
       continue
     match op with
