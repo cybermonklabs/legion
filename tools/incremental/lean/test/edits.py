@@ -177,6 +177,22 @@ EDITS = {
         "a module declares a name that another one has too, and a third imports both",
         [replace("Garden/Soil/Clay.lean", "import Garden.Soil.Kind\n", "import Garden.Soil.Kind\n\ndef Garden.grains : Nat := 0\n")],
     ),
+    "theorem-dropped": (
+        "a theorem goes that two other modules state as an axiom, so a fourth can't import them together any more",
+        [replace("Garden/Same/Theorem.lean", "theorem Garden.same : Garden.fair 0 := (rfl : 0 = 0)\n", "")],
+    ),
+    "theorem-leaves": ("the same, since nobody imports the theorem's module", [replace("Garden/Same/First.lean", "import Garden.Same.Theorem\n", "")]),
+    "theorem-last": (
+        "the same, since the theorem comes after the axioms",
+        [
+            replace("Garden/Same/First.lean", "import Garden.Same.Theorem\n", ""),
+            replace("Garden/Same/Last.lean", "/-! Comes", "import Garden.Same.Theorem\n\n/-! Comes"),
+        ],
+    ),
+    "private-name": (
+        "a module gets a name that another declares too, which loads it only through a private import",
+        [replace("Garden/Veil/Inner.lean", "inner : Nat := 0\n", "inner : Nat := 0\n\npublic def Garden.Veil.top : Nat := 0\n")],
+    ),
     "broken": ("a theorem that no longer holds", BROKEN),
     "odd-name": (
         "a new module whose name is no plain word",

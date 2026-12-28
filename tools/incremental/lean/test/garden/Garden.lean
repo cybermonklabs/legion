@@ -54,3 +54,6 @@ import Garden.Unfold
 import Garden.UnfoldToo
 import Garden.Weeds
 import Garden.WeedsUsed
+import Garden.Same.Theorem
+import Garden.Same.Use
+import Garden.Veil.Top
