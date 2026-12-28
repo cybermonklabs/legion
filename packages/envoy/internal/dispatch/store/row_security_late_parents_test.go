@@ -49,14 +49,24 @@ var judgedEdges = []judgedEdge{
 		why:      "a request or a run that names nothing its writer can see keeps the keys that its writer decided",
 	},
 	{
-		children: []string{"embedding_window_states", "embeddings", "going_events", "going_request_sources", "search_items", "write_suggestions"},
+		children: []string{"going_events", "going_request_sources", "search_items", "write_suggestions"},
 		parents:  []string{"artifacts", "asks", "check_results", "comments", "components", "graph_nodes", "handoffs", "issues", "messages", "projects"},
 		why:      "the server makes the row from an item that it has read, and the item gives the row the keys that its node holds",
+	},
+	{
+		children: []string{"embedding_window_states", "embeddings"},
+		parents:  []string{"issues"},
+		why:      "the server makes an issue's copy from the stored issue",
 	},
 	{
 		children: []string{"artifact_version_forms", "kept_delivery_expiries", "outbox_role_copy_expiries", "user_threads", "word_questions"},
 		parents:  []string{"artifact_versions", "asks", "comments", "definitions", "events", "messages", "projects"},
 		why:      "the server reads or writes the version, post, event or definition first, and takes the project from an item that it has read",
+	},
+	{
+		children: []string{"search_text_versions"},
+		parents:  []string{"projects"},
+		why:      "the server makes a version from an event, whose project exists",
 	},
 	{
 		children: []string{"request_keys"},
@@ -81,10 +91,17 @@ var judgedEdges = []judgedEdge{
 		why:      "nothing writes a node of a project, and no reference or tuple can name one",
 	},
 	{
+		children: []string{"graph_nodes"},
+		parents:  []string{"projects"},
+		on:       "t.kind = 'artifact'",
+		why:      "the server writes a document's node from the stored document, and a foreign key holds the project of a document",
+	},
+	{
 		children: []string{"graph_tuples", "refs"},
 		parents:  []string{"artifacts", "asks", "check_results", "comments", "components", "graph_nodes", "handoffs", "issues", "messages"},
 		on:       "t.from_id",
-		why:      "the source of a link is written before it, and a session without a node gives a tuple the keys that the node takes",
+		why: "the server reads or writes the source of a link before the link: only the tuples of a delivery do not look for a comment's node, which the " +
+			"transaction of the comment wrote. A session without a node gives a tuple the keys that the node takes",
 	},
 	{
 		children: []string{"ask_block_refs", "block_refs", "comment_block_refs", "graph_tuples", "message_block_refs", "refs", "workflow_tuples"},

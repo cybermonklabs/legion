@@ -57,13 +57,7 @@ func readLateLink(t *testing.T, database *Store, classes RowSecurityList, table,
 	if err != nil {
 		t.Fatal(err)
 	}
-	admits := func(projects string) string {
-		predicate, err := RowSecurityPredicate(classes, table, "t", RowSecurityViewer{Projects: "'" + projects + "'::text[]", Open: "true", Parties: "'{}'::text[]"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return "(" + predicate + ")"
-	}
+	admits := func(projects string) string { return admitsLink(t, classes, table, projects) }
 	var state lateLinkState
 	if err := database.Pool.QueryRow(t.Context(), `select (`+metadata.Complete+`) and not (`+rowSecurityExpectedKeyDifferenceSQL(metadata)+`), `+
 		admits("{OPEN}")+`, `+admits("{HIDE,OPEN}")+` from `+table+` t where to_kind = $1 and to_id = $2`, kind, id).
@@ -71,6 +65,16 @@ func readLateLink(t *testing.T, database *Store, classes RowSecurityList, table,
 		t.Fatalf("read the link from %s to %s %s: %v", table, kind, id, err)
 	}
 	return state
+}
+
+// admitsLink is whether a full member who sees projects reads the row t of table.
+func admitsLink(t *testing.T, classes RowSecurityList, table, projects string) string {
+	t.Helper()
+	predicate, err := RowSecurityPredicate(classes, table, "t", RowSecurityViewer{Projects: "'" + projects + "'::text[]", Open: "true", Parties: "'{}'::text[]"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "(" + predicate + ")"
 }
 
 func TestALinkWrittenBeforeItsItemTakesTheItemsProtection(t *testing.T) {

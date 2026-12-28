@@ -25,6 +25,7 @@
 -- than session_reached_projects, since a trigger left behind would make each removal of a person's
 -- grant or each change of owner fail.
 set local lock_timeout = '500ms';
+lock table public.projects, public.project_access in share row exclusive mode nowait;
 
 create function public.record_project_grant_removed() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -85,8 +86,6 @@ begin
 end
 $$;
 revoke all on function public.record_project_owner_changed() from public;
-
-lock table public.projects, public.project_access in share row exclusive mode nowait;
 
 create trigger project_access_grant_removed_reached after delete on public.project_access
   for each row when (old.principal_kind = 'person')

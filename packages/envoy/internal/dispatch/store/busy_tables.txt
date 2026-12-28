@@ -47,7 +47,6 @@ issue_component_members 82 100
 pull_request_heads 83 98
 comment_block_texts 84 100
 ask_block_texts 84 100
-embeddings_project_key_backfill 84 100
 issue_external_links 85 100
 document_block_versions 85 96
 doc_settlements_pending 86 95

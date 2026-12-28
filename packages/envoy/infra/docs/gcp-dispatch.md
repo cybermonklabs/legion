@@ -244,15 +244,17 @@ When `databaseUser` on an `existingDatabaseInstance` lacks `CREATEROLE`, a datab
 ```sql
 BEGIN;
 SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS %s', role_name, inheritance)
-FROM (VALUES ('dispatch_app', 'NOINHERIT'), ('dispatch_open', 'INHERIT'), ('dispatch_row_limited', 'INHERIT')) AS request_roles (role_name, inheritance)
+FROM (VALUES ('dispatch_app', 'NOINHERIT'), ('dispatch_open', 'NOINHERIT'), ('dispatch_row_limited', 'INHERIT')) AS request_roles (role_name, inheritance)
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) \gexec
-GRANT dispatch_app TO dispatch_open WITH INHERIT TRUE, SET FALSE;
+SELECT format('REVOKE dispatch_app FROM dispatch_open GRANTED BY %I', pg_get_userbyid(grantor))
+FROM pg_auth_members WHERE roleid = 'dispatch_app'::regrole AND member = 'dispatch_open'::regrole \gexec
 SELECT format('GRANT dispatch_app, dispatch_open TO %I WITH SET TRUE, INHERIT FALSE', :'dispatch_service') \gexec
 COMMIT;
 ```
 
 Before running that SQL on a server that already has one of these roles, inspect its attributes, memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: `OpenRequestPool` refuses any of those on `dispatch_app` and `dispatch_open` at startup, and does not check `dispatch_row_limited`.
 A server that has `dispatch_app` and no `dispatch_open` needs the same SQL before the release that brings `dispatch_open`: its migration stops at its first file, changes nothing and names this step.
+It stops there too while `dispatch_open` is a member of `dispatch_app`, which an earlier form of this SQL made it, unless `databaseUser` may end that membership itself.
 
 That instance should also load the extension `pg_textsearch` in `shared_preload_libraries`, so that
 Dispatch ranks keyword search with BM25. Dispatch creates the extension at its boot. On a server

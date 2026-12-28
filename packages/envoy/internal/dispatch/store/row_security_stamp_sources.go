@@ -319,6 +319,9 @@ func (c *stampSourceCache) ownerValue(owner string) string {
 func (c *stampSourceCache) declarations() string {
 	var sql strings.Builder
 	sql.WriteString("source_scan boolean;\n")
+	for _, marker := range c.classes[c.name].ownMarkers() {
+		fmt.Fprintf(&sql, "%s boolean := false;\n", markerVariables[marker])
+	}
 	for _, source := range c.sources {
 		fmt.Fprintf(&sql, "%s boolean := false;\n", source.present)
 		for _, fact := range source.facts {
@@ -430,7 +433,7 @@ func (c *stampSourceCache) sourceNeed(source cachedStampSource) string {
 	if table.HasTargets() {
 		needed += " or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null"
 	}
-	if pending := c.classes.everyProjectCopyPending(c.name, "new"); pending != "" {
+	if pending := c.classes.markedCopyPending(c.name, "new"); pending != "" {
 		needed += " or (" + pending + ")"
 	}
 	return needed
