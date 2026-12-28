@@ -587,7 +587,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	for index, subject := range subjects {
 		applicable := make(map[string]bool, len(checks))
 		for _, pr := range subject.pullRequests {
-			for _, id := range checkapply.ChecksForPR(doc, subject.repo, pr.branch) {
+			for _, id := range checkapply.ChecksForPR(doc, subject.repo, "", pr.branch, "") {
 				applicable[id] = true
 			}
 		}

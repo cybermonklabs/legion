@@ -1614,6 +1614,9 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				listed = append(listed, installation)
 			}
 			_ = json.NewEncoder(w).Encode(listed)
+		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme-upstream/widgets/installation":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/") && strings.HasSuffix(r.URL.Path, "/installation"):
 			_ = json.NewEncoder(w).Encode(installation)
 		case r.Method == http.MethodPost && r.URL.Path == "/app/installations/1/access_tokens":

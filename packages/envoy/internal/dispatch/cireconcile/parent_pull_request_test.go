@@ -163,3 +163,87 @@ func TestACIReconcileAnswersAParentsWholeReadFromItsFork(t *testing.T) {
 		t.Fatalf("no WARN names %s#%d's dropped whole read through %s:\n%s", parent, dropped.number, elsewhere, h.logs.String())
 	}
 }
+
+// A whole-read request of an installed parent's pull request whose head is the fork's commit, a
+// row Dispatch keeps under the parent with the fork as its head's repository (head_repo) and no
+// read_via, is answered from the fork, the head's commit repository, as main's worker answered it
+// when it kept that row under the fork: the pass lists the fork's check runs and check suites at
+// the head with the fork's token, writes the fork's record under the parent's pull request number,
+// marks the issue that holds the parent's pull request owed once, clears the request under the
+// row's key, and asks the parent's repository nothing at the head. The control is the parent's own
+// whole read, a row whose head_repo is the parent: the pass lists the parent's check runs at its
+// head and never the fork's, writes the parent's record and clears its request.
+//
+// Mutant: the pass takes the repository of a whole read from read_via alone, so it lists the
+// parent at the fork's head and the fork holds no record of it (M-WholeReadViaReadViaAlone).
+func TestACIReconcileAnswersAnInstalledParentsWholeReadFromItsFork(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	const parent, parentID = "acme-upstream/widgets", 4343
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	h.github.setRepository(parent, parent, parentID)
+	forked, own := fakePull{number: 22418, sha: fmt.Sprintf("%040x", 22418)}, fakePull{number: 22419, sha: fmt.Sprintf("%040x", 22419)}
+	for _, row := range []struct {
+		pull     fakePull
+		headRepo string
+		headID   int64
+	}{{forked, gitHubRepository, repositoryID}, {own, parent, parentID}} {
+		h.seedHead(parent, row.pull.number, row.pull.sha, "open", h.databaseTime(time.Hour))
+		h.exec(`update pull_request_heads set head_repo = $3, head_repo_id = $4 where repo = $1 and number = $2`, parent, row.pull.number, row.headRepo, row.headID)
+	}
+	h.github.setCheckRuns(gitHubRepository, forked.sha, atHead(gitHubRepository, forked.sha, checkRun(1, "ci", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")))
+	h.github.setCheckRuns(parent, own.sha, atHead(parent, own.sha, checkRun(2, "ci", "completed", "success", githubActionsApp, "2026-11-05T03:01:00Z")))
+	issue := h.issueInRepository(parent, forked.number)
+	if err := delivery.RequestCIWholeReads(h.ctx, h.pool, []delivery.CIWholeRead{
+		{Repo: parent, Number: int(forked.number), SHA: forked.sha}, {Repo: parent, Number: int(own.number), SHA: own.sha},
+	}); err != nil {
+		t.Fatalf("ask whole reads of %s#%d and #%d: %v", parent, forked.number, own.number, err)
+	}
+	after := h.lastMark()
+	from := h.github.count()
+
+	h.pass()
+
+	asked := func(pull fakePull) string {
+		t.Helper()
+		var sha *string
+		if err := h.pool.QueryRow(h.ctx, `select ci_read_whole_sha from pull_request_heads where repo = $1 and number = $2`, parent, pull.number).Scan(&sha); err != nil {
+			t.Fatalf("read the whole-read request of %s#%d: %v", parent, pull.number, err)
+		}
+		if sha == nil {
+			return ""
+		}
+		return *sha
+	}
+	if listed := h.github.sincePath(from, "/repos/"+parent+"/commits/"+own.sha+"/check-runs"); len(listed) != 1 {
+		t.Fatalf("control: the pass listed the parent's check runs at its own head %d times, want once", len(listed))
+	}
+	if listed := h.github.sincePath(from, "/repos/"+gitHubRepository+"/commits/"+own.sha+"/check-runs"); len(listed) != 0 {
+		t.Fatalf("control: the pass listed the fork's check runs at the parent's own head %d times, want none", len(listed))
+	}
+	if record := h.stateAt(parent, own.number, own.sha); record == nil || record.Checks["ci"].CheckRunID != 2 {
+		t.Fatalf("control: the parent's record of #%d at %.7s is %+v, want the parent's run 2 of ci", own.number, own.sha, record)
+	}
+	if got := asked(own); got != "" {
+		t.Fatalf("control: after the parent's own whole read %s#%d's request names %.7s, want it cleared", parent, own.number, got)
+	}
+
+	for _, listing := range []string{"check-runs", "check-suites"} {
+		path := "/repos/" + gitHubRepository + "/commits/" + forked.sha + "/" + listing
+		if listed := h.github.sincePath(from, path); len(listed) != 1 {
+			t.Fatalf("the pass listed the fork's %s at %s#%d's head %d times, want once", listing, parent, forked.number, len(listed))
+		}
+	}
+	for _, request := range h.github.received()[from:] {
+		if strings.HasPrefix(strings.ToLower(request.url), "/repos/"+parent+"/commits/"+forked.sha) {
+			t.Errorf("the pass asked the parent %s %s at the fork's head, want nothing of the parent there", request.method, request.url)
+		}
+	}
+	if record := h.stateAt(gitHubRepository, forked.number, forked.sha); record == nil || record.Checks["ci"].CheckRunID != 1 {
+		t.Fatalf("the fork's record of #%d at %.7s is %+v, want the fork's run 1 of ci", forked.number, forked.sha, record)
+	}
+	h.requireMarks(after, map[string]int{issue: 1}, "the fork's whole read of the installed parent's pull request")
+	if got := asked(forked); got != "" {
+		t.Fatalf("after the fork's whole read %s#%d's request names %.7s, want it cleared under the row's key", parent, forked.number, got)
+	}
+}

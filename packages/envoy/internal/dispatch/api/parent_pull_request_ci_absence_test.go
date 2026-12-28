@@ -1,0 +1,387 @@
+// A check whose ci_repo names a parent repository reads, at the parent's pull request whose head is
+// a fork's commit, the parent's CI record. Where that record proves the check's job absent, the
+// tester's pass is a CI-absent fallback: Dispatch writes it after it verifies the absence in the
+// parent's record, the readers count it until a counted run of the job in the parent supersedes it,
+// and one written before the roll under the parent's repository keeps its key and standing.
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+// parentAbsenceChecks holds pa, a check CI proves whose ci_repo names the parent, and ro, a check CI
+// does not prove whose ci_repo names the parent: the control, whose recorded pass names the fork.
+var parentAbsenceChecks = checkStatesBlock("pa", ciCheckOrdinary+` ci_check="`+checkStatesJob+`" ci_repo="`+matrixParent+`"`, "The parent runs the unit job.") + "\n" +
+	checkStatesBlock("ro", ciCheckOrdinary+` ci_repo="`+matrixParent+`"`, "The tester reads the parent's change.")
+
+// parentAbsenceModes is the two CI servings a fallback is verified and read in: Dispatch's own CI
+// record (event) and, before the serving switch, the listener's (listener).
+var parentAbsenceModes = []struct {
+	name     string
+	listener bool
+}{{"event", false}, {"listener", true}}
+
+// parentAbsenceRecords is the listener's CI record: one state of a repository's pull request at a
+// commit, by its key; a read of any other key holds nothing. beforeRead, where set, runs before each
+// read.
+type parentAbsenceRecords struct {
+	mu         sync.Mutex
+	states     map[string]cistore.State
+	beforeRead func(context.Context)
+}
+
+func parentAbsenceKey(owner, repo, number, sha string) string {
+	return strings.ToLower(owner+"/"+repo) + "#" + number + "@" + sha
+}
+
+func (r *parentAbsenceRecords) Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error) {
+	r.mu.Lock()
+	hook := r.beforeRead
+	r.mu.Unlock()
+	if hook != nil {
+		hook(ctx)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	state, held := r.states[parentAbsenceKey(owner, repo, number, sha)]
+	return state, held, nil
+}
+
+func (r *parentAbsenceRecords) armBeforeRead(hook func(context.Context)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.beforeRead = hook
+}
+
+func (r *parentAbsenceRecords) set(state cistore.State) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.states == nil {
+		r.states = map[string]cistore.State{}
+	}
+	r.states[parentAbsenceKey(state.Owner, state.Repo, state.Number, state.SHA)] = state
+}
+
+// parentAbsenceRun is a completed run of name in suite 100 with conclusion; the caller gives its id.
+func parentAbsenceRun(name, conclusion string) cistore.Check {
+	return cistore.Check{Name: name, AppID: contracts.GithubActionsAppID, SuiteID: "100", Status: "completed",
+		Conclusion: conclusion, StartedAt: ciRunStartedAt, CompletedAt: ciRunCompletedAt, ObservedAt: ciRunCompletedAt}
+}
+
+// parentAbsenceJob is checkStatesJob's completed run in suite 100: the fork's success, run 902, or
+// the parent's failure, run 912.
+func parentAbsenceJob(conclusion string) cistore.Check {
+	job := parentAbsenceRun(checkStatesJob, conclusion)
+	job.CheckRunID = 902
+	if conclusion == "failure" {
+		job.CheckRunID = 912
+	}
+	return job
+}
+
+// parentAbsenceState is the listener's settled record of repo's pull request #70 at eachHeadH1, each
+// of whose runs completed in suite 100, a pull_request workflow: lint's success, run 911, and each of
+// jobs.
+func parentAbsenceState(repo string, jobs ...cistore.Check) cistore.State {
+	owner, name, _ := strings.Cut(repo, "/")
+	lint := parentAbsenceRun("lint", "success")
+	lint.CheckRunID = 911
+	state := cistore.State{Owner: owner, Repo: name, Number: "70", SHA: eachHeadH1, RunsWhole: true,
+		Checks: map[string]cistore.Check{"lint": lint}, SuiteFacts: bridgeSuiteFacts()}
+	for _, job := range jobs {
+		state.Checks[job.Name] = job
+	}
+	state.SettledHash = state.Hash()
+	return state
+}
+
+// parentAbsenceRig is the parent matrix's rig for an issue in the fork that links the installed
+// parent's pull request #70, whose head is the fork's commit eachHeadH1. The parent's CI record at
+// the head is complete and holds no run of checkStatesJob, and the fork's holds its success, run
+// 902. records is the listener's record in the listener mode, and nil in the event mode, where the
+// results route, the settler and the gate read Dispatch's own record.
+type parentAbsenceRig struct {
+	*parentMatrixRig
+	records *parentAbsenceRecords
+}
+
+func newParentAbsenceRig(t *testing.T, listener bool) *parentAbsenceRig {
+	t.Helper()
+	return newParentAbsenceRigOf(t, listener, parentAbsenceChecks, true, true)
+}
+
+// newParentAbsenceRigOf is the rig of checks, whose parent's CI record at the head holds lint's
+// success where parentFact is true and nothing where it is false, and whose fork's record holds
+// checkStatesJob's success, run 902, where forkSuccess is true, and else lint's success alone, which
+// proves the job absent there.
+func newParentAbsenceRigOf(t *testing.T, listener bool, checks string, parentFact, forkSuccess bool) *parentAbsenceRig {
+	t.Helper()
+	if !listener {
+		r := &parentAbsenceRig{parentMatrixRig: newParentMatrixRig(t, checks)}
+		r.seedParentHead(t, matrixShapes[0], matrixHolders[1])
+		if parentFact {
+			r.ci.webhook(matrixParent, eachHeadH1, "lint", 911, "completed", "success", ciRunCompletedAt)
+		}
+		if forkSuccess {
+			r.ci.webhook(matrixFork, eachHeadH1, checkStatesJob, 902, "completed", "success", ciRunCompletedAt)
+		} else {
+			r.ci.webhook(matrixFork, eachHeadH1, "lint", 921, "completed", "success", ciRunCompletedAt)
+		}
+		return r
+	}
+	records := &parentAbsenceRecords{}
+	rig := newCheckStatesRigOf(t, checks, checkStatesRigOptions{}, settlerServerOptions{ciRecords: records}, nil)
+	github := githubtest.NewCounter(t, githubtest.Spec{Handle: parentAbsenceGitHub(rig).ServeHTTP})
+	route, _, deps, served := newRegisteredTestServer(t, testServerOptions{
+		store: rig.database, app: &auth.AppConfig{ClientID: "Iv1.route", PEM: fixtureAppPEM(t)}, githubAPIBase: github.URL(),
+		stagedCI: true, ciRecords: records,
+	})
+	r := &parentAbsenceRig{
+		parentMatrixRig: &parentMatrixRig{checkStatesRig: rig, route: route, served: served, gate: NewGateReader(deps, nil)},
+		records:         records,
+	}
+	r.seedParentHead(t, matrixShapes[0], matrixHolders[1])
+	if parentFact {
+		records.set(parentAbsenceState(matrixParent))
+	}
+	if forkSuccess {
+		records.set(parentAbsenceState(matrixFork, parentAbsenceJob("success")))
+	} else {
+		records.set(parentAbsenceState(matrixFork))
+	}
+	return r
+}
+
+// parentAbsenceGitHub is GitHub as the results route's server reads it in the listener mode: the App
+// is installed on every repository, each pull request is the one the rig's database holds, and each
+// commit lists no check run.
+func parentAbsenceGitHub(rig *checkStatesRig) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read","checks":"read"}}`)
+	})
+	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"token":"ghs_fake_77","expires_at":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, r.PathValue("owner")+"/"+r.PathValue("repo"))
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `[]`)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"status":"diverged"}`)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+		repo := r.PathValue("owner") + "/" + r.PathValue("repo")
+		number, _ := strconv.Atoi(r.PathValue("number"))
+		var state, head string
+		err := rig.database.Pool.QueryRow(r.Context(),
+			`select state, head_sha from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1`, repo, number).Scan(&state, &head)
+		if errors.Is(err, pgx.ErrNoRows) {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+			return
+		}
+		payload := map[string]any{"number": number, "state": "open", "merged": state == "merged", "head": map[string]any{"sha": head, "ref": "legion/work"},
+			"base": map[string]any{"ref": "main"}}
+		if state != "open" {
+			payload["state"] = "closed"
+		}
+		body, _ := json.Marshal(payload)
+		_, _ = w.Write(body)
+	})
+	return mux
+}
+
+// failParent adds a counted run of checkStatesJob to the parent's CI record at the head, its failure,
+// run 912.
+func (r *parentAbsenceRig) failParent() {
+	if r.records == nil {
+		r.ci.webhook(matrixParent, eachHeadH1, checkStatesJob, 912, "completed", "failure", ciRunCompletedAt)
+		return
+	}
+	r.records.set(parentAbsenceState(matrixParent, parentAbsenceJob("failure")))
+}
+
+// recordFallback is the tester's pass of pa at the head, written through the results route.
+func (r *parentAbsenceRig) recordFallback(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+	return r.recordFallbackOf(t, "pa")
+}
+
+// recordFallbackOf is the tester's pass of check at the head, written through the results route.
+func (r *parentAbsenceRig) recordFallbackOf(t *testing.T, check string) *httptest.ResponseRecorder {
+	t.Helper()
+	return recordResult(t, r.route, r.issue, resultBody(check, "pass", eachHeadH1, map[string]any{"role": "tester"}))
+}
+
+var (
+	parentAbsenceCounted = matrixAnswers{route: "subject " + stateLine(routeYes), settler: "state " + stateLine(routeYes), gate: "not failing"}
+	parentAbsenceFailed  = matrixAnswers{route: "subject " + stateLine(parentCIFail), settler: "state " + stateLine(parentCIFail), gate: "failing"}
+	parentAbsenceControl = matrixAnswers{route: "subject " + stateLine(routeNoResult), settler: "state " + stateLine(routeNoResult), gate: "failing"}
+)
+
+// wantParentAbsence settles r's issue and reads it at every reader: pa must answer pa, and ro, the
+// control, no result, since a recorded pass stands nowhere under a parent's ci_repo.
+func wantParentAbsence(t *testing.T, r *parentAbsenceRig, when string, pa matrixAnswers) {
+	t.Helper()
+	r.settle(t)
+	got := r.readAll(t)
+	if got["pa"] != pa {
+		t.Errorf("%s: pa reads %+v, want %+v", when, got["pa"], pa)
+	}
+	if got["ro"] != parentAbsenceControl {
+		t.Errorf("control, %s: ro reads %+v, want %+v", when, got["ro"], parentAbsenceControl)
+	}
+}
+
+// wantParentAbsenceSuperseded requires the parent's run 912 to have superseded result id as a failure.
+func wantParentAbsenceSuperseded(t *testing.T, r *parentAbsenceRig, id string) {
+	t.Helper()
+	var superseded int16
+	var run int64
+	if err := r.database.Pool.QueryRow(t.Context(), `select ci_superseded, ci_superseding_run_id from check_results where id = $1::uuid`, id).
+		Scan(&superseded, &run); err != nil {
+		t.Fatalf("read the CI authority of result %s: %v", id, err)
+	}
+	if superseded != int16(ciSupersededFailure) || run != 912 {
+		t.Errorf("result %s is superseded %d by run %d, want %d by the parent's run 912", id, superseded, run, ciSupersededFailure)
+	}
+}
+
+// storedParentAbsence stores the tester's CI-absent pass of check at commit with commit_repo repo, as
+// the results writer stored one before the roll; it returns the result's id.
+func storedParentAbsence(t *testing.T, rig *checkStatesRig, check, commit, repo string) string {
+	t.Helper()
+	var id string
+	if err := rig.database.Pool.QueryRow(context.Background(), `
+		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
+			check_sha256, role, commit_sha, verdict, failed, actor, commit_repo, ci_absent)
+		select $1, $1, artifact_id, block_id, changed_version, text_sha256, 'tester', $2, 'pass', 0,
+			'{"kind":"user","id":"alice"}'::jsonb, $5, true
+		from document_blocks where artifact_id = $3::uuid and block_id = $4
+		returning id::text`,
+		rig.issue, commit, rig.verification, check, repo).Scan(&id); err != nil {
+		t.Fatalf("store the tester's CI-absent pass of %s at %s in %s: %v", check, commit, repo, err)
+	}
+	return id
+}
+
+// TestAParentScopedFallbackAtAnInstalledParentsHeadIsVerifiedInAndSupersededByTheParentsRecord: the
+// tester's pass of pa at the head of the installed parent's pull request the issue links is written,
+// as main wrote it, once Dispatch verifies the job's absence in the parent's CI record, the record pa
+// reads there, though the fork's record holds a success of the job. It is stored CI-absent under the
+// head's commit repository, the fork, which names the head at every reader, and the results route,
+// the check states settler and the merge gate each count it. A counted failure of the job in the
+// parent's record then supersedes it: each reader answers that failure, the result is marked
+// superseded by the parent's run, and a new pass is refused. In both CI servings.
+//
+// Control: ro, whose recorded pass names the fork, stands at no reader (review round 1, finding 4).
+//
+// Mutants: the writer reads the fork's subject alone (M-WriterSkipsTheParentsRecord), or verifies
+// the absence in the fork's record (M-AbsenceInTheForksRecord); a parent's ci_repo keeps the fallback
+// from standing at the results route (M-RouteScopeRefusesFallback), at the gate
+// (M-GateScopeRefusesFallback) or at the settler (M-SettlerScopeRefusesFallback); the results route
+// reads the fork's listener record for the fallback (M-RouteBridgeReadsTheForksRecord).
+func TestAParentScopedFallbackAtAnInstalledParentsHeadIsVerifiedInAndSupersededByTheParentsRecord(t *testing.T) {
+	t.Parallel()
+	for _, mode := range parentAbsenceModes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			r := newParentAbsenceRig(t, mode.listener)
+			response := r.recordFallback(t)
+			if response.Code != http.StatusCreated {
+				t.Fatalf("the tester's pass where the parent's record proves the job absent: status=%d body=%s, want 201",
+					response.Code, response.Body.String())
+			}
+			id := decodeBody[recordedResult](t, response).Result.ID
+			var repo *string
+			var absent bool
+			if err := r.database.Pool.QueryRow(t.Context(), `select commit_repo, ci_absent from check_results where id = $1::uuid`, id).
+				Scan(&repo, &absent); err != nil {
+				t.Fatalf("read result %s: %v", id, err)
+			}
+			if repo == nil || *repo != matrixFork || !absent {
+				t.Errorf("result %s is stored with commit_repo %v and ci_absent %t, want %q and true", id, repo, absent, matrixFork)
+			}
+			storedResult(t, r.checkStatesRig, "ro", "tester", "pass", eachHeadH1, matrixFork)
+			wantParentAbsence(t, r, "while the parent's record holds no run of the job", parentAbsenceCounted)
+
+			r.failParent()
+			wantParentAbsence(t, r, "after the parent's counted failure", parentAbsenceFailed)
+			wantParentAbsenceSuperseded(t, r, id)
+			response = r.recordFallback(t)
+			if code, _ := refusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" {
+				t.Errorf("a new pass after the parent's counted failure: status=%d body=%s, want 409 CHECK_PROVED_BY_CI",
+					response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+// TestAParentScopedFallbackRecordedAsTheParentsBeforeTheRollKeepsItsKeyAndStanding: main named the
+// head of an installed parent's pull request the issue links by the parent, so it stored the tester's
+// CI-absent pass of pa there with commit_repo the parent. That result keeps its standing at the head,
+// now named by the fork: the results route, the settler and the gate each count it while the
+// parent's record proves the job absent. A counted failure of the job in the parent's record
+// supersedes it under the parent's key, as main marked it, so each reader answers the failure; and,
+// in the listener's serving, where the record then loses the run, the writer still refuses a new
+// pass, since the parent's run already superseded one at the head.
+//
+// Control: ro, whose recorded pass names the fork, stands at no reader (review round 1, finding 4).
+//
+// Mutants: the reader does not carry the result's key to the fork (M-PreRollKeyNotCarried), or marks
+// and reads supersession under the fork's key alone (M-SupersessionUnderTheForkAlone); a parent's
+// ci_repo keeps the fallback from standing (M-RouteScopeRefusesFallback,
+// M-SettlerScopeRefusesFallback).
+func TestAParentScopedFallbackRecordedAsTheParentsBeforeTheRollKeepsItsKeyAndStanding(t *testing.T) {
+	t.Parallel()
+	for _, mode := range parentAbsenceModes {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			r := newParentAbsenceRig(t, mode.listener)
+			id := storedParentAbsence(t, r.checkStatesRig, "pa", eachHeadH1, matrixParent)
+			storedResult(t, r.checkStatesRig, "ro", "tester", "pass", eachHeadH1, matrixFork)
+			wantParentAbsence(t, r, "while the parent's record holds no run of the job", parentAbsenceCounted)
+
+			r.failParent()
+			wantParentAbsence(t, r, "after the parent's counted failure", parentAbsenceFailed)
+			wantParentAbsenceSuperseded(t, r, id)
+			if r.records == nil {
+				return
+			}
+			r.records.set(parentAbsenceState(matrixParent))
+			response := r.recordFallback(t)
+			if code, detail := refusalOf(t, response); response.Code != http.StatusConflict || code != "CHECK_PROVED_BY_CI" ||
+				!strings.Contains(detail, "already observed a counted CI run") {
+				t.Errorf("a new pass once the parent's run superseded the result: status=%d body=%s, want 409 CHECK_PROVED_BY_CI for the counted run",
+					response.Code, response.Body.String())
+			}
+		})
+	}
+}
