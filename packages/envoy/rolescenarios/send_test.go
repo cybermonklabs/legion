@@ -112,45 +112,49 @@ func TestAFullStoreRefusesInTheOpen(t *testing.T) {
 	}
 }
 
-// The largest message that a sender gets through is one that its holder can read.
+// The largest message that a sender gets through is one that its holder can read. A page holds a text as a
+// JSON string in another one, so its limit comes first for a text of many quotes, and that of the store
+// for any other text.
 func TestTheLargestMessageCanBeRead(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	sender, a := r.agent("ses_sender").by, r.agent("ses_a").holds()
-	above := ""
-	fits := func(size int) bool {
-		id, text := fmt.Sprintf("of %d bytes", size), strings.Repeat("x", size)
-		request, err := native.EncodeRoleSendRequest(r.request(sender, reviewer, id, text))
-		if err != nil || int64(len(request)) > r.admin.MaxPayload() {
-			above = "is in no request"
-			return false
+	for what, start := range map[string]string{"the page": strings.Repeat(`"`, 2000), "the store": ""} {
+		above := ""
+		fits := func(size int) bool {
+			id, text := fmt.Sprintf("for %s, %d bytes", what, size), start+strings.Repeat("x", size)
+			request, err := native.EncodeRoleSendRequest(r.request(sender, reviewer, id, text))
+			if err != nil || int64(len(request)) > r.admin.MaxPayload() {
+				above = "is in no request"
+				return false
+			}
+			got := r.send(sender, reviewer, id, text)
+			above = "hears " + got.Outcome + " " + got.Reason
+			return got.Outcome == rolelease.SendDelivered
 		}
-		got := r.send(sender, reviewer, id, text)
-		above = "hears " + got.Outcome + " " + got.Reason
-		return got.Outcome == rolelease.SendDelivered
-	}
-	low, high := 1, int(r.admin.MaxPayload())
-	if !fits(low) || fits(high) {
-		t.Fatal("one byte is refused, or a whole payload of the server is taken")
-	}
-	for high-low > 1 {
-		if middle := (low + high) / 2; fits(middle) {
-			low = middle
-		} else {
-			high = middle
+		low, high := 1, int(r.admin.MaxPayload())
+		if !fits(low) || fits(high) {
+			t.Fatalf("%s takes no short message, or a whole payload of the server", what)
 		}
-	}
-	if fits(high) || above != "hears refused too_large" {
-		t.Errorf("%d bytes are accepted, and one more %s", low, above)
-	}
-	largest := 0
-	for _, c := range a.reads() {
-		largest = max(largest, len(textOf(t, c.Body)))
-		if got := a.receipt(c); got != native.RoleEndResultDone {
-			t.Errorf("its receipt hears %s", got)
+		for high-low > 1 {
+			if middle := (low + high) / 2; fits(middle) {
+				low = middle
+			} else {
+				high = middle
+			}
 		}
-	}
-	if largest != low {
-		t.Errorf("the holder reads at most %d bytes, and %d were accepted", largest, low)
+		if fits(high) || above != "hears refused too_large" {
+			t.Fatalf("%s takes %d bytes, and one more %s", what, low, above)
+		}
+		largest := 0
+		for _, c := range a.reads() {
+			largest = max(largest, len(textOf(t, c.Body)))
+			if got := a.receipt(c); got != native.RoleEndResultDone {
+				t.Errorf("its receipt hears %s", got)
+			}
+		}
+		if largest != len(start)+low {
+			t.Errorf("the holder reads at most %d bytes, and %s took %d", largest, what, len(start)+low)
+		}
 	}
 }
