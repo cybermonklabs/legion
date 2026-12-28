@@ -65,8 +65,9 @@ const (
 	// name is the CI evidence contract's (cievidence.BucketName), which Dispatch's senders of a
 	// read request open it by.
 	CIStateBucket = cievidence.BucketName
-	// Merge-state identities must outlive the expiring CI observations.
-	MergeStateBucket = "envoy_merge_state"
+	// MergeStateBucket holds the merge-state reads owed to pull requests with a subscribed session
+	// (internal/mergestate); its records must outlive the expiring CI observations.
+	MergeStateBucket = topology.MergeStateBucket
 	// LegionAgentBucket holds the Legion agent registry: each Legion session the daemon ran, under
 	// session.<id>, and the same entry under its issue (issue.<ISSUE>.<id>) and its role token
 	// (role.<role_token>.<id>), never deleted (internal/legionagents).
@@ -82,7 +83,7 @@ const (
 	DPoPProofBucket = "envoy_dpop_proofs"
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
 	// webhook's failed deliveries (internal/dispatch/redeliver).
-	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
+	WebhookRedeliveryBucket = topology.WebhookRedeliveryBucket
 	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
 	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
 	// (ListenerLedgerPrefix). No listener of this build opens it yet; the listener of
@@ -547,7 +548,7 @@ const DeliverSubjectPrefix = NotificationTopicPrefix + "envoy.deliver."
 // DeliverSubject is the relay subject of session sessionID: the subject the listener that owns the
 // session publishes each message of its consumer (SessionConsumerName) on, and the session
 // subscribes to. Every message a session on NATS gets travels on it: no session takes a message
-// from a plain NATS subscription of its own (packages/envoy/ARCHITECTURE.md, "Principles").
+// from a plain NATS subscription of its own (packages/envoy/ARCHITECTURE.md, "Invariants").
 func DeliverSubject(sessionID string) string {
 	return DeliverSubjectPrefix + sessionID
 }
@@ -999,7 +1000,10 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-const streamConfigGeneration = 9
+// streamConfigGeneration is stamped on the stream by every write of this build. From this
+// generation the writer keeps allow_batched as the stream holds it, which a writer of a lower
+// generation drops, so such a writer leaves the stream alone (newerBuild).
+const streamConfigGeneration = 10
 
 const streamGenerationKey = "dispatch.stream-generation"
 
@@ -1027,7 +1031,9 @@ func (c *Client) versionRead() func(context.Context, *nats.Conn) (string, error)
 	return c.connectedVersion
 }
 
-func withConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
+// WithConnectedVersion supplies a test's stand-in for the connected server's version.
+// No program sets it.
+func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.connectedVersion = read })
 }
 
@@ -1154,7 +1160,20 @@ func migrateRoleLanesOffStream(ctx context.Context, js nats.JetStreamContext, pa
 }
 
 func subjectsOverlap(a, b string) bool {
-	return tokensOverlap(strings.Split(a, "."), strings.Split(b, "."))
+	for {
+		aToken, aRest, aMore := strings.Cut(a, ".")
+		bToken, bRest, bMore := strings.Cut(b, ".")
+		if aToken == ">" || bToken == ">" {
+			return true
+		}
+		if aToken != "*" && bToken != "*" && aToken != bToken {
+			return false
+		}
+		if !aMore || !bMore {
+			return aMore == bMore
+		}
+		a, b = aRest, bRest
+	}
 }
 
 // SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
@@ -1168,10 +1187,10 @@ func SubjectsOverlap(a, b string) bool {
 // first). Where they overlap, each token of the meeting is the more particular of the two: a
 // literal over *, and at a terminal > of one, the rest of the other.
 func SubjectsMeet(a, b string) (string, bool) {
-	aTokens, bTokens := strings.Split(a, "."), strings.Split(b, ".")
-	if !tokensOverlap(aTokens, bTokens) {
+	if !subjectsOverlap(a, b) {
 		return "", false
 	}
+	aTokens, bTokens := strings.Split(a, "."), strings.Split(b, ".")
 	meet := make([]string, 0, max(len(aTokens), len(bTokens)))
 	for index := range len(aTokens) {
 		aToken, bToken := aTokens[index], bTokens[index]
@@ -1187,19 +1206,6 @@ func SubjectsMeet(a, b string) (string, bool) {
 		}
 	}
 	return strings.Join(meet, "."), true
-}
-
-func tokensOverlap(aTokens, bTokens []string) bool {
-	for index := 0; index < len(aTokens) && index < len(bTokens); index++ {
-		aToken, bToken := aTokens[index], bTokens[index]
-		if aToken == ">" || bToken == ">" {
-			return true
-		}
-		if aToken != "*" && bToken != "*" && aToken != bToken {
-			return false
-		}
-	}
-	return len(aTokens) == len(bTokens)
 }
 
 type streamReconciliation struct {
@@ -1264,8 +1270,8 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	ctx = withReadLimit(ctx)
 	limits := readLimitOf(ctx)
 	read, create := Stream+" STREAM.INFO", Stream+" STREAM.CREATE"
-	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
-	readStream := func() (*nats.StreamInfo, error) { return readAgain(ctx, logger, read, limits, streamInfo) }
+	streamInfo := func() (servedStream, error) { return readServedStream(js, Stream) }
+	readStream := func() (servedStream, error) { return readAgain(ctx, logger, read, limits, streamInfo) }
 	checkMessageTTL := func(current *nats.StreamInfo, mustBeEnabled bool) error {
 		if !cfg.AllowMsgTTL {
 			return nil
@@ -1278,7 +1284,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		}
 		return nil
 	}
-	info, err := readStream()
+	served, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		created := *cfg
 		created.Metadata = stampGeneration(cfg.Metadata)
@@ -1303,7 +1309,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		if !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
 			return nil, refusedSettings(err, nil, &created)
 		}
-		info, err = awaitApplied(ctx, logger, "the stream",
+		served, err = awaitApplied(ctx, logger, "the stream",
 			"envoy nats stream another start created has not reached the member yet, waiting", slog.String("stream", Stream), streamNotFound, readStream)
 	}
 	if unanswered(err) || ctx.Err() != nil {
@@ -1312,6 +1318,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	if err != nil {
 		return nil, err
 	}
+	info := served.info
 	if err := checkMessageTTL(info, false); err != nil {
 		return nil, err
 	}
@@ -1354,7 +1361,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		reconciled, _ := reconciledStream(current, cfg, defaultsAnUnsetCap)
 		return reconciled, true
 	}
-	update, err := updateStream(ctx, logger, js, info, reconcile, func(again *nats.StreamInfo) bool {
+	update, err := updateStream(ctx, logger, js, info, served.settings, reconcile, func(again *nats.StreamInfo) bool {
 		reconciled, write := reconcile(again)
 		return write && reflect.DeepEqual(reconciled, again.Config)
 	})
@@ -1391,7 +1398,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		if err != nil {
 			return nil, fmt.Errorf("%s=true: read back %s: %w", NotificationsAllowMsgTTLEnvVar, Stream, err)
 		}
-		if err := checkMessageTTL(applied, true); err != nil {
+		if err := checkMessageTTL(applied.info, true); err != nil {
 			return nil, err
 		}
 	}
@@ -1401,6 +1408,145 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		}
 	}
 	return update.sent.Subjects, nil
+}
+
+// ErrStreamNotMade is a stream or a bucket a process with StreamsOperatorMadeEnvVar set found
+// missing: such a process makes no store, since another step makes each one. Every such error is a
+// *StoreNotMadeError, which names the store and that step (MissingStore).
+var ErrStreamNotMade = errors.New(StreamsOperatorMadeEnvVar + "=1 makes no store")
+
+// Repair is the step a message names for a missing store: the one that makes it
+// (MissingStoreRepair). Its String is the words a message names it in.
+type Repair int
+
+const (
+	// RepairBucketsCreate is `envoy-infra buckets create`, the maker of each copied bucket
+	// (CopiedBuckets). A missing one is ErrBucketMissing, whose text names it.
+	RepairBucketsCreate Repair = iota + 1
+	// RepairTopologyJob is the topology Job, which applies the topology table (topology.Declared)
+	// and makes each store of it.
+	RepairTopologyJob
+	// RepairSessionListener is a restart of the hub's session listener, envoy-nats-listener,
+	// which runs with StreamsOperatorMadeEnvVar unset and makes every other store at its start.
+	RepairSessionListener
+)
+
+func (r Repair) String() string {
+	switch r {
+	case RepairBucketsCreate:
+		return "only `envoy-infra buckets create` creates it"
+	case RepairTopologyJob:
+		return "the topology Job makes it from its table, and a change to the Job's pod template runs the Job again"
+	case RepairSessionListener:
+		return "restart the hub's session listener (envoy-nats-listener), whose start makes it"
+	default:
+		return fmt.Sprintf("Repair(%d)", int(r))
+	}
+}
+
+// MissingStoreRepair is the repair of stream, a stream's name (KV_<bucket> for a bucket), when the
+// hub lacks it: the step that makes it.
+func MissingStoreRepair(stream string) Repair {
+	if bucket, ok := strings.CutPrefix(stream, "KV_"); ok && slices.Contains(CopiedBuckets(), bucket) {
+		return RepairBucketsCreate
+	}
+	for _, store := range topology.Declared() {
+		if store.Name() == stream {
+			return RepairTopologyJob
+		}
+	}
+	return RepairSessionListener
+}
+
+// StoreNotMadeError is a store of a row or of the session listener's start that a process with
+// StreamsOperatorMadeEnvVar set found missing (MissingStore): Stream is its name, KV_<bucket> for a
+// bucket, and ProcessMakesIt whether the process makes it with the variable unset. It reads as
+// ErrStreamNotMade and as the server's answer.
+type StoreNotMadeError struct {
+	Stream         string
+	ProcessMakesIt bool
+	answer         error
+}
+
+// MissingStore is the error of a process that found stream missing, KV_<bucket> for a bucket, and
+// the one place a missing store's message is made: operatorMade is whether the process has
+// StreamsOperatorMadeEnvVar set, processMakesIt whether it makes the store with the variable unset,
+// and answer the server's answer to the read that found it missing, nil where the process sent
+// none. The message names the repair of the store's maker (MissingStoreRepair) and is followed by
+// the answer, which the error reads as too. A copied bucket is ErrBucketMissing named for its
+// stream, with the variable set or not, since no process makes one. With the variable set any
+// other store is a *StoreNotMadeError. With it unset the message names no variable.
+func MissingStore(stream string, operatorMade, processMakesIt bool, answer error) error {
+	switch repair := MissingStoreRepair(stream); {
+	case repair == RepairBucketsCreate:
+		return &missingStoreError{text: stream + ": " + ErrBucketMissing.Error(), reads: withAnswer([]error{ErrBucketMissing}, answer)}
+	case operatorMade:
+		return &StoreNotMadeError{Stream: stream, ProcessMakesIt: processMakesIt, answer: answer}
+	default:
+		return &missingStoreError{text: followedByAnswer(fmt.Sprintf("%s is missing: %v", stream, repair), answer), reads: withAnswer(nil, answer)}
+	}
+}
+
+// Repair is the repair the error names, MissingStoreRepair of its stream.
+func (e *StoreNotMadeError) Repair() Repair { return MissingStoreRepair(e.Stream) }
+
+// Error names the store, the variable and the repair. Where the repair is the session listener's
+// restart and the process makes the store with the variable unset, it names the variable's
+// removal too: a store with a row has the topology Job alone as its maker.
+func (e *StoreNotMadeError) Error() string {
+	repair := e.Repair()
+	message := fmt.Sprintf("%s is missing, and %v: %v", e.Stream, ErrStreamNotMade, repair)
+	if repair == RepairSessionListener && e.ProcessMakesIt {
+		message += ", or remove " + StreamsOperatorMadeEnvVar + " from this process"
+	}
+	return followedByAnswer(message, e.answer)
+}
+
+func (e *StoreNotMadeError) Unwrap() []error {
+	return withAnswer([]error{ErrStreamNotMade}, e.answer)
+}
+
+type missingStoreError struct {
+	text  string
+	reads []error
+}
+
+func (e *missingStoreError) Error() string { return e.text }
+
+func (e *missingStoreError) Unwrap() []error { return e.reads }
+
+func followedByAnswer(message string, answer error) string {
+	if answer == nil {
+		return message
+	}
+	return message + " (" + answer.Error() + ")"
+}
+
+func withAnswer(errs []error, answer error) []error {
+	if answer == nil {
+		return errs
+	}
+	return append(errs, answer)
+}
+
+func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, at streamEnsure) ([]string, error) {
+	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
+	defer cancel()
+	ctx = withReadLimit(ctx)
+	read := Stream + " STREAM.INFO"
+	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	switch {
+	case unanswered(err) || ctx.Err() != nil:
+		return nil, namedRequest(read, err)
+	case err != nil:
+		return nil, err
+	}
+	if leaderless(info) && at == atStart {
+		if err := awaitStreamLeader(ctx, logger, js, afterOpen, Stream); err != nil {
+			return nil, err
+		}
+	}
+	return info.Config.Subjects, nil
 }
 
 type startGuardKey struct{}
@@ -1511,8 +1657,24 @@ type streamUpdate struct {
 	declined bool
 }
 
-func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
+// updateStream keeps the settings the legacy configuration drops (servedSettings) only on Stream:
+// a bucket's stream holds none of them, so its update and read stay nats.go's calls.
+func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, settings servedSettings, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
+	keeps := name == Stream
+	send := func(update *nats.StreamConfig) (*nats.StreamInfo, error) {
+		if keeps {
+			return updateServedStream(js, update, settings)
+		}
+		return js.UpdateStream(update)
+	}
+	read := func() (servedStream, error) {
+		if keeps {
+			return readServedStream(js, name)
+		}
+		again, err := js.StreamInfo(name)
+		return servedStream{info: again}, err
+	}
 	result := streamUpdate{from: info}
 	for overlaps := 0; ; {
 		update, write := change(result.from)
@@ -1521,7 +1683,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 			return result, nil
 		}
 		result.sent = update
-		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return js.UpdateStream(&update) })
+		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return send(&update) })
 		switch {
 		case !answered:
 			return result, fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx))
@@ -1532,9 +1694,9 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		}
 		limit := readLimitOf(ctx)
 		awaitReconnect(ctx, limit.clock, err)
-		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, func() (*nats.StreamInfo, error) { return js.StreamInfo(name) })
+		again, readErr := readAgain(ctx, logger, name+" STREAM.INFO", limit, read)
 		switch {
-		case readErr == nil && holds(again):
+		case readErr == nil && holds(again.info):
 			return result, nil
 		case readErr != nil:
 			return result, fmt.Errorf("%w, and the read after it: %w", err, readErr)
@@ -1544,7 +1706,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
 			return result, fmt.Errorf("%w, and the wait ended before it was sent again: %w", err, ended)
 		}
-		result.from = again
+		result.from, settings = again.info, again.settings
 	}
 }
 

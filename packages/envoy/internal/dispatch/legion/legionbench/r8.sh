@@ -80,7 +80,7 @@ pg_log=$work/pglog/postgres.json
 
 cd "$source_dir/packages/envoy"
 go build -o "$work/bin/legionbench" ./internal/dispatch/legion/legionbench/cmd
-go test -c -tags farm -o "$work/bin/legionbench.test" ./internal/dispatch/legion/legionbench
+go test -c -tags farm,testhooks -o "$work/bin/legionbench.test" ./internal/dispatch/legion/legionbench
 nats_version=$(awk '$1 == "github.com/nats-io/nats-server/v2" { print $2; exit }' go.mod)
 if [ -z "$nats_version" ]; then
   echo "FAIL r8 packages/envoy/go.mod requires no github.com/nats-io/nats-server/v2, so no NATS server is built"
@@ -114,7 +114,7 @@ start_server() {
   local bin=$1 url=$2 log=$3 nats=${4:-} home=$work/home
   local nats_env=(DISPATCH_NATS_DISABLED=1)
   if [ -n "$nats" ]; then
-    nats_env=(NATS_URLS="$nats")
+    nats_env=(NATS_URLS="$nats" ENVOY_MACHINE_ID=dispatch-local)
   fi
   mkdir -p "$home"
   (cd "$home" && exec env -i PATH="$PATH" HOME="$home" XDG_CONFIG_HOME="$home" XDG_DATA_HOME="$home" \

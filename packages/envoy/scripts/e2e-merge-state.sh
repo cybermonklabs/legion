@@ -166,8 +166,8 @@ done
 read_exec_env
 (exec_with_env PATH="$PATH" HOME=/nonexistent TMPDIR="${TMPDIR:-/tmp}" \
   NATS_FROM="$root/scripts/package.json" -- bun --no-install -e \
-  'require("node:module").createRequire(process.env.NATS_FROM)("nats")') ||
-  fail "the merge-state helper cannot load nats from $root/scripts/package.json: run bun install --frozen-lockfile --ignore-scripts at $root"
+  'const load = require("node:module").createRequire(process.env.NATS_FROM); load("@nats-io/transport-node"); load("@nats-io/jetstream")') ||
+  fail "the merge-state helper cannot load @nats-io/transport-node and @nats-io/jetstream from $root/scripts/package.json: run bun install --frozen-lockfile --ignore-scripts at $root"
 for binary in "$listener_bin" "$dispatch_bin"; do
   [ -z "$binary" ] || [ -x "$binary" ] || fail "$binary is not an executable file"
 done
@@ -271,7 +271,7 @@ setting_flags PATH="$PATH" HOME=/nonexistent TMPDIR="$work/tmp" \
   DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_WEB_DIST="$work/web-dist" \
   DISPATCH_APP_CLIENT_ID="$client_id" DISPATCH_APP_PEM_B64="$(cat "$work/app-key.pem")" \
   DISPATCH_GITHUB_API_BASE="$github_url" \
-  ENVOY_URL="$listener_url" ENVOY_TOKEN="$envoy_token" NATS_URLS="$nats_url"
+  ENVOY_URL="$listener_url" ENVOY_TOKEN="$envoy_token" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
   --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$dispatch_bin"
 setting_flags

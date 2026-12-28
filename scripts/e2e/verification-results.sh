@@ -138,9 +138,9 @@ evidence=$work
 note "work directory $work"
 mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
 if [ -z "$dispatch_bin" ]; then
-  dispatch_bin=$work/bin/envoy-dispatch
+  dispatch_bin=$work/bin/dispatchd-test
   go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
-  note "built envoy-dispatch from $root/packages/envoy"
+  note "built dispatchd-test (-tags testhooks) from $root/packages/envoy"
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
 fi
@@ -214,6 +214,7 @@ verification_settings=(
   ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
   ENVOY_URL="http://127.0.0.1:$envoy_port"
   NATS_URLS="$nats_url"
+  ENVOY_MACHINE_ID=dispatch-local
 )
 if [ -z "$dispatch_port" ]; then
   setting_flags "${verification_settings[@]}"
