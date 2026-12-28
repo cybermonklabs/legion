@@ -521,7 +521,17 @@ func driveListener(t *testing.T, sessionsJSON string, interests map[string][]str
 		subject := r.URL.Query().Get("subject")
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(sessionsJSON))
+			var rows []map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(sessionsJSON), &rows); err != nil {
+				t.Errorf("decode the drive's sessions: %v", err)
+			}
+			if ids := r.URL.Query().Get("ids"); ids != "" {
+				asked := strings.Split(ids, ",")
+				rows = slices.DeleteFunc(rows, func(row map[string]json.RawMessage) bool {
+					return !slices.Contains(asked, strings.Trim(string(row["session_id"]), `"`))
+				})
+			}
+			WriteJSON(w, http.StatusOK, rows)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 			writeSessionRecord(t, w, sessionsJSON, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/interests/":
