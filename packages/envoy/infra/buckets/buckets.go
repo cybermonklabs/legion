@@ -801,8 +801,6 @@ func (f fence) call(ctx context.Context, name string, args ...string) ([]byte, e
 }
 
 func (f fence) kubectl(ctx context.Context, kube string, args ...string) ([]byte, error) {
-	// With no kubeconfig, kubectl reads the cluster of its own pod, but only when no flag configures the client:
-	// --request-timeout makes it dial localhost:8080 there.
 	if kube != "" {
 		args = append([]string{"--context", kube, "--request-timeout=" + kubectlRequestTimeout}, args...)
 	}
