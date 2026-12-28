@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `listenerwire/native` builds and judges the per-session lanes' message ids, the Go twins of the
+  contracts' `envoy-native-lane-message-id.ts`: `BrokerWakeMessageID`, `NoticeKeptMessageID` and
+  `NoticeCatchupMessageID` write `brokerwake.<nonce>`, `notice.kept.<nonce>` and
+  `notice.catchup.<nonce>`, refusing a nonce that is not exactly 32 lowercase hexadecimal digits;
+  `ParseLaneMessageID` answers an id's form and nonce; and `LaneMessageIDAllowed` takes
+  `brokerwake` only on the secrets broker's wake lane and `notice.kept` and `notice.catchup` only
+  on the notice lane. Both languages run every vector of
+  `packages/contracts/fixtures/envoy-native/lane-message-id.json`.
+time: 2026-12-23T06:25:01Z
+custom:
+    Issue: INFRA-8632

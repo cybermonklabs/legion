@@ -1,8 +1,5 @@
 package api
 
-// TimeSignIn, and the document socket's sign-in in refuseDocumentSocketCredential) and each
-// gate (refuseLimitedToken, gateRouteScopes) adds the time it took to the request's authTime, and
-
 import (
 	"context"
 	"net/http"
