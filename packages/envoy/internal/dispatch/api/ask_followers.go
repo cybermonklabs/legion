@@ -5,15 +5,14 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -147,95 +146,21 @@ var errFollowerOfAnotherSession = errors.New("api: a follower write reached its 
 
 func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
-	readBack func(ctx context.Context, q queryer) error,
+	readBack askReadBack,
 ) bool {
-	tx, err := s.begin(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
-	defer tx.Rollback(r.Context())
-	own, scope, err := s.loadAskOwnerAndScope(r.Context(), tx, askID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
-	if err := s.deps.Events.LockOwners(r.Context(), tx, own.event("", actor, nil)); err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
-	mutation := goingMutation(r.Context())
-	if err := mutation.checkFollower(r.Context(), tx, askID, sessionID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
-	eventType := "ask.follower_added"
-	var changed bool
-	var held graphstore.Uncaused
-	if follow {
-		var followed asks.Followed
-		followed, err = asks.Follow(r.Context(), tx, askID, sessionID, actor, time.Now(), graphstore.NoEvent)
-		changed, held = followed.Added, followed.Uncaused
-	} else {
-		eventType = "ask.follower_removed"
-		var unfollowed asks.Unfollowed
-		unfollowed, err = asks.Unfollow(r.Context(), tx, askID, sessionID, actor, time.Now().UTC())
-		changed, held = unfollowed.Removed, unfollowed.Uncaused
-	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
-	if !changed {
-		if !follow {
-			writeError(w, r, apicode.FollowerNotFound, "session does not follow this ask")
-			return false
+	change := asking.Follow{AskID: askID, Session: sessionID, Follows: follow}
+	if mutation := goingMutation(r.Context()); mutation != nil {
+		change.Undo = &asking.Undo{
+			Check: func(ctx context.Context, tx pgx.Tx) error { return mutation.checkFollower(ctx, tx, askID, sessionID) },
+			Keep:  func(ctx context.Context, tx pgx.Tx) error { return mutation.keepFollower(ctx, tx, follow) },
 		}
-		if !s.readFollowerBack(w, r, tx, readBack) {
-			return false
-		}
-		if mutation != nil {
-			if err := mutation.keepFollower(r.Context(), tx, follow); err != nil {
-				s.writeHandlerError(w, r, err)
-				return false
-			}
-			if err := tx.Commit(r.Context()); err != nil {
-				s.writeHandlerError(w, r, err)
-				return false
-			}
-		}
-		return true
 	}
-	event, err := s.appendCausingEvent(r.Context(), tx, own.event(eventType, actor, model.AskFollowerEventPayload{
-		AskID: askID, SessionID: sessionID, By: actor, ScopeArtifactID: scope,
-	}), held)
+	events, err := s.askUses().Follow(r.Context(), change, actor, readBack.inUse())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	if !s.readFollowerBack(w, r, tx, readBack) {
-		return false
-	}
-	if err := mutation.keepFollower(r.Context(), tx, follow); err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
-	s.publish(r.Context(), event)
-	return true
-}
-
-func (s *server) readFollowerBack(w http.ResponseWriter, r *http.Request, tx queryer, readBack func(ctx context.Context, q queryer) error) bool {
-	if readBack == nil {
-		return true
-	}
-	if err := readBack(r.Context(), tx); err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
+	s.publish(r.Context(), events...)
 	return true
 }
 

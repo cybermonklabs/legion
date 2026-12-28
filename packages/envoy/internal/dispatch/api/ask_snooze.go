@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -73,31 +75,22 @@ func (s *server) snoozeAskIn(ctx context.Context, tx pgx.Tx, actor model.Actor, 
 	if project == nil || hidesID(ctx, askID) {
 		return time.Time{}, nil, errorf(apicode.NotFound, "no ask %s", askID)
 	}
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(*project)); err != nil {
+	lock, err := store.HoldOwner(ctx, tx, store.ProjectOwner(*project))
+	if err != nil {
 		return time.Time{}, nil, err
 	}
-	var stored, previous *time.Time
-	if err := tx.QueryRow(ctx, `
-		with previous as (
-			select snoozed_until from user_ask_snooze where login = $1 and ask_id = $2
-		), snoozed as (
-			insert into user_ask_snooze (login, ask_id, snoozed_until)
-			select $1, id, $3::timestamptz from asks where id = $2
-			on conflict (login, ask_id) do update set snoozed_until = excluded.snoozed_until
-			returning snoozed_until
-		)
-		select (select snoozed_until from snoozed), (select snoozed_until from previous)
-	`, model.CanonicalLogin(actor.ID), askID, snoozedUntil).Scan(&stored, &previous); err != nil {
-		return time.Time{}, nil, err
-	}
-	if stored == nil {
+	stored, previous, err := asks.Snooze(ctx, tx, lock, *project, model.CanonicalLogin(actor.ID), askID, snoozedUntil)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, nil, errorf(apicode.NotFound, "no ask %s", askID)
 	}
-	if previous != nil && previous.Equal(*stored) {
-		return *stored, nil, nil
+	if err != nil {
+		return time.Time{}, nil, err
+	}
+	if previous != nil && previous.Equal(stored) {
+		return stored, nil, nil
 	}
 	event := askSnoozeEvent(actor, *project)
-	return *stored, &event, nil
+	return stored, &event, nil
 }
 
 func (s *server) deleteAskSnooze(w http.ResponseWriter, r *http.Request) {
@@ -135,13 +128,12 @@ func (s *server) unsnoozeAskIn(ctx context.Context, tx pgx.Tx, actor model.Actor
 	if err := tx.QueryRow(ctx, `select (`+askProjectRead+`)`, askID).Scan(&project); err != nil || project == nil {
 		return nil, err
 	}
-	if err := store.LockOwner(ctx, tx, store.ProjectOwner(*project)); err != nil {
+	lock, err := store.HoldOwner(ctx, tx, store.ProjectOwner(*project))
+	if err != nil {
 		return nil, err
 	}
-	removed, err := tx.Exec(ctx, `
-		delete from user_ask_snooze where login = $1 and ask_id = $2
-	`, model.CanonicalLogin(actor.ID), askID)
-	if err != nil || removed.RowsAffected() == 0 {
+	removed, err := asks.Unsnooze(ctx, tx, lock, *project, model.CanonicalLogin(actor.ID), askID)
+	if err != nil || !removed {
 		return nil, err
 	}
 	event := askSnoozeEvent(actor, *project)

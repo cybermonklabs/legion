@@ -923,7 +923,7 @@ func patternNames(pattern, name string) bool {
 	return slices.Contains(patternWildcards(pattern), name)
 }
 
-func jsonContentTypeRefusal(r *http.Request) *apiError {
+func jsonContentTypeRefusal(r *http.Request) *apicode.Refused {
 	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || (contentType != "application/json" && !strings.HasSuffix(contentType, "+json")) {
 		return errorf(apicode.JSONContentType, "JSON mutations require Content-Type application/json")

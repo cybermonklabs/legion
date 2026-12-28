@@ -520,21 +520,17 @@ func (s *server) movedApprovalRequestAdvice(
 }
 
 func readMovedApprovalRequest(ctx context.Context, q pgx.Tx, ledger *docs.Ledger, artifactID string) (*movedApprovalRequest, error) {
-	ask, queued := ledger.PendingApproval(artifactID)
-	if !queued {
-		stored, err := docs.OpenApprovalAsk(ctx, q, artifactID)
-		if err != nil {
+	ask := ledger.Asks.Approval(artifactID)
+	if ask == nil {
+		var err error
+		if ask, err = docs.OpenApprovalAsk(ctx, q, artifactID); err != nil || ask == nil {
 			return nil, err
 		}
-		if stored == nil {
-			return nil, nil
-		}
-		ask = *stored
 	}
 	if ask.State != "open" || ask.Approval == nil {
 		return nil, nil
 	}
-	if !docs.ApprovalAwaitsHandBack(ask.Approval.Documents) {
+	if !asks.AwaitsHandBack(ask.Approval.Documents) {
 		return nil, nil
 	}
 	rows, err := movedApprovalArtifacts(ctx, q, ask.Approval.Documents)
