@@ -11,8 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/staticcensus"
 )
 
 var ApplyWhileMomentary = applyWhileMomentary
@@ -70,17 +68,15 @@ func CommandWithRecord(ctx context.Context, args []string, stdout, stderr io.Wri
 	}})
 }
 
-// Fixture is what a test runs the command with in place of the release's family table and the
-// cluster's API: the table's rows and builders, and each ConfigMap by <namespace>/<name>, the
-// record among them. A ConfigMap it does not hold reads as the API's not found.
+// Fixture is what a test runs the command with in place of the cluster's API: each ConfigMap by
+// <namespace>/<name>, the record among them. A ConfigMap it does not hold reads as the API's not
+// found.
 type Fixture struct {
-	Families   []staticcensus.Family
-	Builders   map[string]natsgrant.Permissions
 	ConfigMaps map[string]*FakeRecord
 }
 
 func (f Fixture) Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(), families: tableOf(f.Families, f.Builders),
+	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(),
 		configMap: func(name configMapName) configMaps {
 			held, ok := f.ConfigMaps[name.String()]
 			if !ok {
@@ -101,26 +97,16 @@ func (a absentConfigMap) write(context.Context, recordObject) error {
 	return errors.New("update the ConfigMap " + a.name.String() + ": status 404: not found")
 }
 
-var GatedFamilies = gatedFamilies
+var (
+	AuthConfOf  = authConfOf
+	GrantedUser = grantedUser
+)
 
 func ShortenProbeWait(t *testing.T, wait time.Duration) {
 	t.Helper()
 	held := probeWait
 	probeWait = wait
 	t.Cleanup(func() { probeWait = held })
-}
-
-// PlantReleasedFamilies stands families and builders in for the release's own family table, the
-// one Command and staticcensus.ReleasedFamilies read, until the test ends.
-func PlantReleasedFamilies(t *testing.T, families []staticcensus.Family, builders map[string]natsgrant.Permissions) {
-	t.Helper()
-	held := releasedBuilders
-	restore := staticcensus.ReplaceReleasedFamiliesForTest(families)
-	releasedBuilders = builders
-	t.Cleanup(func() {
-		restore()
-		releasedBuilders = held
-	})
 }
 
 // ExpectedGrantOf is the grant the pod input env expects, "pre-cut" or "post-cut", or "" where the

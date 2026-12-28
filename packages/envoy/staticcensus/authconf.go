@@ -11,6 +11,7 @@ import (
 
 	"github.com/nats-io/nats-server/v2/conf"
 
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -34,8 +35,12 @@ func (u staticUser) String() string {
 	return "the static user " + u.name
 }
 
+func (u staticUser) passes(subject string) bool {
+	return natsgrant.PassesFamily(natsgrant.Permissions{Publish: u.allow, PublishDeny: u.deny}, subject)
+}
+
 func (u staticUser) publishesOn(subject string) bool {
-	return Reaches(u.allow, u.deny, subject) ||
+	return !u.passes(subject) ||
 		slices.ContainsFunc(u.carried, func(carried string) bool { return topology.SubjectsOverlap(carried, subject) })
 }
 
@@ -205,7 +210,7 @@ func carriedOf(user staticUser, account string, paths []importPath) []string {
 	type landing struct{ account, subject string }
 	var queue []landing
 	for _, path := range paths {
-		if path.from == account && Reaches(user.allow, user.deny, path.on) {
+		if path.from == account && !user.passes(path.on) {
 			queue = append(queue, landing{path.into, path.onto})
 		}
 	}

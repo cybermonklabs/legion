@@ -78,8 +78,7 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
       family and exits 1 where it finds one: no row of the release's family table covers the
       family, a builder of the release or a static user of the hub that the row does not name a
       writer can publish on it, an input is unset or a read failed, or the layout gate refuses.
-      It prints a family with no fault as not judged and exits 0, as it does each family while
-      the release's family table is empty. It reads:
+      It prints a family with no fault as not judged and exits 0. It reads:
       ENVOY_TOPOLOGY_AUTH_CONF, <namespace>/<name> of the ConfigMap whose key auth.conf holds the
         hub's static users, read through the pod's Kubernetes API access;
       ENVOY_TOPOLOGY_ACCOUNTS_BLOCK, none where the render holds no accounts block, or the 64
@@ -130,13 +129,12 @@ const admissionInterval = 10 * time.Second
 // Command runs `envoy-infra topology` with args, the words after "topology", and returns its
 // exit code.
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(), configMap: inClusterConfigMap, families: releasedFamilies()})
+	return run(ctx, args, stdout, stderr, surroundings{clock: clock.Real(), configMap: inClusterConfigMap})
 }
 
 type surroundings struct {
 	clock     waitClock
 	configMap func(configMapName) configMaps
-	families  familyTable
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, around surroundings) int {
@@ -274,7 +272,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 		return applying.run(work, conn, probed)
 	case "deny-check":
 		return denyCheckRun{program: program, stdout: stdout, stderr: stderr, stores: stores, pod: pod,
-			configMap: around.configMap, families: around.families}.run(work, conn)
+			configMap: around.configMap}.run(work, conn)
 	}
 	differences, err := reconcile.Check(work, conn, stores, withheldFamilies)
 	var printErr error

@@ -190,10 +190,13 @@ A row whose stream holds each of its captures already is not withheld, and neith
 captures no protected family, such as `ENVOY_CI_EVENTS` or a bucket.
 
 The deny read, which `deny-check` runs, looks for a fault in each protected family a capture adds.
-It finds one where no row of the release's family table covers the family; where a builder of the
-release or a static user of the hub that the row does not name a writer can publish on the family,
-compared as NATS subject wildcards; where an input is unset or a read of it failed; and where the
-layout gate refuses.
+It finds one where no row of the release's family table (`natsgrant.ProtectedFamilies`) covers the
+family; where a builder of the release (`natsgrant.Builders`) or a static user of the hub that the
+row does not name a writer can publish on the family; where an input is unset or a read of it
+failed; and where the layout gate refuses.
+An identity can publish on a family where a subject of the family lies in its publish allow and
+outside each of its denies (`natsgrant.PassesFamily`), so several denies can cover a family that
+none covers alone.
 A static user can publish on a subject where its publish allow minus deny reaches it, or reaches
 the local subject of an import that carries the publish onto it: a service import of the user's
 account, onto its subject in the exporting account and onto each subject that account's mappings
@@ -203,8 +206,6 @@ A mapping of the user's own account adds nothing, since nats-server checks the a
 subject the mapping gives, and a token holding a placeholder (`$1`, `{{...}}`) widens its subject to
 every subject from that token on.
 A static user whose name `auth.conf` does not give is a writer of no row.
-The release's family table is empty until `natsgrant` exports its rows, and the deny read finds no
-fault in any family until then.
 
 `deny-check`, run before `apply` with the same pod input and credentials, reads the declared
 stores without a write, as `apply` would find them, and runs the deny read over each protected
@@ -226,8 +227,7 @@ It returns each judged row's capture with each static user that can publish on i
 one the row does not name a writer; where no row is captured, it returns no row and no error.
 It refuses an empty table, no captured subject and an `auth.conf` it cannot read.
 `ReleasedFamilies` of the same package returns the rows of the release's own family table, the one
-the deny read judges with, to pass it as that table: no rows until `natsgrant` exports them, so the
-census refuses it until then.
+the deny read judges with, to pass it as that table.
 
 `apply` and `deny-check` read their pod input from the environment, and a malformed value is a
 usage error:

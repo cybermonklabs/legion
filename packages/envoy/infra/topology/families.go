@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -37,24 +36,11 @@ var gatedFamilies = []string{
 
 type familyTable struct {
 	families []staticcensus.Family
-	builders map[string]natsgrant.Permissions
+	builders []natsgrant.Builder
 }
-
-func tableOf[F ~struct {
-	Capture string
-	Writers []string
-}](families []F, builders map[string]natsgrant.Permissions) familyTable {
-	table := familyTable{families: make([]staticcensus.Family, len(families)), builders: builders}
-	for i, family := range families {
-		table.families[i] = staticcensus.Family(family)
-	}
-	return table
-}
-
-var releasedBuilders map[string]natsgrant.Permissions
 
 func releasedFamilies() familyTable {
-	return tableOf(staticcensus.ReleasedFamilies(), releasedBuilders)
+	return familyTable{families: staticcensus.ReleasedFamilies(), builders: natsgrant.Builders()}
 }
 
 type familyVerdict struct {
@@ -93,7 +79,7 @@ func (d *denyRead) judge(ctx context.Context, captures []string) []familyVerdict
 	for i, family := range families {
 		verdicts[i].family = family
 	}
-	if len(families) == 0 || len(d.table.families) == 0 || len(d.table.builders) == 0 {
+	if len(families) == 0 {
 		return verdicts
 	}
 	var shared []string
@@ -118,10 +104,9 @@ func (d *denyRead) familyReasons(family string, users staticcensus.StaticUsers) 
 			continue
 		}
 		covered = true
-		for _, name := range slices.Sorted(maps.Keys(d.table.builders)) {
-			grant := d.table.builders[name]
-			if !slices.Contains(row.Writers, name) && staticcensus.Reaches(grant.Publish, grant.PublishDeny, family) {
-				reasons = append(reasons, fmt.Sprintf("the builder %s, no writer of %s, can publish on it", name, row.Capture))
+		for _, builder := range d.table.builders {
+			if !slices.Contains(row.Writers, builder.Name) && !natsgrant.PassesFamily(builder.Grant, family) {
+				reasons = append(reasons, fmt.Sprintf("the builder %s, no writer of %s, can publish on it", builder.Name, row.Capture))
 			}
 		}
 		_, refused := users.Judge(row, family)

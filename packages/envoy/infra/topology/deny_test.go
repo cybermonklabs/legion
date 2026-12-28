@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/staticcensus"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -35,21 +34,21 @@ var notificationFamilies = []string{
 	"notifications.envoy.hold.barrier",
 }
 
-const topologyKey = "UTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+const (
+	topologyKey = "UTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
+	otherKey    = "UOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO"
+)
 
-func denyFixture() command.Fixture {
-	fixture := command.Fixture{
-		Builders: map[string]natsgrant.Permissions{"Topology": natsgrant.Topology()},
-		ConfigMaps: map[string]*command.FakeRecord{
-			"envoy/envoy-topology-report": {},
-			"envoy/envoy-nats-config": {Data: map[string]string{"auth.conf": "authorization {\n  users: [\n    # topology\n    {\"nkey\": \"" + topologyKey +
-				"\", \"permissions\": {\"publish\": {\"allow\": [\"$JS.API.>\"]}, \"subscribe\": {\"allow\": [\"_INBOX.>\"]}}}\n  ]\n}\n"}},
-		},
-	}
-	for _, family := range command.GatedFamilies {
-		fixture.Families = append(fixture.Families, staticcensus.Family{Capture: family, Writers: []string{"kind:fixture-writer"}})
-	}
-	return fixture
+func denyFixture(users ...string) command.Fixture {
+	users = append(users, command.GrantedUser("topology", topologyKey, natsgrant.Topology()))
+	return command.Fixture{ConfigMaps: map[string]*command.FakeRecord{
+		"envoy/envoy-topology-report": {},
+		"envoy/envoy-nats-config":     {Data: map[string]string{"auth.conf": command.AuthConfOf(users...)}},
+	}}
+}
+
+func barrierPublisher() string {
+	return command.GrantedUser("edge-b", otherKey, natsgrant.Permissions{Publish: []string{"notifications.envoy.hold.barrier"}})
 }
 
 func denyInput(t *testing.T, hold string) {
@@ -76,21 +75,19 @@ func familyLines(format string, families []string) []string {
 // lacks, while its create captures protected families: it prints the stream owed to the auth
 // service, naming each family, and its declared consumer owed to the topology Job, exits 0, and
 // records them owed and nothing refused. It does so whatever deny-check finds: with no fault to find,
-// under the release's empty family table, and with an input unset that deny-check refuses, and it
+// with a static user that deny-check refuses, and with an input unset that it refuses, and it
 // reads neither the static users nor the layout's record. The breaks it catches are a protected
 // capture made, a withheld stream that exits 1 or is recorded as refused, and a judgment of
 // deny-check's that changes apply.
 func applyWithholdsProtectedCaptures(t *testing.T, h *commandHub) {
 	h.delete(t, topology.Stream)
-	empty := denyFixture()
-	empty.Families, empty.Builders = nil, nil
 	for _, row := range []struct {
 		name    string
 		fixture command.Fixture
 		unset   string
 	}{
 		{"no fault to find", denyFixture(), ""},
-		{"the release's empty family table", empty, ""},
+		{"a static user that can publish on one family", denyFixture(barrierPublisher()), ""},
 		{"an unset layout input", denyFixture(), "ENVOY_TOPOLOGY_ACCOUNTS_BLOCK"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -120,85 +117,63 @@ func applyWithholdsProtectedCaptures(t *testing.T, h *commandHub) {
 
 // deny-check reads what the topology Job's run would add and looks for a fault in each protected
 // family it covers, without a write: it names each family with none as not judged, waiting for the
-// auth service, and exits 0, under the release's empty family table too; a static user that can
-// publish on one family refuses that family alone and exits 1; a row planted in the release's table
-// is the one ReleasedFamilies returns and the one the command's own deny-check judges by; and an
-// unset layout input refuses. Given the fixture max_msg_size, it names the families an apply given
-// the same fixture withholds. A stream the hub holds without one of its captures adds that capture
-// under off, and nothing under the hold, whatever the input. A pod input under which apply exits
-// without acting adds nothing. The breaks it catches are a fault that exits 0, a wait that exits 1,
-// a read of what the run adds that misses an update's capture, a deny-check that reads the rows
-// other than its apply, and a ReleasedFamilies or a command default that holds a table of its own.
+// auth service, and exits 0; a static user that can publish on one family refuses that family alone
+// and exits 1; a hub's listener that lacks the families' denies is refused by name on each family
+// its grant reaches, and on none with them; and an unset layout input refuses. Given the fixture
+// max_msg_size, it names the families an apply given the same fixture withholds. A stream the hub
+// holds without one of its captures adds that capture under off, and nothing under the hold,
+// whatever the input. A pod input under which apply exits without acting adds nothing. The breaks
+// it catches are a fault that exits 0, a wait that exits 1, a read of what the run adds that misses
+// an update's capture, a deny-check that reads the rows other than its apply, and one that judges
+// by none of the release's rows.
 func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 	h.delete(t, topology.Stream)
 	denyInput(t, "reserved")
 	watch := h.watchWrites(t)
-	check := func(t *testing.T, run func(args []string, stdout, stderr *bytes.Buffer) int) (int, []string, []string) {
+	check := func(t *testing.T, fixture command.Fixture) (int, []string, []string) {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
-		code := run(h.args("deny-check", fixtureMsgSizeArgs()...), &stdout, &stderr)
+		code := fixture.Command(testwait.Context(t), h.args("deny-check", fixtureMsgSizeArgs()...), &stdout, &stderr)
 		return code, lines(stdout.String()), lines(stderr.String())
 	}
-	fixture := func(args []string, stdout, stderr *bytes.Buffer) int {
-		return denyFixture().Command(testwait.Context(t), args, stdout, stderr)
-	}
-	released := func(args []string, stdout, stderr *bytes.Buffer) int {
-		return command.Command(testwait.Context(t), args, stdout, stderr)
-	}
 	waiting := familyLines("family <family> of stream ENVOY_NOTIFICATIONS: not judged: "+waitingFor("<family>"), notificationFamilies)
+	const refused = "envoy-infra topology deny-check: family <family> of stream ENVOY_NOTIFICATIONS refused: "
 
-	code, stdout, stderr := check(t, fixture)
+	code, stdout, stderr := check(t, denyFixture())
 	require.Equal(t, 0, code, stderr)
 	require.Equal(t, waiting, stdout)
 	require.Empty(t, stderr)
 
 	t.Run("a static user that can publish on one family", func(t *testing.T) {
-		faulty := denyFixture()
-		authConf := faulty.ConfigMaps["envoy/envoy-nats-config"].Data
-		authConf["auth.conf"] = strings.Replace(authConf["auth.conf"], "$JS.API.>", "notifications.envoy.hold.barrier", 1)
-		code, stdout, stderr := check(t, func(args []string, stdout, stderr *bytes.Buffer) int {
-			return faulty.Command(testwait.Context(t), args, stdout, stderr)
-		})
+		code, stdout, stderr := check(t, denyFixture(barrierPublisher()))
 		require.Equal(t, 1, code)
 		require.Equal(t, slices.DeleteFunc(slices.Clone(waiting), func(line string) bool { return strings.Contains(line, "hold.barrier") }), stdout)
-		require.Equal(t, []string{"envoy-infra topology deny-check: family notifications.envoy.hold.barrier of stream ENVOY_NOTIFICATIONS refused: " +
-			"the static user topology, no writer of notifications.envoy.hold.barrier, can publish on it"}, stderr)
+		require.Equal(t, familyLines(refused+"the static user edge-b, no writer of <family>, can publish on it", []string{"notifications.envoy.hold.barrier"}), stderr)
 	})
-	t.Run("the release's empty family table", func(t *testing.T) {
-		code, stdout, stderr := check(t, released)
+	undenied := natsgrant.Listener("example-host")
+	t.Run("a hub's listener without the families' denies", func(t *testing.T) {
+		code, stdout, stderr := check(t, denyFixture(command.GrantedUser("gke", otherKey, undenied)))
+		require.Equal(t, 1, code)
+		last := len(notificationFamilies) - 1
+		require.Equal(t, []string{waiting[0], waiting[last]}, stdout, "the grant publishes nothing under private. and denies the barrier itself")
+		require.Equal(t, familyLines(refused+"the static user gke, no writer of <family>, can publish on it", notificationFamilies[1:last]), stderr)
+	})
+	t.Run("that listener with them", func(t *testing.T) {
+		code, stdout, stderr := check(t, denyFixture(command.GrantedUser("gke", otherKey, natsgrant.FamilyDeny(undenied, natsgrant.FamilyGrantListener))))
 		require.Equal(t, 0, code, stderr)
 		require.Equal(t, waiting, stdout)
 		require.Empty(t, stderr)
 	})
-	t.Run("a row planted in the release's table, which ReleasedFamilies and the command's deny-check both read", func(t *testing.T) {
-		planted := []staticcensus.Family{{Capture: "notifications.envoy.hold.barrier", Writers: []string{"kind:planted"}}}
-		command.PlantReleasedFamilies(t, planted, map[string]natsgrant.Permissions{"Planted": {Publish: []string{"notifications.agent.>"}}})
-		require.Equal(t, planted, staticcensus.ReleasedFamilies())
-		unsetenv(t, "ENVOY_TOPOLOGY_AUTH_CONF")
-		code, stdout, stderr := check(t, released)
-		require.Equal(t, 1, code)
-		require.Empty(t, stdout)
-		const unread = "ENVOY_TOPOLOGY_AUTH_CONF is unset, so the hub's static users are not read"
-		want := make([]string, len(notificationFamilies))
-		for i, family := range notificationFamilies {
-			want[i] = "envoy-infra topology deny-check: family " + family + " of stream ENVOY_NOTIFICATIONS refused: " + unread
-			if family != planted[0].Capture {
-				want[i] += "; no row of the release's family table covers it"
-			}
-		}
-		require.Equal(t, want, stderr)
-	})
 	t.Run("neither the digest nor the no-block value", func(t *testing.T) {
 		unsetenv(t, "ENVOY_TOPOLOGY_ACCOUNTS_BLOCK")
-		code, stdout, stderr := check(t, fixture)
+		code, stdout, stderr := check(t, denyFixture())
 		require.Equal(t, 1, code)
 		require.Empty(t, stdout)
-		require.Equal(t, familyLines("envoy-infra topology deny-check: family <family> of stream ENVOY_NOTIFICATIONS refused: "+
-			"the layout gate refuses: ENVOY_TOPOLOGY_ACCOUNTS_BLOCK is unset, so the run enables no capture", notificationFamilies), stderr)
+		require.Equal(t, familyLines(refused+"the layout gate refuses: ENVOY_TOPOLOGY_ACCOUNTS_BLOCK is unset, so the run enables no capture", notificationFamilies), stderr)
 	})
 	t.Run("a pod input under which apply exits without acting", func(t *testing.T) {
 		unsetenv(t, "ENVOY_TOPOLOGY_CUT_STATE")
-		code, stdout, stderr := check(t, released)
+		code, stdout, stderr := check(t, denyFixture())
 		require.Equal(t, 0, code, stderr)
 		require.Equal(t, []string{"the topology Job exits without acting, so the run adds no capture: the pod input passes no switch value, stand-up value or cut state, so its render predates them"}, stdout)
 		require.Empty(t, stderr)
@@ -215,7 +190,7 @@ func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 			}
 		}
 		require.NotEmpty(t, withheld, applied.String())
-		code, stdout, _ := check(t, fixture)
+		code, stdout, _ := check(t, denyFixture())
 		require.Equal(t, 0, code)
 		judged := make([]string, 0, len(stdout))
 		for _, line := range stdout {
@@ -232,17 +207,21 @@ func denyCheckJudgesEachFamilyTheRunWouldCapture(t *testing.T, h *commandHub) {
 	watch.take(t)
 	t.Run("a stream the hub holds without a capture, under the hold", func(t *testing.T) {
 		unsetenv(t, "ENVOY_TOPOLOGY_ACCOUNTS_BLOCK")
-		code, stdout, stderr := check(t, released)
+		code, stdout, stderr := check(t, denyFixture())
 		require.Equal(t, 0, code, stderr)
 		require.Equal(t, []string{"the run adds no capture of a protected family"}, stdout)
 		require.Empty(t, stderr)
 	})
 	t.Run("a stream the hub holds without a capture, under off", func(t *testing.T) {
 		t.Setenv("ENVOY_TOPOLOGY_HOLD", "off")
-		code, stdout, stderr := check(t, fixture)
+		code, stdout, stderr := check(t, denyFixture())
 		require.Equal(t, 0, code, stderr)
 		require.Equal(t, []string{"family notifications.envoy.hold.barrier of stream ENVOY_NOTIFICATIONS: not judged: " + waitingFor("notifications.envoy.hold.barrier")}, stdout)
 		require.Empty(t, stderr)
+		code, stdout, stderr = check(t, denyFixture(barrierPublisher()))
+		require.Equal(t, 1, code)
+		require.Empty(t, stdout)
+		require.Equal(t, familyLines(refused+"the static user edge-b, no writer of <family>, can publish on it", []string{"notifications.envoy.hold.barrier"}), stderr)
 	})
 	require.Empty(t, watch.take(t), "deny-check sent a write")
 }
