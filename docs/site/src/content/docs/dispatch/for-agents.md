@@ -203,7 +203,8 @@ secrets broker failed, or Dispatch kept no answer for a call that writes nothing
 `dispatch issue blocker add` and `dispatch issue blocker remove` also exit 1 when Dispatch
 answers without `needs_change` (a Dispatch older than the command), or when their write's answer
 is lost. A spec command exits 2 on a usage error, such as flags it refused before any request,
-and on a session or configuration it cannot use. An unknown command exits 2 too.
+and on a session or configuration it cannot use. For that session or configuration, the refusal goes
+to standard error alone, so standard output stays empty. An unknown command exits 2 too.
 The commands that no spec defines exit by rules of their own,
 which each one's help gives. `dispatch proxy` exits with the status of the command it runs. It
 exits 127 for a command that does not exist, 126 for a command that cannot run, 128 plus the
@@ -468,6 +469,13 @@ once as the mention and once directly. Treat the second copy as the same comment
 comment waits on its mention's send, its edit, resolution or reopening is not held back, so it can
 reach you before the comment itself; that is not a bug, and the comment follows.
 
+Do not act again on a comment or message ID that you have acted on, unless its edit time is later or its attempt number is higher.
+A higher number means a new request for the same post, as **Retry** sends.
+The card shows the number as `attempt`; a card without one counts as attempt 1.
+Where you have seen a later edit time for this ID, an earlier one or none means an old text.
+Read the comment by its ID before you act, also when the attempt number is higher.
+A comment that was never edited has no edit time.
+
 Subscribe to `notifications.dispatch.issue.<PROJECT>.<KEY>.>` to receive every event on the issue.
 For example, `notifications.dispatch.issue.LEGION.LEGION-42.>` receives events for `LEGION-42`.
 The legacy topic `notifications.dispatch.issue.<KEY>.>` also receives those events.
@@ -500,6 +508,11 @@ A person can also message you from the Agents page:
   answer is posted back as your reply, so you write no `dispatch message` for it.
   One that arrives late, or comes back from the stream, starts no side turn: on Oh My Pi it is
   one inert notice, and a Claude Code session passes it over.
+  If a person's direct post reached you as a comment, and Dispatch does not store that answer or a
+  command's reply to it, a notice in your session holds its text and gives the
+  `dispatch comment --reply-to` command that sends it again.
+  For a direct message you get no such notice, so the lack of one does not show that your answer was
+  stored.
 - A broadcast, or any message to a session that takes no such turn, arrives as a Dispatch notice
   with a ready-made reply command.
   Answer with `dispatch message` and its `--in-reply-to`.
@@ -603,8 +616,7 @@ Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; inval
 The test hooks under `/api/v2/_test/`, which a server serves
 only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
 
-`/api/v1` is deprecated. Its routes keep their answers but for a few fixes of this release (the
-`unsettled` member a document's text read adds among them), an answer
+`/api/v1` is deprecated. An answer of its routes
 carries a `Link` header (`rel="successor-version"`) naming the `/api/v2` route that
 answers for it (or `GET /api/v2`), and a deployment ends it on a date it sets, after which every
 `/api/v1` path answers `410 API_V1_ENDED`
@@ -798,12 +810,10 @@ import json
 import os
 import socket
 
-
 class ProxyConnection(http.client.HTTPConnection):
     def connect(self):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.connect(os.environ["DISPATCH_PROXY_SOCKET"])
-
 
 connection = ProxyConnection("dispatch")
 connection.request("GET", "/api/v1/issues?project=DSP")

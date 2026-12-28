@@ -3,6 +3,7 @@ import type { AgentStreamMessage } from "@legion/contracts";
 import {
   type AgentConversation,
   compareMessages,
+  isTruncatedBackgroundNotice,
   mergeHistory,
   mergeReplay,
   resetStreamedTurns,
@@ -571,6 +572,15 @@ export function acceptHistoryReplay(
     inline || gaps.some((gap) => gap.kind === "gap" && gap.replayBefore === earlier)
       ? undefined
       : issued;
+  const noticeCursor =
+    issued &&
+    kept.some(
+      (message) =>
+        isTruncatedBackgroundNotice(message) &&
+        (coverage === undefined || !reachesOlder(coverage, message))
+    )
+      ? issued
+      : undefined;
   const firstHeld = kept[0];
   let top = history.top.kind === "loading" ? history.top.page : history.top;
   const awaitingTop = top.kind === "error" && top.awaitingReplay;
@@ -590,7 +600,9 @@ export function acceptHistoryReplay(
       : priorReplay?.awaitingTurn === undefined
         ? priorReplay
         : { cursor: priorReplay.cursor, replay: priorReplay.replay };
-  if (firstHeld !== undefined && provesStart) {
+  if (noticeCursor !== undefined) {
+    top = topAt("page", noticeCursor, replay);
+  } else if (firstHeld !== undefined && provesStart) {
     top = { kind: "start" };
   } else if (
     firstHeld !== undefined &&

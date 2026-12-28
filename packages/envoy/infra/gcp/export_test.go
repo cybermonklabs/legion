@@ -64,6 +64,8 @@ func RefuseProtectedSubjects(auth core.Authorization, listenerPath string) error
 // AuthorizationRefusal is both hubs' naming of a refusal of their authorization's render.
 var AuthorizationRefusal = authorizationRefusal
 
+// ClusteredNatsHubSettings are a clustered hub's resolved settings. PodAnnotations are the
+// pod-template annotations the hub's authorization calls for.
 type ClusteredNatsHubSettings struct {
 	Name, Namespace, ServiceName, ServiceURL    string
 	NatsImage, ReloaderImage, ExporterImage     string
@@ -161,14 +163,14 @@ var ProtectClusteredHubStatefulSet = protectClusteredHubStatefulSet
 // RegisterClusteredHubChart registers the hub's chart through newClusteredHubChart, the seam
 // newClusteredHubKubernetes registers it through, from the values args resolve to once edit has
 // changed them, for the test of the chart's JetStream domain check.
-func RegisterClusteredHubChart(ctx *pulumi.Context, args *ClusteredNatsHubArgs, edit func(values pulumi.Map)) error {
+func RegisterClusteredHubChart(ctx *pulumi.Context, args *ClusteredNatsHubArgs, edit func(values pulumi.Map), opts ...pulumi.ResourceOption) error {
 	s, err := newClusteredHubSettings(args)
 	if err != nil {
 		return err
 	}
 	values := clusteredHubChartValues(s)
 	edit(values)
-	return newClusteredHubChart(ctx, s, values)
+	return newClusteredHubChart(ctx, s, values, opts...)
 }
 
 const (
@@ -285,3 +287,5 @@ func ResolveEventStore(args *EventStoreArgs) error {
 	_, err := newEventStoreSettings(args)
 	return err
 }
+
+var ClusteredHubChartTransform = clusteredHubChartTransform

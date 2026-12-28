@@ -82,8 +82,8 @@ func TestMergeBotOneJobLandRead(t *testing.T) {
 }
 
 const (
-	runtimeGroupCheck      = "workflow-inventory"
-	runtimeGroupCheckRun   = "bazel test //packages/envoy/internal/dispatch/mergebot/runner:checks_inventory_test"
+	runtimeGroupCheck      = "group-code-check"
+	runtimeGroupCheckRun   = "bazel test //acme/widgets:widgets_test"
 	runtimeGroupCheckProof = "v-merge-group-check"
 )
 
@@ -130,9 +130,9 @@ func requireGroupProofDatabase(t *testing.T) {
 
 func proveGroupCIAndDispatch(t *testing.T, name, job string, red bool) {
 	t.Helper()
-	const negativeControl = "Rename the captured workflow's Build and test step; the inventory test rejects the unmapped step."
+	const negativeControl = "Break the code the test covers; the test fails."
 	const verification = `:::check{#` + runtimeGroupCheck + ` when="before_merge" run="` + runtimeGroupCheckRun + `" negative_control="` + negativeControl + `"}` + "\n" +
-		"The merge-group workflow's job steps have an inventory entry.\n:::\n"
+		"The group's code passes its test.\n:::\n"
 	scenario := runtimeScenario{Name: name, Pulls: 1, OneCIJob: job == mergebot.CICheck, Verifications: map[int]string{1: verification}}
 	if red {
 		scenario.Failure = "missing"

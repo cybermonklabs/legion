@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The idle sign-in renewal test checks renewal decisions on a controlled clock,
-  including a valid late broker stamp, rather than limiting unpromised scheduling
-  time. The real-child test still checks renewal for use, the idle stop and persisted lapse.
-time: 2026-12-27T05:18:00Z
-custom:
-  Issue: INFRA-8088

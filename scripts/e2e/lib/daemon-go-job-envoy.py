@@ -53,26 +53,25 @@ def target_selection(directory, names, allowances, whole):
     for label, test in sorted(tests.items()):
         if test.package != str(directory):
             continue
-        opt_in = "ci-excluded" in graph.values(label, "tags")
-        if not opt_in:
+        if not test.opt_in:
             builds.add((test.package, test.build[0], test.race))
 
         if test.tag is not None:
             continue
         run, skip = (flag_value(test.args, f"-test.{option}") for option in ("run", "skip"))
         selected = go_name_lists.select_go_names(candidates, run, skip)
-        if opt_in:
+        if test.opt_in:
             for name in selected:
                 opted_in.setdefault(name, label)
         else:
             ci.update(selected)
     opted_in = {name: label for name, label in opted_in.items() if name not in ci}
     excluded = set(opted_in)
-    absent = allowances - names - excluded
+    # A row can name a subtest, and the binaries and the run list the tests above one alone.
+    absent = {name for name in allowances - excluded if name.partition("/")[0] not in names}
     if whole and absent and builds:
-
         declared = set().union(*go_name_lists.built_tests(builds).values())
-        excluded.update(absent & declared)
+        excluded.update(name for name in absent if name.partition("/")[0] in declared)
     return opted_in, excluded
 
 
@@ -108,8 +107,6 @@ def judge(log, module, tests, whole):
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         report = directory / "checked.jsonl"
-
-
         table, allowances = skip_table(CHECKER.read_text())
         (directory / "allowances").write_text(table)
         with report.open("w") as out, log.open() as events:
@@ -157,6 +154,8 @@ def judge(log, module, tests, whole):
         skipped.add((package, name))
         if row["target"]:
             row["disposition"] = "opt-in-skip"
+            if not whole and "/" not in name:
+                status = 1
         elif decisions[package]["state"] != "complete":
             row["disposition"] = "unverified"
         else:
