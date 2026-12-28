@@ -293,7 +293,27 @@ func (a unreadableLiveAnswer) String() string {
 	return fmt.Sprintf("%d %q %.600s", a.status, a.code, strings.TrimSpace(a.body))
 }
 
-const unreadableLiveMergeBaseBinEnv = "SERVED_ADDRESSES_E2E_MERGE_BASE_BIN"
+const liveBaseBinEnv = "DISPATCH_TEST_BASE_BIN"
+
+func liveProgramSum(t *testing.T, process *dispatchProcess) string {
+	t.Helper()
+	content, err := os.ReadFile(process.Cmd.Path)
+	if err != nil {
+		t.Fatalf("read the binary %s: %v", process.Cmd.Path, err)
+	}
+	sum := sha256.Sum256(content)
+	return hex.EncodeToString(sum[:])
+}
+
+func requireLiveBuildsDiffer(t *testing.T, head, base *dispatchProcess) {
+	t.Helper()
+	headSum, baseSum := liveProgramSum(t, head), liveProgramSum(t, base)
+	t.Logf("the head: binary %s, sha256 %s", head.Cmd.Path, headSum)
+	t.Logf("the base: binary %s, sha256 %s", base.Cmd.Path, baseSum)
+	if headSum == baseSum {
+		t.Fatalf("the head and the base run one program, of sha256 %s, so their answers compare nothing", headSum)
+	}
+}
 
 func TestUnreadableRowsLive(t *testing.T) {
 	routes := unreadableLiveRoutes()
@@ -301,10 +321,8 @@ func TestUnreadableRowsLive(t *testing.T) {
 	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
 		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
 	}
-	head := openAPILiveBinary(t, e2eDispatchBinEnv)
-	mergeBase := openAPILiveBinary(t, unreadableLiveMergeBaseBinEnv)
-	t.Setenv(e2eIssuerBinEnv, openAPILiveBinary(t, e2eIssuerBinEnv))
-	t.Setenv(e2eDispatchBinEnv, head)
+	head := openAPILiveBinary(t, liveHeadBinEnv)
+	mergeBase := openAPILiveBinary(t, liveBaseBinEnv)
 	dispatchSlots.reserve(t, 3)
 	rig := newE2ERig(t)
 	settings := rig.settings(rig.atCanonical)
@@ -314,6 +332,7 @@ func TestUnreadableRowsLive(t *testing.T) {
 		unreadableLiveFixtures(t, rig, client, "head", unreadableStart(t, rig, head, storetest.Open(t).Pool.Config().ConnString(), settings, false)),
 		unreadableLiveFixtures(t, rig, client, "merge base", unreadableStart(t, rig, mergeBase, storetest.Empty(t), settings, false)),
 	}
+	requireLiveBuildsDiffer(t, servers[0].server.process, servers[1].server.process)
 	servers[0].hooks = unreadableStart(t, rig, head, servers[0].server.process.databaseURL, settings, true).process
 	unreadableLiveSameCredentials(t, servers[0].server.process, servers[0].hooks)
 
@@ -430,15 +449,7 @@ func unreadableLiveSameCredentials(t *testing.T, served, hooked *dispatchProcess
 		}
 		return held
 	}
-	digest := func(process *dispatchProcess) string {
-		content, err := os.ReadFile(process.Cmd.Path)
-		if err != nil {
-			t.Fatalf("read the binary %s: %v", process.Cmd.Path, err)
-		}
-		sum := sha256.Sum256(content)
-		return hex.EncodeToString(sum[:])
-	}
-	servedSum, hookedSum := digest(served), digest(hooked)
+	servedSum, hookedSum := liveProgramSum(t, served), liveProgramSum(t, hooked)
 	t.Logf("the pair-serving head: pid %d, binary %s, sha256 %s, port %d, database %s",
 		served.Cmd.Process.Pid, served.Cmd.Path, servedSum, served.port, served.database)
 	t.Logf("the read-check process: pid %d, binary %s, sha256 %s, port %d, database %s",

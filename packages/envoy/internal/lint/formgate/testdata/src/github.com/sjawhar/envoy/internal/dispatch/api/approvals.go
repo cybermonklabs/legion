@@ -37,12 +37,6 @@ func (s *server) carryBreaksForm() error { return s.approvalDocuments() }
 // approvalDocuments judges each document an approval covers.
 func (s *server) approvalDocuments() error { return s.refuseSpecForm() }
 
-// judgeAskAnswer and judgeApprovalRequest are the capability check's judges of an answer and of
-// an approval request, which judge as the writes do, on a read-only transaction.
-func (s *server) judgeAskAnswer() error { return s.approvalDocuments() }
-
-func (s *server) judgeApprovalRequest() error { return s.refuseSpecForm() }
-
 // prepareRestoration opens withdrawn asks that are no approval request again, and hands the
 // requests to openRestoredRequests.
 func (s *server) prepareRestoration(ids, requests []string) {

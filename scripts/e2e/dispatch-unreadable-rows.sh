@@ -36,7 +36,6 @@ trap 'finish "$?"' EXIT
 
 dsn=${LEGION_TEST_PG_DSN:-}
 dispatch_bin=${DISPATCH_BIN:-}
-issuer_bin=${ISSUER_BIN:-}
 
 tester=TestUnreadableRowsLiveTester
 tester_files=()
@@ -49,7 +48,7 @@ readers=(reader result-readers kept-readers approve-readers short-readers index)
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
-    DISPATCH_* | ENVOY_* | NATS_* | SERVED_ADDRESSES_E2E_* | UNREADABLE_ROWS_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
+    DISPATCH_* | ENVOY_* | NATS_* | UNREADABLE_ROWS_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
   esac
 done
 
@@ -59,7 +58,6 @@ require_executable() {
   fi
 }
 require_executable DISPATCH_BIN "$dispatch_bin"
-require_executable ISSUER_BIN "$issuer_bin"
 [ -n "$dsn" ] || fail 'LEGION_TEST_PG_DSN must name a loopback PostgreSQL server with pgvector'
 for tool in go python3 git tar; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
@@ -96,12 +94,6 @@ if [ -z "$dispatch_bin" ]; then
 else
   dispatch_bin=$(absolute_bin "$dispatch_bin")
 fi
-if [ -z "$issuer_bin" ]; then
-  issuer_bin=$work/bin/dev-oidc-issuer
-  go -C "$root/packages/envoy" build -o "$issuer_bin" ./cmd/dev-oidc-issuer || fail './cmd/dev-oidc-issuer did not build'
-else
-  issuer_bin=$(absolute_bin "$issuer_bin")
-fi
 take_tree "$work/merge-base" "$merge_base"
 merge_base_bin=$work/bin/envoy-dispatch-merge-base
 go -C "$work/merge-base/packages/envoy" build -tags testhooks -o "$merge_base_bin" ./cmd/dispatch || fail "the merge base's ./cmd/dispatch did not build"
@@ -112,9 +104,8 @@ live() {
   local log=$work/$name.log
   (set -o pipefail
     DISPATCH_TEST_DATABASE_URL="$dsn" \
-      SERVED_ADDRESSES_E2E_DISPATCH_BIN="$bin" \
-      SERVED_ADDRESSES_E2E_MERGE_BASE_BIN="$merge_base_bin" \
-      SERVED_ADDRESSES_E2E_ISSUER_BIN="$issuer_bin" \
+      DISPATCH_TEST_HEAD_BIN="$bin" \
+      DISPATCH_TEST_BASE_BIN="$merge_base_bin" \
       UNREADABLE_ROWS_READER_OUT="$work/out/$name.jsonl" \
       UNREADABLE_ROWS_INDEX_OUT="$work/out/$name-index.json" \
       TMPDIR="$work/tmp" \

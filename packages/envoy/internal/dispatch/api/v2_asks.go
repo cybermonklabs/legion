@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -459,26 +460,26 @@ func (s *server) requireReadAskV2(w http.ResponseWriter, r *http.Request, id str
 }
 
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
-	held, err := issueHeld(r.Context(), s.deps.Store.Pool, key)
+	err := pgx.ErrNoRows
+	if !hidesIssue(r.Context(), key) {
+		err = s.refuseMissingIssueOnPool(r.Context(), key)
+	}
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
 		return false
 	}
-	if !held {
-		s.writeHandlerError(w, r, errorf(apicode.IssueNotFound, "no issue %s", key))
-	}
-	return held
+	return true
 }
 
 func issueHeld(ctx context.Context, q queryer, key string) (bool, error) {
 	if hidesIssue(ctx, key) {
 		return false, nil
 	}
-	var held bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-		return false, fmt.Errorf("read whether the issue exists: %w", err)
+	err := refuseMissingIssue(ctx, q, key)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
 	}
-	return held, nil
+	return err == nil, err
 }
 
 func askListOrder(sort querySort) string {

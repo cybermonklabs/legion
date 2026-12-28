@@ -43,24 +43,22 @@ dispatch_live_test() {
   work=''
   trap 'finish "$?"' EXIT
 
-  local dsn dispatch_bin base_bin base_commit issuer_bin name db_host head base_sha log missing tool
+  local dsn dispatch_bin base_bin base_commit name db_host head base_sha log missing tool
   local -a inherited tools
   dsn=${LEGION_TEST_PG_DSN:-}
   dispatch_bin=${DISPATCH_BIN:-}
   base_bin=${BASE_BIN:-}
   base_commit=${BASE_COMMIT:-}
-  issuer_bin=${ISSUER_BIN:-}
 
   mapfile -t inherited < <(compgen -e)
   for name in "${inherited[@]}"; do
     case "$name" in
-      DISPATCH_* | ENVOY_* | NATS_* | SERVED_ADDRESSES_E2E_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
+      DISPATCH_* | ENVOY_* | NATS_* | PGHOSTADDR | PGSERVICE | PGSERVICEFILE) unset "$name" ;;
     esac
   done
 
   require_executable DISPATCH_BIN "$dispatch_bin"
   require_executable BASE_BIN "$base_bin"
-  require_executable ISSUER_BIN "$issuer_bin"
   [ -n "$dsn" ] || fail 'LEGION_TEST_PG_DSN must name a loopback PostgreSQL server with pgvector'
   tools=(go python3)
   [ -n "$base_bin" ] || tools+=(git tar)
@@ -97,12 +95,6 @@ dispatch_live_test() {
   else
     dispatch_bin=$(absolute_bin "$dispatch_bin")
   fi
-  if [ -z "$issuer_bin" ]; then
-    issuer_bin=$work/bin/dev-oidc-issuer
-    go -C "$root/packages/envoy" build -o "$issuer_bin" ./cmd/dev-oidc-issuer || fail './cmd/dev-oidc-issuer did not build'
-  else
-    issuer_bin=$(absolute_bin "$issuer_bin")
-  fi
   if [ -z "$base_bin" ]; then
     mkdir -p "$work/base"
     (set -o pipefail; git -C "$root" archive "$base_sha" | tar -x -C "$work/base") || fail "could not take the tree of $base_sha"
@@ -116,9 +108,8 @@ dispatch_live_test() {
   log=$work/go-test.log
   (set -o pipefail
     DISPATCH_TEST_DATABASE_URL="$dsn" \
-      SERVED_ADDRESSES_E2E_DISPATCH_BIN="$dispatch_bin" \
-      SERVED_ADDRESSES_E2E_BASE_BIN="$base_bin" \
-      SERVED_ADDRESSES_E2E_ISSUER_BIN="$issuer_bin" \
+      DISPATCH_TEST_HEAD_BIN="$dispatch_bin" \
+      DISPATCH_TEST_BASE_BIN="$base_bin" \
       TMPDIR="$work/tmp" \
       go -C "$root/packages/envoy" test -tags e2e -count=1 -v -run "^$run_test\$" -skip '' ./cmd/dispatch 2>&1 | tee "$log"
   ) || fail "go test or its log writer exited $?"

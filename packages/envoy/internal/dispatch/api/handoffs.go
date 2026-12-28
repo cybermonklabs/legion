@@ -113,6 +113,9 @@ func handoffStepSession(caller model.Actor, key string, author model.Actor, supp
 }
 
 func (s *server) recordHandoff(ctx context.Context, issueKey, phase, body string, actor model.Actor, stepSession *string) (model.HandoffSummary, error) {
+	if err := s.refuseMissingIssueOnPool(ctx, issueKey); err != nil {
+		return model.HandoffSummary{}, err
+	}
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.HandoffSummary{}, err

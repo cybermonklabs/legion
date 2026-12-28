@@ -118,11 +118,12 @@ func (s *server) viewerAt(ctx context.Context, caller model.Actor) (model.Viewer
 
 func (s *server) graphReader(ctx context.Context, caller model.Actor) (model.Actor, error) {
 	ctx = withRequestViewer(ctx, caller)
-	viewer, err := s.requestViewer(ctx)
-	if err != nil {
+	if _, err := s.requestViewer(ctx); err != nil {
 		return model.Actor{}, err
 	}
-	return boundReader(ctx, caller, viewer), nil
+	viewer, _ := viewerFrom(ctx)
+	caller.Viewer = &viewer
+	return caller, nil
 }
 
 func boundReader(ctx context.Context, caller model.Actor, viewer model.Viewer) model.Actor {

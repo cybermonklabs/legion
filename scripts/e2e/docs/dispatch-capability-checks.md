@@ -25,10 +25,11 @@ The delegated token must be denied `DELEGATION_ONLY_TOKEN`, since a title change
 Its `no-credential` subtest sends the check with no credential and wants `401` with no verdict.
 Its `read-only-message` subtest sends the read-only broker and personal tokens to `POST /api/v2/issues`, `POST /api/v1/issues` and `GET /ws/live`.
 Each answer must be `403 READ_ONLY_TOKEN` with one message, which names the GET routes Dispatch classes as reads and `POST /api/v2/me/capability-checks`.
-Its `base` subtest wants `404 NO_ROUTE` for the check from the base build, and a read-only refusal there that names no `POST /api/v2/me/capability-checks`.
+Its `base` subtest logs the path and SHA-256 of both builds' programs and fails where the two are one program.
+It wants `404 NO_ROUTE` for the check from the base build, and a read-only refusal there that names no `POST /api/v2/me/capability-checks`.
 
 The run is [`lib/dispatch-live-test.sh`](./lib/dispatch-live-test.md#libdispatch-live-testsh)'s.
-The script builds the checkout's `envoy-dispatch` and `dev-oidc-issuer` unless `DISPATCH_BIN` or `ISSUER_BIN` supplies the corresponding executable.
+The script builds the checkout's `envoy-dispatch` unless `DISPATCH_BIN` supplies it, and the test builds the checkout's `dev-oidc-issuer`.
 By default it reads the merge base of `main` and the checkout's commit with git ([`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh)), fetches that commit from `origin` only if the checkout lacks it, and builds it in a directory of its own.
 Set `BASE_COMMIT` to build a different commit or `BASE_BIN` to supply the base binary without reading, fetching or building it.
 It needs Go, Python 3 and libpq; building the base also needs Git and tar.

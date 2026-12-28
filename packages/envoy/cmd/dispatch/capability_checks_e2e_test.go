@@ -82,16 +82,14 @@ func TestCapabilityChecksLive(t *testing.T) {
 	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
 		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
 	}
-	head := openAPILiveBinary(t, e2eDispatchBinEnv)
-	base := openAPILiveBinary(t, e2eBaseBinEnv)
-	t.Setenv(e2eIssuerBinEnv, openAPILiveBinary(t, e2eIssuerBinEnv))
-	t.Setenv(e2eDispatchBinEnv, head)
+	head := openAPILiveBinary(t, liveHeadBinEnv)
+	base := openAPILiveBinary(t, liveBaseBinEnv)
 	dispatchSlots.reserve(t, 2)
 	rig := newE2ERig(t)
 	settings := rig.settings(rig.atCanonical)
 	settings["DISPATCH_OIDC_ISSUER"] = rig.issuer
 	settings["DISPATCH_OIDC_AUDIENCE"] = liveOpenAPIAudience
-	server := rig.start(t, head, settings)
+	server := unreadableStart(t, rig, head, storetest.Open(t).Pool.Config().ConnString(), settings, true)
 	client := openAPILiveClient(t, "127.0.0.1")
 	signIn := server.signIn(t, e2eCanonicalHost)
 	if signIn.cookie == nil {
@@ -148,7 +146,8 @@ func TestCapabilityChecksLive(t *testing.T) {
 		}
 	})
 	t.Run("base", func(t *testing.T) {
-		old := rig.start(t, base, settings).process
+		old := unreadableStart(t, rig, base, storetest.Open(t).Pool.Config().ConnString(), settings, true).process
+		requireLiveBuildsDiffer(t, server.process, old)
 		for _, name := range []string{"shared-agent", "person-broker"} {
 			credential := capabilityLiveCredential(t, credentials, name)
 			answer := capabilityLiveSend(t, client, old, credential, http.MethodPost, capabilityChecksPath, "",

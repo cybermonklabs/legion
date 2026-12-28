@@ -21,6 +21,8 @@ import (
 )
 
 const (
+	liveHeadBinEnv = "DISPATCH_TEST_HEAD_BIN"
+
 	unreadableReaderOutEnv = "UNREADABLE_ROWS_READER_OUT"
 	unreadableIndexOutEnv  = "UNREADABLE_ROWS_INDEX_OUT"
 
@@ -233,9 +235,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	if strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv)) == "" {
 		t.Fatalf("%s is required", storetest.DatabaseURLEnv)
 	}
-	head := openAPILiveBinary(t, e2eDispatchBinEnv)
-	t.Setenv(e2eIssuerBinEnv, openAPILiveBinary(t, e2eIssuerBinEnv))
-	t.Setenv(e2eDispatchBinEnv, head)
+	head := openAPILiveBinary(t, liveHeadBinEnv)
 	dispatchSlots.reserve(t, 1)
 	rig := newE2ERig(t)
 	settings := rig.settings(rig.atCanonical)
