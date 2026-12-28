@@ -30,19 +30,16 @@ var subjectProjectCensus = map[string][]string{
 		KeptTopicPrefix + "cursor.>",
 		KeptRoleForPrefix + ">",
 		KeptExpiredSubjectPrefix + ">",
+		KeptDaemonSubject("*", ">"),
 	},
 	SessionResumeSubjectPrefix + ">":                       {SessionResumeSubjectPrefix + ">"},
 	TakeoverSubjectPrefix + ">":                            {TakeoverSubjectPrefix + ">"},
-	DirectSendReceiptPrefix + ">":                          {DirectSendReceiptPrefix + ">"},
 	contracts.GithubRateTopicPrefix + ">":                  {contracts.GithubRateTopicPrefix + ">"},
 	contracts.RoleTopicPrefix + ">":                        {contracts.RoleTopicPrefix + ">"},
 	ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">": {ExceptionTopicPrefix + contracts.RoleTopicPrefix + ">"},
+	DirectSendReceiptPrefix + ">":                          {DirectSendReceiptPrefix + ">"},
 }
 
-// TestEveryFamilyTheBusCarriesHasASubjectProjectRow holds the census of the families the bus
-// carries: each subject the stream or the role lanes carry is named with the families its publishers
-// put under it, and each family has a row of contracts.SubjectProject. A family with no row would
-// read as no project, which a reader of a private project's message must never be left to.
 func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
 	t.Parallel()
 	carried := slices.Concat(StreamCarriedSubjects(), roleLaneSubjects)
@@ -68,6 +65,16 @@ func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
 			if !slices.ContainsFunc(rows, func(row string) bool { return SubjectContains(row, family) }) {
 				t.Errorf("family %q has no contracts.SubjectProject row, so every name of it reads as no project", family)
 			}
+		}
+	}
+	for _, built := range []struct{ subject, project string }{
+		{KeptDaemonSubject("INFRA", "legion-infra-infra-12-architect"), "INFRA"},
+		{KeptDaemonSubject("PRIV", "legion-infra-controller"), "PRIV"},
+		{KeptDaemonSubject(contracts.NoProject, "legion-infra-controller"), contracts.NoProject},
+		{KeptDaemonSubject("*", "legion-infra-controller"), contracts.NoProject},
+	} {
+		if project, _, ok := contracts.SubjectProject(built.subject); !ok || project != built.project {
+			t.Errorf("contracts.SubjectProject(%q) = %q, %v; want %q, true", built.subject, project, ok, built.project)
 		}
 	}
 }
