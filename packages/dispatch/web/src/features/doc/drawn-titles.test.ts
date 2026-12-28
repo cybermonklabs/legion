@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 
 import type { Actor, ReferenceTarget } from "../../api/types";
 import { plainReferenceNames, referenceSeed } from "../priorities/description-titles";
+import { parseNodeReference } from "../refs/routes";
+import { drawnTarget } from "./drawn-titles";
 
 const alice: Actor = { id: "alice", kind: "user" };
 
@@ -188,4 +190,22 @@ test("a one-line excerpt reads the references the read answered by the seed's na
     },
     "dispatch://CORE-9": null,
   });
+});
+
+test("a drawn address keeps the tab its author wrote, and one that writes an id short takes the whole id", () => {
+  const whole = "0910c380-c038-4585-a4ef-a9b213993f8a";
+  const drawn = (words: string, reference: string) => {
+    const route = parseNodeReference(reference);
+    if (route === undefined) throw new Error(`no route: ${reference}`);
+    return drawnTarget(
+      { address: true, length: undefined, mention: false, reference, route, words },
+      { known: true, pointer: "CORE-1", status: "todo", title: "Ship the release" }
+    )?.href;
+  };
+  expect(drawn("dispatch://CORE-1/plan", "dispatch://CORE-1")).toBe("dispatch://CORE-1/plan");
+  for (const short of ["0910c380", "0910c380-c038", "0910C380"]) {
+    expect(drawn(`dispatch://CORE-1/message/${short}`, `dispatch://CORE-1/message/${whole}`)).toBe(
+      `dispatch://CORE-1/message/${whole}`
+    );
+  }
 });

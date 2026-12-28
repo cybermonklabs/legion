@@ -7,8 +7,10 @@ import type {
 
 import { issueReferenceName } from "../refs/issue-reference-name";
 import {
+  buildDispatchReference,
   type DispatchReferenceRoute,
   issueOfRoute,
+  parseNodeReference,
   referenceHref,
   shortForm,
 } from "../refs/routes";
@@ -53,6 +55,15 @@ export function drawnTitle(
   return name?.known === true ? { title: reference } : undefined;
 }
 
+/** The address as written, which can name a tab the stored reference drops. An address that writes
+ *  an id short gives way to the stored reference, the only one that carries the whole id. */
+function writtenOrWhole(address: string, reference: string): string {
+  const written = parseNodeReference(address);
+  return written !== undefined && buildDispatchReference(written) === reference
+    ? address
+    : reference;
+}
+
 export function drawnTarget(
   resolved: ResolvedReference,
   name: ReferenceName | undefined
@@ -62,7 +73,7 @@ export function drawnTarget(
   const webAddress = resolved.address && /^https?:\/\//iu.test(address) ? address : undefined;
   const href =
     webAddress ??
-    (resolved.address && /^dispatch:\/\//iu.test(address) ? address : resolved.reference);
+    (resolved.address ? writtenOrWhole(address, resolved.reference) : resolved.reference);
   return drawn === undefined
     ? undefined
     : {
