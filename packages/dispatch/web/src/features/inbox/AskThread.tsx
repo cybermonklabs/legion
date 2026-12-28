@@ -536,6 +536,7 @@ export function AskThread({
   const fold = (
     <EarlierReplies
       count={folded.length}
+      framed={framed}
       onToggle={() => setShowAllReplies(!showAll)}
       open={showAll}
       replies={(id) => (
@@ -565,7 +566,9 @@ export function AskThread({
   return (
     <section
       aria-label="Replies"
-      className={embedded ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`}
+      className={
+        embedded && !framed ? "space-y-3" : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`
+      }
       data-ask-thread=""
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}

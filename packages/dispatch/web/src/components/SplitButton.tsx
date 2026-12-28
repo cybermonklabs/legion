@@ -29,6 +29,7 @@ import {
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
+import { dsControlBox } from "./design-controls";
 import { useTooltips } from "./tooltips";
 
 const ON_PAGE = {
@@ -71,6 +72,7 @@ export function SplitButton({
   actionRefusal = null,
   actionRefusalShownBy,
   groups,
+  look,
   menuOpen,
   onActionRefusedPress,
   onMenuOpenChange,
@@ -83,6 +85,7 @@ export function SplitButton({
   actionRefusal?: string | null;
   actionRefusalShownBy?: string;
   groups: readonly (readonly SplitButtonItem[])[];
+  look?: "card";
   menuOpen: boolean;
   onActionRefusedPress?: () => void;
   onMenuOpenChange: (open: boolean) => void;
@@ -141,14 +144,14 @@ export function SplitButton({
       : ON_PAGE.live;
   return (
     <div
-      className={`relative inline-flex shrink-0 rounded-lg border shadow-xs ${frameLook}`}
+      className={`relative inline-flex shrink-0 ${look === "card" ? "rounded-md" : "rounded-lg border shadow-xs"} ${frameLook}`}
       data-control={CONTROL.splitButton}
       ref={groupRef}
     >
       <button
         aria-describedby={actionReasonId}
         aria-disabled={cannotPress ? true : undefined}
-        className={`${HALF} rounded-l-[7px] pr-3.5 pl-4 text-sm font-semibold ${actionLook}`}
+        className={`${look === "card" ? `${dsControlBox} rounded-r-none` : `${HALF} rounded-l-[7px] pr-3.5 pl-4 text-sm`} font-semibold ${actionLook}`}
         data-ask-action=""
         onClick={(event) => {
           close();
@@ -182,7 +185,7 @@ export function SplitButton({
         aria-expanded={menuOpen}
         aria-haspopup="menu"
         aria-label="More actions"
-        className={`${HALF} flex items-center rounded-r-[7px] px-2.5 ${chevronLook}`}
+        className={`${look === "card" ? `${dsControlBox} rounded-l-none` : `${HALF} flex items-center rounded-r-[7px]`} px-2.5 ${chevronLook}`}
         data-ask-menu-button=""
         onClick={() => onMenuOpenChange(!menuOpen)}
         onKeyDown={(event) => {
@@ -254,7 +257,7 @@ export function SplitButton({
                       aria-disabled={item.refused !== undefined}
                       aria-keyshortcuts={key.named}
                       aria-label={item.label}
-                      className={`group flex min-h-11 w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
+                      className={`group flex ${look === "card" ? "ds-control h-7 max-md:h-9 touch-floor:h-[44px]" : "min-h-11 sm:min-h-9"} w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
                       data-ask-menu-item={item.id}
                       key={item.id}
                       onClick={() => run(item)}

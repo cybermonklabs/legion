@@ -27,7 +27,11 @@ export interface AskCardMenu {
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
   readonly overlays: ReactNode;
   // biome-ignore lint/plugin: a free element prop; the shared design's migration replaces it
-  readonly splitButton: (state: { onRefusedPress?: () => void; reasonId?: string }) => ReactNode;
+  readonly splitButton: (state: {
+    look?: "card";
+    onRefusedPress?: () => void;
+    reasonId?: string;
+  }) => ReactNode;
   readonly openDecline: (() => void) | undefined;
 }
 
@@ -252,9 +256,11 @@ export function useAskCardMenu({
     ? undefined
     : { "data-dd-action-name": TIMING_ACTION.askAnswer, "data-timing-submit": "" };
   const splitButton = ({
+    look,
     onRefusedPress,
     reasonId,
   }: {
+    look?: "card";
     onRefusedPress?: () => void;
     reasonId?: string;
   }) => (
@@ -267,6 +273,7 @@ export function useAskCardMenu({
         actionRefusal={actionRefusal}
         actionRefusalShownBy={reasonId}
         groups={menuGroups}
+        look={look}
         menuOpen={menuOpen}
         onActionRefusedPress={onRefusedPress}
         onMenuOpenChange={changeMenuOpen}

@@ -221,7 +221,7 @@ function AskByline({
     agentNames === "live" ? (
       <AgentName
         actor={author}
-        className={`flex min-w-0 max-w-full items-baseline [overflow-wrap:normal] [&_a]:py-0! ${tooltips ? "[&_a]:no-underline" : ""}`}
+        className={`flex min-w-0 max-w-full items-baseline [overflow-wrap:normal] [&_a]:py-0! [&>[role=img]]:order-last [&>[role=img]]:mr-0 [&>[role=img]]:ml-1 [&>[role=img]]:self-center ${tooltips ? "[&_a]:no-underline" : ""}`}
         inline
       />
     ) : (
@@ -275,17 +275,16 @@ function AskByline({
             >
               <Timestamp at={at} shortUnder={tooltips ? "ask-body" : undefined} />
             </span>
-          </span>
-        </span>
-        {/* Reserve the same space for every badge state. */}
-        <span className="relative grid w-max shrink-0" data-byline-badge-room="">
-          <RewriteBadgeSizes box={BYLINE_BADGE_BOX} />
-          <span className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden`}>
-            {status !== undefined ? (
-              <BylineWriteStatus status={status} />
-            ) : rewrite === undefined ? null : (
-              <RewriteBadge {...rewrite} />
-            )}
+            <span className="relative grid w-max shrink-0" data-byline-badge-room="">
+              <RewriteBadgeSizes box={BYLINE_BADGE_BOX} />
+              <span className={`${BYLINE_BADGE_BOX} absolute inset-0 min-w-0 empty:hidden`}>
+                {status !== undefined ? (
+                  <BylineWriteStatus status={status} />
+                ) : rewrite === undefined ? null : (
+                  <RewriteBadge {...rewrite} />
+                )}
+              </span>
+            </span>
           </span>
         </span>
       </span>
@@ -654,6 +653,7 @@ export function AskBody({
         )}
         <div className="ml-auto flex items-center gap-2">
           {menu.splitButton({
+            look: "card",
             onRefusedPress: menu.asksBack ? refusedPress.askBack : refusedPress.answer,
             reasonId: menu.asksBack ? reasonId.askBack : reasonId.answer,
           })}
@@ -775,12 +775,12 @@ export function AskBody({
       : bylineIn === null
         ? null
         : createPortal(sourceLine, bylineIn);
-  const snoozeLine = framed ? (
-    <div
-      className={`h-5 text-xs md:hidden ${tooltips ? textSecondaryOnSurface : pageMutedText}`}
-      data-ask-snooze-room=""
-    >
-      {snoozedUntil == null ? null : (
+  const snoozeLine =
+    framed && snoozedUntil != null ? (
+      <div
+        className={`h-5 text-xs md:hidden ${tooltips ? textSecondaryOnSurface : pageMutedText}`}
+        data-ask-snooze-room=""
+      >
         <span data-ask-snoozed="" role="status">
           {isIndefinite(snoozedUntil) ? (
             "Snoozed until you clear it"
@@ -790,9 +790,8 @@ export function AskBody({
             </>
           )}
         </span>
-      )}
-    </div>
-  ) : null;
+      </div>
+    ) : null;
   if (documentReading !== undefined) {
     return (
       <div
@@ -1037,7 +1036,9 @@ export function AskBody({
         {thread}
       </div>
     );
-  const questionClass = `${framed ? "text-sm leading-5" : "text-[15px] leading-relaxed font-medium"} ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
+  const questionClass = framed
+    ? `text-sm leading-5 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`
+    : `text-[15px] leading-relaxed font-medium ${tooltips ? `${textPrimaryOnSurface} ${askQuestionProse}` : `${ON_PAGE.ink} ${ON_PAGE.prose}`}`;
   const question =
     (inBlock || documentPanel !== undefined) && ownWording === undefined ? null : (
       <div
