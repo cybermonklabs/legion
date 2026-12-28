@@ -776,7 +776,6 @@ const (
 
 type healthReport struct {
 	NATS            *bool     `json:"nats"`
-	OutboxInbox     *string   `json:"outbox_inbox"`
 	MissingStreams  *[]string `json:"missing_streams"`
 	OutboxPublisher *bool     `json:"outbox_publisher"`
 }
@@ -815,10 +814,7 @@ func (p *dispatchProcess) natsReading(ctx context.Context) (string, bool) {
 	if report.NATS == nil {
 		return "no nats field in /healthz", false
 	}
-	if report.OutboxInbox == nil {
-		return fmt.Sprintf("nats=%t, no outbox connection", *report.NATS), *report.NATS
-	}
-	return fmt.Sprintf("nats=%t outbox_inbox=%s", *report.NATS, *report.OutboxInbox), *report.NATS && *report.OutboxInbox == "confirmed"
+	return fmt.Sprintf("nats=%t", *report.NATS), *report.NATS
 }
 
 func publisherRound(ctx context.Context, pair *dispatchPair) (*dispatchProcess, time.Time, string) {
@@ -2289,7 +2285,10 @@ func narrowAgentCapture(t *testing.T, js natsgo.JetStreamContext, holders ...str
 		narrowed = append(narrowed, contracts.LegacyAgentSubject(holder))
 	}
 	before := bustest.SetStreamSubjects(t, js, narrowed)
-	restore := sync.OnceFunc(func() { bustest.SetStreamSubjects(t, js, before.Subjects) })
+	var restoreOnce sync.Once
+	restore := func() {
+		restoreOnce.Do(func() { bustest.SetStreamSubjects(t, js, before.Subjects) })
+	}
 	t.Cleanup(restore)
 	return restore
 }

@@ -39,6 +39,7 @@ single_version_override(
         "//patches:rules_go-sdk-license.patch",
         "//bazel/patches:rules_go-test-binary.patch",
         "//bazel/patches:rules_go-control-patch-config.patch",
+        "//bazel/patches:rules_go-nogo-types-in-facts.patch",
     ],
     version = "0.65.0",
 )
@@ -131,6 +132,21 @@ pinned_go_module_proxy(
     ],
 )
 
+baseline_history_repository = use_repo_rule(
+    "//packages/envoy/internal/dispatch/store/cmd/baseline:history_fixture.bzl",
+    "baseline_history_repository",
+)
+
+baseline_history_repository(
+    name = "baseline_history_inputs",
+    depth = 11,
+    main = "055ea8883d68512432aa89faf5919e96b39781fa",
+    release = "b53a7a8dc62853ee41df9f9dcbaef6381964a919",
+    release_sha256 = "9bdcc6bc66b4e5af5deaae555084bcd04bf6942f9c619b59b9847b4605773826",
+    source = "7c48ad0bb8411ccfb5e97c869093519b7da4fb32",
+    source_sha256 = "dfe7bc8a9fbd7b034adb9fdba6a95b96a04be65c76bf06779e7c0e7da33e8a95",
+)
+
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 go_deps.gazelle_override(
@@ -158,8 +174,23 @@ go_deps.gazelle_override(
 )
 go_deps.module_override(
     patch_strip = 1,
-    patches = ["//patches:pg_query_go-parser-headers.patch"],
+    patches = ["//patches:onepassword-sdk-go-linux-cgo-linkopts.patch"],
+    path = "github.com/1password/onepassword-sdk-go",
+)
+go_deps.module_override(
+    patch_strip = 1,
+    patches = [
+        "//patches:pg_query_go-parser-headers.patch",
+        "//patches:pg_query_go-protobuf-without-native.patch",
+    ],
     path = "github.com/pganalyze/pg_query_go/v6",
+)
+# The upstream native parser tests need HuJSON; no workspace package imports it.
+go_deps.module(
+    indirect = True,
+    path = "github.com/tailscale/hujson",
+    sum = "h1:SJy1Pu0eH1C29XwJucQo73FrleVK6t4kYz4NVhp34Yw=",
+    version = "v0.0.0-20221223112325-20486734a56a",
 )
 use_repo(
     go_deps,
@@ -233,7 +264,6 @@ use_repo(
     "com_github_stretchr_testify",
     "com_github_swaggest_jsonschema_go",
     "com_github_swaggest_openapi_go",
-    "com_github_synadia_io_orbit_go_jetstreamext",
     "com_github_testcontainers_testcontainers_go",
     "com_github_testcontainers_testcontainers_go_modules_nats",
     "com_github_wasilibs_go_pgquery",

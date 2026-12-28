@@ -530,6 +530,7 @@ filegroup(
         "e2e/harness-signin.ts",
         "e2e/harness-start.ts",
         "e2e/http-relay.ts",
+        "e2e/issue-page-option.ts",
         "e2e/keyed-writes.ts",
         "e2e/local-instance-support.ts",
         "e2e/loopback-listener.ts",

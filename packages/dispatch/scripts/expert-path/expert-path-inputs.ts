@@ -286,6 +286,12 @@ function requestLog({ fields, entry, message: lineMessage }: LogFields): Request
         if (issue === undefined) return;
         break;
       }
+      case ROUTES.issueMessage: {
+        const [, key, id] = /^\/api\/v1\/issues\/([^/]+)\/messages\/([^/]+)$/.exec(path) ?? [];
+        issue = text(key?.toUpperCase(), issuePattern);
+        if (issue === undefined || !text(id, uuidPattern)) return;
+        break;
+      }
       case ROUTES.live:
         if (!requestSession(/^\/api\/v1\/agents\/([^/]+)\/messages$/.exec(path)?.[1])) return;
         break;
