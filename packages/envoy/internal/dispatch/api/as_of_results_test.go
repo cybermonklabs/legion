@@ -140,7 +140,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("the read at the cut: status=%d %s=%q body=%s", response.Code, contracts.DispatchAsOfHeader,
 			response.Header().Get(contracts.DispatchAsOfHeader), response.Body.String())
 	}
-	const absent = "/checks/*/ci,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands,/checks/*/repo," +
+	const absent = "/checks/*/ci,/checks/*/ci_unread,/checks/*/compared_nothing,/checks/*/compared_with,/checks/*/pass_stands,/checks/*/repo," +
 		"/checks/*/results/*/check_words_moved,/checks/*/results/*/commit_stands,/checks/*/results/*/currency," +
 		"/checks/*/sha256,/checks/*/version"
 	if named := response.Header().Get(contracts.DispatchAsOfAbsentHeader); named != absent {
@@ -156,7 +156,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 		t.Fatalf("the read at the cut holds %d checks, want k1, k2 and c1: %s", len(answer.Checks), response.Body.String())
 	}
 	for _, check := range answer.Checks {
-		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256", "repo"} {
+		for _, member := range []string{"compared_with", "compared_nothing", "pass_stands", "ci", "ci_unread", "version", "sha256", "repo"} {
 			if value, given := check[member]; given {
 				t.Errorf("check %v gives %s %v at the cut, want it left out", check["block_id"], member, value)
 			}

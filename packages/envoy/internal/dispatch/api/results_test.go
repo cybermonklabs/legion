@@ -3765,6 +3765,9 @@ func assertCI(t *testing.T, check displaymodel.CheckBlock, run, state, ciCase, l
 		t.Fatalf("check %s ci = %+v, want run %q, state %q, case %q, a detail and the line %q",
 			check.BlockID, got, run, state, ciCase, line)
 	}
+	if state == model.CIStateUnread && !check.CIUnread {
+		t.Fatalf("check %s reads ci unread (%s) with no ci_unread", check.BlockID, ciCase)
+	}
 }
 
 func assertDerived(t *testing.T, check displaymodel.CheckBlock, id int64, run, conclusion, verdict, sha string) displaymodel.CheckResult {

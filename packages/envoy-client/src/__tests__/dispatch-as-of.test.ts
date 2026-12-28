@@ -125,6 +125,7 @@ const RESULTS_FIELDS = [
   "why a check is compared with nothing",
   "whether a pass stands now",
   "the CI result of each check",
+  "whether the CI of each check could be read",
   "where the commit of each result stands now",
   "the GitHub currency of each result",
   "the document version of each check",

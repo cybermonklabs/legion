@@ -72,7 +72,7 @@ func checksAtTheCut(ctx context.Context, checks []displaymodel.CheckBlock) {
 		leaveOut(ctx, place+"/compared_with", place+"/compared_nothing", place+"/pass_stands")
 		leaveOut(ctx, place+"/repo")
 		if validCICheck(*check, hasOrdinaryResult(check.Results)) {
-			leaveOut(ctx, place+"/ci")
+			leaveOut(ctx, place+"/ci", place+"/ci_unread")
 		}
 		resultAt := elementsOf(place + "/results")
 		live := readsTheLiveDeploy(*check)

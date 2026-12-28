@@ -108,6 +108,7 @@ export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   compared_nothing: "why a check is compared with nothing",
   pass_stands: "whether a pass stands now",
   ci: "the CI result of each check",
+  ci_unread: "whether the CI of each check could be read",
   commit_stands: "where the commit of each result stands now",
   currency: "the GitHub currency of each result",
   not_counted: "why a result counts for nothing against the program's deploy now",
