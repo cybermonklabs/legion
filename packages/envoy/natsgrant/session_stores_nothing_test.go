@@ -24,7 +24,7 @@ var (
 	streamsNoCodeGivesSubjects = []string{natsgrant.HoldBarrierStream, topology.CatchupRequestsStream}
 )
 
-func storedSubjects(t *testing.T) map[string][]string {
+func storedByStream(t *testing.T) map[string][]string {
 	t.Helper()
 	stored := map[string][]string{}
 	for _, store := range topology.Declared() {
@@ -63,7 +63,7 @@ func storedBy(grant natsgrant.Permissions, stored map[string][]string) []string 
 
 func TestASessionsGrantPublishesNothingThatIsStored(t *testing.T) {
 	t.Parallel()
-	stored := storedSubjects(t)
+	stored := storedByStream(t)
 	var builders []string
 	for name, grant := range grantTable(t) {
 		builder, _, _ := strings.Cut(name, "(")
