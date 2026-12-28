@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -16,16 +18,20 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-type exactAbsenceRig struct {
-	client *bus.Client
-	js     natsgo.JetStreamContext
-	fault  *bustest.UnreadableReads
-	info   *bustest.StreamInfoReplies
-	id     string
-	epoch  int64
+type exactAbsenceStream struct {
+	js    natsgo.JetStreamContext
+	info  *bustest.StreamInfoReplies
+	id    string
+	epoch int64
 }
 
-func newExactAbsenceRig(t *testing.T) *exactAbsenceRig {
+type exactAbsenceRig struct {
+	*exactAbsenceStream
+	client *bus.Client
+	fault  *bustest.UnreadableReads
+}
+
+func newExactAbsenceStream(t *testing.T) *exactAbsenceStream {
 	t.Helper()
 	uri := testnats.URL(t)
 	cfg := bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{Replicas: 1})
@@ -47,18 +53,23 @@ func newExactAbsenceRig(t *testing.T) *exactAbsenceRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	info := bustest.StartStreamInfoReplies(t, uri)
-	fault := bustest.StartUnreadableReads(t, info.URL())
-	client := bustest.Client(t, fault.URL(), bustest.Answered(t)...)
-	return &exactAbsenceRig{client: client, js: js, fault: fault, info: info,
+	return &exactAbsenceStream{js: js, info: bustest.StartStreamInfoReplies(t, uri),
 		id: cfg.Metadata[bus.StreamIDMetadataKey], epoch: bus.StreamEpoch(stream.Created)}
 }
 
-func (r *exactAbsenceRig) binding(ci bool) bus.SequenceBinding {
+func newExactAbsenceRig(t *testing.T) *exactAbsenceRig {
+	t.Helper()
+	stream := newExactAbsenceStream(t)
+	fault := bustest.StartUnreadableReads(t, stream.info.URL())
+	client := bustest.Client(t, fault.URL(), bustest.Answered(t)...)
+	return &exactAbsenceRig{exactAbsenceStream: stream, client: client, fault: fault}
+}
+
+func (s *exactAbsenceStream) binding(ci bool) bus.SequenceBinding {
 	if ci {
-		return bus.SequenceBinding{Epoch: r.epoch}
+		return bus.SequenceBinding{Epoch: s.epoch}
 	}
-	return bus.SequenceBinding{StreamID: r.id}
+	return bus.SequenceBinding{StreamID: s.id}
 }
 
 func (r *exactAbsenceRig) read(t *testing.T, ci bool, seq uint64) bus.SequenceResult {
@@ -70,15 +81,15 @@ func (r *exactAbsenceRig) read(t *testing.T, ci bool, seq uint64) bus.SequenceRe
 	return result[0]
 }
 
-func (r *exactAbsenceRig) clientThrough(t *testing.T, subject string, rewrite func([]byte) ([]byte, error)) (*testnats.UnansweredRelay, *bus.Client) {
+func (s *exactAbsenceStream) clientThrough(t *testing.T, subject string, rewrite func([]byte) ([]byte, error), options ...bus.ConnectOption) (*testnats.UnansweredRelay, *bus.Client) {
 	t.Helper()
 	var relay *testnats.UnansweredRelay
 	if rewrite == nil {
-		relay = testnats.StartUnansweredRelayOn(t, r.info.URL(), subject)
+		relay = testnats.StartUnansweredRelayOn(t, s.info.URL(), subject)
 	} else {
-		relay = testnats.StartPublishRewriteRelayOn(t, r.info.URL(), subject, rewrite)
+		relay = testnats.StartPublishRewriteRelayOn(t, s.info.URL(), subject, rewrite)
 	}
-	return relay, bustest.Client(t, relay.URL(), bustest.Answered(t)...)
+	return relay, bustest.Client(t, relay.URL(), bustest.Answered(t, options...)...)
 }
 
 func TestExactSequenceUnreadableTargetIsNotAbsent(t *testing.T) {
@@ -290,11 +301,11 @@ func TestExactSequenceBatchDoesNotReusePriorDeletionObservation(t *testing.T) {
 
 func TestExactSequenceAPIErrorPreservesOtherResults(t *testing.T) {
 	t.Parallel()
-	rig := newExactAbsenceRig(t)
-	if err := rig.js.DeleteMsg(bus.Stream, 4); err != nil {
+	stream := newExactAbsenceStream(t)
+	if err := stream.js.DeleteMsg(bus.Stream, 4); err != nil {
 		t.Fatal(err)
 	}
-	_, client := rig.clientThrough(t, "$JS.API.STREAM.MSG.GET."+bus.Stream, func(data []byte) ([]byte, error) {
+	_, client := stream.clientThrough(t, "$JS.API.STREAM.MSG.GET."+bus.Stream, func(data []byte) ([]byte, error) {
 		var request struct {
 			Sequence uint64 `json:"seq"`
 		}
@@ -306,7 +317,7 @@ func TestExactSequenceAPIErrorPreservesOtherResults(t *testing.T) {
 		}
 		return data, nil
 	})
-	results := client.ReadSequencePresence(testwait.Context(t), rig.binding(false), []bus.SequenceTarget{{Sequence: 3}, {Sequence: 5}, {Sequence: 4}, {Sequence: 6}})
+	results := client.ReadSequencePresence(testwait.Context(t), stream.binding(false), []bus.SequenceTarget{{Sequence: 3}, {Sequence: 5}, {Sequence: 4}, {Sequence: 6}})
 	if len(results) != 4 {
 		t.Fatalf("results=%+v", results)
 	}
@@ -320,13 +331,13 @@ func TestExactSequenceAPIErrorPreservesOtherResults(t *testing.T) {
 
 func TestExactSequenceConnectionLossPreservesEarlierPositive(t *testing.T) {
 	t.Parallel()
-	rig := newExactAbsenceRig(t)
-	relay, client := rig.clientThrough(t, "$JS.API.STREAM.MSG.GET."+bus.Stream, nil)
+	stream := newExactAbsenceStream(t)
+	relay, client := stream.clientThrough(t, "$JS.API.STREAM.MSG.GET."+bus.Stream, nil)
 	relay.PassThenDrop(2, 1)
 	ended := make(chan []bus.SequenceResult, 1)
 	ctx := testwait.Context(t)
 	go func() {
-		ended <- client.ReadSequencePresence(ctx, rig.binding(false), []bus.SequenceTarget{{Sequence: 3}, {Sequence: 2}, {Sequence: 4}, {Sequence: 5}})
+		ended <- client.ReadSequencePresence(ctx, stream.binding(false), []bus.SequenceTarget{{Sequence: 3}, {Sequence: 2}, {Sequence: 4}, {Sequence: 5}})
 	}()
 	testnats.AwaitSent(t, relay, 3, "the batch's third exact GET after the earlier readable and ambiguous replies", ended)
 	relay.Cut()
@@ -348,44 +359,69 @@ func TestExactSequenceConnectionLossPreservesEarlierPositive(t *testing.T) {
 			t.Errorf("target after connection loss=%+v, want unresolved with the connection loss as its cause", result)
 		}
 	}
-	if got := rig.info.Detailed(); got != 0 {
+	if got := stream.info.Detailed(); got != 0 {
 		t.Errorf("transport failure requested %d detailed snapshots", got)
 	}
 }
 
-const unansweredExactDeadline = 5 * time.Second
+func armedSince(idle, armed []time.Time) []time.Time {
+	idle = slices.Clone(idle)
+	var since []time.Time
+	for _, at := range armed {
+		if i := slices.IndexFunc(idle, at.Equal); i >= 0 {
+			idle = slices.Delete(idle, i, i+1)
+			continue
+		}
+		since = append(since, at)
+	}
+	return since
+}
 
 func TestAnUnansweredExactSequenceRequestIsNotAskedAgain(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, subject string
 		targets       []bus.SequenceTarget
+		detailed      bool
 	}{
-		{"the first exact GET", "$JS.API.STREAM.MSG.GET." + bus.Stream, []bus.SequenceTarget{{Sequence: 3}, {Sequence: 5}}},
-		{"the final detailed stream info", "$JS.API.STREAM.INFO." + bus.Stream, []bus.SequenceTarget{{Sequence: 2}}},
+		{"the first exact GET", "$JS.API.STREAM.MSG.GET." + bus.Stream, []bus.SequenceTarget{{Sequence: 3}, {Sequence: 5}}, false},
+		{"the final detailed stream info", "$JS.API.STREAM.INFO." + bus.Stream, []bus.SequenceTarget{{Sequence: 2}}, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newExactAbsenceRig(t)
-			relay, client := rig.clientThrough(t, row.subject, nil)
+			stream := newExactAbsenceStream(t)
+			fake := bustest.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
+			relay, client := stream.clientThrough(t, row.subject, nil, bus.WithClock(fake))
 			relay.Arm(1)
-			ctx, cancel := context.WithTimeout(testwait.Context(t), unansweredExactDeadline)
+			ctx, cancel := context.WithCancel(testwait.Context(t))
 			defer cancel()
+			ended := make(chan []bus.SequenceResult, 1)
+			idle := fake.Armed()
 			started := time.Now()
-			results := client.ReadSequencePresence(ctx, rig.binding(false), row.targets)
+			go func() { ended <- client.ReadSequencePresence(ctx, stream.binding(false), row.targets) }()
+			testnats.AwaitSent(t, relay, 1, "the batch's "+row.name+", which the relay drops", ended)
+			waits := armedSince(idle, fake.Armed())
+			fake.Advance(2 * bus.LeaderReadTry)
+			if len(waits) > 0 && !waits[0].After(fake.Now()) {
+				testnats.AwaitSent(t, relay, 2, "the batch, once the clock passed the wait it armed on "+row.name, ended)
+			}
+			cancel()
+			results := testwait.Receive(t, "the batch to end once its context ended", ended)
 			if len(results) != len(row.targets) {
 				t.Fatalf("the batch answered %+v for %d targets", results, len(row.targets))
 			}
 			for _, result := range results {
-				if result.Presence != bus.SequenceUnknown || !errors.Is(result.Err, context.DeadlineExceeded) {
-					t.Errorf("after %s went unanswered, sequence %d answered %+v after %s; want it unresolved with the batch's deadline as its cause", row.name, result.Sequence, result, time.Since(started).Round(time.Millisecond))
+				if result.Presence != bus.SequenceUnknown || !errors.Is(result.Err, context.Canceled) {
+					t.Errorf("after %s went unanswered, sequence %d answered %+v after %s; want it unresolved with the end of the batch's context as its cause", row.name, result.Sequence, result, time.Since(started).Round(time.Millisecond))
 				}
 			}
 			if sent := relay.Sent(); sent != 1 {
-				t.Errorf("the batch sent %d of %s, want 1: an unanswered request is not asked again", sent, row.name)
+				t.Errorf("the batch sent %d of %s with the clock moved %s past it, want 1: an unanswered request is not asked again", sent, row.name, 2*bus.LeaderReadTry)
 			}
-			if got := rig.info.Detailed(); got != 0 {
-				t.Errorf("the batch had %d detailed snapshots answered, want none", got)
+			if row.detailed {
+				if got := stream.info.Detailed(); got != 0 {
+					t.Errorf("the batch had %d detailed snapshots answered, want none", got)
+				}
 			}
 		})
 	}

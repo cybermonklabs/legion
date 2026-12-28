@@ -239,8 +239,7 @@ The three share one module, which pins their dependency versions, and one image;
   An exact message GET's not-found reply alone cannot distinguish removal from unreadable storage.
   Each batch collects its selected exact GETs before at most one final leader-authoritative detailed stream-info response; that response never decides a later GET.
   Readable positives survive unrelated failures.
-  A transport failure stops unissued exact GETs and prevents a final metadata request; affected candidates retain the first transport cause.
-  Neither the exact GETs nor the final detailed request is asked again, so a transport failure stops the batch with its first cause.
+  No exact GET or final detailed request is asked again, so a transport failure stops the batch with its first cause, and an unanswered request holds the batch until its context ends, which is the client's request wait (10 s by default) when the caller sets no deadline.
   Absence requires a complete, consistent deletion list or a target below the retained first sequence, bound to the listener's metadata stream identity or CI's recorded epoch and receipt tail on that same response.
   Explicitly lost, above-tail, and in-range unlisted targets remain unresolved without settlement, positive caching, or repair authorization.
   Independent prefix expiry remains separate.

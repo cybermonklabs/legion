@@ -1020,8 +1020,7 @@ Each cycle reads the stream's identity, first sequence and `num_deleted` once, a
    Only a candidate explicitly deleted or below the final first sequence settles as removed, unless the response lists it in `lost.msgs`.
    A lost target, an owed target above the final tail, or an in-range target not listed deleted stays unresolved, never cached present.
    A timeout, refusal, reconnect, cancellation, or invalid final response proves no absence; successful positive results from other reads remain cached.
-   A transport failure stops later exact GETs and prevents a final stream-info request; earlier ambiguous candidates and unissued targets keep that first transport cause.
-   Neither the exact GETs nor the final detailed request is asked again, so a transport failure stops the batch with its first cause.
+   No exact GET or final stream-info request is asked again, so a transport failure stops the batch with its first cause, and an unanswered request holds the batch until its context ends, which is the client's request wait (10 s by default) when the caller sets no deadline.
    One WARN identifies the first unresolved sequence and cause while the backlog retains all unresolved copies.
    A proven removal counts one `stream_removed`, leaves both owed gauges, and is marked ended so a late copy counts no second expiry.
 
