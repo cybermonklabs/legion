@@ -125,8 +125,12 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 				return struct{}{}, err
 			})
 		}},
-		{name: "CreateMissingCopiedBucket with no guard set", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(0))
+		{name: "CreateMissingCopiedBucket with no guard set", guard: 36 * time.Second, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+			client, err := Connect([]string{testnats.URL(t)}, WithName(t.Name()), WithClock(fake), WithLogger(captureLogs().logger))
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { closeClient(t, client) })
 			return runCall(func() (struct{}, error) {
 				_, err := CreateMissingCopiedBucket(withWaitClock(t.Context(), fake), client.Connection(), js, KnownSessionBucket, 1)
 				return struct{}{}, err
