@@ -68,6 +68,7 @@ A lint rule in `biome.json` holds that.
 
 - Each call to the service counts its own time without an answer.
   An answer to another call is no progress for it: the heartbeat's `read` is answered every 90 seconds also while no mail comes and no receipt is taken.
+  A role that loses its connection or its rights waits from that moment, also with no call open: the next connection has to claim it again, and until then another session can take it.
 
 - The host's calls outlive a hold of the role, since a host can take minutes for one.
   They count among the 16 of the next hold, and a receipt for one names the epoch that is held when it goes.

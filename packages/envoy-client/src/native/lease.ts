@@ -281,6 +281,10 @@ export function connected(lease: Lease, now: number): Lease {
   return held && lease.open?.verb !== "claim" ? { ...lease, claim: renewal(lease, now) } : lease;
 }
 
+export function claimsOnceConnected(lease: Lease, now: number): boolean {
+  return connected(lease, now).claim !== undefined;
+}
+
 export function rightsChanged(before: Lease, now: number): Lease {
   const { open } = before;
   const hard = open?.verb === "claim" && open.mode === "hard" ? open : undefined;

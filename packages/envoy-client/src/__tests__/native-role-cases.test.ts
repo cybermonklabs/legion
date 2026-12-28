@@ -1527,6 +1527,96 @@ describe("the connection", () => {
     }
   });
 
+  test("P14: a connection that stood and is lost", async () => {
+    for (const has of ["nothing open", "a message open at the host", "a read under way"]) {
+      const bench = await held();
+      if (has === "a message open at the host") {
+        bench.host = (what) => (what === "m0" ? "open" : "handled");
+        bench.service.store("m0");
+      }
+      if (has === "a read under way") {
+        bench.service.plan("catchup", { request: "lost" });
+        bench.service.store("m0");
+      }
+      await bench.run(1);
+      bench.hears();
+      bench.program.break();
+      await bench.run(119);
+      expect([has, bench.hears()]).toEqual([has, []]);
+      await bench.run(2);
+      expect([has, bench.hears().sort()]).toEqual([has, ["presence-silent", "reviewer silent"]]);
+      await bench.run(8 * MINUTE);
+      expect([has, bench.hears()]).toEqual([has, []]);
+      const errors = bench.logged.filter((line) => line.startsWith("error: "));
+      expect([has, errors]).toEqual([has, [expect.stringContaining("role reviewer of ACME")]]);
+      bench.service.plan("read", { request: "lost" });
+      bench.program.comeBack();
+      const words = () => bench.hears().filter((what) => !what.startsWith("m0"));
+      await bench.run(4);
+      expect([has, words()]).toEqual([has, ["presence-answers"]]);
+      await bench.run(5);
+      expect([has, words()]).toEqual([has, ["reviewer answers"]]);
+    }
+  });
+
+  test("P14: the end of the rights starts the two minutes, wherever the heartbeat stands", async () => {
+    for (const at of [1, 30, 89]) {
+      const bench = newBench();
+      let changed = () => {};
+      const connection = bench.hub.connect();
+      const signIns = [{ connection, rights: rightsTo("ACME") }];
+      bench.start({
+        signIn: async () => {
+          const signedIn = signIns.shift();
+          if (signedIn === undefined) return new Promise(() => {});
+          return {
+            ...signedIn,
+            follow: (tell) => {
+              changed = tell;
+              return () => {};
+            },
+          };
+        },
+      });
+      await bench.run(at);
+      bench.hears();
+      changed();
+      await bench.run(119);
+      expect([at, bench.hears()]).toEqual([at, []]);
+      await bench.run(2);
+      expect([at, bench.hears()]).toEqual([at, ["reviewer silent"]]);
+    }
+  });
+
+  test("P14: no word comes for a role that the host has let go or lost, or may not have", async () => {
+    const gone = await held();
+    void gone.program.mail.release(REVIEWER, "release");
+    await gone.run(1);
+    const denied = await held();
+    denied.program.signInAgain(rightsTo("OTHER"));
+    await denied.run(1);
+    const taken = await held();
+    taken.service.give("reviewer", OTHER_SESSION);
+    taken.service.store("m1");
+    await taken.run(100);
+    for (const bench of [gone, denied, taken]) {
+      bench.hears();
+      bench.program.break();
+      await bench.run(5 * MINUTE);
+      expect(bench.hears()).toEqual(["presence-silent"]);
+    }
+  });
+
+  test("P14: a program that ends while its role is cut off says no more of it", async () => {
+    const bench = await held();
+    bench.program.break();
+    await bench.run(3 * MINUTE);
+    expect(bench.hears().sort()).toEqual(["presence-silent", "reviewer silent"]);
+    void bench.program.mail.close();
+    await bench.run(MINUTE);
+    expect(bench.hears()).toEqual([]);
+  });
+
   test("P14: a server that takes each connection and ends it", async () => {
     const bench = newBench();
     let last: ReturnType<typeof bench.hub.connect> | undefined;

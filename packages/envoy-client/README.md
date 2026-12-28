@@ -371,9 +371,10 @@ Two rules are the host's:
 | --- | --- |
 | `held`, `pending`, `lost`, `not-allowed` | Whether the session has the role. `pending` means that another process of the session still counts as live. `lost` names the holder where the service says it |
 | `newer` | A message waits whose `format` only a newer release can read. It stays in the mailbox |
-| `silent`, `answers` | A call for the role has had no definite answer for two minutes, whatever the other calls have, and no call waits so long any more |
+| `silent` | For two minutes the role has had no connection, or one of its calls has had no definite answer, whatever the other calls have |
+| `answers` | After `silent`: neither is so any more |
 
-`tellSession` does the same for the heartbeat: `presence-silent`, `presence-answers`, and `presence-refused` with the service's code.
+`tellSession` does the same for the heartbeat, a lost connection included: `presence-silent`, `presence-answers`, and `presence-refused` with the service's code.
 Where the service refuses the end of the presence, the close goes on, and one line in the log says that the session can look alive for 300 seconds.
 `presence-unfit` names a field of the presence that the service cannot take, such as a directory that is too long, and the session is not present until the host gives one that fits.
 A title that does not fit is changed and a tmux place that does not fit is left out, each with a line in the log.

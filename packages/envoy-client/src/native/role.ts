@@ -36,6 +36,7 @@ import {
   again,
   claimAgain,
   claimAnswered,
+  claimsOnceConnected,
   connected,
   type Definite,
   giveUp,
@@ -457,14 +458,16 @@ class Step {
     if (next.at !== undefined) this.#due.push(next.at);
     if (lease.leaving !== undefined && !settled) this.#due.push(letGoBy);
     const { call } = next;
+    const blocked = leaseWait ?? { since: this.#now, tries: 0, until: this.#now };
     if (call === undefined) {
-      this.#set({ leaseWait: undefined });
+      const isCutOff = !up && claimsOnceConnected(lease, this.#now);
+      this.#set({ leaseWait: isCutOff ? blocked : undefined });
       return;
     }
     const forReceipts = lease.stale && mail.endings.length > 0;
     if (ending && call.verb !== "release" && !forReceipts) return;
     if (!up) {
-      this.#set({ leaseWait: leaseWait ?? { since: this.#now, tries: 0, until: this.#now } });
+      this.#set({ leaseWait: blocked });
       return;
     }
     this.#set({ lease: sent(next.lease, call, this.#now) });

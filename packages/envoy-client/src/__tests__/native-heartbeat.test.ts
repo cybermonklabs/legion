@@ -70,9 +70,10 @@ describe("the session's heartbeat", () => {
       .on({ kind: "up" })
       .wait(200 * SECOND);
     expect(rig.since()).toEqual(["1 beat regular", "91 beat regular", "181 beat regular"]);
-    rig.on({ kind: "down" }).wait(200 * SECOND);
+    rig.on({ kind: "down" }).wait(119 * SECOND);
     expect(rig.since()).toEqual([]);
-    expect(rig.on({ kind: "up" }).since()).toEqual(["401 beat regular"]);
+    expect(rig.wait(81 * SECOND).since()).toEqual(["presence-silent"]);
+    expect(rig.on({ kind: "up" }).since()).toEqual(["401 beat regular", "presence-answers"]);
   });
 
   test("goes at once on the next connection too, and the regular ones keep their time", () => {

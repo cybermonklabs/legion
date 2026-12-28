@@ -8,7 +8,7 @@ const END_AGAIN_MS = 250;
 const SILENT_MS = 2 * 60_000;
 
 export type HeartbeatEvent =
-  | { readonly kind: "up" | "down" | "time" }
+  | { readonly kind: "up" | "down" | "no-rights" | "time" }
   | { readonly kind: "end" }
   | { readonly kind: "answer"; readonly beat: number; readonly answer: HeartbeatAnswer };
 
@@ -117,7 +117,9 @@ function taken(
     case "up":
       return { ...state, up: true, open: undefined, againAt: now, notBefore: 0 };
     case "down":
-      return { ...state, up: false, open: undefined };
+      return { ...state, up: false, open: undefined, since: state.since ?? now };
+    case "no-rights":
+      return { ...state, up: false, open: undefined, since: undefined };
     case "end":
       return state.ending === "no"
         ? { ...state, ending: "yes", open: undefined, againAt: now }

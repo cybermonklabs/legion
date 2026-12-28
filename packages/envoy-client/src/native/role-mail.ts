@@ -118,6 +118,7 @@ export class RoleMail {
 
   noRights(): void {
     this.#hasRights = false;
+    this.#beat({ kind: "no-rights" });
     for (const actor of this.#actors.values()) actor.on({ kind: "no-rights" });
     this.#tellSession({ kind: "no-rights" });
   }
