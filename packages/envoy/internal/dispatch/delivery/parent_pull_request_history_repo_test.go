@@ -2,9 +2,11 @@ package delivery
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -68,9 +70,10 @@ func TestAnInstalledParentsPullRequestIsCreditedByTheParentsCommits(t *testing.T
 
 // TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken shows that the read-through of
 // a fork's commit pages an installed parent's pull request's commits from the parent with the
-// parent's installation token, and that the refresh of the row it keys under the fork reads the
-// pull request and its commits from the parent with that token too. The parent is installation 2
-// and the fork installation 1. Neither read asks the fork's routes of #22416, which answer 404.
+// parent's installation token, keys its row under the parent, and that the refresh of that row
+// reads the pull request and its commits from the parent with that token too. The parent is
+// installation 2 and the fork installation 1. Neither read asks the fork's routes of #22416, which
+// answer 404.
 func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -118,21 +121,24 @@ func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing
 	if want := fmt.Sprint(map[string][]int64{"parent commits": {2}}); readThrough != want {
 		t.Fatalf("the read-through read %s (route: installations of its tokens), want %s", readThrough, want)
 	}
-	if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = null where repo = $1 and number = 22416`, forkRepo); err != nil {
-		t.Fatalf("leave (%s, 22416) unread: %v", forkRepo, err)
+	if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = null where repo = $1 and number = 22416`, parentRepo); err != nil {
+		t.Fatalf("leave (%s, 22416) unread: %v", parentRepo, err)
 	}
-	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, forkRepo, 22416, time.Now()); err != nil {
-		t.Fatalf("refresh (%s, 22416): %v", forkRepo, err)
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, parentRepo, 22416, time.Now()); err != nil {
+		t.Fatalf("refresh (%s, 22416): %v", parentRepo, err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if got, want := fmt.Sprint(reads), fmt.Sprint(map[string][]int64{"parent commits": {2, 2}, "parent pull": {2}}); got != want {
 		t.Fatalf("after the refresh the reads were %s, want %s: the parent's pull request and commits with the parent's token, the fork's never", got, want)
 	}
-	row, stored := readParentRow(t, ctx, pool, forkRepo, 22416)
-	if !stored || creditedTo(row.issueKey) != issue || row.source != string(sourceCommitMessage) || row.checkedAt == nil {
-		t.Fatalf("after the refresh (%s, 22416) = %q by %q, read at %v (stored %v); want %s by its commit trailer, read",
-			forkRepo, creditedTo(row.issueKey), row.source, row.checkedAt, stored, issue)
+	if _, stored := readParentRow(t, ctx, pool, forkRepo, 22416); stored {
+		t.Fatalf("a row is stored as (%s, 22416), want the parent's key alone", forkRepo)
+	}
+	row, stored := readParentRow(t, ctx, pool, parentRepo, 22416)
+	if !stored || creditedTo(row.issueKey) != issue || row.source != string(sourceCommitMessage) || row.checkedAt == nil || row.headRepoText() != forkRepo {
+		t.Fatalf("after the refresh (%s, 22416) = %q by %q, read at %v, head %q (stored %v); want %s by its commit trailer, read, head %s",
+			parentRepo, creditedTo(row.issueKey), row.source, row.checkedAt, row.headRepoText(), stored, issue, forkRepo)
 	}
 }
 
@@ -141,9 +147,15 @@ func TestAnInstalledParentsPullRequestIsReadFromTheParentWithItsToken(t *testing
 // that url. The refresh does, also where the parent was renamed (GitHub answers the old name's
 // pull request with the new base name, its head still in the fork). The close step (forClose) and
 // the merge window's reads (ownPullRequest) name the fork's own pull request of the number, which
-// they act on, and read the fork. A row whose url names a repository whose pull request of the
-// number has its head there and not in the fork (a fork's rename, a transfer) is read from the
-// fork as before.
+// they act on, and read the fork.
+//
+// The fork's own pull request of the number is another pull request, so the refresh never reads it
+// in place of the one the url names: where the url's repository holds no pull request of the number,
+// or holds one whose head is not in the fork (a fork renamed or transferred since the row was
+// written), the read asks the fork nothing and leaves the row unread with a refusal (POLL's
+// acceptance of 2a27f732, HIGH 1).
+//
+// Mutant: an answer of "" from the url's repository falls back to the fork (M-OwnFallback).
 func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -151,13 +163,16 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 		mode          headReadMode
 		renamed       bool
 		parentRenamed bool
+		absent        bool
 		wantRepo      string
+		wantRefusal   bool
 	}{
 		{name: "the refresh", wantRepo: parentRepo},
 		{name: "the refresh of a renamed parent's pull request", parentRenamed: true, wantRepo: parentRepo},
 		{name: "the close step", mode: headReadMode{forClose: true}, wantRepo: forkRepo},
 		{name: "the merge window", mode: headReadMode{ownPullRequest: true}, wantRepo: forkRepo},
-		{name: "a url naming a repository the head is not in", renamed: true, wantRepo: forkRepo},
+		{name: "a url naming a repository the head is not in", renamed: true, wantRepo: parentRepo, wantRefusal: true},
+		{name: "the url's repository holds no pull request of the number", absent: true, wantRepo: parentRepo, wantRefusal: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -191,13 +206,19 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 					mu.Lock()
 					read = append(read, repo)
 					mu.Unlock()
+					if tc.absent && repo == parentRepo {
+						w.WriteHeader(http.StatusNotFound)
+						fmt.Fprint(w, `{"message":"Not Found"}`)
+						return
+					}
 					mustEncode(t, w, pull)
 				})
 				fake.handle("GET /repos/"+repo+"/pulls/22417/commits", func(w http.ResponseWriter, _ *http.Request) {
 					mustEncode(t, w, []any{})
 				})
 			}
-			if _, err := NewAttributor().freshPullRequestHead(ctx, clock.Real(), pool, fake.newTestClient(), nil, nil, forkRepo, 22417, time.Now(), tc.mode); err != nil {
+			got, err := NewAttributor().freshPullRequestHead(ctx, clock.Real(), pool, fake.newTestClient(), nil, nil, forkRepo, 22417, time.Now(), tc.mode)
+			if err != nil {
 				t.Fatalf("read (%s, 22417): %v", forkRepo, err)
 			}
 			mu.Lock()
@@ -205,7 +226,19 @@ func TestAReadThatNamesTheRepositorysOwnPullRequestDoesNotFollowTheParentsURL(t 
 			if len(read) == 0 || read[len(read)-1] != tc.wantRepo {
 				t.Fatalf("the read asked %v for #22417, want its answer from %s", read, tc.wantRepo)
 			}
-			if tc.wantRepo == forkRepo && !tc.renamed && len(read) != 1 {
+			if tc.wantRefusal {
+				if !errors.Is(got.refusal, errOwnPullRequestUnread) {
+					t.Errorf("the read's refusal is %v, want one naming the pull request the url names unread: the fork's #22417 is another pull request", got.refusal)
+				}
+				if slices.Contains(read, forkRepo) {
+					t.Errorf("the read asked %v for #22417, want no read of %s: its own pull request of the number is another pull request", read, forkRepo)
+				}
+				return
+			}
+			if got.refusal != nil {
+				t.Errorf("the read refused with %v, want an answer", got.refusal)
+			}
+			if tc.wantRepo == forkRepo && len(read) != 1 {
 				t.Fatalf("the read asked %v for #22417, want only %s: it names the fork's own pull request", read, forkRepo)
 			}
 		})
@@ -296,4 +329,56 @@ func TestTheWindowReadsTheForksOwnPullRequestOfANumberItsParentShares(t *testing
 			t.Fatalf("#20's head row after the owed read is at %s, want head-20, the fork's own pull request's", got.HeadSHA)
 		}
 	})
+}
+
+// TestAWindowRetryOfARefusedUrlTargetReadNeverReadsTheForksOwnPullRequest: a row keyed under the
+// fork whose url names the parent's pull request, whose read of the parent refuses, is stamped and
+// the merge window is owed a read of it (stampRefusedWindowHead). That retry must keep the url's
+// target: the fork's pull request of the same number is another pull request, so the retry asks
+// GitHub nothing of the fork and writes no facts of it (POLL's acceptance of f51234ea, HIGH 1
+// reopened). The window's own reads keep naming the fork's own pull request, which
+// TestTheWindowReadsTheForksOwnPullRequestOfANumberItsParentShares holds.
+//
+// Mutant: the owed retry names the repository's own pull request again (M-OwnRetry).
+func TestAWindowRetryOfARefusedUrlTargetReadNeverReadsTheForksOwnPullRequest(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	ctx := t.Context()
+	seedLinkIssues(t, ctx, r.pool, 2)
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("the window's first complete pass: %v", err)
+	}
+	seedReadHead(t, ctx, r.pool, forkRepo, 20, "open", "LINK-1")
+	nameTheParentsPullRequest(t, ctx, r.pool, 20)
+	var parentReads atomic.Int32
+	fake.app.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, 20), func(w http.ResponseWriter, _ *http.Request) {
+		parentReads.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	fake.mu.Lock()
+	fake.rest[20] = linkTestPull(20, "LINK-1: the work")
+	fake.mu.Unlock()
+	before := readHead(t, ctx, r.pool, forkRepo, 20)
+	// The refusal of the url target's read stamps the row and owes the window a read of it
+	// (stampRefusedWindowHead), with no link naming the fork's own #20.
+	if _, err := r.pool.Exec(ctx, `
+		insert into pull_request_link_reads (repo, number, generation, due_at)
+		values (lower($1), $2, nextval('pull_request_link_read_generations'), now() - interval '1 second')
+		on conflict (repo, number) do update set due_at = excluded.due_at`, forkRepo, 20); err != nil {
+		t.Fatalf("owe the window a read of %s#20: %v", forkRepo, err)
+	}
+	if err := r.Refresh(ctx); err != nil {
+		t.Fatalf("the refresh after the refusal: %v", err)
+	}
+	if got := windowRESTReads(fake)["acme/widgets#20"]; got != 0 {
+		t.Errorf("the retry read the fork's #20 %d times, want never: the row's url names %s#20", got, parentRepo)
+	}
+	if got := parentReads.Load(); got == 0 {
+		t.Errorf("the retry read %s#20 %d times, want it to keep the url's target", parentRepo, got)
+	}
+	if got := readHead(t, ctx, r.pool, forkRepo, 20); got.HeadSHA != before.HeadSHA || got.HeadRef != before.HeadRef {
+		t.Errorf("the row after the retry is on %s at %s, want %s at %s: no facts of the fork's own #20 are written",
+			got.HeadRef, got.HeadSHA, before.HeadRef, before.HeadSHA)
+	}
 }

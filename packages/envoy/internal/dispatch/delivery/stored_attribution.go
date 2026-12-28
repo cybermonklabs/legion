@@ -481,7 +481,7 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 	pr.IssueKey = ownerIssue
 	if headed {
 		pr.IssueKey = headIssue
-		candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, pr.URL, *pr.Attribution)
+		candidates, err := a.resolveAttributionCandidates(ctx, tx, pr.Repo, "", pr.URL, *pr.Attribution)
 		if err != nil {
 			return false, err
 		}

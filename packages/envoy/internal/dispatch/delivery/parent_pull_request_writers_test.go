@@ -1,0 +1,1400 @@
+package delivery
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+)
+
+const (
+	writerRenamed  = "acme/omp"
+	writerStranger = "stranger/widgets"
+	writerForkID   = int64(4242)
+	writerOtherID  = int64(9999)
+	writerBaseID   = int64(1111)
+	writerOmpIssue = "OMP-1"
+	writerStoredAt = "2026-12-01T00:00:00Z"
+	writerReadAt   = "2026-12-10T05:13:17Z"
+	writerLaterAt  = "2026-12-10T06:00:00Z"
+)
+
+type writerRig struct {
+	t      *testing.T
+	ctx    context.Context
+	pool   *store.Pool
+	fake   *fakeGitHub
+	client *githubapp.Client
+	issue  string
+
+	mu          sync.Mutex
+	pulls       map[string]writerPull
+	commitPulls map[string][]writerPull
+	commitReads map[string]*atomic.Int32
+	commitToken map[string][]int64
+}
+
+type writerPull struct {
+	repo     string
+	number   int
+	headRepo string
+	headID   int64
+	deleted  bool
+	headRef  string
+	title    string
+	body     string
+	commits  []string
+	state    string
+}
+
+func (p writerPull) key() string { return fmt.Sprintf("%s#%d", p.repo, p.number) }
+
+func (p writerPull) sha() string { return fmt.Sprintf("%040d", 4200000+p.number) }
+
+func (p writerPull) url() string {
+	return fmt.Sprintf("https://github.com/%s/pull/%d", p.repo, p.number)
+}
+
+func (p writerPull) json() map[string]any {
+	var head any
+	if !p.deleted {
+		repo := map[string]any{"full_name": p.headRepo}
+		if p.headID != 0 {
+			repo["id"] = p.headID
+		}
+		head = repo
+	}
+	state := p.state
+	if state == "" {
+		state = "open"
+	}
+	return map[string]any{
+		"number": p.number, "title": p.title, "body": p.body, "html_url": p.url(),
+		"state": state, "merged": false, "updated_at": writerReadAt,
+		"head": map[string]any{"ref": p.headRef, "sha": p.sha(), "repo": head},
+		"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": p.repo}},
+	}
+}
+
+func (p writerPull) envelope(withID bool) map[string]string {
+	payload := map[string]string{
+		"kind": "pr", "action": "edited", "repo": p.repo, "number": strconv.Itoa(p.number),
+		"title": p.title, "body": p.body, "head_ref": p.headRef, "head_repo": p.headRepo,
+		"head_sha": p.sha(), "base_ref": "main", "state": "open", "merged": "false", "url": p.url(),
+		"updated_at": writerReadAt,
+	}
+	if withID && p.headID != 0 {
+		payload["head_repo_id"] = strconv.FormatInt(p.headID, 10)
+	}
+	return payload
+}
+
+func newWriterRig(t *testing.T, installed bool) *writerRig {
+	t.Helper()
+	pool, ctx := deliveryTestPool(t)
+	r := &writerRig{
+		t: t, ctx: ctx, pool: pool, fake: newFakeGitHub(t), issue: seedHeadIssue(t, ctx, pool, 3),
+		pulls: map[string]writerPull{}, commitPulls: map[string][]writerPull{},
+		commitReads: map[string]*atomic.Int32{}, commitToken: map[string][]int64{},
+	}
+	seedProjectRepository(t, ctx, pool, "OMP", "Omp", writerRenamed)
+	if _, err := pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ($1, 'OMP', 1, $1, 'todo', '{"kind":"system","id":"test"}'::jsonb, $1) on conflict do nothing
+	`, writerOmpIssue); err != nil {
+		t.Fatalf("seed %s: %v", writerOmpIssue, err)
+	}
+	if !installed {
+		r.fake.answerInstallation(parentRepo, http.StatusNotFound)
+	}
+	for _, fork := range []string{forkRepo, writerRenamed, writerStranger} {
+		serveForkOf(t, r.fake, fork, parentRepo)
+	}
+	for _, repo := range []string{parentRepo, forkRepo, writerRenamed, writerStranger} {
+		r.fake.handle("GET /repos/"+repo+"/pulls/{number}", func(w http.ResponseWriter, req *http.Request) {
+			r.mu.Lock()
+			pull, served := r.pulls[repo+"#"+req.PathValue("number")]
+			r.mu.Unlock()
+			if !served {
+				w.WriteHeader(http.StatusNotFound)
+				fmt.Fprint(w, `{"message":"Not Found"}`)
+				return
+			}
+			mustEncode(t, w, pull.json())
+		})
+		r.fake.handle("GET /repos/"+repo+"/pulls/{number}/commits", func(w http.ResponseWriter, req *http.Request) {
+			key := repo + "#" + req.PathValue("number")
+			r.mu.Lock()
+			pull := r.pulls[key]
+			reads := r.commitReads[key]
+			if reads == nil {
+				reads = &atomic.Int32{}
+				r.commitReads[key] = reads
+			}
+			r.commitToken[key] = append(r.commitToken[key], installationIDFromToken(req))
+			r.mu.Unlock()
+			reads.Add(1)
+			commits := []any{}
+			messages := pull.commits
+			if len(messages) == 0 {
+				messages = []string{""}
+			}
+			for index, message := range messages {
+				sha := fmt.Sprintf("%032x%08x", pull.number, index+1)
+				if index == len(messages)-1 {
+					sha = pull.sha()
+				}
+				commits = append(commits, map[string]any{"sha": sha, "commit": map[string]any{"message": message}})
+			}
+			mustEncode(t, w, commits)
+		})
+		r.fake.handle("GET /repos/"+repo+"/commits/{sha}/pulls", func(w http.ResponseWriter, req *http.Request) {
+			r.mu.Lock()
+			pulls := r.commitPulls[repo+"@"+req.PathValue("sha")]
+			r.mu.Unlock()
+			answer := []any{}
+			for _, pull := range pulls {
+				answer = append(answer, pull.json())
+			}
+			mustEncode(t, w, answer)
+		})
+	}
+	r.client = r.fake.newTestClient()
+	return r
+}
+
+func (r *writerRig) serve(p writerPull) writerPull {
+	r.t.Helper()
+	if p.repo == "" {
+		p.repo = parentRepo
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pulls[p.key()] = p
+	r.commitPulls[p.repo+"@"+p.sha()] = []writerPull{p}
+	if p.headRepo != "" && p.headRepo != p.repo {
+		r.commitPulls[p.headRepo+"@"+p.sha()] = []writerPull{p}
+	}
+	return p
+}
+
+func (r *writerRig) commitsRead(p writerPull) int32 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if reads := r.commitReads[p.key()]; reads != nil {
+		return reads.Load()
+	}
+	return 0
+}
+
+type writerSeed struct {
+	headRepo   string
+	headRepoID int64
+	readVia    string
+	issue      string
+	missing    bool
+}
+
+func (r *writerRig) seed(p writerPull, seed writerSeed) {
+	r.t.Helper()
+	if seed.missing {
+		return
+	}
+	at, err := time.Parse(time.RFC3339, writerStoredAt)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var issue *string
+	source := string(sourceNone)
+	if seed.issue != "" {
+		issue, source = &seed.issue, string(sourceBranch)
+	}
+	if _, err := r.pool.Exec(r.ctx, `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+			attribution_complete, title, url, event_at, checked_at, facts_at, attribution_rule, read_via, head_repo, head_repo_id)
+		values ($1, $2, $3, $4, 'main', 'open', $5, $6, true, $7, $8, $9, $9, $9, $10, nullif($11, ''), nullif($12, ''), nullif($13::bigint, 0))
+	`, p.repo, p.number, p.sha(), p.headRef, issue, source, p.title, p.url(), at, AttributionRuleVersion,
+		seed.readVia, seed.headRepo, seed.headRepoID); err != nil {
+		r.t.Fatalf("seed (%s, %d): %v", p.repo, p.number, err)
+	}
+}
+
+type writerRow struct {
+	found      bool
+	issue      string
+	source     string
+	headRepo   string
+	headRepoID int64
+	readVia    string
+	complete   bool
+	read       bool
+}
+
+func (r *writerRig) row(repo string, number int) writerRow {
+	r.t.Helper()
+	var row writerRow
+	var issue, headRepo, readVia *string
+	var headRepoID *int64
+	var checkedAt *time.Time
+	err := r.pool.QueryRow(r.ctx, `
+		select issue_key, attribution_source, head_repo, head_repo_id, read_via, attribution_complete, checked_at
+		from pull_request_heads where repo = $1 and number = $2
+	`, repo, number).Scan(&issue, &row.source, &headRepo, &headRepoID, &readVia, &row.complete, &checkedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return writerRow{}
+	}
+	if err != nil {
+		r.t.Fatalf("read (%s, %d): %v", repo, number, err)
+	}
+	row.found, row.issue, row.read = true, creditedTo(issue), checkedAt != nil
+	if headRepo != nil {
+		row.headRepo = *headRepo
+	}
+	if headRepoID != nil {
+		row.headRepoID = *headRepoID
+	}
+	if readVia != nil {
+		row.readVia = *readVia
+	}
+	return row
+}
+
+type writerWant struct {
+	issue      string
+	headRepo   string
+	headRepoID int64
+	readVia    string
+	incomplete bool
+	commits    int32
+}
+
+func (r *writerRig) check(step string, p writerPull, want writerWant) {
+	r.t.Helper()
+	row := r.row(p.repo, p.number)
+	complete := !want.incomplete
+	if !row.found || row.issue != want.issue || row.headRepo != want.headRepo || row.headRepoID != want.headRepoID ||
+		row.readVia != want.readVia || row.complete != complete || row.read != complete {
+		r.t.Errorf("%s: (%s, %d) = %+v; want issue %q, head_repo %q, head_repo_id %d, read_via %q, complete and read %v",
+			step, p.repo, p.number, row, want.issue, want.headRepo, want.headRepoID, want.readVia, complete)
+	}
+	if reads := r.commitsRead(p); want.commits >= 0 && reads != want.commits {
+		r.t.Errorf("%s: %s's commits were read %d times, want %d", step, p.key(), reads, want.commits)
+	}
+}
+
+func (r *writerRig) refresh(p writerPull) error {
+	return NewAttributor().RefreshPullRequestHead(r.ctx, r.pool, r.client, events.NewBroker(), nil, p.repo, p.number, time.Now())
+}
+
+func (r *writerRig) event(p writerPull, withID bool) error {
+	intake := newIntake(tuningFor(r.t), nil, r.pool, nil, r.client, events.NewBroker(), nil, NewAttributor())
+	_, err := intake.recordPullRequestHead(r.ctx, p.envelope(withID), p.number)
+	return err
+}
+
+// eventThrough is the parent's event of p sent at updatedAt, attributed with client's GitHub.
+func (r *writerRig) eventThrough(client *githubapp.Client, p writerPull, withID bool, updatedAt string) error {
+	intake := newIntake(tuningFor(r.t), nil, r.pool, nil, client, events.NewBroker(), nil, NewAttributor())
+	envelope := p.envelope(withID)
+	envelope["updated_at"] = updatedAt
+	_, err := intake.recordPullRequestHead(r.ctx, envelope, p.number)
+	return err
+}
+
+func (r *writerRig) readThrough(p writerPull) error {
+	_, _, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, r.client, events.NewBroker(), p.headRepo, p.sha(), time.Now())
+	return err
+}
+
+func (r *writerRig) closeStep(p writerPull) error {
+	_, _, err := NewAttributor().FreshPullRequestHead(r.ctx, r.pool, r.client, events.NewBroker(), p.repo, p.number, time.Now())
+	return err
+}
+
+func (r *writerRig) windowRead(p writerPull) error {
+	_, err := NewAttributor().freshPullRequestHead(r.ctx, clock.Real(), r.pool, r.client, events.NewBroker(), nil,
+		p.repo, p.number, time.Now(), headReadMode{ownPullRequest: true})
+	return err
+}
+
+type parentWriter struct {
+	name  string
+	event bool
+	write func(r *writerRig, p writerPull) error
+}
+
+var githubReadWriters = []parentWriter{
+	{name: "the refresh", write: (*writerRig).refresh},
+	{name: "the close step", write: (*writerRig).closeStep},
+	{name: "the merge window read", write: (*writerRig).windowRead},
+}
+
+var eventWriter = parentWriter{name: "the parent's event", event: true, write: func(r *writerRig, p writerPull) error { return r.event(p, true) }}
+
+var readThroughWriter = parentWriter{name: "a read-through of the head's commit", write: (*writerRig).readThrough}
+
+// TestEveryWriterOfAParentPullRequestHoldsItsCreditToTheHeadRepository runs rows A1, A9, A14, A22,
+// A24, A25, A26 and A27 of the tables through every writer that can meet each, with the App
+// installed on the parent and not. The parent's event of a fork's head whose commits could decide
+// its issue, and whose head holds no stored commit keys, reads no commit (rows A14, A22 and A25,
+// as main's event of a fork's head read none): it keeps the row's issue, incomplete and unread,
+// for the reconcile's read.
+// Mutant: M-EventReadsForkCommits, M-EventIgnoresStoredOnly.
+func TestEveryWriterOfAParentPullRequestHoldsItsCreditToTheHeadRepository(t *testing.T) {
+	t.Parallel()
+	type row struct {
+		row     string
+		pull    writerPull
+		seed    writerSeed
+		writers []parentWriter
+		want    writerWant
+	}
+	for _, installed := range []bool{true, false} {
+		t.Run(fmt.Sprintf("installed %v", installed), func(t *testing.T) {
+			t.Parallel()
+			r := newWriterRig(t, installed)
+			number := 100
+			next := func() int { number++; return number }
+			readVia := ""
+			if !installed {
+				readVia = forkRepo
+			}
+			var rows []row
+			forkWriters := append([]parentWriter{readThroughWriter}, githubReadWriters...)
+			if installed {
+				forkWriters = append(forkWriters, eventWriter)
+			}
+			deletedWriters := githubReadWriters
+			if installed {
+				deletedWriters = append(append([]parentWriter(nil), githubReadWriters...), eventWriter)
+			}
+			for _, w := range forkWriters {
+				rows = append(rows, row{"A1", writerPull{number: next(), headRepo: forkRepo, headID: writerForkID, headRef: "legion/" + r.issue, title: "Fix the popup"},
+					writerSeed{headRepo: forkRepo, headRepoID: writerForkID, readVia: readVia, issue: r.issue}, []parentWriter{w},
+					writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, readVia: readVia, commits: 0}})
+			}
+			if installed {
+				for _, w := range append([]parentWriter{readThroughWriter, eventWriter}, githubReadWriters...) {
+					rows = append(rows, row{"A9 stranger/widgets with its own id", writerPull{number: next(), headRepo: writerStranger, headID: 5151, headRef: "fix", title: "Fix " + r.issue,
+						commits: []string{"Dispatch: " + r.issue}}, writerSeed{missing: true}, []parentWriter{w},
+						writerWant{headRepo: writerStranger, headRepoID: 5151, commits: 0}})
+				}
+				rows = append(rows, row{"A14 older listener, names nothing", writerPull{number: next(), headRepo: forkRepo, headID: writerForkID, headRef: "popup-fix", title: "Fix " + r.issue},
+					writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue},
+					[]parentWriter{{name: "an older listener's event", event: true, write: func(r *writerRig, p writerPull) error { return r.event(p, false) }}},
+					writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, incomplete: true, commits: 0}})
+			}
+			for _, w := range deletedWriters {
+				a22 := writerWant{headRepo: forkRepo, headRepoID: writerForkID, readVia: readVia, commits: -1}
+				a25 := writerWant{headRepo: forkRepo, readVia: readVia, commits: -1}
+				if w.event {
+					a22 = writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, incomplete: true, commits: 0}
+					a25 = writerWant{issue: r.issue, headRepo: forkRepo, incomplete: true, commits: 0}
+				}
+				rows = append(rows,
+					row{"A22 deleted fork, names nothing", writerPull{number: next(), deleted: true, headRef: "popup-fix", title: "Fix " + r.issue},
+						writerSeed{headRepo: forkRepo, headRepoID: writerForkID, readVia: readVia, issue: r.issue}, []parentWriter{w}, a22},
+					row{"A24 deleted fork, stored head_repo", writerPull{number: next(), deleted: true, headRef: "legion/" + r.issue, title: "Fix the popup"},
+						writerSeed{headRepo: forkRepo, readVia: readVia}, []parentWriter{w},
+						writerWant{issue: r.issue, headRepo: forkRepo, readVia: readVia, commits: 0}},
+					row{"A25 deleted fork, stored head_repo, control", writerPull{number: next(), deleted: true, headRef: "popup-fix", title: "Fix " + r.issue},
+						writerSeed{headRepo: forkRepo, readVia: readVia, issue: r.issue}, []parentWriter{w}, a25})
+			}
+			if installed {
+				for _, w := range githubReadWriters {
+					rows = append(rows, row{"A26 deleted fork, none stored, null-row title", writerPull{number: next(), deleted: true, headRef: "popup-fix", title: "Fix " + r.issue},
+						writerSeed{issue: r.issue}, []parentWriter{w}, writerWant{commits: 0}})
+				}
+				rows = append(rows, row{"A27 deleted fork, event, none stored, null-row title", writerPull{number: next(), deleted: true, headRef: "popup-fix", title: "Fix " + r.issue},
+					writerSeed{issue: r.issue}, []parentWriter{eventWriter}, writerWant{issue: r.issue, incomplete: true, commits: 0}})
+			}
+			for _, tc := range rows {
+				p := r.serve(tc.pull)
+				r.seed(p, tc.seed)
+				for _, w := range tc.writers {
+					if err := w.write(r, p); err != nil {
+						t.Fatalf("%s, %s: %v", tc.row, w.name, err)
+					}
+					want := tc.want
+					if w.event {
+						want.readVia = ""
+					}
+					r.check(tc.row+", "+w.name, p, want)
+				}
+			}
+		})
+	}
+}
+
+// TestAForkPullRequestThatStopsNamingItsIssueCreditsNobody is row A2: the kept issue counts only
+// while the pull request still names it.
+func TestAForkPullRequestThatStopsNamingItsIssueCreditsNobody(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := r.serve(writerPull{number: 201, headRepo: forkRepo, headID: writerForkID, headRef: "popup-fix", title: "Fix " + r.issue,
+		commits: []string{"Tidy the popup"}})
+	r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue})
+	if err := r.refresh(p); err != nil {
+		t.Fatal(err)
+	}
+	r.check("A2", p, writerWant{headRepo: forkRepo, headRepoID: writerForkID, commits: 1})
+}
+
+func renamedFork(r *writerRig, number int, headRef string, commits ...string) writerPull {
+	r.t.Helper()
+	p := r.serve(writerPull{number: number, headRepo: writerRenamed, headID: writerForkID, headRef: headRef, title: "Fix the popup", commits: commits})
+	r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue})
+	return p
+}
+
+func TestARenamedForkNamedByItsBranchKeepsItsIssue(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := renamedFork(r, 202, "legion/"+r.issue)
+	for _, step := range []string{"A3 first read", "A3 second read"} {
+		if err := r.refresh(p); err != nil {
+			t.Fatal(err)
+		}
+		r.check(step, p, writerWant{issue: r.issue, headRepo: writerRenamed, headRepoID: writerForkID, commits: 0})
+	}
+}
+
+func TestARenamedForkNamedByACommitMentionKeepsItsIssue(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := renamedFork(r, 203, "popup-fix", "Tidy the popup for "+r.issue)
+	if err := r.refresh(p); err != nil {
+		t.Fatal(err)
+	}
+	r.check("A3 by a commit mention", p, writerWant{issue: r.issue, headRepo: writerRenamed, headRepoID: writerForkID, commits: 1})
+}
+
+func TestEveryWriterOfAParentPullRequestKeepsItsCreditByRepositoryId(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	t.Run("branch no longer names the issue", func(t *testing.T) {
+		p := renamedFork(r, 204, "popup-fix", "Tidy the popup")
+		if err := r.refresh(p); err != nil {
+			t.Fatal(err)
+		}
+		r.check("A4", p, writerWant{headRepo: writerRenamed, headRepoID: writerForkID, commits: 1})
+	})
+	t.Run("row before the column", func(t *testing.T) {
+		for _, seed := range []writerSeed{{headRepo: forkRepo, issue: r.issue}, {issue: r.issue}} {
+			p := r.serve(writerPull{number: 205 + len(seed.headRepo), headRepo: forkRepo, headID: writerForkID, headRef: "legion/" + r.issue, title: "Fix the popup"})
+			r.seed(p, seed)
+			for _, w := range append([]parentWriter{eventWriter}, githubReadWriters...) {
+				if err := w.write(r, p); err != nil {
+					t.Fatal(err)
+				}
+				r.check("A8, "+w.name+", stored "+seed.headRepo, p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, commits: 0})
+			}
+		}
+	})
+}
+
+func (r *writerRig) overtake(p writerPull, change func(tx pgx.Tx), write func(*writerRig, writerPull) error) {
+	r.t.Helper()
+	tx, err := r.pool.BeginTx(r.ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(r.ctx))
+	if err := LockPullRequestHead(r.ctx, tx, p.repo, p.number); err != nil {
+		r.t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- write(r, p) }()
+	storetest.WaitForLockWaiters(r.t, tx, 1)
+	change(tx)
+	if err := tx.Commit(r.ctx); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		r.t.Fatalf("the overtaken write: %v", err)
+	}
+}
+
+func setLocked(r *writerRig, p writerPull, headRepo string, headRepoID int64, issue string) func(pgx.Tx) {
+	return func(tx pgx.Tx) {
+		if _, err := tx.Exec(r.ctx, `
+			update pull_request_heads set head_repo = nullif($3, ''), head_repo_id = nullif($4::bigint, 0), issue_key = nullif($5, '')
+			where repo = $1 and number = $2`, p.repo, p.number, headRepo, headRepoID, issue); err != nil {
+			r.t.Fatalf("change the locked row of %s: %v", p.key(), err)
+		}
+	}
+}
+
+// TestAWriteWhoseStoredIdChangedUnderTheLockIsOvertaken holds "The recheck" of the tables: a write
+// whose stored name, id or issue changed under the row lock stands where the second call on the
+// locked row agrees, and is overtaken where it does not (rows A5a to A34b).
+func TestAWriteWhoseStoredIdChangedUnderTheLockIsOvertaken(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	refresh := (*writerRig).refresh
+	event := func(r *writerRig, p writerPull) error { return r.event(p, false) }
+	overtaken := func(locked writerSeed) writerWant {
+		return writerWant{issue: locked.issue, headRepo: locked.headRepo, headRepoID: locked.headRepoID, incomplete: true, commits: -1}
+	}
+	moved := seedHeadIssue(r.t, r.ctx, r.pool, 5)
+	for index, tc := range []struct {
+		name   string
+		pull   writerPull
+		seed   writerSeed
+		locked writerSeed
+		write  func(*writerRig, writerPull) error
+		want   writerWant
+	}{
+		{"two reads credit I to a row with an id and no issue (A5a)", writerPull{headRepo: forkRepo, headID: writerForkID, headRef: "legion/" + r.issue},
+			writerSeed{headRepo: forkRepo, headRepoID: writerForkID}, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, refresh,
+			writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, commits: -1}},
+		{"another id under the lock (A5b)", writerPull{headRepo: forkRepo, headID: writerForkID, headRef: "legion/" + r.issue},
+			writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, writerSeed{headRepo: forkRepo, headRepoID: writerOtherID, issue: moved}, refresh,
+			overtaken(writerSeed{headRepo: forkRepo, headRepoID: writerOtherID, issue: moved})},
+		{"the fork's own id under the lock (A7)", writerPull{headRepo: forkRepo, headID: writerForkID, headRef: "legion/" + r.issue},
+			writerSeed{headRepo: forkRepo, headRepoID: writerOtherID}, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: moved}, refresh,
+			overtaken(writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: moved})},
+		{"another id fills a row with none (A12b)", writerPull{headRepo: forkRepo, headID: writerForkID, headRef: "legion/" + r.issue},
+			writerSeed{headRepo: forkRepo}, writerSeed{headRepo: forkRepo, headRepoID: writerOtherID}, refresh,
+			overtaken(writerSeed{headRepo: forkRepo, headRepoID: writerOtherID})},
+		{"no commits read and the locked row keeps an issue (A12b)", writerPull{headRepo: writerStranger, headID: 5151, headRef: "fix"},
+			writerSeed{headRepo: writerStranger}, writerSeed{headRepo: writerStranger, headRepoID: 5151, issue: r.issue}, refresh,
+			overtaken(writerSeed{headRepo: writerStranger, headRepoID: 5151, issue: r.issue})},
+		{"agrees (A15a)", writerPull{headRepo: forkRepo, headRef: "legion/" + r.issue},
+			writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: moved}, event,
+			writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, commits: -1}},
+		{"a renamed locked row (A15b)", writerPull{headRepo: forkRepo, headRef: "legion/" + r.issue},
+			writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, writerSeed{headRepo: writerRenamed, headRepoID: writerForkID, issue: moved}, event,
+			overtaken(writerSeed{headRepo: writerRenamed, headRepoID: writerForkID, issue: moved})},
+		{"no id, agrees (A19a)", writerPull{headRepo: forkRepo, headRef: "legion/" + r.issue},
+			writerSeed{}, writerSeed{headRepo: forkRepo, headRepoID: writerForkID}, event,
+			writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, commits: -1}},
+		{"no id, another name (A19b)", writerPull{headRepo: forkRepo, headRef: "legion/" + r.issue},
+			writerSeed{}, writerSeed{headRepo: writerRenamed, issue: moved}, event,
+			overtaken(writerSeed{headRepo: writerRenamed, issue: moved})},
+		{"deleted fork, agrees (A23a)", writerPull{deleted: true, headRef: "legion/" + r.issue},
+			writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: moved}, refresh,
+			writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, commits: -1}},
+		{"deleted fork, none locked (A23b)", writerPull{deleted: true, headRef: "legion/" + r.issue},
+			writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, writerSeed{issue: moved}, refresh,
+			overtaken(writerSeed{issue: moved})},
+		{"deleted fork, no id, agrees (A34a)", writerPull{deleted: true, headRef: "legion/" + r.issue},
+			writerSeed{headRepo: forkRepo}, writerSeed{headRepo: forkRepo, headRepoID: writerForkID}, refresh,
+			writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, commits: -1}},
+		{"deleted fork, no id (A34b)", writerPull{deleted: true, headRef: "legion/" + r.issue},
+			writerSeed{headRepo: forkRepo}, writerSeed{issue: moved}, refresh,
+			overtaken(writerSeed{issue: moved})},
+		{"base head stands (A33)", writerPull{repo: forkRepo, headRepo: forkRepo, headID: writerBaseID, headRef: "legion/" + r.issue},
+			writerSeed{headRepo: forkRepo, headRepoID: writerBaseID, issue: r.issue}, writerSeed{headRepo: forkRepo, headRepoID: 5555, issue: r.issue}, refresh,
+			writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerBaseID, commits: -1}},
+	} {
+		tc.pull.number, tc.pull.title = 300+index, "Fix the popup"
+		p := r.serve(tc.pull)
+		r.seed(p, tc.seed)
+		r.overtake(p, setLocked(r, p, tc.locked.headRepo, tc.locked.headRepoID, tc.locked.issue), tc.write)
+		r.check(tc.name, p, tc.want)
+	}
+}
+
+// TestAnotherRepositoryUnderTheForksOldNameGetsNoCredit is row A6: a payload whose head repository
+// id differs from the stored one is another repository, credited nobody, with no commit read, and
+// the stored name and id stay.
+func TestAnotherRepositoryUnderTheForksOldNameGetsNoCredit(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := r.serve(writerPull{number: 401, headRepo: forkRepo, headID: writerForkID, headRef: "legion/" + r.issue, title: "Fix the popup",
+		commits: []string{"Dispatch: " + r.issue}})
+	r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: writerOtherID, issue: r.issue})
+	for _, step := range []string{"A6 first read", "A6 second read with the same id"} {
+		if err := r.refresh(p); err != nil {
+			t.Fatal(err)
+		}
+		r.check(step, p, writerWant{headRepo: forkRepo, headRepoID: writerOtherID, commits: 0})
+	}
+}
+
+func TestAForkRenamedBeforeItsRowHeldAnIdIsJudgedByItsNewName(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := r.serve(writerPull{number: 402, headRepo: writerRenamed, headID: writerForkID, headRef: "legion/" + writerOmpIssue, title: "Fix the popup"})
+	r.seed(p, writerSeed{headRepo: forkRepo, issue: r.issue})
+	if err := r.refresh(p); err != nil {
+		t.Fatal(err)
+	}
+	r.check("A10", p, writerWant{issue: writerOmpIssue, headRepo: writerRenamed, headRepoID: writerForkID, commits: 0})
+}
+
+func TestAForkRenamedBeforeItsRowHeldAnIdLosesItsCredit(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := r.serve(writerPull{number: 403, headRepo: writerRenamed, headID: writerForkID, headRef: "legion/" + r.issue, title: "Fix the popup"})
+	r.seed(p, writerSeed{headRepo: forkRepo, issue: r.issue})
+	for _, step := range []string{"A11 first read", "A11 second read"} {
+		if err := r.refresh(p); err != nil {
+			t.Fatal(err)
+		}
+		r.check(step, p, writerWant{headRepo: writerRenamed, headRepoID: writerForkID, commits: -1})
+	}
+}
+
+// TestTheTwoReadThroughsOfOneParentPullRequestLayTheSameRowInEitherOrder is row A12a: a results read
+// that reads the parent's pull request through the fork's commit and through the parent's lays one
+// row under the parent in either order, for the writer and for the read-only caller.
+func TestTheTwoReadThroughsOfOneParentPullRequestLayTheSameRowInEitherOrder(t *testing.T) {
+	t.Parallel()
+	for _, order := range [][]string{{forkRepo, parentRepo}, {parentRepo, forkRepo}} {
+		t.Run(fmt.Sprint(order), func(t *testing.T) {
+			t.Parallel()
+			r := newWriterRig(t, true)
+			p := r.serve(writerPull{number: 404, headRepo: forkRepo, headID: writerForkID, headRef: "legion/" + r.issue, title: "Fix the popup"})
+			for _, asked := range order {
+				pulls, err := NewAttributor().ReadCommitPulls(r.ctx, r.pool, r.client, nil, asked, p.sha(), time.Now())
+				if err != nil || len(pulls.Heads) != 1 {
+					t.Fatalf("the read-only read via %s answered %+v, %v; want one head", asked, pulls.Heads, err)
+				}
+				head := pulls.Heads[0]
+				if head.Repo != parentRepo || head.HeadRepo != forkRepo || head.HeadRepoID != writerForkID || creditedTo(head.IssueKey) != r.issue || head.ReadVia != "" {
+					t.Errorf("the read-only read via %s lays %+v, want (%s, 404) with head %s (id %d), %s, no read_via",
+						asked, head, parentRepo, forkRepo, writerForkID, r.issue)
+				}
+			}
+			if r.row(parentRepo, 404).found {
+				t.Fatal("the read-only reads wrote a row")
+			}
+			for _, asked := range order {
+				if _, _, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, r.client, events.NewBroker(), asked, p.sha(), time.Now()); err != nil {
+					t.Fatalf("the writer's read via %s: %v", asked, err)
+				}
+				r.check("A12a, the writer via "+asked, p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, commits: -1})
+			}
+			if r.row(forkRepo, 404).found {
+				t.Fatalf("a row is stored under the fork, want the parent's alone")
+			}
+		})
+	}
+}
+
+func TestAnOlderListenerAfterARenameKeepsTheIssue(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := r.serve(writerPull{number: 405, headRepo: writerRenamed, headID: writerForkID, headRef: "legion/" + r.issue, title: "Fix the popup"})
+	r.seed(p, writerSeed{headRepo: writerRenamed, headRepoID: writerForkID, issue: r.issue})
+	if err := r.event(p, false); err != nil {
+		t.Fatal(err)
+	}
+	r.check("A13", p, writerWant{issue: r.issue, headRepo: writerRenamed, headRepoID: writerForkID, commits: 0})
+	if err := r.refresh(p); err != nil {
+		t.Fatal(err)
+	}
+	r.check("A13, the second read", p, writerWant{issue: r.issue, headRepo: writerRenamed, headRepoID: writerForkID, commits: 0})
+}
+
+func TestANameChangeWithNoIdChangesNothing(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := r.serve(writerPull{number: 406, headRepo: writerRenamed, headID: writerForkID, headRef: "legion/" + r.issue, title: "Fix the popup"})
+	r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue})
+	if err := r.event(p, false); err != nil {
+		t.Fatal(err)
+	}
+	r.check("A16", p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, incomplete: true, commits: 0})
+	if err := r.refresh(p); err != nil {
+		t.Fatal(err)
+	}
+	r.check("A16, then the refresh with the id (A3)", p, writerWant{issue: r.issue, headRepo: writerRenamed, headRepoID: writerForkID, commits: 0})
+}
+
+// TestAParentsOwnEventCreditsTheIssueItsHeadsCommitsName holds rows A17 and A18: the parent's own
+// event, in an envelope with no head_repo_id, credits the issue its head's commits name by the
+// fork's head and not by its title (F2), from the commit keys the read of the parent's pull
+// request stored with the parent's token, and reads no commit list of its own.
+func TestAParentsOwnEventCreditsTheIssueItsHeadsCommitsName(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	t.Run("envelope with no head_repo_id", func(t *testing.T) {
+		p := r.serve(writerPull{number: 407, headRepo: forkRepo, headRef: "popup-fix", title: "Fix the popup", commits: []string{"Draw it\n\nDispatch: " + r.issue}})
+		if err := r.refresh(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.eventThrough(r.client, p, false, writerLaterAt); err != nil {
+			t.Fatal(err)
+		}
+		r.check("A17", p, writerWant{issue: r.issue, headRepo: forkRepo, commits: 1})
+	})
+	t.Run("control", func(t *testing.T) {
+		p := r.serve(writerPull{number: 408, headRepo: forkRepo, headRef: "popup-fix", title: "Fix " + r.issue, commits: []string{"Draw it"}})
+		if err := r.refresh(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.eventThrough(r.client, p, false, writerLaterAt); err != nil {
+			t.Fatal(err)
+		}
+		r.check("A18", p, writerWant{headRepo: forkRepo, commits: 1})
+	})
+}
+
+func TestANameChangeWithNoIdOnARowWithNoIdChangesNothing(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := r.serve(writerPull{number: 409, headRepo: writerRenamed, headID: writerForkID, headRef: "legion/" + r.issue, title: "Fix the popup"})
+	r.seed(p, writerSeed{headRepo: forkRepo, issue: r.issue})
+	if err := r.event(p, false); err != nil {
+		t.Fatal(err)
+	}
+	r.check("A20", p, writerWant{issue: r.issue, headRepo: forkRepo, incomplete: true, commits: 0})
+	if err := r.refresh(p); err != nil {
+		t.Fatal(err)
+	}
+	r.check("A20, then a refresh with an id (A11)", p, writerWant{headRepo: writerRenamed, headRepoID: writerForkID, commits: -1})
+}
+
+func TestARenamedThenDeletedForkKeepsTheIssue(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := r.serve(writerPull{number: 410, deleted: true, headRef: "legion/" + r.issue, title: "Fix the popup"})
+	r.seed(p, writerSeed{headRepo: writerRenamed, headRepoID: writerForkID, issue: r.issue})
+	for _, step := range []string{"A21 first read", "A21 second read"} {
+		if err := r.refresh(p); err != nil {
+			t.Fatal(err)
+		}
+		r.check(step, p, writerWant{issue: r.issue, headRepo: writerRenamed, headRepoID: writerForkID, commits: 0})
+	}
+}
+
+// TestARepositorysOwnPullRequestKeepsNoIssueThatMoved holds rows A28 and A29: the fork's own pull
+// request, a base head, is judged by today's rule and never keeps an issue that moved away.
+func TestARepositorysOwnPullRequestKeepsNoIssueThatMoved(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := r.serve(writerPull{repo: forkRepo, number: 411, headRepo: forkRepo, headID: writerBaseID, headRef: "legion/" + r.issue, title: "Fix the popup"})
+	r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: writerBaseID})
+	if err := r.refresh(p); err != nil {
+		t.Fatal(err)
+	}
+	r.check("A28", p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerBaseID, commits: 0})
+	if _, err := r.pool.Exec(r.ctx, `update projects set default_repo = 'acme/elsewhere' where key = (select project_key from issues where key = $1)`,
+		r.issue); err != nil {
+		t.Fatalf("move %s's project to another repository: %v", r.issue, err)
+	}
+	if err := r.refresh(p); err != nil {
+		t.Fatal(err)
+	}
+	r.check("A29, after the issue moved", p, writerWant{headRepo: forkRepo, headRepoID: writerBaseID, commits: -1})
+}
+
+func TestARepositorysOwnPullRequestWithAnotherIdIsJudgedAsToday(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := r.serve(writerPull{repo: forkRepo, number: 412, headRepo: forkRepo, headID: writerBaseID, headRef: "legion/" + r.issue, title: "Fix the popup"})
+	r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: 2222})
+	if err := r.refresh(p); err != nil {
+		t.Fatal(err)
+	}
+	r.check("A30", p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerBaseID, commits: 0})
+}
+
+func TestAWriteNamingTheStoredNameWithNoIdKeepsTheId(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := r.serve(writerPull{repo: forkRepo, number: 413, headRepo: forkRepo, headID: writerBaseID, headRef: "legion/" + r.issue, title: "Fix the popup"})
+	r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: writerBaseID})
+	if err := r.event(p, false); err != nil {
+		t.Fatal(err)
+	}
+	r.check("A31", p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerBaseID, commits: 0})
+}
+
+// TestAForkOfAProjectsRepositoryIsReadForItsCommits is the no-issue guard's control: a fork whose
+// name issues resolve to has its commits read and is credited by a trailer. The parent's event of
+// such a head, whose head and base hold no stored commit keys, sends GitHub no request, as main's
+// event of a fork's head read none: it writes the row incomplete and unread, and the reconcile's
+// pass then reads the commits and credits the trailer. A later event of the same head is credited
+// from the keys that read stored, again with no request.
+// Mutant: M-EventReadsForkCommits, M-EventIgnoresStoredOnly.
+func TestAForkOfAProjectsRepositoryIsReadForItsCommits(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	var requests atomic.Int64
+	client := newAppClient(t, githubtest.Spec{Record: func(*http.Request) { requests.Add(1) }, Handle: r.fake.mux.ServeHTTP})
+	p := r.serve(writerPull{number: 414, headRepo: forkRepo, headID: writerForkID, headRef: "fix", title: "Fix the popup",
+		commits: []string{"Draw it\n\nDispatch: " + r.issue}})
+	if err := r.eventThrough(client, p, true, writerReadAt); err != nil {
+		t.Fatal(err)
+	}
+	if sent := requests.Load(); sent != 0 {
+		t.Errorf("the parent's event of a fork's head with no stored commit keys sent %d GitHub requests, want none: an event decides from stored commit keys alone", sent)
+	}
+	r.check("the cold event", p, writerWant{headRepo: forkRepo, headRepoID: writerForkID, incomplete: true, commits: 0})
+	if err := NewReconcile(r.pool, client, events.NewBroker(), NewAttributor()).reconcilePullRequestHeads(r.ctx, time.Now()); err != nil {
+		t.Fatalf("the reconcile's head pass: %v", err)
+	}
+	read := requests.Load()
+	if read == 0 {
+		t.Fatal("control: GitHub was sent no request at all, so nothing read the commits the trailer is in")
+	}
+	r.check("the guard's control, after the reconcile's pass", p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, commits: 1})
+	if err := r.eventThrough(client, p, true, writerLaterAt); err != nil {
+		t.Fatal(err)
+	}
+	if sent := requests.Load() - read; sent != 0 {
+		t.Errorf("a later event of the head the reconcile read sent %d GitHub requests, want none: the read stored its commit keys", sent)
+	}
+	r.check("a later event of the same head", p, writerWant{issue: r.issue, headRepo: forkRepo, headRepoID: writerForkID, commits: 1})
+}
+
+func (r *writerRig) storedPassRow(p writerPull, attributionHeadRepo *string, seed writerSeed, deliveryIssue *string) {
+	r.t.Helper()
+	r.seed(p, seed)
+	if !seed.missing {
+		if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set state = 'merged', merged_at = $3 where repo = $1 and number = $2`,
+			p.repo, p.number, time.Now().Add(-time.Hour)); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	at := time.Now().Add(-time.Hour)
+	inputs := attributionInputsFrom(attributionFacts{Repo: p.repo, URL: p.url(), Title: p.title, Body: p.body, HeadRef: p.headRef, CommitMessages: p.commits})
+	inputs.HeadRepo = attributionHeadRepo
+	if err := UpsertPullRequest(r.ctx, r.pool, DeliveryPullRequest{
+		Repo: p.repo, Number: p.number, Title: p.title, URL: p.url(), Author: "octocat", CreatedAt: &at, MergedAt: &at,
+		IssueKey: deliveryIssue, Attribution: &inputs,
+	}); err != nil {
+		r.t.Fatalf("store the delivery row of %s: %v", p.key(), err)
+	}
+}
+
+func (r *writerRig) storedPass() {
+	r.t.Helper()
+	if _, err := NewAttributor().AttributePullRequests(r.ctx, r.pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+		r.t.Fatalf("the stored pass: %v", err)
+	}
+}
+
+func (r *writerRig) storedCredits(step string, p writerPull, wantHead, wantDelivery string) {
+	r.t.Helper()
+	head := r.row(p.repo, p.number).issue
+	delivery := storedIssueKey(r.t, r.ctx, r.pool, p.repo, p.number)
+	if delivery == "none" {
+		delivery = ""
+	}
+	if head != wantHead || delivery != wantDelivery {
+		r.t.Errorf("%s: after the stored pass %s's head row credits %q and its delivery row %q, want %q and %q",
+			step, p.key(), head, delivery, wantHead, wantDelivery)
+	}
+}
+
+// TestTheStoredPassJudgesAParentPullRequestByItsHeadRepository holds rows S1 to S4: the stored pass
+// judges a parent's merged pull request by its head repository, and keeps the head row's issue where
+// the head row holds the fork's id.
+func TestTheStoredPassJudgesAParentPullRequestByItsHeadRepository(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	cases := []struct {
+		row          string
+		pull         writerPull
+		seed         writerSeed
+		want         string
+		wantReason   bool
+		deliveryWant string
+	}{
+		{"S1", writerPull{number: 501, headRef: "legion/" + r.issue}, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, r.issue, false, r.issue},
+		{"S2 control", writerPull{number: 502, headRef: "popup-fix", title: "Fix " + r.issue}, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, "", true, ""},
+		{"S3 no id", writerPull{number: 503, headRef: "legion/" + r.issue}, writerSeed{headRepo: forkRepo}, r.issue, true, r.issue},
+		{"S4 no id, control", writerPull{number: 504, headRef: "popup-fix", title: "Fix " + r.issue}, writerSeed{headRepo: forkRepo, issue: r.issue}, "", true, ""},
+	}
+	for index := range cases {
+		cases[index].pull.repo = parentRepo
+		r.storedPassRow(cases[index].pull, new(forkRepo), cases[index].seed, nil)
+	}
+	r.storedPass()
+	for _, tc := range cases {
+		r.storedCredits(tc.row, tc.pull, tc.want, tc.deliveryWant)
+	}
+	for _, event := range attributionEvents(t, r.ctx, r.pool, r.issue) {
+		if event.Payload.Number == 503 && event.Payload.Reason == "" {
+			t.Errorf("S3: the move of #503 names no reason")
+		}
+	}
+	for _, event := range attributionEvents(t, r.ctx, r.pool, r.issue) {
+		if event.Payload.Number == 502 && !strings.Contains(event.Payload.Reason, forkRepo) {
+			t.Errorf("S2: the move of #502 gives the reason %q, want one that names the held fork %s", event.Payload.Reason, forkRepo)
+		}
+	}
+}
+
+// TestTheStoredPassMovesNothingForAnUnknownHeadRepository is row S5: a delivery row naming another
+// head repository than its head row, with no id to tell a rename, moves nothing on the head row; the
+// delivery row follows the head row's issue.
+func TestTheStoredPassMovesNothingForAnUnknownHeadRepository(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := writerPull{repo: parentRepo, number: 505, headRef: "popup-fix", title: "Fix the popup"}
+	r.storedPassRow(p, new(writerRenamed), writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, nil)
+	moves := len(attributionEvents(t, r.ctx, r.pool, r.issue))
+	r.storedPass()
+	r.storedCredits("S5", p, r.issue, r.issue)
+	if after := len(attributionEvents(t, r.ctx, r.pool, r.issue)); after != moves {
+		t.Errorf("S5: the stored pass appended %d moves, want none", after-moves)
+	}
+	var stale bool
+	if err := r.pool.QueryRow(r.ctx, `select attribution_inputs_stale from delivery_pull_requests where repo = $1 and number = $2`,
+		p.repo, p.number).Scan(&stale); err != nil || stale {
+		t.Errorf("S5: the delivery row's inputs are stale %v (%v), want not stale", stale, err)
+	}
+}
+
+func TestTheStoredPassOfADeletedForkHoldsTheStoredHead(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	cases := []struct {
+		row  string
+		pull writerPull
+		seed writerSeed
+		want string
+	}{
+		{"S6", writerPull{number: 506, headRef: "legion/" + r.issue}, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, r.issue},
+		{"S6 control", writerPull{number: 507, headRef: "popup-fix"}, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, ""},
+		{"S7", writerPull{number: 508, headRef: "legion/" + r.issue}, writerSeed{headRepo: forkRepo}, r.issue},
+		{"S7 control", writerPull{number: 509, headRef: "popup-fix"}, writerSeed{headRepo: forkRepo, issue: r.issue}, ""},
+		{"nothing recorded (S8)", writerPull{number: 510, headRef: "legion/" + r.issue}, writerSeed{issue: r.issue}, ""},
+	}
+	for index := range cases {
+		cases[index].pull.repo = parentRepo
+		r.storedPassRow(cases[index].pull, new(""), cases[index].seed, nil)
+	}
+	r.storedPass()
+	for _, tc := range cases {
+		r.storedCredits(tc.row, tc.pull, tc.want, tc.want)
+	}
+}
+
+// TestTheStoredPassReadsAGoneForkRowByItsHeadRow is row S11: a delivery row that names its own
+// repository, as goneHeadRepository of the release before stored it, beside a head row that records
+// a fork, is judged by the head row's fork.
+func TestTheStoredPassReadsAGoneForkRowByItsHeadRow(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	withID := writerPull{repo: parentRepo, number: 511, headRef: "legion/" + r.issue}
+	noID := writerPull{repo: parentRepo, number: 512, headRef: "legion/" + r.issue}
+	control := writerPull{repo: parentRepo, number: 513, headRef: "popup-fix"}
+	r.storedPassRow(withID, new(parentRepo), writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, nil)
+	r.storedPassRow(noID, new(parentRepo), writerSeed{headRepo: forkRepo}, nil)
+	r.storedPassRow(control, new(parentRepo), writerSeed{headRepo: forkRepo, issue: r.issue}, nil)
+	r.storedPass()
+	r.storedCredits("S11, the head row holds the id", withID, r.issue, r.issue)
+	r.storedCredits("S11, no id", noID, r.issue, r.issue)
+	r.storedCredits("S11, control", control, "", "")
+}
+
+// TestTheGoneHeadRepositoryIsTheHeadRowsHeadRepository is red-team finding 2: where GitHub answers a
+// pull request gone, the delivery row's head repository is the head row's recorded fork, not the
+// row's own repository. Controls: a head row with nothing recorded keeps today's answer, and a head
+// row that credits nobody stores none, as main's gone read does (TestAGoneRowStoredBeforeTheMigrationIsReadOnce).
+func TestTheGoneHeadRepositoryIsTheHeadRowsHeadRepository(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	for _, tc := range []struct {
+		pull writerPull
+		seed writerSeed
+		want string
+	}{
+		{writerPull{repo: parentRepo, number: 521}, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue}, forkRepo},
+		{writerPull{repo: parentRepo, number: 522}, writerSeed{readVia: forkRepo, issue: r.issue}, forkRepo},
+		{writerPull{repo: parentRepo, number: 523}, writerSeed{issue: r.issue}, parentRepo},
+		{writerPull{repo: parentRepo, number: 524}, writerSeed{headRepo: forkRepo}, ""},
+	} {
+		r.seed(tc.pull, tc.seed)
+		got, err := goneHeadRepository(r.ctx, r.pool, tc.pull.repo, tc.pull.number)
+		if err != nil || got != tc.want {
+			t.Errorf("goneHeadRepository(%s) = %q, %v; want %q", tc.pull.key(), got, err, tc.want)
+		}
+	}
+}
+
+// TestAParentWriteEndsTheForksCommitPullHold is red-team finding 10: a write of a parent's row at a
+// fork's commit ends the fork's hold of that commit. Control: another repository's hold stays.
+func TestAParentWriteEndsTheForksCommitPullHold(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := r.serve(writerPull{number: 531, headRepo: forkRepo, headID: writerForkID, headRef: "legion/" + r.issue, title: "Fix the popup"})
+	for _, repo := range []string{forkRepo, "acme/third"} {
+		if _, err := r.pool.Exec(r.ctx, `
+			insert into commit_pull_reads (repo, sha, not_before) values ($1, $2, now() + interval '1 hour')`, repo, p.sha()); err != nil {
+			t.Fatalf("hold %s at %s: %v", repo, p.sha(), err)
+		}
+	}
+	if err := r.refresh(p); err != nil {
+		t.Fatal(err)
+	}
+	for repo, want := range map[string]int{forkRepo: 0, "acme/third": 1} {
+		var held int
+		if err := r.pool.QueryRow(r.ctx, `select count(*) from commit_pull_reads where repo = $1 and sha = $2`, repo, p.sha()).Scan(&held); err != nil || held != want {
+			t.Errorf("%s holds %d reads of %s after the parent's write (%v), want %d", repo, held, p.sha(), err, want)
+		}
+	}
+}
+
+// TestTheMoveIntoASurvivorThatCreditsNobodyRecordsNoMove is red-team finding 11: a fork-keyed row
+// moved onto a survivor under the parent that credits nobody records no move, and leaves the survivor
+// unread so its refresh judges it once.
+func TestTheMoveIntoASurvivorThatCreditsNobodyRecordsNoMove(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, false)
+	readAt := time.Now().Add(-time.Hour)
+	storeForkKeyedRow(t, r.ctx, r.pool, 541, parentURL(541), "open", r.issue, readAt)
+	survivor := writerPull{repo: parentRepo, number: 541, headRepo: forkRepo, headID: writerForkID, headRef: "legion/work", title: "the work"}
+	r.seed(survivor, writerSeed{headRepo: forkRepo, headRepoID: writerForkID})
+	r.serve(survivor)
+	moves := len(attributionEvents(t, r.ctx, r.pool, r.issue))
+	reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
+	if _, _, err := reconcile.moveParentPullRequests(r.ctx); err != nil {
+		t.Fatalf("the move: %v", err)
+	}
+	if after := len(attributionEvents(t, r.ctx, r.pool, r.issue)); after != moves {
+		t.Errorf("the move recorded %d attribution moves, want none", after-moves)
+	}
+	row := r.row(parentRepo, 541)
+	if !row.found || row.read || row.issue != "" {
+		t.Errorf("the survivor (%s, 541) = %+v, want it credited to nobody and unread", parentRepo, row)
+	}
+	if r.row(forkRepo, 541).found {
+		t.Error("the fork-keyed row is still stored")
+	}
+}
+
+// TestAHeadRepositoryChangeOwesTheIssuesCheckStates is red-team finding 8: a change of a row's
+// head_repo owes its issue's check states. Control: an update of its title owes nothing.
+func TestAHeadRepositoryChangeOwesTheIssuesCheckStates(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := writerPull{repo: parentRepo, number: 551, headRef: "legion/" + r.issue}
+	r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue})
+	owed := func() int {
+		var count int
+		if err := r.pool.QueryRow(r.ctx, `select count(*) from check_states_owed where issue_key = $1`, r.issue).Scan(&count); err != nil {
+			t.Fatalf("count the check states owed: %v", err)
+		}
+		return count
+	}
+	if _, err := r.pool.Exec(r.ctx, `delete from check_states_owed where issue_key = $1`, r.issue); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set title = 'another title' where repo = $1 and number = $2`, p.repo, p.number); err != nil {
+		t.Fatal(err)
+	}
+	if got := owed(); got != 0 {
+		t.Fatalf("control: a title update owes %d check states of %s, want none", got, r.issue)
+	}
+	if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set head_repo = $3 where repo = $1 and number = $2`, p.repo, p.number, writerRenamed); err != nil {
+		t.Fatal(err)
+	}
+	if got := owed(); got == 0 {
+		t.Fatalf("a head_repo change owes no check state of %s, want its issue owed", r.issue)
+	}
+}
+
+// TestAForkHeadWithNoClaimIsNotInRepo is red-team finding 1: pull_request_head_in_repo answers false
+// for a row Dispatch records as a fork's head, with no claim and no window fact. Control: a row of
+// the repository's own head answers true.
+func TestAForkHeadWithNoClaimIsNotInRepo(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	fork := writerPull{repo: parentRepo, number: 561, headRef: "fix"}
+	r.seed(fork, writerSeed{headRepo: forkRepo, headRepoID: writerForkID})
+	legacy := writerPull{repo: parentRepo, number: 562, headRef: "fix"}
+	r.seed(legacy, writerSeed{readVia: forkRepo})
+	own := writerPull{repo: parentRepo, number: 563, headRef: "fix"}
+	r.seed(own, writerSeed{headRepo: parentRepo})
+	for _, tc := range []struct {
+		pull writerPull
+		want bool
+	}{{fork, false}, {legacy, false}, {own, true}} {
+		var inRepo bool
+		if err := r.pool.QueryRow(r.ctx, `select pull_request_head_in_repo($1, $2)`, tc.pull.repo, tc.pull.number).Scan(&inRepo); err != nil || inRepo != tc.want {
+			t.Errorf("pull_request_head_in_repo(%s) = %v (%v), want %v", tc.pull.key(), inRepo, err, tc.want)
+		}
+	}
+}
+
+// TestAParentRowIsStoredAtItsHeadRepositorysCommit: HeadStoredAt of the fork at its commit reaches
+// an installed parent's row stored under the parent: a row whose attribution is incomplete and
+// credits no issue is unattributed for the issue asking, so the results read reads the fork's
+// commit through past it, though no parent's row counts as stored there. Control: another
+// repository finds none.
+func TestAParentRowIsStoredAtItsHeadRepositorysCommit(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := writerPull{repo: parentRepo, number: 571, headRef: "fix"}
+	r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: writerForkID})
+	if _, err := r.pool.Exec(r.ctx, `update pull_request_heads set attribution_complete = false where repo = $1 and number = $2`, p.repo, p.number); err != nil {
+		t.Fatalf("leave the attribution of %s incomplete: %v", p.key(), err)
+	}
+	if stored, unattributed, err := HeadStoredAt(r.ctx, r.pool, forkRepo, p.sha(), r.issue, HeadAnswers{}); err != nil || stored || !unattributed {
+		t.Errorf("HeadStoredAt(%s, %s) asked for %s = %t, %t, %v; want #571's row unattributed and nothing stored",
+			forkRepo, p.sha(), r.issue, stored, unattributed, err)
+	}
+	if stored, unattributed, err := HeadStoredAt(r.ctx, r.pool, "acme/other", p.sha(), r.issue, HeadAnswers{}); err != nil || stored || unattributed {
+		t.Errorf("control: HeadStoredAt(acme/other, %s) = %t, %t, %v; want none", p.sha(), stored, unattributed, err)
+	}
+}
+
+// TestAParentRowIsStoredAtItsHeadRepositorysCommitForNoIssue is finding 7 of the review of 3f81c926
+// and blocker 3 of the review of e0b41e8b: HeadStoredAt of the fork at its commit counts no parent's
+// row whose head is that commit as stored, whatever issue the row credits. A complete parent row, of
+// an uninstalled parent (read_via the fork) or an installed one, stored or laid by a read-only
+// caller's request, says nothing of the fork's own pull requests at that commit, not even to the
+// issue it credits: where the row applies to that issue's check, the results read stands at it and
+// asks HeadStoredAt nothing (api/results_comparison.go, resultBasisAt before each read through), and
+// where it does not, the read reads the fork's commit as it does where no row heads it.
+//
+// Controls: under the parent's own key HeadStoredAt finds each parent row, stored or laid, so the
+// rows the fork's lookup passes over are there, complete and open; and a row of the fork's own
+// credited to another issue still counts, whatever issue asks.
+//
+// Mutants: HeadStoredAt counts a parent's row whose head is the fork's commit whatever issue it
+// credits (M-ParentRowOfAnyIssue), or where it credits the issue asking (M-ParentRowOfItsIssue,
+// e0b41e8b's headStoredAtQuery); it counts the fork's own row only for the issue that row credits,
+// so the fork's own row stops holding the read off (M-OwnRowOnlyForItsIssue, which the last case
+// catches).
+func TestAParentRowIsStoredAtItsHeadRepositorysCommitForNoIssue(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	uninstalled := writerPull{repo: parentRepo, number: 572, headRef: "fix"}
+	r.seed(uninstalled, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, readVia: forkRepo, issue: writerOmpIssue})
+	installed := writerPull{repo: parentRepo, number: 573, headRef: "fix"}
+	r.seed(installed, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: writerOmpIssue})
+	own := writerPull{repo: forkRepo, number: 574, headRef: "fix"}
+	r.seed(own, writerSeed{issue: writerOmpIssue})
+	laid := writerPull{repo: parentRepo, number: 575, headRef: "fix"}
+	answer := timed(credited(foldHead(parentRepo, laid.number, laid.sha()), writerOmpIssue), at(1), read(1))
+	answer.HeadRepo, answer.HeadRepoID, answer.ReadVia = forkRepo, writerForkID, forkRepo
+	var answers HeadAnswers
+	answers.Add(CommitPulls{Heads: []PullRequestHead{answer}})
+	for _, tc := range []struct {
+		name    string
+		pull    writerPull
+		answers HeadAnswers
+		want    bool
+	}{
+		{"an uninstalled parent's stored row", uninstalled, HeadAnswers{}, false},
+		{"an installed parent's stored row", installed, HeadAnswers{}, false},
+		{"a parent's row a read-only caller's request laid", laid, answers, false},
+		{"the fork's own stored row", own, HeadAnswers{}, true},
+	} {
+		if stored, _, err := HeadStoredAt(r.ctx, r.pool, tc.pull.repo, tc.pull.sha(), writerOmpIssue, tc.answers); err != nil || !stored {
+			t.Errorf("control: %s: HeadStoredAt(%s, %s) asked for %s = %t, %v; want %s under its own key",
+				tc.name, tc.pull.repo, tc.pull.sha(), writerOmpIssue, stored, err, tc.pull.key())
+		}
+		for _, issue := range []string{writerOmpIssue, r.issue} {
+			stored, unattributed, err := HeadStoredAt(r.ctx, r.pool, forkRepo, tc.pull.sha(), issue, tc.answers)
+			if err != nil || stored != tc.want || unattributed {
+				t.Errorf("%s: HeadStoredAt(%s, %s) asked for %s = %t, %t, %v; want stored %t and nothing unattributed: %s credits %s",
+					tc.name, forkRepo, tc.pull.sha(), issue, stored, unattributed, err, tc.want, tc.pull.key(), writerOmpIssue)
+			}
+		}
+	}
+}
+
+// TestTheMoveTakesAnInstalledParentsRowFromTheForkKey: a row keyed under the fork whose url names an
+// installed parent is guarded with the parent's token (the fork's is refused) and moved under the
+// parent with the fork as head_repo and no read_via.
+func TestTheMoveTakesAnInstalledParentsRowFromTheForkKey(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	readAt := time.Now().Add(-time.Hour)
+	storeForkKeyedRow(t, ctx, pool, 35, parentURL(35), "open", issue, readAt)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/upstream/widgets/installation", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"id": 2, "app_slug": "delivery-test", "permissions": fake.permissions})
+	})
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	var guardReads []int64
+	var mu sync.Mutex
+	pull := parentPullJSON(35, "the work", "legion/work", fmt.Sprintf("%040x", 35), "open")
+	pull["head"].(map[string]any)["repo"] = map[string]any{"full_name": forkRepo, "id": writerForkID}
+	fake.handle("GET /repos/upstream/widgets/pulls/35", func(w http.ResponseWriter, r *http.Request) {
+		id := installationIDFromToken(r)
+		mu.Lock()
+		guardReads = append(guardReads, id)
+		mu.Unlock()
+		if id != 2 {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+			return
+		}
+		mustEncode(t, w, pull)
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	moved, _, err := reconcile.moveParentPullRequests(ctx)
+	if err != nil || moved != 1 {
+		t.Fatalf("the move answered %d, %v; want 1", moved, err)
+	}
+	mu.Lock()
+	reads := fmt.Sprint(guardReads)
+	mu.Unlock()
+	if reads != "[2]" {
+		t.Errorf("the guard read %s#35 with installations %s, want [2]: the parent's token", parentRepo, reads)
+	}
+	row, held := readParentRow(t, ctx, pool, parentRepo, 35)
+	if !held || row.readVia != nil || creditedTo(row.issueKey) != issue {
+		t.Fatalf("(%s, 35) = %+v (held %v), want no read_via and %s", parentRepo, row, held, issue)
+	}
+	var headRepo *string
+	var headRepoID *int64
+	if err := pool.QueryRow(ctx, `select head_repo, head_repo_id from pull_request_heads where repo = $1 and number = 35`, parentRepo).Scan(&headRepo, &headRepoID); err != nil ||
+		headRepo == nil || *headRepo != forkRepo || headRepoID == nil || *headRepoID != writerForkID {
+		t.Fatalf("(%s, 35) holds head_repo %v, head_repo_id %v (%v); want %s, %d", parentRepo, headRepo, headRepoID, err, forkRepo, writerForkID)
+	}
+	if _, held := readParentRow(t, ctx, pool, forkRepo, 35); held {
+		t.Fatal("a row is still stored under the fork")
+	}
+}
+
+// TestTheFirstUniformPassOwesTheParentRowsIssues: the first parent pull requests pass of a process
+// that finds the fleet serving one build owes each open row with a read_via once. Control: a fleet of
+// two builds owes nothing.
+func TestTheFirstUniformPassOwesTheParentRowsIssues(t *testing.T) {
+	t.Parallel()
+	for _, uniform := range []bool{true, false} {
+		t.Run(fmt.Sprintf("uniform %v", uniform), func(t *testing.T) {
+			t.Parallel()
+			r := newWriterRig(t, false)
+			p := writerPull{repo: parentRepo, number: 581, headRef: "legion/" + r.issue}
+			r.seed(p, writerSeed{readVia: forkRepo, issue: r.issue})
+			reconcile := NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
+			if !uniform {
+				registerLiveProcess(t, r.ctx, r.pool, "another-build")
+			}
+			owed := func() int {
+				var count int
+				if err := r.pool.QueryRow(r.ctx, `select count(*) from check_states_owed where issue_key = $1`, r.issue).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				return count
+			}
+			for pass := range 2 {
+				if _, err := r.pool.Exec(r.ctx, `delete from check_states_owed where issue_key = $1`, r.issue); err != nil {
+					t.Fatal(err)
+				}
+				if err := reconcile.ReadParentPullRequests(r.ctx, time.Now().Add(-2*time.Hour)); err != nil {
+					t.Fatalf("pass %d: %v", pass, err)
+				}
+				want := 0
+				if uniform && pass == 0 {
+					want = 1
+				}
+				if got := owed(); (got > 0) != (want > 0) {
+					t.Errorf("pass %d owes %d check states of %s, want %d", pass, got, r.issue, want)
+				}
+			}
+		})
+	}
+}
+
+// TestAForksCIMapChangeOwesTheParentPullRequestsIssue: a change of the fork's CI map owes the issue of
+// an open parent row whose head is the fork. Control: a map of another repository owes nothing.
+func TestAForksCIMapChangeOwesTheParentPullRequestsIssue(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := writerPull{repo: parentRepo, number: 591, headRef: "fix"}
+	r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue})
+	owedAfter := func(repo string) int {
+		if _, err := r.pool.Exec(r.ctx, `delete from check_states_owed where issue_key = $1`, r.issue); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.pool.Exec(r.ctx, `
+			with version as (
+				insert into ci_check_maps (repo, commit_sha, blob_sha, apps) values (lower($1), 'c1', 'b1', '{}'::jsonb) returning id
+			)
+			insert into ci_check_map_heads (repo, map_id, commit_sha, read_seq)
+			select lower($1), version.id, 'c1', nextval('ci_check_map_read_seq') from version`, repo); err != nil {
+			t.Fatalf("write the CI map of %s: %v", repo, err)
+		}
+		var count int
+		if err := r.pool.QueryRow(r.ctx, `select count(*) from check_states_owed where issue_key = $1`, r.issue).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if got := owedAfter("acme/third"); got != 0 {
+		t.Fatalf("control: acme/third's map owes %d check states of %s, want none", got, r.issue)
+	}
+	if got := owedAfter(forkRepo); got == 0 {
+		t.Fatalf("the fork's map owes no check state of %s, want it owed", r.issue)
+	}
+}
+
+// TestTheForksCIRepairNeedsListAParentsHead: ci_repair_needs lists the fork's record at an open
+// parent row's head. Control: a row with no head repository lists only its own key.
+func TestTheForksCIRepairNeedsListAParentsHead(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	p := writerPull{repo: parentRepo, number: 592, headRef: "fix"}
+	r.seed(p, writerSeed{headRepo: forkRepo, headRepoID: writerForkID, issue: r.issue})
+	control := writerPull{repo: parentRepo, number: 593, headRef: "fix"}
+	r.seed(control, writerSeed{issue: r.issue})
+	marked := time.Now().Add(-time.Hour)
+	for _, sha := range []string{p.sha(), control.sha()} {
+		if _, err := r.pool.Exec(r.ctx, `
+			insert into ci_commit_statuses (repo, repository_id, head_sha, context, body_omitted, first_stored_at, last_delivery_at,
+				last_message_at, stream_seq, stream_epoch, delivery) values ($1, 7, $2, 'ci/marked', true, $3, $3, $3, 1, 1, 'marker')`,
+			forkRepo, sha, marked); err != nil {
+			t.Fatalf("mark the fork's status at %s: %v", sha, err)
+		}
+	}
+	listed := func(repo, sha string) bool {
+		var found bool
+		if err := r.pool.QueryRow(r.ctx, `select exists (select from ci_repair_needs where lower(repo) = lower($1) and head_sha = $2 and need = 5)`, repo, sha).Scan(&found); err != nil {
+			t.Fatalf("read ci_repair_needs: %v", err)
+		}
+		return found
+	}
+	if !listed(forkRepo, p.sha()) {
+		t.Errorf("ci_repair_needs lists no (%s, %s), want the fork's record at the parent's head", forkRepo, p.sha())
+	}
+	if listed(forkRepo, control.sha()) {
+		t.Errorf("control: ci_repair_needs lists (%s, %s), a row whose head is its own", forkRepo, control.sha())
+	}
+}
+
+// TestAForkBranchIsNoLandingOfTheParentsBranch: a merged parent row whose head branch is the fork's
+// is no landing of the parent's branch of the same name. Control: the parent's own merged row is.
+func TestAForkBranchIsNoLandingOfTheParentsBranch(t *testing.T) {
+	t.Parallel()
+	r := newWriterRig(t, true)
+	fork := writerPull{repo: parentRepo, number: 594, headRef: "release"}
+	r.seed(fork, writerSeed{headRepo: forkRepo, headRepoID: writerForkID})
+	own := writerPull{repo: parentRepo, number: 595, headRef: "release"}
+	r.seed(own, writerSeed{headRepo: parentRepo})
+	if _, err := r.pool.Exec(r.ctx, `
+		update pull_request_heads set state = 'merged', merged_at = now(), merge_commit_sha = repeat('a', 40)
+		where repo = $1 and number in (594, 595)`, parentRepo); err != nil {
+		t.Fatal(err)
+	}
+	landed, err := LandingOf(r.ctx, r.pool, parentRepo, "release", HeadAnswers{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var numbers []int
+	for _, merged := range landed {
+		numbers = append(numbers, merged.Number)
+	}
+	if fmt.Sprint(numbers) != "[595]" {
+		t.Errorf("LandingOf(%s, release) = %v, want [595]: the fork's branch of the same name is no landing", parentRepo, numbers)
+	}
+}

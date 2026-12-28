@@ -243,7 +243,7 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
 			return func(ctx context.Context) error {
-				_, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 93, urlRepo: parentRepo})
+				_, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 93, urlRepo: parentRepo}, false, pullRequestPayload{})
 				return err
 			}
 		}, `select string_agg(repo, ',') from pull_request_heads`},

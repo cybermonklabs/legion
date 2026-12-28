@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,14 +28,15 @@ func parentPullJSON(number int, title, headRef, headSHA, state string) map[strin
 		"number": number, "title": title, "body": "",
 		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", parentRepo, number),
 		"state":    state, "merged": false, "updated_at": "2026-12-10T05:13:17Z",
-		"head": map[string]any{"ref": headRef, "sha": headSHA, "repo": map[string]any{"full_name": forkRepo}},
+		"head": map[string]any{"ref": headRef, "sha": headSHA, "repo": map[string]any{"full_name": forkRepo, "id": writerForkID}},
 		"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": parentRepo}},
 	}
 }
 
 type parentRow struct {
 	repo, headSHA, state, url, mergeCommit string
-	readVia, issueKey                      *string
+	readVia, issueKey, headRepo            *string
+	headRepoID                             *int64
 	source                                 string
 	complete                               bool
 	checkedAt, mergedAt                    *time.Time
@@ -45,10 +47,10 @@ func readParentRow(t *testing.T, ctx context.Context, pool *store.Pool, repo str
 	var row parentRow
 	err := pool.QueryRow(ctx, `
 		select repo, head_sha, state, url, merge_commit_sha, read_via, issue_key, attribution_source,
-			attribution_complete, checked_at, merged_at
+			attribution_complete, checked_at, merged_at, head_repo, head_repo_id
 		from pull_request_heads where repo = $1 and number = $2
 	`, repo, number).Scan(&row.repo, &row.headSHA, &row.state, &row.url, &row.mergeCommit, &row.readVia, &row.issueKey,
-		&row.source, &row.complete, &row.checkedAt, &row.mergedAt)
+		&row.source, &row.complete, &row.checkedAt, &row.mergedAt, &row.headRepo, &row.headRepoID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return parentRow{}, false
 	}
@@ -56,6 +58,21 @@ func readParentRow(t *testing.T, ctx context.Context, pool *store.Pool, repo str
 		t.Fatalf("read the row of %s#%d: %v", repo, number, err)
 	}
 	return row, true
+}
+
+func (r parentRow) headRepoText() string {
+	if r.headRepo == nil {
+		return ""
+	}
+	return *r.headRepo
+}
+
+func holdByHeadRepo(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `update pull_request_heads set head_repo = $3, head_repo_id = $4 where repo = $1 and number = $2`,
+		repo, number, forkRepo, writerForkID); err != nil {
+		t.Fatalf("hold (%s, %d) by its head repository: %v", repo, number, err)
+	}
 }
 
 func (r parentRow) readViaText() string {
@@ -87,7 +104,7 @@ func TestAForkCommitsParentPullRequestIsStoredUnderItsOwnRepository(t *testing.T
 		wantVia   string
 	}{
 		{name: "an uninstalled parent", wantKey: parentRepo, wantVia: forkRepo},
-		{name: "an installed parent", installed: true, wantKey: forkRepo},
+		{name: "an installed parent", installed: true, wantKey: parentRepo},
 		{name: "a renamed repository", installed: true, renamed: "acme/renamed", wantKey: forkRepo},
 		{name: "a sibling fork", sibling: "sibling/widgets"},
 	} {
@@ -146,6 +163,9 @@ func TestAForkCommitsParentPullRequestIsStoredUnderItsOwnRepository(t *testing.T
 			}
 			if row.readViaText() != tc.wantVia {
 				t.Fatalf("(%s, 22415).read_via = %q, want %q", tc.wantKey, row.readViaText(), tc.wantVia)
+			}
+			if row.headRepoText() != forkRepo {
+				t.Fatalf("(%s, 22415).head_repo = %q, want %s, the repository of its head commit", tc.wantKey, row.headRepoText(), forkRepo)
 			}
 			if creditedTo(row.issueKey) != issue || row.source != string(sourceBranch) || !row.complete || row.state != "open" {
 				t.Fatalf("(%s, 22415) = %s by %q, complete %v, %s; want %s by its branch, complete, open",
@@ -213,57 +233,387 @@ func TestAParentPullRequestsCommitTrailersAreReadFromItsOwnRepository(t *testing
 	}
 }
 
-func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T) {
+// TestAnInstalledParentsPullRequestIsReadWithTheParentsToken shows that the history read of a
+// parent's pull request the App is installed on, and the refresh of its row, use the parent's
+// installation token: the parent is installation 2, the fork installation 1.
+func TestAnInstalledParentsPullRequestIsReadWithTheParentsToken(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
-	issue := seedHeadIssue(t, ctx, pool, 5)
-	const sha = "7070707070707070707070707070707070707070"
-	readAt := time.Now()
+	issue := seedHeadIssue(t, ctx, pool, 10)
+	const sha = "2241622416224162241622416224162241622416"
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/upstream/widgets/installation", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"id": 2, "app_slug": "delivery-test", "permissions": fake.permissions})
+	})
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	pull := parentPullJSON(22416, "Fix the popup", "popup-fix", sha, "open")
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{pull})
+	})
+	var mu sync.Mutex
+	reads := map[string][]int64{}
+	record := func(route string, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads[route] = append(reads[route], installationIDFromToken(r))
+	}
+	fake.handle("GET /repos/upstream/widgets/pulls/22416/commits", func(w http.ResponseWriter, r *http.Request) {
+		record("commits", r)
+		mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "Draw the popup\n\nDispatch: " + issue}}})
+	})
+	fake.handle("GET /repos/upstream/widgets/pulls/22416", func(w http.ResponseWriter, r *http.Request) {
+		record("pull", r)
+		mustEncode(t, w, pull)
+	})
+	fake.handle("GET /repos/acme/widgets/pulls/22416/commits", func(w http.ResponseWriter, r *http.Request) {
+		record("fork commits", r)
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	client := fake.newTestClient()
+
+	if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, forkRepo, sha, time.Now()); err != nil {
+		t.Fatalf("read through the fork's commit: %v", err)
+	}
+	mu.Lock()
+	readThrough := fmt.Sprint(reads)
+	mu.Unlock()
+	if want := fmt.Sprint(map[string][]int64{"commits": {2}}); readThrough != want {
+		t.Fatalf("the read-through read %s (route: installations of its tokens), want %s: the parent's commits with the parent's token", readThrough, want)
+	}
+	if row, stored := readParentRow(t, ctx, pool, parentRepo, 22416); !stored || row.readVia != nil || row.headRepoText() != forkRepo {
+		t.Fatalf("(%s, 22416) = %+v (stored %v), want it stored with no read_via and head_repo %s, whose branch its head is", parentRepo, row, stored, forkRepo)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = null where repo = $1 and number = 22416`, parentRepo); err != nil {
+		t.Fatalf("leave (%s, 22416) unread: %v", parentRepo, err)
+	}
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, nil, nil, parentRepo, 22416, time.Now()); err != nil {
+		t.Fatalf("refresh (%s, 22416): %v", parentRepo, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if pulls, commits := fmt.Sprint(reads["pull"]), fmt.Sprint(reads["commits"]); pulls != "[2]" || commits != "[2 2]" {
+		t.Fatalf("the refresh read the parent's #22416 with installations %s and its commits with %s, want [2] and [2 2]: the parent's token", pulls, commits)
+	}
+	if ids := reads["fork commits"]; len(ids) != 0 {
+		t.Fatalf("the fork's commits route of #22416 was read with installations %v, want never", ids)
+	}
+	if row, _ := readParentRow(t, ctx, pool, parentRepo, 22416); creditedTo(row.issueKey) != issue ||
+		row.source != string(sourceCommitMessage) || row.readVia != nil || row.headRepoText() != forkRepo {
+		t.Fatalf("after the refresh (%s, 22416) = %q by %q, read via %q, head %q; want %s by its commit trailer, no read_via, head %s",
+			parentRepo, creditedTo(row.issueKey), row.source, row.readViaText(), row.headRepoText(), issue, forkRepo)
+	}
+}
+
+// TestAReadThroughAskedUnderTheParentKeepsTheForksCredit shows that a read of a commit asked under
+// the parent, whose pull request's head is the fork a stored row holds as its head repository,
+// answers the attribution held to that fork, for the writer and for the read-only caller alike.
+// Control: a row whose stored head repository has another GitHub id is another repository's, and
+// the same answer credits nobody (row A6).
+func TestAReadThroughAskedUnderTheParentKeepsTheForksCredit(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 14)
+	const sha = "2242022420224202242022420224202242022420"
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for number, id := range map[int]int64{22420: writerForkID, 22421: writerOtherID} {
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: parentRepo, Number: number, HeadSHA: sha, HeadRef: "popup-fix", BaseRef: "main", State: "open",
+			IssueKey: &issue, AttributionSource: string(sourceCommitMessage), AttributionComplete: true, Title: "Fix the popup",
+			URL: parentURL(number), EventAt: &at, CheckedAt: &at,
+		}); err != nil {
+			t.Fatalf("store (%s, %d): %v", parentRepo, number, err)
+		}
+		if _, err := pool.Exec(ctx, `update pull_request_heads set head_repo = $3, head_repo_id = $4 where repo = $1 and number = $2`,
+			parentRepo, number, forkRepo, id); err != nil {
+			t.Fatalf("hold (%s, %d) by its head repository: %v", parentRepo, number, err)
+		}
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/upstream/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{
+			parentPullJSON(22420, "Fix the popup", "popup-fix", sha, "open"),
+			parentPullJSON(22421, "Fix the popup", "popup-fix", sha, "open"),
+		})
+	})
+	fake.handle("GET /repos/upstream/widgets/pulls/{number}/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "Draw the popup\n\nDispatch: " + issue}}})
+	})
+	client := fake.newTestClient()
+
+	pulls, err := NewAttributor().ReadCommitPulls(ctx, pool, client, nil, parentRepo, sha, time.Now())
+	if err != nil || len(pulls.Heads) != 2 {
+		t.Fatalf("the read-only read answered %+v, %v; want two heads and no error", pulls.Heads, err)
+	}
+	for _, head := range pulls.Heads {
+		switch head.Number {
+		case 22420:
+			if creditedTo(head.IssueKey) != issue || head.HeadRepo != forkRepo || !head.AttributionComplete {
+				t.Errorf("the read-only read answers #22420 credited to %q, head %q, complete %v; want %s, head %s, complete",
+					creditedTo(head.IssueKey), head.HeadRepo, head.AttributionComplete, issue, forkRepo)
+			}
+		case 22421:
+			if head.IssueKey != nil {
+				t.Errorf("control: the read-only read answers #22421 credited to %q, want nobody: its stored head repository is another", *head.IssueKey)
+			}
+		}
+	}
+	if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, parentRepo, sha, time.Now()); err != nil {
+		t.Fatalf("the writer's read: %v", err)
+	}
+	if row, _ := readParentRow(t, ctx, pool, parentRepo, 22420); creditedTo(row.issueKey) != issue || row.headRepoText() != forkRepo {
+		t.Fatalf("after the writer's read (%s, 22420) = %q, head %q; want %s, head %s",
+			parentRepo, creditedTo(row.issueKey), row.headRepoText(), issue, forkRepo)
+	}
+	if row, _ := readParentRow(t, ctx, pool, parentRepo, 22421); row.issueKey != nil {
+		t.Fatalf("control: after the writer's read (%s, 22421) = %q, want nobody", parentRepo, creditedTo(row.issueKey))
+	}
+}
+
+// TestARefreshWhoseParentInstallationIsSuspendedReadsWithTheForksToken shows that a refresh of a
+// row read via its fork, whose parent's installation is suspended, reads the pull request with the
+// fork's installation token (installation 3) rather than giving up.
+func TestARefreshWhoseParentInstallationIsSuspendedReadsWithTheForksToken(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 16)
+	const sha = "2242422424224242242422424224242242422424"
+	at := time.Now().Add(-2 * time.Hour)
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-		Repo: parentRepo, Number: 70, HeadSHA: sha, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+		Repo: parentRepo, Number: 22424, HeadSHA: sha, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
 		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
-		URL: parentURL(70), ReadVia: forkRepo, EventAt: &readAt, CheckedAt: &readAt,
+		URL: parentURL(22424), EventAt: &at, CheckedAt: &at,
 	}); err != nil {
-		t.Fatalf("store (%s, 70): %v", parentRepo, err)
+		t.Fatalf("store (%s, 22424): %v", parentRepo, err)
 	}
-	marks := func(write string, args ...any) int {
-		t.Helper()
-		if _, err := pool.Exec(ctx, `delete from check_states_owed`); err != nil {
-			t.Fatalf("clear the marks: %v", err)
+	holdByHeadRepo(t, ctx, pool, parentRepo, 22424)
+	fake := newFakeGitHub(t)
+	fake.suspendInstallation(parentRepo)
+	fake.handle("GET /repos/acme/widgets/installation", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"id": 3, "app_slug": "delivery-test", "permissions": fake.permissions})
+	})
+	var reads []int64
+	var mu sync.Mutex
+	fake.handle("GET /repos/upstream/widgets/pulls/22424", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		reads = append(reads, installationIDFromToken(r))
+		mu.Unlock()
+		mustEncode(t, w, parentPullJSON(22424, "the work", "legion/"+issue, sha, "open"))
+	})
+	if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, nil, parentRepo, 22424, time.Now()); err != nil {
+		t.Fatalf("refresh (%s, 22424): %v", parentRepo, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if fmt.Sprint(reads) != "[3]" {
+		t.Fatalf("the refresh read %s#22424 with installations %v, want [3]: the fork's, the parent's being suspended", parentRepo, reads)
+	}
+	if row, _ := readParentRow(t, ctx, pool, parentRepo, 22424); creditedTo(row.issueKey) != issue {
+		t.Fatalf("after the refresh (%s, 22424) is credited to %q, want %s", parentRepo, creditedTo(row.issueKey), issue)
+	}
+}
+
+// TestAParentTokenAReadThroughCannotMintSkipsOnlyThatPullRequest shows that where the App is
+// installed on the parent but the parent's installation token cannot be minted, the read-through
+// stores nothing for that pull request and answers the failure, and that a rate limit on the mint
+// is answered as a rate limit.
+func TestAParentTokenAReadThroughCannotMintSkipsOnlyThatPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		status  int
+		limited bool
+	}{
+		{"a refused mint", http.StatusInternalServerError, false},
+		{"a rate-limited mint", http.StatusForbidden, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const sha = "2242522425224252242522425224252242522425"
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/upstream/widgets/installation", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, map[string]any{"id": 2, "app_slug": "delivery-test", "permissions": fake.permissions})
+			})
+			fake.handle("POST /app/installations/2/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+				if tc.limited {
+					w.Header().Set("X-RateLimit-Remaining", "0")
+					w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+				}
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, `{"message":"no token"}`)
+			})
+			serveForkOf(t, fake, forkRepo, parentRepo)
+			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{parentPullJSON(22425, "Fix the popup", "popup-fix", sha, "open")})
+			})
+			written, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, fake.newTestClient(), nil, forkRepo, sha, time.Now())
+			if err == nil || written != 0 {
+				t.Fatalf("the read-through wrote %d rows, %v; want none and the mint's failure", written, err)
+			}
+			if _, limited := githubapp.AsRateLimit(err); limited != tc.limited {
+				t.Fatalf("the read-through's error %v reads as a rate limit: %v, want %v", err, limited, tc.limited)
+			}
+			if row, stored := readParentRow(t, ctx, pool, parentRepo, 22425); stored {
+				t.Fatalf("(%s, 22425) = %+v is stored, want nothing", parentRepo, row)
+			}
+		})
+	}
+}
+
+// TestAMergeOfAForkHeldParentPullRequestLeavesItsInputsFresh shows that storing a merged parent's
+// pull request whose head row holds the issue a read held to the fork gave it does not mark the
+// delivery row's inputs stale: the stored inputs, held to the head row's fork (head_repo), judge
+// the same issue. A head row credited to nobody, whose inputs name no issue, stays fresh as well.
+func TestAMergeOfAForkHeldParentPullRequestLeavesItsInputsFresh(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 17)
+	at := time.Now().Add(-time.Hour)
+	for number, credited := range map[int]*string{22426: &issue, 22427: nil} {
+		branch := "popup-fix"
+		if credited != nil {
+			branch = "legion/" + issue
 		}
-		if _, err := pool.Exec(ctx, write, args...); err != nil {
-			t.Fatalf("write %q: %v", write, err)
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: parentRepo, Number: number, HeadSHA: fmt.Sprintf("%040d", number), HeadRef: branch, BaseRef: "main",
+			State: "merged", IssueKey: credited, AttributionSource: string(sourceCommitMessage), AttributionComplete: true,
+			Title: "Fix the popup", URL: parentURL(number), MergedAt: &at, EventAt: &at, CheckedAt: &at,
+		}); err != nil {
+			t.Fatalf("store (%s, %d): %v", parentRepo, number, err)
 		}
-		var count int
-		if err := pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&count); err != nil {
-			t.Fatalf("count the marks of %s: %v", issue, err)
+		holdByHeadRepo(t, ctx, pool, parentRepo, number)
+		inputs := attributionInputsFrom(attributionFacts{Repo: parentRepo, URL: parentURL(number), Title: "Fix the popup", HeadRef: branch})
+		inputs.HeadRepo = new(forkRepo)
+		if _, err := NewAttributor().storeCompletedPullRequest(ctx, pool, DeliveryPullRequest{
+			Repo: parentRepo, Number: number, Title: "Fix the popup", URL: parentURL(number), Author: "octocat",
+			CreatedAt: &at, MergedAt: &at, Attribution: &inputs,
+		}, &at); err != nil {
+			t.Fatalf("store the merge of #%d: %v", number, err)
 		}
-		return count
 	}
-	if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), true, readAt); got != 1 {
-		t.Errorf("a write of the fork's record of #70 marked %s %d times, want once", issue, got)
+	for number, want := range map[int]bool{22426: false, 22427: false} {
+		var stale bool
+		if err := pool.QueryRow(ctx, `select attribution_inputs_stale from delivery_pull_requests where repo = $1 and number = $2`,
+			parentRepo, number).Scan(&stale); err != nil {
+			t.Fatalf("read #%d's stale mark: %v", number, err)
+		}
+		if stale != want {
+			t.Errorf("#%d's inputs stale = %v, want %v", number, stale, want)
+		}
 	}
-	const oweCommit = `select check_states_owe_commit($1, $2)`
-	if got := marks(oweCommit, forkRepo, sha); got != 1 {
-		t.Errorf("a change of the fork's record at %s marked %s %d times, want once", sha, issue, got)
+}
+
+// TestAStoredPassLeavesTheIssueOfAMergedParentPullRequestItsForkGave shows that the stored
+// pull requests pass does not move a merged head row whose head is a fork's to nobody: the pass
+// judges the delivery row's inputs held to the head row's fork, which keeps its issue by the fork's
+// id (row S1), and the delivery row follows it.
+func TestAStoredPassLeavesTheIssueOfAMergedParentPullRequestItsForkGave(t *testing.T) {
+	t.Parallel()
+	m := newEveryMove(t)
+	const number = 2120
+	issue := m.issues.own
+	pull := firstSourcePull{
+		title: "Fix the popup", branch: "popup-fix", commits: []string{"Tidy the popup\n\nDispatch: " + issue}, merged: true, headRepo: "someone/gadgets",
 	}
-	if got := marks(settledPullRequestOwed, forkRepo, 70); got != 1 {
-		t.Errorf("the settlement of the fork's #70 marked %s %d times, want once", issue, got)
+	at := firstSourceMerged
+	if err := UpsertPullRequestHead(m.ctx, m.pool, nil, PullRequestHead{
+		Repo: "acme/gadgets", Number: number, HeadSHA: firstSourceHead(number), HeadRef: pull.branch, BaseRef: "main",
+		State: "merged", IssueKey: &issue, AttributionSource: string(sourceCommitMessage), AttributionComplete: true,
+		Title: pull.title, URL: firstSourceURL(number), MergedAt: &at, EventAt: &at, CheckedAt: &at,
+	}); err != nil {
+		t.Fatalf("store (acme/gadgets, %d): %v", number, err)
 	}
-	if got := marks(settledPullRequestOwed, forkRepo, 71); got != 0 {
-		t.Errorf("the settlement of the fork's #71 marked %s %d times, want none: no row holds it", issue, got)
+	if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set head_repo = 'someone/gadgets', head_repo_id = $2 where repo = 'acme/gadgets' and number = $1`,
+		number, writerForkID); err != nil {
+		t.Fatalf("hold (acme/gadgets, %d) by its head repository: %v", number, err)
 	}
-	if got := marks(settledPullRequestOwed, "other/fork", 70); got != 0 {
-		t.Errorf("the settlement of other/fork#70 marked %s %d times, want none: the row is read through %s", issue, got, forkRepo)
+	storeFirstSourceDelivery(t, m.ctx, m.pool, number, pull, nil)
+	before := m.moves()
+	m.stored()
+	m.credited(number, "the stored pass", issue)
+	if after := m.moves(); !sameCounts(after, before) {
+		t.Fatalf("the stored pass appended attribution moves: %v before, %v after; want none", before, after)
 	}
-	if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), false, readAt); got != 0 {
-		t.Errorf("a write of the fork's record of #70 that owes no mark marked %s %d times, want none", issue, got)
+}
+
+type parentRowShape struct {
+	name     string
+	readVia  string
+	headRepo bool
+}
+
+var parentRowShapes = []parentRowShape{
+	{name: "installed", headRepo: true},
+	{name: "uninstalled", readVia: forkRepo, headRepo: true},
+	{name: "uninstalled-legacy", readVia: forkRepo},
+}
+
+func (s parentRowShape) store(t *testing.T, ctx context.Context, pool *store.Pool, head PullRequestHead) {
+	t.Helper()
+	head.ReadVia = s.readVia
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatalf("%s: store (%s, %d): %v", s.name, head.Repo, head.Number, err)
 	}
-	if got := marks(oweCommit, "other/fork", sha); got != 0 {
-		t.Errorf("a change of other/fork's record at %s marked %s %d times, want none: the row is read through %s", sha, issue, got, forkRepo)
+	if s.headRepo {
+		holdByHeadRepo(t, ctx, pool, head.Repo, head.Number)
 	}
-	if got := marks(oweCommit, forkRepo, "7171717171717171717171717171717171717171"); got != 0 {
-		t.Errorf("a change of the fork's record at another commit marked %s %d times, want none", issue, got)
+}
+
+func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T) {
+	t.Parallel()
+	for _, shape := range parentRowShapes {
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 5)
+			const sha = "7070707070707070707070707070707070707070"
+			readAt := time.Now()
+			shape.store(t, ctx, pool, PullRequestHead{
+				Repo: parentRepo, Number: 70, HeadSHA: sha, HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+				IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+				URL: parentURL(70), EventAt: &readAt, CheckedAt: &readAt,
+			})
+			marks := func(write string, args ...any) int {
+				t.Helper()
+				if _, err := pool.Exec(ctx, `delete from check_states_owed`); err != nil {
+					t.Fatalf("clear the marks: %v", err)
+				}
+				if _, err := pool.Exec(ctx, write, args...); err != nil {
+					t.Fatalf("write %q: %v", write, err)
+				}
+				var count int
+				if err := pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&count); err != nil {
+					t.Fatalf("count the marks of %s: %v", issue, err)
+				}
+				return count
+			}
+			if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), true, readAt); got != 1 {
+				t.Errorf("a write of the fork's record of #70 marked %s %d times, want once", issue, got)
+			}
+			const oweCommit = `select check_states_owe_commit($1, $2)`
+			if got := marks(oweCommit, forkRepo, sha); got != 1 {
+				t.Errorf("a change of the fork's record at %s marked %s %d times, want once", sha, issue, got)
+			}
+			if got := marks(settledPullRequestOwed, forkRepo, 70); got != 1 {
+				t.Errorf("the settlement of the fork's #70 marked %s %d times, want once", issue, got)
+			}
+			if got := marks(settledPullRequestOwed, forkRepo, 71); got != 0 {
+				t.Errorf("the settlement of the fork's #71 marked %s %d times, want none: no row holds it", issue, got)
+			}
+			if got := marks(settledPullRequestOwed, "other/fork", 70); got != 0 {
+				t.Errorf("the settlement of other/fork#70 marked %s %d times, want none: the row's head is %s", issue, got, forkRepo)
+			}
+			if got := marks(recordWatchWrite, forkRepo, 70, sha, readAt.Add(time.Hour), false, readAt); got != 0 {
+				t.Errorf("a write of the fork's record of #70 that owes no mark marked %s %d times, want none", issue, got)
+			}
+			if got := marks(oweCommit, "other/fork", sha); got != 0 {
+				t.Errorf("a change of other/fork's record at %s marked %s %d times, want none: the row's head is %s", sha, issue, got, forkRepo)
+			}
+			if got := marks(oweCommit, forkRepo, "7171717171717171717171717171717171717171"); got != 0 {
+				t.Errorf("a change of the fork's record at another commit marked %s %d times, want none", issue, got)
+			}
+		})
 	}
 }
 
@@ -293,7 +643,7 @@ func TestTheMoveLeavesARowReplacedDuringItsGuardRead(t *testing.T) {
 	readAt := time.Now().Add(-48 * time.Hour)
 	storeForkKeyedRow(t, ctx, pool, 90, "https://github.com/acme/widgets/pull/90", "open", issue, readAt)
 	reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
-	if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 90, urlRepo: parentRepo}); err != nil || moved {
+	if moved, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: forkRepo, number: 90, urlRepo: parentRepo}, false, pullRequestPayload{}); err != nil || moved {
 		t.Fatalf("move (%s, 90) = %v, %v; want no move and no error", forkRepo, moved, err)
 	}
 	if _, held := readParentRow(t, ctx, pool, parentRepo, 90); held {
@@ -345,6 +695,7 @@ func storeParentRow(t *testing.T, ctx context.Context, pool *store.Pool, number 
 	}); err != nil {
 		t.Fatalf("store (%s, %d): %v", parentRepo, number, err)
 	}
+	holdByHeadRepo(t, ctx, pool, parentRepo, number)
 }
 
 func TestTheHeadPassLeavesOutAParentsPullRequest(t *testing.T) {
@@ -603,8 +954,47 @@ func TestAParentPullRequestIsCreditedByNoTextItsMaintainersEdit(t *testing.T) {
 	if row, _ := readParentRow(t, ctx, pool, parentRepo, 40); creditedTo(row.issueKey) != branched || row.source != string(sourceBranch) {
 		t.Fatalf("after the timer's read (%s, 40) = %s by %q, want %s by its branch", parentRepo, creditedTo(row.issueKey), row.source, branched)
 	}
+
+	envelope := map[string]string{
+		"kind": "pr", "action": "edited", "repo": parentRepo, "number": "40",
+		"title": cited + ": the popup", "body": "Fixes " + citedIssue + "\n\nDispatch: " + cited,
+		"head_ref": "legion/" + branched, "head_repo": forkRepo, "head_repo_id": strconv.FormatInt(writerForkID, 10),
+		"head_sha": parentHead, "base_ref": "main", "state": "open", "merged": "false", "url": parentURL(40),
+		"updated_at": "2026-12-11T00:00:00Z",
+	}
+	intake := newIntake(tuningFor(t), nil, pool, nil, client, events.NewBroker(), nil, NewAttributor())
+	if _, err := intake.recordPullRequestHead(ctx, envelope, 40); err != nil {
+		t.Fatalf("record the parent's event of #40: %v", err)
+	}
+	if row, _ := readParentRow(t, ctx, pool, parentRepo, 40); creditedTo(row.issueKey) != branched || row.source != string(sourceBranch) {
+		t.Fatalf("after the parent's event (%s, 40) = %s by %q, want %s by its branch", parentRepo, creditedTo(row.issueKey), row.source, branched)
+	}
+	at := time.Now().Add(-time.Hour)
+	if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'merged', merged_at = $3 where repo = $1 and number = $2`, parentRepo, 40, at); err != nil {
+		t.Fatalf("merge (%s, 40): %v", parentRepo, err)
+	}
+	inputs := attributionInputsFrom(attributionFacts{Repo: parentRepo, URL: parentURL(40), Title: envelope["title"], Body: envelope["body"], HeadRef: envelope["head_ref"]})
+	inputs.HeadRepo = new(forkRepo)
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		Repo: parentRepo, Number: 40, Title: envelope["title"], URL: parentURL(40), Author: "octocat", CreatedAt: &at, MergedAt: &at,
+		Attribution: &inputs,
+	}); err != nil {
+		t.Fatalf("store the delivery row of (%s, 40): %v", parentRepo, err)
+	}
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+		t.Fatalf("the stored pass: %v", err)
+	}
+	if row, _ := readParentRow(t, ctx, pool, parentRepo, 40); creditedTo(row.issueKey) != branched {
+		t.Fatalf("after the stored pass (%s, 40) = %s, want %s by its branch", parentRepo, creditedTo(row.issueKey), branched)
+	}
+	if got := storedIssueKey(t, ctx, pool, parentRepo, 40); got != branched {
+		t.Fatalf("after the stored pass the delivery row of (%s, 40) = %s, want %s by its branch", parentRepo, got, branched)
+	}
 }
 
+// TestAnEventOfTheParentClearsItsReadVia: the parent's own event clears a row's read_via, stores
+// its head repository and keeps the fork's credit; a refresh the event overtook writes no read_via
+// back.
 func TestAnEventOfTheParentClearsItsReadVia(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -614,23 +1004,25 @@ func TestAnEventOfTheParentClearsItsReadVia(t *testing.T) {
 	for _, number := range []int{70, 71} {
 		storeParentRow(t, ctx, pool, number, headOf(number), issue, readAgo)
 	}
-	eventAt := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	fake := newFakeGitHub(t)
+	intake := newIntake(tuningFor(t), nil, pool, nil, fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
 	event := func(number int) error {
-		return UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-			Repo: parentRepo, Number: number, HeadSHA: headOf(number), HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
-			AttributionSource: string(sourceNone), AttributionComplete: true, Title: "the work", URL: parentURL(number),
-			EventAt: &eventAt, CheckedAt: &eventAt, FromEvent: true,
-		})
+		_, err := intake.recordPullRequestHead(ctx, map[string]string{
+			"kind": "pr", "action": "edited", "repo": parentRepo, "number": strconv.Itoa(number),
+			"title": "the work", "body": "", "head_ref": "legion/" + issue, "head_repo": forkRepo,
+			"head_repo_id": strconv.FormatInt(writerForkID, 10), "head_sha": headOf(number), "base_ref": "main",
+			"state": "open", "merged": "false", "url": parentURL(number), "updated_at": "2026-12-14T00:00:00Z",
+		}, number)
+		return err
 	}
 
 	if err := event(70); err != nil {
 		t.Fatalf("write the parent's event of #70: %v", err)
 	}
-	if row, held := readParentRow(t, ctx, pool, parentRepo, 70); !held || row.readVia != nil {
-		t.Fatalf("after the parent's event (%s, 70) = %+v (held %v), want it read via none", parentRepo, row, held)
+	if row, held := readParentRow(t, ctx, pool, parentRepo, 70); !held || row.readVia != nil || row.headRepoText() != forkRepo || creditedTo(row.issueKey) != issue {
+		t.Fatalf("after the parent's event (%s, 70) = %+v (held %v), want it read via none, head %s, %s kept", parentRepo, row, held, forkRepo, issue)
 	}
 
-	fake := newFakeGitHub(t)
 	reads := &parentReads{}
 	answered := parentPullJSON(71, "the work", "legion/"+issue, headOf(71), "open")
 	answered["updated_at"] = "2026-12-14T00:00:01Z"
@@ -648,14 +1040,14 @@ func TestAnEventOfTheParentClearsItsReadVia(t *testing.T) {
 		t.Fatalf("control: the timer read %s#71 with installations %v, want once with the fork's, 1", parentRepo, got)
 	}
 	row, held := readParentRow(t, ctx, pool, parentRepo, 71)
-	if !held || row.readVia != nil {
-		t.Fatalf("after a refresh the parent's event overtook, (%s, 71) = %+v (held %v), want it read via none", parentRepo, row, held)
-	}
-	if row.checkedAt != nil {
-		t.Fatalf("a refresh the parent's event overtook left (%s, 71) read at %v, want it unread for the next pass", parentRepo, row.checkedAt)
+	if !held || row.readVia != nil || row.headRepoText() != forkRepo || creditedTo(row.issueKey) != issue {
+		t.Fatalf("after a refresh the parent's event overtook, (%s, 71) = %+v (held %v), want it read via none, head %s, %s kept", parentRepo, row, held, forkRepo, issue)
 	}
 }
 
+// TestARenamedForkKeepsItsParentPullRequestsIssue is row A3 through the parent pull requests step:
+// the fork renamed under the same GitHub id keeps the row's issue over two reads, and the stored
+// pass after the merge keeps it too (row S1).
 func TestARenamedForkKeepsItsParentPullRequestsIssue(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -665,21 +1057,48 @@ func TestARenamedForkKeepsItsParentPullRequestsIssue(t *testing.T) {
 	fake := newFakeGitHub(t)
 	fake.answerInstallation(parentRepo, http.StatusNotFound)
 	renamed := parentPullJSON(72, "the work", "legion/"+issue, head, "open")
-	renamed["head"].(map[string]any)["repo"] = map[string]any{"full_name": "acme/omp"}
+	renamed["head"].(map[string]any)["repo"] = map[string]any{"full_name": writerRenamed, "id": writerForkID}
 	renamed["updated_at"] = "2026-12-14T00:00:00Z"
 	reads := &parentReads{}
 	servePulls(t, fake, reads, map[string]map[string]any{parentRepo + "#72": renamed})
+	reconcile := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
 
-	if err := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor()).ReadParentPullRequests(ctx, time.Now()); err != nil {
-		t.Fatalf("read the parent pull requests: %v", err)
+	for read := 1; read <= 2; read++ {
+		if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = $3 where repo = $1 and number = $2`, parentRepo, 72, time.Now().Add(-2*time.Hour)); err != nil {
+			t.Fatalf("age the read of (%s, 72): %v", parentRepo, err)
+		}
+		if err := reconcile.ReadParentPullRequests(ctx, time.Now()); err != nil {
+			t.Fatalf("read %d of the parent pull requests: %v", read, err)
+		}
+		if got := reads.of(parentRepo + "#72"); len(got) != read {
+			t.Fatalf("control: the timer read %s#72 %d times, want %d", parentRepo, len(got), read)
+		}
+		row, held := readParentRow(t, ctx, pool, parentRepo, 72)
+		if !held || creditedTo(row.issueKey) != issue || row.source != string(sourceBranch) || row.readViaText() != forkRepo ||
+			row.headRepoText() != writerRenamed || row.headRepoID == nil || *row.headRepoID != writerForkID {
+			t.Fatalf("after read %d of the renamed fork's head (%s, 72) = %+v (held %v); want %s by its branch, read via %s, head %s (id %d)",
+				read, parentRepo, row, held, issue, forkRepo, writerRenamed, writerForkID)
+		}
 	}
-	if got := reads.of(parentRepo + "#72"); len(got) != 1 {
-		t.Fatalf("control: the timer read %s#72 %d times, want once", parentRepo, len(got))
+	at := time.Now().Add(-time.Hour)
+	if _, err := pool.Exec(ctx, `update pull_request_heads set state = 'merged', merged_at = $3 where repo = $1 and number = $2`, parentRepo, 72, at); err != nil {
+		t.Fatalf("merge (%s, 72): %v", parentRepo, err)
 	}
-	row, held := readParentRow(t, ctx, pool, parentRepo, 72)
-	if !held || creditedTo(row.issueKey) != issue || row.source != string(sourceBranch) || row.readViaText() != forkRepo {
-		t.Fatalf("after the read of the renamed fork's head (%s, 72) = %s by %q, read via %q (held %v); want %s by its branch, read via %s",
-			parentRepo, creditedTo(row.issueKey), row.source, row.readViaText(), held, issue, forkRepo)
+	inputs := attributionInputsFrom(attributionFacts{Repo: parentRepo, URL: parentURL(72), Title: "the work", HeadRef: "legion/" + issue})
+	inputs.HeadRepo = new(writerRenamed)
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		Repo: parentRepo, Number: 72, Title: "the work", URL: parentURL(72), Author: "octocat", CreatedAt: &at, MergedAt: &at, Attribution: &inputs,
+	}); err != nil {
+		t.Fatalf("store the delivery row of (%s, 72): %v", parentRepo, err)
+	}
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, events.NewBroker(), AttributionResolveBatch); err != nil {
+		t.Fatalf("the stored pass: %v", err)
+	}
+	if row, _ := readParentRow(t, ctx, pool, parentRepo, 72); creditedTo(row.issueKey) != issue {
+		t.Fatalf("after the stored pass (%s, 72) = %s, want %s kept (S1)", parentRepo, creditedTo(row.issueKey), issue)
+	}
+	if got := storedIssueKey(t, ctx, pool, parentRepo, 72); got != issue {
+		t.Fatalf("after the stored pass the delivery row of (%s, 72) = %s, want %s", parentRepo, got, issue)
 	}
 }
 
@@ -715,9 +1134,9 @@ func TestAParentsPullRequestAndTheForksOwnOfOneNumberAreTwoHeadsInOneOrder(t *te
 		}
 		ranks := map[string]int{}
 		for _, head := range heads {
-			ranks[head.PullRepo] = head.MergeRank
+			ranks[head.Repo] = head.MergeRank
 		}
-		if len(heads) != 2 || ranks[""] != 1 || ranks[parentRepo] != 2 {
+		if len(heads) != 2 || ranks[forkRepo] != 1 || ranks[parentRepo] != 2 {
 			t.Errorf("%s: the heads of %s = %+v, want the fork's own #%d ranked 1 and the parent's ranked 2", tc.name, issue, heads, tc.number)
 		}
 	}

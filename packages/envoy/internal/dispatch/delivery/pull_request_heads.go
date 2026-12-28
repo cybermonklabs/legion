@@ -47,6 +47,8 @@ type PullRequestHead struct {
 	MergeCommitSHA           string
 	MergedAt                 *time.Time
 	ReadVia                  string
+	HeadRepo                 string
+	HeadRepoID               int64
 	FromEvent                bool
 	Before                   string
 	Reopened                 bool
@@ -2147,7 +2149,7 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 	}
 	inputs := attributionInputsFrom(facts)
 	attributed.inputsDigest = readInputsDigest(inputs)
-	candidates, err := a.resolveAttributionCandidates(ctx, db, facts.Repo, facts.URL, inputs)
+	candidates, err := a.resolveAttributionCandidates(ctx, db, facts.Repo, "", facts.URL, inputs)
 	var picked, passed *attributionCandidate
 	held := -1
 	if len(candidates) > 0 {

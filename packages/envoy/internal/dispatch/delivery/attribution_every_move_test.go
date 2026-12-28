@@ -514,7 +514,7 @@ func TestAForkPullRequestIsMovedByNeitherAPassNorARead(t *testing.T) {
 	}{
 		{"the fork's head repository stored", 2108, "someone/gadgets", false, false},
 		{"a deleted fork's head stored", 2113, "", true, false},
-		{"control: the pull request's own repository stored", 2109, "acme/gadgets", false, true},
+		{"the pull request's own repository stored beside a head row of the fork (S11)", 2109, "acme/gadgets", false, false},
 	} {
 		// Not parallel: both rows count the events of the test's shared issues.
 		pull := &firstSourcePull{
