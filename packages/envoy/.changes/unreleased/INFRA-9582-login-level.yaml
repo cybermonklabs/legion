@@ -16,10 +16,11 @@ body: |-
   Before, a hub that took the connection and said nothing held the start of the broker for
   5 seconds for each address.
 
-  Listeners, Dispatch and a host's shared user can no longer publish
-  `notifications.envoy.list.>`, a session's list of topics and rights, which only
-  catch-up's store writes. The users that a hub renders with a plain `notifications.>`
-  subscribe no longer receive it.
+  The listener, Dispatch and shared host users that the auth service signs in, or that a hub
+  builds from `natsgrant`, can no longer publish `notifications.envoy.list.>`, a session's
+  list of topics and rights, which only catch-up's store writes. Of those, the users that
+  subscribe a plain `notifications.>` no longer receive it. A user whose `permissions` a
+  deployment writes by hand keeps both until the deployment changes that set.
 time: 2026-12-28T08:00:00Z
 custom:
   Issue: INFRA-9582

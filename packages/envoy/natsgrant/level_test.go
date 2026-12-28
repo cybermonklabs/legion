@@ -22,6 +22,10 @@ func TestLoginLevelRecordNewest(t *testing.T) {
 		"what this build denies is not what level %d's record holds: a change of a deny or of an exempt grant adds a level, with a record of its own", newest.Level)
 }
 
+func TestLoginLevelRecordOutlivesAGenerationOfTheStream(t *testing.T) {
+	require.Equal(t, levelDenies(t), natsgrant.LevelDenies(natsgrant.AtNextRetentionGeneration(natsgrant.LevelExample())))
+}
+
 func levelRows(t *testing.T, denies []natslevel.Deny) []string {
 	t.Helper()
 	rows := make([]string, len(denies))

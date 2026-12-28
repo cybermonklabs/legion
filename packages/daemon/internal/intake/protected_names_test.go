@@ -4,36 +4,19 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestProtectedConsumerNamesHoldEachDaemonDurable(t *testing.T) {
-	t.Parallel()
-	builders := map[string]func(project, projectToken string) string{
-		"dispatchConsumerName": func(project, _ string) string { return dispatchConsumerName(project) },
-		"githubConsumerName":   func(project, _ string) string { return githubConsumerName(project) },
-		"WakeConsumerName":     func(project, _ string) string { return WakeConsumerName(project) },
-		"handoffConsumerName":  func(_, projectToken string) string { return handoffConsumerName(projectToken) },
-	}
-	tabled := slices.Sorted(maps.Keys(builders))
-	declared := consumerNameBuilders(t, ".")
-	for _, builder := range missingFrom(declared, tabled) {
-		t.Errorf("%s builds a consumer name that this test does not check: add it to the table of this test, and the name it builds to consumernames.DaemonDurables", builder)
-	}
-	for _, builder := range missingFrom(tabled, declared) {
-		t.Errorf("the table of this test holds %s, which the package's sources do not declare", builder)
-	}
 	for _, project := range []string{"INFRA", "LEGION"} {
 		t.Run(project, func(t *testing.T) {
-			projectToken, err := listenerwire.LegionProjectToken(project)
+			consumers, err := natsgrant.DaemonConsumers(project)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -43,10 +26,10 @@ func TestProtectedConsumerNamesHoldEachDaemonDurable(t *testing.T) {
 			}
 			names := consumernames.DaemonDurables(project)
 			grant := pc.Deny(natsgrant.Listener("m"), natsgrant.SessionListenerOwner("m"))
-			for _, builder := range tabled {
-				name := builders[builder](project, projectToken)
+			for _, consumer := range consumers {
+				name := consumer.Name
 				if !slices.Contains(names, name) {
-					t.Errorf("daemon durable %s of %s absent from consumernames.DaemonDurables: %v", name, builder, names)
+					t.Errorf("daemon durable %s absent from its family: %v", name, names)
 				}
 				for _, fixed := range []string{name, name + "%2"} {
 					deny := "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + fixed
@@ -59,30 +42,45 @@ func TestProtectedConsumerNamesHoldEachDaemonDurable(t *testing.T) {
 	}
 }
 
-func consumerNameBuilders(t *testing.T, dir string) []string {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+// TestIntakeSpellsNoConsumerNameItself keeps each name that the intake opens in consumernames, whose
+// DaemonDurables the protected inventory reads.
+func TestIntakeSpellsNoConsumerNameItself(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	var builders []string
+	read := 0
 	for _, file := range files {
 		if strings.HasSuffix(file, "_test.go") {
 			continue
 		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, declaration := range parsed.Decls {
-			function, ok := declaration.(*ast.FuncDecl)
-			if ok && function.Recv == nil && strings.HasSuffix(function.Name.Name, "ConsumerName") {
-				builders = append(builders, function.Name.Name)
-			}
+		read++
+		for _, literal := range spelledConsumerNames(t, file, nil) {
+			t.Errorf("%s spells the consumer name %s: take it from consumernames", file, literal)
 		}
 	}
-	if len(builders) == 0 {
-		t.Fatalf("the read of the Go sources in %s found no function whose name ends in ConsumerName", dir)
+	if read == 0 {
+		t.Fatal("no Go source of the package was read")
 	}
-	return builders
+	planted := "package intake\nfunc planted(project string) string { return \"legion-go-\" + project + \"-planted\" }\n"
+	if got := spelledConsumerNames(t, "planted.go", planted); !slices.Equal(got, []string{`"legion-go-"`}) {
+		t.Fatalf("the read of a source that spells a consumer name found %q", got)
+	}
+}
+
+func spelledConsumerNames(t *testing.T, file string, source any) []string {
+	t.Helper()
+	parsed, err := parser.ParseFile(token.NewFileSet(), file, source, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spelled []string
+	ast.Inspect(parsed, func(node ast.Node) bool {
+		if literal, ok := node.(*ast.BasicLit); ok && literal.Kind == token.STRING && strings.Contains(literal.Value, "legion-go-") {
+			spelled = append(spelled, literal.Value)
+		}
+		return true
+	})
+	return spelled
 }

@@ -5,10 +5,12 @@ package natscallout
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -17,7 +19,8 @@ import (
 )
 
 // TestLoginLevelRecordIssued holds each grant that the service signs to the newest level's record: a
-// grant that is not exempt from a deny publishes on no subject of it.
+// grant that is not exempt from a deny publishes on no subject of it. A builder that the service signs
+// no grant of is named here, so a new one joins the grants or this list.
 func TestLoginLevelRecordIssued(t *testing.T) {
 	t.Parallel()
 	inventory := natsgrant.LevelExample()
@@ -25,6 +28,13 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSListener: "Listener", config.NATSWebhookListener: "WebhookListener", config.NATSEdgeListener: "Edge",
 		config.NATSDispatch: "Dispatch", config.NATSDaemon: "Daemon", config.NATSProofFrontier: "ProofFrontier",
 		config.NATSOSSVFind: "OSSVFind", config.NATSOSSVFindConsumers: "OSSVFindConsumers", config.NATSTopology: "Topology",
+		config.NATSIntakeReceiver: "IntakeReceiver", config.NATSMeasure: "Measure", config.NATSJSRead: "JSRead",
+		config.NATSStepDown: "StepDown", config.NATSProbe: "HoldProbe", config.NATSConsumerAge: "ConsumerAge",
+		config.NATSConsumerDrill: "ConsumerDrill", config.NATSCaptureRead: "CaptureRead",
+	}
+	unissued := []string{
+		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost",
+		"SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 	}
 	type grant struct {
 		builder string
@@ -68,6 +78,33 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 			grants = append(grants, grant{builder, admitted[0]})
 		}
 	}
+	const project = "EXAMPLE"
+	daemon := config.NATSService{Kind: config.NATSDaemon, Account: inCluster(daemonAccount)}
+	held := Deps{DaemonProjects: func(string, string) ([]string, bool) { return []string{project}, true }}
+	heldDaemon := func(builder, connection string) {
+		permissions, err := entryGrant(held, daemon, "", connection)
+		require.NoError(t, err, builder)
+		grants = append(grants, grant{builder, issued(inventory, serviceDecision(daemon, daemon.User(), permissions, natslayout.Layout{}))})
+	}
+	heldDaemon("WithinProjects(Daemon)", "")
+	consumers, err := natsgrant.DaemonConsumers(project)
+	require.NoError(t, err)
+	for _, consumer := range consumers {
+		heldDaemon("DaemonGenerationGrant("+consumer.Name+")", consumer.Name+"/"+strings.Repeat("0", consumernames.FreshSuffixLength))
+	}
+
+	var signed, declared []string
+	for _, grant := range grants {
+		signed = append(signed, grant.builder)
+	}
+	for _, builder := range natsgrant.Builders() {
+		if !slices.Contains(unissued, builder.Name) {
+			declared = append(declared, strings.NewReplacer("FIXTURE", project, "fixture", strings.ToLower(project)).Replace(builder.Name))
+		}
+	}
+	slices.Sort(signed)
+	slices.Sort(declared)
+	require.Equal(t, declared, slices.Compact(signed), "the builders whose grants the service signs")
 
 	denied := make([]map[string]bool, len(grants))
 	for index, grant := range grants {

@@ -1764,8 +1764,9 @@ With a layout step, the verifier judges the held grants.
 ### The login level
 
 `loginLevel` sets which auth services may answer the hub's sign-ins: only a service that offers this
-level. A level is a list of denies that every client signed in at that level carries, and
-`packages/envoy/natslevel/records` holds the list of each level. Level 0 promises no deny. Without
+level. A level is a list of subjects, with the grants that are exempt from each. No client that signs
+in at that level can publish on a subject of the list, except one with an exempt grant.
+`packages/envoy/natslevel/records` holds the list of each level. Level 0 promises nothing. Without
 `loginLevel` the hub's file names no level, and every auth service that has the login key answers.
 
 An auth service says which levels it offers in two places: in the name of its connection, as in
@@ -1773,6 +1774,16 @@ An auth service says which levels it offers in two places: in the name of its co
 also names the broker setting that a level needs. An image without the label offers level 0 alone.
 An auth service follows the hub without a restart of its own. On each new connection it asks for the
 queue of each level that it offers, and keeps the one that the hub accepts.
+
+**Before you raise the level,** check these:
+
+- The pin of `envoy-infra` holds the record of the new level. The component refuses a level that its own
+  release has no record of.
+- `envoy-infra barrier-read` reads the level in that release. Today it does not, so set no level on a hub
+  that serves clients.
+- You can stay at the new level. **On a hub that has the stream ENVOY_NOTIFICATIONS, level 1 is
+  one-way.** That stream already captures subject families whose deny level 0 does not promise, so the
+  hub never goes back to level 0.
 
 **To raise the level:**
 
@@ -1783,10 +1794,17 @@ queue of each level that it offers, and keeps the one that the hub accepts.
 3. Check that each server reports the new level at `/varz`, as `metadata."envoy-login-level"`. An
    auth service that does not offer the level answers nobody once the last server has restarted.
 
-**To lower the level,** first check that no stored stream captures a subject family whose deny the lower
-level does not promise. Then set `loginLevel` to the lower level, `0` at the lowest, and apply. Never
-unset it. A file with no level lets in every auth service, those from before the levels included, and
-the component cannot see that the hub had a level.
+**To lower the level,** first check that nothing needs it. All of these must hold for each subject family
+whose deny the lower level does not promise:
+
+- No stored stream captures the family.
+- The listener's own list of the subjects of ENVOY_NOTIFICATIONS does not hold it.
+- No layout step of the hub needs the level.
+
+On a hub that has ENVOY_NOTIFICATIONS, level 1 always fails this check. Never lower it there. On any
+other hub, set `loginLevel` to the lower level, `0` at the lowest, and apply. Never unset it. A file
+with no level lets in every auth service, those from before the levels included, and the component
+cannot see that the hub had a level.
 
 **What is normal in the servers' logs.** Neither of these lines is a fault:
 
@@ -1807,9 +1825,10 @@ refuses. Take the first of these ways that applies:
 
 1. Take the auth service back to a release that still offers the level. This is one apply, and the
    hub does not change.
-2. Where no such release exists, and nothing stored needs the level, lower it as above, and take the
+2. Where no such release exists, and nothing needs the level by the check above, lower it, and take the
    auth service back to a release that offers the lower level. Apply the hub first and then the auth
-   service. Sign-ins fail until the second apply.
+   service. Sign-ins fail until the second apply. This way never applies to level 1 on a hub that has
+   ENVOY_NOTIFICATIONS: only ways 1 and 3 remain there.
 3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
 
 **Which release may be restored.** On a hub that has a level above 0, restore no auth service whose

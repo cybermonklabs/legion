@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natscred"
@@ -51,6 +53,7 @@ func sizedMachines() []string { return numbered("example-machine-%d", listedMach
 
 type sizeRig struct {
 	*placementRig
+	clientName                  string
 	settings                    Settings
 	issuer, xkey                nkeys.KeyPair
 	userKey, server, serverXKey string
@@ -95,6 +98,16 @@ func newSizeRig(t *testing.T, url string, keys testnats.CalloutKeys, kinds ...co
 	return r
 }
 
+// holdDaemon leaves the daemon's projects to the exchange, which lists the first projects keys for each
+// issuer of listed.
+func (r *sizeRig) holdDaemon(projects int, listed map[string]bool) *config.NATSService {
+	at := slices.IndexFunc(r.settings.Services, func(entry config.NATSService) bool { return entry.Kind == config.NATSDaemon })
+	entry := &r.settings.Services[at]
+	entry.AllProjects = false
+	r.deps.DaemonProjects = func(_, issuer string) ([]string, bool) { return longestProjectKeys(projects), listed[issuer] }
+	return entry
+}
+
 func (r *sizeRig) listing(t *testing.T, projects int) Settings {
 	t.Helper()
 	settings := r.settings
@@ -129,7 +142,7 @@ func (r *sizeRig) sent(t *testing.T, settings Settings, subject answerSubject) i
 		tags = []string{stepTags[string(subject.step)]}
 	}
 	req := r.request(t, occupant, tags)
-	req.UserNkey, req.ServerID = r.userKey, r.server
+	req.UserNkey, req.ServerID, req.ClientName = r.userKey, r.server, r.clientName
 	decision, err := Decide(t.Context(), r.deps, settings.Services, req)
 	require.NoError(t, err, "%+v", subject)
 	user, refused := admit(settings.Account, settings.Protected, r.level, req, r.deps.now(), decision, nil)
@@ -237,6 +250,39 @@ func TestLoginSizeMeasuresTheLongestAccountName(t *testing.T) {
 	require.Equal(t, atAnyStep(sent), atAnyStep(r.measured(t, settings)))
 }
 
+// TestLoginSizeMeasuresADaemonHeldToItsProjects lists each project for a daemon whose entry leaves its
+// projects to the exchange.
+func TestLoginSizeMeasuresADaemonHeldToItsProjects(t *testing.T) {
+	t.Parallel()
+	const projects = 8
+	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSDaemon)
+	listed := map[string]bool{"": true}
+	entry := r.holdDaemon(projects, listed)
+	settings := r.listing(t, projects)
+	measured := atAnyStep(r.measured(t, settings))
+	sent := map[answerSubject]int{}
+	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
+		for _, kind := range []string{"session", "clickhouse", "daemon"} {
+			subject := answerSubject{kind: kind, step: step}
+			sent[subject] = r.sent(t, settings, subject)
+		}
+	}
+	require.Equal(t, atAnyStep(sent), measured)
+	daemon := answerSubject{kind: "daemon"}
+
+	consumers, err := natsgrant.DaemonConsumers(longestProjectKeys(1)[0])
+	require.NoError(t, err)
+	for _, consumer := range consumers {
+		r.clientName = consumer.Name + "/" + strings.Repeat("0", consumernames.FreshSuffixLength)
+		require.Less(t, r.sent(t, settings, daemon), measured[daemon], "a connection for %s", consumer.Name)
+	}
+
+	entry.Issuers = []string{"first", "second"}
+	require.NotContains(t, r.measured(t, settings), daemon, "a daemon that the service admits from no issuer")
+	listed["second"] = true
+	require.Equal(t, measured, atAnyStep(r.measured(t, settings)), "a daemon that the exchange lists under its second issuer")
+}
+
 func TestLoginSizeNamesTheClient(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -262,8 +308,14 @@ func TestLoginSizeLongestAcceptedListIsTheLongestThatFits(t *testing.T) {
 	require.Greater(t, over, largestAllowed)
 
 	every := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), sizedKinds...)
-	measured := every.measured(t, every.listing(t, longest))
-	require.Equal(t, fits, slices.Max(slices.Collect(maps.Values(measured))), "another kind's answer is the largest")
+	for _, held := range []bool{false, true} {
+		if held {
+			every.holdDaemon(longest, map[string]bool{"": true})
+		}
+		measured := every.measured(t, every.listing(t, longest))
+		t.Logf("the answers of %d projects: %d bytes to an edge listener, %d to a daemon held to its projects %t", longest, fits, atAnyStep(measured)[answerSubject{kind: "daemon"}], held)
+		require.Equal(t, fits, slices.Max(slices.Collect(maps.Values(measured))), "another kind's answer is the largest")
+	}
 
 	service, err := start(t.Context(), r.listing(t, longest), r.deps, Decide)
 	require.NoError(t, err)

@@ -32,7 +32,7 @@ Each family's `Level` is the first login level whose record holds its deny.
 A hub at that level or above takes a sign-in from no auth service that lacks the deny ([The login level](nats-hub.md#the-login-level)).
 `Listener`, `ListenerHost`, `WebhookListener`, `WebhookListenerHost`, `Dispatch` and `Host` take these, each under `notifications.envoy.`:
 
-- `mailbox.>`, `agentinput.cut`, `context.>`, `retire.>`, `fanout.>` and `authority.>`;
+- `mailbox.>`, `agentinput.cut`, `context.>`, `retire.>`, `list.>`, `fanout.>` and `authority.>`;
 
 - `deadletter.*.*`, `deadletter.r.*.*`, `catchup.witness`, `catchup.visibility`, `control.>` and `hold.barrier`;
 

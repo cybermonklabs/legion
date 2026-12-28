@@ -134,14 +134,15 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 		}})
 	}
 	for _, entry := range settings.Services {
-		if _, err := scopeGrant(entry, natsgrant.Permissions{}); err != nil {
+		if entry.Kind != config.NATSOperator {
+			if grant, admitted := longestGrant(deps, entry); admitted {
+				clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind)}, func(layout natslayout.Layout) (Decision, bool, error) {
+					return serviceDecision(entry, entry.User(), grant, layout), true, nil
+				}})
+			}
 			continue
 		}
-		if entry.Kind != config.NATSOperator {
-			clients = append(clients, admittedClient{answerSubject{kind: string(entry.Kind)}, func(layout natslayout.Layout) (Decision, bool, error) {
-				decision, err := serviceDecision(entry, entry.User(), layout)
-				return decision, true, err
-			}})
+		if _, err := scopeGrant(entry, natsgrant.Permissions{}); err != nil {
 			continue
 		}
 		for _, user := range entry.Users() {
@@ -153,6 +154,22 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 		}
 	}
 	return clients
+}
+
+// longestGrant is the longest grant that the service gives entry's client, and false where it admits
+// none. A daemon's projects do not depend on which of its issuers signed its token, and a connection
+// that names one consumer gets a part of the grant.
+func longestGrant(deps Deps, entry config.NATSService) (grant natsgrant.Permissions, admitted bool) {
+	issuers := entry.Issuers
+	if len(issuers) == 0 {
+		issuers = []string{""}
+	}
+	for _, issuer := range issuers {
+		if grant, err := entryGrant(deps, entry, issuer, ""); err == nil {
+			return grant, true
+		}
+	}
+	return natsgrant.Permissions{}, false
 }
 
 type clientDecision struct {

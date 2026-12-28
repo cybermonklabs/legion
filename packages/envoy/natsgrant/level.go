@@ -20,7 +20,9 @@ func LevelExample() *ProtectedConsumers {
 // LevelDenies are the denies that a login service of this build holds, in the form of a login
 // level's record: each protected family, role-lease key, flow-control form and call on a protected
 // consumer, with the grants that are exempt. A deny whose consumer name a project or a machine id
-// of protected completes is an example.
+// of protected completes is an example. The held operator is exempt from each deny of a retention
+// consumer's delete, also of the generations that its grant does not reach yet, so that a new
+// generation of the stream adds no level.
 func LevelDenies(protected *ProtectedConsumers) []natslevel.Deny {
 	builders := Builders()
 	exempt := func(holds func(builder string) bool) []string {
@@ -48,7 +50,7 @@ func LevelDenies(protected *ProtectedConsumers) []natslevel.Deny {
 		name := &protected.names[index]
 		for _, call := range protectedCallForms {
 			keepers := exempt(func(builder string) bool {
-				return builderOwner(builder, name.key).keeps(name, protected.retentionGeneration)&call.call != 0
+				return builderOwner(builder, name.key).keeps(name, protectedRetentionCeiling+1)&call.call != 0
 			})
 			for _, form := range name.forms[call.first:call.end] {
 				deny := levelDeny(form, keepers)
@@ -88,7 +90,7 @@ func builderOwner(name, key string) ConsumerOwner {
 		return ListenerPairOwner(key)
 	case "Dispatch":
 		return DispatchOwner(key)
-	case "Daemon":
+	case "Daemon", "WithinProjects(Daemon)":
 		return DaemonOwner()
 	case writerHeldOperator, writerStoreOperator:
 		return OperatorOwner(OperatorPhaseHeld)
