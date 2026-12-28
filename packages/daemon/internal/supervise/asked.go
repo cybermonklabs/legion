@@ -49,6 +49,10 @@ func (m *Machine) retiredAskStands(ctx context.Context, r *retiredAsk) (bool, er
 	return true, nil
 }
 
+func (m *Machine) AskTurn(asker Claim, id string) bool {
+	return true
+}
+
 func (m *Machine) AskTask(ctx context.Context, asker Claim, generation uint64, at phase.Phase, askerGone func() bool) (AskedTask, error) {
 	m.mu.Lock()
 	defer m.unlock()

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -947,20 +948,29 @@ func TestATaskForAnotherRoleOfThePodWaitsOnceTheDaemonLetsTheLaunchGo(t *testing
 }
 
 func TestATurnAnotherRoleStartsByItselfAfterTheDaemonLetsTheLaunchGoIsNotCut(t *testing.T) {
-	t.Skip("the measured sibling gap (Job daemon-go-5hhk6, 2026-12-28): the turn is cut and told to the relaunched agent, not refused or carried to an outcome; " +
-		"only a fence in the worker closes it, which waits on the coordinator's decision")
 	t.Parallel()
 	rig := newPodUpdateRig(t, heldStartRole(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.reportsNothingRunning(claim.RoleTester)
 	tester := rig.heldMachine(claim.RoleTester)
 	launch := newDisplacementLaunch(rig, claim.RoleImplementer, true)
 	launch.generation = rig.claimOf(claim.RoleImplementer).Generation + 1
+	starts := 0
+	ownTurn := func(ctx context.Context) bool {
+		if !tester.AskTurn(tester.Claim(), "envoy:own-turn") {
+			return false
+		}
+		starts++
+		if err := tester.Handle(ctx, supervise.StreamTurnStart{Claim: rig.tokens[claim.RoleTester]}); err != nil {
+			t.Errorf("the tester's own turn start: %v", err)
+		}
+		testwait.Returns(t, "the tester's decisions in flight to end", tester.Wait)
+		return true
+	}
 	var atAct supervise.Claim
+	var letAtAct bool
 	launch.set(func(l *displacementLaunch) {
 		l.afterGo = func(ctx context.Context) {
-			if err := tester.Handle(ctx, supervise.StreamTurnStart{Claim: rig.tokens[claim.RoleTester]}); err != nil {
-				t.Errorf("the tester's own turn start: %v", err)
-			}
+			letAtAct = ownTurn(ctx)
 			testwait.Returns(t, "the tester's decisions in flight to end", tester.Wait)
 			atAct = tester.Claim()
 		}
@@ -972,6 +982,10 @@ func TestATurnAnotherRoleStartsByItselfAfterTheDaemonLetsTheLaunchGoIsNotCut(t *
 	if atAct.Locator == nil {
 		t.Fatalf("premise: at the act the tester records no process (state %s)", atAct.State)
 	}
+	relaunched := fake.NewConn()
+	rig.conns.Register(rig.tokens[claim.RoleTester], relaunched)
+	rig.workers[claim.RoleTester] = relaunched
+	rig.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(rig.tokens[claim.RoleTester], podUpdateIssue, podUpdateReplacementPod)})
 	if err := tester.Handle(rig.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *atAct.Locator, Kind: runtime.Gone, Displaced: true, At: time.Now()}}); err != nil {
 		t.Fatalf("the displaced end of the tester's process: %v", err)
@@ -987,8 +1001,11 @@ func TestATurnAnotherRoleStartsByItselfAfterTheDaemonLetsTheLaunchGoIsNotCut(t *
 		t.Errorf("the act ended the pod while the tester's own turn ran (the tester was %s at the act), and the claim records the turn as ended work (turn %t, displaced %t, cause %q): the turn was neither refused before it began nor carried to an outcome",
 			atAct.State, after.EndedWork.Turn, after.EndedWork.Displaced, after.EndedWork.Cause)
 	}
-	if atAct.LastTurnStart.IsZero() || !after.LastTurnStart.Equal(atAct.LastTurnStart) || after.State == supervise.StateWorking {
-		t.Errorf("the tester's turn starts: %v at the act, %v after the end (state %s); want the one turn start, received once",
-			atAct.LastTurnStart, after.LastTurnStart, after.State)
+	rig.registerInto(claim.RoleTester, podUpdateReplacementPod)
+	letAfter := ownTurn(rig.ctx)
+	final := rig.claimOf(claim.RoleTester)
+	if letAtAct || !letAfter || starts != 1 || final.State != supervise.StateWorking || podOf(final.Locator) != podUpdateReplacementPod {
+		t.Errorf("the tester's own turn was let start %t at the act and %t after the relaunch, %d starts in all, and the tester is %s in pod %s; want it refused before the act, then started once in the relaunched pod",
+			letAtAct, letAfter, starts, final.State, podOf(final.Locator))
 	}
 }
