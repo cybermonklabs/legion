@@ -153,6 +153,17 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Error("DISPATCH_NATS_DISABLED=true: NATS off, want only 1 to turn it off")
 		}
 	},
+	machineIDSetting: func(t *testing.T) {
+		if boot := resolveWith(t, map[string]string{machineIDSetting: " host.example "}); boot.MachineID != "host.example" {
+			t.Errorf("%s: MachineID = %q, want the trimmed id", machineIDSetting, boot.MachineID)
+		}
+		if boot := resolveWith(t, map[string]string{machineIDSetting: " "}); boot.MachineID != "" {
+			t.Errorf("%s blank: MachineID = %q, want none", machineIDSetting, boot.MachineID)
+		}
+		for _, id := range []string{"dispatch.*", `host"1`, "host\u200b1"} {
+			refusedWith(t, map[string]string{machineIDSetting: id}, machineIDSetting+" holds a wildcard")
+		}
+	},
 })
 
 func connectSettingsBus(t *testing.T, url string) *bus.Client {
