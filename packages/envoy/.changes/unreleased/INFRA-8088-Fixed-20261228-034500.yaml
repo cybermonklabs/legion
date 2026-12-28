@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Two of the broker's multiprocess tests no longer run out of time on a busy machine: the
+  migration of one database by two brokers, and the drain of a broker that holds a request for
+  12 seconds. They started only after the five serial cases of `TestTwoBrokers`, and are now
+  tests of their own.
+time: 2026-12-28T03:45:00Z
+custom:
+  Issue: INFRA-8088
