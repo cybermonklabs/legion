@@ -23,7 +23,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/cistore"
@@ -779,21 +778,7 @@ func (h *mergeBotRuntime) command(name string, command *exec.Cmd) (int, string) 
 func (h *mergeBotRuntime) cli(args ...string) string {
 	h.t.Helper()
 	home := h.t.TempDir()
-	bun, err := hosttool.Path("bun")
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	entry := os.Getenv("DISPATCH_MERGE_BOT_RUNTIME_CLI")
-	if entry != "" {
-		if !filepath.IsLocal(filepath.FromSlash(entry)) || os.Getenv("TEST_SRCDIR") == "" {
-			h.t.Fatal("DISPATCH_MERGE_BOT_RUNTIME_CLI must name a declared runfile")
-		}
-		entry = filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(entry), "dispatch.js")
-	} else if os.Getenv("TEST_SRCDIR") != "" {
-		h.t.Fatal("missing declared Dispatch command bundle")
-	} else {
-		entry = runtimeFixture(h.t, "packages/envoy-client/bin/dispatch.ts")
-	}
+	bun, entry := e2eDispatchCLI(h.t)
 	command := exec.CommandContext(testwait.Context(h.t), bun, append([]string{entry}, args...)...)
 	command.Dir = home
 	command.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0", "DISPATCH_STATE_DIR=" + home, "DISPATCH_HOST=omp", "DISPATCH_SESSION_ID=" + runtimeResultSession, "DISPATCH_URL=" + h.process.url(""), "DISPATCH_TOKEN=" + dispatchTestAgentToken}
