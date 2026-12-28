@@ -19,8 +19,7 @@ def _postgres_snapshot_impl(ctx):
             output.path,
         ],
         # Nothing reads _host_libc. It keeps machines with different GNU libc versions apart in a
-        # shared cache. It names the machine that runs Bazel, so for a remote executor the image in
-        # the platform's properties does that (bazel/remote/README.md).
+        # shared cache. It names the machine that runs Bazel, so the build stays there.
         inputs = depset(
             [ctx.file._script, ctx.file._locales, ctx.file._host_libc] + files,
             transitive = [ctx.attr._distribution.files, ctx.attr._locale.files, tar.default.files],
@@ -28,7 +27,10 @@ def _postgres_snapshot_impl(ctx):
         tools = [ctx.attr.builder[DefaultInfo].files_to_run],
         outputs = [output],
         env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"},
-        execution_requirements = {"block-network": "1"},
+        execution_requirements = {
+            "block-network": "1",
+            "no-remote-exec": "1",
+        },
         mnemonic = "PostgresSnapshot",
         progress_message = "Building the migrated PostgreSQL snapshot %{label}",
     )

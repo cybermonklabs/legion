@@ -43,6 +43,7 @@ SERVICES = {
     ),
     "postgres_dispatch": struct(
         label = "//bazel/postgres:server_dispatch",
+        local_execution = True,
         env = {
             "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_dispatch",
             "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
@@ -53,6 +54,7 @@ SERVICES = {
     ),
     "postgres_autovacuum": struct(
         label = "//bazel/postgres:server_autovacuum",
+        local_execution = True,
         env = {
             "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
             "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_autovacuum",
@@ -79,6 +81,7 @@ SERVICES = {
     ),
     "postgres_pg_stat": struct(
         label = "//bazel/postgres:server_pg_stat",
+        local_execution = True,
         env = {
             "DISPATCH_PG_STAT_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_pg_stat",
             "DISPATCH_TEST_BAZEL_TEMPLATE": "1",
@@ -328,7 +331,7 @@ def service_data(services, data):
                 data.append(label)
     return data
 
-def service_test_tags(tags):
+def service_test_tags(tags, services):
     """The tags of an owner's service_test: test_tags' tags of the target, less the sandbox exits,
     which the owner runs without.
 
@@ -350,8 +353,14 @@ def service_test_tags(tags):
     This tag is for a test that starts its own servers and builds or runs host programs from the
     checkout. For example, it can build a binary with the host's Go or run Claude Code under the
     runner's HOME. Once those reads are declared inputs, the test drops no-sandbox and runs in
-    the sandbox."""
+    the sandbox.
+
+    A target with a service that restores the prepared PostgreSQL archive also takes no-remote-exec:
+    the archive holds the collation version of the machine that runs Bazel, and PostgreSQL refuses
+    to clone its template on an executor with another GNU libc."""
     kept = without(tags, SANDBOX_EXITS + ["block-network"])
+    if "no-remote-exec" not in kept and any([getattr(SERVICES[service], "local_execution", False) for service in services]):
+        kept.append("no-remote-exec")
     if "no-sandbox" in tags:
         return kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]
     if _REQUIRES_DOCKER in tags:

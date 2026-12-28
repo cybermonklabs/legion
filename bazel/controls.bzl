@@ -417,7 +417,7 @@ def go_control_run_test(name, library, patch, test, filter, message, test_args =
     service_labels = []
     if services:
         env = env | service_env(str(test), services, env)
-        normalized_tags = service_test_tags(normalized_tags)
+        normalized_tags = service_test_tags(normalized_tags, services)
         service_labels = [str(Label(SERVICES[service].label)) for service in services]
     elif "no-test-services" not in tags:
         if "external" in normalized_tags:

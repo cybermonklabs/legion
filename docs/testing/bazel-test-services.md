@@ -60,7 +60,7 @@ The PostgreSQL 18 service starts with pinned `en_US.utf8` and `C.utf8` locale da
 A test that needs an empty server, another template or a superuser's settings of its own names plain `postgres`.
 The `PostgresSnapshot` action (`//bazel/postgres:dispatch_snapshot`) makes the template once from the embedded migrations and the pinned server, and archives the stopped cluster; each service unpacks its own writable copy.
 The GNU libc version of the machine that runs Bazel is an input of the action, because PostgreSQL compares collations with it: machines of one version share the archive.
-With remote execution, the workers build and restore the archive, and the image in their platform's properties is the key (`bazel/remote/README.md`).
+A test on a service that restores the archive, and `dispatch_snapshot_bytes_test`, therefore carry `no-remote-exec` and run on the machine that runs Bazel, also where the other tests run on remote workers.
 The archive records the version it was made with, and a server on a machine of another version refuses it and names both; `pg_server_other_libc_test` checks that.
 `storetest` checks the template's name and full digest before the first test and refuses an absent or stale one; it never migrates a replacement.
 

@@ -191,6 +191,7 @@ sh_test(
         ":locale",
         ":postgres",
     ],
+    tags = ["no-remote-exec"],
 )
 
 sh_test(
