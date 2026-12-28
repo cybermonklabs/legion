@@ -23,11 +23,11 @@ const sessionMarksMaxBytes = 240 << 20
 
 // SessionMarks declares SessionMarksBucket under identity, a new random envoy_stream_id at each making of
 // the store, with the fixed reader of each owner in owners. Declared does not hold it, since only the
-// Store account may have it. It keeps one version of each key with no age limit, and refuses a new write
-// once it is full. Its limit is twice what SessionMarksMaxKeys marks take, each at its largest, and fan-out
-// refuses a new mark above 90 percent of it, so each mark that stands has room for its end. A write may name a time to live, which an end does. Purges and roll-ups are refused,
-// so a write to one key removes no other. It has no backup: after a loss it starts empty under a new
-// identity, and the owners write their marks again.
+// Store account may have it. It keeps one version of each key with no age limit, and refuses a write once
+// it is full: a mark, whose agent then stays awake, or an end, which its writer tries again. Its limit is
+// twice what SessionMarksMaxKeys marks take, each at its largest. A write may name a time to live, which
+// an end does. Purges and roll-ups are refused, so a write to one key removes no other. It has no backup:
+// after a loss it starts empty under a new identity, and the owners write their marks again.
 func SessionMarks(identity string, owners ...string) (Store, error) {
 	marks := bucketStream(&nats.KeyValueConfig{
 		Bucket:   SessionMarksBucket,
