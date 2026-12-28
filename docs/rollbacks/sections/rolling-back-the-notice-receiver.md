@@ -13,8 +13,9 @@ The router's `404 NO_ROUTE` and the decoder's `400 NOTICE_ARTIFACT_REFUSAL_INVAL
 A `500 NOTICE_RENDER_FAILED` before writing releases its key.
 Those requests can succeed under the same key as soon as their cause is fixed.
 Every caller but the daemon of the issue's project is refused before a key is claimed, so none of those refusals is stored.
+Keys belong to a person: a later refusal would let another session of the daemon's person read the kept answer, or leave a refusal under the daemon's key.
 A refusal that the keyed handler stores, such as a `403 ACTOR_SESSION_MISMATCH`, keeps answering that refusal until 24 hours after the key was created.
-Changing from the former ordinary-comment or message route can separately answer `422 KEY_REUSED` for up to 24 hours.
+Changing from the former ordinary-comment or message route can separately answer `422 KEY_REUSED` for up to 24 hours when the key holds no visible post.
 Do not replace the row or key to avoid that wait: marker recovery first finds a committed earlier post without creating a duplicate.
 
 Rolling Dispatch back removes availability of the new route but requires no database change.

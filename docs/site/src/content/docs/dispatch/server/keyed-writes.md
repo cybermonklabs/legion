@@ -18,10 +18,6 @@ Keep recipient-negotiation metadata outside a keyed array or `204`'s public stor
 An untouched legacy row of an array or a `204` has no saved audience, so a preferred replay must report that audience as unknown rather than invent recipients.
 A session's comment create keeps the thread that the write made it follow (`joined_thread`) in its recovery point, so that a replay names the thread even where the first answer was lost.
 
-A Legion daemon's notice (`POST /api/v2/issues/{key}/notice-comments`) keeps a comment's recovery point too, so that its repeat answers the comment it made; it leaves no delivery owed, because a notice delivers to nobody.
-Its caller refusals, `403 NOTICE_DAEMON_REQUIRED` and `403 PROJECT_SCOPE`, come before the key is claimed: keys belong to a person, so a later refusal would let another session of the daemon's person read the kept answer or leave a refusal under the daemon's key.
-A queued notice that an older daemon sent through an ordinary comment or message route can get `422 KEY_REUSED` for up to 24 hours when its key holds no visible post; the outbox keeps that key rather than risk a duplicate.
-
 Drain an early answer's unread body within the route's body limit because browsers such as WebKit and Firefox can send the whole upload before reading the answer and otherwise see a connection reset.
 The drain does not wrap the outer service-token refusal.
 A client that sends `Expect: 100-continue` can wait for permission before sending its body, so an early answer must leave a body unread that no layer has begun to read.
