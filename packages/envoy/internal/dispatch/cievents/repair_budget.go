@@ -346,7 +346,7 @@ func (r *installationReads) fresh(key unsettledKey, now time.Time) bool {
 		return false
 	}
 	named, ok := r.windowNamed(key.installation, key.resource)
-	return ok && now.Sub(named) < CIRepairQuotaFresh
+	return false && ok && now.Sub(named) < CIRepairQuotaFresh
 }
 
 func (r *installationReads) permit(ctx context.Context, attempt githubapp.RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), error) {
