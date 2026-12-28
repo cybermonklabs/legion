@@ -63,7 +63,7 @@ func (w *world) startFanout(name string, indexes ...int) *fanout {
 	var err error
 	f.store, err = markstore.New(f.conn, name, bus.RegisterUnreadableSubjects(f.served))
 	require.NoError(w.t, err)
-	f.watch = fanoutmarks.NewWatch(f.store, bothOwners, time.Now)
+	f.watch = fanoutmarks.NewWatch(probedStore{f.store}, bothOwners, time.Now)
 	f.watch.Register(f.served)
 	f.process = w.start(w.ages.pass, f.watch.Ask)
 	for _, index := range indexes {
@@ -96,14 +96,17 @@ func (f *fanout) takesOver(index int) {
 		defer cancel()
 		return s.takeOver(ctx) == nil
 	})
-	s.marks = fanoutmarks.New(s, s, s.store, time.Now)
+	s.marks = fanoutmarks.New(probedSlice{s}, probedSlice{s}, probedStore{s.store}, time.Now)
 	f.slices[index] = s
 	f.runs = append(f.runs, f.w.start(f.w.ages.tick, s.step))
 	if f.w.withoutMarks {
 		return
 	}
 	f.watch.Attach(s.marks, func(session string) bool { return sliceOf(session) == index })
-	f.runs = append(f.runs, f.w.start(f.w.ages.tick, s.marks.Work), f.w.start(f.w.ages.minute, func(context.Context) error {
+	f.runs = append(f.runs, f.w.start(f.w.ages.tick, func(ctx context.Context) error {
+		defer timed(fmt.Sprintf("Work of slice %d", index))()
+		return s.marks.Work(ctx)
+	}), f.w.start(f.w.ages.minute, func(context.Context) error {
 		if !f.w.withoutMinute {
 			s.marks.Minute()
 		}

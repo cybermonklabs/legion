@@ -41,6 +41,7 @@ func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
 	}
 	t.Logf("%d marks stored in %s, and answered in %s", standingMarks, stored.Sub(began), time.Since(stored))
 
+	t.Logf("START\n%s", probed())
 	report := w.startReport(f)
 	_, sample := report.next()
 	require.EqualValues(t, standingMarks, sample[standingSeries])
@@ -64,6 +65,8 @@ func TestWakeTime1AtTenTimesTodaysLoad(t *testing.T) {
 		t.Logf("  to the copy: %s", times.copied)
 		t.Logf("  to the answer: %s", times.answered)
 		t.Logf("  to the owner: %s", times.heard)
+		note("end of phase, load began at %.2fs", start.Sub(probeStart).Seconds())
+		t.Logf("FAILURES %s\n%s", f.failures(), probed())
 		require.LessOrEqual(t, times.heard.at(99), 2*time.Second, "from the log to the owner")
 		for _, wake := range c.heard(sessions) {
 			var fields map[string]any
