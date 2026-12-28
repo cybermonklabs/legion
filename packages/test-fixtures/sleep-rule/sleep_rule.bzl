@@ -10,53 +10,19 @@ It reads the Bun list only through sleep_rule_listed, the keys of the list that 
 which a cached action extracts from the list: an edit to the list reruns the extract of each
 package and the test of each package whose keys changed. The list's own policy is the test
 //packages/test-fixtures/sleep-rule:policy.
+
+The rule classes of sleep_rule_files and sleep_rule_listed are in rules.bzl, which does not load
+the Bun defs, so an edit to the Bun defs selects the test and not those two targets.
 """
 
 load("//bazel/bun:defs.bzl", "bun_script_test")
+load(":rules.bzl", _listed = "listed_rule", _paths = "paths_rule")
 
 SUFFIXES = ["**/*.test.ts", "**/*.test.tsx", "**/*.e2e.ts"]
 
 LEFT_OUT = ["packages/dispatch/e2e", "packages/dispatch/web/src"]
 
 _RULE = "//packages/test-fixtures/sleep-rule:"
-
-def _paths_impl(ctx):
-    listing = ctx.actions.declare_file(ctx.label.name + ".txt")
-    ctx.actions.write(listing, "".join([path + "\n" for path in sorted([file.short_path for file in ctx.files.srcs])]))
-    return [DefaultInfo(files = depset([listing]), runfiles = ctx.runfiles([listing]))]
-
-_paths = rule(
-    implementation = _paths_impl,
-    attrs = {"srcs": attr.label_list(allow_files = True)},
-)
-
-def _listed_impl(ctx):
-    listing = ctx.actions.declare_file(ctx.label.name + ".txt")
-    ctx.actions.run(
-        executable = ctx.file._bun,
-        arguments = [ctx.file._extract.path, ctx.file.list.path, listing.path, ctx.attr.of_package] + ctx.attr.subpackages,
-        inputs = [ctx.file._extract, ctx.file.list],
-        outputs = [listing],
-        env = {
-            "BUN_RUNTIME_TRANSPILER_CACHE_PATH": "0",
-            "DO_NOT_TRACK": "1",
-            "PATH": "/usr/bin:/bin",
-        },
-        mnemonic = "SleepRuleListed",
-        progress_message = "Extracting the Bun list's keys of %{label}",
-    )
-    return [DefaultInfo(files = depset([listing]), runfiles = ctx.runfiles([listing]))]
-
-_listed = rule(
-    implementation = _listed_impl,
-    attrs = {
-        "list": attr.label(mandatory = True, allow_single_file = True),
-        "of_package": attr.string(),
-        "subpackages": attr.string_list(),
-        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
-        "_extract": attr.label(default = _RULE + "listed.ts", allow_single_file = True),
-    },
-)
 
 def sleep_rule_test():
     """The calling package's test sleep_rule, where it holds a test file in the rule's scope."""
