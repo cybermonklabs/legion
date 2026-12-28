@@ -76,12 +76,6 @@ func (c Composition) Mount(mux api.RouteMux, lifetime context.Context) api.Backg
 	return background
 }
 
-// Compose is the Routes and the Faults of Build.
-func Compose(modules []Module, deps api.Deps) ([]ComposedRoute, []string) {
-	composition := Build(modules, deps)
-	return composition.Routes, composition.Faults
-}
-
 // Build builds each module of modules once for a server with deps, and composes the routes they
 // serve. Its faults are each reason the server could not serve them: a route two modules declare, a
 // route a line serves that is another module's, a route with no handler, a frozen row whose handler
@@ -183,9 +177,9 @@ func routesOf(composed []ComposedRoute) []api.Route {
 // /api/v1's, version 2 GET /api/v2's, and any other is refused. `envoy-dispatch routes` prints
 // it, and the docs site's API reference is generated from that output.
 func WriteRouteIndex(w io.Writer, version int) error {
-	composed, faults := Compose(modules, api.Deps{})
-	if len(faults) > 0 {
-		return errors.New("the composed routes cannot be served: " + strings.Join(faults, "; "))
+	composition := Build(modules, api.Deps{})
+	if len(composition.Faults) > 0 {
+		return errors.New("the composed routes cannot be served: " + strings.Join(composition.Faults, "; "))
 	}
-	return api.WriteRouteIndexOf(w, version, routesOf(composed))
+	return api.WriteRouteIndexOf(w, version, routesOf(composition.Routes))
 }

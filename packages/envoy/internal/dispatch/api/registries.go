@@ -63,13 +63,6 @@ func (deps Deps) routeRegistries() routeRegistries {
 	return deps.registries
 }
 
-func (s *server) registries() routeRegistries {
-	if s.routeRegistries.api == nil {
-		return s.deps.routeRegistries()
-	}
-	return s.routeRegistries
-}
-
 func (pair routeRegistries) of(module string) *routeRegistry {
 	if module == moduleV1Legacy {
 		return pair.v1Legacy

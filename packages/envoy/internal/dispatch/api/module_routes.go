@@ -57,7 +57,7 @@ func V1LegacyBindings(deps Deps) []Route { return registryRoutes(deps, moduleV1L
 
 func registryRoutes(deps Deps, module string) []Route {
 	served := &server{deps: deps}
-	defaults := served.registries().of(module).defaults
+	defaults := deps.routeRegistries().of(module).defaults
 	var routes []Route
 	for _, route := range served.tableRoutes() {
 		if route.ref.module == module {

@@ -19,11 +19,11 @@ import (
 // no module default deciding either, so the composition refuses none of them.
 func TestEveryRouteResolvesItsPolicy(t *testing.T) {
 	t.Parallel()
-	composed, faults := app.Compose(app.Modules(), api.Deps{TestHooksEnabled: true})
-	if len(composed) == 0 {
+	composition := app.Build(app.Modules(), api.Deps{TestHooksEnabled: true})
+	if len(composition.Routes) == 0 {
 		t.Fatal("the module list composes no route")
 	}
-	if len(faults) > 0 {
+	if faults := composition.Faults; len(faults) > 0 {
 		t.Errorf("the composition refused %d routes:\n\t%s", len(faults), strings.Join(faults, "\n\t"))
 	}
 }
@@ -33,20 +33,19 @@ func TestEveryRouteResolvesItsPolicy(t *testing.T) {
 func TestTheCompositionRefusesARouteOfAnotherModule(t *testing.T) {
 	t.Parallel()
 	deps := api.Deps{TestHooksEnabled: true}
-	composed, _ := app.Compose(app.Modules(), deps)
 	t.Run("a route two modules declare", func(t *testing.T) {
-		claimed := routeOf(t, composed, "POST /api/v2/issues")
-		_, faults := app.Compose(append(app.Modules(), app.Module{
+		claimed := routeOf(t, app.Build(app.Modules(), deps).Routes, "POST /api/v2/issues")
+		composition := app.Build(append(app.Modules(), app.Module{
 			Name:  "scratch",
 			Build: func(api.Deps) app.Built { return app.Built{Rows: []api.Route{claimed.Route}} },
 		}), deps)
-		requireFault(t, faults, "POST /api/v2/issues is declared by api and by scratch")
+		requireFault(t, composition.Faults, "POST /api/v2/issues is declared by api and by scratch")
 	})
 	t.Run("a line that serves another module's routes", func(t *testing.T) {
 		renamed := app.Modules()
 		renamed[0].Name = "scratch"
-		_, faults := app.Compose(renamed, deps)
-		requireFault(t, faults, "scratch: POST /api/v2/issues is a route of module api")
+		composition := app.Build(renamed, deps)
+		requireFault(t, composition.Faults, "scratch: POST /api/v2/issues is a route of module api")
 	})
 }
 

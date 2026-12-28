@@ -180,7 +180,8 @@ type Deps struct {
 	// the key the declaration names it by (routeDecl.HandlerKey), which the composition binds.
 	BoundHandlers map[HandlerKey]http.HandlerFunc
 	// registries are the route registries the server and the composition read; the zero value reads
-	// the package's own. Only a test of this package sets it, to serve a changed declaration.
+	// the package's own. Only a test of this package sets it, to serve a changed declaration
+	// (withRouteRegistry).
 	registries routeRegistries
 	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
 	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
@@ -1457,12 +1458,6 @@ func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogr
 // dials on a goroutine of its own, since a process has to be listening before another process
 // calls a hook.
 func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
-	return registerWith(mux, lifetime, deps, deps.routeRegistries())
-}
-
-// registerWith is register over registries, the package's own or the fresh ones a negative
-// control installs (withRouteRegistry).
-func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries routeRegistries) *server {
 	if lifetime == nil {
 		panic("api.Register: the lifetime parameter is required: it is the context that ends the delivery hub, the event stream relay and every live socket (a test passes t.Context())")
 	}
@@ -1478,7 +1473,6 @@ func registerWith(mux RouteMux, lifetime context.Context, deps Deps, registries 
 		rosters: rosterCache{
 			ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
 		},
-		serverRouteState: serverRouteState{routeRegistries: registries},
 	}
 	s.goingRunEvents = deps.GoingRunEvents
 	if s.goingRunEvents == nil {
@@ -1651,7 +1645,7 @@ func (s *server) startRefusals(routes []apiRoute) []string {
 			refused = append(refused, words+strings.Join(faults, "; "))
 		}
 	}
-	registries := s.registries()
+	registries := s.deps.routeRegistries()
 	refuse("api.Register: a module's default policy sets what only a route's own declaration states: ",
 		slices.Concat(defaultRefusals(registries.api.module, registries.api.defaults),
 			defaultRefusals(registries.v1Legacy.module, registries.v1Legacy.defaults)))

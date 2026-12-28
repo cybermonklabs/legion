@@ -137,12 +137,12 @@ func serving(name string, bindings ...routing.Binding) app.Module {
 // binding's operation.
 func composedAt(t *testing.T, binding routing.Binding) api.Route {
 	t.Helper()
-	composed, faults := app.Compose(append(app.Modules(), serving("scratch", binding)), api.Deps{})
-	if len(faults) > 0 {
-		t.Fatalf("the composition refused the operation: %s", strings.Join(faults, "; "))
+	composition := app.Build(append(app.Modules(), serving("scratch", binding)), api.Deps{})
+	if len(composition.Faults) > 0 {
+		t.Fatalf("the composition refused the operation: %s", strings.Join(composition.Faults, "; "))
 	}
 	ref := binding.Facts().Ref
-	for _, route := range composed {
+	for _, route := range composition.Routes {
 		if route.Module == "scratch" && route.Key() == ref.Method+" /api/v2"+ref.Path {
 			return route.Route
 		}
@@ -160,13 +160,13 @@ func TestTheCompositionHoldsEachOperationAtItsVersions(t *testing.T) {
 	onlyV2 := routing.Bind(paintOperation(func(operation *routing.Operation[paintInput, paintOutput]) {
 		operation.Huma.Path, operation.Policy.Versions = "/projects/{key}/varnishes", routing.OnlyV2
 	}), paints, routing.Hooks{})
-	composed, faults := app.Compose(append(app.Modules(), serving("scratch", both, onlyV2)), api.Deps{})
-	if len(faults) > 0 {
-		t.Fatalf("the composition refused the operations: %s", strings.Join(faults, "; "))
+	composition := app.Build(append(app.Modules(), serving("scratch", both, onlyV2)), api.Deps{})
+	if len(composition.Faults) > 0 {
+		t.Fatalf("the composition refused the operations: %s", strings.Join(composition.Faults, "; "))
 	}
 	var held []string
 	refs := map[api.RouteRef]bool{}
-	for _, route := range composed {
+	for _, route := range composition.Routes {
 		if route.Module != "scratch" {
 			continue
 		}
@@ -271,16 +271,16 @@ func movedRevoke() []app.Module {
 // module's operation and no longer a row of package api.
 func TestAnOperationTakesTheApprovePolicyOfTheRowItReplaces(t *testing.T) {
 	t.Parallel()
-	composed, faults := app.Compose(movedRevoke(), api.Deps{})
-	if len(faults) > 0 {
-		t.Fatalf("the composition refused the moved route: %s", strings.Join(faults, "; "))
+	composition := app.Build(movedRevoke(), api.Deps{})
+	if len(composition.Faults) > 0 {
+		t.Fatalf("the composition refused the moved route: %s", strings.Join(composition.Faults, "; "))
 	}
 	for _, name := range []string{revokeAtV1, revokeAtV2} {
-		index := slices.IndexFunc(composed, func(route app.ComposedRoute) bool { return route.Key() == name })
+		index := slices.IndexFunc(composition.Routes, func(route app.ComposedRoute) bool { return route.Key() == name })
 		if index < 0 {
 			t.Fatalf("the composition holds no %s", name)
 		}
-		if !composed[index].Policy().ApproveOnly {
+		if !composition.Routes[index].Policy().ApproveOnly {
 			t.Errorf("%s does not admit an approve-only token, and the approve list names it", name)
 		}
 	}
@@ -291,13 +291,13 @@ func TestAnOperationTakesTheApprovePolicyOfTheRowItReplaces(t *testing.T) {
 // /api/v1 declaration decides for it.
 func TestTheDocumentReadsTheServersPolicyOfAnOperation(t *testing.T) {
 	t.Parallel()
-	composed, faults := app.Compose(movedRevoke(), api.Deps{})
-	if len(faults) > 0 {
-		t.Fatalf("the composition refused the moved route: %s", strings.Join(faults, "; "))
+	composition := app.Build(movedRevoke(), api.Deps{})
+	if len(composition.Faults) > 0 {
+		t.Fatalf("the composition refused the moved route: %s", strings.Join(composition.Faults, "; "))
 	}
 	deps := api.Deps{}
 	var read api.Policy
-	for _, route := range composed {
+	for _, route := range composition.Routes {
 		deps.Routes = append(deps.Routes, route.Route)
 		if route.Key() == revokeAtV2 {
 			read = route.Policy()
@@ -464,11 +464,11 @@ func TestAnOperationsShortIDIsResolvedByItsIDHook(t *testing.T) {
 // server with deps.
 func onHuma(t *testing.T, deps api.Deps, bindings ...routing.Binding) http.Handler {
 	t.Helper()
-	composed, faults := app.Compose(append(app.Modules(), serving("scratch", bindings...)), deps)
-	if len(faults) > 0 {
-		t.Fatalf("the composition refused the operations: %s", strings.Join(faults, "; "))
+	composition := app.Build(append(app.Modules(), serving("scratch", bindings...)), deps)
+	if len(composition.Faults) > 0 {
+		t.Fatalf("the composition refused the operations: %s", strings.Join(composition.Faults, "; "))
 	}
-	for _, route := range composed {
+	for _, route := range composition.Routes {
 		deps.Routes = append(deps.Routes, route.Route)
 	}
 	background := api.Register(http.NewServeMux(), t.Context(), deps)

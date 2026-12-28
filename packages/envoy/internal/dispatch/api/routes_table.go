@@ -381,14 +381,14 @@ func threadPageDescription(entries, filters string) string {
 // composition holds beside it.
 func (s *server) routes() []apiRoute {
 	routes := append(s.tableRoutes(), composedOperations(s.deps.Routes)...)
-	if faults := stampRoutes(routes, s.registries().sortedDeclarations()); len(faults) > 0 {
+	if faults := stampRoutes(routes, s.deps.routeRegistries().sortedDeclarations()); len(faults) > 0 {
 		panic(strings.Join(faults, "; "))
 	}
 	return routes
 }
 
 func (s *server) tableRoutes() []apiRoute {
-	declared := s.registries().sortedDeclarations()
+	declared := s.deps.routeRegistries().sortedDeclarations()
 	rows := s.registeredRows()
 	size := 2 * len(rows)
 	for index := range declared {
@@ -478,7 +478,7 @@ func (pair routeRegistries) sortedDeclarations() []registeredDecl {
 }
 
 func (s *server) registeredRows() []registeredRow {
-	registry := s.registries().api
+	registry := s.deps.routeRegistries().api
 	builders := registry.rowBuilders()
 	rows := make([]registeredRow, 0, len(builders))
 	for index, build := range builders {
