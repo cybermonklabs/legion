@@ -29,10 +29,6 @@ Each count rounds separately and small runs keep the minimum rows needed by thei
 In the default profile, `--scale 0.01` seeds about 200 issues.
 The command migrates the database itself with `(*store.Store).Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
 `--no-migrate` skips that step, and with it the search index build and the drop of the indexes this release retires that follow it, for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.
-Where that commit has no view `document_block_history`, the command makes the view for its own run and drops it at the end.
-A run that is killed can leave the view behind, with part of the rows or with none: seed a new database.
-The next seed refuses a database that holds rows.
-It fills one that holds none, but leaves the view there, so the migration that makes the view then fails.
 Seed replies inherit their parent's owner and ask thread.
 The writer stores the comment each reply answers when `comments.answers` is present, and can seed the schema before that column with `--no-migrate`.
 It refuses a database that already holds a `projects` or an `issues` row, naming what it found:
