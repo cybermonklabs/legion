@@ -236,7 +236,11 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		if m.beforeConsumerDelete != nil {
 			m.beforeConsumerDelete(sessionID)
 		}
+		if m.looks.remembers(sessionID) {
+			listed = nil
+		}
 		deleted, answered, err := m.consumers.DeleteAnswered(locked, sessionID, listed)
+		m.looks.look(sessionID, consumerLook{by: lookDelete, steps: deleted.Steps})
 		if deleted.Deleted {
 			m.outcomes.expired(expirySessionGone, deleted.Owed)
 		}
@@ -263,6 +267,9 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		for {
 			repair := m.repairRegistered(locked, d, sessionID, deleted.Floor, repairAfterDelete)
 			created = created || repair.created
+			if repair.gone {
+				m.looks.forget(sessionID)
+			}
 			if !m.relockAfterReconnect(ctx, sessionID, &unlock, repair.lost) {
 				break
 			}
