@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/cipherappops"
 	"github.com/sjawhar/envoy/fileerr"
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -38,9 +37,9 @@ func newAppOperationsClient(app config.GitHubApp) *cipherappops.Client {
 	return client
 }
 
-func cipherAppSlug(ctx context.Context, client *cipherappops.Client, counter *githubrate.Counter, appID string) (string, error) {
+func cipherAppSlug(ctx context.Context, client *cipherappops.Client, appID string) (string, error) {
 	answer, err := client.GetApp(ctx)
-	if err := appOperationError(counter, appID, "getApp", "/app", answer, err); err != nil {
+	if err := appOperationError("getApp", "/app", answer, err); err != nil {
 		return "", err
 	}
 	var app struct {
@@ -60,11 +59,11 @@ func cipherAppSlug(ctx context.Context, client *cipherappops.Client, counter *gi
 	return app.Slug, nil
 }
 
-func listCipherInstallations(ctx context.Context, client *cipherappops.Client, counter *githubrate.Counter, appID string) (AppInstallations, error) {
+func listCipherInstallations(ctx context.Context, client *cipherappops.Client, appID string) (AppInstallations, error) {
 	var list AppInstallations
 	for page := 1; ; page++ {
 		answer, err := client.ListInstallations(ctx, page, 100)
-		if err := appOperationError(counter, appID, "listInstallations", "/app/installations", answer, err); err != nil {
+		if err := appOperationError("listInstallations", "/app/installations", answer, err); err != nil {
 			return AppInstallations{}, fmt.Errorf("page %d: %w", page, err)
 		}
 		if _, err := appendInstallations(&list, answer.Body, appID); err != nil {
@@ -76,7 +75,7 @@ func listCipherInstallations(ctx context.Context, client *cipherappops.Client, c
 	}
 }
 
-func appOperationError(counter *githubrate.Counter, appID, operation, path string, answer cipherappops.Answer, err error) error {
+func appOperationError(operation, path string, answer cipherappops.Answer, err error) error {
 	if err != nil {
 		wrapped := fmt.Errorf("Cipher %s: %w", operation, err)
 		var refused *cipherappops.RefusedError
@@ -91,7 +90,6 @@ func appOperationError(counter *githubrate.Counter, appID, operation, path strin
 		}
 		return &TransientError{Err: wrapped}
 	}
-	counter.ObserveAppAnswer(appID, path, answer.Status, answer.Header, answer.Body)
 	if answer.Status >= http.StatusOK && answer.Status < http.StatusMultipleChoices {
 		return nil
 	}
