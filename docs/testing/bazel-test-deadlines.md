@@ -6,7 +6,7 @@ Its bounds come in this order, so a Go test that hangs inside `m.Run` prints eve
 1. A wait of `testwait` (both modules' `internal/testwait`) gives up 30 s before go test's alarm, naming what it waited for.
    Where the binary has less than 2 minutes, a quarter of its `-test.timeout` takes the place of those 30 s, in Envoy's waits (`testwait.Margin`) and in the daemon module's `Receive` and `Returns`.
    Envoy's `Eventually` gives up after a minute, or a second before the alarm where that comes first.
-   To run a target that ran out of time again with `go test`, give `-timeout` what its binary had, not the target's `deadline`: four times the figure in Envoy's `gave up waiting for ... before the test binary's deadline`, where that figure is under 30 s.
+   To run a target that ran out of time again with `go test`, give `-timeout` what its binary had, not the target's `deadline`: four times the figure in Envoy's `gave up waiting for ... before the test binary's deadline`, where that figure is under 30 s and the wait is no `Eventually`, whose figure is always that 1 s.
    With more time the waits give up later than they did in the failed run, so the run can pass where that one failed.
 
 2. A test NATS server of Envoy's `internal/testnats` that a test's cleanup stops waits on its shutdown until 1 s before go test's alarm, the room `testwait.Eventually` keeps for its report (`testwait.BeforeDeadline`), and fails the test naming each server still running then.

@@ -1625,7 +1625,11 @@ func AwaitConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*n
 
 func timedOut(err error) bool {
 	var timeout net.Error
-	return errors.As(err, &timeout) && timeout.Timeout()
+	return errors.As(err, &timeout) && timeout.Timeout() || loginTimedOut(err)
+}
+
+func loginTimedOut(err error) bool {
+	return err != nil && strings.EqualFold(err.Error(), "nats: "+natsserver.ErrAuthTimeout.Error())
 }
 
 func endDial(end waitEnd) natsgo.Option {

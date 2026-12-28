@@ -221,6 +221,7 @@ func newCursorRace(t *testing.T, rig *lastseqfault.Rig) *cursorRace {
 	race.secondWalk.keptDrainMax = lsfWalked
 	keeping := race.first
 	keeping.client = bustest.Client(t, rig.ContenderURL(1), heldClient(t)...)
+	keeping.keepPublish = keeping.client.PublishStoredAckKeptFor
 	for n := range lsfKeptCopies {
 		item := lastSeqRoleMessage(lsfKeptRole, n+1)
 		kept, err := keepRoleMessage(keeping, lsfKeptRole, item, bus.Keep{})

@@ -1113,7 +1113,7 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	const sessionID = "ses_delayed_direct_send"
 	const body = "Take this as my next turn."
 	database := migratedDispatchDatabase(t)
-	relay, fake := newRelayRigUnownedOnFakeClock(t, answeredRecords(t)...)
+	relay, fake := newRelayRigUnownedOnFakeClock(t, eventPublisherBounds(t)...)
 	if row.withholdFirstCopy {
 		relay.relays.nakDelay = 20 * time.Millisecond
 	}
@@ -1242,27 +1242,16 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 		t.Fatalf("accept before the paused relay reached the session: got %d %s, want 409 ACCEPT_STALE",
 			premature.Code, premature.Body.String())
 	}
-	var looks atomic.Int32
-	watching := testnats.Connect(t, relay.url)
-	if _, err := watching.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
-		if bytes.Contains(msg.Data, []byte(bus.DirectSendReceiptPrefix+"handled.")) {
-			looks.Add(1)
-		}
-	}); err != nil {
-		t.Fatalf("watch Dispatch's reads of the stream: %v", err)
-	}
-	if err := watching.Flush(); err != nil {
-		t.Fatalf("flush the watch of Dispatch's reads: %v", err)
-	}
+	looks := countFirstHandlingReads(t, relay.url)
 	forgeries := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		forgeries <- dispatch.asSessionKeyed(t, http.MethodPost, path, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", map[string]any{
 			"actor": actor["actor"], "first_handling": "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
 		})
 	}()
-	testwait.Until(t, "Dispatch to look for the forged receipt's first handling again after an answer that there is none", func() (string, bool) {
+	testwait.UntilBeforeAnswer(t, "Dispatch looked for the forged receipt's first handling again after an answer that there is none", "the forged receipt", forgeries, func() (string, bool) {
 		seen := looks.Load()
-		return fmt.Sprintf("%d reads", seen), seen >= 2 || len(forgeries) != 0
+		return fmt.Sprintf("%d reads", seen), seen >= 2
 	})
 	accepts.Advance(dispatchapi.DirectSendReceiptWait)
 	forged := testwait.Receive(t, "Dispatch to answer the forged receipt", forgeries)
@@ -1436,7 +1425,7 @@ func TestPausedRelayRecordsFirstHandlingBeyondNinetySeconds(t *testing.T) {
 func testPausedRelayRecordsFirstHandlingOnARetiredToken(t *testing.T, pauseAtLeast time.Duration, subjectPrefix string) {
 	t.Helper()
 	t.Parallel()
-	rig, fake := newRelayRigUnownedOnFakeClock(t, answeredRecords(t)...)
+	rig, fake := newRelayRigUnownedOnFakeClock(t, eventPublisherBounds(t)...)
 	sessionID := "ses_retired_receipt_" + id.New()
 	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const claimKey = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
@@ -1601,7 +1590,7 @@ func TestReplacedRelayRefusesRetiredFirstHandlingAfterReplacementReplies(t *test
 // went out over NATS but the host never added them to its pending queue.
 func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T) {
 	t.Parallel()
-	rig, fake := newRelayRigUnownedOnFakeClock(t, answeredRecords(t)...)
+	rig, fake := newRelayRigUnownedOnFakeClock(t, eventPublisherBounds(t)...)
 	sessionID := "ses_middle_receipt_" + id.New()
 	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const claimKey = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
@@ -1650,6 +1639,24 @@ func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T
 	}
 }
 
+func countFirstHandlingReads(t *testing.T, url string) *atomic.Int32 {
+	t.Helper()
+	watching := testnats.Connect(t, url)
+	t.Cleanup(watching.Close)
+	reads := &atomic.Int32{}
+	if _, err := watching.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
+		if bytes.Contains(msg.Data, []byte(bus.DirectSendReceiptPrefix+"handled.")) {
+			reads.Add(1)
+		}
+	}); err != nil {
+		t.Fatalf("watch the reads of the stream: %v", err)
+	}
+	if err := watching.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the watch of the reads: %v", err)
+	}
+	return reads
+}
+
 func TestAFirstHandlingRecordWhoseAnswerNeverComesIsReadBackWithinItsLimits(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_unanswered_receipt"
@@ -1672,6 +1679,7 @@ func TestAFirstHandlingRecordWhoseAnswerNeverComesIsReadBackWithinItsLimits(t *t
 		t.Fatal(err)
 	}
 	unanswered := proxy.WithholdPublishAck(bus.Stream, stream.State.LastSeq+1)
+	looks := countFirstHandlingReads(t, url)
 	standIn.claim(frame, claimKey)
 	testwait.Receive(t, "the first handling to be stored with its answer withheld", unanswered.Held())
 	steps.AwaitArmedAt(t, "the relay's limit on its record", steps.Now().Add(500*time.Millisecond))
@@ -1683,6 +1691,10 @@ func TestAFirstHandlingRecordWhoseAnswerNeverComesIsReadBackWithinItsLimits(t *t
 	if logs := rig.harness.logs.String(); strings.Contains(logs, "session relay could not record first handling") {
 		t.Fatalf("the relay did not find its own record after its write's limit:\n%s", logs)
 	}
+	testwait.Until(t, "the relay's read of its own record", func() (string, bool) {
+		seen := looks.Load()
+		return fmt.Sprintf("%d reads", seen), seen >= 1
+	})
 	at, event, err := client.DirectSendReceivedAt(testwait.Context(t), sessionID, send.message, 1, claimKey, replyLastToken(frame.proofSubject()))
 	if err != nil || at.IsZero() || event != send.item.EventID {
 		t.Fatalf("first handling proof missing for the unanswered write at sequence %d: event %q, error %v", send.seq, event, err)
@@ -1736,7 +1748,7 @@ func TestUnrelatedRelayReceiptsCannotEvictAPendingClaim(t *testing.T) {
 func testReplacedRelayReceipt(t *testing.T, sameReceiver, originalFirst bool) {
 	t.Helper()
 	t.Parallel()
-	rig, _ := newRelayRigUnownedOnFakeClock(t, answeredRecords(t)...)
+	rig, _ := newRelayRigUnownedOnFakeClock(t, eventPublisherBounds(t)...)
 	sessionID := "ses_replaced_receipt_" + id.New()
 	const receiver = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e"
 	const initialEpoch = receiver + ".09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
@@ -1810,7 +1822,7 @@ func testReplacedRelayReceipt(t *testing.T, sameReceiver, originalFirst bool) {
 
 func TestPausedRelayRefusesRetiredFirstHandlingAfterBindingLoss(t *testing.T) {
 	t.Parallel()
-	rig, fake := newRelayRigUnownedOnFakeClock(t, answeredRecords(t)...)
+	rig, fake := newRelayRigUnownedOnFakeClock(t, eventPublisherBounds(t)...)
 	sessionID := "ses_lost_receipt_" + id.New()
 	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const claimKey = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
@@ -1860,7 +1872,7 @@ func (rig *relayRig) requireNoRelayHandling(t *testing.T, sessionID string, fram
 
 func TestRelayRefreshesTheConfirmedFloorWhenItsProofStateFills(t *testing.T) {
 	t.Parallel()
-	rig, _ := newRelayRigUnownedOnFakeClock(t, answeredRecords(t)...)
+	rig, _ := newRelayRigUnownedOnFakeClock(t, eventPublisherBounds(t)...)
 	sessionID := "ses_proof_floor_" + id.New()
 	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
