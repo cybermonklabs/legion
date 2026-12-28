@@ -547,6 +547,7 @@ func (c *roleKeepLaneCursor) advance(ctx context.Context, move keptMove, confirm
 const (
 	keptGivenUpLine     = "listener kept role drain gave up a kept stretch unread"
 	keptProvenEmptyLine = "listener kept role drain passed a stretch it could not read that the sweep proves holds no copy of the lane, with no notice"
+	keptCopyUnreadLine  = "listener kept role drain waits at a copy the sweep named that the stream's leader holds nothing at, with nothing to show that it left, and leaves the cursor before it"
 )
 
 func (c *roleKeepLaneCursor) endWith(ctx context.Context, cursor bus.KeptRoleCursor) error {
@@ -1191,6 +1192,18 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 				return result, err
 			}
 			continue
+		}
+		var unread *keptCopyUnread
+		if errors.As(err, &unread) {
+			// As at a waiting copy, the cursor stays before it: the leader that cannot read the copy
+			// proves only that, and the stretch is read again from the cursor under the next leader.
+			cfg.logger.LogEvent(slog.LevelWarn, keptCopyUnreadLine,
+				slog.String("role", role),
+				slog.Duration("keep_for", keptLane.keepFor),
+				slog.Uint64("kept", lane.stored.Kept),
+				slog.Uint64("copy", unread.seq))
+			result.end, result.waiting = roleKeepCopyWaits, unread.seq
+			return result, nil
 		}
 		if err != nil {
 			result.end = roleKeepDrainFailed
