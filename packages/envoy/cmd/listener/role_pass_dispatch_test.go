@@ -471,15 +471,20 @@ func (r *passRig) keptForASilentHolder(t *testing.T) (first, second contracts.En
 	t.Helper()
 	first, second = passEvent(passRole), passEvent(passRole)
 	first.PayloadSummary, second.PayloadSummary = "the first event", "the second event"
+	return r.keepForASilentHolder(t, passDispatch(), first), second
+}
+
+func (r *passRig) keepForASilentHolder(t *testing.T, caller native.VerifiedDelegatedCaller, item contracts.Envelope) contracts.Envelope {
+	t.Helper()
 	r.claimed(t, passHolder, passRole, "INFRA")
 	r.goesSilent()
 	delivery := *r.deps.delivery
 	delivery.clock = clocktest.TimeoutsAtGiveUp(t, clock.Real())
 	r.deps.delivery = &delivery
-	r.send(t, passOf(t, passDispatch(), first)).require(t, "the first event, for a silent holder", http.StatusAccepted)
+	item.EventID = r.send(t, passOf(t, caller, item)).require(t, "a message for a silent holder", http.StatusAccepted).taken.EventID
 	awaitKeptHandoversIdle(t, r.deps.delivery, passRole)
 	r.holdSendClock()
-	return first, second
+	return item
 }
 
 func (r *passRig) holdSendClock() {
@@ -605,6 +610,32 @@ func requireInOrder(t *testing.T, what string, copies []contracts.Envelope, want
 	t.Helper()
 	if !slices.EqualFunc(copies, want, func(got, want contracts.Envelope) bool { return got.EventID == want.EventID }) {
 		t.Fatalf("%s holds %+v, want %+v", what, copies, want)
+	}
+}
+
+func TestACommentWaitsForAnOlderMessageThatIsKeptForItsRole(t *testing.T) {
+	t.Parallel()
+	for name, kept := range map[string]struct {
+		caller native.VerifiedDelegatedCaller
+		item   contracts.Envelope
+	}{
+		"an issue's event":   {passDispatch(), passEvent(passRole)},
+		"an agent's message": {passSession(passSender, "INFRA"), passEnvelope(passRole, "agent", passSender, "older-"+id.New(), "an agent's message")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPassRig(t)
+			older, comment := rig.keepForASilentHolder(t, kept.caller, kept.item), passPost(passRole)
+			release := rig.holdDrains(t)
+			rig.comesBack(t)
+			request := passOf(t, passDispatch(), comment)
+			rig.requireWindowEnds(t, "the comment", rig.looksTwice(t, request))
+			requireInOrder(t, "the holder, while the older message is kept", rig.forwards(t, passHolder))
+			requireInOrder(t, "the lane, which keeps no comment", rig.keptCopies(t, passRole), older)
+			release()
+			rig.send(t, request).require(t, "the comment again", http.StatusOK)
+			requireInOrder(t, "the holder", rig.forwards(t, passHolder), older, comment)
+		})
 	}
 }
 

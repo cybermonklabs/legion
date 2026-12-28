@@ -11,11 +11,13 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -24,9 +26,15 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-const rolePassMaxInFlight = 64
+const (
+	rolePassMaxInFlight  = 64
+	rolePassConfirmPause = 5 * time.Second
+)
 
-var errRolePassRefused = errors.New("role pass subscription refused")
+var (
+	errRolePassRefused    = errors.New("role pass subscription refused")
+	errRolePassUnanswered = errors.New("role pass subscription not confirmed")
+)
 
 type rolePass struct {
 	deps     *listenerDeps
@@ -37,6 +45,9 @@ type rolePass struct {
 	sub      *nats.Subscription
 	closed   chan struct{}
 	stands   *atomic.Bool
+
+	settling            sync.Mutex
+	settled, unanswered bool
 }
 
 func newRolePassGauge(met *metrics.Registry) *atomic.Bool {
@@ -62,21 +73,45 @@ func startRolePass(deps *listenerDeps, environment func(string) (string, bool), 
 		return nil
 	}
 	pass := newRolePass(deps, stands, requests, logger)
-	pass.note(pass.subscribe(), true)
+	pass.settle(pass.subscribe)
 	deps.client.AddReconnectHook(func(_ context.Context, conn *nats.Conn) error {
-		if err := pass.confirm(conn); err == nil || errors.Is(err, errRolePassRefused) {
-			pass.note(err, false)
-		}
+		pass.settle(func() error { return pass.confirm(conn) })
 		return nil
 	})
 	return pass
 }
 
-func (p *rolePass) note(err error, first bool) {
+func (p *rolePass) settle(ask func() error) (answered bool) {
+	p.settling.Lock()
+	defer p.settling.Unlock()
+	err := ask()
+	first := !p.unanswered
+	if p.unanswered = errors.Is(err, errRolePassUnanswered); p.unanswered {
+		if first {
+			p.logger.Warn("role pass not confirmed: NATS did not say whether this listener has its subscription for the role service's sends; the listener asks again until it does",
+				slog.String("subject", native.RolePassSubject), slog.String("queue", native.RolePassQueue), slog.Duration("pause", rolePassConfirmPause), slog.String("error", err.Error()))
+			go p.askUntilAnswered()
+		}
+		return false
+	}
+	p.note(err)
+	return true
+}
+
+func (p *rolePass) askUntilAnswered() {
+	for answered := false; !answered; {
+		_ = p.deps.clk().Sleep(context.Background(), rolePassConfirmPause)
+		answered = p.settle(func() error { return p.confirm(p.deps.client.Connection()) })
+	}
+}
+
+func (p *rolePass) note(err error) {
 	stands := err == nil
-	if changed := p.stands.Swap(stands) != stands; !changed && !first {
+	if p.settled && p.stands.Load() == stands {
 		return
 	}
+	p.settled = true
+	p.stands.Store(stands)
 	attrs := []slog.Attr{slog.String("subject", native.RolePassSubject), slog.String("queue", native.RolePassQueue)}
 	if stands {
 		p.logger.Info("role pass subscribed", attrs...)
@@ -113,8 +148,10 @@ func (p *rolePass) subscribe() error {
 }
 
 func (p *rolePass) confirm(conn *nats.Conn) error {
-	if err := conn.FlushTimeout(bus.RequestTimeout); err != nil {
-		return err
+	ctx, cancel := clock.WithShownTimeout(p.deps.clk(), context.Background(), bus.RequestTimeout)
+	defer cancel()
+	if err := conn.FlushWithContext(ctx); err != nil {
+		return fmt.Errorf("%w: %w", errRolePassUnanswered, err)
 	}
 	if last := conn.LastError(); errors.Is(last, nats.ErrPermissionViolation) && strings.Contains(last.Error(), strconv.Quote(native.RolePassSubject)) {
 		return fmt.Errorf("%w: %w", errRolePassRefused, last)
