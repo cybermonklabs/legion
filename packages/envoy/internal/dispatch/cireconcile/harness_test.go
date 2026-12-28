@@ -407,6 +407,13 @@ func (h *harness) pass() {
 	h.reconciler.Pass(h.ctx)
 }
 
+func (h *harness) clearLimits() {
+	h.t.Helper()
+	if _, err := h.pool.Exec(h.ctx, `delete from github_rate_limits`); err != nil {
+		h.t.Fatalf("clear the rate limits: %v", err)
+	}
+}
+
 func (h *harness) subscribe() *nats.Subscription {
 	h.t.Helper()
 	sub, err := h.bus.Conn.SubscribeSync(checksSubject)

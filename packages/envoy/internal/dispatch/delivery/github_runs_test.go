@@ -777,12 +777,13 @@ func TestListWorkflowRunArtifactsReadsEveryPageOfTheName(t *testing.T) {
 	if len(artifacts) != artifactsPageSize+1 || pages.Load() != 2 {
 		t.Fatalf("listed %d artifacts over %d pages, want %d over 2", len(artifacts), pages.Load(), artifactsPageSize+1)
 	}
-	first := FetchedArtifact{ID: 15201889647, Name: name, SizeInBytes: 35079686, Digest: digest, RunID: 7}
+	first := FetchedArtifact{ID: 15201889647, Name: name, SizeInBytes: 35079686, Digest: digest, RunID: 7,
+		HeadSHA: "480dd5d418bb723d963c83e62504b328cfb96d18", CreatedAt: time.Date(2026, 11, 27, 13, 39, 5, 0, time.UTC)}
 	if artifacts[0] != first {
 		t.Fatalf("artifacts[0] = %+v, want %+v", artifacts[0], first)
 	}
 	last := artifacts[artifactsPageSize]
-	if last.ID != 15201889647+artifactsPageSize || !last.Expired || last.Digest != "" || last.RunID != 0 {
+	if last.ID != 15201889647+artifactsPageSize || !last.Expired || last.Digest != "" || last.RunID != 0 || last.HeadSHA != "" {
 		t.Fatalf("the last artifact = %+v, want it expired with no digest and no run", last)
 	}
 }

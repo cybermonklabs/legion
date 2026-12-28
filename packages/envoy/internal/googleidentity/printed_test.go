@@ -22,15 +22,16 @@ func TestNoCallPrintsAPartOfAHostThatCarriesACredential(t *testing.T) {
 			return err
 		},
 	}
-	for _, host := range []string{
-		"tokuser9f3:" + secret + "@" + closed,
-		secret + "@" + closed,
-		closed + "/?token=" + secret,
-		closed + "/" + secret,
-		closed + "/%zz" + secret,
-		secret + "%zz",
+	for _, row := range []struct{ name, host string }{
+		{"a user and password in the host", "tokuser9f3:" + secret + "@" + closed},
+		{"a password alone in the host", secret + "@" + closed},
+		{"a token in the host's query", closed + "/?token=" + secret},
+		{"a secret in the host's path", closed + "/" + secret},
+		{"an invalid escape in the host's path", closed + "/%zz" + secret},
+		{"a host that is only a secret and an escape", secret + "%zz"},
 	} {
-		t.Run(host, func(t *testing.T) {
+		host := row.host
+		t.Run(row.name, func(t *testing.T) {
 			t.Setenv(MetadataHostVar, host)
 			for name, call := range calls {
 				err := call()
@@ -74,8 +75,12 @@ func TestAServerThatIsNotGooglesPrintsNoPartOfTheHost(t *testing.T) {
 			return err
 		},
 	}
-	for _, host := range []string{"tokuser9f3:" + secret + "@" + plain, plain + "/" + secret} {
-		t.Run(host, func(t *testing.T) {
+	for _, row := range []struct{ name, host string }{
+		{"a user and password in the host", "tokuser9f3:" + secret + "@" + plain},
+		{"a secret in the host's path", plain + "/" + secret},
+	} {
+		host := row.host
+		t.Run(row.name, func(t *testing.T) {
 			t.Setenv(MetadataHostVar, host)
 			for name, call := range calls {
 				err := call()
