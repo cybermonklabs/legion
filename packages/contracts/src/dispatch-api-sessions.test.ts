@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 
 import noAnswer from "../fixtures/agent-interrupt-no-answer.json";
-import { AgentInterruptNoAnswerResponseSchema } from "./dispatch-api";
+import {
+  AgentInterruptNoAnswerResponseSchema,
+  SubscriptionRemovedEventPayloadSchema,
+  WrittenSubscriptionRemovedEventPayloadSchema,
+} from "./dispatch-api";
 import { readAgentInterruptNoAnswerCause } from "./dispatch-api-constants";
 
 const expectedFixtureCauses: Readonly<
@@ -113,3 +117,31 @@ for (const { name, value, cause } of projectionCases) {
     expect(result.success ? result.data.cause : undefined).toBe(cause);
   });
 }
+
+test("subscription.removed payload schemas preserve reported when present and allow its omission", () => {
+  const base = {
+    session_id: "ses_target",
+    by: { kind: "session" as const, id: "ses_target" },
+    topics: ["notifications.dispatch.issue.DSP-1.>"],
+    request_event_id: 42,
+  };
+
+  const writtenReported = WrittenSubscriptionRemovedEventPayloadSchema.parse({
+    ...base,
+    reported: true,
+  });
+  expect(writtenReported.reported).toBe(true);
+
+  const tolerantReported = SubscriptionRemovedEventPayloadSchema.parse({
+    ...base,
+    reported: true,
+  });
+  expect(tolerantReported.reported).toBe(true);
+
+  const tolerantFalse = SubscriptionRemovedEventPayloadSchema.parse({
+    ...base,
+    reported: false,
+  });
+  expect(tolerantFalse.reported).toBe(false);
+  expect(SubscriptionRemovedEventPayloadSchema.parse(base).reported).toBeUndefined();
+});

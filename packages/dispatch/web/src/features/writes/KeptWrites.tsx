@@ -7,7 +7,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { discardWrite } from "./discard-write";
-import { SendInterruptedError, SendStoppedError } from "./keyed-write";
+import { endedWithoutVerdict, SendInterruptedError } from "./keyed-write";
 import { EVERY_WRITE } from "./write-groups";
 import { useWriteSelection, useWrites, type Write } from "./write-store";
 import { DISCARD_LABEL, notConfirmedRowText } from "./write-words";
@@ -57,7 +57,7 @@ export function KeptWrites(): ReactNode {
                     <>
                       <span className={`min-w-0 flex-1 ${dangerText}`}>
                         {}
-                        {row.refusal instanceof SendStoppedError &&
+                        {endedWithoutVerdict(row.refusal) &&
                         !(row.refusal instanceof SendInterruptedError)
                           ? notConfirmedRowText(row.label, row.made)
                           : `${row.label} — Not saved`}

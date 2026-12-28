@@ -62,10 +62,11 @@ func TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot(t *
 		s := &server{deps: Deps{Envoy: envoy.New(listener.URL)}}
 		response := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil)
-		rows, ok := s.subscribersOf(response, request, issueSubscriberBases("TEST", "TEST-1")...)
+		rows, _, ok := s.subscribersOf(response, request, issueSubscriberBases("TEST", "TEST-1")...)
 		if !ok {
 			t.Fatalf("subscribersOf: status %d: %s", response.Code, response.Body.String())
 		}
+		sortSubscribers(rows)
 		return rows
 	}
 

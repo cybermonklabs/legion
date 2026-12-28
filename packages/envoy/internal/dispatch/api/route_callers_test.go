@@ -129,6 +129,9 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{"a subscription remover's rule on a path that names no session", "GET /api/v1/limits", func(route *routeDecl) {
 			route.Caller = callerRule{Kind: callerSubscriptionRemover}
 		}},
+		{"a named session's rule on a path that names no session", "GET /api/v1/limits", func(route *routeDecl) {
+			route.Caller = callerRule{Kind: callerNamedSession}
+		}},
 		{"an own-session rule on a route that writes into no session", "GET /api/v1/limits", func(route *routeDecl) {
 			route.Caller = callerRule{Kind: callerOwnSession}
 		}},
@@ -447,10 +450,19 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 			{why: "a broker token proving another session, with no body", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
 			{why: "a broker token proving the path's session, with no body", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, admitted: true},
 			{why: "the shared token naming another session", caller: shared, path: map[string]string{"session_id": "s-2"}, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
-			{why: "the shared token naming the path's session", caller: shared, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, admitted: true},
-			{why: "the shared token naming no session, which the handler refuses", caller: shared, path: map[string]string{"session_id": "s-1"}, admitted: true},
+			{why: "a broker token proving another session, whose body names the path's", caller: session("s-2"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+			{why: "the shared token naming the path's session", caller: shared, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+			{why: "the shared token naming no session", caller: shared, path: map[string]string{"session_id": "s-1"}, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
 			{why: "a personal token that holds person, for another session", caller: personToken, path: map[string]string{"session_id": "s-2"}, admitted: true},
 			{why: "a person at a browser", caller: person, path: map[string]string{"session_id": "s-2"}, admitted: true},
+		}},
+		{"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report", []callerCase{
+			{why: "a broker token proving another session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-2"}, body: "{}", decode: true, refusal: apicode.SessionScope},
+			{why: "a broker token proving the path's session", caller: session("s-1"), dpop: true, path: map[string]string{"session_id": "s-1"}, body: "{}", decode: true, admitted: true},
+			{why: "the shared token naming another session", caller: shared, path: map[string]string{"session_id": "s-2"}, body: pathSessionBody, decode: true, refusal: apicode.SessionScope},
+			{why: "the shared token naming the path's session", caller: shared, path: map[string]string{"session_id": "s-1"}, body: pathSessionBody, decode: true, admitted: true},
+			{why: "the shared token naming no session, which the handler refuses", caller: shared, path: map[string]string{"session_id": "s-1"}, body: "{}", decode: true, admitted: true},
+			{why: "a person at a browser", caller: person, path: map[string]string{"session_id": "s-1"}, body: "{}", decode: true, refusal: apicode.SessionScope},
 		}},
 		{"GET /api/v2/covered-repositories", []callerCase{
 			{why: "a caller that resolves to nobody", caller: unresolved, refusal: apicode.Code{}},

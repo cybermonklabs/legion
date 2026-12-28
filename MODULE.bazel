@@ -554,6 +554,10 @@ dispatch_release_sources.release(
     pin = "BASE_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_before_unsubscribe_requests_release_source",
+    pin = "BEFORE_UNSUBSCRIBE_REQUESTS_COMMIT",
+)
+dispatch_release_sources.release(
     name = "dispatch_first_rollout_release_source",
     pin = "FIRST_ROLLOUT_COMMIT",
 )
@@ -593,6 +597,7 @@ dispatch_release_sources.release(
 use_repo(
     dispatch_release_sources,
     "dispatch_base_release_source",
+    "dispatch_before_unsubscribe_requests_release_source",
     "dispatch_composed_source",
     "dispatch_first_rollout_release_source",
     "dispatch_include_parent_release_source",

@@ -234,7 +234,9 @@ go_binary(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
         "//packages/daemon/internal/testenvoy:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/envoy-probe:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
         "//scripts:__pkg__",
     ],
 )
