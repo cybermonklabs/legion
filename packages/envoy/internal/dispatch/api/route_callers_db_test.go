@@ -97,8 +97,6 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 	return "", callerReply{}, false
 }
 
-const backlinksPattern = "/api/v1/issues/{key}/references"
-
 var readsOfANamedNode = []string{"GET /api/v1/references", "GET /api/v2/references", "GET /api/v1/lenses", "GET /api/v2/lenses"}
 
 func (reply callerReply) refusedAs(refusal callerReply) callerReply {
