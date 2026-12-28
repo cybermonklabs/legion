@@ -45,6 +45,58 @@ export interface PiShellCallbacks {
   warn?(text: string): void;
 }
 
+/**
+ * Dependencies for the production Pi shell handler as wired in envoy.ts
+ * `runShellCommandTurn`. Extracting these lets the test exercise the same
+ * callback construction the production code uses.
+ */
+export interface PiShellHandlerDeps {
+  sendMessage(
+    message: {
+      readonly content: string;
+      readonly customType: string;
+      readonly details: Readonly<Record<string, unknown>>;
+      readonly display: boolean;
+    },
+    options: {
+      readonly deliverAs: "nextTurn";
+      readonly triggerTurn: false;
+    },
+  ): void | Promise<void>;
+  recordAgentStream(
+    sessionId: string,
+    report: string,
+    messageId: string,
+  ): void;
+  warn(text: string): void;
+}
+
+/**
+ * Build the `PiShellCallbacks` that the production handler uses.
+ * `envoy.ts` calls this, and the test calls the same function with
+ * mock dependencies, so removing any callback here breaks the test.
+ */
+export function piShellHandlerCallbacks(deps: PiShellHandlerDeps): PiShellCallbacks {
+  return {
+    onContextInject: async (_sid, report, mid) => {
+      const text = shellCommandMessage(report);
+      await deps.sendMessage(
+        {
+          content: text,
+          customType: "envoy-message",
+          details: { dispatchMessageId: mid },
+          display: true,
+        },
+        { deliverAs: "nextTurn", triggerTurn: false },
+      );
+    },
+    onReport: (sid, report, mid) => {
+      deps.recordAgentStream(sid, report, mid);
+    },
+    warn: (text) => deps.warn(text),
+  };
+}
+
 export function createPiShellAdapter(
   state: PiShellState,
   callbacks?: PiShellCallbacks,

@@ -411,6 +411,7 @@ import {
 } from "../src/typed-shell";
 import {
   createPiShellAdapter,
+  piShellHandlerCallbacks,
   executeShellCommand,
   getRunningCommand,
   stopAllCommands as stopAllShellCommands,
@@ -2505,6 +2506,31 @@ function installPersonTurns(
     typedPictures.withdraw(messageId);
     const session = owner.sessionID;
     return answerCommand(receipt, async () => {
+      const handlerCbs = piShellHandlerCallbacks({
+        sendMessage: (message, options) =>
+          pi.sendMessage(
+            { ...message, details: { ...LOCAL_ENVOY_NOTICE, ...message.details } },
+            options,
+          ),
+        recordAgentStream: (sid, report, mid) => {
+          if (sid !== "") {
+            agentStreamOf(sid).record(
+              agentStreamFramesSubject(sid),
+              {
+                content: [{ text: report, type: "text" }],
+                role: "user",
+                tag: mid,
+                timestamp: Date.now(),
+              },
+              false,
+              mid,
+              undefined,
+              false
+            );
+          }
+        },
+        warn: (text) => logger.warn(`envoy: ${text}`),
+      });
       const adapter = createPiShellAdapter(
         {
           sessionId: () => vars.sessionID,
@@ -2514,6 +2540,7 @@ function installPersonTurns(
           workingDirectory: () => vars.sessionDirectory || process.cwd(),
         },
         {
+          ...handlerCbs,
           onCommandStarted: (_sid, _cmd) => {
             try {
               markCommand(receipt, "shell-started");
@@ -2525,39 +2552,6 @@ function installPersonTurns(
               });
             }
           },
-          onContextInject: async (_sid, report, mid) => {
-            const text = shellCommandMessage(report);
-            void pi.sendMessage(
-              {
-                content: text,
-                customType: "envoy-message",
-                details: {
-                  ...LOCAL_ENVOY_NOTICE,
-                  ...({ dispatchMessageId: mid } satisfies DispatchMessageCardDetails),
-                },
-                display: true,
-              },
-              { deliverAs: "nextTurn", triggerTurn: false }
-            );
-          },
-          onReport: (sid, report, mid) => {
-            if (sid !== "") {
-              agentStreamOf(sid).record(
-                agentStreamFramesSubject(sid),
-                {
-                  content: [{ text: report, type: "text" }],
-                  role: "user",
-                  tag: mid,
-                  timestamp: Date.now(),
-                },
-                false,
-                mid,
-                undefined,
-                false
-              );
-            }
-          },
-          warn: (text) => logger.warn(`envoy: ${text}`),
         },
       );
       markCommand(receipt, "shell-launching");

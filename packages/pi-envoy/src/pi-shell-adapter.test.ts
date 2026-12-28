@@ -4,10 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createPiShellAdapter,
+  piShellHandlerCallbacks,
   executeShellCommand,
+  shellCommandMessage,
   stopAllCommands,
   stopSessionCommands,
   type PiShellState,
+  type PiShellHandlerDeps,
 } from "./pi-shell-adapter";
 
 function scratch(): string {
@@ -41,75 +44,67 @@ describe("Pi production adapter: createPiShellAdapter", () => {
     };
   }
 
-  test("production handler control: context injection via onContextInject", async () => {
-    // Mirrors the production wiring in envoy.ts runShellCommandTurn:
-    // createPiShellAdapter(state, { onCommandStarted, onContextInject, onReport, warn })
-    // then executeShellCommand(adapter, session, command, line, { limitMs, messageId }).
-    const injections: Array<{ sid: string; report: string; mid: string }> = [];
-    const reports: Array<{ sid: string; report: string; mid: string }> = [];
-    const started: string[] = [];
-    const finished: string[] = [];
-    const warnings: string[] = [];
-    const state = piState("ses_pi_handler", directory);
+  // ---- production handler control ----
+  // These tests exercise the SAME piShellHandlerCallbacks function that
+  // envoy.ts runShellCommandTurn calls. If onContextInject is removed from
+  // piShellHandlerCallbacks, the first test fails. If the sendMessage dep
+  // rejects, injected stays false (async rejection test).
 
-    // Intact production adapter — same callback shape as envoy.ts lines 2516-2561
-    const adapter = createPiShellAdapter(state, {
-      onCommandStarted: (_sid, cmd) => { started.push(cmd); },
-      onContextInject: async (sid, report, mid) => {
-        injections.push({ sid, report, mid });
-      },
-      onReport: (sid, report, mid) => {
-        reports.push({ sid, report, mid });
-      },
-      onCommandFinished: (_sid, cmd) => { finished.push(cmd); },
+  test("production handler: piShellHandlerCallbacks wires context injection via sendMessage", async () => {
+    const sent: Array<{ message: Record<string, unknown>; options: Record<string, unknown> }> = [];
+    const streams: Array<{ sid: string; report: string; mid: string }> = [];
+    const warnings: string[] = [];
+    const deps: PiShellHandlerDeps = {
+      sendMessage: (message, options) => { sent.push({ message, options }); },
+      recordAgentStream: (sid, report, mid) => { streams.push({ sid, report, mid }); },
       warn: (text) => { warnings.push(text); },
-    });
+    };
+    const cbs = piShellHandlerCallbacks(deps);
+    const state = piState("ses_handler", directory);
+    const adapter = createPiShellAdapter(state, cbs);
 
     const outcome = await executeShellCommand(
-      adapter, "ses_pi_handler", "printf handler_ok", "!printf handler_ok",
+      adapter, "ses_handler", "printf handler_ok", "!printf handler_ok",
       { limitMs: 10_000, messageId: "msg_handler_1" },
     );
-    // The command ran and produced output
+
+    // The command ran
     expect(outcome.result?.output).toBe("handler_ok");
-    // The onContextInject callback fired
+    // Context was injected
     expect(outcome.injected).toBe(true);
-    expect(injections).toHaveLength(1);
-    expect(injections[0].sid).toBe("ses_pi_handler");
-    expect(injections[0].mid).toBe("msg_handler_1");
-    expect(injections[0].report).toContain("handler_ok");
-    // The onReport callback fired
-    expect(reports).toHaveLength(1);
-    expect(reports[0].report).toContain("handler_ok");
-    // Lifecycle callbacks fired
-    expect(started).toEqual(["printf handler_ok"]);
-    expect(finished).toEqual(["printf handler_ok"]);
+    // sendMessage was called with the right shape
+    expect(sent).toHaveLength(1);
+    expect(sent[0].options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+    expect(sent[0].message.customType).toBe("envoy-message");
+    expect(sent[0].message.display).toBe(true);
+    expect(sent[0].message.details).toEqual({ dispatchMessageId: "msg_handler_1" });
+    // The content is shellCommandMessage(report)
+    const expectedText = shellCommandMessage(outcome.report);
+    expect(sent[0].message.content).toBe(expectedText);
+    // Agent stream was recorded
+    expect(streams).toHaveLength(1);
+    expect(streams[0].sid).toBe("ses_handler");
+    expect(streams[0].mid).toBe("msg_handler_1");
+    expect(streams[0].report).toContain("handler_ok");
   });
 
-  test("handler control mutation: omitting onContextInject breaks context delivery", async () => {
-    // Same production adapter, but with onContextInject removed.
-    // This proves a missing link in the production wiring causes
-    // injected === false, not just "we didn't pass it."
-    const reports: Array<{ sid: string; report: string; mid: string }> = [];
-    const state = piState("ses_pi_no_inject", directory);
-
-    // Production adapter without onContextInject — simulates a wiring gap
-    const adapter = createPiShellAdapter(state, {
-      onReport: (sid, report, mid) => {
-        reports.push({ sid, report, mid });
-      },
-    });
+  test("production handler: sendMessage rejection prevents injected === true", async () => {
+    const deps: PiShellHandlerDeps = {
+      sendMessage: () => Promise.reject(new Error("host refused")),
+      recordAgentStream: () => {},
+      warn: () => {},
+    };
+    const cbs = piShellHandlerCallbacks(deps);
+    const state = piState("ses_reject", directory);
+    const adapter = createPiShellAdapter(state, cbs);
 
     const outcome = await executeShellCommand(
-      adapter, "ses_pi_no_inject", "printf no_inject", "!printf no_inject",
-      { messageId: "msg_no_inject" },
+      adapter, "ses_reject", "printf rejected", "!printf rejected",
+      { messageId: "msg_reject" },
     );
-    // The command ran
-    expect(outcome.result?.output).toBe("no_inject");
-    // But context injection did NOT fire
+    expect(outcome.result?.output).toBe("rejected");
+    // sendMessage rejected, so injected must be false
     expect(outcome.injected).toBe(false);
-    // The report callback still fired (agent stream recording is independent)
-    expect(reports).toHaveLength(1);
-    expect(reports[0].report).toContain("no_inject");
   });
 
   test("stale session rejected through production Pi adapter", async () => {
