@@ -1157,6 +1157,7 @@ func (s *server) background() Background {
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
+		QueueSystemComment:        s.queueSystemComment,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
@@ -1205,10 +1206,17 @@ type Background struct {
 	// PostSystemMessage posts message on its issue under its own id (model.SystemMessage), written
 	// by actor, a system actor of Dispatch's own, through the one writer every issue message goes
 	// through (postSystemMessage, createStoredMessage), and answers the message's id; a post made
-	// again under the same id writes no second message. Dispatch's outbox posts the message that
-	// says a role-routed event was recorded undelivered with it (internal/dispatch/outbox,
-	// postUndeliveredNotes).
+	// again under the same id writes no second message. Dispatch's outbox posts the message about
+	// the events that an older build noted as undelivered to a role with it
+	// (internal/dispatch/outbox, postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// QueueSystemComment locks the issue or the document of comment and queues comment there,
+	// written by actor, a system actor of Dispatch's own, in tx, a transaction that the caller
+	// opened (queueSystemComment). The caller commits tx through the model.CommitComment it
+	// answers. It takes a closed issue, and answers model.ErrCommentDocumentDeleted for a deleted
+	// document. Dispatch's outbox says with it that no session took an event's copy for a role
+	// (outbox.Deps.QueueSystemComment).
+	QueueSystemComment func(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error)
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and
 	// settles the intent and its attempt on the answer in a transaction whose last statement before
