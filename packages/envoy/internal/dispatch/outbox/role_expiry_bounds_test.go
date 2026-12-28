@@ -211,7 +211,7 @@ func TestANoticeOfARoleTooLongForItsRowsIsPassedOverAndHoldsNoOtherBack(t *testi
 			role := incompressibleRole(t, 2640)
 			seedIssue(t, rig.database, "T-1", nil)
 			post := seedRolePost(t, rig.database, kind.post, role)
-			kept := keepDelivery(t, rig, role, post)
+			kept := keepDelivery(t, rig.client, role, post)
 			queued := roleAttempt{
 				attempt: 1, delivery: "aside", session: kind.unpinned, envelope: envelopeOf(t, kept).EventID,
 				state: model.DeliveryStateQueued, failure: sqlNull,
@@ -239,7 +239,7 @@ func requireNextNoticeHandled(t *testing.T, rig *roleRig, outbox *Outbox) {
 	}
 	post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment,
 		ID: seedComment(t, rig.database, issue, model.Actor{Kind: "user", ID: "alice"}, "For the next role.", nil)}
-	kept := keepDelivery(t, rig, role, post)
+	kept := keepDelivery(t, rig.client, role, post)
 	seedRoleAttempts(t, rig.database, post, role, roleAttempt{
 		attempt: 1, delivery: "aside", session: keptDeliveryKinds[0].unpinned, envelope: envelopeOf(t, kept).EventID,
 		state: model.DeliveryStateQueued, failure: sqlNull,
