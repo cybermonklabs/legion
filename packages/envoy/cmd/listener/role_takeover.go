@@ -644,6 +644,7 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 		return 0, true, nil
 	}
 	from := since.UTC().Format(time.RFC3339)
+	began := time.Now()
 	if handover {
 		from = "its first message"
 	}
@@ -653,6 +654,12 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 		}
 		return cfg.client.FirstStoredMessageSince(ctx, subject, since)
 	})
+	if took := time.Since(began); took > roleKeepSlowRead {
+		cfg.logger.LogEvent(slog.LevelWarn, "listener takeover read a session's messages from where the takeover starts slowly",
+			slog.Any("subjects", takenSubjects(record.Previous)),
+			slog.String("from", from),
+			slog.Duration("took", took))
+	}
 	if err != nil {
 		return 0, false, fmt.Errorf("read %s's own subjects from %s: %w", record.Previous, from, err)
 	}
