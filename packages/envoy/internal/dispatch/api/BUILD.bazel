@@ -674,7 +674,8 @@ go_test_part(
 # each shared the runner's CPU with them: the stored-text walk read 31-55 s in shard 34, the token
 # walks 32-36 s in shard 29. Alone they read 9-14 s and 13.5 s (INFRA-9347). The part keeps the
 # shards' size and takes api_test_shard_47's row in bazel/test-size-exceptions.tsv and its limit in
-# bazel/slow-tests.tsv, with a shorter deadline.
+# bazel/slow-tests.tsv, with a shorter deadline. Alone, the part and its Postgres use 3.74 cores at
+# the 90th percentile of once-a-second readings (run 52395437893), so it reserves the runner's four.
 # keep
 go_test_part(
     name = "api_stored_text_routes_test",
@@ -688,7 +689,7 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 60,
     shared = True,
-    tags = _API_PART_TAGS,
+    tags = _API_PART_TAGS + ["cpu:4"],
 )
 
 # keep
