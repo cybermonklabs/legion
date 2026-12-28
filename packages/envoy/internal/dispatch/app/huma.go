@@ -12,13 +12,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// mountOperations registers operations on a Huma API over mux for each version of the API, behind
-// the layers that the server of background gives them, the test hooks among them where testHooks
-// says the server serves its own.
-func mountOperations(mux api.RouteMux, background api.Background, testHooks bool, operations []routing.Binding) error {
+// mountOperations registers operations on a Huma API over the mux of background's server for each
+// version of the API, behind the layers that the server gives them, the test hooks among them where
+// testHooks says the server serves its own.
+func mountOperations(background api.Background, testHooks bool, operations []routing.Binding) error {
 	layer := routing.Layer{Chain: background.Chain, Request: background.Request, Needs: api.OperationNeeds, TestHooks: testHooks}
 	for _, version := range []int{1, 2} {
-		served := humago.New(humaMux{mux}, humaconfig.New(routing.NewRegistry(nil)))
+		served := humago.New(humaMux{RouteMux: background.Mux}, humaconfig.New(routing.NewRegistry(nil)))
 		if _, err := routing.Compose(served, version, layer, operations); err != nil {
 			return err
 		}
@@ -26,12 +26,11 @@ func mountOperations(mux api.RouteMux, background api.Background, testHooks bool
 	return nil
 }
 
-// humaMux is a RouteMux as humago takes one, which Huma asks to serve a request only when its own
-// adapter is served in place of the mux.
-type humaMux struct{ api.RouteMux }
-
-func (mux humaMux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	mux.RouteMux.(http.Handler).ServeHTTP(w, r)
+// humaMux is a RouteMux as humago takes one. Its Handler is nil: Huma asks it to serve a request
+// only when Huma's own adapter is served in place of the mux.
+type humaMux struct {
+	api.RouteMux
+	http.Handler
 }
 
 func init() { humaconfig.SetErrors(problemOf) }

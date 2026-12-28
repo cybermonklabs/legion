@@ -72,7 +72,7 @@ func (c Composition) Mount(mux api.RouteMux, lifetime context.Context) api.Backg
 		for _, line := range c.built {
 			operations = append(operations, line.Operations...)
 		}
-		if err := mountOperations(mux, background, deps.TestHooksEnabled, operations); err != nil {
+		if err := mountOperations(background, deps.TestHooksEnabled, operations); err != nil {
 			panic("app.MountAPI: an operation cannot be served: " + err.Error())
 		}
 	}
