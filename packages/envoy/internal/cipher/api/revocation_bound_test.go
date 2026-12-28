@@ -114,20 +114,30 @@ type presentation struct {
 
 func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArriveAtOnce(t *testing.T) {
 	t.Parallel()
-	revokedTokenIsLastAcceptedWithinTenSeconds(t, 0)
+	revokedTokenIsLastAcceptedWithinTenSeconds(t, 0, 0)
 }
 
 func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArriveThreeSecondsLate(t *testing.T) {
 	t.Parallel()
-	revokedTokenIsLastAcceptedWithinTenSeconds(t, 3*time.Second)
+	revokedTokenIsLastAcceptedWithinTenSeconds(t, 3*time.Second, 0)
 }
 
 func TestARevokedTokenIsLastAcceptedWithinTenSecondsWhenAnswersArrive4900MillisecondsLate(t *testing.T) {
 	t.Parallel()
-	revokedTokenIsLastAcceptedWithinTenSeconds(t, 4900*time.Millisecond)
+	revokedTokenIsLastAcceptedWithinTenSeconds(t, 4900*time.Millisecond, 0)
 }
 
-func revokedTokenIsLastAcceptedWithinTenSeconds(t *testing.T, delay time.Duration) {
+func TestPlantedStall4500(t *testing.T) {
+	t.Parallel()
+	revokedTokenIsLastAcceptedWithinTenSeconds(t, 3*time.Second, 4500*time.Millisecond)
+}
+
+func TestPlantedStall8100(t *testing.T) {
+	t.Parallel()
+	revokedTokenIsLastAcceptedWithinTenSeconds(t, 3*time.Second, 8100*time.Millisecond)
+}
+
+func revokedTokenIsLastAcceptedWithinTenSeconds(t *testing.T, delay, stall time.Duration) {
 	b := newHoldBroker(t)
 	access, gate := secondGate(b.testServer, b.dispatch.URL, &brokerAccount{bearer: b.dispatch.Token})
 	second := b.replica(t, func(c *oauth.Config) {
@@ -206,6 +216,7 @@ checking:
 				if status, body := b.ui(t, http.MethodPost, "/v1/launcher-credentials/"+m.credential+"/revoke-by-approver", map[string]any{"approver": servedBob}); status != http.StatusOK {
 					t.Fatalf("revoke %s's machine login = %d: %s", servedBob, status, body)
 				}
+				time.Sleep(stall)
 				revokeEnd = time.Now()
 				allowAnswer()
 			default:
