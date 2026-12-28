@@ -40,7 +40,7 @@ import {
   authorizationRevoked,
   failApplicationUntilReleased,
   installationEvent,
-  intakeConsumers,
+  intakeConsumer,
   notificationBlackout,
   postDelivery,
   reconnectListeners,
@@ -2271,12 +2271,11 @@ test("failed durable application is retried before acknowledgement", async ({ pa
         timeout: 60_000,
       })
       .toBeGreaterThan(0);
-    for (const info of await intakeConsumers(nc, stored.stream, subject)) {
-      expect(
-        info.ack_floor.stream_seq,
-        `${info.name}'s acknowledgment while the write fails`
-      ).toBeLessThan(stored.seq);
-    }
+    const failing = await intakeConsumer(nc, stored.stream, subject);
+    expect(
+      failing.ack_floor.stream_seq,
+      `${failing.name}'s acknowledgment while the write fails`
+    ).toBeLessThan(stored.seq);
     expect(await appliedEffects(delivery), "effects of the delivery while its write fails").toBe(0);
 
     let attemptsAtLastStop = 0;
@@ -2291,12 +2290,11 @@ test("failed durable application is retried before acknowledgement", async ({ pa
         timeout: 120_000,
       })
       .toBeGreaterThan(attemptsAtLastStop);
-    for (const info of await intakeConsumers(nc, stored.stream, subject)) {
-      expect(
-        info.ack_floor.stream_seq,
-        `${info.name}'s acknowledgment after the restarts`
-      ).toBeLessThan(stored.seq);
-    }
+    const restarted = await intakeConsumer(nc, stored.stream, subject);
+    expect(
+      restarted.ack_floor.stream_seq,
+      `${restarted.name}'s acknowledgment after the restarts`
+    ).toBeLessThan(stored.seq);
     expect(
       await appliedEffects(delivery),
       "effects of the delivery while its write still fails"
