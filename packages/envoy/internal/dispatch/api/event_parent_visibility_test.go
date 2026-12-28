@@ -264,6 +264,58 @@ func TestSocketChildEventsRespectTheChildsProject(t *testing.T) {
 	})
 }
 
+func TestSignedChildRemovalMarksAnEmptyVisibleAncestorList(t *testing.T) {
+	t.Parallel()
+	for _, hiddenAncestor := range []bool{false, true} {
+		name := "root"
+		if hiddenAncestor {
+			name = "all ancestors hidden"
+		}
+		t.Run(name, func(t *testing.T) {
+			rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
+			fields := map[string]any{}
+			if hiddenAncestor {
+				ancestor := rig.issue(t, privateTestProject, "Private ancestor", nil)
+				fields["parent"] = ancestor
+				rig.makePrivate(t)
+				requireTaken(t, "read private ancestor as the scoped viewer",
+					rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+ancestor, nil), http.StatusNotFound)
+			}
+			parent := rig.issue(t, brokerTestProject, "Former parent", fields)
+			child := rig.issue(t, brokerTestProject, "Departing child", map[string]any{"parent": parent})
+			requireTaken(t, "read former parent as the scoped viewer",
+				rig.send(t, scopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil), http.StatusOK)
+			server := httptest.NewServer(rig.handler)
+			testcleanup.Add(t, server.Close)
+			header := rig.caller.presenting(t, http.MethodGet, "/ws/live", scopedToken, nil).Header
+			client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=private-read-test", header).
+				servedBy(rig.database).read()
+			after := eventHead(t, rig.database)
+			if start := subscribeEventsStart(t, client, "events", &after); !start.ReplayComplete {
+				t.Fatalf("socket did not resume from before the removal: %+v", start)
+			}
+
+			requireTaken(t, "unlink the child", rig.asPerson(t, http.MethodPatch, "/api/v2/issues/"+child,
+				map[string]any{"parent": nil}), http.StatusOK)
+			frame, _ := eventOfType(t, client, "events", "child.removed")
+			var event struct {
+				IssueKey string `json:"issue_key"`
+				Payload  struct {
+					Child     string   `json:"child_key"`
+					Ancestors []string `json:"ancestors"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(frame.Event, &event); err != nil {
+				t.Fatal(err)
+			}
+			if event.IssueKey != parent || event.Payload.Child != child ||
+				event.Payload.Ancestors == nil || len(event.Payload.Ancestors) != 0 {
+				t.Fatalf("removal must name parent %s, child %s and an explicit empty ancestor list: %s", parent, child, frame.Event)
+			}
+		})
+	}
+}
+
 func TestChildRemovalReplaysAndRereadsAfterAccessChanges(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{lifetime: t.Context()})
