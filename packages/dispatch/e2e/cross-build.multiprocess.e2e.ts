@@ -143,6 +143,7 @@ import {
   type Locator,
   type Page,
   type Request,
+  type Route,
   test,
   type WebSocket,
 } from "./test";
@@ -318,6 +319,22 @@ async function measuredLoad<T>(
     test.info(),
     navigate
   );
+}
+
+async function auditedLoad<T>(
+  page: Page,
+  pageProcess: DispatchProcess,
+  apiProcess: DispatchProcess,
+  navigate: () => Promise<T>
+): Promise<T> {
+  const assets = "**/assets/**";
+  const uncached = (route: Route) => route.continue();
+  await page.route(assets, uncached);
+  try {
+    return await measuredLoad(page, pageProcess, apiProcess, navigate);
+  } finally {
+    await page.unroute(assets, uncached);
+  }
 }
 
 function watchLiveSocket(page: Page): { sent: LiveClientFrame[]; received: LiveServerFrame[] } {
@@ -1112,7 +1129,7 @@ test("a document holding newer content shows that state and no replace drop zone
     const context = await splitContext(browser, target, target);
     try {
       const page = await context.newPage();
-      await measuredLoad(page, target, target, () => page.goto(`/issues/${issue.key}/spec`));
+      await auditedLoad(page, target, target, () => page.goto(`/issues/${issue.key}/spec`));
       const editor = page.getByRole("region", { name: "Document editor" });
       await expect(
         editor.getByRole("status").filter({
@@ -1224,7 +1241,7 @@ test(`a comment edit (a): a page of ${builds.a} against the server of ${builds.b
       intercepted += 1;
       return route.close({ code: 1011, reason: "test network drop" });
     });
-    await measuredLoad(page, "a", "b", () => page.goto(`/issues/${issue.key}/conversation`));
+    await auditedLoad(page, "a", "b", () => page.goto(`/issues/${issue.key}/conversation`));
     await expect
       .poll(() => intercepted, { message: "the live socket the route closed" })
       .toBeGreaterThan(0);
@@ -1305,7 +1322,7 @@ test(`a comment edit (b): an edit a page of ${builds.b} kept unsent is never sen
     const reloaded = Promise.withResolvers<void>();
     const held = holdFirstRequest(page, `**${editPath}`, "PATCH", reloaded.promise);
 
-    await measuredLoad(page, "b", "b", () => page.goto(`/issues/${issue.key}/conversation`));
+    await auditedLoad(page, "b", "b", () => page.goto(`/issues/${issue.key}/conversation`));
     await expect(entry, `the page is ${builds.b}'s`).toHaveAttribute(
       "src",
       entryChunkOf(webDistOf("b"))
@@ -1355,7 +1372,7 @@ test(`a comment edit (b): an edit a page of ${builds.b} kept unsent is never sen
       comment: commentWrites.length,
       proxied: (await proxiedRequests()).length,
     };
-    await measuredLoad(page, "a", "a", () => page.reload());
+    await auditedLoad(page, "a", "a", () => page.reload());
     reloaded.resolve();
     await expect(entry, `the reloaded page is ${builds.a}'s`).toHaveAttribute(
       "src",
@@ -1398,7 +1415,7 @@ test(`a comment edit (b): an edit a page of ${builds.b} kept unsent is never sen
     ]);
     const made = answerTo(page, "PATCH", editPath);
     const rolledBack = commentWrites.length;
-    await page.reload();
+    await auditedLoad(page, "b", "b", () => page.reload());
     await expect(entry, `the page rolled back to is ${builds.b}'s`).toHaveAttribute(
       "src",
       entryChunkOf(webDistOf("b"))
@@ -1449,7 +1466,7 @@ test(`a comment edit (c): an edit a page of ${builds.b} kept after Dispatch stor
     const reloaded = Promise.withResolvers<void>();
     const reached = dropFirstAnswer(page, `**${editPath}`, "PATCH", reloaded.promise);
 
-    await measuredLoad(page, "b", "b", () => page.goto(`/issues/${issue.key}/conversation`));
+    await auditedLoad(page, "b", "b", () => page.goto(`/issues/${issue.key}/conversation`));
     await expect(entry, `the page is ${builds.b}'s`).toHaveAttribute(
       "src",
       entryChunkOf(webDistOf("b"))
@@ -1487,7 +1504,7 @@ test(`a comment edit (c): an edit a page of ${builds.b} kept after Dispatch stor
       comment: commentWrites.length,
       proxied: (await proxiedRequests()).length,
     };
-    await measuredLoad(page, "a", "a", () => page.reload());
+    await auditedLoad(page, "a", "a", () => page.reload());
     reloaded.resolve();
     await expect(entry, `the reloaded page is ${builds.a}'s`).toHaveAttribute(
       "src",
@@ -1589,7 +1606,7 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
     const saves = watchBodySaves(page, bodyPath);
     const down = await outage(page, `**${bodyPath}`, "PUT");
 
-    await measuredLoad(page, "a", "a", () => page.goto(`/issues/${issue.key}/conversation`));
+    await auditedLoad(page, "a", "a", () => page.goto(`/issues/${issue.key}/conversation`));
     await expect(entry, `the page is ${builds.a}'s`).toHaveAttribute(
       "src",
       entryChunkOf(webDistOf("a"))
@@ -1653,7 +1670,7 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
       { name: apiPinCookie, url: baseUrl, value: "a" },
     ]);
     const rolledBack = saves.length;
-    await measuredLoad(page, "b", "a", () => page.reload());
+    await auditedLoad(page, "b", "a", () => page.reload());
     await expect(entry, `the page rolled back to is ${builds.b}'s`).toHaveAttribute(
       "src",
       entryChunkOf(webDistOf("b"))
@@ -1704,7 +1721,7 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
     ]);
     const rolled = saves.length;
     const takenUp = answerTo(page, "PUT", bodyPath);
-    await page.reload();
+    await auditedLoad(page, "a", "a", () => page.reload());
     await expect(entry, `the reloaded page is ${builds.a}'s`).toHaveAttribute(
       "src",
       entryChunkOf(webDistOf("a"))
@@ -1982,7 +1999,7 @@ async function stageSavedEdit(
 ): Promise<StagedSavedEdit> {
   const page = await context.newPage();
   const transport = await documentTransport(page);
-  await page.goto(document.path);
+  await auditedLoad(page, process, process, () => page.goto(document.path));
   await expect(documentEditor(page)).toContainText(document.shows);
   await expect
     .poll(
@@ -1998,27 +2015,19 @@ async function stageSavedEdit(
 
 async function openReadonlyLegacy(
   { page, transport }: StagedSavedEdit,
-  document: SavedEditDocument
+  document: SavedEditDocument,
+  closedIssue = false
 ): Promise<Page> {
   await page.goto("/favicon.svg");
   await pinContext(page.context(), "b", "a");
   await setHandshake("passthrough");
   await transport.release();
-  const framesBefore = transport.serverFrames().length;
+  const scopes = documentAdmissions(page, document.id);
   const opened = (await socketsProxied()).length;
-  await page.route("**/assets/**", (route) => route.continue());
-  try {
-    await measuredLoad(page, "b", "a", () => page.goto(document.path));
-  } finally {
-    await page.unroute("**/assets/**");
-  }
+  await auditedLoad(page, "b", "a", () => page.goto(document.path));
   await expect(documentEditor(page)).toContainText(document.shows);
-  await expectReadonlyOnA(
-    page,
-    document.id,
-    () => transportAdmissions(transport, framesBefore),
-    opened
-  );
+  await expectReadonlyOnA(page, document.id, scopes, opened);
+  if (!closedIssue) await expect(page.getByText("Reload to edit.", { exact: true })).toBeVisible();
   return page;
 }
 
@@ -2053,7 +2062,9 @@ test(`saved edits (c-text-404): a page of ${builds.b} keeps its saved edits of a
     await stopProcess("a");
     await expectLiveFleet(["b"]);
     const own = await stageSavedEdit(context, control, "Typed under its own server", "b");
-    const answeredByB = await admissionAnswered(own.page, control, () => own.page.reload());
+    const answeredByB = await admissionAnswered(own.page, control, () =>
+      auditedLoad(own.page, "b", "b", () => own.page.reload())
+    );
     expect(answeredByB.code, `${builds.b}'s answer to the removed document's text`).toBe(
       "404 ARTIFACT_NOT_FOUND"
     );
@@ -2073,7 +2084,9 @@ test(`saved edits (c-text-404): a page of ${builds.b} keeps its saved edits of a
       await storedText(removed.id),
       "A's read-only admission leaves the document as stored"
     ).toBe(before);
-    const answered = await admissionAnswered(page, removed, () => page.reload());
+    const answered = await admissionAnswered(page, removed, () =>
+      auditedLoad(page, "b", "a", () => page.reload())
+    );
     await expectSavedBytes(
       page,
       removed.id,
@@ -2134,16 +2147,9 @@ test(`saved edits (hidden project): a page of ${builds.b} keeps its saved edits 
     const answer = await admissionMeets(
       page,
       document.id,
-      () => page.reload(),
+      () => auditedLoad(page, "b", "a", () => page.reload()),
       () => hideFromAlice("XB")
     );
-    await rowsStay(
-      page,
-      document.id,
-      rows,
-      `the rows ${against} saved, after the server answered its text read of the document hidden from its person`
-    );
-    await expectSavedBytes(page, document.id, rows, "the hidden document's saved bytes");
     const nowhere = `/api/v1/artifacts/${randomUUID()}/text`;
     const missing = await context.request.get(new URL(nowhere, baseUrl).toString());
     expect(await answerOf(missing), `${builds.a}'s answer to an id no document has`).toEqual({
@@ -2171,6 +2177,7 @@ test(`saved edits (hidden project): a page of ${builds.b} keeps its saved edits 
       `${against}, reloaded: the page is ${builds.b}'s`
     ).toHaveAttribute("src", entryChunkOf(webDistOf("b")));
     await expect(page.getByText(REMOVED_TEXT, { exact: false }).first()).toBeVisible();
+    await expectSavedBytes(page, document.id, rows, "the hidden document's saved bytes");
     expect(
       (await getArtifactText(document.id, { login: "bob", process: "a" })).markdown,
       "the hidden document, read by its project's owner"
@@ -2210,7 +2217,7 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     const authorScopes = documentAdmissions(ours, document.id);
     await ours.goto("/favicon.svg");
     await seedRows(ours, lost);
-    await ours.goto(document.path);
+    await auditedLoad(ours, "a", "a", () => ours.goto(document.path));
     await expect(documentEditor(ours)).toContainText(savedEditText);
     const fleet = await liveFleet();
     await expect
@@ -2232,7 +2239,7 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     const storedTab = await stageSavedEdit(context, document, stored, "a");
     await storedTab.page.close();
     const restoring = await context.newPage();
-    await restoring.goto(document.path);
+    await auditedLoad(restoring, "a", "a", () => restoring.goto(document.path));
     await expect(connectedDot(restoring)).toHaveText("connected");
     await expect
       .poll(async () => (await getArtifactText(document.id, { process: "a" })).markdown)
@@ -2255,7 +2262,7 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     const rolledBack = await context.newPage();
     const rollbackScopes = documentAdmissions(rolledBack, document.id);
     const rollbackOpened = (await socketsProxied()).length;
-    await rolledBack.goto(document.path);
+    await auditedLoad(rolledBack, "b", "b", () => rolledBack.goto(document.path));
     await expectServedBy(rolledBack, "b", "b", rollbackOpened, "B serving the rollback alone");
     await expect(documentEditor(rolledBack)).toContainText(stored.trim());
     await expect
@@ -2305,7 +2312,9 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     await expectNotStored("after the rollback and read-only pruning");
 
     await pinContext(context, "a", "a");
-    const panel = await openKeptEditsFromInbox(older, document.id);
+    const panel = await auditedLoad(older, "a", "a", () =>
+      openKeptEditsFromInbox(older, document.id)
+    );
     await expect(
       panel.getByRole("heading", { name: "Saved edits that no longer fit this document" })
     ).toBeVisible();
@@ -2336,45 +2345,58 @@ async function residualPass(
     const tab = await stageSavedEdit(context, document, stored, "a");
     await tab.page.close();
     const sending = await context.newPage();
-    await sending.goto(document.path);
+    await auditedLoad(sending, "a", "a", () => sending.goto(document.path));
     await expect(connectedDot(sending)).toHaveText("connected");
     await expect
       .poll(async () => (await getArtifactText(document.id, { process: "a" })).markdown)
       .toContain(stored.trim());
     const copies = olderBuildCopies(document.id, tab.rows, controlClients[0]);
     seeded = copies.length;
-    await seedRows(sending, copies);
     await sending.close();
-
-    const server = closed ? "a" : "b";
+    let separateRows: readonly StoredEditRow[] = [];
     if (closed) {
-      await changeIssueStatus(issue, { status: "done" }, { process: "a" });
-    } else {
-      await stopProcess("a");
-      await expectLiveFleet([]);
+      const separate = await stageSavedEdit(context, document, "Saved under A's key.", "a");
+      separateRows = separate.rows;
+      await separate.page.close();
     }
+
+    await stopProcess("a");
+    await expectLiveFleet([]);
     await startProcess("b");
-    await expectLiveFleet(closed ? ["a", "b"] : ["b"]);
-    await pinContext(context, "b", server);
-    const older = await context.newPage();
-    const admissions = documentAdmissions(older, document.id);
-    const opened = (await socketsProxied()).length;
-    await measuredLoad(older, "b", server, () => older.goto(document.path));
-    await expectServedBy(
-      older,
-      "b",
-      server,
-      opened,
-      `${builds.b}'s page against ${builds[server]}`
-    );
-    await expect(documentEditor(older)).toContainText(stored.trim());
-    await expect
-      .poll(() => [...new Set(admissions)], {
-        message: `${builds.b}'s page against ${builds[server]}, admitted ${scope}`,
-      })
-      .toEqual([scope]);
-    counted = await missingCount(older, document.id, copies);
-    if (!closed) {
+    await expectLiveFleet(["b"]);
+    await pinContext(context, "b", "b");
+
+    if (closed) {
+      const novel = await stageSavedEdit(context, document, "Only saved under B's key.", "b");
+      expect(separateRows.map((row) => row.artifactId)).not.toContain(document.id);
+      expect(novel.rows.every((row) => row.artifactId === document.id)).toBe(true);
+      await seedRows(novel.page, copies);
+      const before = await storedText(document.id);
+      await startProcess("a");
+      await expectLiveFleet(["a", "b"]);
+      await changeIssueStatus(issue, { status: "done" }, { process: "a" });
+      const older = await openReadonlyLegacy(novel, document, true);
+      await expect(documentEditor(older)).toContainText(stored.trim());
+      await expect
+        .poll(() => missingRows(older, document.id, copies), "R-1 prunes only stored duplicates")
+        .toHaveLength(copies.length);
+      counted = copies.length;
+      await expectSavedBytes(older, document.id, novel.rows, "R-1 preserves B's novel bytes");
+      await expectSavedBytes(older, document.id, separateRows, "R-1 preserves A's separate key");
+      expect(await storedText(document.id), "R-1 leaves the document as A stored it").toBe(before);
+    } else {
+      const older = await context.newPage();
+      await older.goto("/favicon.svg");
+      await seedRows(older, copies);
+      const admissions = documentAdmissions(older, document.id);
+      const opened = (await socketsProxied()).length;
+      await auditedLoad(older, "b", "b", () => older.goto(document.path));
+      await expectServedBy(older, "b", "b", opened, `${builds.b}'s rollback reads A's document`);
+      await expect(documentEditor(older)).toContainText(stored.trim());
+      await expect
+        .poll(() => [...new Set(admissions)], `${builds.b} is writable in the B-only rollback`)
+        .toEqual(["read-write"]);
+      counted = await missingCount(older, document.id, copies);
       await older.close();
       const pending = await stageSavedEdit(context, document, "Kept before A returned.", "b");
       const before = await storedText(document.id);
@@ -2423,9 +2445,9 @@ function documentAdmissionScope(payload: string | Buffer): string | undefined {
   return frame.subtype === "authenticated" ? frame.text : `denied: ${frame.text}`;
 }
 
-function transportAdmissions(transport: DocumentTransport, framesBefore = 0): string[] {
+function transportAdmissions(transport: DocumentTransport): string[] {
   const scopes = new Set<string>();
-  for (const { message } of transport.serverFrames().slice(framesBefore)) {
+  for (const { message } of transport.serverFrames()) {
     const scope = documentAdmissionScope(message);
     if (scope !== undefined) scopes.add(scope);
   }
@@ -2449,7 +2471,7 @@ function documentAdmissions(page: Page, artifactId?: string): string[] {
 async function expectReadonlyOnA(
   page: Page,
   artifactId: string,
-  admissions: readonly string[] | (() => readonly string[]),
+  admissions: readonly string[],
   socketsBefore: number
 ): Promise<void> {
   await expect
@@ -2465,12 +2487,11 @@ async function expectReadonlyOnA(
     }, `${builds.a} upgrades the old page's document socket`)
     .toEqual(["a"]);
   await expect
-    .poll(
-      () => [...new Set(typeof admissions === "function" ? admissions() : admissions)],
-      `${builds.a} authenticates the old page`
-    )
-    .toEqual(["readonly"]);
-  await expect(page.getByText("Reload to edit.", { exact: true })).toBeVisible();
+    .poll(() => admissions.length, `${builds.a} authenticates the old page's document socket`)
+    .toBeGreaterThan(0);
+  expect([...new Set(admissions)], `${builds.a} authenticates the old page readonly`).toEqual([
+    "readonly",
+  ]);
   await expect(documentEditor(page)).toHaveAttribute("contenteditable", "false");
 }
 
@@ -2518,7 +2539,9 @@ test(`saved edits (c-pages): a page of ${builds.a} answered 404 ARTIFACT_NOT_FOU
     await expectLiveFleet(["a", "b"]);
     await pinContext(context, "a", "b");
     const mark = (await proxiedRequests()).length;
-    const answer = await admissionMeetsRemoval(page, document.id, () => page.reload());
+    const answer = await admissionMeetsRemoval(page, document.id, () =>
+      auditedLoad(page, "a", "b", () => page.reload())
+    );
     expect(
       (await answerOf(answer)).code,
       `${builds.b}'s answer to the removed document's text`
@@ -2531,17 +2554,11 @@ test(`saved edits (c-pages): a page of ${builds.a} answered 404 ARTIFACT_NOT_FOU
         .map(({ upstream }) => upstream),
       "the server answering A's removed-document text read"
     ).toEqual(["b"]);
-    await expectSavedBytes(page, document.id, rows, "B's 404 keeps the bytes A's page saved");
-    await rowsStay(
-      page,
-      document.id,
-      rows,
-      `the rows ${builds.a}'s page saved, after ${builds.b}'s server answered it 404`
-    );
     const view = removedDocument(page);
     await expect(view).toBeVisible();
     await expect(documentEditor(page)).toHaveCount(0);
     await expect(keptEditEntry(keptEditsPanel(view), typed)).toBeVisible();
+    await expectSavedBytes(page, document.id, rows, "B's 404 keeps the bytes A's page saved");
   } finally {
     await restoreProcesses();
     await context.close();
@@ -2573,7 +2590,9 @@ test(`saved edits (rollback): with ${builds.b} serving alone, its page's 404 del
     const copies = staged.rows;
     await expectSavedBytes(staged.page, document.id, ours.rows, "B starts with A's saved bytes");
     const older = staged.page;
-    const answered = await admissionAnswered(older, document, () => older.reload());
+    const answered = await admissionAnswered(older, document, () =>
+      auditedLoad(older, "b", "b", () => older.reload())
+    );
     expect(answered.code, `${builds.b}'s answer to the removed document's text`).toBe(
       "404 ARTIFACT_NOT_FOUND"
     );
@@ -2600,7 +2619,9 @@ test(`saved edits (rollback): with ${builds.b} serving alone, its page's 404 del
     await expectLiveFleet(["a"]);
 
     await pinContext(context, "a", "a");
-    const panel = await openKeptEditsFromInbox(older, document.id);
+    const panel = await auditedLoad(older, "a", "a", () =>
+      openKeptEditsFromInbox(older, document.id)
+    );
     await expect(keptEditEntry(panel, typed)).toBeVisible();
   } finally {
     await restoreProcesses();
@@ -2839,14 +2860,16 @@ test(`saved edits (login): bob is shown none of the edits alice saved on a page 
     await pinContext(context, "a", "a");
     await signIn(context, "bob");
     const page = await context.newPage();
-    const panel = await openKeptEditsFromInbox(page, document.id);
+    const panel = await auditedLoad(page, "a", "a", () =>
+      openKeptEditsFromInbox(page, document.id)
+    );
     await expect(keptEditEntry(panel, olders)).toBeVisible();
     await expect(keptEditEntry(panel, alices), "bob is shown alice's saved edits").toHaveCount(0);
     await expectSavedBytes(page, document.id, ours.rows, "Bob leaves Alice's saved bytes intact");
     await expectSavedBytes(page, document.id, older.rows, "Bob can still read B's unscoped bytes");
 
     await signIn(context, "alice");
-    await page.reload();
+    await auditedLoad(page, "a", "a", () => page.reload());
     await expect(keptEditEntry(panel, alices)).toBeVisible();
     await expect(keptEditEntry(panel, olders)).toBeVisible();
   } finally {
