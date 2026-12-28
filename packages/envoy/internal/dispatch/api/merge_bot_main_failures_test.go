@@ -133,8 +133,18 @@ func TestMergeBotMainFailureRecordWritesTheConfiguredProjectDocument(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	var row string
+	for line := range strings.Lines(got) {
+		if strings.HasPrefix(line, "| `//other:example_test` |") {
+			row = strings.TrimSpace(line)
+			break
+		}
+	}
+	const expectedOwner = "project-owner@example.test"
+	hasOwner := strings.HasSuffix(row, "| "+expectedOwner+" |") ||
+		strings.HasSuffix(row, "| ["+expectedOwner+"](mailto:"+expectedOwner+") |")
 	if strings.Count(got, "`//other:example_test`") != 1 || !strings.Contains(got, "# Existing failure history") ||
-		!strings.Contains(got, evidence) || !strings.Contains(got, "| project-owner@example.test |") {
+		!strings.Contains(row, evidence) || !hasOwner {
 		t.Fatalf("project document = %q, want existing history and one failure row with its evidence and the project assignee", got)
 	}
 }
