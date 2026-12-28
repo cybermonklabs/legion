@@ -275,18 +275,17 @@ function CheckLines({
     <>
       {serves.length === 0 ? null : (
         <Field name={fieldLabel("serves")}>
-          <span className="flex flex-col items-start gap-1">
-            {serves.map((served) => (
+          {serves.map((served) => (
+            <span className="block" key={served.id}>
               <a
-                className="text-page-muted underline decoration-page-hair"
+                className="dispatch-inline-link text-page-muted underline decoration-page-hair"
                 data-tree-select={served.id}
                 href={`#${rowDomId(served.id)}`}
-                key={served.id}
               >
                 {served.words}
               </a>
-            ))}
-          </span>
+            </span>
+          ))}
         </Field>
       )}
       {lines.map((line) => (
