@@ -3631,20 +3631,13 @@ export async function runEnvoyChannelServer(): Promise<void> {
         shell: process.env.SHELL ?? "/bin/bash",
         env: { ...process.env } as Record<string, string | undefined>,
       }),
-      // show() sends kind "card": when the model is idle it triggers
-      // the next turn with the report; when busy it queues the report
-      // as an unread row for the next natural turn.  Either way the
-      // model sees the shell output exactly once and the person does
-      // not get a spurious turn just from running a command.  The card
-      // row enters the transcript, so the agent-stream runner picks it
-      // up for the live view and replay without a separate onReport.
-      async onContextInject(_sessionId, report, messageId) {
+      // showStatus() sends kind "status": the mod appends a row without
+      // starting a turn, so the model sees the shell output on its next
+      // natural turn without an extra turn being triggered.  The person
+      // sees the result immediately through the Dispatch reply.
+      async onContextInject(_sessionId, report, _messageId) {
         const text = shellCommandMessage(report)
-        await claude.show({
-          content: [{ type: "text", text }],
-          text,
-          dispatchMessageId: messageId,
-        })
+        await claude.showStatus(text)
       },
     }
   }

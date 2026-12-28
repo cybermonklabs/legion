@@ -40,6 +40,7 @@ import {
   type ShellHostAdapter,
   type ShellSessionState,
 } from "@legion/envoy-client/shell-host"
+import { shellCommandMessage } from "@legion/envoy-client/typed-shell"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import {
@@ -1919,6 +1920,14 @@ function startCodexThreadRuntime(
             shell: process.env.SHELL ?? "/bin/bash",
             env: { ...process.env } as Record<string, string | undefined>,
           }),
+          // Deliver the shell report as a status inbox item.  The Codex
+          // PostToolUse hook picks up status items without triggering a
+          // server sweep, so the model sees the output on its next turn
+          // without an extra turn being started.
+          async onContextInject(_sessionId, report, _messageId) {
+            const text = shellCommandMessage(report)
+            await notifier.notification({ content: text, status: true })
+          },
         }
       }
       const codexShell = codexShellAdapter()

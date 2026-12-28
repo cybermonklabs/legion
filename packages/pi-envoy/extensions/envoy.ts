@@ -411,6 +411,7 @@ import {
   shellCommandMovedReport,
   shellCommandReport,
   shellCommandShutdownReport,
+  shellCommandStaleReport,
   shellCommandWithheldReport,
 } from "../src/typed-shell";
 import { MESSAGE_TAKEN_ENTRY, messageTaken } from "../src/untaken-messages";
@@ -2512,6 +2513,8 @@ function installPersonTurns(
       let outcome: "not_sent" | "refused" = "not_sent";
       if (vars.shuttingDown) {
         refusal = shellCommandShutdownReport(line);
+      } else if (session !== vars.sessionID) {
+        refusal = shellCommandStaleReport(line);
       } else if (!relayOpen(owner)) {
         refusal = shellCommandMovedReport(line);
       } else if (running !== undefined) {
