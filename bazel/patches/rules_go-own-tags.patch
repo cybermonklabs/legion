@@ -1,0 +1,82 @@
+Build a third-party package without the build tags that the main repository declares.
+
+diff --git a/go/private/actions/archive.bzl b/go/private/actions/archive.bzl
+--- a/go/private/actions/archive.bzl
++++ b/go/private/actions/archive.bzl
+@@ -13,6 +13,10 @@
+ # limitations under the License.
+ 
+ load(
++    "@bazel_skylib//lib:structs.bzl",
++    "structs",
++)
++load(
+     "//go/private:context.bzl",
+     "validate_nogo",
+ )
+@@ -37,6 +41,10 @@
+     "cgo_configure",
+ )
+ 
++def _without_tags(mode):
++    """A mode but for its build tags: a package that no tag changes can be compiled without them."""
++    return {key: value for key, value in structs.to_dict(mode).items() if key != "tags"}
++
+ def emit_archive(go, source = None, _recompile_suffix = "", recompile_internal_deps = None, is_external_pkg = False):
+     """See go/toolchains.rst#archive for full documentation."""
+ 
+@@ -82,10 +90,13 @@
+     direct = source.deps
+ 
+     files = []
++    accepted_mode = go.mode
+     for a in direct:
+         files.append(a.runfiles)
+-        if a.source.mode != go.mode:
+-            fail("Archive mode does not match {} is {} expected {}".format(a.data.label, mode_string(a.source.mode), mode_string(go.mode)))
++        if a.source.mode != accepted_mode:
++            if _without_tags(a.source.mode) != _without_tags(go.mode):
++                fail("Archive mode does not match {} is {} expected {}".format(a.data.label, mode_string(a.source.mode), mode_string(go.mode)))
++            accepted_mode = a.source.mode
+     runfiles = source.runfiles.merge_all(files)
+ 
+     importmap = "main" if source.is_main else source.importmap
+diff --git a/go/private/rules/transition.bzl b/go/private/rules/transition.bzl
+--- a/go/private/rules/transition.bzl
++++ b/go/private/rules/transition.bzl
+@@ -190,14 +190,31 @@
+     "@@//bazel/control:patch": Label("@@//bazel/control:no_patch"),
+ }
+ 
++# The build tags that the main repository's packages declare. No file of another
++# package needs one.
++_OWN_TAGS = "@@//bazel/go:own_tags"
++_ORIGINAL_TAGS = _SETTING_KEY_TO_ORIGINAL_SETTING_KEY["//go/config:tags"]
++
++_GO_LIBRARY_TRANSITION_KEYS = _CONTROL_DEFAULTS.keys() + ["//go/config:tags", _ORIGINAL_TAGS]
++
+ def _go_library_transition_impl(settings, attr):
+-    """Builds a third-party package as without a control."""
+-    return settings if attr.importpath.startswith(_MAIN_IMPORTPATHS) else _CONTROL_DEFAULTS
++    """Builds a third-party package as without a control and without the main repository's build tags."""
++    if attr.importpath.startswith(_MAIN_IMPORTPATHS):
++        return {key: settings[key] for key in _GO_LIBRARY_TRANSITION_KEYS}
+ 
++    own_tags = settings[_OWN_TAGS]
++    tags = [tag for tag in settings["//go/config:tags"] if tag not in own_tags]
++
++    # go_transition records the old value of the tags only where it changes them.
++    original_tags = settings[_ORIGINAL_TAGS]
++    if original_tags and json.decode(original_tags) == tags:
++        original_tags = ""
++    return _CONTROL_DEFAULTS | {"//go/config:tags": tags, _ORIGINAL_TAGS: original_tags}
++
+ go_library_transition = transition(
+     implementation = _go_library_transition_impl,
+-    inputs = _CONTROL_DEFAULTS.keys(),
+-    outputs = _CONTROL_DEFAULTS.keys(),
++    inputs = _GO_LIBRARY_TRANSITION_KEYS + [_OWN_TAGS],
++    outputs = _GO_LIBRARY_TRANSITION_KEYS,
+ )
+ 
+ # Every Go setting at its default value. The tool transitions below start from
