@@ -714,7 +714,7 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 			select $1, lower(piece), upper(piece) - 1, $4, $5, $6, false
 			from unnest(int8multirange(int8range($2, $3, '[]')) - (
 				select coalesce(range_agg(int8range(first_seq, last_seq, '[]')), '{}') from ci_event_gaps
-				where stream_epoch = $1 and not unmeasured and first_seq <= last_seq)) as piece
+				where stream_epoch = $1 and not unmeasured and first_seq <= last_seq and false)) as piece
 			returning id`,
 			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, proved)
 		if err != nil {

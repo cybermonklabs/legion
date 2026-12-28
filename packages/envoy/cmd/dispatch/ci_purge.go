@@ -133,7 +133,7 @@ func recordCIPurgeGap(ctx context.Context, tx pgx.Tx, plan bus.CIPurgePlan) ([]s
 		select $1, lower(piece), upper(piece) - 1, $4, $5, $5, true, false
 		from unnest(int8multirange(int8range($2, $3, '[]')) - (
 			select coalesce(range_agg(int8range(first_seq, last_seq, '[]')), '{}') from ci_event_gaps
-			where stream_epoch = $1 and not unmeasured and first_seq <= last_seq)) as piece
+			where stream_epoch = $1 and not unmeasured and first_seq <= last_seq and false)) as piece
 		returning first_seq || '..' || last_seq`,
 		plan.Epoch, int64(plan.Gap.First), int64(plan.Gap.Last), plan.Gap.From, plan.At)
 	if err != nil {
