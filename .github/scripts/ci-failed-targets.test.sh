@@ -262,7 +262,6 @@ class FailedTargets(unittest.TestCase):
             test_attempt('//demo:kept', cas_uri(XML)),
             test_attempt('//demo:missing', cas_uri(OTHER_XML), attempt=2),
         ]
-        # A matching digest at another label or attempt is not a valid donor.
         archived = {
             'test-reports/demo/bad/test.xml': OTHER_XML,
             'test-reports/demo/kept/test.xml': XML,
@@ -335,6 +334,43 @@ class FailedTargets(unittest.TestCase):
             ('//demo:owned', 1, 'missing_xml', None),
             ('//demo:owned', 2, 'missing_xml', None),
         ])
+
+    def test_a_stopped_run_can_still_read_a_local_final_report_with_shard_and_run(self):
+        uri = 'file:///runner/bazel-out/opt/testlogs/demo/test/shard_3_of_4_run_2_of_3/test.xml'
+        path = 'test-reports/demo/test/run-2-shard-3-attempt-1/test.xml'
+        events = [start('test'), test_attempt('//demo:test', uri, shard=3, run=2)]
+        stopped_at = sum(len(json.dumps(row)) + 1 for row in events)
+        result = self.record('test', 'interrupted', 8, events, stopped_at=stopped_at,
+                             producer='github-actions', archived={path: XML}, report_index={uri: path})
+        self.assertEqual(result['event_file'], 'incomplete')
+        self.assertEqual([(row['case_evidence'], row['xml_path']) for row in result['test_attempts']],
+                         [('reported_cases', path)])
+
+    def test_a_stopped_archive_can_have_a_later_summary_and_configuration(self):
+        uri = cas_uri(XML)
+        configured = test_attempt('//demo:partial', uri, configuration={'id': 'first'})
+        events = [start('test'), configured]
+        stopped_at = sum(len(json.dumps(row)) + 1 for row in events)
+        events += [event('testSummary', {'overallStatus': 'FAILED'}, '//demo:partial'),
+                   test_attempt('//demo:partial', uri, configuration={'id': 'later'})]
+        config = hashlib.sha256(b'first').hexdigest()
+        path = f'failed-tests/demo/partial/{config}/test.xml'
+        wrong = 'failed-tests/demo/other/test.xml'
+        for index in (None, {uri: path}, {uri: wrong}):
+            with self.subTest(index=index):
+                result = self.record('test', 'interrupted', 8, events, stopped_at=stopped_at,
+                                     producer='github-actions', archived={path: XML, wrong: XML}, report_index=index)
+                self.assertEqual(result['failed_targets'], [])
+                self.assertEqual([(row['configuration'], row['case_evidence'], row['xml_path'])
+                                  for row in result['test_attempts']], [('first', 'reported_cases', path)])
+
+    def test_a_non_string_configuration_does_not_lose_bazel_evidence(self):
+        events = [start('test'), *(test_attempt('//demo:unknown', cas_uri(XML), configuration={'id': number})
+                                   for number in (1, 2)), finish('SUCCESS', 0)]
+        result = self.record('test', 'exited', 0, events, producer='github-actions')
+        self.assertEqual(result['event_file'], 'complete')
+        self.assertEqual([(row['configuration'], row['status'], row['case_evidence']) for row in result['test_attempts']],
+                         [(1, 'PASSED', 'missing_xml'), (2, 'PASSED', 'missing_xml')])
 
 
 @unittest.skipUnless(sys.platform == 'linux', 'uses the Linux CI timeout')

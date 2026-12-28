@@ -18,9 +18,11 @@ BUILD_STATUS = 'FAILED_TO_BUILD'
 RETRY_TAGS = {'flakyFailure', 'flakyError', 'rerunFailure', 'rerunError'}
 CASE_TAGS = RETRY_TAGS | {'failure', 'error', 'skipped'}
 MAX_XML_BYTES = 16 << 20
-CAS_XML = re.compile(r'bytestream://[^/?#]+/(?:[^?#]+/)?blobs/([0-9a-f]{64})/([0-9]{1,18})')
-HOSTED_CAS_PREFIX = 'bytestream://127.0.0.1:9092/blobs/'
-LOCAL_RUN_SHARD = re.compile(r'(run|shard)_(\d+)_of_\d+')
+CAS_KEY = r'([0-9a-f]{64})/([0-9]{1,18})'
+CAS_XML = re.compile(r'bytestream://[^/?#]+/(?:[^?#]+/)?blobs/' + CAS_KEY)
+HOSTED_CAS_XML = re.compile(r'bytestream://127\.0\.0\.1:9092/blobs/' + CAS_KEY)
+LOCAL_RUN_SHARD = re.compile(r'shard_(?P<shard>\d+)_of_\d+(?:_run_(?P<run>\d+)_of_\d+)?'
+                            r'|run_(?P<run_only>\d+)_of_\d+')
 # One error that Bazel printed, up to its next line of another kind. The errors left out say only that a command ended.
 CONSOLE_ERROR = re.compile(
     r'^ERROR: (?!build interrupted|Build did NOT complete|No test targets were found).*?'
@@ -192,15 +194,22 @@ def hosted_report_paths(evidence):
         if target is None:
             continue
         configuration, run, shard, attempt = key[1:]
+        if not isinstance(configuration, str):
+            continue
         failed = raw_label in evidence.failed_report_labels or result.get('status') != 'PASSED'
-        folder = Path('failed-tests' if failed else 'test-reports') / target
+        folders = ('failed-tests',) if failed else ('test-reports',)
+        if not failed and evidence.state != 'complete':
+            folders += ('failed-tests',)
         if (run, shard, attempt) != (1, 1, 1):
-            folder /= f'run-{run}-shard-{shard}-attempt-{attempt}'
-        if repeated[(raw_label, run, shard, attempt)] > 1:
-            folder /= sha256(configuration.encode()).hexdigest()
-        paths[key] = (folder / 'test.xml').as_posix()
-    occurrences = Counter(paths.values())
-    return {key: path for key, path in paths.items() if occurrences[path] == 1}
+            target /= f'run-{run}-shard-{shard}-attempt-{attempt}'
+        repeated_attempt = repeated[(raw_label, run, shard, attempt)] > 1
+        destinations = () if repeated_attempt else (target,)
+        if repeated_attempt or evidence.state != 'complete':
+            destinations += (target / sha256(configuration.encode()).hexdigest(),)
+        paths[key] = tuple((folder / destination / 'test.xml').as_posix()
+                           for destination in destinations for folder in folders)
+    occurrences = Counter(path for candidates in paths.values() for path in candidates)
+    return {key: tuple(path for path in candidates if occurrences[path] == 1) for key, candidates in paths.items()}
 
 
 def local_source_matches(uri, target, coordinate, final_attempt):
@@ -218,15 +227,13 @@ def local_source_matches(uri, target, coordinate, final_attempt):
     if len(tails) != 1:
         return False
     tail, = tails
-    axes = {}
-    while tail and (match := LOCAL_RUN_SHARD.fullmatch(tail[0])):
-        axis, number = match.groups()
-        if axis in axes:
-            return False
-        axes[axis] = number
+    run_name = shard_name = '1'
+    if tail and (match := LOCAL_RUN_SHARD.fullmatch(tail[0])):
+        run_name = match['run'] or match['run_only'] or '1'
+        shard_name = match['shard'] or '1'
         tail = tail[1:]
     run, shard, attempt = coordinate
-    if (axes.get('run', '1'), axes.get('shard', '1')) != (str(run), str(shard)):
+    if (run_name, shard_name) != (str(run), str(shard)):
         return False
     return tail == ('test_attempts', f'attempt_{attempt}.xml') or (final_attempt and tail == ('test.xml',))
 
@@ -274,38 +281,45 @@ def test_attempts(evidence, xml_index, archive_root):
                                    if item.get('name') in ('test.log', 'test.xml')
                                    and isinstance(item.get('uri'), str) and item['uri']}
     occurrences = Counter(outputs.get('test.xml') for outputs in outputs_by_attempt.values())
+    cas_pattern = HOSTED_CAS_XML if hosted else CAS_XML
     verified = {}
     rows = []
     for key, (raw_label, result) in sorted(evidence.attempts.items()):
         label, configuration, run, shard, attempt = key
         outputs = outputs_by_attempt[key]
         uri = outputs.get('test.xml')
-        blob = CAS_XML.fullmatch(uri) if uri and (not hosted or uri.startswith(HOSTED_CAS_PREFIX)) else None
+        blob = cas_pattern.fullmatch(uri) if uri else None
         indexed = files.get(uri) if uri else None
         if hosted:
-            filename = paths.get(key)
-            final_attempt = evidence.state == 'complete' and attempt == last_attempt[key[:-1]]
-            if not blob and (not uri or filename is None or indexed != filename
-                             or not local_source_matches(uri, report_target(raw_label), key[2:], final_attempt)):
-                filename = None
+            candidates = paths.get(key, ())
+            if blob:
+                if indexed in candidates:
+                    candidates = (indexed, *(path for path in candidates if path != indexed))
+            elif (not uri or indexed not in candidates
+                  or not local_source_matches(uri, report_target(raw_label), key[2:], attempt == last_attempt[key[:-1]])):
+                candidates = ()
+            else:
+                candidates = (indexed,)
         else:
-            filename = indexed if blob or occurrences[uri] == 1 else None
+            candidates = (indexed,) if indexed is not None and (blob or occurrences[uri] == 1) else ()
 
         xml_path = None
         state, signals = ('unreadable_xml' if uri and bad_index else 'missing_xml'), []
-        if filename is not None:
+        for filename in candidates:
             if uri.startswith('bytestream://') and not blob:
                 state = 'unreadable_xml'
-            else:
-                xml, error = read_report(root, filename, blob, hosted)
-                if error:
+                break
+            xml, error = read_report(root, filename, blob, hosted)
+            if error:
+                if error == 'unreadable_xml':
                     state = error
-                else:
-                    state, signals = case_evidence(xml)
-                    if hosted or occurrences[uri] == 1:
-                        xml_path = filename
-                    if blob:
-                        verified[uri] = (state, signals)
+                continue
+            state, signals = case_evidence(xml)
+            if hosted or occurrences[uri] == 1:
+                xml_path = filename
+            if blob:
+                verified[uri] = (state, signals)
+            break
         rows.append((uri if blob else None, dict(
             label=label, configuration=configuration or None, run=run, shard=shard, attempt=attempt,
             status=result.get('status') or 'NO_STATUS', case_evidence=state, case_signals=signals,
