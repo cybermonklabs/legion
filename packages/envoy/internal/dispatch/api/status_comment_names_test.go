@@ -33,6 +33,7 @@ func TestAStatusCommentIsNamedAsItsReaderSeesIt(t *testing.T) {
 		reopened(240),
 		reopened(480),
 		"Dispatch changed the issues below." + strings.Repeat("\n- "+hidden+" moved from `icebox` to `done` (`include_children`)", 40) + tail,
+		"Dispatch changed the issues below." + strings.Repeat("\n- "+hidden+" closed "+strings.Repeat("with its own long reason ", 6), 30) + tail,
 	}
 
 	type words struct {
