@@ -1,4 +1,4 @@
-import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
+import { hashKey, type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
   lazy,
@@ -1288,9 +1288,37 @@ export function AuthGate(): ReactNode {
     if (known) identifyBrowserUser(login);
   }, [known, login]);
   const [shellFor, setShellFor] = useState<string>();
+  // An account change puts the identity in doubt until Dispatch has been told anew who is signed
+  // in. Only an answer counts: a read that fails, retries or pauses tells nothing, so the shell
+  // stays down rather than come back for the reader who left.
+  // The count advances the moment an answer reaches the cache, not when React draws it: an answer
+  // that landed before the signal must never release the hold the signal put on.
+  const identityAnswers = useRef(0);
+  const [, identityAnswered] = useState(0);
+  const [askedAfterAnswer, setAskedAfterAnswer] = useState<number>();
+  const identityInDoubt =
+    askedAfterAnswer !== undefined && identityAnswers.current <= askedAfterAnswer;
+  useEffect(() => {
+    const hash = hashKey(whoAmIQuery().queryKey);
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (event.query.queryHash !== hash) return;
+      if (event.type === "updated" && event.action.type === "success") {
+        identityAnswers.current += 1;
+        identityAnswered((drawn) => drawn + 1);
+      }
+    });
+  }, [queryClient]);
+  const drawnFor = useRef<string | undefined>(undefined);
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
   useEffect(() => {
     if (!known) return;
+    if (drawnFor.current !== login) {
+      if (drawnFor.current !== undefined) {
+        setGitHubSnippetReader("");
+        queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+      }
+      drawnFor.current = login;
+    }
     writesOf(queryClient).signedIn(login);
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);
@@ -1300,7 +1328,14 @@ export function AuthGate(): ReactNode {
   useEffect(() => {
     const writes = writesOf(queryClient);
     return signIns.listen({
-      changed: () => void askSignInAgain(queryClient),
+      changed: (announced) => {
+        // A tab announcing the reader already drawn changes nothing drawn: the shell and the words
+        // typed in it stay, and Dispatch still asks who is signed in.
+        if (announced === undefined || announced !== drawnFor.current) {
+          setAskedAfterAnswer(identityAnswers.current);
+        }
+        void askSignInAgain(queryClient);
+      },
       holderGone: (gone) => void heldWritesOfGoneHolder(queryClient, gone),
       signedOut: (signedOut) => {
         writes.dropLogin(signedOut);
@@ -1338,7 +1373,7 @@ export function AuthGate(): ReactNode {
     return <SignInPage />;
   }
   if (whoAmI.data !== undefined) {
-    return shellFor === whoAmI.data.login ? (
+    return shellFor === whoAmI.data.login && !identityInDoubt ? (
       <AuthenticatedApp user={whoAmI.data} />
     ) : (
       <ShellSkeleton />

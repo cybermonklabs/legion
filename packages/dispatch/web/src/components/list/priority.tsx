@@ -1,3 +1,4 @@
+import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
 import { type HTMLAttributes, type ReactNode, useId, useState } from "react";
 
@@ -113,6 +114,12 @@ export function PriorityEditor({
     from === null || priority === null
       ? null
       : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from);
+  const levelWords =
+    priority === null
+      ? null
+      : inheritedWords === null
+        ? PRIORITY_SCHEDULING.trim()
+        : `${inheritedWords}. ${PRIORITY_SCHEDULING.trim()}`;
   return (
     <>
       <span
@@ -148,7 +155,7 @@ export function PriorityEditor({
                   ? badgeSelectTrigger
                   : badgeSelectPageTrigger
           }
-          triggerDescribedBy={inheritedWords === null ? undefined : sourceId}
+          triggerDescribedBy={levelWords === null ? undefined : sourceId}
           triggerTextClassName={variant === "design" ? dsGhostTriggerFace : undefined}
           value={value}
         >
@@ -185,9 +192,9 @@ export function PriorityEditor({
           className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "badge" ? "text-xs" : "text-sm"}`}
           from={from}
         />
-        {inheritedWords === null ? null : (
+        {levelWords === null ? null : (
           <span className="sr-only" id={sourceId}>
-            {inheritedWords}
+            {levelWords}
           </span>
         )}
       </span>
@@ -316,6 +323,7 @@ export function PriorityTag({
   const { from, level } = priority;
   if (level === null) return null;
   const words = from === null ? undefined : inheritedPriorityWords(level, from);
+  const description = words ? `${words}. ${PRIORITY_SCHEDULING.trim()}` : PRIORITY_SCHEDULING.trim();
   const opensTooltip = tooltip && words !== undefined;
   const tag = (
     <span
@@ -324,13 +332,14 @@ export function PriorityTag({
       data-inbox-priority={`P${level}`}
       data-list-part="priority"
       data-list-form="tag"
-      {...(words === undefined ? {} : { "aria-label": words, role: "img", title: words })}
+      {...(words === undefined ? {} : { "aria-label": words, role: "img" })}
+      aria-description={description}
       tabIndex={opensTooltip ? 0 : undefined}
     >
       P{level}
     </span>
   );
-  return opensTooltip ? <DeferredTooltip label={words}>{tag}</DeferredTooltip> : tag;
+  return opensTooltip ? <DeferredTooltip label={description}>{tag}</DeferredTooltip> : tag;
 }
 
 export function PriorityBadge({
@@ -349,6 +358,7 @@ export function PriorityBadge({
     : "inline-flex h-5 shrink-0 items-center rounded-md px-1 text-xs font-semibold whitespace-nowrap";
   const badge = (
     <span
+      aria-description={PRIORITY_SCHEDULING.trim()}
       className={`${face} ${tone.bg} ${tone.text}`}
       data-list-part={singleBadge ? "priority" : undefined}
       data-list-form={singleBadge ? "badge" : undefined}
@@ -387,6 +397,7 @@ export function PriorityDetails({
         className="font-semibold"
         data-list-part="priority"
         data-list-form="details"
+        aria-description={PRIORITY_SCHEDULING.trim()}
         {...words.authorText}
       >
         P{priority.level}
@@ -401,7 +412,12 @@ export function PriorityWord({
   ...attributes
 }: HTMLAttributes<HTMLSpanElement> & { level: number }): ReactNode {
   return (
-    <span {...attributes} data-list-part="priority" data-list-form="word">
+    <span
+      aria-description={PRIORITY_SCHEDULING.trim()}
+      {...attributes}
+      data-list-part="priority"
+      data-list-form="word"
+    >
       P{level}
     </span>
   );

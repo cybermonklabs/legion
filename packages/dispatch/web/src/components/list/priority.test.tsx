@@ -256,9 +256,7 @@ test.each(["badge", "header"] as const)(
     try {
       expect(screen.getByText("P2", { selector: "span" }), `${variant} own priority`).toBeVisible();
       expect(screen.queryByRole("link"), `${variant} own priority has no source`).toBeNull();
-      expect(trigger(), `${variant} own priority has no description`).not.toHaveAttribute(
-        "aria-describedby"
-      );
+      expect(trigger(), `${variant} own priority has a description`).toHaveAccessibleDescription();
     } finally {
       own.unmount();
     }
@@ -299,7 +297,7 @@ test.each(["badge", "header"] as const)(
       const before = inherited.container.textContent;
       const source = screen.queryByRole("link", { name: "ACME-1" });
       expect(trigger(), `${variant} inherited priority description`).toHaveAccessibleDescription(
-        "P0, from ACME-1"
+        /^P0, from ACME-1\. .+/
       );
       await pick(inherited.user, PRIORITY, "P1");
       await waitFor(() =>

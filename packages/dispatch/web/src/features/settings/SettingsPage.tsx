@@ -9,6 +9,7 @@ import { SignInsSection } from "../credentials/SignInsSection";
 import { DeliverySettingsForm } from "../delivery/DeliverySettingsForm";
 import { placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { IssuePagePreference } from "../issue-page/IssuePagePreference";
+import { IssuesAcrossPreference } from "../issues-across/IssuesAcrossPreference";
 import { AnswerCardPreference } from "../search/AnswerCardPreference";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
@@ -114,6 +115,7 @@ export function SettingsPage(): ReactNode {
           </h2>
           <IssuePagePreference />
           <AnswerCardPreference />
+          <IssuesAcrossPreference />
         </section>
         <LegionDaemonsSection />
         <Suspense fallback={null}>

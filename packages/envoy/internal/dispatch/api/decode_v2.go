@@ -222,6 +222,10 @@ func buildV2Decoder(key v2DecoderKey, body requestBody) (*v2Decoder, error) {
 	if err != nil {
 		return nil, fmt.Errorf("its Query: %w", err)
 	}
+	_, sortable := query.Field("sort")
+	if _, cursor := query.Field("cursor"); cursor && sortable && !key.list.TotalOrder {
+		return nil, errors.New("cursor on a sortable list requires a declared total order")
+	}
 	if _, pages := query.Field("limit"); pages && !key.list.Whole && key.list != (listBounds{}) &&
 		(key.list.Default < 1 || key.list.Max < key.list.Default) {
 		return nil, fmt.Errorf("its List bounds %+v: a list's default limit is 1 or more, and its largest limit no smaller", key.list)
