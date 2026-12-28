@@ -236,6 +236,8 @@ func openerOf(t *testing.T, seen []searchBeginStatement, at int, name string) se
 
 var transactionBoundaries = []string{"begin", "start", "commit", "end", "abort"}
 
+var transactionModeSettings = []string{"transaction_isolation", "transaction_deferrable"}
+
 func endsOrSetsATransaction(sql string) bool {
 	if pgmigrate.LeavesReadOnly(sql) != "" {
 		return true
@@ -251,8 +253,14 @@ func endsOrSetsATransaction(sql string) bool {
 		if token.Kind == pgmigrate.TokenWord {
 			word = strings.ToLower(sql[token.Start:token.End])
 		}
-		if first && slices.Contains(transactionBoundaries, word) || opener == "prepare" && word == "transaction" {
+		name, _ := token.Name(sql)
+		switch {
+		case first && slices.Contains(transactionBoundaries, word),
+			opener == "prepare" && word == "transaction",
+			opener == "set" && slices.Contains(transactionModeSettings, strings.ToLower(name)):
 			return true
+		case opener == "set" && (word == "session" || word == "local"):
+			continue
 		}
 		opener = ""
 		if first {
@@ -321,8 +329,10 @@ func searchStatementUnknown(parameters searchParameters, response *httptest.Resp
 }
 
 // The check that no statement between a route's BEGIN and its search statement ends that
-// transaction or changes its mode finds each statement that does, read as Postgres reads it, and
-// passes the statements the search's own transactions send between the two.
+// transaction or changes one of its modes (isolation level, read only or deferrable) finds each
+// statement that does, read as Postgres reads it, and passes the statements the search's own
+// transactions send between the two. default_transaction_isolation and
+// default_transaction_deferrable change only later transactions, so the check passes them.
 func TestTheBeginTraceFindsAStatementThatEndsOrSetsItsTransaction(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -339,6 +349,9 @@ func TestTheBeginTraceFindsAStatementThatEndsOrSetsItsTransaction(t *testing.T) 
 		{"/* a /* b */ commit; */ select 1", false},
 		{"select 1 -- why\r", false},
 		{"select $$; set transaction read write$$", false},
+		{"set default_transaction_isolation = 'read committed'", false},
+		{"set local default_transaction_deferrable to on", false},
+		{"select 'set transaction_isolation = 1'", false},
 		{"rollback", true},
 		{"commit; begin isolation level repeatable read read write", true},
 		{"/* retry */ commit and chain", true},
@@ -350,6 +363,12 @@ func TestTheBeginTraceFindsAStatementThatEndsOrSetsItsTransaction(t *testing.T) 
 		{"select $$'$$; set transaction read write", true},
 		{`select E'\''; set transaction read write`, true},
 		{`select 1 as "it's"; set transaction read write`, true},
+		{"set transaction_isolation = 'read committed'", true},
+		{"set local transaction_isolation to 'read committed'", true},
+		{"set session TRANSACTION_ISOLATION = 'read committed'", true},
+		{`set local /* c */ "Transaction_Isolation" to 'read committed'`, true},
+		{"set local statement_timeout = 1000; set transaction_isolation = 'read committed'", true},
+		{"set transaction_deferrable = on", true},
 	} {
 		if got := endsOrSetsATransaction(row.sql); got != row.ends {
 			t.Errorf("endsOrSetsATransaction(%q) = %t, want %t", row.sql, got, row.ends)
