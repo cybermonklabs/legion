@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -142,12 +143,13 @@ func (g *appGitHub) reset() {
 }
 
 type appOpsRig struct {
-	url     string
-	handler http.Handler
-	issuer  *oidctest.Issuer
-	key     *oidctest.Key
-	github  *appGitHub
-	kms     *kmssigntest.Server
+	url      string
+	handler  http.Handler
+	registry *metrics.Registry
+	issuer   *oidctest.Issuer
+	key      *oidctest.Key
+	github   *appGitHub
+	kms      *kmssigntest.Server
 }
 
 type appOpsSetup struct {
@@ -193,7 +195,8 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 	issuer := oidctest.New(t)
 	signing := issuer.PublishKey(t, "app-operations-key")
 	mux := http.NewServeMux()
-	handler := answer.Middleware(mux, answer.NewAnswers(metrics.New()))
+	registry := metrics.New()
+	handler := answer.Middleware(mux, answer.NewAnswers(registry))
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	daemon := ciphertest.Caller(t, "legion-daemond")
@@ -214,7 +217,7 @@ func newAppOpsRig(t *testing.T, setup appOpsSetup) *appOpsRig {
 		Proof:         &proof.Verifier{Skew: time.Minute},
 		AppOperations: &appops.Executor{Policy: current, Store: reads, GitHub: githubApp, Bindings: bindings},
 	})
-	return &appOpsRig{url: server.URL, handler: handler, issuer: issuer, key: signing, github: github, kms: kms}
+	return &appOpsRig{url: server.URL, handler: handler, registry: registry, issuer: issuer, key: signing, github: github, kms: kms}
 }
 
 func (r *appOpsRig) token(t *testing.T, account string) string {
@@ -733,21 +736,24 @@ func TestAppOperationsHoldAScopedAccountToItsRepositories(t *testing.T) {
 }
 
 // TestAnAppOperationThatEndsEarlyIsAFailureOnlyAtTheBrokersBound: whichever of these four steps an App
-// operation is waiting on, a caller that leaves is answered 503 REQUEST_ENDED with no ERROR line, and
-// the broker's own bound is answered the step's failure with one. Controls: ask the error rather than
-// the request for the cancel, and a caller that leaves during any step but GitHub's answer is a
-// failure, since those steps answer no context error; take any end of the request for the caller's,
-// and no bound is a failure.
+// operation is waiting on, a caller that leaves is answered 503 REQUEST_ENDED with no ERROR line and
+// counted cancelled, and the broker's own bound is answered the step's failure with one and counted
+// failed, each once and as nothing else. Controls: ask the error rather than the request for the
+// cancel, and a caller that leaves during any step but GitHub's answer is a failure, since those steps
+// answer no context error; take any end of the request for the caller's, and no bound is a failure;
+// note no caller's end, and only the count of each caller that leaves is wrong; note one for every
+// failure, and only the count of each bound is.
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each row captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAnAppOperationThatEndsEarlyIsAFailureOnlyAtTheBrokersBound(t *testing.T) {
 	type ending struct {
-		name   string
-		begin  func(context.Context) (ctx context.Context, end func())
-		status int
-		code   string
-		lines  int
+		name    string
+		begin   func(context.Context) (ctx context.Context, end func())
+		status  int
+		code    string
+		lines   int
+		counted string
 	}
 	for _, row := range []struct {
 		waitsOn string
@@ -775,13 +781,13 @@ func TestAnAppOperationThatEndsEarlyIsAFailureOnlyAtTheBrokersBound(t *testing.T
 		}, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE"},
 	} {
 		for _, ends := range []ending{
-			{"its caller leaves", func(ctx context.Context) (context.Context, func()) { return context.WithCancel(ctx) }, http.StatusServiceUnavailable, "REQUEST_ENDED", 0},
+			{"its caller leaves", func(ctx context.Context) (context.Context, func()) { return context.WithCancel(ctx) }, http.StatusServiceUnavailable, "REQUEST_ENDED", 0, "cancelled"},
 			{"the broker's bound passes", func(ctx context.Context) (context.Context, func()) {
 				fake := clocktest.New(time.Now())
 				ctx, cancel := fake.WithTimeout(ctx, wire.RequestDeadline)
 				t.Cleanup(cancel)
 				return ctx, func() { fake.Advance(wire.RequestDeadline) }
-			}, row.status, row.code, 1},
+			}, row.status, row.code, 1, "failed"},
 		} {
 			t.Run(row.waitsOn+", "+ends.name, func(t *testing.T) {
 				// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
@@ -806,6 +812,17 @@ func TestAnAppOperationThatEndsEarlyIsAFailureOnlyAtTheBrokersBound(t *testing.T
 				}
 				if lines := errorLines(capture, "GitHub App operation"); len(lines) != ends.lines {
 					t.Errorf("an operation waiting on %s when %s logged %q at ERROR, want %d lines", row.waitsOn, ends.name, lines, ends.lines)
+				}
+				scrape := httptest.NewRecorder()
+				rig.registry.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+				var counts []string
+				for line := range strings.Lines(scrape.Body.String()) {
+					if strings.HasPrefix(line, "broker_answers_total{") {
+						counts = append(counts, strings.TrimSuffix(line, "\n"))
+					}
+				}
+				if want := fmt.Sprintf(`broker_answers_total{outcome=%q,code="HTTP_%d",caller_class="account"} 1`, ends.counted, ends.status); !slices.Equal(counts, []string{want}) {
+					t.Errorf("an operation waiting on %s when %s is counted %q, want %q alone", row.waitsOn, ends.name, counts, want)
 				}
 			})
 		}
