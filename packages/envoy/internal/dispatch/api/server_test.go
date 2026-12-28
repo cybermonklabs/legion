@@ -258,6 +258,7 @@ type testServerOptions struct {
 	liveSocketPingClock          clock.Clock
 	goingStreamPollClock         clock.Clock
 	bodyDrainClock               clock.Clock
+	horizonClock                 clock.Clock
 	liveKinds                    map[string]liveKind
 	dashboardEntry               string
 	rewriteDefine                *RewriteDefine
@@ -588,6 +589,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.liveSocketPingClock
 	deps.GoingStreamPollClock = options.goingStreamPollClock
 	deps.BodyDrainClock = options.bodyDrainClock
+	deps.HorizonClock = options.horizonClock
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.relay && options.notices == nil
 	var notices *noticeHub
