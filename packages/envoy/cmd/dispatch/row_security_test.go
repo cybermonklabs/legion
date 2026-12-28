@@ -42,9 +42,14 @@ func TestRowSecurityCommandTurnsTheSwitchAndSaysWhatStandsInItsWay(t *testing.T)
 	run("on a new database", 1, append([]string{"row security stays off"}, missing...), "on")
 	run("after the refusal", 0, append([]string{"row security is off", "Dispatch finds open:", "a person has to:"}, missing...), "status")
 
+	exec(`insert into key_fills (table_name, unsourced, done_at) values ('comments', 12, now()), ('asks', 0, now()), ('agent_sessions', null, now())`)
+	const closed = "nobody reads these rows once something is hidden, because a row that they name is not there:\n  - 12 rows of comments\n"
+	run("with rows whose source is not there", 1, []string{closed + "row-security: row security stays off"}, "on")
+	run("with rows whose source is not there", 0, []string{closed, "Dispatch finds open:"}, "status")
+
 	exec(`update row_security_switch set turned_on_at = '2026-12-28T06:00:00Z'`)
 	run("half turned on", 0, []string{"row security is on since 2026-12-28T06:00:00Z", "run `envoy-dispatch row-security on` again"}, "status")
-	run("half turned on", 0, []string{"row security is on since 2026-12-28T06:00:00Z"}, "on")
+	run("half turned on", 0, []string{closed, "row security is on since 2026-12-28T06:00:00Z"}, "on")
 	run("once it is finished", 0, []string{"row security has been on for less than 24 hours", "a person has to:", "no name in the database holds the project's key"}, "status")
 
 	exec(`insert into projects (key, name, default_assignee, visibility) values ('WID', 'Widgets', 'olga@example.com', 'private')`)
