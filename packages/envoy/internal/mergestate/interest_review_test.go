@@ -115,7 +115,7 @@ func TestAQuietSubscribedRecordIsWrittenAtMostOncePerFiveMinutes(t *testing.T) {
 	t.Logf("%d writes in an hour of scans, at %v", len(writes), at)
 }
 
-func TestADepartedSubscribersReadStopsAtTheNextScan(t *testing.T) {
+func TestAnUnsubscribedRecordStopsBeingDueWithinTenMinutesOfItsLastWrite(t *testing.T) {
 	for _, p := range []PullRequest{testPR, {Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}} {
 		t.Run(Key(p), func(t *testing.T) {
 			now := time.Unix(100, 0)
@@ -128,30 +128,77 @@ func TestADepartedSubscribersReadStopsAtTheNextScan(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			delete(subs, p)
+			writes := bucket.writes[Key(p)]
+			if len(writes) == 0 {
+				t.Fatal("no scan wrote the record: the count saw nothing")
+			}
+			last := writes[len(writes)-1]
 			if r, _ := readRecord(t, mem, p); !r.Due(now) {
 				t.Fatalf("control: the read is not due as its last subscriber leaves: %+v", r)
 			}
-			delete(subs, p)
-			if err := listener.Scan(); err != nil {
-				t.Fatal(err)
-			}
-			if r, kept := readRecord(t, mem, p); !kept || r.Due(now) {
-				t.Fatalf("the read is still due, or the record is gone, at the first scan after its last subscriber left (kept %v): %+v", kept, r)
-			}
-			departed := len(bucket.writes[Key(p)])
-			for end := now.Add(time.Hour); now.Before(end); {
-				now = now.Add(ScanInterval)
+			bound := last.Add(10 * time.Minute)
+			for ; now.Before(bound); now = now.Add(ScanInterval) {
 				if err := listener.Scan(); err != nil {
 					t.Fatal(err)
 				}
 			}
-			later := len(bucket.writes[Key(p)]) - departed
-			r, kept := readRecord(t, mem, p)
-			if p.TopicOnly && (kept || later != 1) {
-				t.Fatalf("an hour after departure the topic record is kept %v after %d more writes, want it deleted by one: %+v", kept, later, r)
+			now = bound
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
 			}
-			if !p.TopicOnly && (!kept || later != 0) {
-				t.Fatalf("an hour after departure the record is kept %v after %d more writes, want it kept with none: %+v", kept, later, r)
+			r, kept := readRecord(t, mem, p)
+			if p.TopicOnly && kept {
+				t.Fatalf("the topic record is kept 10 minutes after its last write, at %s: %+v", now.Sub(last), r)
+			}
+			if !p.TopicOnly && r.Due(now) {
+				t.Fatalf("the read is still due 10 minutes after the record's last write: %+v", r)
+			}
+		})
+	}
+}
+
+// The reader resolves a topic to the canonical record as GitHub spells it and gives that record
+// the topic's interest. A scan between the first conflicting read and the confirming read must
+// not end that interest, whatever the spelling.
+func TestAResolvedCanonicalRecordIsConfirmedAcrossAScan(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		subject   PullRequest
+		canonical PullRequest
+	}{
+		{"letter case differs", PullRequest{Owner: "acme", Repo: "site", Number: "1", TopicOnly: true}, PullRequest{Owner: "Acme", Repo: "Site", Number: "1"}},
+		{"dot differs", PullRequest{Owner: "acme", Repo: "site_io", Number: "1", TopicOnly: true}, PullRequest{Owner: "acme", Repo: "site.io", Number: "1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener, bucket, _ := newTestListener(nil)
+			listener.Subscribers = namespaceSubscribers{subject: tc.subject}
+			start := time.Unix(100, 0)
+			now := start
+			listener.Now = func() time.Time { return now }
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+			github := &namespaceGitHub{conflicts: true}
+			reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now,
+				NewResolver: resolverForPass(func(context.Context, PullRequest) ([]PullRequest, error) { return []PullRequest{tc.canonical}, nil })}
+			reader.Pass(context.Background())
+			reader.Pass(context.Background())
+			if len(github.seen) != 1 || github.seen[0] != tc.canonical {
+				t.Fatalf("UNKNOWN: the first read did not happen: GitHub saw %v, want one read of %v", github.seen, tc.canonical)
+			}
+			if first, _ := readRecord(t, bucket, tc.canonical); first.First == nil {
+				t.Fatalf("UNKNOWN: the first read left no first conflict: %+v", first)
+			}
+			now = start.Add(30 * time.Second)
+			if err := listener.Scan(); err != nil {
+				t.Fatal(err)
+			}
+			now = start.Add(time.Minute)
+			reader.Pass(context.Background())
+			if got, _ := readRecord(t, bucket, tc.canonical); got.Standing == nil {
+				t.Fatalf("no conflict confirmed a minute after the first read, across a scan: GitHub reads %d, interest ends %v after the clock: %+v",
+					len(github.seen), time.UnixMilli(got.InterestUntil).Sub(now), got)
 			}
 		})
 	}
@@ -173,8 +220,8 @@ func TestAScanCutsBackADeadlineMoreThanTenMinutesAhead(t *testing.T) {
 	if n := len(bucket.writes[Key(testPR)]); n != 2 {
 		t.Fatalf("after the clock moved back a minute the scans wrote %d times, want 2: %+v", n, r)
 	}
-	if ahead := time.UnixMilli(r.InterestUntil).Sub(now); ahead > 10*time.Minute {
-		t.Fatalf("the stored deadline is %s ahead of the clock, more than 10 minutes", ahead)
+	if ahead := time.UnixMilli(r.InterestUntil).Sub(now); ahead != 10*time.Minute {
+		t.Fatalf("the stored deadline is %s ahead of the clock, want 10m0s", ahead)
 	}
 }
 
