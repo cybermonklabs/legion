@@ -151,7 +151,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	closedAgain := fact.Status == issue.Status && fact.Status == record.DoneStatus && issue.Phase == phase.Done &&
 		fact.Status != issue.DispatchStatus && !fact.DaemonActor
-	if !resumed && fact.Status == issue.Status && !closedAgain {
+	// A child left at done whose record already reads todo re-enters on its own authorized move back to
+	// todo, as one whose hold the custody write cleared on that move.
+	childMovesBack := !claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Phase == phase.Done && TodoMoveClearsStop(*issue, fact)
+	if !resumed && fact.Status == issue.Status && !closedAgain && !childMovesBack {
 		if parkedVerificationRoot(*issue) && fact.Status != issue.DispatchStatus {
 			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 		}
