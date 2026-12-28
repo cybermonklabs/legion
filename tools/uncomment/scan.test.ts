@@ -329,3 +329,5 @@ const c = 3;
   expect(stripJS("sample.ts", source, [[4, 5]])).toBe(want);
   expect(stripJS("sample.ts", want, [[3, 4]])).toBe(want);
 });
+
+export {};
