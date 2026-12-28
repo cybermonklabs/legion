@@ -957,7 +957,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	taskBranch := claim.TaskBranch(key, "d")
 	if github != nil {
 		github.branchOf = func() string { return taskBranch }
-		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			if err := seedV34TaskBranch(ctx, tx, key, "d", taskBranch); err != nil {
 				return err
 			}

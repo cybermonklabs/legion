@@ -25,13 +25,19 @@ import (
 // Today's slot write skips a slot that a pending admission reservation holds. Each release before
 // 20261226171259 had no reservations and wrote the slot without that check, so for the seed only an empty
 // admission_slot_reservations stands in, which makes today's write the earlier one.
-// The seed drops each stand-in before it commits: the migrations then create their own relations.
+// Today's pull request write sets pull_requests.head_confirmed, which 20261225095322 adds; apart from that column
+// its insert is the one of legion-v34.1.0. So for the seed only, a stand-in column with that migration's default
+// lets today's write store the earlier row.
+// The seed drops each stand-in before it commits: the migrations then create their own relations and columns.
 func seedPredecessor(ctx context.Context, pool store.TxPool, write func(context.Context, pgx.Tx) error) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		var retained, reserving bool
+		var retained, reserving, confirming bool
 		if err := tx.QueryRow(ctx, `select to_regclass('retained_runs') is not null,
-			to_regclass('admission_slot_reservations') is not null`).Scan(&retained, &reserving); err != nil {
-			return fmt.Errorf("read whether the store holds the retained task history and the admission reservations: %w", err)
+			to_regclass('admission_slot_reservations') is not null,
+			exists (select from information_schema.columns
+				where table_schema = current_schema() and table_name = 'pull_requests' and column_name = 'head_confirmed')`,
+		).Scan(&retained, &reserving, &confirming); err != nil {
+			return fmt.Errorf("read whether the store holds the retained task history, the admission reservations and the confirmed heads: %w", err)
 		}
 		if !retained {
 			if _, err := tx.Exec(ctx, `create view retained_runs as select * from step_starts;
@@ -46,6 +52,11 @@ func seedPredecessor(ctx context.Context, pool store.TxPool, write func(context.
 				return fmt.Errorf("stand in an empty admission reservation table for the predecessor's slot writes: %w", err)
 			}
 		}
+		if !confirming {
+			if _, err := tx.Exec(ctx, `alter table pull_requests add column head_confirmed boolean not null default false`); err != nil {
+				return fmt.Errorf("stand in the confirmed-head column for the predecessor's pull request writes: %w", err)
+			}
+		}
 		if err := write(ctx, tx); err != nil {
 			return err
 		}
@@ -57,6 +68,11 @@ func seedPredecessor(ctx context.Context, pool store.TxPool, write func(context.
 		if !reserving {
 			if _, err := tx.Exec(ctx, `drop table admission_slot_reservations`); err != nil {
 				return fmt.Errorf("drop the stand-in admission reservation table before the migration creates its own: %w", err)
+			}
+		}
+		if !confirming {
+			if _, err := tx.Exec(ctx, `alter table pull_requests drop column head_confirmed`); err != nil {
+				return fmt.Errorf("drop the stand-in confirmed-head column before the migration adds its own: %w", err)
 			}
 		}
 		return nil
