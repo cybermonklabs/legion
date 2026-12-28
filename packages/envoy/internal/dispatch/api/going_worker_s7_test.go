@@ -556,6 +556,9 @@ func s7Wait(t *testing.T, db *store.Store, id string) string {
 		var state string
 		var ended bool
 		if err := db.Pool.QueryRow(ctx, `select state, finished_at is not null from going_runs where id = $1`, id).Scan(&state, &ended); err != nil {
+			if ctx.Err() != nil {
+				t.Fatalf("run %s did not finish: %+v", id, workerTLSReadRun(t, db, id))
+			}
 			t.Fatal(err)
 		}
 		if ended {
@@ -564,7 +567,7 @@ func s7Wait(t *testing.T, db *store.Store, id string) string {
 		select {
 		case <-tick.C:
 		case <-ctx.Done():
-			t.Fatalf("run %s did not finish (last state %s)", id, state)
+			t.Fatalf("run %s did not finish: %+v", id, workerTLSReadRun(t, db, id))
 		}
 	}
 }
