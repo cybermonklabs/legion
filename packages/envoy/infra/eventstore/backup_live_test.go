@@ -76,6 +76,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	}
 	source := startServer(t, binary, filepath.Join(stores, eventstoretest.SourceDir), eventstoretest.SourceFiles(backup, backupUsers))
 	source.exec(t, "default", "", eventstoretest.CreateDatabase)
+	caughtUp(t, source)
 	waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 	wait := exec.CommandContext(waitCtx, eventstore.KeeperWaitCommand(eventstoretest.KeeperHosts)[0], eventstore.KeeperWaitCommand(eventstoretest.KeeperHosts)[1:]...)
@@ -87,6 +88,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 		return r
 	}
 	writer := startReplica(1)
+	caughtUp(t, writer)
 	if !t.Run("Migrate", func(t *testing.T) {
 		t.Run("Source", func(t *testing.T) {
 			t.Parallel()
@@ -196,6 +198,17 @@ func takeStores(t *testing.T, binary, archive, root string) eventstoretest.Appli
 	require.NoError(t, err)
 	t.Logf("taking the migrated stores from %s took %s", filepath.Base(archive), time.Since(started))
 	return built
+}
+
+func caughtUp(t *testing.T, s *server) {
+	t.Helper()
+	started := time.Now()
+	testwait.Until(t, s.name+"'s events database to take DDL", func() (struct{}, bool) {
+		ready, err := eventstoretest.TakesDDL(t.Context(), s.url)
+		require.NoError(t, err, s.name)
+		return struct{}{}, ready
+	})
+	t.Logf("%s's events database took DDL after %s", s.name, time.Since(started))
 }
 
 func claimKeeperHosts(t *testing.T) {
@@ -348,6 +361,13 @@ func tail(s string, n int) string {
 
 func (s *server) query(t *testing.T, user, password, statement string, settings ...string) string {
 	t.Helper()
+	status, body := s.post(t, user, password, statement, settings...)
+	require.Equal(t, http.StatusOK, status, "%s on %s as %s: %s", statement, s.name, user, body)
+	return body
+}
+
+func (s *server) post(t *testing.T, user, password, statement string, settings ...string) (int, string) {
+	t.Helper()
 	params := url.Values{"wait_end_of_query": {"1"}}
 	for i := 0; i+1 < len(settings); i += 2 {
 		params.Set(settings[i], settings[i+1])
@@ -364,8 +384,7 @@ func (s *server) query(t *testing.T, user, password, statement string, settings 
 	var body strings.Builder
 	_, err = io.Copy(&body, response.Body)
 	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, response.StatusCode, "%s on %s as %s: %s", statement, s.name, user, body.String())
-	return strings.TrimSpace(body.String())
+	return response.StatusCode, strings.TrimSpace(body.String())
 }
 
 func (s *server) exec(t *testing.T, user, password, statement string, settings ...string) {

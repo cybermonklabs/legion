@@ -357,6 +357,26 @@ func execAsDefault(ctx context.Context, endpoint, statement string) error {
 	return nil
 }
 
+// TakesDDL reports whether the events database at endpoint takes DDL. A server started again from a
+// store's data directory reads its database's log from Keeper first, and until it has, it refuses
+// DDL with code 159 or 529, as a store started from telemetry's prebuilt state does
+// (telemetrytest.PrebuiltStoreReady).
+func TakesDDL(ctx context.Context, endpoint string) (bool, error) {
+	for _, statement := range []string{
+		"SYSTEM SYNC DATABASE REPLICA events",
+		"CREATE TABLE IF NOT EXISTS events.legion_schema_versions (version UInt64) ENGINE = ReplicatedReplacingMergeTree ORDER BY version",
+	} {
+		err := execAsDefault(ctx, endpoint, statement)
+		if err != nil && (strings.Contains(err.Error(), "Code: 159. ") || strings.Contains(err.Error(), "Code: 529. ")) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 // Build makes the stores under root: it starts the source and the destination's Keeper servers
 // and first replica from the store's files, migrates the source and that replica at once, stops
 // each server with SIGTERM, so Keeper holds no session of a server that is gone, and writes the
@@ -440,6 +460,22 @@ func Build(ctx context.Context, binary, root string) (Applied, error) {
 	group.Wait()
 	if err := errors.Join(errs...); err != nil {
 		return applied, err
+	}
+	for _, s := range []struct {
+		files   ServerFiles
+		process *process
+	}{{source, sourceProcess}, {writer, writerProcess}} {
+		var failed error
+		if err := await(ctx, s.process, s.files.Name+"'s events database to take DDL", func(ctx context.Context) bool {
+			ready, err := TakesDDL(ctx, s.files.URL())
+			failed = err
+			return ready || err != nil
+		}); err != nil {
+			return applied, err
+		}
+		if failed != nil {
+			return applied, fmt.Errorf("%s's events database: %w", s.files.Name, failed)
+		}
 	}
 	stopped = true
 	servers, keepers := started[eventstore.KeeperReplicas:], started[:eventstore.KeeperReplicas]
