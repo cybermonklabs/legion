@@ -97,6 +97,10 @@ func TestClickHousePermissionsReadTheirDurablesOnARealServer(t *testing.T) {
 	stream, err := js.StreamInfo(bus.Stream)
 	require.NoError(t, err)
 	require.Equal(t, uint64(1), stream.State.Msgs, "the notification stream holds only the message stored before the reader's publish")
+
+	stream, err = js.StreamInfo(topology.CIEventsStream)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), stream.State.Msgs, "the CI events stream holds only the message stored for clickhouse-ci")
 }
 
 func declaredConsumer(t *testing.T, stream, durable string) natsgo.ConsumerConfig {

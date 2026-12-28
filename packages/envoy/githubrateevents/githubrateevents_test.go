@@ -430,6 +430,9 @@ func TestAPassWaitsUntilClickHousesDurableReadsTheLane(t *testing.T) {
 			t.Errorf("message %d has holds %+v, want the first minute's hold only", i, payload.HoldsSet)
 		}
 	}
+	if got := stored(); got != 3 {
+		t.Fatalf("the notification stream holds %d messages, want both held minutes and the current minute", got)
+	}
 }
 
 // Once the bounded buffer fills, whether the reader is not ready or the stream does not take the
