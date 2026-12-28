@@ -2,8 +2,10 @@
 # gazelle:exclude prepush_fixture.go
 # gazelle:exclude legion_dependencies_test.go
 
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_tagged_test", "go_test")
 load(":harness_boundary.bzl", "harness_boundary_tests")
+
+# gazelle:build_tags codex_child_sandbox
 
 go_library(
     name = "legion_lib",
@@ -26,6 +28,7 @@ go_library(
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/clicmd",
         "//packages/daemon/internal/clikit",
+        "//packages/daemon/internal/codexbridge",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/daemon",
@@ -42,6 +45,7 @@ go_library(
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
@@ -77,7 +81,6 @@ go_library(
         "@com_github_google_shlex//:shlex",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
         "@in_gopkg_yaml_v3//:yaml_v3",
@@ -182,6 +185,7 @@ go_test(
         "x86_64",
     ],  # keep
     tools = [
+        "codex",
         "gh",
         "git",
         "go",
@@ -242,7 +246,6 @@ go_test(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/statelock",
         "//packages/daemon/internal/store",
-        "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
@@ -278,6 +281,25 @@ go_test(
         "@org_golang_x_net//http2",
         "@org_golang_x_net//http2/hpack",
         "@org_golang_x_sys//unix",
+    ],
+)
+
+go_tagged_test(
+    name = "codex_child_shell_test",
+    size = "small",
+    timeout = "short",
+    of = "legion_test",
+    deadline = 55,
+    services = [],
+    tag = "codex_child_sandbox",
+    tags = [
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = [
+        "bun",
+        "codex",
+        "jj",
     ],
 )
 
