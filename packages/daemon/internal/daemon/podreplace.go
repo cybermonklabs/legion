@@ -208,7 +208,7 @@ func (s *supervision) finishReplacements(ctx context.Context, claims []supervise
 			}
 			held[r.Issue] = held[r.Issue] || holds
 			decide(decided, keys, targetDecided{})
-		case state == runtime.ActUncertain:
+		case state == runtime.ActUncertain || state == runtime.ActSuspended:
 			s.log.Info("supervise: the runtime cannot say whether a recorded replacement took the issue's pod; its record stands", attrs...)
 			held[r.Issue] = held[r.Issue] || holds
 			decide(decided, keys, targetDecided{})

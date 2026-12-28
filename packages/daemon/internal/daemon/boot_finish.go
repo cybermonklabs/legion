@@ -8,8 +8,12 @@ import (
 )
 
 func (s *supervision) bootRelaunch(unfinished, deaths []claim.Token, reconciled bool) {
-	s.finishReplacementsAtBoot(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
-	s.relaunchUnfinished(unfinished, deaths, reconciled)
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.finishReplacementsAtBoot(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
+		s.relaunchUnfinished(unfinished, deaths, reconciled)
+	}()
 }
 
 func (s *supervision) finishReplacementsAtBoot(ctx context.Context) {

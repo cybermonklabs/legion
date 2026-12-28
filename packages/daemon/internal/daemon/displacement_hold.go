@@ -50,6 +50,11 @@ func (s *supervision) displacementHolds(ctx context.Context, d runtime.Displacem
 		s.releaseSiblings(ctx, held)
 		return cut
 	}
+	if why == "" && s.plan.release.held() {
+		s.releaseSiblings(ctx, held)
+		s.noteDisplacement(d, false)
+		return fmt.Errorf("a project release holds every launch of the project: %w", runtime.ErrProjectReleased)
+	}
 	if why == "" {
 		s.noteDisplacement(d, false)
 		return nil
@@ -118,19 +123,22 @@ func (s *supervision) ownRound(d runtime.Displacement) string {
 	return round
 }
 
-func (s *supervision) releaseLeftOver(ctx context.Context) ([]string, error) {
+func (s *supervision) releaseLeftOver(ctx context.Context) (releaseLeft, error) {
 	release, found, err := s.supervisor.store.ReadProjectRelease(ctx, s.plan.project)
 	if err != nil || !found {
-		return nil, err
+		return releaseLeft{}, err
 	}
-	return releaseLeftOver(release.Result)
+	return releaseLeftOver(release)
 }
 
-func ownAct(d runtime.Displacement, recorded store.PodReplacement, launched uint64, round string, left []string) bool {
+func ownAct(d runtime.Displacement, recorded store.PodReplacement, launched uint64, round string, left releaseLeft) bool {
+	if left.all {
+		return false
+	}
 	if d.Taken != nil && recorded.Operation == d.Taken.Operation {
 		return true
 	}
-	if slices.Contains(left, recorded.Operation) {
+	if slices.Contains(left.ops, recorded.Operation) {
 		return false
 	}
 	var rec replacementRecord
@@ -226,12 +234,12 @@ func (s *supervision) holdSiblings(ctx context.Context, d runtime.Displacement) 
 			continue
 		}
 		loc := v.Claim.Locator
+		hold := supervise.PodReplacementHold{Operation: operation, Incarnation: loc.Incarnation, PodUID: loc.Sandbox.PodUID}
 		if err := m.HoldForPodReplacement(ctx, round, time.Time{}, loc.Incarnation, operation); err != nil {
-			s.releaseSiblings(ctx, held)
+			s.releaseSiblings(ctx, append(held, heldSibling{token: v.Token, hold: hold}))
 			return nil, fmt.Sprintf("the %s cannot be held from new tasks while the launch displaces the pod: %v", roundClaimName(v.Role, v.Token), err)
 		}
-		held = append(held, heldSibling{token: v.Token,
-			hold: supervise.PodReplacementHold{Operation: operation, Incarnation: loc.Incarnation, PodUID: loc.Sandbox.PodUID}})
+		held = append(held, heldSibling{token: v.Token, hold: hold})
 	}
 	return held, ""
 }

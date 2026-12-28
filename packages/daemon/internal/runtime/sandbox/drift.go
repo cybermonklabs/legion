@@ -447,8 +447,11 @@ func (r *Runtime) actState(ctx context.Context, name string, act runtime.Recorde
 		if string(s.UID) != act.Target {
 			return runtime.ActMade, nil
 		}
-		if s.mode() == modeSuspended || s.DeletionTimestamp != nil {
+		if s.DeletionTimestamp != nil {
 			return runtime.ActUncertain, nil
+		}
+		if s.mode() == modeSuspended {
+			return runtime.ActSuspended, nil
 		}
 		pod, err := r.apiPod(ctx, name)
 		if err != nil {

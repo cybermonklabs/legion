@@ -154,6 +154,7 @@ type releaseRun struct {
 	heldRefused *refusals
 	detail      map[claim.Token]string
 	left        []string
+	leftAll     bool
 
 	recording sync.Mutex
 }
@@ -204,6 +205,12 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		}
 	}
 	recording, cancel := context.WithTimeout(ctx, projectReleaseStartBound(bound))
+	left, leftAll, err := r.leftBefore(recording)
+	if err != nil {
+		cancel()
+		r.mark.unmark()
+		return api.ProjectReleaseResponse{}, false, err
+	}
 	release, stop, err := r.store.StartProjectRelease(recording, r.dispatchProject, r.now, bound)
 	cancel()
 	var active *store.ProjectReleasingError
@@ -217,7 +224,7 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		}
 		return api.ProjectReleaseResponse{}, false, err
 	}
-	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, heldRefused: newRefusals()}
+	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, heldRefused: newRefusals(), left: left, leftAll: leftAll}
 	r.run = run
 	r.log.Info("project release: active; starts of this project are held",
 		"release", release.ID, "bound", bound.String(), "boundAt", release.BoundAt.Format(time.RFC3339),
@@ -497,7 +504,8 @@ func (r *projectReleaser) record(ctx context.Context, run *releaseRun) {
 
 type storedReleaseResult struct {
 	api.ProjectReleaseResult
-	LeftOver []string `json:"leftOver,omitempty"`
+	LeftOver    []string `json:"leftOver,omitempty"`
+	LeftOverAll bool     `json:"leftOverAll,omitempty"`
 }
 
 func (run *releaseRun) leftOver(operations []string) {
@@ -510,23 +518,63 @@ func (run *releaseRun) leftOver(operations []string) {
 	}
 }
 
+func (run *releaseRun) leftOverAll() {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	run.leftAll = true
+}
+
 func (run *releaseRun) snapshot() json.RawMessage {
 	run.mu.Lock()
 	defer run.mu.Unlock()
-	encoded, err := json.Marshal(storedReleaseResult{ProjectReleaseResult: run.result.Listed(), LeftOver: slices.Clone(run.left)})
+	encoded, err := json.Marshal(storedReleaseResult{ProjectReleaseResult: run.result.Listed(), LeftOver: slices.Clone(run.left), LeftOverAll: run.leftAll})
 	if err != nil {
 		panic(fmt.Sprintf("encode the project release's result: %v", err))
 	}
 	return encoded
 }
 
-func releaseLeftOver(result json.RawMessage) ([]string, error) {
-	if len(result) == 0 {
-		return nil, nil
+type releaseLeft struct {
+	ops []string
+	all bool
+}
+
+func releaseLeftOver(release store.ProjectRelease) (releaseLeft, error) {
+	if len(release.Result) == 0 {
+		return releaseLeft{}, nil
 	}
 	var rec storedReleaseResult
-	if err := json.Unmarshal(result, &rec); err != nil {
-		return nil, err
+	if err := json.Unmarshal(release.Result, &rec); err != nil {
+		return releaseLeft{}, err
 	}
-	return rec.LeftOver, nil
+	return releaseLeft{ops: rec.LeftOver, all: rec.LeftOverAll}, nil
+}
+
+func (r *projectReleaser) leftBefore(ctx context.Context) ([]string, bool, error) {
+	newest, found, err := r.store.ReadProjectRelease(ctx, r.project)
+	if err != nil {
+		return nil, false, fmt.Errorf("read the acts the newest project release left a Sandbox over, which this release keeps: %w", err)
+	}
+	if !found {
+		return nil, false, nil
+	}
+	left, err := releaseLeftOver(newest)
+	if err != nil {
+		r.log.Error("project release: the newest release's stored result does not decode, so this release keeps none of the acts it left a Sandbox over",
+			"release", newest.ID, "error", err)
+		return nil, false, nil
+	}
+	standing, err := r.store.PodReplacements(ctx, r.project)
+	if err != nil {
+		r.log.Warn("project release: read the records of acts to drop the settled ones from the acts the newest release left a Sandbox over; this release keeps all of them",
+			"release", newest.ID, "error", err)
+		return left.ops, left.all, nil
+	}
+	var kept []string
+	for _, recorded := range standing {
+		if left.all || slices.Contains(left.ops, recorded.Operation) {
+			kept = append(kept, recorded.Operation)
+		}
+	}
+	return kept, false, nil
 }

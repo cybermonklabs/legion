@@ -252,6 +252,8 @@ func (r *Runtime) actState(issue string, act runtime.RecordedAct) (runtime.ActSt
 		switch {
 		case r.sandboxGone[act.Target]:
 			return runtime.ActMade, nil
+		case r.sandboxSuspended[act.Target]:
+			return runtime.ActSuspended, nil
 		case read && live && !r.podTaken(issue, now):
 			return runtime.ActNotMade, nil
 		}

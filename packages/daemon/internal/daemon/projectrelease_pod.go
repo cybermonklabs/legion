@@ -74,19 +74,18 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 		r.leave(ctx, run, pod, "its claims were "+r.stopWaitRanOut()+": "+pendingWords(pending))
 		return
 	}
-	authorized, unsettled, left := false, "", []string(nil)
+	authorized, unsettled := false, ""
 	err := r.pods.SuspendIssueSandbox(ctx, pod.sandbox.Name, pod.sandbox.Issue, pod.sandbox.Tree, func(context.Context) (bool, error) {
 		authorized = ctx.Err() == nil && !r.mark.finished()
 		return authorized, nil
 	}, func(ctx context.Context, read runtime.ActRead) error {
-		if unsettled, left = r.settleReplacements(ctx, pod.sandbox.Issue, read); unsettled != "" {
+		if unsettled = r.settleReplacements(ctx, pod.sandbox.Issue, read); unsettled != "" {
 			return errors.New(unsettled)
 		}
 		return nil
 	})
 	switch {
 	case unsettled != "":
-		run.leftOver(left)
 		r.leave(ctx, run, pod, unsettled)
 		return
 	case err != nil:
@@ -103,18 +102,12 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 	r.record(ctx, run)
 }
 
-func (r *projectReleaser) settleReplacements(ctx context.Context, issue string, read runtime.ActRead) (string, []string) {
+func (r *projectReleaser) settleReplacements(ctx context.Context, issue string, read runtime.ActRead) string {
 	standing, err := r.store.PodReplacements(ctx, r.project)
 	if err != nil {
-		return "the records of the replacements of its pod could not be read, and the release does not delete it over a record it cannot settle: " + err.Error(), nil
+		return "the records of the replacements of its pod could not be read, and the release does not delete it over a record it cannot settle: " + err.Error()
 	}
 	var notMade []store.PodReplacement
-	var left []string
-	for _, recorded := range standing {
-		if recorded.Issue == issue {
-			left = append(left, recorded.Operation)
-		}
-	}
 	for _, recorded := range standing {
 		if recorded.Issue != issue {
 			continue
@@ -123,10 +116,10 @@ func (r *projectReleaser) settleReplacements(ctx context.Context, issue string, 
 		switch {
 		case err != nil:
 			return fmt.Sprintf("whether the recorded replacement %s of its pod was made could not be read, and the release does not delete the pod over a record it cannot settle: %v",
-				recorded.Operation, err), left
-		case state == runtime.ActUncertain:
+				recorded.Operation, err)
+		case state == runtime.ActUncertain || state == runtime.ActSuspended:
 			return fmt.Sprintf("the runtime cannot say whether the recorded replacement %s of its pod was made, and the release does not delete the pod over a record it cannot settle",
-				recorded.Operation), left
+				recorded.Operation)
 		case state == runtime.ActNotMade:
 			notMade = append(notMade, recorded)
 		}
@@ -134,15 +127,16 @@ func (r *projectReleaser) settleReplacements(ctx context.Context, issue string, 
 	for _, recorded := range notMade {
 		if err := r.store.ForgetPodReplacement(ctx, r.project, issue, recorded.Operation); err != nil {
 			return fmt.Sprintf("the record of the replacement %s of its pod, which took nothing, could not be forgotten, and the release does not delete the pod over it: %v",
-				recorded.Operation, err), left
+				recorded.Operation, err)
 		}
 		r.log.Info("project release: forgot the record of a replacement of the issue's pod that took nothing, before it deletes the pod",
 			"issue", issue, "pod", recorded.PodUID, "operation", recorded.Operation)
 	}
-	return "", nil
+	return ""
 }
 
 func (r *projectReleaser) leave(ctx context.Context, run *releaseRun, pod *releasePod, why string) {
+	run.leftOver(r.standingOver(ctx, run, pod.sandbox.Issue))
 	kept := r.keepWhole(why, "release", run.id, "sandbox", pod.sandbox.Name)
 	held := releaseStopTokens(pod.stop)
 	var others []claim.Token
@@ -159,6 +153,23 @@ func (r *projectReleaser) leave(ctx context.Context, run *releaseRun, pod *relea
 	run.mu.Unlock()
 	r.log.Warn("project release: left an issue pod and its disk", "release", run.id, "sandbox", pod.sandbox.Name, "reason", reason)
 	r.record(ctx, run)
+}
+
+func (r *projectReleaser) standingOver(ctx context.Context, run *releaseRun, issue string) []string {
+	standing, err := r.store.PodReplacements(ctx, r.project)
+	if err != nil {
+		r.log.Warn("project release: read the records of the acts on a Sandbox it leaves; it keeps every act standing at its end as one no start owns",
+			"release", run.id, "issue", issue, "error", err)
+		run.leftOverAll()
+		return nil
+	}
+	var left []string
+	for _, recorded := range standing {
+		if recorded.Issue == issue {
+			left = append(left, recorded.Operation)
+		}
+	}
+	return left
 }
 
 func (r *projectReleaser) hold(ctx context.Context, run *releaseRun, held, others []claim.Token, reason string) []string {

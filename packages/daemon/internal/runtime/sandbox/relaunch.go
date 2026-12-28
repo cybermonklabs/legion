@@ -403,6 +403,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				return fail("check the repository cache for its replacement", err)
 			}
 		}
+		if covered && replacement != "" {
+			if err := r.guardSessionVolumeReap(bounded, s); err != nil {
+				return fail("replace its sandbox ("+string(replacement)+")", err)
+			}
+		}
 		taken := launchTaken(&l, s, pod, kind, replacement, took)
 		if taken != nil && r.launchTakes != nil {
 			if err := r.launchTakes(bounded, *taken); err != nil {
@@ -422,11 +427,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		var ending types.UID
 		old := map[types.UID]bool{}
 		if covered {
-			if replacement != "" {
-				if err := r.guardSessionVolumeReap(bounded, s); err != nil {
-					return fail("replace its sandbox ("+string(replacement)+")", err)
-				}
-			}
 			if !resumed && ownedBy(pod, s.UID) {
 				ending = pod.UID
 			}

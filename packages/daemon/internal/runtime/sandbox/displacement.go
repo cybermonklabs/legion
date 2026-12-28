@@ -25,10 +25,7 @@ func (r *Runtime) askDisplacement(ctx context.Context, l launch, s *sandbox, pod
 			return r.identityStands(ctx, s.Name, decided)
 		},
 	}
-	if err := r.displacementHolds(ctx, d); err != nil {
-		return err
-	}
-	return r.releaseHolds("launch " + string(l.spec.Claim) + ": displace its issue's Sandbox")
+	return r.displacementHolds(ctx, d)
 }
 
 type sandboxIdentity struct {
