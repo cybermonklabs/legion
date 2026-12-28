@@ -163,7 +163,7 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 	if err := tx.Commit(ctx); err != nil {
 		return issueCollaborators{}, err
 	}
-	if err := s.dropHiddenCollaborators(ctx, viewer, sessions, held); err != nil {
+	if err := s.dropHiddenRoleHolders(ctx, viewer, held); err != nil {
 		return issueCollaborators{}, err
 	}
 	agents, err := s.collaboratorAgents(ctx, s.deps.Store.Pool, viewer, sessions, roleHolderAgentsOf(key, held))
@@ -178,72 +178,72 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 	}, nil
 }
 
-func (s *server) dropHiddenCollaborators(
-	ctx context.Context, viewer model.Viewer, sessions map[string]*collaboratorTally, held collaboratorRoleHolders,
-) error {
-	if access.SeesEveryRow(viewer) {
-		return nil
-	}
-	ids := make([]string, 0, len(sessions)+len(held))
-	for id := range sessions {
-		ids = append(ids, id)
-	}
+func (s *server) dropHiddenRoleHolders(ctx context.Context, viewer model.Viewer, held collaboratorRoleHolders) error {
+	ids := make([]string, 0, len(held))
 	for pair := range held {
-		if _, tallied := sessions[pair.Session]; !tallied {
-			ids = append(ids, pair.Session)
-		}
+		ids = append(ids, pair.Session)
 	}
-	seen, err := s.sessionsInList(ctx, ids, viewer)
+	sees, err := shownSessionsTo(ctx, s.deps.Store.Pool, viewer, ids)
 	if err != nil {
-		return fmt.Errorf("read which collaborators the caller sees: %w", err)
+		return fmt.Errorf("read which role holders the caller sees: %w", err)
 	}
-	maps.DeleteFunc(sessions, func(id string, _ *collaboratorTally) bool { return !seen[id] })
-	maps.DeleteFunc(held, func(pair issueRoleHolder, _ collaboratorRoleHolderRecord) bool { return !seen[pair.Session] })
+	maps.DeleteFunc(held, func(pair issueRoleHolder, _ collaboratorRoleHolderRecord) bool { return !sees(pair.Session) })
 	return nil
 }
 
 func tallyCollaboratorEvents(
-	ctx context.Context, q queryer, key string, people, sessions map[string]*collaboratorTally, held collaboratorRoleHolders,
+	ctx context.Context, q store.Queryer, key string, people, sessions map[string]*collaboratorTally, held collaboratorRoleHolders,
 ) error {
 	rows, err := q.Query(ctx, `
-		select coalesce(actor->>'kind', ''), coalesce(actor->>'id', ''), type, max(created_at),
-			jsonb_agg(payload) filter (where type = 'issue.role_holders_changed')
+		select actor, type, max(created_at), jsonb_agg(payload) filter (where type = 'issue.role_holders_changed')
 		from events
 		where issue_key = $1 and (type = any($2) or type = 'issue.role_holders_changed')
-		group by 1, 2, 3
+		group by actor, type
 	`, key, collaboratorEventTypes)
 	if err != nil {
 		return fmt.Errorf("query issue collaborators: %w", err)
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var kind, id, eventType string
-		var at time.Time
-		var changes []issueRoleHoldersChange
-		if err := rows.Scan(&kind, &id, &eventType, &at, &changes); err != nil {
-			return fmt.Errorf("scan issue collaborator: %w", err)
-		}
-		reason, collaborator := collaboratorEventReasons[eventType]
+	type entries struct {
+		actor     model.Actor
+		eventType string
+		at        time.Time
+		changes   []issueRoleHoldersChange
+	}
+	written, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (entries, error) {
+		var entry entries
+		err := row.Scan(&entry.actor, &entry.eventType, &entry.at, &entry.changes)
+		return entry, err
+	})
+	if err != nil {
+		return fmt.Errorf("read issue collaborators: %w", err)
+	}
+	actors := make([]model.Actor, len(written))
+	for index, entry := range written {
+		actors[index] = entry.actor
+	}
+	hides, err := hiddenActorsOf(ctx, q, actors...)
+	if err != nil {
+		return err
+	}
+	for _, entry := range written {
+		reason, collaborator := collaboratorEventReasons[entry.eventType]
 		if !collaborator {
-			for _, change := range changes {
+			for _, change := range entry.changes {
 				held.add(change.Holders...)
 				held.add(change.PreviousHolders...)
 			}
 			continue
 		}
-		switch kind {
+		switch entry.actor.Kind {
 		case "user":
-			if login := model.CanonicalLogin(id); login != "" {
-				tallyOf(people, login).add(reason, &at)
+			if login := model.CanonicalLogin(entry.actor.ID); login != "" {
+				tallyOf(people, login).add(reason, &entry.at)
 			}
 		case "session":
-			if id != "" && !legion.DaemonSession(id) {
-				tallyOf(sessions, id).add(reason, &at)
+			if id := entry.actor.ID; id != "" && !legion.DaemonSession(id) && !hides(entry.actor) {
+				tallyOf(sessions, id).add(reason, &entry.at)
 			}
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("iterate issue collaborators: %w", err)
 	}
 	return nil
 }
