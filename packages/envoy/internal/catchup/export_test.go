@@ -13,6 +13,8 @@ import (
 var (
 	Unavailable = unavailable
 	RenewBefore = renewBefore
+	Serve       = (*Service).serve
+	KeepNoting  = (*Service).keepNoting
 )
 
 func (s *Service) WriteRecordOn(ctx context.Context, last presence.ServiceRecord) error {

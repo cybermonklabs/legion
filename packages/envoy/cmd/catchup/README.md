@@ -102,7 +102,7 @@ A replica writes it only while it can take heartbeats:
 - in the last 30 seconds each heartbeat that came to it was written.
 
 It writes as soon as both are true.
-In that time each session that was due has asked again: it waits 10 seconds for an answer and pauses at most 30 (`HEARTBEAT_ANSWER_WAIT_MS` and `HEARTBEAT_PAUSE_MAX_MS` in `packages/contracts`), and 1 second is for the wire and a late timer. The 41 seconds begin when the server has confirmed the subscription.
+In that time each session that was due has asked again: it waits 10 seconds for an answer and pauses at most 30 (`HEARTBEAT_ANSWER_WAIT_MS` and `HEARTBEAT_PAUSE_MAX_MS` in `packages/contracts`), and 1 second is for the wire, the 50 milliseconds before a write and a late timer. The 41 seconds begin when the server has confirmed the subscription.
 So a replica that crashes again and again, or whose connection does, does not write the record.
 
 Two things are a break, and after each of them the 41 seconds begin anew:
@@ -132,12 +132,12 @@ It finds no break itself. It writes when the last record was stored, and the rea
 
 - `GET /healthz`: 200 while the process runs; its body is `listenerwire.Health`.
 - `GET /readyz`: 200 once the heartbeats are subscribed and the replica has read the service's own record, or that there is none yet. 503 before that, so also while the store does not answer that first read or refuses it. 503 too while a login has no connection, while the bucket is missing or allows no direct get and until it has been read again, and during a stop. Its body says why, and names the bucket, or the login and the kind of its connection's last error.
-  Both answer within a second whatever the servers do. While a login tries a server that hangs, the NATS client gives no answer about its connection for seconds, so after half a second the page says "waits for a NATS server that does not answer": `/healthz` with 200, `/readyz` with 503.
+  Both answer within a second whatever the servers do. While a login tries a server that hangs, or sends to one, the NATS client gives no answer about its connection for seconds, so after half a second the page says "waits for a NATS server that does not answer": `/healthz` with 200, `/readyz` with 503.
 - `GET /metrics`: Prometheus text.
 
 | Metric | What it counts |
 | --- | --- |
-| `envoy_catchup_heartbeats_total` | Heartbeats by `outcome`: `stands`, `ended`, `unavailable` (the write was not confirmed), `no_place` (`unavailable`, since 1,024 other writes were under way), both also where the heartbeat came by the subscription with no queue and so gets no answer, `bad_request`, `no_request_id` (no answer, since the request has no valid id or its subject no valid context), `not_sent` (no connection to answer on) |
+| `envoy_catchup_heartbeats_total` | Heartbeats by `outcome`: `stands`, `ended`, `unavailable` (the write was not confirmed), `no_place` (`unavailable`, since no place came free within 1 second), both also where the heartbeat came by the subscription with no queue and so gets no answer, `bad_request`, `no_request_id` (no answer, since the request has no valid id or its subject no valid context), `not_sent` (no connection to answer on) |
 | `envoy_catchup_answers_refused_total` | Answers that the server refused after they were sent, since the answering login lacks the right. The presence is stored, and the session hears nothing |
 | `envoy_catchup_heartbeats_dropped_total` | Heartbeats that the NATS client dropped, since the replica did not take them fast enough |
 | `envoy_catchup_write_seconds` | Time of a write until the store confirmed or refused it, or 3 seconds passed |
@@ -171,4 +171,4 @@ The replica first writes its own record no more, leaves behind a sign-in that is
 Then it answers what it has taken and closes both connections.
 It exits 0 when it has sent an answer to each heartbeat that it took, and 1 otherwise. An answer that the server refused counts as sent.
 Where the answering connection is lost at that moment, it waits the 10 seconds and exits 1, since nobody can say what the server had still sent it.
-A stop that comes while a new pair of logins has just subscribed, at the start or in a renewal, closes that pair at once. A heartbeat that it had taken by then stays without an answer although the program exits 0, and the session asks again.
+A stop that comes while a new pair of logins has just subscribed, at the start or in a renewal, closes that pair at once, and so does a renewal that fails at that point. A heartbeat that the pair had taken by then stays without an answer, and the session asks again. The program exits 0 after such a stop all the same.

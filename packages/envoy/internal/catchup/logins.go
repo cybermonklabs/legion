@@ -40,6 +40,24 @@ type login struct {
 	refusedOwn chan error
 }
 
+func (l *login) trouble(limit <-chan time.Time) string {
+	answer := l.asked.DoChan("", func() (any, error) {
+		if l.IsConnected() {
+			return "", nil
+		}
+		if err := l.LastError(); err != nil {
+			return fmt.Sprintf("%s has no connection to NATS: %s", l.user, natsconn.ConnectionClass(err)), nil
+		}
+		return l.user + " has no connection to NATS", nil
+	})
+	select {
+	case found := <-answer:
+		return found.Val.(string)
+	case <-limit:
+		return l.user + " waits for a NATS server that does not answer"
+	}
+}
+
 type logins struct {
 	answer, store *login
 	renewBefore   time.Duration

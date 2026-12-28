@@ -13,7 +13,8 @@ import (
 // since a heartbeat that arrives after the record comes too late.
 const AttendsFor = (native.HeartbeatAnswerWaitMs+native.HeartbeatPauseMaxMs)*time.Millisecond + LateAtMost
 
-// LateAtMost is for the time of a heartbeat on the wire and for a session's timer that fires late.
+// LateAtMost is for the time of a heartbeat on the wire, for its wait of waveEvery before it is written, and for a
+// session's timer that fires late.
 const LateAtMost = time.Second
 
 const (

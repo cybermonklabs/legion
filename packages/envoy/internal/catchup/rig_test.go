@@ -12,7 +12,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"regexp"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -161,7 +163,7 @@ type wait struct {
 
 func (w *waits) NewTimer(d time.Duration) clock.Timer {
 	due := w.Fake.Now().Add(d)
-	begun := &wait{w.Fake.NewTimer(d), w, d, strings.Contains(string(debug.Stack()), ").keepNoting(")}
+	begun := &wait{w.Fake.NewTimer(d), w, d, strings.Contains(string(debug.Stack()), callOf(catchup.KeepNoting))}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.open[begun] = due
@@ -365,10 +367,14 @@ func (r *replica) awaitUnderWay(t *testing.T, writes int) {
 	})
 }
 
+func callOf(method any) string {
+	return runtime.FuncForPC(reflect.ValueOf(method).Pointer()).Name() + "("
+}
+
 func inWave() (waiting int) {
 	for _, trace := range goroutinetest.Traces() {
 		header, frames, _ := strings.Cut(trace, "\n")
-		if strings.Contains(header, "[select") && strings.HasPrefix(frames, "github.com/sjawhar/envoy/internal/catchup.(*Service).serve(") {
+		if strings.Contains(header, "[select") && strings.HasPrefix(frames, callOf(catchup.Serve)) {
 			waiting++
 		}
 	}

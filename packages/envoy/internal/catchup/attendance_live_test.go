@@ -279,9 +279,7 @@ func TestAServerThatStandsStillForAMomentKeepsTheConnection(t *testing.T) {
 	stopped := time.Now()
 	proxy.Freeze()
 	time.AfterFunc(still, proxy.Restore)
-	answered := testwait.Receive(t, "the answer of the heartbeat that was sent while the server stood still", session.begin(t, "a1"))
-	require.NoError(t, answered.err)
-	require.Equal(t, native.HeartbeatPresenceStands, answered.answer.Presence)
+	requireAllStand(t, []<-chan asked{session.begin(t, "a1")})
 	require.GreaterOrEqual(t, time.Since(stopped), still)
 	require.Empty(t, r.logs.Lines("envoy nats disconnected"))
 
