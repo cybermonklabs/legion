@@ -104,9 +104,7 @@ function focusedRow(): string | null {
   return document.activeElement?.closest("[data-node-row]")?.getAttribute("data-node-id") ?? null;
 }
 
-function drawnAgainStubs(
-  holds: "agents" | "inbox"
-): ReturnType<typeof Promise.withResolvers<void>> {
+function drawnAgainStubs(holds: "agents" | "inbox"): () => Promise<void> {
   window.matchMedia = ((query: string) =>
     ({
       addEventListener: () => {},
@@ -119,6 +117,7 @@ function drawnAgainStubs(
       removeListener: () => {},
     }) as MediaQueryList) as typeof window.matchMedia;
   const code = Promise.withResolvers<void>();
+  const route = code.promise.then(ROUTE_LOADERS[holds]);
   stubs = [
     ...stubReads(),
     spyOn(api, "listMyReplies").mockResolvedValue({
@@ -135,10 +134,7 @@ function drawnAgainStubs(
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listIssues").mockResolvedValue([]),
-    spyOn(ROUTE_LOADERS, holds).mockImplementation(async () => {
-      await code.promise;
-      return () => null;
-    }),
+    spyOn(ROUTE_LOADERS, holds).mockReturnValue(route),
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "listComments").mockResolvedValue([comment, second]),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
@@ -153,11 +149,14 @@ function drawnAgainStubs(
       people: [],
     }),
   ];
-  return code;
+  return async () => {
+    code.resolve();
+    await route;
+  };
 }
 
 test("the issue page drawn again after the shell's fallback opens on a row again", async () => {
-  const inboxCode = drawnAgainStubs("inbox");
+  const releaseInbox = drawnAgainStubs("inbox");
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -208,12 +207,12 @@ test("the issue page drawn again after the shell's fallback opens on a row again
       { timeout: 5_000 }
     );
   } finally {
-    await act(async () => inboxCode.resolve());
+    await act(releaseInbox);
   }
 });
 
 test("the page drawn again at an address lands that row again, not the first", async () => {
-  const inboxCode = drawnAgainStubs("agents");
+  const releaseAgents = drawnAgainStubs("agents");
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -261,6 +260,6 @@ test("the page drawn again at an address lands that row again, not the first", a
       { timeout: 5_000 }
     );
   } finally {
-    await act(async () => inboxCode.resolve());
+    await act(releaseAgents);
   }
 });
