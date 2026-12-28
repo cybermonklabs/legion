@@ -306,6 +306,7 @@ test("an anchored thread draws its own content while its document is held, then 
     await expect(pane.locator("[data-inbox-thread-quote]")).toHaveCount(0);
     expect(rooms()).toEqual([seeded.artifactId]);
   } finally {
+    for (const open of alice.pages()) await open.unrouteAll({ behavior: "ignoreErrors" });
     await alice.close();
   }
 });
@@ -1344,6 +1345,9 @@ for (const state of ["open", "answered", "closed", "schema-read-only"] as const)
         copied: await copied(),
       });
     } finally {
+      for (const reader of [baseReader, earlyReader]) {
+        for (const open of reader.pages()) await open.unrouteAll({ behavior: "ignoreErrors" });
+      }
       await baseReader.close();
       await earlyReader.close();
     }
@@ -2178,6 +2182,7 @@ for (const { readiness, slug } of [
       await selectInboxRow(page, seeded.row);
       await expectUnreadableDecision(inboxPane(page), rooms);
     } finally {
+      for (const open of alice.pages()) await open.unrouteAll({ behavior: "ignoreErrors" });
       await alice.close();
     }
   });
@@ -2790,6 +2795,7 @@ test("a decision in a retired document that a raised schema admits read-only dra
     await expectRestricted(pane);
     expect(rooms()).toEqual([]);
   } finally {
+    for (const open of alice.pages()) await open.unrouteAll({ behavior: "ignoreErrors" });
     await alice.close();
   }
 });
@@ -3073,6 +3079,7 @@ test("a decision in a retired document whose readiness gives no disposition show
     await pause(1_000);
     expect(await marks()).toEqual([]);
   } finally {
+    for (const open of alice.pages()) await open.unrouteAll({ behavior: "ignoreErrors" });
     await alice.close();
   }
 });
@@ -3621,6 +3628,7 @@ for (const failure of [
       expect(headers.length, "the document's own read answered").toBeGreaterThan(0);
       expect(headers.filter((header) => header !== undefined)).toEqual([]);
     } finally {
+      for (const open of alice.pages()) await open.unrouteAll({ behavior: "ignoreErrors" });
       await alice.close();
     }
   });
@@ -3757,6 +3765,7 @@ test("a retired document's current text that holds no such question says so, kee
     await expect(early.locator("[data-ask-answer]")).toBeVisible();
     expect(rooms()).toEqual([]);
   } finally {
+    for (const open of alice.pages()) await open.unrouteAll({ behavior: "ignoreErrors" });
     await alice.close();
   }
 });
@@ -3786,6 +3795,7 @@ test("a retired document's current text that cannot be drawn says so and keeps t
     await expect(early.getByRole("radio", { exact: true, name: "Ledger first" })).toBeVisible();
     expect(rooms()).toEqual([]);
   } finally {
+    for (const open of alice.pages()) await open.unrouteAll({ behavior: "ignoreErrors" });
     await alice.close();
   }
 });

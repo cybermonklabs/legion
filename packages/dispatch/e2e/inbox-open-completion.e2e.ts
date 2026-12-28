@@ -1907,17 +1907,21 @@ test("a body shown as plain text by the fallback ends on its fallback element's 
       return route.fulfill({ json: refuse(await response.json()), response });
     }
   );
-  await openInbox(page);
-  const opened = await openRow(
-    page,
-    threadTarget(thread.root, { kinds: { fallback: `${turnOf(reply)} [data-markdown-source]` } })
-  );
-  const judged = expectElementEnd(opened, "the literal reply");
-  expectEndedOn(judged, "fallback", "the literal reply");
-  expect(
-    shownOf(judged, "fallback").map(({ element }) => element.words),
-    "the fallback's words"
-  ).toEqual(["Literal **words** of the fallback."]);
+  try {
+    await openInbox(page);
+    const opened = await openRow(
+      page,
+      threadTarget(thread.root, { kinds: { fallback: `${turnOf(reply)} [data-markdown-source]` } })
+    );
+    const judged = expectElementEnd(opened, "the literal reply");
+    expectEndedOn(judged, "fallback", "the literal reply");
+    expect(
+      shownOf(judged, "fallback").map(({ element }) => element.words),
+      "the fallback's words"
+    ).toEqual(["Literal **words** of the fallback."]);
+  } finally {
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+  }
 });
 
 // SLOW(>=2s): an open ask pressed on a cold page, its Markdown engine held past its options' first draw.
