@@ -493,18 +493,18 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 
 			notice := roundWorkspaceTakenNotice(t, rig)
 			facts := []string{podUpdateIssue, podUpdatePod, podUpdateRound, roundBreakingDrift, string(planner.Token), string(planner.State)}
-			if tc.corrected {
-				facts = append(facts, podUpdateRepo)
-			}
 			if tc.fails {
 				if line["workspaceReadError"] != errPassedOverRead.Error() || strings.Contains(notice, passedOverCommit) {
 					t.Errorf("failed workspace read logged %+v, notice %q, want error %q and no reported commit", line, notice, errPassedOverRead)
 				}
 				facts = append(facts, errPassedOverRead.Error())
-			} else {
-				if line["workspaceHead"] != passedOverHead || line["workspaceCommitCount"] != float64(1) {
-					t.Errorf("workspace read logged %+v, want head %s and one unpushed commit", line, passedOverHead)
-				}
+			} else if line["workspaceHead"] != passedOverHead || line["workspaceCommitCount"] != float64(1) {
+				t.Errorf("workspace read logged %+v, want head %s and one unpushed commit", line, passedOverHead)
+			}
+			if tc.corrected {
+				facts = append(facts, podUpdateRepo)
+			}
+			if !tc.fails {
 				facts = append(facts, passedOverCommit)
 			}
 			if (tc.keptVolumeAt == nil || !tc.corrected) && strings.Contains(notice, podUpdateOldWorkspace) {

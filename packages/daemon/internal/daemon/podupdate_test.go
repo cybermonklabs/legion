@@ -1051,8 +1051,8 @@ func assertImplementerLost(t *testing.T, rig *podUpdateRig, reasons string, kept
 		event = podWentKeptOnVolumeLine
 	}
 	lines := loggedMessages(t, rig.logs.String(), event)
-	if len(lines) != 1 || lines[0]["issue"] != podUpdateIssue || lines[0]["round"] != podUpdateRound || lines[0]["pod"] != podUpdatePod {
-		t.Fatalf("departure log = %+v, want the round %s of pod %s with retained disk %t", lines, podUpdateRound, podUpdatePod, kept)
+	if len(lines) != 1 || lines[0]["issue"] != podUpdateIssue || lines[0]["round"] != podUpdateRound || lines[0]["pod"] != podUpdateReplacementPod {
+		t.Fatalf("departure log = %+v, want round %s with observed pod %s and retained disk %t", lines, podUpdateRound, podUpdateReplacementPod, kept)
 	}
 	wantField(t, lines[0], "lost", claim.RoleImplementer)
 	if calls := rig.replacements(); len(calls) != 0 {
