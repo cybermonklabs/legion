@@ -278,7 +278,7 @@ func (s *RepairStep) deferStoredAnswers(ctx context.Context, r storedAnswer, cau
 // lapsed keeps the claim where the stream holds the answer and otherwise releases it and reads the
 // object again.
 func (s *RepairStep) setAsideStoredAnswer(ctx context.Context, r storedAnswer, cause error) error {
-	if err := s.retireStoredAnswer(ctx, r, `update ci_repair_outbox set state = 'set_aside' where message_id = $1`, false); err != nil {
+	if err := s.retireStoredAnswer(ctx, r, `update ci_repair_outbox set state = 'pending' where message_id = $1`, false); err != nil {
 		return err
 	}
 	s.log().Error("dispatch ci loss recovery: a stored answer does not decode and is set aside", "message_id", r.id,
