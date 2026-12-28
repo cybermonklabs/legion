@@ -1,0 +1,16 @@
+21:25:34 start 00, 5 tests; 4240 GiB, 6 pending
+21:26:08 start 02, 158 tests; 4172 GiB, 1 pending
+21:26:44 start 01, 212 tests; 4144 GiB, 2 pending
+21:27:34 start 09, 215 tests; 4268 GiB, 4 pending
+21:28:15 start 04, 197 tests; 4340 GiB, 6 pending
+21:28:55 start 12, 241 tests; 4524 GiB, 15 pending
+21:30:33 no room: 4402 GiB, 25 pending
+21:30:57 start 10, 228 tests; 4422 GiB, 13 pending
+21:31:30 start 11, 240 tests; 4394 GiB, 10 pending
+21:32:03 start 13, 159 tests; 4034 GiB, 6 pending
+21:32:37 start 06, 181 tests; 4118 GiB, 4 pending
+21:33:12 start 07, 164 tests; 3862 GiB, 3 pending
+21:33:49 start 14, 167 tests; 3684 GiB, 6 pending
+21:34:24 start 03, 219 tests; 3366 GiB, 4 pending
+21:35:01 start 08, 200 tests; 3234 GiB, 7 pending
+21:43:46 start 05, 185 tests; 3948 GiB, 8 pending

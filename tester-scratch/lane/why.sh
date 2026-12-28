@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# why.sh <8 digits> <label>: the failing cases of a red label, each with the lines before its FAIL line.
+W=$(cat /legion/scratch/tmp/infra9586-tester-current); D=$W/lane/$1; f=$(grep -alE "^(FAIL|TIMEOUT): $2 " $D/logs/*.log | head -1); n=$(grep -anF "Test output for $2:" $f | head -1 | cut -d: -f1); echo "in $(basename $f)"; sed -n "$n,\$p" $f | awk 'NR>1 && /^=====+$/{exit} {print}' | tr -d '\026' > $D/why.out; wc -l < $D/why.out
+grep -E -- '^ *--- FAIL|panic:|timed out|^\(fail\)' $D/why.out | cut -c1-260 | head -12; for t in $(grep -E -- '^ *--- FAIL' $D/why.out | awk '{print $3}' | head -4); do echo "== $t"; awk -v t="$t" 'index($0,"=== NAME  " t)==1||index($0,"=== RUN   " t)==1||index($0,"=== CONT  " t)==1{p=1} /^=== (NAME|RUN|CONT)/ && index($0,t)==0{p=0} p' $D/why.out | grep -vE '^=== ' | cut -c1-700 | tail -14; done

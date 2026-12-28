@@ -1,0 +1,8 @@
+For the head 856a0c49cb5f79cd817596fd8cb72c34b53ecec6 of cybermonklabs/legion#15475, against Verification v51 and spec v38, 2026-12-28. It is a504ad61 and one commit, whose whole change is two lines in packages/daemon/cmd/legiond/modules_test.go: the names of orbit.go's two modules in the list of what the daemon may link. No other file differs, compared with git. An independent reader (Carry856a) read that change against each part carried here.
+
+CARRIED FROM a504ad61 (result b181dab0): the rule, its BUILD file and the build files that give it its tree are the same, and the two new lines are text in a string, no import. The record there, in full, where "this head" is a504ad61:
+
+For the head a504ad61206ff6c8e1d67ac7d079a2bfba68e7d7 of cybermonklabs/legion#15475 (tree c2fe3eaf), against Verification v51 and spec v38, 2026-12-28. It is the first part of #12926: the bus with the stream's writer, the grant, the hold's take id and the rule on orbit.go. Dispatch's outbox and its start are not in it. The head is 80176d9f, the repair 9132ec5c of the key limits in bus/kv.go, and a merge of main 62f7df40, which changes no file of internal/bus, internal/store or cmd/listener.
+
+AT THIS HEAD: bazel test --config=ci of //packages/envoy/internal/textcheck:textcheck_orbit_imports_test in a full checkout, unedited: PASSED (TestOnlyTheBusImportsOrbit, uncached).
+gs://theorem-build-io/out/legion/20261228T193338Z-a504ad61206f-8fe1/artifacts.tar.gz, sha256 e1d514f249d091b8678d809a4b94ad4f6d5580f635399b0747db6076ec96992c.
