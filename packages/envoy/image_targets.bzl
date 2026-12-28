@@ -119,7 +119,7 @@ def _listener_image():
             "$(location :smoke_infra_go_notices)",
             shell.quote("Packages and typefaces shipped with the Dispatch web application"),
             "$(location :smoke_web_notice)",
-            shell.quote("The plain-words rules embedded in envoy-dispatch (EveryInc/compound-engineering-plugin, ce-noslop)"),
+            shell.quote("The plain-words rules embedded in envoy-dispatch, adapted from ce-noslop (EveryInc/compound-engineering-plugin)"),
             "$(location %s)" % _PLAIN_WORDS,
         ]),
     )
