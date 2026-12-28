@@ -155,6 +155,7 @@ const (
 	relayCheck  relayEvent = 0
 	relayResume relayEvent = 1 << iota
 	relayRestart
+	relayLoss
 )
 
 type relayNotice struct {
@@ -252,6 +253,9 @@ type sessionRelays struct {
 	events               map[string]relayNotice
 	ownershipChanged     bool
 	ownershipLost        bool
+	lossFirst            time.Time
+	lossHeard            uint64
+	lossDue              bool
 	ownedBind            *bindEvidence
 	wake                 chan struct{}
 	beforeOwnershipDrain func()
@@ -466,7 +470,7 @@ func (m *sessionRelays) settleRefusals(ctx context.Context, run *relayRun, lost 
 	run.returned = true
 	if !lost && ctx.Err() != nil {
 		reason = run.endCause(ctx)
-		lost = reason != relayCancelNewEpoch
+		lost = reason != relayCancelNewEpoch && reason != relayCancelStreamLoss
 	}
 	var refusals map[relayRefusal]relayRefused
 	if lost {
@@ -522,6 +526,7 @@ const (
 	relayCancelNewEpoch
 	relayCancelListenerStopping
 	relayCancelBindingLost
+	relayCancelStreamLoss
 )
 
 func (r relayCancelReason) String() string {
@@ -536,6 +541,8 @@ func (r relayCancelReason) String() string {
 		return "listener_stopping"
 	case relayCancelBindingLost:
 		return "binding_lost"
+	case relayCancelStreamLoss:
+		return "stream_loss"
 	default:
 		return "unknown"
 	}
@@ -576,7 +583,7 @@ type relayRun struct {
 	probe             *relayFrame
 	replied           chan struct{}
 	consumerName      string
-	consumerCreated   time.Time
+	consumerCreated   atomic.Int64
 	filter            []string
 	answered          atomic.Bool
 	listed            *jetstream.ConsumerInfo
@@ -866,6 +873,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	m.gaps.delivery = delivery
 	delivery.gaps = &m.gaps
 	delivery.moves = &m.moves
+	delivery.consumers.SetStreamLossObserver(m.lossLearned)
 	go m.loop()
 	return m, nil
 }
@@ -920,6 +928,28 @@ func (m *sessionRelays) registered(sessionID string, epochChanged bool, heard ui
 		event |= relayRestart
 	}
 	m.enqueue(sessionID, event, heard, floor)
+}
+
+func (m *sessionRelays) lossLearned(first time.Time) {
+	m.eventsMu.Lock()
+	if first.After(m.lossFirst) {
+		m.lossFirst = first
+	}
+	m.lossHeard, m.lossDue = m.delivery.mark(), true
+	m.eventsMu.Unlock()
+	m.signal()
+}
+
+func (m *sessionRelays) consumerStarted(run *relayRun, start bus.SessionConsumerStart, filter []string) {
+	run.consumerName, run.filter = start.Name, filter
+	run.consumerCreated.Store(start.CreatedAt.UnixNano())
+	m.eventsMu.Lock()
+	missed := run.restartedBefore(m.lossHeard) && start.CreatedAt.Before(m.lossFirst)
+	m.lossDue = m.lossDue || missed
+	m.eventsMu.Unlock()
+	if missed {
+		m.signal()
+	}
 }
 
 func (m *sessionRelays) onChange(change session.Change) {
@@ -1018,6 +1048,8 @@ func (m *sessionRelays) loop() {
 		ownershipChanged, lost := m.ownershipChanged, m.ownershipLost
 		m.ownershipChanged, m.ownershipLost = false, false
 		m.events = map[string]relayNotice{}
+		lossDue, first, heard := m.lossDue, m.lossFirst, m.lossHeard
+		m.lossDue = false
 		registrations := m.registrations
 		m.eventsMu.Unlock()
 		m.registering = registrations.take()
@@ -1053,6 +1085,16 @@ func (m *sessionRelays) loop() {
 			m.listed = m.listConsumers()
 			m.sweep.bindingListed(m.listed)
 			observeGainStart(len(events))
+		}
+		if lossDue {
+			for sessionID, run := range m.relays {
+				if created := run.consumerCreated.Load(); created != 0 && time.Unix(0, created).Before(first) {
+					notice := events[sessionID]
+					notice.event |= relayLoss
+					notice.heard = max(notice.heard, heard)
+					events[sessionID] = notice
+				}
+			}
 		}
 		for sessionID, notice := range events {
 			m.apply(sessionID, notice)
@@ -1108,6 +1150,9 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	case event&relayRestart != 0 && run.restartedBefore(notice.heard):
 		run.stop(m.ctx, relayCancelNewEpoch)
 		m.start(sessionID, run, cause, runReplacedNewEpoch)
+	case event&relayLoss != 0 && run.restartedBefore(notice.heard):
+		run.stop(m.ctx, relayCancelStreamLoss)
+		m.start(sessionID, run, cause, runReplacedStreamLoss)
 	case event&relayResume != 0:
 		m.floorOffered(run, notice.floor)
 		if !run.wake(notice.woke) && run.owes(notice.woke) {
@@ -1236,7 +1281,7 @@ func (m *sessionRelays) proofForFrame(ctx context.Context, run *relayRun, key re
 				m.framesMu.Unlock()
 				return ""
 			}
-			if err == nil && info.Name == run.consumerName && info.Created.Equal(run.consumerCreated) {
+			if err == nil && info.Name == run.consumerName && info.Created.UnixNano() == run.consumerCreated.Load() {
 				proofs.prune(info.AckFloor.Stream)
 			}
 		}
@@ -1506,7 +1551,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		}
 		unlock()
 		if err == nil && kept {
-			run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
+			m.consumerStarted(run, start, filter)
 			m.consumerCounts().started(sessionID, start)
 			m.relayStarted(run, start)
 			if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, true)) && ctx.Err() != nil {
@@ -1582,7 +1627,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
 	if err == nil {
-		run.consumerName, run.consumerCreated, run.filter = start.Name, start.CreatedAt, filter
+		m.consumerStarted(run, start, filter)
 		m.consumerCounts().started(sessionID, start)
 		m.relayStarted(run, start)
 		if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false)) && ctx.Err() != nil {
@@ -1929,7 +1974,7 @@ const (
 )
 
 func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayRun, frame *relayFrame) (*jetstream.ConsumerInfo, *nats.RawStreamMsg, probeIncarnation) {
-	if run.consumerCreated.IsZero() {
+	if run.consumerCreated.Load() == 0 {
 		return nil, nil, probeMismatch
 	}
 	unread := func(read string, err error) (*jetstream.ConsumerInfo, *nats.RawStreamMsg, probeIncarnation) {
@@ -1943,7 +1988,7 @@ func (m *sessionRelays) probeIncarnationMatches(ctx context.Context, run *relayR
 		return nil, nil, probeMismatch
 	case err != nil:
 		return unread("consumer", err)
-	case info.Name != run.consumerName || !info.Created.Equal(run.consumerCreated):
+	case info.Name != run.consumerName || info.Created.UnixNano() != run.consumerCreated.Load():
 		return nil, nil, probeMismatch
 	}
 	streamID, err := m.cfg.client.StreamID(ctx)
@@ -2073,7 +2118,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if m.probeAnswered(run) {
 		return rewind(relayRewindReply)
 	}
-	if run.consumerCreated.IsZero() {
+	if run.consumerCreated.Load() == 0 {
 		return rewind(relayRewindMismatch)
 	}
 	select {

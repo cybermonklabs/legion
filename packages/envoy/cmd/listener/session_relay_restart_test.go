@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -548,4 +549,96 @@ func TestARegistrationAtAnotherListenerAfterACutRestartDeliversTheUnseenMessage(
 		t.Fatalf("the registration at the next listener answered %s, want its consumer to start at %d, at or below the message the session was not handed", answer.raw, first.Delivery.ConsumerStart)
 	}
 	requireFrames(t, standIn.receive(t, 2), unseen, later)
+}
+
+func (rig *relayRig) learnLoss(t *testing.T, lost time.Time) {
+	t.Helper()
+	record, err := json.Marshal(map[string]any{"stream_id": rig.streamID(t), "losses": []string{lost.UTC().Format(time.RFC3339Nano)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.harness.client.JS().Publish(bus.SessionResumeSubject("ses_loss_other"), record); err != nil {
+		t.Fatalf("store another session's record, which names the loss: %v", err)
+	}
+	if _, err := rig.deps.consumers.consumers.StreamID(testwait.Context(t)); err != nil {
+		t.Fatalf("the listener's read of the stream: %v", err)
+	}
+	testwait.Until(t, "the relays to hear of the loss", func() (time.Time, bool) {
+		rig.relays.eventsMu.Lock()
+		defer rig.relays.eventsMu.Unlock()
+		return rig.relays.lossFirst, rig.relays.lossFirst.After(lost)
+	})
+}
+
+func TestALossLearnedSoonAfterItRestartsTheRelaysOfOlderConsumers(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRig(t)
+	relayed := func(sessionID string) (*sessionStandIn, contracts.Envelope, uint64, *relayRun) {
+		t.Helper()
+		standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+		rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+		item, seq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+		requireFrames(t, standIn.receive(t, 1), item)
+		awaitAcked(t, rig.consumers, sessionID, seq)
+		return standIn, item, seq, rig.ownerOf(t, sessionID)
+	}
+	older, first, firstSeq, _ := relayed("ses_loss_older")
+	lost := rig.sessionConsumer(t, "ses_loss_older").Created
+	newer, _, _, kept := relayed("ses_loss_newer")
+
+	rig.learnLoss(t, lost)
+
+	requireFrames(t, older.receive(t, 1), first)
+	if start := rig.startSeq(t, "ses_loss_older"); start != firstSeq {
+		t.Errorf("the consumer older than the loss was made again at %d, want %d, the first message stored after the loss", start, firstSeq)
+	}
+	rig.noneThroughMarker(t, newer, "ses_loss_newer")
+	if owner := rig.ownerOf(t, "ses_loss_newer"); owner != kept {
+		t.Errorf("the relay of the consumer made after the loss runs as %s, want the run %s it had: the loss is older than its consumer", owner.id, kept.id)
+	}
+}
+
+func TestALossLearnedWhileARelayStartsRestartsItOnceMore(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_loss_while_starting"
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	lost := rig.sessionConsumer(t, sessionID).Created
+	first, firstSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(sessionID))
+	ctx := testwait.Context(t)
+	pull, err := rig.consumers.Pull(ctx, sessionID, fixedConsumerName(t, sessionID))
+	if err != nil {
+		t.Fatalf("pull the session's consumer: %v", err)
+	}
+	msg, err := pull.Next(ctx)
+	if err != nil || msg.StreamSeq != firstSeq {
+		t.Fatalf("the session's consumer handed over %d, %v; want the message at %d", msg.StreamSeq, err, firstSeq)
+	}
+	if err := msg.Ack(); err != nil {
+		t.Fatalf("ack %d: %v", firstSeq, err)
+	}
+	pull.Stop()
+	awaitAcked(t, rig.consumers, sessionID, firstSeq)
+
+	consumers := rig.deps.consumers.consumers
+	judged, proceed := make(chan struct{}, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(proceed) })
+	defer release()
+	consumers.SetAckWait(2 * bus.SessionConsumerAckWait)
+	consumers.SetUpdateFault(func(string) error {
+		judged <- struct{}{}
+		<-proceed
+		return nil
+	})
+	rig.relays.setOwned(true)
+	testwait.Receive(t, "the relay's start to judge its consumer and go on to update it", judged)
+	consumers.SetUpdateFault(nil)
+	rig.learnLoss(t, lost)
+	release()
+
+	requireFrames(t, standIn.receive(t, 1), first)
+	if start := rig.startSeq(t, sessionID); start != firstSeq {
+		t.Errorf("the consumer that a start kept while the loss was learned was made again at %d, want %d, the first message stored after the loss", start, firstSeq)
+	}
 }

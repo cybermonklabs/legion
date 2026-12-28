@@ -28,10 +28,12 @@ const sessionStreamReadWait = 5 * time.Second
 const sessionStreamReadOverlap = 250 * time.Millisecond
 
 type streamRead struct {
-	client *Client
-	done   chan struct{}
-	state  sessionStreamState
-	err    error
+	client        *Client
+	done, checked chan struct{}
+	state         sessionStreamState
+	lastAt        time.Time
+	took          time.Duration
+	err           error
 }
 
 func (s *SessionConsumers) streamState(ctx context.Context) (sessionStreamState, error) {
@@ -42,7 +44,7 @@ func (s *SessionConsumers) joinStreamRead() *streamRead {
 	s.streamMu.Lock()
 	read := s.streamNext
 	if read == nil {
-		read = &streamRead{client: s.client, done: make(chan struct{})}
+		read = &streamRead{client: s.client, done: make(chan struct{}), checked: make(chan struct{})}
 		s.streamNext = read
 	}
 	start := !s.streamReading
@@ -85,13 +87,20 @@ func (s *SessionConsumers) readStreamStates() {
 }
 
 func (s *SessionConsumers) sendStreamRead(read *streamRead) {
-	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.Background(), s.client.streamReadWait())
-	defer cancel()
-	read.state, read.err = s.client.readStreamState(ctx)
-	if read.err == nil {
-		read.state = s.trailed(read.state)
+	defer close(read.checked)
+	clk := s.client.ownClock()
+	began := clk.Now()
+	ctx, cancel := clock.WithShownTimeout(clk, context.Background(), s.client.streamReadWait())
+	state, lastAt, err := s.client.readStreamState(ctx)
+	cancel()
+	read.state, read.lastAt, read.err, read.took = state, lastAt, err, clk.Now().Sub(began)
+	if err != nil {
+		close(read.done)
+		return
 	}
+	read.state = s.trailed(state)
 	close(read.done)
+	s.checkLosses(state.id, storedEnd{seq: state.lastSeq, time: lastAt})
 }
 
 func (s *SessionConsumers) trailed(state sessionStreamState) sessionStreamState {
@@ -105,38 +114,39 @@ func (s *SessionConsumers) trailed(state sessionStreamState) sessionStreamState 
 	return state
 }
 
-func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error) {
+func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, time.Time, error) {
 	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+Stream, nil)
 	if err != nil {
-		return sessionStreamState{}, err
+		return sessionStreamState{}, time.Time{}, err
 	}
 	return decodeStreamState(reply.Data)
 }
 
-func decodeStreamState(data []byte) (sessionStreamState, error) {
+func decodeStreamState(data []byte) (state sessionStreamState, lastAt time.Time, err error) {
 	var response struct {
 		Config struct {
 			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
 		State struct {
-			FirstSeq   uint64 `json:"first_seq"`
-			LastSeq    uint64 `json:"last_seq"`
-			NumDeleted uint64 `json:"num_deleted"`
+			FirstSeq   uint64    `json:"first_seq"`
+			LastSeq    uint64    `json:"last_seq"`
+			LastTime   time.Time `json:"last_ts"`
+			NumDeleted uint64    `json:"num_deleted"`
 		} `json:"state"`
 		Error *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(data, &response); err != nil {
-		return sessionStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, err)
+		return sessionStreamState{}, time.Time{}, fmt.Errorf("bus: read the info of %s: %w", Stream, err)
 	}
 	if response.Error != nil {
-		return sessionStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, response.Error)
+		return sessionStreamState{}, time.Time{}, fmt.Errorf("bus: read the info of %s: %w", Stream, response.Error)
 	}
 	return sessionStreamState{
 		id:         response.Config.Metadata[StreamIDMetadataKey],
 		firstSeq:   response.State.FirstSeq,
 		lastSeq:    response.State.LastSeq,
 		numDeleted: response.State.NumDeleted,
-	}, nil
+	}, response.State.LastTime, nil
 }
 
 func (c *Client) StreamID(ctx context.Context) (string, error) {
@@ -145,7 +155,7 @@ func (c *Client) StreamID(ctx context.Context) (string, error) {
 }
 
 func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
-	state, err := c.readStreamState(ctx)
+	state, _, err := c.readStreamState(ctx)
 	if err != nil {
 		return "", 0, err
 	}
@@ -154,7 +164,7 @@ func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, e
 }
 
 func (c *Client) FirstStoredSequence(ctx context.Context) (uint64, error) {
-	state, err := c.readStreamState(ctx)
+	state, _, err := c.readStreamState(ctx)
 	if err != nil {
 		return 0, err
 	}

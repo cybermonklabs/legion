@@ -3,6 +3,7 @@ package bus
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net"
@@ -39,6 +40,7 @@ type pacedHub struct {
 	waiting  map[string]time.Time
 	withheld []withheldAnswer
 	unheard  bool
+	noCheck  bool
 	conns    []net.Conn
 }
 
@@ -99,7 +101,7 @@ func (h *pacedHub) relay(client net.Conn) {
 			return
 		}
 		verb := strings.ToUpper(fields[0])
-		if (verb == "PUB" && len(fields) == 4 || verb == "HPUB" && len(fields) == 5) && !h.passes(fields[1], fields[2]) {
+		if (verb == "PUB" && len(fields) == 4 || verb == "HPUB" && len(fields) == 5) && !h.passes(fields[1], fields[2], payload) {
 			continue
 		}
 		if _, err := server.Write(append(line, payload...)); err != nil {
@@ -108,11 +110,25 @@ func (h *pacedHub) relay(client net.Conn) {
 	}
 }
 
-func (h *pacedHub) passes(subject, reply string) bool {
+func readOfALossCheck(subject string, request []byte) bool {
+	var read struct {
+		Seq   uint64 `json:"seq"`
+		Next  string `json:"next_by_subj"`
+		Last  string `json:"last_by_subj"`
+		Since string `json:"start_time"`
+	}
+	return subject == storedMessageAPI && json.Unmarshal(request, &read) == nil &&
+		(read.Last == SessionResumeSubjectPrefix+">" || read.Since != "" || read.Seq != 0 && read.Next == "" && read.Last == "")
+}
+
+func (h *pacedHub) passes(subject, reply string, payload []byte) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.fake == nil {
 		return true
+	}
+	if readOfALossCheck(subject, payload) {
+		return !h.noCheck
 	}
 	h.asked = append(h.asked, subject)
 	silent := h.silent != nil && h.silent(subject)
@@ -193,6 +209,7 @@ type pacedCall struct {
 	limit, each time.Duration
 	atOnce      int
 	silent      func(subject string) bool
+	noCheck     bool
 }
 
 type paced[T any] struct {
@@ -209,7 +226,7 @@ func onPacedHub[T any](t *testing.T, hub *pacedHub, consumers *SessionConsumers,
 	defer cancel()
 	began := fake.Now()
 	hub.mu.Lock()
-	hub.fake, hub.each, hub.atOnce, hub.silent, hub.asked = fake, how.each, how.atOnce, how.silent, nil
+	hub.fake, hub.each, hub.atOnce, hub.silent, hub.noCheck, hub.asked = fake, how.each, how.atOnce, how.silent, how.noCheck, nil
 	hub.mu.Unlock()
 	running := runCall(func() (T, error) { return call(limitShown{limited, began.Add(how.limit)}) })
 	testwait.Until(t, "the call on the paced hub to end", func() (string, bool) {
@@ -255,5 +272,7 @@ func onceOnSubject(prefix string, after int) func(string) bool {
 
 func pacedListener(t *testing.T, hub *pacedHub, logger *slog.Logger) *SessionConsumers {
 	t.Helper()
-	return sessionListener(t, hub.url, logger, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now().Add(aheadOfRealTime)))))
+	consumers := sessionListener(t, hub.url, logger, WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now().Add(aheadOfRealTime)))))
+	consumers.losses.clock = clocktest.New(time.Now())
+	return consumers
 }
