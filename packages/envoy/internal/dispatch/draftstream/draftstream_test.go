@@ -130,15 +130,26 @@ func TestServeEndsAtItsBound(t *testing.T) {
 
 type heldReader struct {
 	*httptest.ResponseRecorder
-	wrote, flushed func()
+	atHeader bool
+	hold     func()
 }
 
 func (r heldReader) Write(p []byte) (int, error) {
-	defer r.wrote()
+	if !r.atHeader {
+		defer r.hold()
+	}
 	return r.ResponseRecorder.Write(p)
 }
 
-func (r heldReader) Flush() { r.flushed() }
+func (r heldReader) Flush() {
+	if r.atHeader {
+		r.hold()
+	}
+}
+
+type unwrapOnly struct{ http.ResponseWriter }
+
+func (w unwrapOnly) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // A client that holds the stream gets no frame that no read permitted. The first flush sends the
 // header, which waits for the rest of the request's body, so it comes before the first read. A
@@ -146,19 +157,22 @@ func (r heldReader) Flush() { r.flushed() }
 // fails sends none.
 //
 // Controls: a stream that flushes its header with its first frame sends the draft that was read
-// before the wait, and one that sends the end of the bound with the draft of the same read sends it
-// here.
+// before the wait, as does one that finds no Flush on a writer that has Unwrap alone, which a
+// request that asks for a websocket's upgrade gets; and one that sends the end of the bound with the
+// draft of the same read sends it here.
 func TestServeSendsNothingThatNoReadPermitted(t *testing.T) {
 	t.Parallel()
 	const draft, end = "event: draft\ndata: {\"body\":\"Ship\"}\n\n", "event: end\ndata: {}\n\n"
 	for _, row := range []struct {
 		name        string
 		holdsHeader bool
+		unwraps     bool
 		ends        bool
 		reads       int
 		want        string
 	}{
 		{name: "the sign-in ends while the client holds the header", holdsHeader: true, ends: true, reads: 1, want: ""},
+		{name: "the sign-in ends while the client holds the header, sent through a writer that has Unwrap alone", holdsHeader: true, unwraps: true, ends: true, reads: 1, want: ""},
 		{name: "the sign-in ends while the client takes a draft past the bound", ends: true, reads: 2, want: draft},
 		{name: "the client takes a draft past the bound and is still signed in", reads: 2, want: draft + end},
 	} {
@@ -168,12 +182,13 @@ func TestServeSendsNothingThatNoReadPermitted(t *testing.T) {
 			fake.MoveAtEachArm(t)
 			ended := false
 			hold := sync.OnceFunc(func() { ended = row.ends; fake.Advance(time.Minute) })
-			client := heldReader{httptest.NewRecorder(), hold, func() {}}
-			if row.holdsHeader {
-				client.wrote, client.flushed = client.flushed, client.wrote
+			client := heldReader{httptest.NewRecorder(), row.holdsHeader, hold}
+			var writer http.ResponseWriter = client
+			if row.unwraps {
+				writer = unwrapOnly{client}
 			}
 			reads := 0
-			draftstream.Serve(client, httptest.NewRequest(http.MethodGet, "/", nil), draftstream.Options{Poll: 200 * time.Millisecond, Bound: time.Minute, Clock: fake},
+			draftstream.Serve(writer, httptest.NewRequest(http.MethodGet, "/", nil), draftstream.Options{Poll: 200 * time.Millisecond, Bound: time.Minute, Clock: fake},
 				func(context.Context) (json.RawMessage, bool, error) {
 					reads++
 					if ended {

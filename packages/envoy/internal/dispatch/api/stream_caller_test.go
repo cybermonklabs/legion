@@ -38,12 +38,16 @@ func (e *endableSignIn) Login(r *http.Request) (string, error) {
 
 type startedSink struct {
 	*goingStreamSink
-	started   chan struct{}
-	wrote     func()
-	unflushed bytes.Buffer
+	started    chan struct{}
+	wrote      func()
+	headerHeld bool
+	unflushed  bytes.Buffer
 }
 
-func (s *startedSink) WriteHeader(int) { close(s.started) }
+func (s *startedSink) WriteHeader(int) {
+	s.headerHeld = true
+	close(s.started)
+}
 
 func (s *startedSink) Write(p []byte) (int, error) {
 	defer s.wrote()
@@ -51,6 +55,7 @@ func (s *startedSink) Write(p []byte) (int, error) {
 }
 
 func (s *startedSink) Flush() {
+	s.headerHeld = false
 	_, _ = s.unflushed.WriteTo(s.goingStreamSink)
 	s.goingStreamSink.Flush()
 }
@@ -62,14 +67,17 @@ func (s *startedSink) Flush() {
 // Neither is an answer's withdrawal, where the sign-in ended during the write of the run's ending,
 // nor a quiet command run's keepalive. Each frame leaves the server right after its question, so no
 // question comes while one is written and not flushed: it would wait for the answer, and go out
-// after the sign-in ended, once the stream returned.
+// after the sign-in ended, once the stream returned. Nor does one come while the header is: it would
+// go out with the frame that follows the question, and a client can hold it back by its body's end.
 //
 // Controls: a stream that asks nothing is open until its run ends; the command run's stream that
 // asks before its frames alone never asks while its run says nothing, and one that asks at each
-// read of its run besides asks every 15 seconds, later than a sign-in may last; one that asks before
-// its read alone sends the frame; one that asks once for all the frames of a read sends them all;
-// one that asks no more once it holds a withdrawal, or before a keepalive, sends that; and a command
-// run's that flushes once for all the frames of a read holds the first while it asks for the second.
+// read of its run besides asks every 15 seconds, later than a sign-in may last; a command run's or a
+// draft's that asks before its read alone sends the frame; one that asks once for all the frames of
+// a read sends them all; one that asks no more once it holds a withdrawal, or before a keepalive,
+// sends that; a command run's that flushes once for all the frames of a read holds the first while it
+// asks for the second; and one that flushes its header with its first frame holds the header at its
+// first question.
 func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 	t.Parallel()
 	type stream struct {
@@ -119,7 +127,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		}
 	}
 	endable := func(s stream) *endableSignIn {
-		signIn := &endableSignIn{Identity: s.served.deps.Identity, asking: func() {}}
+		signIn := &endableSignIn{Identity: s.served.deps.Identity}
 		s.served.deps.Identity = signIn
 		return signIn
 	}
@@ -127,8 +135,8 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		t.Helper()
 		sink := &startedSink{goingStreamSink: &goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 1)}, started: make(chan struct{}), wrote: wrote}
 		signIn.asking = func() {
-			if held := sink.unflushed.String(); held != "" {
-				t.Errorf("the stream asks for its caller while it holds %q, written and not flushed", held)
+			if held := sink.unflushed.String(); held != "" || sink.headerHeld {
+				t.Errorf("the stream asks for its caller while it holds %q (its header too: %t), written and not flushed", held, sink.headerHeld)
 			}
 		}
 		request := httptest.NewRequest(http.MethodGet, s.path, nil)
@@ -219,6 +227,29 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		}
 		s.served.goingRunEvents.NotifyRunChanged(id)
 		testwait.Receive(t, "the stream's read of the run's end", held.reached)
+		signIn.ended.Store(true)
+		held.let()
+		testwait.Receive(t, "the stream to end", served)
+		if sent := sink.text(); sent != "" {
+			t.Errorf("the stream sent %q to a caller whose sign-in had ended, want nothing", sent)
+		}
+	})
+
+	t.Run("a rewrite's, whose read of its draft outlasts it", func(t *testing.T) {
+		t.Parallel()
+		hold, _ := heldReply(t)
+		held := newHeldStatement(t, askRewriteDraftStatement)
+		rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{tracer: held, rules: []modeltest.Rule{{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}}}})
+		id := rig.ask(rewriteQuestion)
+		rig.rewrite(id)
+		if tag, err := rig.database.Pool.Exec(t.Context(), `update ask_rewrites set draft = 'The ferry left.' where ask_id = $1::uuid`, id); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("store the draft: %v, %v", tag, err)
+		}
+		s := stream{served: rig.served, handler: rig.handler, path: "/api/v1/asks/" + id + "/rewrites/stream"}
+		signIn := endable(s)
+		held.armed.Store(true)
+		sink, served := open(t, s, signIn, func() {})
+		testwait.Receive(t, "the stream's read of the draft", held.reached)
 		signIn.ended.Store(true)
 		held.let()
 		testwait.Receive(t, "the stream to end", served)

@@ -31,14 +31,10 @@ type Options struct {
 // header goes out before the first read: net/http reads the rest of the request's body before it
 // sends one, and a client can hold that body back. The read that ends the stream sends no draft:
 // the reader keeps the last one until it reads the run's state, rather than a cleared draft for a
-// moment first. It returns when the reader goes, and, where read fails, with no end frame, so the
-// reader reads the run's row itself.
+// moment first. It returns when the reader goes or w cannot be flushed, and, where read fails, with
+// no end frame, so the reader reads the run's row itself.
 func Serve(w http.ResponseWriter, r *http.Request, o Options, read Source) {
-	flush := func() {
-		if flusher, ok := w.(http.Flusher); ok {
-			flusher.Flush()
-		}
-	}
+	stream := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	// A proxy that buffers the response holds the words back until the run ends.
@@ -48,10 +44,11 @@ func Serve(w http.ResponseWriter, r *http.Request, o Options, read Source) {
 		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, data); err != nil {
 			return false
 		}
-		flush()
-		return true
+		return stream.Flush() == nil
 	}
-	flush()
+	if stream.Flush() != nil {
+		return
+	}
 	ctx := r.Context()
 	end := o.Clock.Now().Add(o.Bound)
 	sent := []byte("null")

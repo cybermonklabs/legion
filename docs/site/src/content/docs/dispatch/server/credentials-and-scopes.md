@@ -113,7 +113,7 @@ Tabs that still have access reload the stored document and resend pending edits;
 An HTTP edit or version capture that encounters such a refusal while flushing the room stores nothing and returns `503 DOC_SERVICE_UNAVAILABLE`; retry once the room has reloaded.
 
 A credential is judged again while its request lasts.
-A write's body asks at the first bytes that come a second or more after the last resolution, so a write whose body ends after a sign-out, a revoke or an expiry gets the refusal the credential's next request gets, writes nothing and claims no request key (`drainedBody`).
+A write's body asks at the first bytes that come a second or more after it last asked, so a write whose body ends after a sign-out, a revoke or an expiry gets the refusal the credential's next request gets, writes nothing and claims no request key (`drainedBody`).
 Bytes that arrive together with a read error count: an upload is complete at its last boundary, whatever follows it.
 A broker-issued token is asked about without its proof, which the request has spent, for as long as a new request waits for the broker, and a pod's token whose session has moved to another Sandbox is refused as it is there (`callerResolvesAgain`).
 A change of a command that its person approved carries no credential, so its body asks nothing: its own transaction checks that person's grant (`serveGoingWrite`).
