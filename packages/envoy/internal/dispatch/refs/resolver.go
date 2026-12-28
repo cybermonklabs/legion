@@ -231,21 +231,6 @@ func (r *Reader) resolveItem(key prefixKey) (string, error) {
 	return "", nil
 }
 
-func (r *Reader) readsAnothersText() (bool, error) {
-	person, carried, err := store.ViewerPerson(r.ctx)
-	if err != nil || !carried {
-		return false, err
-	}
-	writer := ""
-	switch {
-	case r.writer.Kind == "user":
-		writer = model.CanonicalLogin(r.writer.ID)
-	case r.writer.Owner != nil:
-		writer = model.CanonicalLogin(*r.writer.Owner)
-	}
-	return writer != person, nil
-}
-
 func PrefixScope(prefix mentions.Prefix) (kind string, scope Scope, id string, ok bool) {
 	ref := prefix.Ref
 	if prefix.Block {
