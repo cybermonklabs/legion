@@ -610,7 +610,7 @@ async function ownedComment(
   owner: Owner,
   resolved: ResolvedArtifact | undefined
 ): Promise<DispatchToolResult> {
-  const { args, client, actor, input, postWithPictures } = context;
+  const { args, client, actor, input, writePictures } = context;
   const issue = (): string => {
     if (owner.kind !== "issue") throw new Error("issue is required");
     return owner.issue;
@@ -624,15 +624,7 @@ async function ownedComment(
       : await resolveReplyToAsk(input.tool, client, owner, resolved, replyToAskTarget.id);
   const replyToBlock = replyTo?.block ?? replyToAskTarget?.block;
   const requestedTurn = optionalString(args, "turn") as CreateCommentInput["turn"];
-  const written = stringArg(args, "body");
-  const body =
-    owner.kind === "project"
-      ? await postWithPictures(written, owner.project, (upload) =>
-          client.projectArtifact(owner.project, upload)
-        )
-      : await postWithPictures(written, owner.issue, (upload) =>
-          client.artifact(owner.issue, upload)
-        );
+  const body = await writePictures(owner, stringArg(args, "body"));
   const commentInput: CreateCommentInput = {
     body,
     ...(anchored === undefined ? {} : { anchor: anchored }),

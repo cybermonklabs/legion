@@ -8,11 +8,12 @@ import {
   type DispatchClient,
   DispatchWriteLandedError,
   stillRunningText,
+  writeOutcomeUnknown,
   writeStillRunning,
 } from "@legion/envoy-client/dispatch-http"
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
-import { lostAnswers, mayHaveBeenPosted } from "@legion/envoy-client/lost-answer"
+import { lostAnswers } from "@legion/envoy-client/lost-answer"
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
@@ -111,7 +112,7 @@ export function replyWarning(messageId: string, error: unknown): string {
   if (error instanceof DispatchWriteLandedError) {
     return `a reply to message ${messageId} landed on Dispatch, which gave no copy of its answer — ${error.message}`
   }
-  if (mayHaveBeenPosted(error)) {
+  if (writeOutcomeUnknown(error)) {
     return `a reply to message ${messageId} may or may not have been posted — ${messageFor(error)}`
   }
   return `a reply to message ${messageId} was not posted — ${messageFor(error)}`
@@ -124,7 +125,7 @@ export function btwAnswerWarning(messageId: string, error: unknown): string {
   if (error instanceof DispatchWriteLandedError) {
     return `a BTW answer to message ${messageId} landed on Dispatch, which gave no copy of its answer — ${error.message}`
   }
-  if (mayHaveBeenPosted(error)) {
+  if (writeOutcomeUnknown(error)) {
     return `a BTW answer to message ${messageId} may or may not have been posted — ${messageFor(error)}`
   }
   return `a BTW answer to message ${messageId} was not posted — ${messageFor(error)}`

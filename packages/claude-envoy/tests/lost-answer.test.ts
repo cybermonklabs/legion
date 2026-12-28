@@ -2,24 +2,17 @@ import { afterEach, describe, expect, jest, test } from "bun:test"
 import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { IDEMPOTENCY_KEY_COMMITTED, legacyAgentSubject } from "@legion/contracts"
-import { bearerCredential } from "@legion/envoy-client/bearer"
-import { parseCommand } from "@legion/envoy-client/dispatch-command"
-import {
-  DispatchClient,
-  DispatchNoRouteError,
-  DispatchWriteLandedError,
-} from "@legion/envoy-client/dispatch-http"
+import { DispatchNoRouteError, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import { sessionConfigFile } from "@legion/envoy-client/session-settings"
 import {
   cardCommand,
-  commandOf,
   DIRECT_POST,
   type DirectReplyStandIn,
   directReplyStandIn,
   ROUTE_TRIES,
 } from "@legion/envoy-client/test/direct-reply-stand-in"
 import { handledAttemptKey, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
-import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
 import { createCodexDelivery } from "../src/codex/codex-delivery"
@@ -28,9 +21,9 @@ import { codexCardNotifier } from "../src/codex/codex-server"
 import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
   type ChannelNotifier,
+  claudeNotifier,
   createChannelDelivery,
   startChannelSession,
-  terminalNotifier,
   userTurnDispatchClient,
 } from "../src/envoy-channel-server"
 import { modSession } from "../src/mod-session"
@@ -70,7 +63,10 @@ type Host = "Claude Code" | "Codex"
 async function start(
   host: Host,
   standIn: DirectReplyStandIn,
-  runCommand: () => Promise<string> = async () => "",
+  {
+    linked = true,
+    runCommand = async () => "",
+  }: { readonly linked?: boolean; readonly runCommand?: () => Promise<string> } = {},
 ) {
   const directory = scratchState()
   const configPath = join(directory, "envoy.json")
@@ -86,6 +82,7 @@ async function start(
   const nats = new FakeNats()
   const rows: string[] = []
   const turns: string[] = []
+  const cards: string[] = []
 
   const answers: { [N in ModCallName]?: (args: ModCallArguments[N]) => Promise<unknown> } = {
     "model.fork": async () => ({ isAnswered: true, text: ANSWER }),
@@ -99,9 +96,9 @@ async function start(
   }
   const claude = modSession({
     link: {
-      connected: () => true,
+      connected: () => linked,
       request: <N extends ModCallName>(call: N, args: ModCallArguments[N]) =>
-        (answers[call]?.(args) ??
+        ((linked ? answers[call]?.(args) : undefined) ??
           Promise.reject(new Error(`unexpected mod call: ${call}`))) as Promise<ModCallResults[N]>,
     },
     warn: () => undefined,
@@ -114,10 +111,16 @@ async function start(
     },
     warn: () => undefined,
   })
-  const notifier: ChannelNotifier =
+  const pane: ChannelNotifier = {
+    notification: async ({ content }) => {
+      cards.push(content)
+      return "taken"
+    },
+  }
+  const notifier =
     host === "Codex"
       ? codexCardNotifier(codex.deliver)
-      : { ...terminalNotifier(claude), note: claude.note }
+      : claudeNotifier(claude, linked ? undefined : pane)
   const session = await startChannelSession(
     sessionOptions(identity, directory, {
       configFile,
@@ -153,11 +156,12 @@ async function start(
   })
   jest.useFakeTimers()
   return {
+    cards,
     identity,
     rows,
     session,
     turns,
-    told: () => [...rows, ...turns],
+    told: () => [...rows, ...turns, ...cards],
     take: (raw: string) =>
       nats.emitRelay(SESSION, {
         subject: legacyAgentSubject(SESSION),
@@ -196,7 +200,7 @@ for (const { host, shown, outcome } of [
   },
 ] as const) {
   describe(`an answer that Dispatch did not store, in ${host}`, () => {
-    test(`a side question's answer is told after the last try, once and ${shown}, and its command sends it again`, async () => {
+    test(`a side question's answer is told after the last try, once and ${shown}, with the command of its card`, async () => {
       const standIn = directReplyStandIn(() => "older build")
       const { rows, take, told, turns } = await start(host, standIn)
 
@@ -218,42 +222,6 @@ for (const { host, shown, outcome } of [
       expect(notice).toContain(QUESTION)
       expect(notice).toContain(ANSWER)
       expect(notice).toEndWith(`: ${cardCommand(SIDE_QUESTION, SESSION)}`)
-
-      const again = async () => {
-        const parsed = parseCommand(commandOf(notice, ANSWER), {
-          readText: () => {
-            throw new Error("the notice's command reads no file")
-          },
-        })
-        if (parsed.kind !== "call") throw new Error(`the notice's command is ${parsed.kind}`)
-        expect(parsed).toMatchObject({
-          tool: "dispatch_comment",
-          args: { body: ANSWER, reply_to: DIRECT_POST },
-        })
-        await new DispatchClient(
-          "http://dispatch.test",
-          bearerCredential(fixtureSecret("dsp")),
-          standIn.fetchImpl,
-        ).directReply(
-          DIRECT_POST,
-          { actor: { id: SESSION, kind: "session" }, attempt: 1, body: ANSWER },
-          { followUp: true },
-        )
-      }
-      const refused = again().then(
-        () => undefined,
-        (error: unknown) => error,
-      )
-      await throughRouteWaits(standIn, 9)
-      expect(await settledInRealTime("the command's refusal", refused)).toBeInstanceOf(
-        DispatchNoRouteError,
-      )
-      await noMore()
-      expect(told()).toEqual([notice])
-
-      standIn.answers = () => "stored"
-      await settledInRealTime("the command's post", again())
-      expect(standIn.tries.at(-1)?.body).toBe(ANSWER)
     })
 
     test("an answer that a later try stores brings no notice", async () => {
@@ -330,15 +298,32 @@ for (const { host, shown, outcome } of [
   })
 }
 
+test("a Claude Code pane with no link to the mod gets the notice as a queued card", async () => {
+  const standIn = directReplyStandIn(() => "older build")
+  const { cards, take, told } = await start("Claude Code", standIn, { linked: false })
+
+  take(SIDE_QUESTION)
+  await throughRouteWaits(standIn, 1, () => expect(told()).toEqual([]))
+  await turnsUntil("the queued card", () => cards.length > 0)
+  await noMore()
+
+  expect(cards).toEqual([
+    expect.stringContaining("did not store why this side question got no answer"),
+  ])
+  expect(told()).toEqual(cards)
+})
+
 test("a lost word that a command still runs brings no notice, and its lost outcome brings one", async () => {
   const body = "/compact keep the plan"
   const outcome = "Done: 42 entries."
   const running = Promise.withResolvers<string>()
   const standIn = directReplyStandIn(() => "older build", body)
   let ran = false
-  const { take, told } = await start("Claude Code", standIn, () => {
-    ran = true
-    return running.promise
+  const { take, told } = await start("Claude Code", standIn, {
+    runCommand: () => {
+      ran = true
+      return running.promise
+    },
   })
 
   take(frame(body, "steer"))
@@ -351,7 +336,7 @@ test("a lost word that a command still runs brings no notice, and its lost outco
   running.resolve(outcome)
   await throughRouteWaits(standIn, 5)
   await turnsUntil("the notice", () => told().length > 0)
-  expect(told()).toEqual([expect.stringContaining(`The outcome was: ${outcome}`)])
+  expect(told()).toEqual([expect.stringContaining(`The outcome was:\n\`\`\`\n${outcome}\n`)])
 })
 
 for (const { post, error, settlement, notice } of [

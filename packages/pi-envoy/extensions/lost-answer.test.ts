@@ -11,7 +11,9 @@ import {
 } from "@legion/envoy-client/test/direct-reply-stand-in";
 import { commentFrame } from "@legion/pi-shared/test/comment-frames";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { COMMAND_RECEIPT_ENTRY } from "../src/dispatch-command-receipts";
 import { REPLAY_NOTICE_ENTRY } from "../src/missed-messages";
+import { SHELL_COMMAND_LATE_REPLY } from "../src/typed-shell";
 import { bootConsumer, SESSION } from "../test/consumer-delivery-session";
 import {
   onPassClock,
@@ -34,13 +36,36 @@ const SIDE_QUESTION = commentFrame({
   mode: "btw",
 });
 const COMMAND = "/model anthropic/opus";
+const SHELL_LINE = "!touch ran";
+const SHELL_COMMAND = commentFrame({ session: SESSION, id: DIRECT_POST, body: SHELL_LINE });
+const expiredCommand = () => ({
+  type: "custom",
+  customType: COMMAND_RECEIPT_ENTRY,
+  data: {
+    session_id: SESSION,
+    message_id: DIRECT_POST,
+    attempt: 1,
+    state: "pending",
+    body: SHELL_LINE,
+    mode: "steer",
+    confirmed_at_ms: Date.now() - 60_000,
+  },
+});
 
 type Session = Awaited<ReturnType<typeof bootConsumer>>;
 
-function boot(query: string, standIn: DirectReplyStandIn, output = ""): Promise<Session> {
+function boot(
+  query: string,
+  standIn: DirectReplyStandIn,
+  {
+    output = "",
+    entries = [],
+  }: { readonly output?: string; readonly entries?: readonly unknown[] } = {}
+): Promise<Session> {
   return bootConsumer(query, {
     dispatch: (url, init) =>
       url.pathname.startsWith("/api/") ? standIn.fetchImpl(url, init) : undefined,
+    entries,
     runEphemeralTurn: async () => ({ replyText: ANSWER }),
     sendUserInput: async () => ({ handled: "command", output }),
   });
@@ -180,7 +205,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
     inRow(async () => {
       const outcome = "Model set to anthropic/opus.";
       const standIn = directReplyStandIn(() => "older build", COMMAND);
-      const session = await boot("lost-answer-command", standIn, outcome);
+      const session = await boot("lost-answer-command", standIn, { output: outcome });
       const frame = commentFrame({ session: SESSION, id: DIRECT_POST, body: COMMAND });
 
       await onPassClock(async (clock) => {
@@ -197,6 +222,61 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
         expect(notice?.content).toContain(COMMAND);
         expect(notice?.content).toContain(outcome);
         expect(notice?.content).toEndWith(`: ${cardCommand(frame, SESSION)}`);
+      });
+    })
+  );
+
+  test(
+    "a shell command that came back too late brings no notice while its frame comes again and posts the reply",
+    inRow(async () => {
+      const standIn = directReplyStandIn(() => "older build");
+      const session = await boot("lost-answer-late", standIn, { entries: [expiredCommand()] });
+
+      await onPassClock(async (clock) => {
+        const first = session.relay(9, SHELL_COMMAND);
+        await throughRouteWaits(clock, standIn, 1);
+        await throughRouteWaits(clock, standIn, 5);
+        await clock.wait("the frame to go back", () => session.replies(first).includes("nak"));
+        await clock.turns(20, "a notice before the frame comes again");
+        expect(notices(session)).toEqual([]);
+
+        standIn.answers = () => "stored";
+        const second = session.relay(9, SHELL_COMMAND, { delivered: 2 });
+        await clock.wait("the relay's done", () => session.replies(second).includes("done"));
+        await clock.turns(20, "a notice of a stored reply");
+
+        expect(standIn.tries).toHaveLength(9);
+        expect(standIn.tries.at(-1)).toMatchObject({
+          body: SHELL_COMMAND_LATE_REPLY,
+          command_outcome: "not_sent",
+        });
+        expect(notices(session)).toEqual([]);
+      });
+    })
+  );
+
+  test(
+    "a late shell command's reply that Dispatch refused is told once the frame no longer comes again",
+    inRow(async () => {
+      const standIn = directReplyStandIn((attempt) =>
+        attempt <= ROUTE_TRIES ? "older build" : "stored"
+      );
+      const session = await boot("lost-answer-late-refused", standIn, {
+        entries: [expiredCommand()],
+      });
+
+      await onPassClock(async (clock) => {
+        const inbox = session.relay(9, SHELL_COMMAND);
+        await throughRouteWaits(clock, standIn, 1, () => expect(notices(session)).toEqual([]));
+        await clock.wait("the relay's done", () => session.replies(inbox).includes("done"));
+        await clock.wait("the notice", () => notices(session).length > 0);
+        await clock.turns(20, "a second notice");
+
+        expect(standIn.tries).toHaveLength(ROUTE_TRIES + 1);
+        expect(notices(session)).toHaveLength(1);
+        const [notice] = notices(session);
+        expect(notice?.content).toContain("did not store the outcome of this command");
+        expect(notice?.content).toContain(SHELL_COMMAND_LATE_REPLY);
       });
     })
   );

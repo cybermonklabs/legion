@@ -677,7 +677,6 @@ export async function readManagedCodexHandoff(
   })
 }
 
-/** The handoff that was made for this event. A Retry of the message is an event of its own. */
 export async function readManagedCodexHandoffOfEvent(
   source: PhaseSource,
   messageId: string,

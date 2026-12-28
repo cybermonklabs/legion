@@ -70,7 +70,6 @@ export type CommentOwner =
   | { readonly kind: "document"; readonly artifact: Artifact }
   | { readonly kind: "direct" };
 
-/** The issue or the project document that holds `comment`, or the direct conversation it is a post of. */
 export async function ownerOfComment(
   client: DispatchClient,
   comment: Pick<Comment, "issue_key" | "artifact_id">,
