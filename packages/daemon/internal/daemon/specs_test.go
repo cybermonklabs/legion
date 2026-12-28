@@ -45,8 +45,16 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const before, after = "planted-pod-part-marker-3c9e", "planted-common-part-marker-3c9e"
-	for path, marker := range map[string]string{composer.Part("pod.md"): before, composer.Part("common.md"): after} {
+	const (
+		podMarker    = "planted-pod-part-marker-3c9e"
+		testerMarker = "planted-tester-part-marker-3c9e"
+		commonMarker = "planted-common-part-marker-3c9e"
+	)
+	for path, marker := range map[string]string{
+		composer.Part("pod.md"):    podMarker,
+		composer.Part("tester.md"): testerMarker,
+		composer.Part("common.md"): commonMarker,
+	} {
 		body, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatalf("read the snapshot at %s: %v", path, err)
@@ -79,10 +87,7 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	copied := runtime.SecretFilePath(stateDir, planRolePromptName(token))
-	want := []string{composer.Part("pod.md"), copied, composer.Part("common.md")}
-	if !slices.Equal(spec.Prompt.RolePromptPaths, want) {
-		t.Errorf("the prober's role prompt paths = %q, want %q", spec.Prompt.RolePromptPaths, want)
-	}
+	requireTestingRolePromptParts(t, spec.Prompt.RolePromptPaths, composer, copied)
 	if info, err := os.Stat(copied); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("the copy of the prober's prompt = %v, %v; want a file of mode 0600", info, err)
 	}
@@ -90,9 +95,12 @@ func TestARoleOfAPlanLaunchesWithThePlansPromptAndModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start, own, end := strings.Index(composed, before), strings.Index(composed, prompt), strings.Index(composed, after)
-	if start < 0 || own <= start || end <= own {
-		t.Errorf("the prober's composed prompt does not put the plan's prompt between the pod and common parts:\n%s", composed)
+	pod := strings.Index(composed, podMarker)
+	tester := strings.Index(composed, testerMarker)
+	own := strings.Index(composed, prompt)
+	common := strings.Index(composed, commonMarker)
+	if pod < 0 || tester <= pod || own <= tester || common <= own {
+		t.Errorf("the prober's composed prompt does not put the pod part, tester part, plan's prompt and common part in that order:\n%s", composed)
 	}
 	again, err := launch("LEGION-43", "prober")
 	if err != nil || !slices.Equal(again.Prompt.RolePromptPaths, spec.Prompt.RolePromptPaths) {
@@ -152,10 +160,7 @@ func TestACutShortCopyOfAPlanRolesPromptIsWrittenAgainBeforeALaunch(t *testing.T
 		if err := os.WriteFile(copied, []byte(short), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		spec, _ := launch(c)
-		if !slices.Contains(spec.Prompt.RolePromptPaths, copied) {
-			t.Fatalf("the prober's role prompt paths = %q, want them to hold the copy %s", spec.Prompt.RolePromptPaths, copied)
-		}
+		launch(c)
 		held, err := os.ReadFile(copied)
 		if err != nil || string(held) != ownersPromptText(prompt) {
 			t.Errorf("the copy a crash left holding %q holds %q, %v once the launch read it; want the whole prompt %q between the lines that name it the owner's", short, held, err, prompt)
