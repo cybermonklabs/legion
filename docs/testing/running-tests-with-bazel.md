@@ -146,6 +146,8 @@ A shard lists every case its partition holds, including the cases its wrapper th
 Where a `go_test_part` takes those cases, run them under that part instead: `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
 
 Remove stale rows when deleting statically enumerated cases.
+Without an explicit run filter, a tag-selected Go census accepts the tag alone or `tag && testhooks`.
+The actual build tags and skip filter still apply.
 The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.
 
 ## What a test's deadline does when it passes

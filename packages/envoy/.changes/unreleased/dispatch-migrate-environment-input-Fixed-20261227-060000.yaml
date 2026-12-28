@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  `dispatch-migrate --database-url-env <name>` reads the complete database connection string
+  from the named environment variable, so callers can keep its password out of process
+  arguments. It is mutually exclusive with `--database-url`, including explicit empty
+  arguments. The command refuses missing or empty inputs and never falls back to an
+  inherited `DATABASE_URL`; existing direct-flag callers keep their behavior.
+time: 2026-12-27T06:00:00Z
+custom:
+    Issue: INFRA-7385

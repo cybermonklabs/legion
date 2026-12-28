@@ -21,6 +21,7 @@ go_test(
     name = "texttrees_test",
     srcs = [
         "generic_plan_locks_test.go",
+        "texttrees_hooks_test.go",
         "texttrees_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/texttrees/texttrees_test.tsv",
