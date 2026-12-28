@@ -37,7 +37,6 @@ func (m *Machine) backstopStalledTurn(ctx context.Context, ev StallBackstop) err
 			"kind", m.wake.kind, "due", m.wake.due(), "bound", ev.Bound, "deadline", ev.Deadline, "lastStep", last)
 		return nil
 	}
-	suspended := m.held != nil
 	incarnation := noProcessRecorded
 	if loc := m.claim.Locator; loc != nil {
 		incarnation = loc.Incarnation
@@ -45,7 +44,7 @@ func (m *Machine) backstopStalledTurn(ctx context.Context, ev StallBackstop) err
 	m.log.Warn("supervise: the daemon's stall backstop ends a turn whose agent stopped stepping; the task it was serving stays owed",
 		"incarnation", incarnation, "bound", ev.Bound, "deadline", ev.Deadline,
 		"lastStep", last, "turnStartedAt", ev.Step.TurnStartedAt, "tool", ev.Step.Tool, "callId", ev.Step.CallID,
-		"callStartedAt", ev.Step.StartedAt, "heldSuspension", suspended)
+		"callStartedAt", ev.Step.StartedAt)
 	charged := m.claim.Budgets.LaunchFailures
 	end, err := m.replaceProcess(ctx, "the daemon's stall backstop ended a turn whose agent stopped stepping", ordinaryEnd,
 		endStalled(ev.Bound, m.endState() == StateWorking))

@@ -74,12 +74,12 @@ func newHourRig(t *testing.T) *hourRig {
 	return newHourRigOn(t, testnats.URL(t))
 }
 
-func newHourRigOn(t *testing.T, uri string) *hourRig {
+func newHourRigOn(t *testing.T, uri string, options ...bus.ConnectOption) *hourRig {
 	t.Helper()
 	rig := &hourRig{t: t, uri: uri, ctx: testwait.Context(t), sessionClock: clocktest.New(time.Now())}
 	for i := range rig.listeners {
 		routeClock := heldToTheGiveUp(t)
-		harness := newListenerDeliveryHarnessAt(t, setupPublishTestClientOn(t, uri), rig.sessionClock.Now, []store.OpenOption{store.WithTimerClock(routeClock)})
+		harness := newListenerDeliveryHarnessAt(t, setupPublishTestClientOn(t, uri, options...), rig.sessionClock.Now, []store.OpenOption{store.WithTimerClock(routeClock)})
 		l := &hourListener{harness: harness, cfg: harness.config, sweep: newKeptRoleSweep()}
 		l.cfg.now = rig.now
 		l.route = harness.publishDeps(t)
@@ -1940,7 +1940,7 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		frames := startStandIn(t, rig.uri, holder)
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "lane-"+id.New())
 		item.SourceSession = "ses_hour_lane_sender"
-		rig.listeners[1].lane(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+		rig.listeners[1].lane(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 		waitForKeptRoleMessage(t, rig.client(), role, item.EventID)
 		rig.returnTo(holder, role, item.EventID, frames)
 	})
@@ -2212,7 +2212,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 		}
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+laned, "lane-"+id.New())
 		item.SourceSession = sender
-		rig.listeners[1].lane(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+		rig.listeners[1].lane(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 		waitForKeptRoleMessage(t, rig.client(), laned, item.EventID)
 		stored[laned] = rig.copyOf(laned, item.EventID)
 		stored[outbox] = rig.keep(outbox, outboxCopy(outbox, sender, "a Dispatch event routed to the role"))

@@ -17,7 +17,7 @@ const dispatchBrokerCADir = "/etc/dispatch/broker-ca"
 var configMapNameRule = regexp.MustCompile(`^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$`)
 
 type dispatchBroker struct {
-	url, proxyURL, caConfigMap string
+	url, proxyURL, caConfigMap, serviceAccount string
 }
 
 func resolveDispatchBroker(args *DispatchArgs) (dispatchBroker, error) {
@@ -32,6 +32,9 @@ func resolveDispatchBroker(args *DispatchArgs) (dispatchBroker, error) {
 	}
 	switch len(unset) {
 	case len(inputs):
+		if args.BrokerServiceAccount != nil {
+			return dispatchBroker{}, core.InputErrorf("brokerServiceAccount", "brokerServiceAccount requires brokerUrl, brokerProxyUrl and brokerCaConfigMap")
+		}
 		return dispatchBroker{}, nil
 	case 0:
 	default:
@@ -56,7 +59,14 @@ func resolveDispatchBroker(args *DispatchArgs) (dispatchBroker, error) {
 	if !configMapNameRule.MatchString(args.BrokerCaConfigMap) {
 		return dispatchBroker{}, core.InputErrorf("brokerCaConfigMap", "brokerCaConfigMap must be a ConfigMap's name: lowercase letters, digits, '-' and '.', at most 253 characters")
 	}
-	return dispatchBroker{url: args.BrokerUrl, proxyURL: args.BrokerProxyUrl, caConfigMap: args.BrokerCaConfigMap}, nil
+	var account string
+	if args.BrokerServiceAccount != nil {
+		account = strings.TrimSpace(*args.BrokerServiceAccount)
+		if account == "" {
+			return dispatchBroker{}, core.InputErrorf("brokerServiceAccount", "brokerServiceAccount must not be blank")
+		}
+	}
+	return dispatchBroker{url: args.BrokerUrl, proxyURL: args.BrokerProxyUrl, caConfigMap: args.BrokerCaConfigMap, serviceAccount: account}, nil
 }
 
 func (b dispatchBroker) pod() (corev1.EnvVarArray, corev1.VolumeMountArray, corev1.VolumeArray) {

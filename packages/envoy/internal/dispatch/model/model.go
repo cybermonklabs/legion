@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The OAuth scopes a credential can hold. ScopePerson is "this credential acts as its person",
@@ -150,6 +152,7 @@ type Credential struct {
 	Projects             []string
 	ResultsOnly          bool
 	CI                   *oauthwire.Run
+	DeploysOnly          bool
 	ServiceAccount       bool
 	ServiceAccountIssuer string
 }
@@ -162,7 +165,7 @@ func (c *Credential) Holds(scope string) bool {
 
 // IsPerson reports whether the credential is the person themselves: it holds the person scope
 // (ScopePerson) and is no person's pod's token (PersonPod), whose agent holds that scope but acts
-// for its person and is not that person, as the api's personPodRequest refuses it a person's own
+// for its person and is not that person, as the api's refusePersonPodDecision refuses it a person's own
 // decision. A browser's cookie, a personal token holding person and a person-scoped broker token
 // are; a pod's token, an agent's and a nil Credential are not. Every rule that asks whether a
 // write is a person's own, rather than one made for them, reads this.
@@ -210,12 +213,13 @@ type Actor struct {
 // the document rooms' lost-write notice (docs/lostedit.go), so an actor handed to the document
 // service must carry none. The store's writer compares recorded actors with == only to reuse one
 // encoding of a writer across the rows a write binds (graphstore.writerEncoder), and two equal
-// recorded actors encode alike. actorFrom drops it here, bearerSessionActor builds a session
-// actor without it, and actingPerson answers the person with its Act alone. The handlers that
-// record optionalActor's own actor for a browser caller (messages.go, message_delivery.go,
-// comment_delivery.go, issue_claim.go) keep the cookie's credential in memory and hand that actor
-// to no document write. A layer that needs the request's own credential reads it from
-// optionalActor (callerHoldsScope). Proven is a fact of the record and stays.
+// recorded actors encode alike. The api package's recordedActor drops it here, bearerSessionActor
+// builds a session actor without it, and actingPerson answers the person with its Act alone. The
+// handlers that record the caller gate's own actor for a browser caller (messages.go,
+// message_delivery.go, comment_delivery.go, issue_claim.go) keep the cookie's credential in memory
+// and hand that actor to no document write. A layer that needs the request's own credential reads
+// it from the caller the route's caller gate admitted (callerHoldsScope). Proven is a fact of the
+// record and stays.
 func (a Actor) Recorded() Actor {
 	a.Credential = nil
 	a.Viewer = nil
@@ -1995,11 +1999,12 @@ type CheckStateChangedEventPayload struct {
 	Roles           []string `json:"roles"`
 	Results         []string `json:"results"`
 	CICase          string   `json:"ci_case" enum:",success,failure,timed_out,action_required,startup_failure,stale,neutral,skipped,cancelled,job_recorded,not_completed,absent,no_head,github_unreadable,read_failed,not_started,ambiguous"`
+	FailedCIRunIDs  []int64  `json:"failed_ci_run_ids,omitempty"`
 	Serial          int64    `json:"serial"`
 	Quiet           bool     `json:"quiet,omitempty"`
 }
 
-// MarshalJSON writes each list a writer left nil as [], never null: every reader of the event
+// MarshalJSON writes each required list a writer left nil as [], never null: every reader of the event
 // reads its lists as arrays, and @legion/contracts' schema refuses null for any of them.
 func (payload CheckStateChangedEventPayload) MarshalJSON() ([]byte, error) {
 	type encoded CheckStateChangedEventPayload
@@ -3135,6 +3140,30 @@ func DeliveryTaken(state string) bool {
 // events_person_words_destinations, 20261125131000): a change of this list is a new index too.
 const PersonWordsEventTypesSQL = "('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')"
 
+// DispatchFormSessionSQL is the SQL expression of the session that subject, a SQL expression of a
+// subject, names as Dispatch's form of a session's copy (native.DispatchAgentSubject): the session
+// of a subject native.ParseDispatchAgentSubject accepts, and null for every other subject. Each
+// query that reads a session from a recorded subject reads this one definition; deliveryaudit's
+// comments.sql, a script psql runs, holds its text for d.subject.
+func DispatchFormSessionSQL(subject string) string {
+	session := `substring(` + subject + ` from '^` + regexp.QuoteMeta(native.DispatchAgentPrefix) +
+		`(?:` + regexp.QuoteMeta(contracts.NoProject) + `|` + unanchored(contracts.ProjectKeyPattern) + `)\.(` + native.SessionIDShape + `)$')`
+	return `(case when octet_length(` + session + `) <= ` + strconv.Itoa(native.NativeSessionIDMaxBytes) + ` then ` + session + ` end)`
+}
+
+// SessionOfTopicSQL is the SQL expression of the session that topic, a SQL expression of a
+// recorded topic, names on either form of a session's copy: what follows contracts.AgentTopicPrefix
+// on a session's own topic, the session of Dispatch's form (DispatchFormSessionSQL), and null for
+// every other topic.
+func SessionOfTopicSQL(topic string) string {
+	return `(case when ` + topic + ` like '` + contracts.AgentTopicPrefix + `%' then substr(` + topic + `, ` +
+		strconv.Itoa(len(contracts.AgentTopicPrefix)+1) + `) else ` + DispatchFormSessionSQL(topic) + ` end)`
+}
+
+func unanchored(pattern string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(pattern, "^"), "$")
+}
+
 // MentionSweepWindow is how far back the delivery sweep resumes an owed mention attempt
 // (OwedMentionAttemptSQL): the window in which a repeat of a send is still recognised as a
 // duplicate (contracts.DeliveryDuplicateWindow), so a resend of one that did land is dropped
@@ -3304,10 +3333,12 @@ func MentionLiveSQL(row string) string {
 // family, the notifications.dispatch. subjects of its issue, document or project, which reach
 // every session that follows them. OwedAnySession is the session an event whose recipient read
 // failed may still owe a copy, unnamed because the read that would name it did not answer. Every
-// other word is a subject: notifications.agent.<session>, a send to that session, or a role's own
-// topic (contracts.RoleTopicPrefix), a role route not reached yet, whatever session holds the role
-// - the holder is read when a copy asks (MentionCopyRolesSQL), as the outbox reads it again at
-// each batch, so a holder that changed between the record and the copy is the one asked about.
+// other word is a subject: notifications.agent.<session>, a send to that session, whichever form
+// the copy goes on - a copy on Dispatch's form, notifications.dispatch.agent.<project>.<session>,
+// is owed as notifications.agent.<session> - or a role's own topic (contracts.RoleTopicPrefix), a
+// role route not reached yet, whatever session holds the role - the holder is read when a copy
+// asks (MentionCopyRolesSQL), as the outbox reads it again at each batch, so a holder that changed
+// between the record and the copy is the one asked about.
 const (
 	OwedTopicFamily = "topic-family"
 	OwedAnySession  = "any-session"

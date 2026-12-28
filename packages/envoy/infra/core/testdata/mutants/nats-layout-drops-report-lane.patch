@@ -1,0 +1,18 @@
+# nats-layout-drops-report-lane: the crossing of the legion lanes leaves out each project's report subject, so a listener's receipt or dead letter on notifications.legion.<project>.reports reaches no stream at either step.
+# package: ./infra/core/
+# must fail: TestEveryClosedListFamilyAndLegionLaneStillLands
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-host
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener-host
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-host
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-listener
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -515,7 +515,6 @@
+ 				contracts.LegionStateSubject("*"),
+ 				listenerwire.LegionHandoffSubject("*", ">"),
+ 				contracts.LegionNoticeTopicPrefix+"*"+contracts.ControllerNoticeSuffix,
+-				bus.LegionReportSubject("*"),
+ 				contracts.LegionWorkerSubject("*"),
+ 			)
+ 		default:

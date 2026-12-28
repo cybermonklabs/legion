@@ -2,16 +2,16 @@ import { beforeAll, describe, expect, test } from "bun:test"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { codexSessionRecordFile, sharedCodexRecordFile } from "../src/codex/codex-session-record"
-import { noProcFixture } from "./codex-no-proc-fixture"
+import { noProcFixture, UNANSWERED_PS } from "./codex-no-proc-fixture"
 
-const { root, standInPs, runCodexHook } = noProcFixture()
+const { root, standInPs, runTimedPsHook } = noProcFixture()
 
 const startOnly = join(root, "ps-start-only")
 
 beforeAll(() => {
   standInPs(
     "ps-start-only",
-    'case "$2" in lstart=) echo "Sat Nov 21 22:00:00 2026" ;; *) exec sleep 60 ;; esac',
+    `case "$2" in lstart=) echo "Sat Nov 21 22:00:00 2026" ;; args=) ${UNANSWERED_PS} ;; esac`,
   )
 })
 
@@ -19,11 +19,11 @@ describe("the SessionStart hook with no /proc and a ps that answers the start bu
   test("records nothing and says why", async () => {
     const data = join(root, "args-unread-start")
     const session = "s-args-unread-start"
-    const { exitCode, stderr } = await runCodexHook(
-      "session-start",
+    const { exitCode, stderr } = await runTimedPsHook(
       { cwd: root, session_id: session, source: "startup", transcript_path: join(root, "t.jsonl") },
       startOnly,
       data,
+      "args",
     )
     expect(exitCode).toBe(0)
     expect(stderr).toMatch(

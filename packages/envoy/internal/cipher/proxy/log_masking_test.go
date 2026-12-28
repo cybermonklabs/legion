@@ -417,11 +417,13 @@ func noLineABoundServicesBytesReachHoldsAValueOrPlaceholder(t *testing.T) {
 			t.Fatalf("build the request for %s: %v", path, err)
 		}
 		request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
-		if answer, err := boundClient.Do(request); err == nil {
-			body, _ := io.ReadAll(answer.Body)
-			answer.Body.Close()
-			answered[path] = string(body)
+		answer, err := boundClient.Do(request)
+		if err != nil {
+			t.Fatalf("the request for %s through the bound proxy: %v (standard logger: %q)", path, err, stdlog.String())
 		}
+		body, _ := io.ReadAll(answer.Body)
+		answer.Body.Close()
+		answered[path] = string(body)
 		if !endsInBytes[path] {
 			continue
 		}

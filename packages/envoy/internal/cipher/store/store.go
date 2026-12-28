@@ -259,7 +259,6 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 	}); err != nil {
 		return err
 	}
-	checkedConcurrent := false
 	for pos := 0; ; {
 		if err := run.BeforeStep("the transaction that applies the migrations not recorded in", versionTable); err != nil {
 			return err
@@ -280,17 +279,6 @@ func (s *Store) migrateWith(ctx context.Context, fsys fs.FS, texts pgmigrate.Ear
 			applied := make(map[int]bool, len(recorded))
 			for _, row := range recorded {
 				applied[row.Version] = true
-			}
-			if hasConcurrent && !checkedConcurrent {
-				for _, migration := range migrations {
-					if migration.NonTransactional && !applied[migration.Version] {
-						if _, err := pgmigrate.Load(fsys, "migrations"); err != nil {
-							return fmt.Errorf("migrations refused, none applied: %w", err)
-						}
-						break
-					}
-				}
-				checkedConcurrent = true
 			}
 			for pos < len(migrations) {
 				migration := migrations[pos]

@@ -33,7 +33,7 @@ func TestAVersionInsertRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 	seen := storetest.RecordStatementTimeouts(t, database, "artifact_versions", "insert or update or delete")
 
 	tx := storetest.BoundedTransaction(t, database, boundsCallersTimeout)
-	_, insert, err := versionInsert(artifactID, "# Second\n", []model.Actor{storedOrderBob}, 2, time.Now(), false, nil, 0, RenderStamp{}, pmdoc.SchemaVersion())
+	_, insert, err := versionInsert(artifactID, "# Second\n", []model.Actor{storedOrderBob}, 2, time.Now(), false, nil, 0, RenderStamp{}, pmdoc.SchemaVersion(), nil)
 	if err != nil {
 		t.Fatalf("build the version's insert: %v", err)
 	}
