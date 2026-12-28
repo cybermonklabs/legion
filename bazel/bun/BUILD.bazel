@@ -67,7 +67,10 @@ tool_harness_test(
     name = "proof_sdk_offline_bad_archive_test",
     size = "small",
     src = "proof-sdk-offline.test.sh",
-    data = ["proof-sdk-offline.sh"],
+    data = [
+        "ci-fault-proxy.py",
+        "proof-sdk-offline.sh",
+    ],
     tags = ["block-network"],
     tools = [
         "tar",
