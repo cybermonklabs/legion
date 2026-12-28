@@ -208,7 +208,9 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 	left, leftAll, err := r.leftBefore(recording)
 	if err != nil {
 		cancel()
-		r.mark.unmark()
+		if newMark {
+			r.mark.unmark()
+		}
 		return api.ProjectReleaseResponse{}, false, err
 	}
 	release, stop, err := r.store.StartProjectRelease(recording, r.dispatchProject, r.now, bound)
