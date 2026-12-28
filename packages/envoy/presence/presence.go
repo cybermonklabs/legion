@@ -2,6 +2,7 @@ package presence
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -30,6 +31,24 @@ func Write(ctx context.Context, conn *nats.Conn, sid string, record native.Prese
 		return 0, writeFailure(op, err)
 	}
 	return revision, nil
+}
+
+// End removes the presence of one process of a session, on no condition: a process has a key of its own,
+// and its clientInstanceID never comes back. It refuses an empty one, since every process of the session
+// without an id has the same key.
+func End(ctx context.Context, conn *nats.Conn, sid, clientInstanceID string) error {
+	op := "end a presence of " + sid
+	if clientInstanceID == "" {
+		return &Refused{Op: op, Err: errors.New("the process has no client instance id, so its key is not its own")}
+	}
+	subject, err := native.PresenceKeySubject(sid, clientInstanceID)
+	if err != nil {
+		return &Refused{Op: op, Err: err}
+	}
+	if err := kvpublish.Remove(ctx, conn, subject); err != nil {
+		return writeFailure(op, err)
+	}
+	return nil
 }
 
 type SessionPresence struct {

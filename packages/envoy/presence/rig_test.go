@@ -43,18 +43,33 @@ type rig struct {
 
 func startRig(t *testing.T, users ...testnats.StaticUser) *rig {
 	t.Helper()
+	purgeable := bucketStream()
+	purgeable.AllowRollup = true
+	return startRigOn(t, purgeable, users...)
+}
+
+func startRigOn(t *testing.T, bucket natsgo.StreamConfig, users ...testnats.StaticUser) *rig {
+	t.Helper()
 	_, adminKey := testnats.User(t)
 	admin := testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}}
 	authorization := strings.TrimPrefix(testnats.GrantedUsersConfig(append([]testnats.StaticUser{admin}, users...)...), "jetstream {}\n")
 	cluster := testnats.StartClusterConfig(t, 3, authorization+fmt.Sprintf("no_auth_user: %q\n", adminKey))
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
-	cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: native.PresenceBucket, Replicas: 3})
+	cluster.CreateStream(t, bucket)
+	cluster.AwaitBucket(t, native.PresenceBucket)
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
 	require.NoError(t, err)
 	kv, err := js.KeyValue(testnats.Context(t), native.PresenceBucket)
 	require.NoError(t, err)
 	return &rig{cluster: cluster, conn: conn, js: js, kv: kv}
+}
+
+func bucketStream() natsgo.StreamConfig {
+	return natsgo.StreamConfig{
+		Name: presenceStream, Subjects: []string{"$KV." + native.PresenceBucket + ".>"}, Storage: natsgo.FileStorage, Replicas: 3,
+		MaxMsgsPerSubject: 1, MaxAge: time.Hour, Discard: natsgo.DiscardNew, DenyDelete: true, AllowDirect: true,
+	}
 }
 
 func (r *rig) settle(t *testing.T) {
@@ -210,15 +225,15 @@ func (r *rig) connect(t *testing.T, seed string) (jetstream.JetStream, <-chan er
 	return js, errs
 }
 
-func connectSeed(t *testing.T, url, seed string) (*natsgo.Conn, <-chan error) {
+func connectSeed(t *testing.T, url, seed string, options ...natsgo.Option) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 16)
-	conn, err := testnats.AwaitConnectSeed(t, url, seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+	conn, err := testnats.AwaitConnectSeed(t, url, seed, append(options, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
 		select {
 		case errs <- err:
 		default:
 		}
-	}))
+	}))...)
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	return conn, errs
