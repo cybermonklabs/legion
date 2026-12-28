@@ -178,6 +178,7 @@ _TEST_MEMBERSHIP = {
         "builtin_ranker",
         "architecture_notes",
         "board_telemetry",
+        "cut_bounds",
         "dispatch_cli",
         "either_ranker",
         "issue_list_filters",
@@ -192,8 +193,14 @@ _TEST_MEMBERSHIP = {
         "norace",
         "norace_counted",
         "pg_stat",
+        "reads_rest_on",
+        "references_access",
+        "references_access_backlinks",
+        "references_access_hidden_nodes",
+        "references_access_reserved",
         "snapshot_grants",
         "source_guards",
+        "unreadable_rows",
     ]
 }
 
@@ -222,6 +229,7 @@ go_test(
             _TEST_MEMBERSHIP["architecture_notes"] +
             _TEST_MEMBERSHIP["append_cost"] +
             _TEST_MEMBERSHIP["board_telemetry"] +
+            _TEST_MEMBERSHIP["cut_bounds"] +
             _TEST_MEMBERSHIP["builtin_ranker"] +
             _TEST_MEMBERSHIP["builtin_hidden_rows"] +
             _TEST_MEMBERSHIP["issue_list_gathering"] +
@@ -232,7 +240,13 @@ go_test(
             _TEST_MEMBERSHIP["issue_list_filters"] +
             _TEST_MEMBERSHIP["issue_list_key_sets"] +
             _TEST_MEMBERSHIP["issue_list_scale"] +
-            _TEST_MEMBERSHIP["issue_list_stream"],
+            _TEST_MEMBERSHIP["issue_list_stream"] +
+            _TEST_MEMBERSHIP["reads_rest_on"] +
+            _TEST_MEMBERSHIP["references_access"] +
+            _TEST_MEMBERSHIP["references_access_backlinks"] +
+            _TEST_MEMBERSHIP["references_access_hidden_nodes"] +
+            _TEST_MEMBERSHIP["references_access_reserved"] +
+            _TEST_MEMBERSHIP["unreadable_rows"],
         ),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
@@ -298,7 +312,7 @@ go_test(
     env = _API_ENV,  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 48,  # keep
+    shards = 47,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "bun",
@@ -390,6 +404,7 @@ go_test(
         "//packages/envoy/internal/dispatch/embed/embedtest",
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/eventidtest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/files/filestest",
@@ -403,6 +418,7 @@ go_test(
         "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/graphcensus",
+        "//packages/envoy/internal/dispatch/graphcensus/censustest",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
@@ -552,6 +568,50 @@ go_test_part(
     services = ["postgres"],
     shared = True,
     tags = _API_PART_TAGS,
+)
+
+# keep
+[
+    go_test_part(
+        name = "api_" + group + "_test",
+        size = "small",
+        timeout = "short",
+        of = "api_test",
+        args = [
+            "-test.run",
+            anchored(_TEST_MEMBERSHIP[group]),
+        ],
+        check = "//packages/envoy/scripts:database_skips_check",  # keep
+        deadline = 60,
+        services = ["postgres"],
+        shared = True,
+        tags = _API_PART_TAGS,
+    )
+    for group in [
+        "reads_rest_on",
+        "references_access",
+        "references_access_backlinks",
+        "references_access_hidden_nodes",
+        "references_access_reserved",
+        "unreadable_rows",
+    ]
+]
+
+# keep
+go_test_part(
+    name = "api_cut_bounds_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["cut_bounds"]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_cut_bounds_test.tsv",
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 300,
+    shared = True,
+    tags = ["resources:memory:1400"],
 )
 
 # keep
