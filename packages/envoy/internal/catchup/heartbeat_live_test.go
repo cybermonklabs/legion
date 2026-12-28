@@ -43,11 +43,12 @@ func TestEachHeartbeatGetsTheAnswerOfTheContract(t *testing.T) {
 	h.store.AwaitReplicated(t, presenceStream)
 	require.Equal(t, "Another title", stored("a1").Title)
 
-	require.Equal(t, native.HeartbeatPresenceEnded, session.ask(t, native.HeartbeatRequest{End: "a1"}).Presence)
-	require.Equal(t, native.HeartbeatPresenceEnded, session.ask(t, native.HeartbeatRequest{End: "never"}).Presence)
+	for _, instance := range []string{"a1", "a1", "never"} {
+		require.Equal(t, native.HeartbeatPresenceEnded, session.ask(t, native.HeartbeatRequest{End: instance}).Presence)
+	}
 	require.ElementsMatch(t, []string{"", "a2"}, h.instances(t, sessionA))
 	r.awaitOutcomes(t, "stands", 4)
-	r.awaitOutcomes(t, "ended", 2)
+	r.awaitOutcomes(t, "ended", 3)
 
 	own, err := native.EncodePresence(presenceOf(sessionA, "a3"))
 	require.NoError(t, err)

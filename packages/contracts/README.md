@@ -143,6 +143,8 @@ Their Go twins are in `listenerwire/native/heartbeat.go`, and `scripts/gen-go.ts
 The answer arrives at `sessionServiceReplyPrefix` of the calling session and context, with `.` and the `request_id` behind it.
 A request carries a `request_id`, new for each try, and exactly one of `presence` and `end`, the `client_instance_id` of a process that ends.
 A process without that id sends no `end`: its presence has the key of every other process without one, so an `end` could remove the presence of the next.
+A heartbeat and the `end` after it can be written in either order.
+So a process that ends while a heartbeat has no answer yet sends `end` at once, and once more after that answer, within its bound for the end.
 An answer says that the presence `stands` as it was sent or is `ended`, or it carries a `refusal`; no answer counts as `unavailable`.
 `unavailable` means that the write is not confirmed, and it may be stored all the same: the session asks again after `retry_after_ms`.
 A session counts a heartbeat without an answer as lost after `HEARTBEAT_ANSWER_WAIT_MS`.

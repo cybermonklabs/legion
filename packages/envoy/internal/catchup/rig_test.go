@@ -141,6 +141,7 @@ func (h *hub) instances(t *testing.T, sid sessionID) []string {
 type waits struct {
 	*clocktest.Fake
 	limits atomic.Pointer[clock.Timeouts]
+	waves  atomic.Pointer[chan func()]
 
 	mu   sync.Mutex
 	open map[*wait]time.Time
@@ -158,6 +159,21 @@ func (w *waits) NewTimer(d time.Duration) clock.Timer {
 	defer w.mu.Unlock()
 	w.open[begun] = due
 	return begun
+}
+
+// AfterFunc ends a wave of writes in real time, or hands its end to the test that holds the waves.
+func (w *waits) AfterFunc(d time.Duration, end func()) clock.Timer {
+	if held := w.waves.Load(); held != nil {
+		*held <- end
+		return w.Fake.NewTimer(d)
+	}
+	return clock.Real().AfterFunc(d, end)
+}
+
+func (w *waits) holdWaves() <-chan func() {
+	held := make(chan func(), writesAtOnce)
+	w.waves.Store(&held)
+	return held
 }
 
 func (w *waits) limitBy(c clock.Timeouts) { w.limits.Store(&c) }
@@ -312,6 +328,23 @@ func (r *replica) metric(t *testing.T, series string) float64 {
 	value, err := strconv.ParseFloat(found[1], 64)
 	require.NoError(t, err)
 	return value
+}
+
+func (r *replica) awaitUnderWay(t *testing.T, writes int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d writes to be under way", writes), func() (float64, bool) {
+		under := r.metric(t, "envoy_catchup_writes_under_way")
+		return under, under == float64(writes)
+	})
+}
+
+func requireAllStand(t *testing.T, answers []<-chan asked) {
+	t.Helper()
+	for _, answered := range answers {
+		got := testwait.Receive(t, "the answer of a heartbeat", answered)
+		require.NoError(t, got.err)
+		require.Equal(t, native.HeartbeatPresenceStands, got.answer.Presence)
+	}
 }
 
 func (r *replica) awaitLine(t *testing.T, what, event, detail string) {

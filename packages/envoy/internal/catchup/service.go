@@ -53,6 +53,7 @@ type Service struct {
 
 	inside chan struct{}
 	places chan struct{}
+	wave   chan struct{}
 
 	mu           sync.Mutex
 	first        *logins

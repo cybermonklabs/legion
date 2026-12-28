@@ -45,6 +45,7 @@ type logins struct {
 	heartbeats *nats.Subscription
 	changed    chan nats.Status
 	underWay   sync.WaitGroup
+	leaving    chan struct{}
 	dropped    int
 }
 
@@ -106,7 +107,7 @@ func unlessEnded(ctx context.Context, signIn func() (*logins, error)) (*logins, 
 func renewBefore() time.Duration { return renewLatest + rand.N(renewEarliest-renewLatest+1) }
 
 func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
-	p := &logins{renewBefore: renewBefore()}
+	p := &logins{renewBefore: renewBefore(), leaving: make(chan struct{})}
 	defer func() {
 		if err != nil {
 			p.close()
@@ -292,6 +293,7 @@ func (s *Service) renew(ctx context.Context, old *logins) error {
 
 func (s *Service) leave(ctx context.Context, p *logins) error {
 	defer p.close()
+	close(p.leaving)
 	p.answer.RemoveStatusListener(p.changed)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), StopLimit)
 	defer cancel()

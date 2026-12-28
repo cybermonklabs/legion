@@ -38,10 +38,12 @@ func tokenThatEnds(at time.Time) string {
 	return part(`{"alg":"none"}`) + "." + part(fmt.Sprintf(`{"sub":"catchup","exp":%d}`, at.Unix())) + ".x"
 }
 
+func (r *replica) closed() int { return strings.Count(r.logs.String(), "envoy nats connection closed") }
+
 func (r *replica) awaitClosed(t *testing.T, connections int) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the replica to have closed %d connections", connections), func() (int, bool) {
-		closed := strings.Count(r.logs.String(), "envoy nats connection closed")
+		closed := r.closed()
 		return closed, closed == connections
 	})
 }
@@ -236,16 +238,53 @@ func TestARenewalEndsWhatTheOldLoginsTookBeforeItClosesThem(t *testing.T) {
 			for _, write := range writes {
 				confirm(t, write)
 			}
-			for _, beat := range answered {
-				got := testwait.Receive(t, "the answer of a heartbeat that was taken before the old login left", beat)
-				require.NoError(t, got.err)
-				require.Equal(t, native.HeartbeatPresenceStands, got.answer.Presence)
-			}
+			requireAllStand(t, answered)
 			r.awaitClosed(t, 2)
 			require.Empty(t, r.logs.Lines("closed a login with heartbeats unanswered"))
 			s.requireStands(t, session, 5)
 		})
 	}
+}
+
+func TestAnOldLoginThatLeavesSendsTheWritesThatWaitForTheirWave(t *testing.T) {
+	t.Parallel()
+	s := startHeldStore(t)
+	r := runReplicaOn(t, s.url, clocktest.New(time.Now()))
+	r.awaitReady(t, http.StatusOK)
+	r.awaitAtRest(t)
+	session := signIn(t, s.url, sessionA)
+	r.step(t, r.untilRenewal())
+	r.awaitOverlap(t)
+
+	waves := r.waits.holdWaves()
+	const heartbeats = 32
+	var answered []<-chan asked
+	for i := range heartbeats {
+		answered = append(answered, session.begin(t, fmt.Sprint(i)))
+	}
+	r.awaitUnderWay(t, heartbeats)
+	leave := testwait.Receive(t, "the wave to be set", waves)
+	require.Empty(t, s.writes, "a write left before its wave")
+
+	confirmed := 0
+	confirmSent := func() int {
+		for ; len(s.writes) > 0; confirmed++ {
+			confirm(t, <-s.writes)
+		}
+		return confirmed
+	}
+	r.advance(t, overlap)
+	testwait.Until(t, "the old logins to close", func() (int, bool) {
+		confirmSent()
+		return r.closed(), r.closed() == 2
+	})
+	require.Empty(t, r.logs.Lines("closed a login with heartbeats unanswered"))
+	require.Positive(t, confirmed, "the old login sent nothing before it left")
+	require.Less(t, confirmed, heartbeats, "the new login did not wait for the wave")
+
+	leave()
+	testwait.Until(t, "the new login's writes", func() (int, bool) { return confirmSent(), confirmed == heartbeats })
+	requireAllStand(t, answered)
 }
 
 func TestARenewalWaitsForATokenThatOutlastsTheLogin(t *testing.T) {

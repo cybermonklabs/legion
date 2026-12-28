@@ -18,6 +18,7 @@ import (
 const (
 	writesAtOnce = 1024
 	placeTimeout = time.Second
+	waveEvery    = 50 * time.Millisecond
 
 	retryAfterMin = time.Second
 	retryAfterMax = 5 * time.Second
@@ -59,6 +60,10 @@ func (s *Service) serve(p *logins, msg *nats.Msg) (outcome string) {
 		return outcomeNoPlace
 	}
 	defer func() { <-s.places }()
+	select {
+	case <-s.nextWave():
+	case <-p.leaving:
+	}
 	answer := native.HeartbeatAnswer{RequestID: request.RequestID, Presence: native.HeartbeatPresenceStands}
 	if request.Presence == nil {
 		answer.Presence = native.HeartbeatPresenceEnded
@@ -84,6 +89,22 @@ func (s *Service) takePlace() bool {
 	case <-timer.C():
 		return false
 	}
+}
+
+func (s *Service) nextWave() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.wave == nil {
+		wave := make(chan struct{})
+		s.wave = wave
+		s.clock.AfterFunc(waveEvery, func() {
+			s.mu.Lock()
+			s.wave = nil
+			s.mu.Unlock()
+			close(wave)
+		})
+	}
+	return s.wave
 }
 
 func (s *Service) write(p *logins, sid string, request native.HeartbeatRequest) error {

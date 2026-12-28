@@ -55,7 +55,11 @@ If none gets in before the end, the hub cuts the old login and it signs in again
 3. A request of the wrong form is refused with `bad_request`. Without a valid `request_id`, or with a context that is none, it gets no answer. It is counted and logged all the same.
 4. The write has 3 seconds. Only a confirmed one is answered `stands` or `ended`. Every other one is `unavailable`, since it may be stored all the same.
 
-At most 1,024 writes are under way at one time.
+The writes that come within 50 milliseconds go out together.
+A replicated store syncs its disk for every entry of its log, and its leader puts writes that come together into few entries.
+At 870 heartbeats a second, each disk had 360 to 660 syncs a second for writes that went out one by one, about as many as a slower disk can do, and has 93 this way.
+
+At most 1,024 writes are under way at one time, with those that wait for their 50 milliseconds.
 A request above that waits up to 1 second for a place and is then `unavailable`.
 Each `unavailable` names a wait between 1 and 5 seconds, drawn at random, so that a burst does not come back as one.
 
@@ -88,6 +92,10 @@ A connection that hangs is lost after 10 to 15 seconds: the replica sends a ping
 A write that the connection does not take ends after 5 seconds, so that it holds back no ping for longer.
 Where the connection takes no more bytes at all, two pings can each wait those 5 seconds, and it is lost after about 25.
 A server that stands still for up to 10 seconds keeps the connection, and the heartbeats that it held are answered afterwards. That is no break.
+
+Where the server does not see that a connection died, it goes on giving that replica its share of the heartbeats, and those get no answer.
+So the hub has to drop such a client within 170 seconds, or a session at work can look gone: a presence is old after 300, and 90 between two heartbeats, 10 for an answer and 30 for the longest pause come off.
+It drops one that has answered no ping for 40 to 80 seconds (`ping_interval: "20s"` and `ping_max: 2`, which it renders with the auth service). NATS's default takes up to 8 minutes.
 
 So the record also stops under load: a heartbeat that finds no place, or that the NATS client drops, reaches the store as little as one whose write fails.
 The log line `catch-up does not write its own record` names which of them it was, and the metrics count them apart.

@@ -101,6 +101,53 @@ func (c *client) begin(t *testing.T, instance string) <-chan asked {
 	return answered
 }
 
+func TestHeartbeatsThatComeTogetherAreWrittenTogether(t *testing.T) {
+	t.Parallel()
+	s := startHeldStore(t)
+	r := startAttending(t, s.url)
+	session := signIn(t, s.url, sessionA)
+	waves := r.waits.holdWaves()
+	var answers []<-chan asked
+	var writes []*natsgo.Msg
+	for wave, instances := range [][]string{{"a1", "a2", "a3"}, {"b1", "b2"}} {
+		for _, instance := range instances {
+			answers = append(answers, session.begin(t, instance))
+		}
+		r.awaitUnderWay(t, len(answers))
+		leave := testwait.Receive(t, fmt.Sprintf("wave %d to be set", wave), waves)
+		if wave == 0 {
+			r.advance(t, storeTimeout)
+		}
+		require.Empty(t, s.writes, "a write left before its wave")
+		leave()
+		for range instances {
+			writes = append(writes, testwait.Receive(t, "a write of a wave, with every write before it unconfirmed", s.writes))
+		}
+		require.Empty(t, waves, "the heartbeats of one wave set more than one")
+	}
+	for _, write := range writes {
+		confirm(t, write)
+	}
+	requireAllStand(t, answers)
+}
+
+func TestAStopSendsTheWritesThatWaitForTheirWave(t *testing.T) {
+	t.Parallel()
+	s := startHeldStore(t)
+	r := startReplica(t, s.url)
+	session := signIn(t, s.url, sessionA)
+	r.waits.holdWaves()
+	answers := []<-chan asked{session.begin(t, "a1"), session.begin(t, "a2")}
+	r.awaitUnderWay(t, len(answers))
+	require.Empty(t, s.writes)
+	r.end()
+	for range answers {
+		confirm(t, testwait.Receive(t, "a write that waited for its wave when the stop came", s.writes))
+	}
+	requireAllStand(t, answers)
+	require.NoError(t, r.stop(t))
+}
+
 func TestAHeartbeatThatFindsNoPlaceIsUnavailable(t *testing.T) {
 	t.Parallel()
 	s := startHeldStore(t)
@@ -110,6 +157,8 @@ func TestAHeartbeatThatFindsNoPlaceIsUnavailable(t *testing.T) {
 	var writes []*natsgo.Msg
 	for i := range writesAtOnce {
 		under = append(under, session.begin(t, fmt.Sprint(i)))
+	}
+	for range writesAtOnce {
 		writes = append(writes, testwait.Receive(t, "a write to reach the store", s.writes))
 	}
 	require.EqualValues(t, writesAtOnce, r.metric(t, "envoy_catchup_writes_under_way"))
