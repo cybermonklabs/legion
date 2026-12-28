@@ -83,6 +83,9 @@ func TestTheServerRetriesOnlyTheLostAnswerAfterTheReceiptClaimLeaseLapses(t *tes
 		line := outageLeaseLog(claimant, "receipt remains unread", cut.id)
 		return line, line != ""
 	})
+	if !strings.Contains(line, "unexpected EOF") {
+		t.Fatalf("the first repair did not report the truncated response: %s", line)
+	}
 	r.phase("boot 2 lost the answer: " + strings.TrimSpace(line))
 	claimant.Terminate(t)
 	claimant.WaitExit(t, "SIGTERM")
@@ -98,11 +101,14 @@ func TestTheServerRetriesOnlyTheLostAnswerAfterTheReceiptClaimLeaseLapses(t *tes
 	age(29)
 	before := len(r.leaseScans(peer, gap))
 	r.awaitLeaseScan(peer, gap, before, "scanned=0 ", "finished=false")
+	// The first scan may belong to a pass that checked expiry before the update.
+	// This process runs its passes serially, so the next pass checks the aged row.
+	r.awaitLeaseScan(peer, gap, len(r.leaseScans(peer, gap)), "scanned=0 ", "finished=false")
 	r.requireLossReady(gap.first, gap.last)
 	r.requireReceiptLease(cutReceipt, false)
 	r.requireReceiptLease(gap.lost[1], true)
 	r.requireReads([]outageObject{cut, other}, []outageObject{control, retained})
-	r.phase("after an empty scan at 29 minutes, the range is ready, the first lease is live, and each missed object has one GitHub read")
+	r.phase("after two empty scans at 29 minutes, the range is ready, the first lease is live, and each missed object has one GitHub read")
 
 	before = len(r.leaseScans(peer, gap))
 	age(31)
@@ -114,15 +120,17 @@ func TestTheServerRetriesOnlyTheLostAnswerAfterTheReceiptClaimLeaseLapses(t *tes
 	if !maps.Equal(reads, want) {
 		t.Fatalf("after the claim lapses the GitHub request log has %v, want %v; peer scans: %v", reads, want, r.leaseScans(peer, gap))
 	}
+	line = r.awaitLeaseScan(peer, gap, before, "finished=true")
 	r.awaitRow(cut, true)
 	r.requireSettled(gap.lost, outageObject{})
 	r.requireReceiptLease(cutReceipt, true)
-	line = r.awaitLeaseScan(peer, gap, before, "finished=true")
 	var phase string
 	var finishes, unpaid, live int
-	if err := r.database.Pool.QueryRow(testwait.Context(t), `select phase, count(a.range_id), coalesce(sum(a.unpaid),0), coalesce(sum(a.live),0)
-		from ci_loss_recovery l left join outage_test.loss_finishes a on a.range_id=l.id
-		where l.stream_epoch=$1 and l.first_seq=$2 and l.last_seq=$3 group by l.id`, cutReceipt.RawEpoch, int64(gap.first), int64(gap.last)).
+	if err := r.database.Pool.QueryRow(testwait.Context(t), `select phase,
+			(select count(*) from outage_test.loss_finishes where range_id=l.id),
+			(select coalesce(sum(unpaid),0) from outage_test.loss_finishes),
+			(select coalesce(sum(live),0) from outage_test.loss_finishes)
+		from ci_loss_recovery l where l.stream_epoch=$1 and l.first_seq=$2 and l.last_seq=$3`, cutReceipt.RawEpoch, int64(gap.first), int64(gap.last)).
 		Scan(&phase, &finishes, &unpaid, &live); err != nil || phase != "finished" || finishes != 1 || unpaid != 0 || live != 0 {
 		t.Fatalf("the range is %q, with %d finish transitions, %d unpaid receipts and %d live leases at those transitions (%v); want finished once after both answers and lease ends", phase, finishes, unpaid, live, err)
 	}
