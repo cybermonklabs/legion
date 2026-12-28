@@ -273,14 +273,16 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			s.kept(result, kept)
 			return
 		}
-		if errors.Is(err, bus.ErrTooLarge) {
-			s.record.charge.keepFailed(err)
+		s.record.charge.keepFailed(err)
+		switch {
+		case errors.Is(err, bus.ErrTooLarge):
 			s.refused(err)
 			return
-		}
-		if notSent(err) || keepUnanswered(err) || errors.Is(err, errStoredCopyUnread) {
-			s.record.charge.keepFailed(err)
+		case notSent(err), keepUnanswered(err), errors.Is(err, errStoredCopyUnread):
 			s.keepNotSent(err)
+			return
+		case mayHaveStored(err), earlierAttemptInProcess(err):
+			s.maybeStored(err)
 			return
 		}
 	}

@@ -989,6 +989,34 @@ func TestSenderLimitCost(t *testing.T) {
 		rig.requireCount(t, sender, false)
 	})
 
+	t.Run("role message whose keep may be stored (503) costs one, and its repeat under the same key nothing", func(t *testing.T) {
+		rig.limit(4, 2)
+		const sender, role = "ses_cost_keep_unanswered", "cost-keep-unanswered"
+		original := rig.deps.delivery
+		t.Cleanup(func() { rig.deps.delivery = original })
+		delivery := *original
+		sends := 0
+		delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+			sends++
+			ack, err := original.keepPublish(ctx, subject, item, msgID, keep)
+			if sends == 1 && err == nil {
+				return bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged, natsgo.ErrTimeout)
+			}
+			return ack, err
+		}
+		rig.deps.delivery = &delivery
+		fields := map[string]any{"idempotency_key": id.New()}
+		unanswered := rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, fields)
+		unanswered.requireStatus(t, "the message whose keep went unanswered", http.StatusServiceUnavailable)
+		unanswered.requireOutcome(t, "the message whose keep went unanswered", outcomeBusUnavailable)
+		unanswered.requireNamed(t, "the message whose keep went unanswered", sender)
+		repeat := rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, fields)
+		repeat.requireStatus(t, "the repeat", http.StatusAccepted)
+		repeat.requireUnnamed(t, "the repeat")
+		rig.requireCount(t, sender, true)
+		rig.requireCount(t, sender, false)
+	})
+
 	t.Run("role message with no holder and keep false (404 after a wake report) costs one", func(t *testing.T) {
 		rig.limit(4, 1)
 		const sender, role = "ses_cost_unkept", "cost-unkept"

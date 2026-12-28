@@ -2,11 +2,15 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -74,6 +78,72 @@ func requireFanoutException(t *testing.T, exceptions []contracts.Envelope, item 
 	}
 	if got != want {
 		t.Fatalf("delivery exception payload = %+v; want %+v", got, want)
+	}
+}
+
+func TestAnExceptionTheStreamGaveNoAnswerToIsSentAgainAndStoredOnce(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                    string
+		lost                    int
+		full                    bool
+		sends, stored, failures int
+	}{
+		{name: "the first answer is lost", lost: 1, sends: 2, stored: 1},
+		{name: "every answer is lost", lost: 3, sends: 3, stored: 1, failures: 1},
+		{name: "the stream refuses it", full: true, sends: 1, failures: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			proxy := testnats.StartProxy(t, url)
+			client := setupPublishTestClientOn(t, proxy.URL(), bus.WithStreamMaxBytes(16<<10))
+			harness := newListenerDeliveryHarnessOn(t, client)
+			watch := setupPublishTestClientOn(t, url, bus.WithStreamMaxBytes(16<<10))
+			cfg, clk := harness.config, clocktest.New(time.Now())
+			cfg.clock = clk
+			item := listenerTestEnvelope("notifications.team.exception-unanswered", "exception-unanswered-"+id.New())
+			item.Payload = strings.Repeat("p", 1<<10)
+			lane := bus.ExceptionTopicPrefix + item.Topic
+			heard := subscribeExceptionFrames(t, watch, lane)
+			if row.full {
+				bustest.FillStream(t, client)
+			}
+			stream, err := watch.JS().StreamInfo(bus.Stream, natsgo.Context(testwait.Context(t)))
+			if err != nil {
+				t.Fatalf("read the stream's last sequence: %v", err)
+			}
+			answer := proxy.WithholdPublishAck(bus.Stream, stream.State.LastSeq+1)
+
+			applied := make(chan struct{})
+			go func() {
+				defer close(applied)
+				applyDeliveryOutcome(cfg, item, deliveryOutcome{sessionID: "ses_exception_unanswered", exceptionReason: "delivery_failed", fanoutRefusal: true})
+			}()
+			for send := 1; send <= row.sends; send++ {
+				testwait.Receive(t, fmt.Sprintf("send %d of the exception", send), heard)
+				if send > row.lost {
+					answer.Release()
+					continue
+				}
+				clk.Advance(bus.PublishBound / 3)
+			}
+			testwait.Receive(t, "the delivery outcome to finish applying", applied)
+
+			lanes, err := watch.JS().StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: lane}, natsgo.Context(testwait.Context(t)))
+			if err != nil {
+				t.Fatalf("read the copies on %s: %v", lane, err)
+			}
+			if got := lanes.State.Subjects[lane]; got != uint64(row.stored) {
+				t.Errorf("the stream stored %d copies of the exception, want %d", got, row.stored)
+			}
+			if later := exceptionFramesThroughMarker(t, watch, heard, item.Topic); len(later) != 0 {
+				t.Errorf("the exception was sent %d times, want %d", row.sends+len(later), row.sends)
+			}
+			if logged := linesIn(harness.logs.String(), exceptionPublishFailedLine, nil); len(logged) != row.failures {
+				t.Errorf("the listener logged %d failed exceptions, want %d:\n%s", len(logged), row.failures, harness.logs.String())
+			}
+		})
 	}
 }
 

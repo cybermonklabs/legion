@@ -581,11 +581,10 @@ past the server's max payload comes before the role-holder resolution, the sende
 publish, as the send route's does. Its role 404s
 (`unclaimed`, `holder_lapsed`) keep their bodies, and a role send gives one only when the listener
 kept nothing: the request sent `keep: false`; the role's token is one `roles.Valid` refuses, which
-no claim can ever name; or the keep itself failed, also a keep whose publish went out and was
-never acknowledged, which may have stored the copy. A keep the bus refuses for its size is no such
-404 but the table's `413`. A role send whose message the
+no claim can ever name; or the keep itself failed and stored nothing. A keep the bus refuses for its
+size is no such 404 but the table's `413`. A role send whose message the
 listener kept answers `202` instead, both for a role nobody claims and for a claim whose holder
-is not live. Three failed keeps are no such 404. A keep the bus refuses before it sends anything,
+is not live. Four failed keeps are no such 404. A keep the bus refuses before it sends anything,
 because the deployed stream does not capture the role's kept lane
 `notifications.envoy.kept.role.<role>` (`bus.ErrSubjectNotDeployed`), as during a hub move's
 quiesce, as a read of its subjects made for the request confirms, is the send route's not-sent
@@ -605,8 +604,15 @@ may have stored the message, so the send costs one (`sendToRole`). The third is 
 the lane already holds, whose copy or whose lane's cursor the listener could not read back. It is the
 `503` with `Retry-After: 1` that says no stored copy was read (`errStoredCopyUnread`), recorded
 `stored_copy_unreadable`. It raises no refusal exception, since the copy can still wait for the
-role's next holder, and its wake costs the sender one. A keep made while the listener has no NATS
-connection for the whole of the keep's 2 s is none of these: its publish waits for a reconnect and
+role's next holder, and its wake costs the sender one. The fourth is a keep that may have stored the
+copy: its publish went out and was never acknowledged (`mayHaveStored`), or the stream still held an
+earlier attempt of the message as in process at the end of the keep's 2 s
+(`earlierAttemptInProcess`). It is the `503` with `code: "maybe_stored"` and `Retry-After: 1`,
+recorded `bus_unavailable` or `earlier_attempt_in_process`. It raises no refusal exception, and it
+costs the sender one. The same message sent again under its key is answered `202` for the copy the
+lane holds, at no cost, or is kept then, so the lane keeps one copy. A keep made while the listener
+has no NATS connection for the whole of the keep's 2 s is none of these: its publish waits for a
+reconnect and
 sends nothing, whatever the stream captures, and it is a keep that failed, the 404 above with its
 refusal exception, whose wake costs the sender one. A role topic's send then runs on within its own
 4 s and answers its 200, 202, 403 `capability` or 504 as "Role delivery and exceptions" says.
@@ -1535,9 +1541,10 @@ the sender starts no replacement for it. It answers `404` with `reason` `unclaim
 `holder_lapsed` when no live session holds the role and nothing was kept: the sender asked for
 that with `keep: false`, the publish names no `source_session`, no Dispatch post and no keep time
 (`keep_for`) while `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` is unset, or the keep was refused or
-failed, but for two keeps of a role's kept lane that the deployed stream does not capture, and a
+failed, but for two keeps of a role's kept lane that the deployed stream does not capture, a
 repeat of a message the lane already holds that the listener could not read back, the `503` recorded
-`stored_copy_unreadable` ("Send and publish answers"). A send that asked for no keep, for a
+`stored_copy_unreadable`, and a keep that may have stored the copy, the `503` with
+`code: "maybe_stored"` ("Send and publish answers"). A send that asked for no keep, for a
 Legion role whose project answers hand-offs, is no `404` either when the role and session bucket
 streams' leaders do not confirm that no live session holds the role (`roleSend.missConfirmed`). It is
 the `503` with `Retry-After: 1` of a holder that could not be read, also where the leaders name a live
@@ -1553,9 +1560,13 @@ no such read confirmed the narrowing while the listener held its NATS connection
 within the keep's 2 s (`keepUnanswered`), is the `503` with `Retry-After: 1` that says the message
 bus did not answer, recorded `bus_unavailable`. Neither costs the sender anything, a wake reported
 before the keep included, unless an earlier forward of the same send failed with no refusal, which
-may have stored the message. A keep made while the listener has no NATS connection for the whole of
-the keep's 2 s is neither: its publish waits for a reconnect and sends nothing, and it is the `404`,
-whose wake costs the sender one. By default a publish that names no `source_session` is not kept,
+may have stored the message. A keep that may have stored the copy, because its publish was never
+acknowledged or the stream still held an earlier attempt of the message as in process at the end of
+the keep's 2 s, is the `503` with `code: "maybe_stored"` and `Retry-After: 1`, whose wake costs the
+sender one; the same message sent again under its key leaves one kept copy. A keep made while the
+listener has no NATS connection for the whole of the keep's 2 s is none of these: its publish waits
+for a reconnect and sends nothing, and it is the `404`, whose wake costs the sender one. By default
+a publish that names no `source_session` is not kept,
 because the dead letter of a copy that expires goes to that session and there is none: its 404's
 `error` names the role and says that nothing was kept and why, and the listener reads that the
 role has no live holder from the role bucket stream's leader and the holder's registration from
@@ -2732,7 +2743,12 @@ No path NAKs a message because its exception could not be published. Such a fail
 attempt record the refusal wrote, so an identical redelivery decides the refusal again and
 publishes its exception, where it would otherwise be skipped as already attempted. Role
 exceptions use core NATS with the role lane. A team topic's exception keeps JetStream, since the
-stream captures its lane. Exception topics do not produce further exception events.
+stream captures its lane. Its `Nats-Msg-Id` is made from its own dedupe key, which no other
+exception has. A try that gets no answer is made again under that id, up to three tries in all
+(`exceptionTries`), so the stream stores the exception once. The three share the 5 s that one
+publish may take (`bus.PublishBound`), so a stream that does not answer holds the delivery no longer
+than one publish would. An exception the stream refuses is not sent again. Exception topics do not
+produce further exception events.
 
 ### Wake subjects
 

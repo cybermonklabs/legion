@@ -601,7 +601,7 @@ While a kept message has at least 20 minutes of its hour left and no live sessio
 role, the listener raises the role's wake report again every five minutes, so a released Legion
 role comes back to take it. A sender that keeps its own queue can send `keep: false`.
 With no live holder and no successful handoff, the listener then returns `404` with reason
-`unclaimed` or `holder_lapsed`. A keep that fails usually returns the same refusal.
+`unclaimed` or `holder_lapsed`. A keep that stored nothing usually returns the same refusal.
 For `keep: false`, the listener confirms with the leaders of the role and session buckets that no
 live session holds the role. When it cannot read them, or they name a live holder that it had not
 seen, it hands nothing to the role's daemon and returns `503` with `Retry-After: 1`, and the sender
@@ -621,7 +621,12 @@ Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that fi
 Other callers receive `403`.
 With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
-The one failed keep that is not a `404` is a
+A keep that may have stored the message is not a `404`: the stream did not acknowledge it, or still
+held an earlier attempt of the same message as in process. The listener answers the `503` with
+`code: "maybe_stored"` and `Retry-After: 1`, raises no exception, and counts one message against the
+sender. Send the message again under the same key: the role's lane then keeps one copy, and the
+repeat of a stored copy costs nothing.
+The other failed keep that is not a `404` is a
 keep while the stream does not capture the role's kept lane `notifications.envoy.kept.role.<role>`,
 as during a hub move's quiesce. When a read of its subjects made for the request confirms that, the
 listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was not
