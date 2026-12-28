@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Shared prepack for front-matter-only plugins (Claude Code cipher, Codex cipher).
-# Reads the npm package name from package.json, derives the plugin-skills name,
-# copies each fronted skill into skills/, sets modes, and removes on --restore.
 set -euo pipefail
 
 me=cipher-pack-skills
@@ -40,7 +37,6 @@ if $restore; then
   exit 0
 fi
 
-# Refuse if a fronted skill is already staged (earlier pack not restored)
 for name in "${fronted[@]}"; do
   [ "$name" = ".gitkeep" ] && continue
   if [ -d "skills/$name" ]; then
@@ -52,7 +48,6 @@ for name in "${fronted[@]}"; do
   fi
 done
 
-# Copy each fronted skill from the repository's canonical source
 for name in "${fronted[@]}"; do
   [ -d "$repo_skills/$name" ] || refuse "skills/$name: no directory $repo_skills/$name"
   [ -f "$repo_skills/$name/SKILL.md" ] || refuse "skills/$name/SKILL.md is missing; every shipped skill must have a SKILL.md"

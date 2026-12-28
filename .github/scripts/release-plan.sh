@@ -68,7 +68,6 @@ skip_release() {
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 commit=$(git rev-parse --verify 'HEAD^{commit}')
-# A historical bare tag can reserve a name but never decides which changes shipped.
 remote_tags=$(git ls-remote --tags --refs origin "refs/tags/$prefix*")
 declare -A tag_objects=()
 while IFS=$'\t' read -r object ref; do
@@ -77,6 +76,25 @@ while IFS=$'\t' read -r object ref; do
   [[ $candidate =~ $semver ]] || continue
   tag_objects[$candidate]=$object
 done <<< "$remote_tags"
+package_parent=${package%/*}
+package_leaf=${package##*/}
+if ! git rev-parse --verify "HEAD:$package" >/dev/null 2>&1; then
+  if ! parent_entries=$(git ls-tree --name-only "HEAD:$package_parent" 2>/dev/null); then
+    printf 'release-plan.sh: cannot read tree at HEAD:%s; refusing to guess whether %s exists\n' "$package_parent" "$package" >&2
+    exit 1
+  fi
+  if printf '%s\n' "$parent_entries" | grep -qxF "$package_leaf"; then
+    printf 'release-plan.sh: HEAD:%s is listed but unreadable; tree may be corrupt\n' "$package" >&2
+    exit 1
+  fi
+  if (( ${#tag_objects[@]} )); then
+    printf 'release-plan.sh: %s is missing but %s* tags exist; this package was released before\n' "$package" "$prefix" >&2
+    exit 1
+  fi
+  printf 'release-plan.sh: %s does not exist at HEAD; skipping plan\n' "$package" >&2
+  previous=0.0.0
+  skip_release false
+fi
 versions=$(printf '%s\n' "${!tag_objects[@]}" | sort -rV)
 base='' previous=0.0.0 reservation='' highest_merged='' shipped=false
 for candidate in $versions; do
@@ -133,9 +151,6 @@ while IFS= read -r -d '' path; do
   }
   git show "HEAD:$path" > "$work/.changes/unreleased/${path##*/}"
 done < "$work/fragments"
-# Auto-detect content decision for npm families: when npm names are provided
-# without paths and without an explicit --content-decision, compare packed
-# contents against the previously published tarball.
 if [ -z "$content_decision" ] && [ ${#npm_packages[@]} -gt 0 ] && [ "$#" -eq 0 ]; then
   pre_build_args=()
   if [ -n "$pre_build_script" ]; then
@@ -175,8 +190,6 @@ else
     [[ $highest_merged != "$version" && $(printf '%s\n' "$highest_merged" "$version" | sort -V | tail -n 1) == "$highest_merged" ]]; then
     version=${highest_merged%.*}.$((${highest_merged##*.} + 1))
   fi
-  # An interrupted publish may reserve an npm version without publishing a GitHub
-  # release. Leave the notes boundary alone, but never assign that version to new bytes.
   for name in "${npm_packages[@]}"; do
     if latest=$(npm view --json --prefer-online "$name" version); then
       latest=$(jq -er 'strings' <<< "$latest")

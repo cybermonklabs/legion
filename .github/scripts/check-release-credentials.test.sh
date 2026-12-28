@@ -650,8 +650,13 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" pi-dispatch-v --tag "pi-dispatch-v$PI_DISPATCH"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" claude-envoy-v --tag "claude-envoy-v$CLAUDE"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" codex-envoy-v --tag "codex-envoy-v$CODEX"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" pi-cipher-v --tag "pi-cipher-v$PI_CIPHER"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" claude-code-cipher-v --tag "claude-code-cipher-v$CLAUDE_CODE_CIPHER"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" codex-cipher-v --tag "codex-cipher-v$CODEX_CIPHER"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" claude-code-dispatch-v --tag "claude-code-dispatch-v$CLAUDE_CODE_DISPATCH"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" codex-dispatch-v --tag "codex-dispatch-v$CODEX_DISPATCH"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-v --tag "legion-v$LEGION"
-          printf 'current=true\npi_envoy=true\npi_legion=true\npi_dispatch=true\nclaude=true\ncodex=true\n' >> "$GITHUB_OUTPUT"
+          printf 'current=true\npi_envoy=true\npi_legion=true\npi_dispatch=true\nclaude=true\ncodex=true\npi_cipher=true\nclaude_code_cipher=true\ncodex_cipher=true\nclaude_code_dispatch=true\ncodex_dispatch=true\n' >> "$GITHUB_OUTPUT"
       - name: Publish Pi Envoy
         if: steps.source.outcome == 'success' && steps.source.outputs.pi_envoy == 'true'
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-envoy "$PI_ENVOY" package.tgz'
@@ -664,6 +669,21 @@ jobs:
       - name: Publish Codex Envoy
         if: steps.source.outcome == 'success' && steps.source.outputs.codex == 'true'
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-envoy "$CODEX" package.tgz'
+      - name: Publish Pi Cipher
+        if: steps.source.outcome == 'success' && steps.source.outputs.pi_cipher == 'true'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-cipher "$PI_CIPHER" package.tgz'
+      - name: Publish Claude Code Cipher
+        if: steps.source.outcome == 'success' && steps.source.outputs.claude_code_cipher == 'true'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/claude-code-cipher "$CLAUDE_CODE_CIPHER" package.tgz'
+      - name: Publish Codex Cipher
+        if: steps.source.outcome == 'success' && steps.source.outputs.codex_cipher == 'true'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-cipher "$CODEX_CIPHER" package.tgz'
+      - name: Publish Claude Code Dispatch
+        if: steps.source.outcome == 'success' && steps.source.outputs.claude_code_dispatch == 'true'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/claude-code-dispatch "$CLAUDE_CODE_DISPATCH" package.tgz'
+      - name: Publish Codex Dispatch
+        if: steps.source.outcome == 'success' && steps.source.outputs.codex_dispatch == 'true'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-dispatch "$CODEX_DISPATCH" package.tgz'
       - uses: actions/attest-build-provenance@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: steps.source.outcome == 'success' && steps.source.outputs.current == 'true'
         with:
@@ -2335,6 +2355,13 @@ mutate "$root/$WORKER" "steps.source.outputs.codex == 'true'" "steps.source.outp
 run_check "$root"
 check "refuses a Codex write behind another family's guard" "$(is "$status" 1)"
 check "names the Codex publication" "$(contains "$out" "^::error::$WORKER:[0-9]*: job 'publish' step 'Publish Codex Envoy'")"
+
+echo "case: one Cipher guard protects a Dispatch npm package"
+root=$(fixture dispatch-source-gate)
+mutate "$root/$WORKER" "steps.source.outputs.claude_code_dispatch == 'true'" "steps.source.outputs.pi_cipher == 'true'" 1
+run_check "$root"
+check "refuses a Dispatch write behind another family's guard" "$(is "$status" 1)"
+check "names the Dispatch publication" "$(contains "$out" "^::error::$WORKER:[0-9]*: job 'publish' step 'Publish Claude Code Dispatch'")"
 
 echo "case: provider concurrency and credential boundary remain native"
 for mutation in concurrency secret scope; do

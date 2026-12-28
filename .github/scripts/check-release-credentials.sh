@@ -1,125 +1,8 @@
 #!/usr/bin/env bash
-# The release workflows keep every credential away from the code the releases are built from. Each
-# release is built by a build job, which runs the dependencies' code (install, pack, build, test,
-# smoke) and holds no write scope and no secret, and published by a publish job, which holds the
-# credentials and runs no dependency code: only release-push.sh, git, gh, jq, sha256sum, skopeo,
-# npm view and npm publish and a handful of pinned actions, with no cache restored and the deploy
-# key only in the env of the steps that push. (release.yaml's one publish job publishes the
-# packages of its build jobs, one after another.)
-# This check pins that shape, so a later edit cannot undo it quietly:
-#
-# 1. A credentialed job — one whose `permissions` grants contents, id-token, attestations,
-#    actions or packages: write (the workflow's `permissions` when the job declares none, as GitHub
-#    gives it; actions: write can start, re-run and cancel runs, and packages: write pushes to
-#    every package the repository may write), or whose text anywhere, the workflow's
-#    `env:` included, names the deploy key, `secrets.DEPLOY_KEY` or by index
-#    `secrets['DEPLOY_KEY']`, in any casing (GitHub resolves `secrets.deploy_key` too) —
-#    (a) runs no dependency code, (b) uses only the actions on CREDENTIALED_USES below, (c) sets
-#    `cache-mode: none`, and (d) names the deploy key only as `DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}`
-#    in the step-level `env:` of a step that runs only the checkout's `release-push.sh push-pin`.
-#    A workflow or job `env:` would expose the key to other steps.
-# 2. A build job — one that runs dependency code — holds none of those five write scopes and no
-#    `secrets` reference but `secrets.GITHUB_TOKEN`, in its own text or the workflow's `env:` (so
-#    no deploy key, by dot or by index, no other secret and no `toJSON(secrets)`), declares
-#    `permissions` of its own when the workflow declares none (a job with neither runs under
-#    whatever the repository grants, which this check cannot read), carries no
-#    `continue-on-error:` (GitHub reports such a job as a success to the jobs that need it, failed
-#    tripwire and all), and its last step is exactly `run: .github/scripts/release-push.sh
-#    no-credential`, with no `if:` and no `continue-on-error:`, under bash or sh (its `shell:`,
-#    else the job's `defaults.run.shell`, else the workflow's; a `cat {0}` there would print the
-#    tripwire instead of running it): no condition or error tolerance, on the step or on the job,
-#    can gate the tripwire away or let its failure pass, and a shell is what runs it. (A build
-#    that fails before it reaches the tripwire publishes nothing anyway: its publish job needs it.)
-#    Only plan_releases of release-plan-reserve.yaml may put an `if:` on its tripwire: the admission
-#    condition that also gates its checkout and every step that runs dependency code.
-# 3. Every `actions/checkout` (its owner and repository compared lower-cased, as GitHub resolves
-#    them) sets `persist-credentials: false` (the boolean), so no token is left in the checkout for
-#    a later step.
-# 4. Production planning and final publication use release-production with queue: max and
-#    cancel-in-progress: false; pending releases keep their slots. Manual test builds run outside
-#    that queue. Their publisher reads archives without checking out their source.
-# 5. A job's `if:` that calls `always()` tests `needs.<X>.result` for every X whose
-#    `needs.<X>.outputs` it reads; one that calls no `always()` belongs to a job with no skippable
-#    ancestor — no job upstream of it through `needs`, at any distance, carrying an `if:` of its
-#    own. GitHub gives an `if:` that calls no status function an implicit `success()`, false
-#    whenever any job upstream through `needs`, at any distance, was skipped (actions/runner#491),
-#    so with a skippable ancestor that implicit `success()` decides, whatever the condition says
-#    (an explicit `success()` is the implicit one); `always()` turns that gating off, and then a
-#    failed or skipped X is read through its empty outputs (`'' != 'true'` is true) unless its
-#    result is tested. A job with no `if:` is not checked: skipped with its upstream is then
-#    GitHub's plain, visible behaviour. The job-level `if:` only: a step's implicit `success()` is
-#    over the job's own earlier steps, not over `needs`. A string literal is text (`'always()'`
-#    calls nothing), the context and functions are case-insensitive, and `needs['x'].outputs` is
-#    `needs.x.outputs`.
-# 6. A job with a step whose `run:` calls `release-push.sh`, at any path or none, has an
-#    `actions/checkout` before that step. The script is in the checkout and nowhere else, so
-#    without one the step exits 127 and the job carries on.
-# 8. A step that starts publishing a build job's output waits for that output's private-name check.
-#    A names job has steps, maps secrets.PRIVATE_NAME_TERMS and checks the output of each job it
-#    needs. In any other job, a step whose `if:` tests `needs.<build>.result ==
-#    'success'` for such a build, as a conjunction (no `||`), is the first step of that package's
-#    chain, since every later step of it reads the step before it: that `if:` also tests
-#    `needs.<names job>.result == 'success'`. Else a finding of the names job publishes anyway.
-#    An `if:` that joins packages with `||`, such as the setup-node step that serves every npm
-#    publish, is no step of one package and is not read. A names job also brings in, through its
-#    steps and the local composite actions they use at any depth (read as the paragraph below
-#    says), only the remote actions on CREDENTIALED_USES, so no third-party action runs beside the
-#    term list; a local action this check cannot read is refused.
-# 9. The test image publisher only consumes archives of a successful manual release build
-#    from main in this repository. It cannot check out code or read release secrets.
-#
-# "Runs dependency code" is a tripwire over named patterns, not a proof that no other code runs: a
-# step runs dependency code when its `uses:` starts with one of DEPENDENCY_USES, when the shell its
-# `run:` runs under — its `shell:`, else the job's `defaults.run.shell`, else the workflow's, else
-# bash — is not bash or sh (a body under python, pwsh, node or cmd is a program this check cannot
-# read), or when a word in command position of its `run:` is one of DEPENDENCY_COMMANDS, is `npm`
-# with any subcommand but those on NPM_ALLOWED (view, and publish of a `.tgz` named right after
-# it), is `docker` with one of DOCKER_DEPENDENCY (build, run, compose, exec) or a long form on
-# DOCKER_DEPENDENCY_LONG (`docker container run`, `docker image build`, `docker buildx build`, …),
-# past docker's global options (`--config /tmp/c`, `-H tcp://x`, `-D`), is a path with a
-# `scripts/` or `out/` component (`./scripts/x`, `../../scripts/x`, `out/x`,
-# `"$GITHUB_WORKSPACE/out/x"`), other than a repository shell script in
-# NOT_DEPENDENCY_SCRIPTS run from the checkout. The release planner is dependency code because it
-# runs Changie. A command runs one of the exempt scripts from the checkout only when its word
-# is the script's path behind
-# `$GITHUB_WORKSPACE/` (or `${GITHUB_WORKSPACE}/`): a bare or `./` path, a `../` in front, or a
-# path from another directory names whatever file sits there once a working-directory or a `cd`
-# earlier in the `run:` has moved the shell, which this check cannot follow, so it is dependency
-# code. check-private-names.sh is not dependency code: it sources nothing, and runs bash builtins
-# and dirname, mktemp, rm, git (ls-files), grep, find, sort, xargs, env, sh, tr, cat and wc, all
-# the runner's own. Publishers run it through .github/actions/private-names-packed-plugin
-# or .github/actions/private-names-release-notes.
-# dispatch-ci-input-scan.sh unpacks archives as data and runs the same private-name check.
-# release-registry-image.sh reads registry metadata and verifies an attestation. It
-# sources nothing and uses the runner's own tools, without running any image it reads.
-# The classification is of a command a step runs, never of a word a comment or another command's
-# argument holds: a script named only that way is no exemption. A step whose `uses:` is a local
-# action and no DEPENDENCY_USES entry is read through that action's action.yml: a composite action's
-# steps are read as a job's steps are (each `run:` under its own `shell:`), and any other kind of
-# action, or one this check cannot read, runs dependency code. Each step's walk reads each local
-# action folder once, so a cycle ends and nesting costs one read per action; a folder or an action
-# file outside the checkout, resolved as the runner resolves it (`..` removed as text, then every
-# symbolic link followed), is one this check cannot read and never reads. Command position is found
-# by `.github/scripts/shell_commands.py#commands_of`, whose docstring gives the rules it reads a
-# `run:` by, as bash does: comments, quotes, line joins, substitutions, redirections, the
-# assignments and keywords before a command, and an interpreter, `-c` or `eval` looked through. A
-# variable in command position (`"$tool" build`), a command behind `xargs` or `nohup`, or a program
-# not on the list passes here; the job-level tripwire (`release-push.sh no-credential`) and review
-# hold the rest.
-#
-# What this check is for, so it is held to the right bar: it pins the release workflows' shape
-# against drift — a later well-meant edit that puts dependency code, a cache or a credential in the
-# wrong job, or loosens a checkout — not against someone editing a workflow file to hide a command
-# from it, who could as well remove this check from ci.yaml. The build/publish split is
-# the boundary; this check is a tripwire on that boundary, and the pass-through class above (a
-# variable in command position, `xargs`, `nohup`, an unlisted program, a `bun` behind `docker -Dl
-# debug run`) is accepted on that ground.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-# The caller's PYTHONPATH stays after this directory: a Bazel target's declared PyYAML is there
-# (bazel/tools/defs.bzl).
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts${PYTHONPATH:+:$PYTHONPATH} python3 <<'PY'
 import json
 import os
@@ -1093,7 +976,9 @@ def check_signer(path: Path) -> None:
     guard_index, guard = guards[0]
     guard_run = str(guard.get("run", ""))
     prefixes = {
-        WORKER: ("pi-envoy-v", "pi-legion-v", "pi-dispatch-v", "claude-envoy-v", "codex-envoy-v", "legion-v"),
+        WORKER: ("pi-envoy-v", "pi-legion-v", "pi-dispatch-v", "claude-envoy-v", "codex-envoy-v",
+                 "pi-cipher-v", "claude-code-cipher-v", "codex-cipher-v",
+                 "claude-code-dispatch-v", "codex-dispatch-v", "legion-v"),
         LISTENER: ("legion-envoy-v",), INFRA: ("envoy-infra-v", "envoy-infra-aws-v"),
     }[path]
     commands = commands_of(guard_run)
@@ -1123,6 +1008,11 @@ def check_signer(path: Path) -> None:
                 (("@sjawhar/pi-dispatch", "pi-dispatch-v"), "pi_dispatch"),
                 (("@sjawhar/claude-envoy", "claude-envoy-v"), "claude"),
                 (("@sjawhar/codex-envoy", "codex-envoy-v"), "codex"),
+                (("@sjawhar/pi-cipher", "pi-cipher-v"), "pi_cipher"),
+                (("@sjawhar/claude-code-cipher", "claude-code-cipher-v"), "claude_code_cipher"),
+                (("@sjawhar/codex-cipher", "codex-cipher-v"), "codex_cipher"),
+                (("@sjawhar/claude-code-dispatch", "claude-code-dispatch-v"), "claude_code_dispatch"),
+                (("@sjawhar/codex-dispatch", "codex-dispatch-v"), "codex_dispatch"),
             ):
                 if any(marker in run for marker in markers):
                     output = family
