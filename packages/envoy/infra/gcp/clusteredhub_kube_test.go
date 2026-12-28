@@ -527,7 +527,7 @@ func TestClusteredNatsHubStaticPublishDenyChangesAuthConfAndRollsThePods(t *test
 	require.Equal(t, withoutKeys(before, authConfPath, denyRenderPath), withoutKeys(after, authConfPath, denyRenderPath))
 }
 
-func TestClusteredNatsHubProtectsTheStatefulSetAlone(t *testing.T) {
+func TestClusteredNatsHubProtectsTheStatefulSetAndItsLiveRangeAlone(t *testing.T) {
 	t.Parallel()
 	m := runClusteredHub(t, clusteredArgs())
 	require.Len(t, m.One(t, chartType).RPC.GetTransforms(), 1)
@@ -540,7 +540,7 @@ func TestClusteredNatsHubProtectsTheStatefulSetAlone(t *testing.T) {
 	require.NotNil(t, got)
 	require.True(t, got.Opts.Protect)
 	require.Equal(t, props, got.Props)
-	require.Equal(t, []string{"example"}, got.Opts.IgnoreChanges, "the chart's own options stay")
+	require.Equal(t, []string{"example", "spec.replicas", "spec.ordinals.start"}, got.Opts.IgnoreChanges, "the chart's own options stay")
 
 	for _, typ := range []string{
 		configMapType, serviceType, podDisruptionBudgetType, deploymentType,

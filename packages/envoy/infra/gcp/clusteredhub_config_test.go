@@ -26,7 +26,7 @@ func TestFinalConfigTransformResolvesDataAndPreservesOtherProperties(t *testing.
 		require.NotNil(t, got)
 		require.True(t, got.Opts.Protect)
 		require.Equal(t, props, got.Props)
-		require.Equal(t, []string{"example"}, got.Opts.IgnoreChanges)
+		require.Equal(t, []string{"example", "spec.replicas", "spec.ordinals.start"}, got.Opts.IgnoreChanges)
 	})
 
 	t.Run("unrelated-configmap-untouched", func(t *testing.T) {

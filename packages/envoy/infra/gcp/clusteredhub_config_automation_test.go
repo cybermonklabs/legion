@@ -9,20 +9,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
-	"github.com/pulumi/pulumi/sdk/v3/go/auto"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optdestroy"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optpreview"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
-	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
-	"github.com/pulumi/pulumi/sdk/v3/go/common/workspace"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v3"
@@ -39,16 +33,7 @@ func TestFinalHelmConfigMapRefusesUnsafeClosedLimitBeforeAPI(t *testing.T) {
 			fixture := &closedLimitAPI{objects: map[string]map[string]any{}}
 			api := httptest.NewServer(fixture)
 			defer api.Close()
-			home := t.TempDir()
-			plugin := os.Getenv("ENVOY_INFRA_KUBERNETES_PLUGIN")
-			require.NotEmpty(t, plugin, "the target must declare the pinned Kubernetes v4.35.0 provider")
-			if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" && !filepath.IsAbs(plugin) {
-				plugin = filepath.Join(runfiles, plugin)
-			}
-			install := exec.CommandContext(t.Context(), "pulumi", "plugin", "install", "resource", "kubernetes", "v4.35.0", "--file", plugin)
-			install.Env = append(os.Environ(), "PULUMI_HOME="+home, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true", "PULUMI_SKIP_UPDATE_CHECK=true")
-			output, err := install.CombinedOutput()
-			require.NoError(t, err, "%s", output)
+			home := kubernetesPluginHome(t)
 			unsafe := false
 			program := func(ctx *pulumi.Context) error {
 				provider, err := kubernetes.NewProvider(ctx, "fixture", &kubernetes.ProviderArgs{
@@ -93,22 +78,13 @@ func TestFinalHelmConfigMapRefusesUnsafeClosedLimitBeforeAPI(t *testing.T) {
 					}
 				}, pulumi.Providers(provider))
 			}
-			ws, err := auto.NewLocalWorkspace(t.Context(), auto.Program(program), auto.WorkDir(t.TempDir()),
-				auto.Project(workspace.Project{Name: tokens.PackageName("closed-limit"), Runtime: workspace.NewProjectRuntimeInfo("go", nil)}),
-				auto.EnvVars(map[string]string{
-					"PULUMI_HOME": home, "PULUMI_BACKEND_URL": "file://" + t.TempDir(), "PULUMI_CONFIG_PASSPHRASE": "test",
-					"PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION": "true", "PULUMI_DISABLE_REGISTRY_RESOLVE": "true",
-					"PULUMI_IGNORE_AMBIENT_PLUGINS": "true", "PULUMI_SKIP_UPDATE_CHECK": "true",
-				}))
-			require.NoError(t, err)
-			stack, err := auto.NewStack(t.Context(), "test", ws)
-			require.NoError(t, err)
+			stack := newAutomationStack(t, home, program)
 			t.Cleanup(func() {
 				ctx := context.WithoutCancel(t.Context())
 				_, _ = stack.Destroy(ctx, optdestroy.Parallel(1))
-				_ = ws.RemoveStack(ctx, stack.Name())
+				_ = stack.Workspace().RemoveStack(ctx, stack.Name())
 			})
-			_, err = stack.Up(t.Context(), optup.Parallel(1))
+			_, err := stack.Up(t.Context(), optup.Parallel(1))
 			require.NoError(t, err, "the safe real Chart must reach the API before refusal can prove a boundary")
 			fixture.mu.Lock()
 			safeWrites := fixture.configWrites

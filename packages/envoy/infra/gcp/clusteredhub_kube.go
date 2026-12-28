@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"regexp"
+	"slices"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	apiextensions "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
@@ -230,6 +231,7 @@ func protectClusteredHubStatefulSet(_ context.Context, args *pulumi.ResourceTran
 	}
 	opts := args.Opts
 	opts.Protect = true
+	opts.IgnoreChanges = slices.Concat(opts.IgnoreChanges, []string{"spec.replicas", "spec.ordinals.start"})
 	return &pulumi.ResourceTransformResult{Props: args.Props, Opts: opts}
 }
 

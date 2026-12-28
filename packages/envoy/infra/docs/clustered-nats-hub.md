@@ -551,6 +551,28 @@ is protected; nothing is applied. Pod-template changes (an image, a size, the se
 callout's lines, the priority class, the file store's limit) are updates, which roll the pods one
 at a time, and are not affected.
 
+#### What a deploy leaves alone
+
+The first deploy starts three servers. After that no deploy changes how many run or which: the
+chart's transform also puts `spec.replicas` and `spec.ordinals.start` in the StatefulSet's
+`ignoreChanges`, so a deploy keeps the values the cluster holds, whoever wrote them. While the hub
+is narrowed, to one server or to none, a deploy with a new pod template applies and starts no
+server. Whoever narrowed the hub widens it again.
+
+The component does not name the rolling update's `partition`, the ordinal below which a new pod
+template restarts no server. What a deploy does with it depends on who wrote it:
+
+- A value written under a field manager of its own, such as
+  `kubectl patch --field-manager=hub-repair`, stays. At 3, a new pod template restarts no server.
+- A value written by a `kubectl` command without `--field-manager` lasts until the next deploy that
+  changes the StatefulSet. The provider takes over each field whose manager's name starts with
+  `kubectl` and drops those the program does not name, so `partition` is 0 again and a new pod
+  template restarts the servers.
+- A program that restarts the servers in steps writes
+  `spec.updateStrategy.rollingUpdate.partition` in a transform on the component. The deploy sends it
+  in one write with the pod template. It meets a conflict, and changes nothing, where another field
+  manager holds a different value.
+
 The StatefulSet's claim template is fixed once Kubernetes has created the StatefulSet, and the
 running claims, `<n>-js-<n>-0`, `-1` and `-2`, never follow a template change, so `diskSizeGb`
 alone grows no disk. Grow the disks first, then bring the program's StatefulSet to the new size

@@ -41,6 +41,14 @@ http_archive(
 )
 
 http_archive(
+    name = "kubernetes_envtest_linux_amd64",
+    build_file_content = 'exports_files(["etcd", "kube-apiserver"])',
+    sha256 = "f03faedfc68d2a78cee5cb02618bb44e7f67044f4c5fc957f72d3307fda61a9c",
+    strip_prefix = "controller-tools/envtest",
+    urls = ["https://github.com/kubernetes-sigs/controller-tools/releases/download/envtest-v1.37.0/envtest-v1.37.0-linux-amd64.tar.gz"],
+)
+
+http_archive(
     name = "legion_served_36267ca7",
     build_file_content = """
 filegroup(

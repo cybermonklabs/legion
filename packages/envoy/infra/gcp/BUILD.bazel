@@ -3,6 +3,9 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:build_tags gcpautomation
 # gazelle:build_tags natslive
 # gazelle:exclude clusteredhub_config_automation_test.go
+# gazelle:exclude clusteredhub_deploy_automation_test.go
+# gazelle:exclude kubernetes_automation_test.go
+# gazelle:exclude stack_automation_test.go
 
 go_library(
     name = "gcp",
@@ -387,31 +390,54 @@ exports_files(
     ],
 )
 
+_GCPAUTOMATION_PARTS = {
+    "gcp_gcpautomation_partition_test": "TestADeployThatWritesThePartitionRestartsTheServersFromItOn",
+    "gcp_gcpautomation_recovery_test": "TestADeployInARecoveryKeepsTheLiveRangeAndRestartsNoServer",
+}
+
 # keep
 go_tagged_test(
     name = "gcp_gcpautomation_test",
     size = "small",
     srcs = [
         "clusteredhub_config_automation_test.go",
+        "clusteredhub_deploy_automation_test.go",
         "export_test.go",
+        "kubernetes_automation_test.go",
         "shell_test.go",
+        "stack_automation_test.go",
     ],
     of = "gcp_test",
-    data = ["@pulumi_kubernetes_linux_amd64//:plugin"],
+    args = [
+        "-test.skip",
+        anchored(_GCPAUTOMATION_PARTS.values()),
+    ],
+    data = [
+        "@kube_controller_manager_linux_amd64//file",
+        "@kubernetes_envtest_linux_amd64//:etcd",
+        "@kubernetes_envtest_linux_amd64//:kube-apiserver",
+        "@pulumi_kubernetes_linux_amd64//:plugin",
+    ],
     deadline = 60,
     env = {
+        "ENVOY_INFRA_ETCD": "$(rlocationpath @kubernetes_envtest_linux_amd64//:etcd)",
         "ENVOY_INFRA_KUBERNETES_PLUGIN": "$(rlocationpath @pulumi_kubernetes_linux_amd64//:plugin)",
+        "ENVOY_INFRA_KUBE_APISERVER": "$(rlocationpath @kubernetes_envtest_linux_amd64//:kube-apiserver)",
+        "ENVOY_INFRA_KUBE_CONTROLLER_MANAGER": "$(rlocationpath @kube_controller_manager_linux_amd64//file)",
         "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION": "true",
         "PULUMI_DISABLE_REGISTRY_RESOLVE": "true",
         "PULUMI_IGNORE_AMBIENT_PLUGINS": "true",
     },
+    shared_inner = True,
     tag = "gcpautomation",
     tags = ["x86_64"],
     tools = ["pulumi"],
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/infra/internal/natschart",
         "//packages/envoy/infra/nats",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes",
         "@com_github_pulumi_pulumi_kubernetes_sdk_v4//go/kubernetes/core/v1:core",
@@ -424,5 +450,25 @@ go_tagged_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_stretchr_testify//require",
         "@in_gopkg_yaml_v3//:yaml_v3",
+        "@io_k8s_api//apps/v1:apps",
+        "@io_k8s_api//core/v1:core",
+        "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
+        "@io_k8s_apimachinery//pkg/types",
+        "@io_k8s_client_go//kubernetes",
     ],
 )
+
+# keep
+[
+    go_test_part(
+        name = name,
+        of = "gcp_gcpautomation_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        shared = True,
+        tools = ["pulumi"],
+    )
+    for name, test in _GCPAUTOMATION_PARTS.items()
+]
