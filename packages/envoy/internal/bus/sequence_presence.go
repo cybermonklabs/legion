@@ -116,7 +116,7 @@ func sequenceUnknown(seq uint64, cause error) error {
 func (c *Client) readExactSequence(ctx context.Context, seq uint64) (*nats.Msg, error) {
 	request := strconv.AppendUint([]byte(`{"seq":`), seq, 10)
 	request = append(request, `,"no_hdr":true}`...)
-	return c.requestRead(ctx, storedMessageAPI, request)
+	return c.requestConfirmed(ctx, storedMessageAPI, request)
 }
 
 func decodeExactSequence(data []byte, seq uint64) (present, notFound bool, err error) {
