@@ -390,6 +390,74 @@ func TestANonRateRefusalWritesARecordOfItsKind(t *testing.T) {
 	}
 }
 
+// TestACountedRateLimitReadsRefusalIsReadByTheRule: Dispatch's counted transport hands each answer
+// to GET /rate_limit, the read GitHub does not charge, to the refusal rule as it hands every other
+// answer, by the rule's own predicate: a 401 of a credential GitHub no longer takes writes one
+// github_quota_non_rate_refusal of kind unauthorized, naming the token's installation and App and
+// the moment the answer arrived, and a permission's 403 one of kind permission; neither writes a
+// github_quota_refusal, and a 200 writes neither. The named revert:
+// githubrate-counting-transport-403-429-only.
+func TestACountedRateLimitReadsRefusalIsReadByTheRule(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1_900_000_000, 0)
+	untimed := &slog.HandlerOptions{ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey && len(groups) == 0 {
+			return slog.Attr{}
+		}
+		return a
+	}}
+	for _, row := range []struct {
+		name   string
+		status int
+		body   string
+		kind   string
+	}{
+		{"a 401 of bad credentials", http.StatusUnauthorized, `{"message":"Bad credentials","documentation_url":"https://docs.github.com/rest"}`, NonRateUnauthorized},
+		{"a permission's 403", http.StatusForbidden, `{"message":"Resource not accessible by integration"}`, NonRatePermission},
+		{"a 200", http.StatusOK, `{"resources":{}}`, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := refusingServer(t, row.status, http.Header{"X-Ratelimit-Resource": {"core"}, "X-Github-Request-Id": {"F00D:1:2:3"}}, row.body)
+			counter := NewCounterWithClock(func() time.Time { return now })
+			var logged bytes.Buffer
+			counter.quota.Store(NewQuotaObserver(slog.New(slog.NewJSONHandler(&logged, untimed)), func() time.Time { return now }))
+			counter.RegisterInstallation("ghs_known", "101", "4242")
+			client := &http.Client{Transport: counter.Transport(url, nil)}
+			call(t, client, url+"/rate_limit", "Bearer ghs_known", "outbox")
+			var nonRate []map[string]any
+			for line := range strings.Lines(logged.String()) {
+				var written map[string]any
+				if err := json.Unmarshal([]byte(line), &written); err != nil {
+					t.Fatalf("the observer wrote %q: %v", line, err)
+				}
+				switch written["msg"] {
+				case QuotaNonRateRefusalMsg:
+					nonRate = append(nonRate, written)
+				case QuotaRefusalMsg, QuotaInspectionGapMsg:
+					t.Errorf("the counted read of /rate_limit answered %d wrote %v; want no rate refusal and no gap", row.status, written)
+				}
+			}
+			if row.kind == "" {
+				if len(nonRate) != 0 {
+					t.Errorf("the counted read of /rate_limit answered %d wrote the non-rate lines %v; want none", row.status, nonRate)
+				}
+				return
+			}
+			if len(nonRate) != 1 {
+				t.Fatalf("the counted read of /rate_limit answered %d wrote %d %s lines; want one, the rule's reading of it (all lines:\n%s)", row.status, len(nonRate), QuotaNonRateRefusalMsg, logged.String())
+			}
+			want := map[string]any{
+				"level": "WARN", "msg": QuotaNonRateRefusalMsg, "kind": row.kind, "status": float64(row.status), "resource": "core",
+				"installation": "101", "app": "4242", "request_id": "F00D:1:2:3", "observed_timestamp_seconds": float64(now.Unix()),
+			}
+			if !reflect.DeepEqual(nonRate[0], want) {
+				t.Errorf("the counted read of /rate_limit wrote the non-rate line\n%v\nwant\n%v", nonRate[0], want)
+			}
+		})
+	}
+}
+
 // TestTheObserverWritesASeenLinePerSourceAndHour: the first answer the observer sees from a source
 // in a clock hour writes github_quota_seen, naming the credential, the App and the resource, so a
 // reader can tell a credential's hour with no refusal from an hour this process never saw it; a
