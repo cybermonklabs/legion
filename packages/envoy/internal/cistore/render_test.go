@@ -14,8 +14,9 @@ import (
 
 func mkChecks(spec map[string][2]string) map[string]Check {
 	out := make(map[string]Check, len(spec))
-	for name, sc := range spec {
-		out[name] = Check{CheckRunID: 1, Status: sc[0], Conclusion: sc[1]}
+	for i, name := range slices.Sorted(maps.Keys(spec)) {
+		sc := spec[name]
+		out[name] = Check{CheckRunID: checkRunID(i + 1), Status: sc[0], Conclusion: sc[1]}
 	}
 	return out
 }
@@ -339,6 +340,8 @@ func TestRenderSummaryCancelledAndFailingChecks(t *testing.T) {
 		Repo:   "example-repo",
 		Number: "42",
 		SHA:    "abcdef1234567",
+
+		RunsWhole: true,
 		Checks: map[string]Check{
 			"cancelled-check": {CheckRunID: 1, Status: "completed", Conclusion: "cancelled"},
 			"failed-check":    {CheckRunID: 2, Status: "completed", Conclusion: "failure", URL: "https://example.test/checks/failed"},
