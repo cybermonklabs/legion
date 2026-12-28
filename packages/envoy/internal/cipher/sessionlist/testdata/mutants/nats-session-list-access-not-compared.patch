@@ -1,0 +1,14 @@
+# nats-session-list-access-not-compared: a list that differs in its access alone is taken for the one that is held.
+# package: ./internal/cipher/sessionlist/
+# must fail: TestWhileAListIsHeldOnlyTheSameOneIsTaken
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -58,7 +58,7 @@
+ 	return slices.Compact(keys)
+ }
+ 
+-const same = `(held.access = excluded.access and held.projects = excluded.projects and held.identity = excluded.identity)`
++const same = `(held.projects = excluded.projects and held.identity = excluded.identity)`
+ 
+ // Hold stores l as the session's list for lasts and the reserve, and answers its id. The same list
+ // keeps its id and the later end. While another list is held, Hold stores nothing and answers the
