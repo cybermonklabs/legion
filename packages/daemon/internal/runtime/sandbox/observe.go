@@ -226,12 +226,14 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		held.AfterTurn = true
 		return held
 	}
-	status := containerStatus(pod, container)
+	status, statusNote := containerStatus(pod, container), ""
 	if status == nil {
-		if len(podMoved) > 0 {
-			return heldForTurn("Running, it has no status for container " + container)
+		if len(podMoved) == 0 {
+			return observe(runtime.Uncertain, "pod %s (uid %s) Running has no status for container %s", name, pod.UID, container)
 		}
-		return observe(runtime.Uncertain, "pod %s (uid %s) Running has no status for container %s", name, pod.UID, container)
+		// A pod holding a moved address is decided by its launcher's report, which needs no
+		// container status: an empty one reads as a container running, never restarted.
+		status, statusNote = &corev1.ContainerStatus{Name: container}, "; Running, it has no status for container "+container
 	}
 	state, connected := r.launchers.state(loc.Claim, loc.Sandbox.PodUID)
 	if connected && state.Child != nil && state.Child.Generation == loc.Sandbox.Generation {
@@ -258,11 +260,27 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		gone.markOutOfMemory(pod, outOfMemory(container, ended))
 		return gone
 	}
-	if !connected {
-		if len(podMoved) > 0 {
-			return heldForTurn(fmt.Sprintf("role %s's launcher has not reached this daemon%s", role, containerRestarts(status)))
-		}
+	if !connected && len(podMoved) == 0 {
 		return observe(runtime.Uncertain, "pod %s (uid %s) role %s's launcher is disconnected%s", name, pod.UID, role, containerRestarts(status))
+	}
+	if !connected {
+		// Loss of contact proves no exit, so the move waits for the turn; an exit the launcher
+		// reported before it lost contact still ends the generation, and a move the turn does not
+		// wait for, in the record of the generation the claim runs, is decided at once.
+		if exit, ok := r.launchers.lostExit(loc.Claim, loc.Sandbox.PodUID); ok && exit.Generation == loc.Sandbox.Generation {
+			return observe(runtime.Gone, "pod %s (uid %s) role %s reports generation %d exited (code %d, signal %s), then its launcher lost contact with this daemon",
+				name, pod.UID, role, exit.Generation, exit.Code, exit.Signal)
+		}
+		moved, _, err := r.movedEnvironment(v.sandbox, pod, role, loc.Sandbox.Generation)
+		switch moved = append(slices.Clip(podMoved), moved...); {
+		case err != nil:
+			return observe(runtime.StaleAddress, "pod %s (uid %s) holds addresses a pod launched now is not handed: %s; the addresses of role %s's generation %d cannot be compared: %v",
+				name, pod.UID, describeMoved(podMoved), role, loc.Sandbox.Generation, err)
+		case !waitsForTurn(moved):
+			return observe(runtime.StaleAddress, "pod %s (uid %s) role %s's generation %d holds addresses a generation started now is not handed: %s",
+				name, pod.UID, role, loc.Sandbox.Generation, describeMoved(moved))
+		}
+		return heldForTurn(fmt.Sprintf("role %s's launcher has not reached this daemon%s%s", role, statusNote, containerRestarts(status)))
 	}
 	switch {
 	case state.Child != nil:

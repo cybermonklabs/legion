@@ -47,6 +47,15 @@ type launchers struct {
 	volume           runtime.VolumeReported
 	reported         func(token claim.Token)
 	log              *slog.Logger
+
+	// lostExits holds, by claim, the last generation exit a launcher reported before its stream
+	// closed: the report stays evidence of that exit after the route that carried it is gone.
+	lostExits map[claim.Token]lostExit
+}
+
+type lostExit struct {
+	podUID string
+	exit   shimwire.LauncherExit
 }
 
 type launcherSession struct {
@@ -83,6 +92,7 @@ func (d *launchers) accept(token claim.Token, issue string, hello shimwire.Launc
 	d.mu.Lock()
 	old := d.sessions[token]
 	d.sessions[token] = s
+	delete(d.lostExits, token)
 	d.mu.Unlock()
 	if old != nil {
 		old.close()
@@ -179,11 +189,42 @@ func (s *launcherSession) deliver(id string, frame shimwire.Frame) {
 }
 
 func (d *launchers) remove(token claim.Token, session *launcherSession) {
+	session.mu.Lock()
+	exit := session.state.LastExit
+	session.mu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.sessions[token] == session {
-		delete(d.sessions, token)
+	if d.sessions[token] != session {
+		return
 	}
+	delete(d.sessions, token)
+	if exit != nil {
+		if d.lostExits == nil {
+			d.lostExits = map[claim.Token]lostExit{}
+		}
+		d.lostExits[token] = lostExit{podUID: session.podUID, exit: *exit}
+	}
+}
+
+// lostExit returns the generation exit the claim's launcher in pod podUID reported before its
+// stream closed, while no later launcher of the claim has said its hello.
+func (d *launchers) lostExit(token claim.Token, podUID string) (shimwire.LauncherExit, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	lost, ok := d.lostExits[token]
+	if !ok || lost.podUID != podUID {
+		return shimwire.LauncherExit{}, false
+	}
+	return lost.exit, true
+}
+
+func (d *launchers) forgetExit(token claim.Token) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.lostExits, token)
 }
 
 func (d *launchers) state(token claim.Token, podUID string) (shimwire.LauncherState, bool) {

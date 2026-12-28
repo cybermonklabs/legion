@@ -69,6 +69,7 @@ func (r *Runtime) forget(token claim.Token) {
 	delete(r.dispatchTokenUnread, token)
 	live, moved := r.keepDispatchToken(token, "", false)
 	r.mu.Unlock()
+	r.launchers.forgetExit(token)
 	r.logLiveDispatchTokens(live, moved)
 }
 

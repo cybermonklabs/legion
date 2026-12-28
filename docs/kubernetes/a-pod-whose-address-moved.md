@@ -46,10 +46,11 @@ When it does so follows from whether a turn runs, and what the relaunch replaces
 A role in a turn whose every moved address is one a running turn may finish under — the stream, `LEGION_DAEMON_URL`, `ENVOY_URL`, `ENVOY_NATS_URL`, or the controller's role profile (`movesThatWaitForTheTurn`, `addresses.go`) — is reported with an after-turn hold, and its claim keeps the process through that turn (dispatch://INFRA-3570/spec#b-w-in-flight).
 The hold settles in one of three ways:
 the turn's end reaches this daemon over the route the process still holds, and the claim is relaunched once, after it;
-the generation's exit is confirmed or reported (its container terminated, or its launcher reports the generation exited), and the claim is read `gone`, as any death is;
+the generation's exit is confirmed or reported (its container terminated, or its launcher reports the generation exited, also when that launcher lost contact after the report), and the claim is read `gone`, as any death is;
 or an operator acts on the claim.
 Loss of contact settles nothing, and no timer ends the hold: a launcher and a worker shim that cannot reach this daemon may still run the turn.
-So with no route back to this daemon, a held claim waits in its turn until the route returns or an operator acts.
+So with no route back to this daemon, a held claim waits in its turn until the route returns, Kubernetes reports its container terminated, or an operator acts.
+While the launcher has not reached this daemon, the hold also reads the address record of the generation the claim runs: a move there no turn waits for is reported at once.
 A role not in a turn is relaunched at once.
 
 An issue pod whose launcher dials a stale stream, or which runs the layout before one container, cannot run its roles as a pod created now would, and no worker of it can be asked to push first:
