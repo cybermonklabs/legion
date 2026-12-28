@@ -402,3 +402,29 @@ func registeredPlan(given plan.Plan, running []record.RunningStep, added []strin
 	}
 	return RegisteredPlan{Version: given.Version, Added: &added, Tasks: tasks}
 }
+
+func (s *server) documentOfIssue(w http.ResponseWriter, r *http.Request, artifactID, issue, operation string, version int) (dispatch.Approval, bool) {
+	if s.dispatch == nil {
+		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
+		return dispatch.Approval{}, false
+	}
+	approval, err := s.registrationApproval(r.Context(), artifactID)
+	switch {
+	case dispatch.Missing(err), err == nil && approval.IssueKey != issue:
+		s.writeFailure(w, r, http.StatusNotFound, "ARTIFACT_NOT_ON_ISSUE", fmt.Sprintf("%s is not a document of %s", artifactID, issue))
+		return dispatch.Approval{}, false
+	case err != nil:
+		s.refuseDispatchRead(w, r, fmt.Sprintf("the approval of %s for version %d", artifactID, version), operation, err,
+			slog.String("artifact", artifactID), slog.Int("version", version))
+		return dispatch.Approval{}, false
+	}
+	return approval, true
+}
+
+func (s *server) registrationApproval(ctx context.Context, artifactID string) (dispatch.Approval, error) {
+	approval, err := s.dispatch.Approval(ctx, artifactID)
+	if err == nil && approval.IssueKey != "" && !claim.IsIssueKey(approval.IssueKey) {
+		return dispatch.Approval{}, dispatch.InvalidRead(dispatch.ArtifactPath(artifactID), "the approval contains an invalid issue key")
+	}
+	return approval, err
+}

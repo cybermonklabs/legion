@@ -57,7 +57,6 @@ type Options struct {
 	OperatorToken        string
 	StateToken           string
 	Controller           ControllerStore
-	Steps                []record.DesignStep
 	Deployment           plan.Deployment
 	ProductionCheckRole  *string
 	RepositoryRoles      func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
@@ -105,7 +104,6 @@ type Options struct {
 	CapabilityReported   func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	RoleHoldersChanged   func(ctx context.Context, c supervise.Claim) error
 	ClaimActivity        ClaimActivityStore
-	GateRegistrationRead func(ctx context.Context, issue string)
 	Acceptance           AcceptanceJudge
 	ClaimTasks           ClaimTaskReader
 	Completions          workflowcore.CompletionRunner
@@ -152,7 +150,6 @@ type server struct {
 	stateTokenSet            bool
 	stateTokenHash           [sha256.Size]byte
 	controller               ControllerStore
-	steps                    []record.DesignStep
 	deployment               plan.Deployment
 	productionCheckRole      *string
 	repositoryRoles          func(ctx context.Context, issue string, names []string) ([]plan.PlanRole, map[string]plan.Refusal, error)
@@ -193,7 +190,6 @@ type server struct {
 	capabilityReported       func(ctx context.Context, c supervise.Claim, report capabilities.Report)
 	roleHoldersChanged       func(ctx context.Context, c supervise.Claim) error
 	claimActivity            ClaimActivityStore
-	gateRead                 func(ctx context.Context, issue string)
 	acceptance               AcceptanceJudge
 	claimTasks               ClaimTaskReader
 	completions              workflowcore.CompletionRunner
@@ -253,7 +249,6 @@ func newServer(opts Options) *server {
 		project:                  opts.Project,
 		dispatchProject:          opts.DispatchProject,
 		controller:               opts.Controller,
-		steps:                    opts.Steps,
 		deployment:               opts.Deployment,
 		productionCheckRole:      opts.ProductionCheckRole,
 		repositoryRoles:          opts.RepositoryRoles,
@@ -293,7 +288,6 @@ func newServer(opts Options) *server {
 		capabilityReported:       opts.CapabilityReported,
 		roleHoldersChanged:       opts.RoleHoldersChanged,
 		claimActivity:            opts.ClaimActivity,
-		gateRead:                 opts.GateRegistrationRead,
 		acceptance:               opts.Acceptance,
 		claimTasks:               opts.ClaimTasks,
 		completions:              opts.Completions,
@@ -385,9 +379,9 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/agents/retry", s.retryAgent},
 		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},
 		{"POST /legion/v1/agents/resume", s.removedSuspensionRoute},
-		{"POST /legion/v1/gates/register", s.gateRegister},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST " + taskTakePath, s.takeTask},
+		{"POST /legion/v1/gates/register", s.removedGateRoute},
 		{"POST /legion/v1/tasks/stop", s.stopTask},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
 		{"POST /legion/v1/phase/retry", s.removedRetryRoute},

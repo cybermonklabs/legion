@@ -83,11 +83,11 @@ func (e *Engine) architectWeighed(ctx context.Context, tx pgx.Tx, root record.Is
 		root.ReleasedForWaitAt == nil && !e.cfg.SlotRule.InSlotlessPhase(root) {
 		return false, nil
 	}
-	lifecycle, gate, err := record.RootFacts(ctx, e.store, tx, root, e.cfg.Steps)
+	lifecycle, err := record.RootFacts(ctx, e.store, tx, root)
 	if err != nil {
 		return false, err
 	}
-	return record.TreeRuns(root, lifecycle, gate), nil
+	return record.TreeRuns(root, lifecycle), nil
 }
 
 func (e *Engine) owedPhaseWorkerStep(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, token claim.Token) (*phaseWorkerReading, error) {
@@ -103,7 +103,7 @@ func (e *Engine) unpromptedPhaseWorkerStep(ctx context.Context, tx pgx.Tx, key s
 	if err != nil || read == nil || read.waits {
 		return nil, err
 	}
-	if !unpromptedPhaseWorker(read.scope.issue, read.root, read.gate, role, read.scope.workPhase(), read.run) {
+	if !unpromptedPhaseWorker(read.scope.issue, read.root, role, read.scope.workPhase(), read.run) {
 		return nil, nil
 	}
 	return read, nil

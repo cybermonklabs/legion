@@ -331,7 +331,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.phaseRole = workflow.phaseRole
 		plan.waitsOnChildren = workflow.waitsOnChildren
 		plan.cacheRepositories = workflow.cacheRepositories
-		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
+		plan.rootTask, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.taskText, workflow.workingCopy
 		plan.retireBoundReports = workflow.retireBoundReports
 		plan.readReportRetryStart = workflow.readReportRetryStart
 		plan.reportTaskText = workflow.reportTaskText
@@ -562,10 +562,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			if err := workflow.replayTerminal(settling, s.claims, bootTimeoutOf(settling)); err != nil {
 				return err
 			}
-			if err := workflow.recoverLateCounts(settling, bootTimeoutOf(settling)); err != nil {
-				return err
-			}
-			return workflow.reconcileDesignNewsAtBoot(settling, bootTimeoutOf(settling))
+			return workflow.recoverLateCounts(settling, bootTimeoutOf(settling))
 		}
 	}
 	go func() {

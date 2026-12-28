@@ -27,20 +27,15 @@ import (
 )
 
 func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run string, settings api.Settings) error {
-	var reset record.GateReset
 	var schemaVersion int64
 	startedAt := time.Now().UTC()
 	id, err := st.RecordWorkflowBoot(ctx, w.dispatchProject, startedAt, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		if reset, err = record.ResetGatesAfterEarlierRelease(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, startedAt); err != nil {
-			return err
-		}
 		version, err := st.SchemaVersionTx(ctx, tx)
 		if err != nil {
 			return fmt.Errorf("read the schema version of the boot event: %w", err)
 		}
 		schemaVersion = int64(version)
-		return w.queueStateBoot(ctx, tx, run, settings, schemaVersion, reset.Moved)
+		return w.queueStateBoot(ctx, tx, run, settings, schemaVersion)
 	})
 	if err != nil {
 		return err
@@ -50,10 +45,6 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run s
 	}
 	w.bootRecord, w.bootStore, w.bootSchemaVersion = id, st, schemaVersion
 	w.engine.AwaitBoot(w.bootFact(id))
-	if reset.EarlierBoot != 0 {
-		w.log.Info("legion workflow boot found that an earlier release, or this release without the workflow, booted since this release's last boot with it, and put the project's design gates in version mode",
-			"earlierBoot", reset.EarlierBoot, "boot", id, "rowsReset", reset.Rows, "gateSeeds", reset.Seeds, "issuesWithMovedAnswers", len(reset.Moved))
-	}
 	return nil
 }
 

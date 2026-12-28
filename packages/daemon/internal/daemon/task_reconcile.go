@@ -209,8 +209,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 			}
 		}
 		switch {
-		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
-			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint)
 		case snapshot.Parent == nil && (hint.Kind == "result.retracted" || snapshot.Status == record.DoneStatus &&
 			(hint.Kind == "issue.closed" || hint.Kind == "result.recorded")):
 			err = q.applyTaskCloseObservation(ctx, hint, snapshot)

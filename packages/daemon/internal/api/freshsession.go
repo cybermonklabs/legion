@@ -161,7 +161,7 @@ func heldForItsFailedLaunches(c supervise.Claim, view supervise.ClaimView) bool 
 
 func (s *server) owesTask(ctx context.Context, c supervise.Claim) (bool, error) {
 	pending := c.Pending
-	if !supervise.HoldsWork(pending) {
+	if !supervise.HoldsTask(pending) {
 		return false, nil
 	}
 	if pending.CheckLook.Look <= 0 || s.pool == nil {

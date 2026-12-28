@@ -63,7 +63,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 		case held:
 			cycle := cycles[issue.Key]
 			if cycle == "" {
-				if reason, serves := heldReason(api.WhyBlocked, causes[issue.Key], facts.Gates); serves {
+				if reason, serves := heldWordReason(api.WhyBlocked, causes[issue.Key]); serves {
 					why = &api.WhyView{State: api.WhyBlocked, Reason: reason}
 					break
 				}
@@ -87,7 +87,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 				why = &api.WhyView{State: api.WhyWaiting, Reason: closeWaitReason(view.CloseWait)}
 				break
 			}
-			reason, _ := heldReason(api.WhyUnlisted, cause, facts.Gates)
+			reason, _ := heldWordReason(api.WhyUnlisted, cause)
 			why = &api.WhyView{State: api.WhyUnlisted, Reason: reason}
 		}
 		if why.Reason == "" {
@@ -179,11 +179,6 @@ var heldSentences = map[record.HeldReason]heldSentence{
 		return "It waits on its open children: the daemon runs no phase of its own work, and holds the " +
 			"start it had, while a child of it is open."
 	}},
-	record.HeldDesignGate: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
-		return "The design gate of its tree stands shut: " + heldBy + " waits for a person's approval of each gated " +
-			"step's document at its current version, and the daemon starts no issue of that tree until it opens."
-	}},
-
 	record.HeldTaskStopped: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
 		return "Its task was stopped, by its owner or by a failed step that had no step to return to, so no step of the task runs " +
 			"until a later version of its plan changes the task (register_plan) or, on a root, a person sets it todo; a retry of its hold starts none."
@@ -210,43 +205,6 @@ func heldWordReason(state api.WhyState, cause record.HeldIssue) (string, bool) {
 		entry = heldSentences[record.HeldUnclassified]
 	}
 	return entry.sentence(englishIssues(cause.HeldBy)), serves
-}
-
-func heldReason(state api.WhyState, cause record.HeldIssue, gates map[string]record.TreeGate) (string, bool) {
-	reason, serves := heldWordReason(state, cause)
-	if serves && cause.Reason == record.HeldDesignGate && len(cause.HeldBy) == 1 {
-		if words := basisGateReason(cause.HeldBy[0], gates[cause.HeldBy[0]]); words != "" {
-			return words, true
-		}
-	}
-	return reason, serves
-}
-
-func basisGateReason(root string, gate record.TreeGate) string {
-	steps := gate.Required()
-	if !slices.ContainsFunc(steps, func(step record.DesignStep) bool { return gate.Rows[step].Basis != nil }) {
-		return ""
-	}
-	words := []string{"The design gate of its tree stands shut, and the daemon starts no issue of that tree until it opens."}
-	for _, step := range steps {
-		row, registered := gate.Rows[step]
-		switch {
-		case !registered:
-			words = append(words, fmt.Sprintf("No document of %s is registered for its %s step.", root, step))
-		case row.OnBasis():
-			words = append(words, fmt.Sprintf("The %s step of %s stands open on an ancestor's approval: a person's approval of the %s of %s stands for its version %d.",
-				step, root, step.Document(), row.Basis.Issue, row.Basis.Version))
-		case row.PendingOnBasis():
-			words = append(words, fmt.Sprintf("The %s step of %s waits on the ancestor's approval request %s, which asks a person to approve version %d of the %s of %s.",
-				step, root, row.Basis.Pending.Ask, row.Basis.Version, step.Document(), row.Basis.Issue))
-		case record.GateOpen(row):
-			words = append(words, fmt.Sprintf("The %s step of %s stands open on a person's approval.", step, root))
-		default:
-			words = append(words, fmt.Sprintf("The %s step of %s waits for a person's approval of its %s at version %d.",
-				step, root, step.Document(), row.LatestVersion))
-		}
-	}
-	return strings.Join(words, " ")
 }
 
 func englishIssues(keys []string) string {

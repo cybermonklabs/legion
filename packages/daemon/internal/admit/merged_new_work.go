@@ -59,9 +59,8 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
 	}
 	oldTree, oldGeneration := stored.Tree, stored.Generation
 	orphan := !claim.IsTreeRoot(stored.Key, oldTree)
-	var gates map[record.DesignStep]record.DesignGate
 	if orphan {
-		if gates, err = a.leaveTree(ctx, tx, &stored, true); err != nil {
+		if err := a.leaveTree(ctx, tx, &stored); err != nil {
 			return err
 		}
 		stored.TakenBack = false
@@ -98,24 +97,17 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
 			"generation", started.Generation, "from_tree", oldTree)
 	})
 	if orphan {
-		return a.carryGateTo(ctx, tx, *started, gates)
+		return a.store.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: started.Key, Generation: started.Generation})
 	}
 	return nil
 }
 
-func (a *Admission) leaveTree(ctx context.Context, tx pgx.Tx, stored *record.Issue, carryGate bool) (map[record.DesignStep]record.DesignGate, error) {
+func (a *Admission) leaveTree(ctx context.Context, tx pgx.Tx, stored *record.Issue) error {
 	if err := a.engine.StopLeftTree(ctx, tx, *stored); err != nil {
-		return nil, err
+		return err
 	}
 	stored.HandedOverFrom = stored.Tree
-	if !carryGate {
-		return nil, nil
-	}
-	gates, err := a.store.GatesOf(ctx, tx, stored.Tree)
-	if err != nil {
-		return nil, fmt.Errorf("read the gate %s leaves: %w", stored.Key, err)
-	}
-	return gates, nil
+	return nil
 }
 
 func (a *Admission) carryLeftTree(ctx context.Context, tx pgx.Tx, key, oldTree string) error {
@@ -140,34 +132,6 @@ func (a *Admission) endTreeGeneration(ctx context.Context, tx pgx.Tx, tree strin
 		return fmt.Errorf("end generation %d of %s: %w", generation, tree, err)
 	}
 	return nil
-}
-
-func (a *Admission) carryGateTo(ctx context.Context, tx pgx.Tx, root record.Issue, gates map[record.DesignStep]record.DesignGate) error {
-	if len(gates) > 0 {
-		held, err := a.store.GatesOf(ctx, tx, root.Key)
-		if err != nil {
-			return fmt.Errorf("read the gates of %s: %w", root.Key, err)
-		}
-		for _, gate := range gates {
-			carried, err := a.carriedGate(ctx, tx, root.Key, gate)
-			if err != nil {
-				return fmt.Errorf("carry gate to %s: %w", root.Key, err)
-			}
-			if carried == nil {
-				continue
-			}
-			if err := a.store.PutGate(ctx, tx, *carried); err != nil {
-				return fmt.Errorf("carry gate to %s: %w", root.Key, err)
-			}
-		}
-		if err := a.store.BaselineTold(ctx, tx, root.Key, root.Key, a.now()); err != nil {
-			return fmt.Errorf("take the baseline of %s's architect: %w", root.Key, err)
-		}
-		if err := record.PublishChangedGates(ctx, a.store, tx, a.engine.GatedSteps(), root.Key, held, a.now()); err != nil {
-			return fmt.Errorf("publish the gates carried to %s: %w", root.Key, err)
-		}
-	}
-	return a.store.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation, GateCarried: len(gates) > 0})
 }
 
 func (a *Admission) strandedRequest(ctx context.Context, tx pgx.Tx, stored record.Issue, status string, request workflow.Request) error {

@@ -15,11 +15,6 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if !signOffWriteAhead(issue, fact) {
-		if err := e.readBasisOnCue(ctx, tx, fact); err != nil {
-			return intake.Result{}, err
-		}
-	}
 	if fact, err = SettleRetainedRepository(fact, issue); err != nil {
 		return intake.Result{}, err
 	}
@@ -198,6 +193,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	return intake.Result{}, nil
 }
 
+func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) (intake.Result, error) {
+	return intake.Result{}, e.verificationChanged(ctx, tx, fact)
+}
+
 // labelRemoved stops an issue whose legion label a person removed. Dispatch sends the issue with
 // handed_over false where it stood handed over, and the issue is still in the workflow, so the
 // removal is a stop of the same shape as a backlog move: it takes the leave of the labelRemovedLeave
@@ -211,11 +210,11 @@ func (e *Engine) labelRemoved(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return false, nil
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		lifecycle, gate, err := record.RootFacts(ctx, e.store, tx, issue, e.cfg.Steps)
+		lifecycle, err := record.RootFacts(ctx, e.store, tx, issue)
 		if err != nil {
 			return false, err
 		}
-		if record.QueuedRoot(issue, lifecycle, gate) {
+		if record.QueuedRoot(issue, lifecycle) {
 			return false, nil
 		}
 	}
@@ -307,7 +306,7 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 			return false, nil
 		}
 		waiting := claim.IsTreeRoot(issue.Key, issue.Tree) && issue.AwaitingPerson() && !issue.Lingers()
-		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps); err != nil || !admitted && !waiting {
+		if admitted, err := record.TreeRunning(ctx, e.store, tx, issue); err != nil || !admitted && !waiting {
 			return false, err
 		}
 	}

@@ -21,20 +21,20 @@ type AdmissionJudgement struct {
 	Live   map[string]struct{}
 }
 
-func JudgeAdmission(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	slots []record.Slot, cap int, now time.Time,
+func JudgeAdmission(ctx context.Context, tx pgx.Tx, store record.Store, project string, slots []record.Slot, cap int,
+	now time.Time,
 ) (AdmissionJudgement, error) {
-	return JudgeAdmissionUnder(ctx, tx, store, project, steps, record.SlotRule{}, slots, cap, now)
+	return JudgeAdmissionUnder(ctx, tx, store, project, record.SlotRule{}, slots, cap, now)
 }
 
-func JudgeAdmissionUnder(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
+func JudgeAdmissionUnder(ctx context.Context, tx pgx.Tx, store record.Store, project string,
 	rule record.SlotRule, slots []record.Slot, cap int, now time.Time,
 ) (AdmissionJudgement, error) {
 	issues, err := store.LiveIssues(ctx, tx, project)
 	if err != nil {
 		return AdmissionJudgement{}, fmt.Errorf("judge the admission of %s: %w", project, err)
 	}
-	facts, err := record.ReadLineFactsUnder(ctx, tx, store, project, issues, steps, rule)
+	facts, err := record.ReadLineFactsUnder(ctx, tx, store, project, issues, rule)
 	if err != nil {
 		return AdmissionJudgement{}, fmt.Errorf("judge the admission of %s: %w", project, err)
 	}

@@ -109,25 +109,6 @@ func personAct(act intake.Fact) (answer, other bool) {
 	return false, false
 }
 
-func (e *Engine) gateArtifacts(ctx context.Context, tx pgx.Tx, root record.Issue) ([]string, error) {
-	gates, err := e.store.GatesOf(ctx, tx, root.Key)
-	if err != nil {
-		return nil, err
-	}
-	return gateDocuments(gates), nil
-}
-
-func (e *Engine) answersWait(ctx context.Context, tx pgx.Tx, root record.Issue, after record.RootAsk, answer, other bool) (bool, error) {
-	if other || !answer {
-		return other, nil
-	}
-	artifacts, err := e.gateArtifacts(ctx, tx, root)
-	if err != nil {
-		return false, err
-	}
-	return !after.GateRequestOf(artifacts...), nil
-}
-
 func (e *Engine) dispatchAskOpened(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskOpened) (intake.Result, error) {
 	root, err := e.recordedRoot(ctx, tx, fact.Key)
 	if err != nil || root == nil {
@@ -164,9 +145,6 @@ func (e *Engine) dispatchAskRestored(ctx context.Context, tx pgx.Tx, fact intake
 }
 
 func (e *Engine) dispatchAskClosed(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskClosed) (intake.Result, error) {
-	if err := e.readBasisOnCue(ctx, tx, fact); err != nil {
-		return intake.Result{}, err
-	}
 	if err := e.closeAsk(ctx, tx, fact); err != nil || !record.RelaysAskAnswer(fact.Kind) {
 		return intake.Result{}, err
 	}
@@ -204,11 +182,8 @@ func (e *Engine) closeAsk(ctx context.Context, tx pgx.Tx, fact intake.DispatchAs
 	if err != nil {
 		return err
 	}
-	answers, err := e.answersWait(ctx, tx, *root, after, answer, other)
 	switch {
-	case err != nil:
-		return err
-	case answers:
+	case answer || other:
 		return e.personAnswered(ctx, tx, *root, fact.Ask, fact.Mark, fact.Decline)
 	case closer == record.ClosedByPerson:
 		return nil
@@ -268,11 +243,8 @@ func (e *Engine) replyToAsk(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 	if err != nil {
 		return err
 	}
-	answers, err := e.answersWait(ctx, tx, *root, after, answer, other)
 	switch {
-	case err != nil:
-		return err
-	case answers:
+	case answer || other:
 		return e.personAnswered(ctx, tx, *root, fact.Ask, fact.Mark, nil)
 	case fact.Actor.Person():
 		return nil
@@ -282,11 +254,7 @@ func (e *Engine) replyToAsk(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 		}
 		return e.declare(ctx, tx, *root, fact.Mark, "question "+fact.Ask+" handed back")
 	case inTree && fact.WaitingOn == "human":
-		gates, err := e.store.GatesOf(ctx, tx, root.Key)
-		if err != nil || !after.GateRequestOf(gateRequestArtifact(e.cfg.Steps, gates)) || !change.handsTurn(before) {
-			return err
-		}
-		return e.declare(ctx, tx, *root, fact.Mark, "approval request "+fact.Ask+" handed back")
+		return nil
 	}
 	return e.itemLeft(ctx, tx, *root, before, after, record.AnsweredByTurn, fact.Ask)
 }

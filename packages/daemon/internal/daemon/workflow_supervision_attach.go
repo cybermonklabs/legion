@@ -55,9 +55,9 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 	return true, nil
 }
 
-func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
+func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers, w.owedTaskDelivered, w.deliverCorePoint, w.clockNow,
-		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
+		w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.closeReadClock = w.clockNow
 	if w.taskIssues != nil {
 		runner.readAffectedIssue = w.readAffectedTaskIssue
@@ -80,7 +80,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	publisher := supervision.plan.listener.publisher(supervision.cfg.EnvoyURL)
 	w.outbox = w.newOutbox(publisher,
-		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
+		supervision.supervisor, supervision.supervisor.store,
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.reportSender = publisher.Send
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask

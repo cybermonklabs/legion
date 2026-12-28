@@ -57,17 +57,6 @@ func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([
 	return issues, nil
 }
 
-func (s *Postgres) PublicationIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
-	issues, err := queryIssues(ctx, tx, string(publicationIssuesSQL), project)
-	if err != nil {
-		return nil, fmt.Errorf("list gate publication issues of project %s: %w", project, err)
-	}
-	return issues, nil
-}
-
 func (s *Postgres) IssuesOf(ctx context.Context, tx pgx.Tx, project string, keys []string) ([]Issue, error) {
 	if len(keys) == 0 {
 		return []Issue{}, nil

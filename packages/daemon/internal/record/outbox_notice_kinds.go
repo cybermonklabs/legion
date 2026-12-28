@@ -91,10 +91,6 @@ func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)
 }
 
-func basisNoticeKind(kind NoticeKind) bool {
-	return slices.Contains(basisNoticeKinds, kind)
-}
-
 type NoticeClass string
 
 const (

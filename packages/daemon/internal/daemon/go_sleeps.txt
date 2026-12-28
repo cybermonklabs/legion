@@ -1,8 +1,4 @@
 # Real-clock sleeps that stay in this package's Go tests, paths relative to this directory: packages/envoy/internal/lint/testsleep/testsleep.go says the form.
-approved_version_news_live_test.go 1 pending
-approved_version_news_part_one_steps_live_test.go 4 pending
-approved_version_news_sessions_live_test.go 1 pending
-approved_version_news_sessions_setup_live_test.go 1 pending
 automatic_upgrade_live_test.go 1 pending
 broker_boot_recovery_infra_live_test.go 1 pending
 broker_boot_recovery_live_test.go 2 pending

@@ -404,9 +404,6 @@ func awaitingSummary(issues map[string]api.Issue) string {
 	for i, key := range keys {
 		wait := issues[key].WaitingOn
 		on := "ask " + wait.Ask
-		if wait.Kind == "gate" {
-			on = fmt.Sprintf("spec version %d of %s", wait.GateVersion, wait.ArtifactID)
-		}
 		state := "unanswered"
 		if wait.AnsweredAt != nil {
 			state = fmt.Sprintf("answered at %s (%s)", wait.AnsweredAt.UTC().Format(time.RFC3339), wait.AnsweredBy)

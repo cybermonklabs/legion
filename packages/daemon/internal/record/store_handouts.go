@@ -12,13 +12,7 @@ func (s *Postgres) StartHandout(ctx context.Context, tx pgx.Tx, issue string) er
 		handout_seq = greatest(i.handout_seq, i.last_dispatch_seq,
 		coalesce(i.awaiting_since_seq, 0),
 		coalesce((select c.claim_seq from dispatch_claims c where c.key = i.key), 0),
-		coalesce((select max(greatest(a.seq, a.waiting_on_seq, a.closed_seq, a.person_seq, a.person_answer_seq)) from root_asks a where a.issue = i.key), 0),
-		-- max over the issue's gate rows, one for each step it gates: the handout takes in the
-		-- newest review the record holds of any of them, and a scalar subquery of several rows
-		-- would refuse the handout instead. A person's approval a basis holds apart
-		-- (kept_person_seq) is one of them; the basis's own approval is a place in the
-		-- ancestor's event log, not this issue's, and is no part of it.
-		coalesce((select max(greatest(coalesce(g.approved_seq, 0), coalesce(g.told_changes_seq, 0), coalesce(g.kept_person_seq, 0))) from design_gates g where g.issue = i.key), 0))
+		coalesce((select max(greatest(a.seq, a.waiting_on_seq, a.closed_seq, a.person_seq, a.person_answer_seq)) from root_asks a where a.issue = i.key), 0))
 		where i.key = $1`, issue)
 	if err != nil {
 		return fmt.Errorf("start a handout to %s: %w", issue, err)
@@ -50,18 +44,6 @@ func (s *Postgres) Declare(ctx context.Context, tx pgx.Tx, issue string, mark Ev
 		where key = $1`, issue, mark.Seq, at)
 	if err != nil {
 		return fmt.Errorf("declare a hand-back of %s at %d: %w", issue, mark.Seq, err)
-	}
-	noteRowsWritten(ctx, tag)
-	return nil
-}
-
-func (s *Postgres) TakeInThrough(ctx context.Context, tx pgx.Tx, issue string, seq int64) error {
-	tag, err := tx.Exec(ctx, `update issues set handout_seq = greatest(handout_seq, $2),
-		declared_at = case when declared_seq <= $2 then null else declared_at end,
-		declared_seq = case when declared_seq <= $2 then null else declared_seq end
-		where key = $1`, issue, seq)
-	if err != nil {
-		return fmt.Errorf("take in the hand-backs of %s through %d: %w", issue, seq, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil

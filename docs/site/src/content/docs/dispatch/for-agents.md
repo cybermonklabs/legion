@@ -172,7 +172,7 @@ Without `--project`, project settings have no value; add `--project <KEY>` to re
 A refused read remains in the list as a row with its error.
 
 `dispatch config get <setting> --project <KEY>` reads one project setting.
-`gated-steps` is read-only: the daemon publishes its configured steps at every boot.
+`gated-steps` is read-only here: `PATCH /api/v2/projects/{key}` with `gated_steps` sets it.
 `dispatch config set legion-daemon https://daemon.internal.example --project CORE` sets a daemon address, and `dispatch config unset legion-daemon --project CORE` removes it.
 For architecture and spec sources, use `architecture-sources/<owner>/<repo>` or `spec-sources/<owner>/<repo>` as the setting and the branch as the value.
 `dispatch spec-source --action list --project <KEY>` lists the spec sources.

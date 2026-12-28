@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 const defaultTask = plan.DefaultTask
@@ -376,15 +375,6 @@ func placeClaim(s TaskScope, at phase.Phase) (claim.Token, error) {
 	return stepClaim(s.issue, s.issue.Key, worker)
 }
 
-func agentOf(w Walk, place record.TaskPlace) claim.Agent {
-	if place.Kind == record.PlaceRetro && ownersRetro(w) {
-		return ""
-	}
-	step, planned := w.stepAt(place)
-	_, claimAgent := record.PlaceAgents(step, planned, record.PlaceRoleAt(w.Steps, place))
-	return claimAgent
-}
-
 func implementationAgent(w Walk, at phase.Phase) (claim.Role, bool) {
 	place, _ := w.placeIn(at)
 	step, ok := w.implementationPlace(place)
@@ -398,42 +388,6 @@ func ownersRetro(w Walk) bool {
 	return w.Stored && record.OwnersRetro(w.Steps)
 }
 
-func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, agent claim.Agent, id plan.AgentID, token claim.Token) error {
-	told := record.ToldAgent{Name: agent}
-	if token != "" && told.Name != "" {
-		session, held, err := e.store.ClaimSession(ctx, tx, token)
-		if err != nil {
-			return err
-		}
-		if !(supervise.Claim{SessionAgent: held}).SessionOfAnotherAgent(id) {
-			told.Session = session
-		}
-	}
-	told.BeforeOf = func() (claim.Agent, error) {
-		runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
-		if err != nil {
-			return "", err
-		}
-		var before claim.Agent
-		var last time.Time
-		for _, run := range runs {
-			place := run.Ref.Place()
-			if place.Task != w.Task || run.Ref.Generation() != issue.Generation || run.StartedAt.IsZero() || !run.StartedAt.After(last) {
-				continue
-			}
-			ran := agentOf(w, place.TaskPlace())
-			if ran != "" {
-				ran = tokenAgent(run.Claim)
-			}
-			if ran != told.Name {
-				before, last = ran, run.StartedAt
-			}
-		}
-		return before, nil
-	}
-	return e.store.BaselineAgentTold(ctx, tx, issue.Key, told, issue.Tree, e.now())
-}
-
 func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, step standing, pull taskPull) error {
 	agent, err := e.startAgent(ctx, tx, s, step.at)
 	if err != nil {
@@ -441,12 +395,6 @@ func (e *Engine) startNamedStep(ctx context.Context, tx pgx.Tx, s TaskScope, ste
 	}
 	if agent == "" {
 		return e.startMadeMerge(ctx, tx, s, step, pull)
-	}
-	if step.at == phase.Accepting {
-		place := step.place.TaskPlace()
-		if err := e.baselineTold(ctx, tx, s.issue, s.walk, agentOf(s.walk, place), step.agent, agent); err != nil {
-			return err
-		}
 	}
 	return e.startStep(ctx, tx, &s, step, agent, record.RunEntry{}, pull)
 }

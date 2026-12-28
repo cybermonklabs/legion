@@ -58,20 +58,11 @@ func StartHeldByChildren(issue Issue, stored *StoredPlan, task string, at phase.
 }
 
 type Awaiting struct {
-	Ask              string
-	GateVersion      int
-	Artifact         string
-	AnsweredAt       *time.Time
-	AnsweredBy       Answer
-	AnsweredDetail   string
-	AnsweredDocument *AnsweredDocument `json:",omitempty"`
-	Since            EventMark
-}
-
-type AnsweredDocument struct {
-	Version  int        `json:",omitempty"`
-	Artifact string     `json:",omitempty"`
-	Step     DesignStep `json:",omitempty"`
+	Ask            string
+	AnsweredAt     *time.Time
+	AnsweredBy     Answer
+	AnsweredDetail string
+	Since          EventMark
 }
 
 type Answer string
@@ -82,9 +73,6 @@ const (
 	AnsweredByClosed     Answer = "closed"
 	AnsweredByReply      Answer = "reply"
 	AnsweredByTurn       Answer = "turn"
-	AnsweredByApproval   Answer = "approved"
-	AnsweredByChanges    Answer = "changes_requested"
-	AnsweredByVersion    Answer = "version"
 	AnsweredByDecline    Answer = "declined"
 )
 
@@ -134,16 +122,12 @@ type ParkedDecision struct {
 	Decision  DecisionKind
 	Actor     string
 	At        time.Time
-	Seq       int64
-	Artifact  string
-	Version   int
 	ClaimedBy int64
 	HeldBy    DeliveryHold
 }
 
 func (d ParkedDecision) Mark() DecisionMark {
-	return DecisionMark{Ref: d.Ref, At: d.At, Issue: d.Issue, Decision: d.Decision, Actor: d.Actor, Seq: d.Seq,
-		Artifact: d.Artifact, Version: d.Version}
+	return DecisionMark{Ref: d.Ref, At: d.At, Issue: d.Issue, Decision: d.Decision, Actor: d.Actor}
 }
 
 type DeliveryHold struct {

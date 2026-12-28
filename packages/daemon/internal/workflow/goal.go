@@ -11,12 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func goalOpen(issue record.Issue, designOpened bool) bool {
-	return claim.IsTreeRoot(issue.Key, issue.Tree) && record.InWorkflow(issue) && issue.HandedOver && designOpened
-}
-
-func (e *Engine) designOpened(gates map[record.DesignStep]record.DesignGate) bool {
-	return e.gatesStep(record.DesignStepSpec) && record.TreeGate{Steps: e.cfg.Steps, Rows: gates}.EverOpened()
+func goalOpen(issue record.Issue) bool {
+	return claim.IsTreeRoot(issue.Key, issue.Tree) && record.InWorkflow(issue) && issue.HandedOver
 }
 
 func openingID(issue record.Issue, openedAt time.Time) string {
@@ -49,25 +45,16 @@ func (r GoalReconciler) SettleFact(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	var roots []record.Issue
-	var keys []string
 	for _, issue := range issues {
-		if goalOpen(issue, true) {
+		if goalOpen(issue) {
 			roots = append(roots, issue)
-			keys = append(keys, issue.Key)
 		}
 	}
 	if len(roots) == 0 && len(goals) == 0 {
 		return nil
 	}
-	gates, err := e.store.Gates(ctx, tx, keys)
-	if err != nil {
-		return err
-	}
 	now := e.now().Truncate(time.Microsecond)
 	for _, issue := range roots {
-		if !e.designOpened(gates[issue.Key]) {
-			continue
-		}
 		if _, open := goals[issue.Key]; open {
 			delete(goals, issue.Key)
 			continue
@@ -117,11 +104,7 @@ func (e *Engine) goalCheckDue(ctx context.Context, tx pgx.Tx, fact intake.GoalCh
 	if issue == nil || issue.Project != e.cfg.Project {
 		return intake.Result{}, nil
 	}
-	gates, err := e.store.GatesOf(ctx, tx, issue.Key)
-	if err != nil {
-		return intake.Result{}, err
-	}
-	if !goalOpen(*issue, e.designOpened(gates)) {
+	if !goalOpen(*issue) {
 		return intake.Result{}, e.endGoalCheck(ctx, tx, fact.Issue)
 	}
 	pending, err := e.store.GoalCheckNoticePending(ctx, tx, issue.Key, goal.Opening, 0)

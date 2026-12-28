@@ -65,7 +65,7 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		Entered: stored.Entered, EnteredGeneration: stored.EnteredGeneration, Beneath: record.OpenBeneath(issue, members), PullRequests: held,
 		Read: read, Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "",
 		Defects: defects, OpenChange: record.OnNextChange(issue),
-		NextChangeFollows: issue.NextChangeFollows, NextChangeFollowsRepo: issue.NextChangeFollowsRepo, Told: stored.UnlistedTold,
+		NextChangeFollows: issue.NextChangeFollows, NextChangeFollowsRepo: issue.NextChangeFollowsRepo,
 	}
 	view := closeView{facts: facts, assessed: assessedOf(issue, checks), members: members, holds: holds}
 	if read != nil && read.Failure == "" {
@@ -138,7 +138,7 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 
 func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWait, now time.Time) record.StoredWait {
 	wait := view.wait
-	stored := record.StoredWait{Entered: old.Entered, EnteredGeneration: old.EnteredGeneration, UnlistedTold: wait.Told, Ended: old.Ended,
+	stored := record.StoredWait{Entered: old.Entered, EnteredGeneration: old.EnteredGeneration, Ended: old.Ended,
 		Withdrawn: slices.Clone(old.Withdrawn)}
 	if view.answer == nil {
 		stored.VerificationArtifactID = old.VerificationArtifactID
@@ -251,27 +251,12 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 		}
 		stored.Unread = &item
 	}
-	if wait.Unapproved && view.answer != nil {
-		stored.Unapproved = waitCheckList(record.UnapprovedChecks(view.answer.Approval), prior.Unapproved, now)
-	}
-	if len(wait.Unlisted) > 0 {
-		stored.Unlisted = waitCheckList(wait.Unlisted, prior.Unlisted, now)
-	}
 	if keeps {
 		stored.Checks = slices.Clone(stored.Failed.Checks)
 		stored.OpenChildren = slices.Clone(stored.Failed.OpenChildren)
-		stored.Unapproved = stored.Failed.Unapproved
-		stored.Unlisted = stored.Failed.Unlisted
 		stored.Unread = stored.Failed.Unread
 	}
 	return stored
-}
-
-func waitCheckList(ids []string, previous *record.WaitUnapproved, now time.Time) *record.WaitUnapproved {
-	if previous != nil && slices.Equal(previous.Checks, ids) {
-		now = previous.Since
-	}
-	return &record.WaitUnapproved{Checks: ids, Since: now}
 }
 
 func failedRead(view closeView, old record.StoredWait) (*record.WaitFailed, bool) {
@@ -286,7 +271,7 @@ func readTermsOf(old record.StoredWait) record.WaitFailed {
 	if old.Failed != nil {
 		return *old.Failed
 	}
-	return record.WaitFailed{Checks: old.Checks, OpenChildren: old.OpenChildren, Unapproved: old.Unapproved, Unlisted: old.Unlisted, Unread: old.Unread}
+	return record.WaitFailed{Checks: old.Checks, OpenChildren: old.OpenChildren, Unread: old.Unread}
 }
 
 func waitIssues(keys []string, statuses map[string]string, old []record.WaitIssue, now time.Time) []record.WaitIssue {
@@ -594,7 +579,7 @@ func (e *Engine) keepFailedRead(ctx context.Context, tx pgx.Tx, issue *record.Is
 	failed := readTermsOf(stored)
 	failed.ReadAt = readAt
 	failed.Counted = readCounted(replaced, stored, issue.Generation)
-	if !failed.Counted && len(failed.Checks) == 0 && len(failed.OpenChildren) == 0 && failed.Unapproved == nil && failed.Unlisted == nil {
+	if !failed.Counted && len(failed.Checks) == 0 && len(failed.OpenChildren) == 0 {
 		return nil
 	}
 	stored.Failed = &failed
@@ -639,6 +624,32 @@ func answeredVerification(read *record.CheckRead) string {
 		return ""
 	}
 	return answer.Results.VerificationArtifactID
+}
+
+func (e *Engine) verificationChanged(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
+	if fact.Kind != intake.DispatchArtifactVersion {
+		return nil
+	}
+	issue, err := e.store.Issue(ctx, tx, fact.Key)
+	if err != nil || issue == nil || !checksJudged(*issue) {
+		return err
+	}
+	read, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
+	if err != nil || read == nil {
+		return err
+	}
+	named := answeredVerification(read)
+	if len(read.Answer) == 0 {
+		stored, err := storedWaitOf(*issue)
+		if err != nil {
+			return err
+		}
+		named = stored.VerificationArtifactID
+	}
+	if named == "" || named != fact.ArtifactID {
+		return nil
+	}
+	return e.askCloseRead(ctx, tx, *issue)
 }
 
 func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
@@ -1167,18 +1178,6 @@ func (e *Engine) tellAtOnce(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			}
 		}
 	}
-	if len(wait.Tell) > 0 {
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "close-waits", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-			"Dispatch's answer for %s lists no check of these checks of the approved Verification document, so its close waits for them:%s\nHave Dispatch read each check block, or have a person approve a version without it.",
-			issue.Key, bulleted(wait.Tell))}); err != nil {
-			return err
-		}
-	}
-	if stored.Unapproved != nil && (old.Unapproved == nil || !slices.Equal(old.Unapproved.Checks, stored.Unapproved.Checks)) {
-		return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "checks-unapproved", Role: claim.RoleArchitect,
-			Reason: fmt.Sprintf("These checks of %s changed since the approved Verification document:%s\nA person must approve its current version before %s closes.",
-				issue.Key, bulleted(stored.Unapproved.Checks), issue.Key)})
-	}
 	return nil
 }
 
@@ -1376,12 +1375,6 @@ func architectStandingTerms(stored record.StoredWait) []string {
 	if unread := stored.Unread; unread != nil {
 		terms = append(terms, fmt.Sprintf("Its checks are unread since %s: %s.", since(unread.Since), unread.Cause))
 	}
-	if unapproved := stored.Unapproved; unapproved != nil {
-		terms = append(terms, fmt.Sprintf("Since %s these checks changed without a person's approval: %s.", since(unapproved.Since), strings.Join(unapproved.Checks, ", ")))
-	}
-	if unlisted := stored.Unlisted; unlisted != nil {
-		terms = append(terms, fmt.Sprintf("Since %s Dispatch's answer lists no check of these approved checks: %s.", since(unlisted.Since), strings.Join(unlisted.Checks, ", ")))
-	}
 	for _, beneath := range stored.Beneath {
 		terms = append(terms, fmt.Sprintf("%s beneath it is in the workflow at %s since %s.", beneath.Key, beneath.Status, since(beneath.Since)))
 	}
@@ -1439,12 +1432,6 @@ func waitedFor(issue record.Issue) []string {
 	}
 	if stored.Unread != nil {
 		items = append(items, "a read of its checks")
-	}
-	if stored.Unapproved != nil {
-		items = append(items, "a person's approval of its Verification document")
-	}
-	if stored.Unlisted != nil {
-		items = append(items, "Dispatch's answer for the approved checks "+strings.Join(stored.Unlisted.Checks, ", "))
 	}
 	return items
 }
@@ -1537,30 +1524,4 @@ func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue
 		}
 	}
 	return false, nil
-}
-
-func (e *Engine) verificationChanged(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
-	if fact.Kind != intake.DispatchArtifactVersion && fact.Kind != intake.DispatchArtifactApproved {
-		return nil
-	}
-	issue, err := e.store.Issue(ctx, tx, fact.Key)
-	if err != nil || issue == nil || !checksJudged(*issue) {
-		return err
-	}
-	read, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
-	if err != nil || read == nil {
-		return err
-	}
-	named := answeredVerification(read)
-	if len(read.Answer) == 0 {
-		stored, err := storedWaitOf(*issue)
-		if err != nil {
-			return err
-		}
-		named = stored.VerificationArtifactID
-	}
-	if named == "" || named != fact.ArtifactID {
-		return nil
-	}
-	return e.askCloseRead(ctx, tx, *issue)
 }

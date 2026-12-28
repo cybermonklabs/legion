@@ -57,8 +57,6 @@ func (d Delivery) promptReason(role claim.Role) string {
 		reason = "retro finding"
 	case d.WaitID != "":
 		reason = "wait due: " + d.WaitID
-	case d.NewsOnly:
-		reason = "approved design news"
 	case len(d.Resume) > 0:
 		reason = "answer to a person's decision"
 	case d.CheckLook.Look > 0:

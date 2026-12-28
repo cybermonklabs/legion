@@ -380,8 +380,6 @@ type RequestDeliver struct {
 	Row                  int64
 	Kept                 []byte
 	Resume               []byte
-	News                 []byte
-	NewsOnly             bool
 	StartAt              StartAt
 	Agent                plan.AgentID
 }
@@ -1117,7 +1115,6 @@ func acked(m *Machine, ctx context.Context, ev Event) (err error) {
 		}
 	}
 	m.markRead(p)
-	m.copyTurnNews(p)
 	if !m.processGone {
 		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
 	}
@@ -1429,7 +1426,7 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 	if m.claim.RecordedSessionBackend() != runtime.BackendCodex {
 		m.askRetired = nil
 	}
-	news, basis := m.turnAnswers(ctx)
+	basis := m.turnAnswers(ctx)
 	if basis == turnByAsk && start.DeliveryID == "" && !m.asked.carried {
 		basis = turnNone
 	} else {
@@ -1446,14 +1443,14 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 		case start.DeliveryID == "" && basis == turnByQuestion:
 			confirm = m.confirmByQuestion
 		case start.DeliveryID == "" && basis == turnByUnansweredPrompt:
-			confirm = func(ctx context.Context, news []byte) error {
-				return m.confirmInDoubt(ctx, news, doubtEventUnanswered)
+			confirm = func(ctx context.Context) error {
+				return m.confirmInDoubt(ctx, doubtEventUnanswered)
 			}
 		}
 		if basis != turnBySend {
 			m.unansweredPrompt = unansweredSend{}
 		}
-		persist, task = func(ctx context.Context) error { return confirm(ctx, news) }, p.ID
+		persist, task = confirm, p.ID
 	}
 	dateStart(task)
 	err := m.durableWrite(ctx, StateWorking, persist)
@@ -1687,7 +1684,6 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	if m.unansweredPrompt.delivery == r.DeliveryID {
 		m.unansweredPrompt = unansweredSend{}
 	}
-	ran, acknowledged := m.promptNews(r.DeliveryID)
 	m.forgetOutstanding()
 	m.waitedOut = waitedOut{}
 	if _, err := m.recordSessionAgent(ctx, m.claim.Pending); err != nil {
@@ -1724,10 +1720,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	if p := m.claim.Pending; p.ConfirmedAt.IsZero() {
 		m.log.Info("supervise: the task's prompt ran a turn the daemon never matched to it; confirming it from the result",
 			"delivery", r.DeliveryID)
-		if !acknowledged {
-			ran = m.acknowledgedNews(p)
-		}
-		if err := m.confirmCarrying(ctx, ran); err != nil {
+		if err := m.confirmCarrying(ctx); err != nil {
 			return err
 		}
 	}

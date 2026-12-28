@@ -22,7 +22,6 @@ func (w *workflowRuntime) applyControllerTick(ctx context.Context, at time.Time)
 	if _, err := intake.ApplyFact(ctx, w.pool, "controller", eventID, fact, w.handlers...); err != nil {
 		w.log.Warn("apply the controller wake tick failed", "error", err)
 	}
-	w.queueBasisSeedsOfOtherProjects(ctx)
 }
 
 func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.ControllerTick {
@@ -62,7 +61,7 @@ func (w *workflowRuntime) observeWaitedOn(ctx context.Context) intake.Controller
 
 func (w *workflowRuntime) waitedOn(ctx context.Context) (reads blockers.WaitReads, mergeOrder []string, err error) {
 	err = store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		reads, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, w.clockNow(), w.blockerEvidence != nil)
+		reads, err = blockers.WaitedOn(ctx, tx, w.records, w.dispatchProject, w.clockNow(), w.blockerEvidence != nil)
 		if err == nil && len(reads.MergeReads) != 0 {
 			mergeOrder, err = w.recordStore.BlockerMergeReadOrder(ctx, tx, slices.Collect(maps.Keys(reads.MergeReads)))
 		}

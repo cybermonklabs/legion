@@ -1,0 +1,25 @@
+kind: Removed
+body: |-
+  The daemon's design gate is gone, with `register_gate` (`POST /legion/v1/gates/register` now
+  answers `410 ROUTE_REMOVED`), the gate's notices and reminders (`design-approved`,
+  `design-changes-requested`, `carried-gate-opened`, `design-gate-overdue`, `basis-ended` and
+  `basis-changes-requested`), and
+  the design-change news the daemon sent a tree's roles when a person approved a new version.
+  Implementation waits on Dispatch's approval of the requirements and checks that it cites, where
+  the project's gated steps require it. There is no tree-wide gate: the merger waits on no design
+  state, and Dispatch reports design readiness to the pull request check. The daemon reads no
+  Dispatch approval, review or document version for this, and publishes no gate state to Dispatch.
+  A project's gated steps are Dispatch's project setting: `gates.design` is no setting of
+  `legion.yaml`, and the daemon no longer publishes it, so Dispatch keeps the list the daemon last
+  published, which `PATCH /api/v2/projects/{key}` with `gated_steps` changes. Take the `gates`
+  block out of `legion.yaml` before you start this release: the daemon refuses it at load, with
+  a message that names Dispatch's gated steps as what replaced it. A person's approval of a parked root's spec no longer sets the root to
+  `todo`. The close no longer compares the Verification document with the version a person
+  approved: a carried check's fail ends only when that check passes. `legion state` no longer
+  carries `designGate`, `gatedSteps`, `settings.gates.design`, a `waitingOn` of kind `gate` or the
+  `slow-before-gate` arm of `architectStalls`; the controller's start no longer carries
+  `designGateSteps` or a `Design gate steps:` prompt line; and `legion config check` prints no
+  `design-gate-steps=`.
+time: 2026-12-25T06:08:48Z
+custom:
+  Issue: INFRA-3570

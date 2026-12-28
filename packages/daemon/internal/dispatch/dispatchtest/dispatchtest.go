@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
-	"slices"
 	"sync"
 	"testing"
 )
@@ -68,43 +65,3 @@ func (f *Feed) Read(_ context.Context, key string, id int64) (json.RawMessage, b
 }
 
 const Contract = 1
-
-func VersionBlocksFixture(t testing.TB, name string) []byte {
-	t.Helper()
-	body, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "dispatch-version-blocks", name))
-	if err != nil {
-		t.Fatalf("read the fixture %s: %v", name, err)
-	}
-	return body
-}
-
-func WithoutBlocks(t testing.TB, body []byte) []byte {
-	t.Helper()
-	return changedAnswer(t, body, func(answer map[string]any) { delete(answer, "blocks") })
-}
-
-func LeavingOut(t testing.TB, body []byte, ids ...string) []byte {
-	t.Helper()
-	return changedAnswer(t, body, func(answer map[string]any) {
-		blocks, _ := answer["blocks"].([]any)
-		answer["blocks"] = slices.DeleteFunc(blocks, func(block any) bool {
-			listed, _ := block.(map[string]any)
-			id, _ := listed["id"].(string)
-			return slices.Contains(ids, id)
-		})
-	})
-}
-
-func changedAnswer(t testing.TB, body []byte, change func(answer map[string]any)) []byte {
-	t.Helper()
-	var answer map[string]any
-	if err := json.Unmarshal(body, &answer); err != nil {
-		t.Fatalf("decode the answer: %v", err)
-	}
-	change(answer)
-	changed, err := json.Marshal(answer)
-	if err != nil {
-		t.Fatalf("encode the changed answer: %v", err)
-	}
-	return changed
-}

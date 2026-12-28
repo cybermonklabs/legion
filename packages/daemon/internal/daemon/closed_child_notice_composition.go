@@ -83,7 +83,7 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
 			return err
 		}
 		topic := notify.RoleTopicPrefix + string(owner)
-		kept, _, err := r.keepFirstPublish(ctx, row, noticeSummary(notice.Kind, row.Issue), notice, key, topic, nil)
+		kept, _, err := r.keepFirstPublish(ctx, row, noticeSummary(notice.Kind, row.Issue), notice, key, topic)
 		if err != nil {
 			return err
 		}

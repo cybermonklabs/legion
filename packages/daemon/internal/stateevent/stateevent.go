@@ -33,22 +33,15 @@ const (
 	FieldClaim      Field = "claim"
 	FieldStepRole   Field = "stepRole"
 	FieldGeneration Field = "generation"
-	FieldDesignGate Field = "designGate"
 )
 
-var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim, FieldStepRole, FieldGeneration, FieldDesignGate}
-
-var (
-	GateOpen   = json.RawMessage(`"open"`)
-	GateClosed = json.RawMessage(`"closed"`)
-)
+var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClaim, FieldStepRole, FieldGeneration}
 
 const FieldInTurn Field = "inTurn"
 
 type FieldChange struct {
 	Field Field           `json:"field"`
 	Role  claim.Role      `json:"role,omitempty"`
-	Step  string          `json:"step,omitempty"`
 	Old   json.RawMessage `json:"old"`
 	New   json.RawMessage `json:"new"`
 }
@@ -89,12 +82,6 @@ func (c Change) Validate() error {
 		}
 		if change.Field != FieldClaim && change.Role != "" {
 			return fmt.Errorf("a %s change of %s names the role %q; only a claim change names one", change.Field, c.Issue, change.Role)
-		}
-		if change.Field == FieldDesignGate && change.Step == "" {
-			return fmt.Errorf("a designGate change of %s names no step of the design gate", c.Issue)
-		}
-		if change.Field != FieldDesignGate && change.Step != "" {
-			return fmt.Errorf("a %s change of %s names the step %q; only a designGate change names one", change.Field, c.Issue, change.Step)
 		}
 		if !json.Valid(change.Old) || !json.Valid(change.New) {
 			return fmt.Errorf("a %s change of %s carries an old or a new value that is no JSON value; write null as null", change.Field, c.Issue)

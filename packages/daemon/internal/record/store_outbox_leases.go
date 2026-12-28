@@ -133,7 +133,7 @@ func (s *Postgres) FinishLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, 
 	return nil
 }
 
-func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish, withholding *Withholding) (FirstPublish, error) {
+func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, first FirstPublish) (FirstPublish, error) {
 	var kept []byte
 	err := tx.QueryRow(ctx, `select first_publish from outbox where id = $1 and `+heldUnder("$2")+` for no key update`, id, leaseToken).Scan(&kept)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -156,24 +156,7 @@ func (s *Postgres) KeepFirstPublish(ctx context.Context, tx pgx.Tx, id int64, le
 	if _, err := tx.Exec(ctx, `update outbox set first_publish = $2::jsonb where id = $1`, id, string(encoded)); err != nil {
 		return FirstPublish{}, fmt.Errorf("keep the first publish of outbox row %d: %w", id, err)
 	}
-	if withholding != nil {
-		if err := s.keepWithholding(ctx, tx, *withholding); err != nil {
-			return FirstPublish{}, fmt.Errorf("keep whether the first publish of outbox row %d withholds its kept approval: %w", id, err)
-		}
-	}
 	return first, nil
-}
-
-func (s *Postgres) keepWithholding(ctx context.Context, tx pgx.Tx, withholding Withholding) error {
-	told, err := s.Processed(ctx, tx, KeptToldSource, withholding.Key)
-	if err != nil || told {
-		return err
-	}
-	if withholding.Withheld {
-		_, err = s.MarkProcessed(ctx, tx, KeptApprovalWithheldSource, withholding.Key)
-		return err
-	}
-	return s.ForgetProcessed(ctx, tx, KeptApprovalWithheldSource, withholding.Key)
 }
 
 func AcceptRoleNotice(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {

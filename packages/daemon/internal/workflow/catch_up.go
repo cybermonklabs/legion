@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -55,19 +54,19 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 	if fact.Paced {
 		hold = e.cfg.HoldCatchUp
 	}
-	if err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold); err != nil {
+	if err := queueCatchUp(ctx, tx, e.store, *issue, fact.Launch, fact.Relaunch, e.now(), hold); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
 }
 
-func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, launch uint64, relaunch string, now time.Time) error {
-	return queueCatchUp(ctx, tx, store, steps, issue, launch, relaunch, now, nil)
+func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, launch uint64, relaunch string, now time.Time) error {
+	return queueCatchUp(ctx, tx, store, issue, launch, relaunch, now, nil)
 }
 
-func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, issue record.Issue, launch uint64,
+func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, launch uint64,
 	relaunch string, now time.Time, hold func(id int64, issue string)) error {
-	tree, reason, err := TreeCatchUp(ctx, tx, records, steps, issue)
+	tree, reason, err := TreeCatchUp(ctx, tx, records, issue)
 	if err != nil {
 		return err
 	}
@@ -78,7 +77,7 @@ func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 	var kept *record.KeptDecisions
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		var decided string
-		if decided, kept, err = ParkedDecisionTask(ctx, tx, records, steps, issue); err != nil {
+		if decided, kept, err = ParkedDecisionTask(ctx, tx, records, issue); err != nil {
 			return err
 		}
 		catchUp.Decided, catchUp.Kept = decided, kept
@@ -167,7 +166,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		e.gaveNoTask(ctx, fact, at, ReadyNoTaskNoClaim)
 		return nil
 	}
-	if supervise.HoldsWork(held.Pending) {
+	if supervise.HoldsTask(held.Pending) {
 		ended, err := e.heldLookEnded(ctx, tx, issue, held.Role, *held.Pending)
 		if err != nil {
 			return err
@@ -294,39 +293,15 @@ func (e *Engine) heldLookEnded(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return !record.LookHolds(&issue, check, role, pending.CheckLook, pending.LookID), nil
 }
 
-func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue) (record.CatchUpTree, string, error) {
-	catchUp := record.CatchUpTree{Gates: []record.CatchUpGate{}}
+func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue) (record.CatchUpTree, string, error) {
+	var catchUp record.CatchUpTree
 	root := claim.IsTreeRoot(issue.Key, issue.Tree)
 	if root {
 		handed, err := ArchitectCarried(ctx, tx, store, issue)
 		if err != nil {
 			return record.CatchUpTree{}, "", err
 		}
-		if handed != nil {
-			catchUp.HandedOver, catchUp.Carried = true, handed.GateCarried
-		}
-		gates, err := store.GatesOf(ctx, tx, issue.Key)
-		if err != nil {
-			return record.CatchUpTree{}, "", err
-		}
-		gated := classify.TreeSteps(steps, gates)
-		required := record.TreeGate{Steps: steps, Rows: gates}.Required()
-		catchUp.Gates = make([]record.CatchUpGate, 0, len(required))
-		for _, step := range required {
-			stated := record.CatchUpGate{Step: step, Gated: slices.Contains(gated, step)}
-			if recorded, ok := gates[step]; ok {
-				stated.Artifact, stated.Version, stated.Open = recorded.ArtifactID, recorded.LatestVersion, record.ToldStanding(recorded)
-				if recorded.ApprovedVersion != nil && !recorded.OnBasis() {
-					stated.Approved = *recorded.ApprovedVersion
-				}
-				if recorded.Basis != nil {
-					stated.Pending, stated.Basis = recorded.PendingOnBasis(), record.CatchUpBasisOf(*recorded.Basis)
-				}
-			} else {
-				stated.Unregistered = true
-			}
-			catchUp.Gates = append(catchUp.Gates, stated)
-		}
+		catchUp.HandedOver = handed != nil
 	}
 	members, err := store.TreeIssues(ctx, tx, issue.Tree)
 	if err != nil {
@@ -382,19 +357,6 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 	}
 	if len(awaiting) > 0 {
 		reason += fmt.Sprintf("; in accepting, waiting for your acceptance, which no worker gives: %s (read the evidence, then sign_off or request_backward_move)", strings.Join(awaiting, ", "))
-	}
-	for _, step := range catchUp.Gates {
-		if !step.Unregistered {
-			continue
-		}
-		if step.Gated {
-			reason += "\n\nRegister only missing design-gate steps with `register_gate`. " +
-				"If you register both documents, register Verification before the spec. " +
-				"For a gated step, register the version sent for approval or already approved."
-		} else {
-			reason += "\n\nRegister the current spec with `register_gate`. Do not request approval for this registration."
-		}
-		break
 	}
 	return catchUp, reason, nil
 }

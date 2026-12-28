@@ -47,19 +47,10 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 			view.PullRequests[i] = api.CloseWaitPullRequestView{Repo: held.Repo, Number: held.Number, Hold: string(held.Hold), Since: held.Since}
 		}
 	}
-	n := len(stored.Checks)
-	if stored.Unlisted != nil {
-		n += len(stored.Unlisted.Checks)
-	}
-	if n > 0 {
+	if n := len(stored.Checks); n > 0 {
 		view.Checks = make([]api.CloseWaitCheckView, 0, n)
 		for _, check := range stored.Checks {
 			view.Checks = append(view.Checks, api.CloseWaitCheckView{ID: check.ID, When: check.When, Answer: check.Answer, Reason: check.Reason, Since: check.Since})
-		}
-		if unlisted := stored.Unlisted; unlisted != nil {
-			for _, id := range unlisted.Checks {
-				view.Checks = append(view.Checks, api.CloseWaitCheckView{ID: id, Reason: "Dispatch did not list this approved check", Since: unlisted.Since})
-			}
 		}
 	}
 	if production := stored.Production; production != nil {
@@ -70,9 +61,6 @@ func closeWaitView(issue record.Issue) (*api.CloseWaitView, error) {
 		v := closeWaitProduction(production)
 		v.OpenedAt = production.OpenedAt
 		view.ProductionChecks = append(view.ProductionChecks, v)
-	}
-	if unapproved := stored.Unapproved; unapproved != nil {
-		view.Unapproved = &api.CloseWaitUnapprovedView{Checks: unapproved.Checks, Since: unapproved.Since}
 	}
 	if unread := stored.Unread; unread != nil {
 		view.Unread = &api.CloseWaitUnreadView{Cause: unread.Cause, Since: unread.Since}
@@ -103,8 +91,6 @@ func closeWaitReason(wait *api.CloseWaitView) string {
 		return next
 	case wait.Unread != nil:
 		return closeWaitItem("a read of its checks that counts", ": ", wait.Unread.Cause)
-	case wait.Unapproved != nil:
-		return closeWaitItem("a person's approval of its Verification document", ", since these checks changed: ", strings.Join(wait.Unapproved.Checks, ", "))
 	case len(wait.Checks) > 0:
 		check := wait.Checks[0]
 		if check.Answer == "" {
