@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -164,6 +166,10 @@ type scopeFixture struct {
 	// confirms counts the machine's asks whether GitHub still honours a token it refused, and
 	// confirmed is the installation the last ask named.
 	confirms, confirmed atomic.Int64
+	// logs is what the minter writes (secrets.GitHubApp.Log), and limitChecks, when set, has the
+	// stand-in refuse every ask whether a token still works for a secondary rate limit.
+	logs        logtest.Buffer
+	limitChecks atomic.Bool
 
 	mu sync.Mutex
 	// gate, when set, holds every token request until it is closed, and confirmGate every ask
@@ -205,9 +211,16 @@ func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 				<-gate
 			}
 		}
+		if f.limitChecks.Load() && seen.Method == http.MethodGet && seen.Path == "/installation/repositories" {
+			w.Header().Set("Retry-After", "60")
+			w.Header().Set("X-Ratelimit-Resource", "core")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`))
+			return true
+		}
 		return stand.Answer(w, r, seen)
 	})
-	app := secrets.GitHubApp{Base: service.URL()}
+	app := secrets.GitHubApp{Base: service.URL(), Log: slog.New(slog.NewJSONHandler(&f.logs, nil))}
 	f.Machine = &requests.Machine{
 		Store:      st,
 		Policy:     policytest.BoundProfiled(t, f.store, st, scopeProfiles),
@@ -755,5 +768,34 @@ func TestARefusalOfAScopeTokenGitHubStillHonoursDropsNothing(t *testing.T) {
 	}
 	if !slices.Equal(samples, want) {
 		t.Errorf("the check counter serves %q; want %q", samples, want)
+	}
+}
+
+// TestTheCheckOfAScopeTokenGitHubRefusesForARateNamesItsApp: GitHub refuses a call that carried a
+// scope's token, and then refuses the broker's ask whether the token still works for a secondary
+// rate limit. The ask's github_quota_refusal line names the installation the token was minted on
+// and the App that minted it, so a count of refusals by App counts it under that App. Nothing is
+// dropped. The named revert: the check names no App.
+func TestTheCheckOfAScopeTokenGitHubRefusesForARateNamesItsApp(t *testing.T) {
+	t.Parallel()
+	f := newScopeFixture(t, false)
+	start := time.Now()
+	clock := clocktest.New(start)
+	f.Clock = clock
+	grantID, _ := f.grant(t, "GITHUB_READ", scopeTarget)
+	token := f.token(t, grantID, "GITHUB_READ")
+	clock.Set(start.Add(requests.MintedGrace))
+	f.limitChecks.Store(true)
+	if names := f.ScopeTokenRefused(t.Context(), token); names != nil || f.confirms.Load() != 1 {
+		t.Fatalf("a refusal whose check GitHub refused for a rate dropped %v after %d asks of GitHub; want nothing after one", names, f.confirms.Load())
+	}
+	var refusals []map[string]any
+	for _, line := range logtest.JSONLines(t, f.logs.String()) {
+		if line["msg"] == "github_quota_refusal" {
+			refusals = append(refusals, line)
+		}
+	}
+	if len(refusals) != 1 || refusals[0]["installation"] != "42" || refusals[0]["app"] != "123456" || refusals[0]["class"] != "secondary" {
+		t.Fatalf("the check wrote the refusal lines %v; want one secondary refusal of installation 42 naming the App 123456", refusals)
 	}
 }
