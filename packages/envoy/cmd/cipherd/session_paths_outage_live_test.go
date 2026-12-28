@@ -151,7 +151,7 @@ func TestATypeScriptHostIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *te
 	s.start(t, []string{offersNative, startsOnNative}, []string{offersNative})
 	session := s.session(t, "ses_host")
 	session.requireAdmittedOn(t, "native")
-	const clockRate = 10
+	const clockRate = 5
 	session.clockRate = clockRate
 	host := session.startHost(t, s.brokers[1], false)
 	t.Cleanup(func() { t.Logf("the host said:\n%s", host.Output.String()) })
@@ -167,7 +167,13 @@ func TestATypeScriptHostIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *te
 	back, known := time.Now(), len(pathHostEvents(t, host.Output.String()))
 	admitted, events := host.admittedOn(t, "native", refused)
 	asked := known + slices.IndexFunc(events[known:], func(e pathHostEvent) bool { return e.Trade > events[known-1].Trade })
-	waited := time.Duration((events[admitted].TradedAtMs - events[asked].TradedAtMs) * float64(time.Millisecond))
+	between := func(first, second pathHostEvent) time.Duration {
+		return time.Duration((second.TradedAtMs - first.TradedAtMs) * float64(time.Millisecond))
+	}
+	if idle := between(events[known-1], events[asked]); idle > time.Minute {
+		t.Errorf("the host asked for a token %s of its own time after its last one from the outage, want one minute at most", idle)
+	}
+	waited := between(events[asked], events[admitted])
 	if took := time.Since(back) + waited - waited/clockRate; took > time.Minute {
 		t.Errorf("the host was back on its path %s after the outage, want one minute at most", took)
 	}
