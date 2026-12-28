@@ -12,9 +12,114 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
+
+func TestCheckedCloseSeparatesEarlierOwnDeliveryFromTheReviewOnlyPull(t *testing.T) {
+	t.Parallel()
+	const inputHead, movedHead, otherHead = "head-a", "moved-c", "head-d"
+	for _, tc := range []struct {
+		name      string
+		ownerHead string
+		open      bool
+		other     bool
+		carry     bool
+		staleOwn  bool
+		want      []IndependentPassRequirement
+	}{
+		{name: "earlier own delivery at the same head", ownerHead: inputHead},
+		{name: "open input on an uncarried delivery", ownerHead: movedHead, open: true,
+			want: []IndependentPassRequirement{{Task: "a", Head: inputHead}}},
+		{name: "earlier own delivery and another included input", ownerHead: inputHead, other: true,
+			want: []IndependentPassRequirement{{Task: "d", Head: otherHead}}},
+		{name: "carried read releases included work", ownerHead: movedHead, open: true, carry: true},
+		{name: "own read is still required at the earlier delivered head", ownerHead: inputHead, staleOwn: true,
+			want: []IndependentPassRequirement{{Task: "a", Head: inputHead}}},
+		{name: "different earlier delivery does not cover the moved owner", ownerHead: movedHead,
+			want: []IndependentPassRequirement{{Task: "a", Head: inputHead}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx, records := t.Context(), NewStore()
+			issue := issueFixture(planIssue)
+			gen, base := issue.Generation, issue.DefaultBranch
+			prA := PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 44, Base: base, HeadSHA: inputHead, State: PullRequestOpen}
+			if !tc.open {
+				prA.State, prA.MergeSHA, prA.MergedAt, prA.MergedAsOwn = PullRequestMerged, "merge-a", planGivenAt, true
+			}
+			prC := PullRequest{Issue: issue.Key, Repo: issue.Repo, Number: 45, Base: base, HeadSHA: tc.ownerHead,
+				State: PullRequestMerged, MergeSHA: "merge-c", MergedAt: planGivenAt.Add(time.Second), MergedAsOwn: true}
+			issue.Merge = Merge{Repo: prC.Repo, Number: prC.Number, Head: prC.HeadSHA, SHA: prC.MergeSHA, Base: base, MergedAt: prC.MergedAt}
+			if tc.carry {
+				prC.ForwardRead = &ForwardRead{
+					ForwardMergeRead: ForwardMergeRead{Generation: gen, Task: "c", Repo: prC.Repo, Number: prC.Number,
+						BaseBranch: base, From: inputHead, Head: prC.HeadSHA, Carry: true},
+					Answer: &dispatch.ForwardMergeAnswer{Read: true, Base: base, From: inputHead, To: prC.HeadSHA, ForwardMergeOnly: true},
+				}
+			}
+			v := PlanVersion{Issue: issue.Key, Generation: gen, Version: 1, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
+			step := TaskPlace{Kind: PlaceStep, Position: 1}
+			tasks := []PlanTask{
+				{Issue: issue.Key, Generation: gen, Task: "a", PlanVersion: 1, State: TaskPassed, Place: step},
+				{Issue: issue.Key, Generation: gen, Task: "c", PlanVersion: 1, State: TaskDone, Place: TaskPlace{Kind: PlaceMerge}, Needs: []string{"a"}},
+			}
+			steps := []PlanStep{
+				{Issue: issue.Key, Generation: gen, Task: "a", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "writer"},
+				{Issue: issue.Key, Generation: gen, Task: "c", Position: 1, Role: "reviewer", Type: plan.TypeReview, Agent: "checker"},
+			}
+			inputs := map[string]string{"a": inputHead}
+			if tc.other {
+				tasks[1].Needs = append(tasks[1].Needs, "d")
+				tasks = append(tasks, PlanTask{Issue: issue.Key, Generation: gen, Task: "d", PlanVersion: 1, State: TaskPassed, Place: step})
+				steps = append(steps, PlanStep{Issue: issue.Key, Generation: gen, Task: "d", Position: 1, Role: "implementer", Type: plan.TypeImplementation, Agent: "other-writer"})
+				inputs["d"] = otherHead
+			}
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, writeIssue(ctx, tx, records, issue))
+				putPlan(t, tx, v, tasks, steps)
+				must(t, records.MarkRunStarted(ctx, tx, issue.Key, gen, issue.Key, planGivenAt, true))
+				var err error
+				prA.Branch, err = records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, gen, "a").ID)
+				must(t, err)
+				prC.Branch, err = records.AssignTaskBranch(ctx, tx, taskOf(t, tx, issue.Key, gen, "c").ID)
+				must(t, err)
+				must(t, records.PutPullRequest(ctx, tx, prA))
+				must(t, records.PutPullRequest(ctx, tx, prC))
+				for task, head := range inputs {
+					must(t, records.SetPassedHead(ctx, tx, issue.Key, gen, task, head))
+					must(t, records.PutAttestation(ctx, tx, Attestation{Issue: issue.Key, Generation: gen, Task: task,
+						Attester: "c", Position: 1, Entry: 1, SourceHead: head, ReadHead: inputHead, Verdict: "pass"}))
+				}
+				if !tc.staleOwn {
+					read := ReadAnswered(map[string]string{HeadReadKey("a"): inputHead}, "a", map[string]string{})
+					must(t, records.SetJoinedHeads(ctx, tx, issue.Key, gen, "a", inputHead, read))
+				}
+				if tc.carry {
+					read := ReadAnswered(map[string]string{"a": inputHead, HeadReadKey("c"): inputHead}, "c", inputs)
+					must(t, records.SetJoinedHeads(ctx, tx, issue.Key, gen, "c", inputHead, read))
+				}
+				stored := readPlan(t, tx, issue.Key, gen)
+				owner, _ := stored.TaskOf("c")
+				pull, err := records.PullRequestRowByNumber(ctx, tx, prC.Repo, prC.Number)
+				must(t, err)
+				evidence, err := records.Attestations(ctx, tx, issue.Key, gen)
+				must(t, err)
+				if pull == nil || stored.ReadStandsOnPull(owner, pull, evidence) != tc.carry {
+					t.Fatalf("C's native read should stand = %t at %s, got task %+v, pull %+v", tc.carry, tc.ownerHead, owner, pull)
+				}
+				got, err := IndependentPassesOwedAtDelivery(ctx, tx, records, issue, ghrepo.Renames{})
+				must(t, err)
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("checked-close debt = %v, want %v", got, tc.want)
+				}
+			})
+		})
+	}
+}
 
 func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 	t.Parallel()

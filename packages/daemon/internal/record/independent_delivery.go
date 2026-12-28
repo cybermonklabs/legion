@@ -59,10 +59,7 @@ func IndependentPassesOwedForPlan(ctx context.Context, tx pgx.Tx, records Store,
 		for _, task := range plan.Tasks {
 			pr := pulls[task.Task]
 			protected[task.Task] = task.State == TaskDone && task.Place.Kind == PlaceStep && !task.VerifyingOver &&
-				IssueMergedOnto(pr, issue.DefaultBranch) && pr.Task == task.Task &&
-				pr.HeadSHA != "" && pr.HeadSHA == task.PassedHead &&
-				!(pr.Number == delivery.Number && renames.Same(pr.Repo, delivery.Repo)) &&
-				!pr.MergedAt.IsZero() && pr.MergedAt.Before(delivery.MergedAt)
+				earlierProtectedMergeOfTask(pr, delivery, task.Task, issue.DefaultBranch, renames) && pr.HeadSHA == task.PassedHead
 		}
 		included = plan.MergeImplementations(merging, protected)
 	}
@@ -75,7 +72,11 @@ func IndependentPassesOwedForPlan(ctx context.Context, tx pgx.Tx, records Store,
 			continue
 		}
 		head, stands, joinedReadHeld := plan.IndependentPassForDelivery(task, pr, evidence)
-		joinedReadHeld = joinedReadHeld || mergingReadHeld
+		if mergingReadHeld {
+			separatelyDelivered := earlierProtectedMergeOfTask(pr, delivery, task.Task, issue.DefaultBranch, renames) &&
+				pr.MergedAsOwn && pr.HeadSHA == delivery.HeadSHA
+			joinedReadHeld = joinedReadHeld || !separatelyDelivered
+		}
 		if !stands && !joinedReadHeld {
 			stands, err = AssignedReviewStands(ctx, records, tx, issue, plan, task.Task, head)
 			if err != nil {
@@ -87,4 +88,10 @@ func IndependentPassesOwedForPlan(ctx context.Context, tx pgx.Tx, records Store,
 		}
 	}
 	return owed, nil
+}
+
+func earlierProtectedMergeOfTask(pr, delivery *PullRequest, task, base string, renames ghrepo.Renames) bool {
+	return IssueMergedOnto(pr, base) && pr.Task == task && pr.HeadSHA != "" &&
+		!(pr.Number == delivery.Number && renames.Same(pr.Repo, delivery.Repo)) &&
+		!pr.MergedAt.IsZero() && pr.MergedAt.Before(delivery.MergedAt)
 }
