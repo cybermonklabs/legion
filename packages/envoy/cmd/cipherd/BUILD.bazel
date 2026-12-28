@@ -477,6 +477,7 @@ go_test(
         "//packages/envoy/internal/cipher/jws/jwstest",
         "//packages/envoy/internal/cipher/kmssign/kmssigntest",
         "//packages/envoy/internal/cipher/leasetime",
+        "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/logmask",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthstore",
@@ -868,7 +869,7 @@ go_test_part(
         anchored([_PATHS_OUTAGE]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
-    deadline = 90,
+    deadline = 60,
     services = ["postgres"],
     shared = True,
 )
@@ -908,7 +909,7 @@ go_test_part(
         ":session_path_host_bundle",
         "//packages/envoy/internal/cipher/store:files_migrations_any",
     ],
-    deadline = 90,
+    deadline = 60,
     env = {
         "CIPHERD_SESSION_PATH_HOST": "$(rlocationpath :session_path_host_bundle)",
         "ENVOY_TEST_BINARIES": json.encode([{

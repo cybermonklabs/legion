@@ -217,6 +217,8 @@ type pathSession struct {
 	*pathStand
 	name, account string
 	proof         *ecdsa.PrivateKey
+	now           func() time.Time
+	clockRate     int
 }
 
 func (s *pathStand) session(t *testing.T, name string) pathSession {
@@ -450,7 +452,7 @@ func (p pathSession) client(t *testing.T, broker *brokerProcess) *cipherclient.C
 	}
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New("http://" + broker.Addr), Key: p.proof, Subject: cipherclient.NewProjectedToken(identity),
-		Session: p.name, Paths: []string{"legacy", "native"},
+		Session: p.name, Paths: []string{"legacy", "native"}, Now: p.now,
 	})
 	if err != nil {
 		t.Fatal(err)

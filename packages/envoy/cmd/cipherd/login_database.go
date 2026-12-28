@@ -18,14 +18,15 @@ import (
 )
 
 const (
-	loginDatabaseWait  = 5 * time.Second
-	loginDatabasePause = 2 * time.Second
-	loginDatabaseDial  = 5 * time.Second
+	loginDatabaseWait      = 5 * time.Second
+	loginDatabasePause     = 2 * time.Second
+	loginDatabaseDial      = 5 * time.Second
+	loginDatabaseRead      = 5 * time.Second
+	loginDatabaseMigration = 2 * pgmigrate.MigrationStatementTimeout
 )
 
 type loginDatabase struct {
-	*store.Store
-	schema  string
+	*logindb.Database
 	own     bool
 	metrics *natscallout.Metrics
 	label   atomic.Pointer[func(kind, id string) string]
@@ -39,17 +40,17 @@ func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Sto
 		if err != nil {
 			return nil, err
 		}
-		return &loginDatabase{Store: broker, schema: schema, metrics: metrics, ready: make(chan struct{})}, nil
+		return &loginDatabase{Database: logindb.In(broker, schema), metrics: metrics, ready: make(chan struct{})}, nil
 	}
 	opts, err := signInOptions(ctx, cfg.NATS.LoginDatabaseIAM)
 	if err != nil {
 		return nil, fmt.Errorf("the NATS login's database: %w", err)
 	}
-	st, schema, err := logindb.Open(ctx, config.NATSLoginDatabaseVariable, cfg.NATS.LoginDatabaseURL, loginDatabaseDial, opts...)
+	database, err := logindb.Open(ctx, config.NATSLoginDatabaseVariable, cfg.NATS.LoginDatabaseURL, loginDatabaseDial, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("the NATS login's database: %w", err)
 	}
-	return &loginDatabase{Store: st, schema: schema, own: true, metrics: metrics, ready: make(chan struct{})}, nil
+	return &loginDatabase{Database: database, own: true, metrics: metrics, ready: make(chan struct{})}, nil
 }
 
 func (l *loginDatabase) close() {
@@ -85,7 +86,7 @@ func (l *loginDatabase) keepPreparing(ctx context.Context, refused chan<- error)
 		case ctx.Err() != nil:
 			return
 		case err == nil:
-			slog.Info("the NATS login's database", "state", "ready", "schema", l.schema)
+			slog.Info("the NATS login's database", "state", "ready", "schema", l.Schema)
 			return
 		case refusal:
 			select {
@@ -110,15 +111,17 @@ func (l *loginDatabase) keepPreparing(ctx context.Context, refused chan<- error)
 func (l *loginDatabase) prepare(ctx context.Context) error {
 	unread := natscallout.NoAnswer
 	defer func() { l.unread.Store(&unread) }()
-	if err := logindb.Migrate(ctx, l.Store); err != nil {
+	if err := l.migrateWhereDue(ctx); err != nil {
 		return err
 	}
-	var key []byte
-	if err := l.Pool.QueryRow(ctx, `select key from `+pgx.Identifier{l.schema, "connection_label_key"}.Sanitize()).Scan(&key); err != nil {
+	reading, cancel := context.WithTimeout(ctx, loginDatabaseRead)
+	defer cancel()
+	key, err := l.LabelKey(reading)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			unread = natscallout.NoRow
 		}
-		return fmt.Errorf("read the key of the connections' labels: %w", err)
+		return err
 	}
 	label, err := natscallout.NewLabel(key)
 	if err != nil {
@@ -129,6 +132,18 @@ func (l *loginDatabase) prepare(ctx context.Context) error {
 	l.metrics.CountRead(natscallout.ReadLabelKey, natscallout.ReadOK)
 	close(l.ready)
 	return nil
+}
+
+func (l *loginDatabase) migrateWhereDue(ctx context.Context) error {
+	checking, cancel := context.WithTimeout(ctx, loginDatabaseRead)
+	due, err := l.MigrationDue(checking)
+	cancel()
+	if err != nil || !due {
+		return err
+	}
+	migrating, cancel := context.WithTimeout(ctx, loginDatabaseMigration)
+	defer cancel()
+	return l.Migrate(migrating)
 }
 
 func (l *loginDatabase) connectionLabel() (func(kind, id string) string, natscallout.ReadResult) {

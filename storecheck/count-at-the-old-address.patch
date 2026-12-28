@@ -1,0 +1,10 @@
+--- a/packages/envoy/cmd/cipherd/stored_sessions.go
++++ b/packages/envoy/cmd/cipherd/stored_sessions.go
+@@ -216,6 +216,6 @@
+ 				return
+ 			}
+ 		}
+-		census(own, storedSessions{login.Pool, loginStoredSessionColumns})
++		census(own, storedSessions{broker, loginStoredSessionColumns})
+ 	}()
+ }
