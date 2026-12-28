@@ -332,6 +332,17 @@ const CASES: readonly WriteRowCase[] = [
     call: (client) => client.editComment("comment-1", { body: "Corrected.", actor }),
   },
   {
+    method: "directReply",
+    route: "POST /api/v1/comments/{id}/direct-replies",
+    call: (client) =>
+      client.directReply("comment-1", { body: "A reply", attempt: 1, actor }, { followUp: true }),
+    never: {
+      status: 200,
+      branch: 1,
+      why: "the delivery attempt is the answer to an answer that names an error and no body (deliveryReply); directReply always sends a body",
+    },
+  },
+  {
     method: "writeHandoff",
     route: "POST /api/v1/issues/{key}/handoffs/{phase}",
     call: (client) => client.writeHandoff("ACME-1", "implement", { actor, body: "{}" }),
