@@ -557,10 +557,8 @@ func TestAServiceTokenGetsAdviceButStillCannotWrite(t *testing.T) {
 				for i, replyTo := range []string{privateComment.ID, capabilityMissingID} {
 					answered := rig.ask(t, class, "dispatch_comment", nil,
 						map[string]any{"reply_to": replyTo})
-					if answered.answer.Decision != "at-call" || len(answered.answer.Steps) != 0 ||
-						len(answered.answer.Gaps) != 1 || answered.answer.Gaps[0].Reason != "ROUTE_NOT_CHOSEN" {
-						t.Errorf("reply_to-only advice %+v, want at-call, no steps and one ROUTE_NOT_CHOSEN gap", answered.answer)
-					}
+					requireReplyOnEachRoute(t, "reply_to-only advice", answered.answer,
+						capabilityStepForTest{Verdict: "denied", Code: refusal.code, Message: refusal.message})
 					answers[i] = strings.ReplaceAll(answered.response.Body.String(), replyTo, "<supplied-comment>")
 				}
 				if answers[0] != answers[1] {

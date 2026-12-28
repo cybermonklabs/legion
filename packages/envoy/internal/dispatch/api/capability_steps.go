@@ -127,8 +127,28 @@ func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, 
 	if reason := checkGoingOneOf(entry.Action, called); reason != "" {
 		return nil, nil, errorf(apicode.InvalidBody, "%s: %s", entry.Action, reason)
 	}
-	call := commandCallOf(entry.Action, called)
-	called = call.arguments
+	var steps []plannedStep
+	for _, call := range commandCallsOf(entry.Action, called) {
+		step, uncovered, err := goingStep(routes, entry, call, session)
+		if err != nil {
+			return nil, nil, err
+		}
+		if step != nil {
+			steps = append(steps, *step)
+		}
+		for _, gap := range uncovered {
+			if !slices.Contains(gaps, gap) {
+				gaps = append(gaps, gap)
+			}
+		}
+	}
+	return steps, gaps, nil
+}
+
+// goingStep is the step of one call, nil where the call's arguments fill no route of its action.
+func goingStep(routes []apiRoute, entry GoingAction, call commandCall, session string) (*plannedStep, []capabilityGapAnswer, error) {
+	var gaps []capabilityGapAnswer
+	called := call.arguments
 	for _, name := range call.ignored {
 		gaps = append(gaps, inputNotDeclaredGap(name))
 	}
@@ -172,7 +192,7 @@ func goingSteps(routes []apiRoute, entry GoingAction, arguments map[string]any, 
 			}
 		}
 	}
-	return []plannedStep{{route: mounted, path: path, values: values, body: encoded, call: call}}, gaps, nil
+	return &plannedStep{route: mounted, path: path, values: values, body: encoded, call: call}, gaps, nil
 }
 
 func routeMountedAt(routes []apiRoute, method, pattern string) *apiRoute {

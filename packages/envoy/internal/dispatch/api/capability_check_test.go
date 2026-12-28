@@ -214,10 +214,6 @@ func TestADeploysTokenGetsAdviceWithoutExecutingItsWrite(t *testing.T) {
 			var answers []string
 			for _, replyTo := range []string{hiddenReply.id, capabilityMissingID} {
 				answered := rig.ask(t, caller, "dispatch_comment", nil, map[string]any{"reply_to": replyTo})
-				if answered.answer.Decision != "at-call" || len(answered.answer.Steps) != 0 ||
-					len(answered.answer.Gaps) != 1 || answered.answer.Gaps[0].Reason != "ROUTE_NOT_CHOSEN" {
-					t.Errorf("reply_to-only advice %+v, want the unresolved-route at-call boundary", answered.answer)
-				}
 				answers = append(answers, strings.ReplaceAll(answered.response.Body.String(), replyTo, "<supplied-comment>"))
 				selected := rig.ask(t, caller, "dispatch_comment", map[string]string{"issue": capabilityTitled}, map[string]any{"reply_to": replyTo})
 				step := oneStep(t, "a reply with an explicitly selected issue", selected.answer)
@@ -226,6 +222,8 @@ func TestADeploysTokenGetsAdviceWithoutExecutingItsWrite(t *testing.T) {
 					step.Verdict != "denied" || step.Code != "DEPLOYS_ONLY_TOKEN" || step.Message == "" {
 					t.Errorf("selected reply advice %+v, want denied DEPLOYS_ONLY_TOKEN", selected.answer)
 				}
+				requireReplyOnEachRoute(t, "reply_to-only advice", answered.answer,
+					capabilityStepForTest{Verdict: "denied", Code: "DEPLOYS_ONLY_TOKEN", Message: step.Message})
 			}
 			if answers[0] != answers[1] {
 				t.Errorf("hidden and missing reply_to-only answers differ:\n%s\n%s", answers[0], answers[1])

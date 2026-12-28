@@ -121,6 +121,7 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 	scoped, browser := rig.class(t, "project-scoped"), rig.class(t, "browser")
 	commented, anchors := matrixCommentsIssue(matrixCommentedIssue), matrixCommentsIssue(matrixAnchorIssue)
 	ask, anchored, issueDocument := rig.rowID(t, matrixAskID), rig.rowID(t, matrixAnchoredID), rig.rowID(t, matrixIssueDocumentID)
+	projectDocument := rig.rowID(t, matrixProjectDocumentID)
 	escaped := strings.Replace(matrixPersonsComment, "-", "%2D", 1)
 	linked := matrixIssue(matrixLinkedElsewhere)
 	const link = "https://github.com/acme/matrix/issues/701"
@@ -159,6 +160,21 @@ func TestACheckReadsEachFormOfAnArgumentAsTheCommandSendsIt(t *testing.T) {
 			want: wantDenied("INVALID_COMMENT"),
 			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + linked + "/comments",
 				body: map[string]any{"body": "To no comment.", "reply_to": "00000000-0000-0000-0000-000000000000"}}},
+		{name: "a reply that names only a comment of an issue", command: "dispatch_comment", class: person,
+			policy: map[string]any{"body": "Where the comment is.", "reply_to": "{" + matrixPersonsComment + "}"},
+			want:   wantAllowed(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/comments",
+				body: map[string]any{"body": "Where the comment is.", "reply_to": "{" + matrixPersonsComment + "}"}}},
+		{name: "a reply that names only a comment of a document", command: "dispatch_comment", class: person,
+			policy: map[string]any{"body": "Where the comment is.", "reply_to": matrixDocumentComment},
+			want:   wantAllowed(),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/artifacts/" + projectDocument + "/comments",
+				body: map[string]any{"body": "Where the comment is.", "reply_to": matrixDocumentComment}}},
+		{name: "a reply that names only a deleted comment", command: "dispatch_comment", class: person,
+			policy: map[string]any{"body": "To a withdrawn comment.", "reply_to": matrixDeletedComment},
+			want:   wantDenied("POST_DELETED"),
+			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + commented + "/comments",
+				body: map[string]any{"body": "To a withdrawn comment.", "reply_to": matrixDeletedComment}}},
 		{name: "an issue by its GitHub reference", command: "dispatch_issue_update", class: scoped,
 			targets: map[string]string{"issue": "acme/matrix#9"}, policy: map[string]any{"title": "Renamed by its GitHub reference"},
 			want: wantAllowed(),

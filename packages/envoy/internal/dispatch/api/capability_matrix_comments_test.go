@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -149,6 +150,18 @@ func TestTheCheckOfACommentThatMentionsASessionAsksNoListener(t *testing.T) {
 	}
 }
 
+// requireReplyOnEachRoute holds the answer about a reply that names only its comment, which the check
+// has not read, to one step on the route of an issue and one on that of a document, each as want.
+func requireReplyOnEachRoute(t *testing.T, what string, answer capabilityAnswerForTest, want capabilityStepForTest) {
+	t.Helper()
+	want.Method = http.MethodPost
+	onIssue, onDocument := want, want
+	onIssue.Route, onDocument.Route = "/api/v2/issues/{key}/comments", "/api/v2/artifacts/{id}/comments"
+	if answer.Decision != want.Verdict || len(answer.Gaps) != 0 || !slices.Equal(answer.Steps, []capabilityStepForTest{onIssue, onDocument}) {
+		t.Errorf("%s answered %+v, want %s with no gap and the steps %+v and %+v", what, answer, want.Verdict, onIssue, onDocument)
+	}
+}
+
 func TestAReplyIsJudgedOnItsNamedOwner(t *testing.T) {
 	fillCapabilityMatrixAlone(t, "comments")
 	t.Parallel()
@@ -180,32 +193,54 @@ func TestAReplyIsJudgedOnItsNamedOwner(t *testing.T) {
 	})
 
 	t.Run("naming only reply_to", func(t *testing.T) {
-		var answers []string
-		for _, replyTo := range replies {
-			trace := &capabilityTrace{}
-			request := scoped.request(t, http.MethodPost, capabilityChecksPath, capabilityRequest(scoped, "dispatch_comment", nil, map[string]any{"reply_to": replyTo}))
-			response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace)))
-			if response.Code != http.StatusOK {
-				t.Fatalf("the check of a reply naming only %s answered %d %s, want 200", replyTo, response.Code, response.Body)
-			}
-			answer := decodeBody[capabilityAnswerForTest](t, response)
-			if len(answer.Steps) != 0 || len(answer.Gaps) != 1 || answer.Gaps[0].Reason != "ROUTE_NOT_CHOSEN" {
-				t.Errorf("a reply naming only %s answered %+v, want one ROUTE_NOT_CHOSEN gap and no step", replyTo, answer)
-			}
-			for _, statement := range trace.read() {
-				if strings.Contains(strings.ToLower(statement.sql), "comments") {
-					t.Errorf("the check of a reply naming only %s read the comments: %q", replyTo, statement.sql)
+		reader := rig.class(t, "read-only-broker")
+		refused := rig.makeCall(t, reader, "dispatch_comment", map[string]any{"issue": matrixCommentsIssue(matrixCommentedIssue), "body": body["body"]}, nil)
+		var refusal refusalAnswer
+		if err := json.Unmarshal([]byte(refused.body), &refusal); err != nil {
+			t.Fatalf("a reader's comment answered %d %s, which is no refusal: %v", refused.status, refused.body, err)
+		}
+		for _, row := range []struct {
+			class     credentialClass
+			want      capabilityStepForTest
+			looksItUp bool
+		}{
+			{scoped, capabilityStepForTest{Verdict: "at-call", Reason: "TARGET_NOT_READABLE"}, true},
+			{reader, capabilityStepForTest{Verdict: "denied", Code: "READ_ONLY_TOKEN", Message: refusal.Error}, false},
+		} {
+			t.Run(row.class.name, func(t *testing.T) {
+				var answers, reads []string
+				for _, replyTo := range replies {
+					trace := &capabilityTrace{}
+					request := row.class.request(t, http.MethodPost, capabilityChecksPath, capabilityRequest(row.class, "dispatch_comment", nil, map[string]any{"reply_to": replyTo}))
+					response := rig.check.serve(request.WithContext(context.WithValue(request.Context(), capabilityTraceKey{}, trace)))
+					if response.Code != http.StatusOK {
+						t.Fatalf("the check of a reply naming only %s answered %d %s, want 200", replyTo, response.Code, response.Body)
+					}
+					requireNoStandIn(t, response)
+					requireReplyOnEachRoute(t, "a reply naming only "+replyTo, decodeBody[capabilityAnswerForTest](t, response), row.want)
+					lookedUp := slices.ContainsFunc(trace.read(), func(statement capabilityStatement) bool {
+						return strings.Contains(strings.ToLower(statement.sql), "from comments")
+					})
+					if lookedUp != row.looksItUp {
+						t.Errorf("the check of a reply naming only %s reads the comment: %t, want %t", replyTo, lookedUp, row.looksItUp)
+					}
+					answers = append(answers, response.Body.String())
+					read := rig.call.serve(row.class.request(t, http.MethodGet, "/api/v1/comments/"+replyTo, nil))
+					if read.Code != http.StatusNotFound {
+						t.Errorf("the command's read of the comment %s answered %d %s, want 404", replyTo, read.Code, read.Body)
+					}
+					reads = append(reads, read.Body.String())
 				}
-			}
-			answers = append(answers, response.Body.String())
-		}
-		if answers[0] != answers[1] {
-			t.Errorf("the reply naming only the private comment answered %s and the one naming a missing comment %s, want the same bytes", answers[0], answers[1])
-		}
-		for _, told := range []string{capabilityPrivateIssue, privateTestProject, "Private work"} {
-			if strings.Contains(answers[0], told) {
-				t.Errorf("the answer about a reply naming only the private comment tells %q: %s", told, answers[0])
-			}
+				if answers[0] != answers[1] || reads[0] != reads[1] {
+					t.Errorf("the reply naming only the private comment answered %s, and the command's read %s; the one naming a missing comment %s and %s: want the same bytes",
+						answers[0], reads[0], answers[1], reads[1])
+				}
+				for _, told := range []string{capabilityPrivateIssue, privateTestProject, "Private work"} {
+					if strings.Contains(answers[0], told) {
+						t.Errorf("the answer about a reply naming only the private comment tells %q: %s", told, answers[0])
+					}
+				}
+			})
 		}
 	})
 

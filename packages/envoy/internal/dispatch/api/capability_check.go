@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -75,6 +76,9 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, step := range planned {
 		verdict, err := s.judgeStep(ctx, tx, r, caller, step, judgedRoutes[step.route.Method+" "+step.route.Pattern].judge)
+		if errors.Is(err, errCallNotMade) {
+			continue
+		}
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
