@@ -1,11 +1,15 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags conforacle
 
 go_library(
     name = "natslayout",
     srcs = [
         "catchup.go",
         "declared.go",
+        "graph_digest.go",
         "layout.go",
+        "prepare_conf.go",
         "step.go",
     ],
     importpath = "github.com/sjawhar/envoy/natslayout",
@@ -21,6 +25,7 @@ go_library(
         "//packages/envoy/natsgrant",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//conf",
     ],
 )
 
@@ -28,10 +33,23 @@ go_test(
     name = "natslayout_test",
     size = "small",
     srcs = [
+        "graph_digest_test.go",
+        "launcher_conforacle_linux_test.go",
         "layout_test.go",
+        "prepare_conf_test.go",
+        "prepare_conforacle_linux_test.go",
         "step_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/infra/core:testdata/authorization-callout.golden",  # keep
+        "//packages/envoy/infra/core:testdata/authorization-callout-before-timeout.golden",  # keep
+        "//packages/envoy/infra/core:testdata/authorization-callout-private.golden",  # keep
+        "//packages/envoy/infra/core:testdata/authorization-callout-private-before-timeout.golden",  # keep
+        "//packages/envoy/infra/core:testdata/authorization-containment.golden",  # keep
+        "//packages/envoy/infra/core:testdata/authorization-first-hold.golden",  # keep
+        "//packages/envoy/infra/core:testdata/authorization-first-hold-private.golden",  # keep
+        "//packages/envoy/infra/core:testdata/authorization-no-callout-before-timeout.golden",  # keep
+    ],
     embed = [":natslayout"],
     deps = [
         "//packages/envoy/internal/bus",
@@ -40,6 +58,44 @@ go_test(
         "//packages/envoy/natslayout/reviewed",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//conf",
         "@com_github_stretchr_testify//require",
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/testport",
+            "//packages/envoy/internal/testwait",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/testport",
+            "//packages/envoy/internal/testwait",
+        ],
+        "//conditions:default": [],
+    }),
+)
+
+# keep
+go_tagged_test(
+    name = "natslayout_conforacle_test",
+    size = "small",
+    of = "natslayout_test",
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/infra/core:testdata/authorization-callout.golden",
+        "//packages/envoy/infra/core:testdata/authorization-callout-before-timeout.golden",
+        "//packages/envoy/infra/core:testdata/authorization-callout-private.golden",
+        "//packages/envoy/infra/core:testdata/authorization-callout-private-before-timeout.golden",
+        "//packages/envoy/infra/core:testdata/authorization-containment.golden",
+        "//packages/envoy/infra/core:testdata/authorization-first-hold.golden",
+        "//packages/envoy/infra/core:testdata/authorization-first-hold-private.golden",
+        "//packages/envoy/infra/core:testdata/authorization-no-callout-before-timeout.golden",
+        "//packages/envoy/natslayout/conforacletest",
+        "@bubblewrap//:bwrap",
     ],
+    deadline = 60,
+    env = {
+        "LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)",
+        "LEGION_TEST_CONFORACLE": "$(rlocationpath //packages/envoy/natslayout/conforacletest)",
+    },
+    tag = "conforacle",
+    tags = ["requires-userns"],
+    target_compatible_with = ["@platforms//os:linux"],
 )
