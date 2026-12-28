@@ -2563,9 +2563,9 @@ When three readings each meet a change, the command fails with that reason: it r
 Resolution adds `reference=<reference>`, and its deleted-document lookup also adds `include_deleted=true`.
 An older Dispatch refuses that key with `400 QUERY_KEY_UNKNOWN` and names it in `key`.
 The client then reads `GET /api/v1/projects/{key}/artifacts?unlinked=true`, which every older Dispatch answers in one read, and keeps the rows whose id, slug or file name equals the text.
-It adds `include_deleted=true` only for the deleted-document lookup, because a Dispatch can be older than that key too, and it reads each of the two lists at most once per command.
-A not-found refusal reads every ordinary page for its count and nearest-name hints.
-On a Dispatch that takes `reference=` it never scans the full inclusive list.
+It adds `include_deleted=true` only for the deleted-document lookup, so the lookup of a live document reads no deleted one, and it reads each of the two lists at most once per command.
+A not-found refusal takes its count and nearest-name hints from the first of them.
+On a Dispatch that takes `reference=`, a not-found refusal reads every ordinary page for them, and no lookup scans the full inclusive list.
 The upload name check filters by the stored name and preserves slug-before-name matching.
 A named read prints `version_count` from a summary.
 Only a matched file or image read, a document's explicit-version read that must distinguish saved bytes from text, or a held-name refusal obtains version detail by id when the route has not already supplied it.

@@ -13158,7 +13158,7 @@ describe("executeDispatchTool", () => {
       projectDispatch(documents, requests)
     );
     expect(project.text).toBe("# artifact-v2");
-    expect(requests).not.toContain("GET /api/v1/projects/GREF/artifacts?unlinked=true");
+    expect(requests.filter((request) => request.includes("/projects/GREF/artifacts?"))).toEqual([]);
 
     const clashing = issueDispatch([
       { id: "artifact-v2", slug: "spec-v2", name: "spec v2", kind: "doc" },

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import type { Artifact } from "@legion/contracts";
 import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -45,7 +46,14 @@ const deleted = {
   deleted_by: { kind: "session", id: "ses-other" },
 } as const;
 
-const storedArtifact = (row: ArtifactV2) => ({
+const storedArtifact = ({
+  latest_version,
+  latest_version_at,
+  latest_version_size,
+  version_count,
+  unsettled,
+  ...row
+}: ArtifactV2): Artifact => ({
   ...row,
   versions: [
     {
@@ -68,6 +76,7 @@ const referenceUnknown = {
 };
 
 let held: ArtifactV2[] = [];
+let requests: string[] = [];
 let lists: string[] = [];
 let refusesReference: (list: number) => boolean;
 let beforeList: (list: number, signal: AbortSignal) => void | Promise<void>;
@@ -80,6 +89,7 @@ let mostAsking: number;
 
 beforeEach(() => {
   held = [];
+  requests = [];
   lists = [];
   refusesReference = () => true;
   beforeList = () => {};
@@ -95,6 +105,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   const request = new Request(input, init);
   const { pathname, search, searchParams } = new URL(request.url);
   if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
+  requests.push(`${request.method} ${pathname}${search}`);
   const rowsAsked = () =>
     held.filter(
       (row) => searchParams.get("include_deleted") === "true" || row.deleted_at === undefined
@@ -556,11 +567,17 @@ describe("dispatch doc-read against a server that does not declare reference=", 
     ]);
   });
 
-  test("a deleted document does not make the name of a live one ambiguous", async () => {
+  test("a file is read from its v1 row with no read by id, and a deleted one of that name is not ambiguous", async () => {
     held = [document(1, { ...deleted, name: "shared.bin" }), document(2, { name: "shared.bin" })];
     const { code, stdout } = await readDocument("shared.bin");
     expect(code, stdout).toBe(0);
     expect(stdout).toContain("File shared.bin: text/plain, version 1");
+    expect(requests).toEqual([
+      "GET /api/v1/projects/DSP/artifacts/shared.bin",
+      `GET ${LIST}?issue=none&reference=shared.bin&limit=200&offset=0`,
+      `GET ${V1_LIST}?unlinked=true`,
+      "GET /api/v1/artifacts/id-2/versions/1",
+    ]);
   });
 });
 
