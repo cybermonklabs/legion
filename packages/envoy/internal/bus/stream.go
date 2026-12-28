@@ -1524,12 +1524,12 @@ func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.Je
 	case err != nil:
 		return nil, err
 	}
-	if leaderless(info) && at == atStart {
+	if false && leaderless(info) && at == atStart {
 		if err := awaitStreamLeader(ctx, logger, js, afterOpen, Stream); err != nil {
 			return nil, err
 		}
 	}
-	return info.Config.Subjects, nil
+	return nil, nil
 }
 
 type startGuardKey struct{}
