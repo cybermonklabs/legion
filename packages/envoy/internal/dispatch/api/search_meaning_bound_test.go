@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
@@ -469,29 +470,58 @@ func TestSearchReportsAKeywordStatementTheServerEnded(t *testing.T) {
 	}
 }
 
-// The read of a search's words, which runs before the search and touches no table, reports the
-// server's end of it as every other statement of a search does: 503 SEARCH_TIMEOUT, naming the bound
-// in force on it, the role's. A ts_debug of the test's own stands before Postgres's on the server's
-// search_path and ends that read, which calls it for a query with operators, as a statement timeout
-// does.
-func TestSearchReportsTheReadOfItsWordsTheServerEnded(t *testing.T) {
+// Each small read around a search's own statement reports the server's end of it as that statement
+// does: 503 SEARCH_TIMEOUT, naming the bound in force on it, the role's. Two run before the
+// statement and touch no table, so functions of the test's own stand before Postgres's on the
+// server's search_path and end them as a statement timeout does: ts_debug, which the read of a
+// query with operators calls, and numnode, in the count of a query's words at a past time. The read
+// of the asks' states runs after the statement, and a hook of the server ends it.
+func TestSearchReportsEachSmallReadTheServerEnded(t *testing.T) {
 	t.Parallel()
 	base := storetest.Open(t)
-	seedExec(t, base, "end each read of a search's words", `
+	seedExec(t, base, "end the reads of a search's words", `
 		create schema ended_words;
+		create function ended_words.end_statement() returns void language plpgsql as $$
+		begin
+			raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+		end $$;
 		create function ended_words.ts_debug(config regconfig, document text, out alias text, out description text, out token text,
 			out dictionaries regdictionary[], out dictionary regdictionary, out lexemes text[]) returns setof record language plpgsql as $$
 		begin
-			raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+			if current_query() like 'select case when not q.operators%' then
+				perform ended_words.end_statement();
+			end if;
+			return query select * from pg_catalog.ts_debug(config, document);
+		end $$;
+		create function ended_words.numnode(query tsquery) returns integer language plpgsql as $$
+		begin
+			if current_query() like '%unnest($2::text[]) w where numnode%' then
+				perform ended_words.end_statement();
+			end if;
+			return pg_catalog.numnode(query);
 		end $$`)
 	ended := storetest.Reopened(t, base, func(config *pgxpool.Config) {
 		config.ConnConfig.RuntimeParams["search_path"] = "ended_words, pg_catalog, public"
 	})
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: ended})
+	base.TextVersionsReachMargin, ended.TextVersionsReachMargin = asOfReachMargin, asOfReachMargin
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: ended})
 	issue := createInteractionIssue(t, handler, "WORDS", "Quillmotor gearbox maintenance", "Routine upkeep notes.")
-	for _, path := range []string{"/api/v1/search", "/api/v1/search/results"} {
-		answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(context.Background(), path, url.Values{"q": {`"quillmotor gearbox"`}}.Encode()))
-		requireSearchTimedOut(t, answer, store.RoleStatementTimeout, issue.Key)
+	awaitBackgroundWrites(t, served)
+	safeHorizon(t, served)
+	cut := databaseCut(t, base)
+	fillTextVersionsPast(t, base, cut)
+	requireEnded := func(target string) {
+		t.Helper()
+		path, query, _ := strings.Cut(target, "?")
+		requireSearchTimedOut(t, searchBeforeTheBinaryDeadline(t, handler, aliceSearch(context.Background(), path, query)), store.RoleStatementTimeout, issue.Key)
+	}
+	plain, phrase := url.Values{"q": {"quillmotor gearbox"}}.Encode(), url.Values{"q": {`"quillmotor gearbox"`}}.Encode()
+	for _, path := range []string{"/api/v1/search?", "/api/v1/search/results?"} {
+		requireEnded(path + phrase)
+		requireEnded(withAsOf(t, path+plain, cut))
+		served.beforeSearchAskStates = func(context.Context) error { return &pgconn.PgError{Code: pgerrcode.QueryCanceled} }
+		requireEnded(path + plain)
+		served.beforeSearchAskStates = nil
 	}
 }
 
