@@ -475,9 +475,12 @@ $f$;
 create function loadtest_copy.idsj(jsonb, integer) returns jsonb language sql stable as $f$
 	select case when $1 is null then null else loadtest_copy.ids($1::text, $2)::jsonb end
 $f$;
+create function loadtest_copy.xs(t text) returns text language sql immutable strict as $f$
+	select array_to_string(array(select repeat('x', octet_length(l)) from unnest(string_to_array(t, E'\n')) with ordinality u(l, n) order by n), E'\n')
+$f$;
 create function loadtest_copy.origin(o jsonb) returns jsonb language sql immutable as $f$
 	select coalesce(jsonb_object_agg(k.key, case when jsonb_typeof(k.value) = 'string'
-		then to_jsonb(array_to_string(array(select repeat('x', octet_length(l)) from unnest(string_to_array(k.value #>> '{}', E'\n')) with ordinality u(l, n) order by n), E'\n'))
+		then to_jsonb(loadtest_copy.xs(k.value #>> '{}'))
 		else k.value end), '{}'::jsonb)
 	from jsonb_each(o) k
 $f$;
@@ -897,8 +900,20 @@ func copyShifted(table string, c copyColumn, expr, shift string) (out, origin st
 	case (c.UDT == "json" || c.UDT == "jsonb") && copyOriginColumn(table, c.Name):
 		out, origin = copyOriginRewrite(expr, c.UDT)
 		return out, origin, false
+	case slices.Contains(copyOriginTexts[table], c.Name):
+		return "loadtest_copy.xs(" + expr + ")", expr + " is not null", false
+	case c.Name == "to_id" && copyRules[table].ValueTuplesOf != "":
+		out, origin = copyValueOriginRewrite(expr)
+		return out, origin, false
 	}
 	return expr, "", false
+}
+
+func copyShiftLiteral(shift float64) string {
+	if shift >= 1 || shift <= -1 {
+		return strconv.FormatFloat(shift, 'f', -1, 64) + "::float8"
+	}
+	return ""
 }
 
 func shiftTableTimes(ctx context.Context, tx pgx.Tx, table string, sets []string, where string, args ...any) error {
@@ -1040,7 +1055,7 @@ func (meta *copyTableMeta) replicaFrom() string {
 	return from
 }
 
-func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyColumn, deferred []string) string {
+func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyColumn, deferred []string, shift string) string {
 	var cols, exprs []string
 	pkWritten := len(meta.PK) > 0
 	for _, c := range meta.Columns {
@@ -1055,7 +1070,7 @@ func (meta *copyTableMeta) replicaInsertSQL(rule copyTableRule, remapped []copyC
 			continue
 		}
 		if len(meta.PK) == 0 && expr != "null" {
-			expr, _, _ = copyShifted(meta.Name, c, expr, "")
+			expr, _, _ = copyShifted(meta.Name, c, expr, shift)
 		}
 		for i, rc := range remapped {
 			if rc.Name == c.Name {
@@ -1154,7 +1169,7 @@ func (mp *copyMultiplier) replicate(ctx context.Context, table string, r int) er
 		if err != nil {
 			return err
 		}
-		insert := meta.replicaInsertSQL(rule, remapped, mp.deferred[table])
+		insert := meta.replicaInsertSQL(rule, remapped, mp.deferred[table], copyShiftLiteral(mp.rec.TimeShiftSeconds))
 		if _, err := tx.Exec(ctx, insert, r); err != nil {
 			return fmt.Errorf("%w\n%s", err, insert)
 		}

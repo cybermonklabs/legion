@@ -716,13 +716,14 @@ func (x *copyPrivateIDs) json(raw string) (string, bool, error) {
 	return string(out), true, err
 }
 
+var copyOriginTexts = map[string][]string{
+	"session_titles": {"title"},
+}
+
 func copyOriginColumn(table, column string) bool {
-	if table == "events" && column == "payload" {
-		return true
-	}
 	rule := copyRules[table]
 	_, kept := rule.KeptCols[column]
-	return !kept && !slices.Contains(rule.TextCols, column) && !slices.Contains(rule.RepoCols, column)
+	return !kept && !slices.Contains(rule.RepoCols, column)
 }
 
 func copyOriginRewrite(expr, udt string) (rewrite, held string) {
@@ -732,6 +733,11 @@ func copyOriginRewrite(expr, udt string) (rewrite, held string) {
 	}
 	held = value + " @? '$.**.origin'"
 	return fmt.Sprintf("case when %s then loadtest_copy.origins(%s)%s else %s end", held, value, cast, expr), held
+}
+
+func copyValueOriginRewrite(expr string) (rewrite, held string) {
+	held = fmt.Sprintf(`case when left(%[1]s, 1) in ('{', '[') and strpos(%[1]s, '"origin"') > 0 and pg_input_is_valid(%[1]s, 'jsonb') then %[1]s::jsonb @? '$.**.origin' else false end`, expr)
+	return fmt.Sprintf("case when %s then loadtest_copy.origins(%s::jsonb)::text else %s end", held, expr, expr), held
 }
 
 func (x *copyPrivateIDs) value(c copyRepoColumn, v any) (any, bool, error) {
