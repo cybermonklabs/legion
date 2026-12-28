@@ -277,6 +277,7 @@ export function useMarginSheet(
     issue: decisionDocuments,
     issueClosed: issue.data?.closed,
     newPage,
+    pathname,
   });
   const onEdit = useCallback<SaveCommentEdit>(
     async (id, save) => {

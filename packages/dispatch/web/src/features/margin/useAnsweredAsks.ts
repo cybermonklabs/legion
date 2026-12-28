@@ -1,8 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
 import { issueAsksQuery, issueDocumentAsksQuery, issueOpenAsksQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { AskWithTrees } from "../../api/types";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
@@ -48,6 +49,7 @@ export function useAnsweredAsks(
   read: MarginAsksRead
 ) {
   const freshness = useNewIssuePageFreshness();
+  const client = useQueryClient();
   const scoped = scopedRead(owner, artifactID, read.everyAskAtOnce);
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
   const reachedEvery =
@@ -68,12 +70,21 @@ export function useAnsweredAsks(
   });
   const scopedAsks = query.data ?? NO_ASKS;
   const everyAsk = reachedEvery === undefined ? undefined : every.data;
+  const readAt = (key: readonly unknown[] | undefined, updatedAt: number) =>
+    client instanceof DispatchQueryClient && key !== undefined
+      ? (client.issueAskDataReadAt(key) ?? updatedAt)
+      : updatedAt;
+  const scopedAt = readAt(scoped?.queryKey, query.dataUpdatedAt);
+  const everyAt = readAt(reachedEvery?.queryKey, every.dataUpdatedAt);
+  const preferEvery = everyAsk !== undefined && (query.data === undefined || everyAt > scopedAt);
+  const listed = preferEvery ? everyAsk : scopedAsks;
+  const older = preferEvery ? scopedAsks : everyAsk;
   const all = useMemo(() => {
-    if (everyAsk === undefined) return scopedAsks;
-    const listed = new Set(scopedAsks.map((ask) => ask.id));
-    const beyond = everyAsk.filter((ask) => !listed.has(ask.id));
-    return beyond.length === 0 ? scopedAsks : [...scopedAsks, ...beyond];
-  }, [everyAsk, scopedAsks]);
+    if (older === undefined) return listed;
+    const ids = new Set(listed.map((ask) => ask.id));
+    const beyond = older.filter((ask) => !ids.has(ask.id));
+    return beyond.length === 0 ? listed : [...listed, ...beyond];
+  }, [listed, older]);
   const asks = useMemo(
     () =>
       owner?.kind === "document"
@@ -86,11 +97,8 @@ export function useAnsweredAsks(
     all,
     asks,
     error: query.isError ? query : every.isError ? every : undefined,
-    // Once the scoped read has landed, it holds every open ask at updatedAt, and an ask that only
-    // `all` holds open comes from an older read. Before that, as when the reader opens another
-    // document of the issue, `all` is what there is, and updatedAt is 0.
-    listed: query.data ?? all,
+    listed,
+    listedAt: preferEvery ? everyAt : scopedAt,
     pending: query.isPending,
-    updatedAt: query.dataUpdatedAt,
   };
 }

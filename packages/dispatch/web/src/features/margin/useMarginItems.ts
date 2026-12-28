@@ -357,6 +357,7 @@ export function useMarginItems(
     issue,
     issueClosed,
     newPage = false,
+    pathname = "",
   }: {
     readonly asksRead?: MarginAsksRead;
     readonly documentShown?: boolean;
@@ -365,6 +366,7 @@ export function useMarginItems(
     readonly issue?: DecisionDocuments;
     readonly issueClosed?: boolean;
     readonly newPage?: boolean;
+    readonly pathname?: string;
   } = {}
 ) {
   const queryClient = useQueryClient();
@@ -494,27 +496,47 @@ export function useMarginItems(
   ]);
   const everyOpenAsk = owner?.kind === "document" || issueClosed === false;
   const takenOut = useAsksTakenOut();
-  const listedAt = answeredAsks.updatedAt;
   const askComments = owner?.kind === "document" ? comments.data : undefined;
-  const needsYou = useMemo<Ask[]>(() => {
-    const open = answeredAsks.listed.filter(
-      (ask) => ask.state === "open" && isInBlock(ask.anchor, blockFilterId)
-    );
+  const [drawnAsks, setDrawnAsks] = useState<{
+    pathname: string;
+    artifactId: string | undefined;
+    ids: ReadonlySet<string>;
+  }>();
+  const drawnHere =
+    drawnAsks?.pathname === pathname && drawnAsks.artifactId === artifactId
+      ? drawnAsks.ids
+      : undefined;
+  const { needsYou, visibleOpenAsks } = useMemo(() => {
     const visible = new Set(answeredAsks.asks.map((ask) => ask.id));
-    if (!everyOpenAsk) return open.filter((ask) => visible.has(ask.id));
-    return inInboxOrder(
-      open.filter((ask) => visible.has(ask.id) || !takenOut(ask.id, listedAt)),
-      askComments
+    const open = answeredAsks.listed.filter(
+      (ask) =>
+        ask.state === "open" &&
+        isInBlock(ask.anchor, blockFilterId) &&
+        (everyOpenAsk || visible.has(ask.id)) &&
+        ((visible.has(ask.id) && drawnHere?.has(ask.id)) ||
+          !takenOut(ask.id, answeredAsks.listedAt))
     );
+    return {
+      needsYou: everyOpenAsk ? inInboxOrder(open, askComments) : open,
+      visibleOpenAsks: new Set(open.filter((ask) => visible.has(ask.id)).map((ask) => ask.id)),
+    };
   }, [
     answeredAsks.asks,
     answeredAsks.listed,
+    answeredAsks.listedAt,
     blockFilterId,
     askComments,
+    drawnHere,
     everyOpenAsk,
-    listedAt,
     takenOut,
   ]);
+  if (
+    drawnHere === undefined ||
+    drawnHere.size !== visibleOpenAsks.size ||
+    [...visibleOpenAsks].some((id) => !drawnHere.has(id))
+  ) {
+    setDrawnAsks({ artifactId, ids: visibleOpenAsks, pathname });
+  }
   const openAskCount = needsYou.length;
   const anchoredAsks = useMemo(
     () =>

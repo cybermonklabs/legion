@@ -6,6 +6,7 @@ import {
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createMessage,
   createProject,
   getIssue,
@@ -25,6 +26,7 @@ import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
 import { clearIssueCreator } from "./seed";
 import { expect, type Locator, test } from "./test";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
 
@@ -482,6 +484,146 @@ test("an answered ask remains in the issue conversation", async ({ browser }) =>
     await expect(conversationAsk).toContainText("Answered by");
   } finally {
     await context.close();
+  }
+});
+
+test("Back keeps a pending question visible while the previous document's ask read fails", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "# Release plan\n",
+    title: "Release decisions",
+  });
+  const { artifact: notes } = await createIssueArtifact(issue.key, {
+    content: "# Release notes\n",
+    name: "notes.md",
+  });
+  const alice = await asUser(browser, "alice");
+  const page = await alice.newPage();
+  const traffic = watchApiRequests(page);
+  const notesPath = `/issues/${issue.key}/artifacts/${notes.slug}`;
+  const askListPath = `/api/v1/issues/${issue.key}/asks`;
+  const isIssueAskRead = (url: URL) =>
+    url.pathname === askListPath && url.searchParams.get("state") === "all";
+  const isEveryAskRead = (url: URL) =>
+    isIssueAskRead(url) && !url.searchParams.has("document") && !url.searchParams.has("thread");
+  const isNotesAskRead = (url: URL) =>
+    isIssueAskRead(url) &&
+    url.searchParams.get("document") === notes.id &&
+    url.searchParams.get("include_issue_open") === "1";
+  const releaseNotesRead = Promise.withResolvers<void>();
+  const staleEveryRead = Promise.withResolvers<unknown>();
+  const releaseStaleEveryRead = Promise.withResolvers<void>();
+  const freshEveryReadStarted = Promise.withResolvers<void>();
+  const releaseFreshEveryRead = Promise.withResolvers<void>();
+  try {
+    const emptyNotes = page.waitForResponse((response) => isNotesAskRead(new URL(response.url())));
+    await page.goto(notesPath);
+    expect((await emptyNotes).status()).toBe(200);
+    await expectQueriesSettled(page, traffic, () => expect(needsYouCards(page)).toHaveCount(0));
+
+    await page.getByRole("tab", { exact: true, name: "Spec" }).click();
+    await expect(page).toHaveURL(`/issues/${issue.key}/spec`);
+    const answer = await createAsk(
+      issue.key,
+      { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship the release?" },
+      session
+    );
+    const answeredCard = needsYouCards(page).getByTestId(`ask-${answer.id}`);
+    await answeredCard.getByRole("radio", { name: "Ship" }).check();
+    await expectQueriesSettled(page, traffic, () => expect(answeredCard).toBeVisible());
+    let capturedEveryRead = false;
+    await page.route(isEveryAskRead, async (route) => {
+      if (capturedEveryRead) {
+        freshEveryReadStarted.resolve();
+        await releaseFreshEveryRead.promise;
+        await route.fallback();
+        return;
+      }
+      capturedEveryRead = true;
+      const snapshot = await route.fetch();
+      staleEveryRead.resolve(await snapshot.json());
+      await releaseStaleEveryRead.promise;
+      await route.fulfill({ response: snapshot });
+    });
+    const pending = await createAsk(issue.key, { question: "Who will publish the notes?" }, session);
+    const pendingCard = needsYouCards(page).getByTestId(`ask-${pending.id}`);
+    await expect(pendingCard).toBeVisible();
+    const staleRows = await staleEveryRead.promise;
+    expect(staleRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: answer.id, state: "open" }),
+        expect.objectContaining({ id: pending.id, state: "open" }),
+      ])
+    );
+    const written = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname === `/api/v1/asks/${answer.id}/answer`
+    );
+    const freshSpecRead = page.waitForResponse(async (response) => {
+      const url = new URL(response.url());
+      if (
+        !response.ok() ||
+        !isIssueAskRead(url) ||
+        url.searchParams.get("include_issue_open") !== "1" ||
+        url.searchParams.get("document") !== issue.primary_artifact_id
+      ) {
+        return false;
+      }
+      const asks: { id: string; state: string }[] = await response.json();
+      return (
+        !asks.some((ask) => ask.id === answer.id && ask.state === "open") &&
+        asks.some((ask) => ask.id === pending.id && ask.state === "open")
+      );
+    });
+    await answeredCard.getByRole("button", { exact: true, name: "Answer" }).click();
+    expect((await written).ok()).toBe(true);
+    await freshSpecRead;
+    const staleResponse = page.waitForResponse((response) => isEveryAskRead(new URL(response.url())));
+    releaseStaleEveryRead.resolve();
+    const stale = await staleResponse;
+    expect(stale.status()).toBe(200);
+    expect(await stale.finished()).toBeNull();
+    expect(await stale.json()).toEqual(staleRows);
+    await freshEveryReadStarted.promise;
+    await nextFrames(page);
+    await expect(answeredCard).toHaveCount(0);
+    await expect(pendingCard).toBeVisible();
+    releaseFreshEveryRead.resolve();
+    await expectQueriesSettled(page, traffic, () => expect(answeredCard).toHaveCount(0));
+
+    const notesReadStarted = Promise.withResolvers<void>();
+    await page.route(isNotesAskRead, async (route) => {
+      notesReadStarted.resolve();
+      await releaseNotesRead.promise;
+      await route.fulfill({
+        json: { code: "UNPROCESSABLE", message: "Cannot read notes asks" },
+        status: 422,
+      });
+    });
+    const notesRead = page.waitForResponse((response) => isNotesAskRead(new URL(response.url())));
+    await page.goBack();
+    await expect(page).toHaveURL(notesPath);
+    await notesReadStarted.promise;
+    await expect(pendingCard).toBeVisible();
+    await expect(answeredCard).toHaveCount(0);
+    releaseNotesRead.resolve();
+    expect((await notesRead).status()).toBe(422);
+    await expectQueriesSettled(page, traffic, () => expect(pendingCard).toBeVisible());
+    await expect(answeredCard).toHaveCount(0);
+
+    await page.getByRole("tab", { name: "Conversation" }).click();
+    await expect(page.getByTestId(`ask-${answer.id}`)).toHaveCount(1);
+    await expect(page.getByTestId(`ask-${answer.id}`)).toContainText("Answered by");
+    await expect(pendingCard).toBeVisible();
+  } finally {
+    releaseNotesRead.resolve();
+    releaseStaleEveryRead.resolve();
+    releaseFreshEveryRead.resolve();
+    await alice.close();
   }
 });
 

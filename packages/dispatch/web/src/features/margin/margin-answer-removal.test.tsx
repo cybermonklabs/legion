@@ -1,11 +1,13 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
+import { issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask, IssueAskRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -33,29 +35,28 @@ const answeredAsk: Ask = {
 
 interface AnswerOut {
   readonly needsYou: () => Element | null;
+  readonly landOldIssueAsks: () => Promise<void>;
+  readonly editOldIssueAsks: () => Promise<void>;
   readonly land: () => Promise<void>;
   readonly landDocumentAsks: () => Promise<void>;
-  readonly listedAgain: () => boolean;
+  readonly issueReadOut: () => boolean;
 }
 
 async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["asks", issue.key], [unanchoredAsk]);
-  const documentAsks = [
-    "asks",
-    issue.key,
-    "document",
-    issue.primary_artifact_id,
-    "include-open",
-  ] as const;
-  queryClient.setQueryData(documentAsks, [unanchoredAsk]);
+  const issueAsks = issueAsksQuery(issue.key).queryKey;
+  const staleRow: IssueAskRow = { ...unanchoredAsk, last_reply: null };
+  queryClient.setQueryData(issueAsks, [staleRow]);
+  await queryClient.invalidateQueries({ exact: true, queryKey: issueAsks, refetchType: "none" });
+  const documentAsks = issueDocumentAsksQuery(issue.key, issue.primary_artifact_id).queryKey;
+  queryClient.setQueryData(documentAsks, [staleRow]);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), []);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
@@ -73,9 +74,13 @@ async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const listed = Promise.withResolvers<IssueAskRow[]>();
   const listedForDocument = Promise.withResolvers<IssueAskRow[]>();
-  const listIssueAsks = spyOn(api, "listIssueAsks").mockImplementation((_key, _state, document) =>
-    document === undefined ? listed.promise : listedForDocument.promise
-  );
+  const freshIssueAsks = Promise.withResolvers<IssueAskRow[]>();
+  let issueReads = 0;
+  const listIssueAsks = spyOn(api, "listIssueAsks").mockImplementation((_key, _state, document) => {
+    if (document !== undefined) return listedForDocument.promise;
+    issueReads += 1;
+    return issueReads === 1 ? listed.promise : freshIssueAsks.promise;
+  });
   const held = Promise.withResolvers<Ask>();
   const answerAsk = spyOn(api, "answerAsk").mockReturnValue(held.promise);
   const view = render(
@@ -105,18 +110,34 @@ async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
         held.resolve(answeredAsk);
         await waitFor(() => expect(queryClient.isMutating()).toBe(0));
       },
+      landOldIssueAsks: async () => {
+        const updates = queryClient.getQueryState(issueAsks)?.dataUpdateCount ?? 0;
+        listed.resolve([staleRow]);
+        await waitFor(() =>
+          expect(queryClient.getQueryState(issueAsks)?.dataUpdateCount).toBeGreaterThan(updates)
+        );
+        expect(queryClient.getQueryData<IssueAskRow[]>(issueAsks)).toEqual([staleRow]);
+      },
+      editOldIssueAsks: async () => {
+        await act(async () => {
+          queryClient.setQueryData(issueAsks, [{ ...staleRow, question: "Release on Friday?" }]);
+          await nextFrame();
+        });
+      },
       landDocumentAsks: async () => {
         listedForDocument.resolve([]);
         await waitFor(() => expect(queryClient.getQueryData<Ask[]>(documentAsks)).toEqual([]));
       },
-      listedAgain: () => listIssueAsks.mock.calls.length > 0,
+      issueReadOut: () => issueReads > 0,
       needsYou,
     });
   } finally {
     held.resolve(answeredAsk);
     listed.resolve([{ ...answeredAsk, last_reply: null }]);
+    freshIssueAsks.resolve([{ ...answeredAsk, last_reply: null }]);
     listedForDocument.resolve([]);
     view.unmount();
+    queryClient.clear();
     answerAsk.mockRestore();
     listIssueAsks.mockRestore();
     getIssue.mockRestore();
@@ -131,23 +152,35 @@ test("an unanchored margin ask leaves Needs you while its answer is still out", 
 });
 
 test("an answered margin ask stays out of Needs you while its issue's asks are read again", async () => {
-  await onAnswerOut(async ({ land, listedAgain, needsYou }) => {
+  await onAnswerOut(async ({ land, issueReadOut, needsYou }) => {
     await waitFor(() => expect(needsYou()).toBeNull());
     await land();
-    await waitFor(() => expect(listedAgain()).toBe(true));
+    await waitFor(() => expect(issueReadOut()).toBe(true));
     for (const _ of [0, 1, 2, 3]) await nextFrame();
     expect(needsYou()).toBeNull();
   });
 });
 
 test("an answered margin ask stays out of Needs you when only the older read of every ask still holds it open", async () => {
-  await onAnswerOut(async ({ land, landDocumentAsks, listedAgain, needsYou }) => {
+  await onAnswerOut(async ({
+    editOldIssueAsks,
+    issueReadOut,
+    land,
+    landDocumentAsks,
+    landOldIssueAsks,
+    needsYou,
+  }) => {
     await waitFor(() => expect(needsYou()).toBeNull());
+    await waitFor(() => expect(issueReadOut()).toBe(true));
     await land();
-    await waitFor(() => expect(listedAgain()).toBe(true));
     await nextFrame();
     await landDocumentAsks();
     for (const _ of [0, 1, 2, 3]) await nextFrame();
+    expect(needsYou()).toBeNull();
+    await landOldIssueAsks();
+    for (const _ of [0, 1, 2, 3]) await nextFrame();
+    expect(needsYou()).toBeNull();
+    await editOldIssueAsks();
     expect(needsYou()).toBeNull();
   });
 });

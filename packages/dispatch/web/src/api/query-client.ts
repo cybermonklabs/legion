@@ -11,6 +11,7 @@ import {
   type Query,
   type QueryCacheNotifyEvent,
   QueryClient,
+  type QueryClientConfig,
   type QueryFunction,
   type QueryKey,
   type QueryObserverOptions,
@@ -121,6 +122,28 @@ export class DispatchQueryClient extends QueryClient {
   readonly #attempts = new Set<(queryHash: string) => void>();
   readonly #followUps = new Map<string, Promise<boolean>>();
   readonly #told = new WeakSet<object>();
+  readonly #issueAskReads = new WeakMap<Query, number>();
+  readonly #issueAskDataReads = new WeakMap<Query, number>();
+
+  constructor(config?: QueryClientConfig) {
+    super(config);
+    this.getQueryCache().subscribe((event) => {
+      if (event.type !== "updated" || event.action.type !== "success") return;
+      if (event.query.queryKey[0] !== "asks") return;
+      if (event.action.manual === true) return;
+      const started = this.#issueAskReads.get(event.query);
+      if (started === undefined) {
+        this.#issueAskDataReads.delete(event.query);
+      } else {
+        this.#issueAskDataReads.set(event.query, started);
+      }
+    });
+  }
+
+  issueAskDataReadAt(queryKey: QueryKey): number | undefined {
+    const query = this.getQueryCache().find({ exact: true, queryKey });
+    return query === undefined ? undefined : this.#issueAskDataReads.get(query);
+  }
 
   readonly onAttempt = (listener: (queryHash: string) => void): (() => void) => {
     this.#attempts.add(listener);
@@ -161,10 +184,17 @@ export class DispatchQueryClient extends QueryClient {
           });
         }
       }
-      const run = firstAttemptFunction(this.getQueryCache().get(queryHash), queryFn);
+      const query = this.getQueryCache().get(queryHash);
+      const run = firstAttemptFunction(query, queryFn);
+      const send = () => {
+        if (query?.queryKey[0] === "asks") {
+          this.#issueAskReads.set(query, Date.now());
+        }
+        return run(context);
+      };
       const holds = readHolds.get(this);
-      if (holds === undefined || !holdsRead(holds, context.queryKey)) return run(context);
-      return holdEnded(holds, context).then(() => run(context));
+      if (holds === undefined || !holdsRead(holds, context.queryKey)) return send();
+      return holdEnded(holds, context).then(send);
     };
     this.#told.add(telling);
     if (defaulted === options) return { ...defaulted, queryFn: telling };
