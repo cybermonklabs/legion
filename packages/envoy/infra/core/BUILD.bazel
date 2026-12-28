@@ -309,6 +309,7 @@ go_test(
 [
     go_test_part(
         name = name,
+        size = "medium" if "census" in name else "small",
         of = "layoutlive_test",
         args = [
             "-test.run",
