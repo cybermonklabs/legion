@@ -50,7 +50,7 @@ func messageScope(reader string, msg bus.SessionMessage) copyScope {
 
 func (m *sessionRelays) scopeOf(reader string, msg bus.SessionMessage) copyScope {
 	scope := messageScope(reader, msg)
-	scope.restricted = m.cfg.privacy.current() == bus.PrivacyAnswerRestricted
+	scope.restricted = m.private.restricted()
 	scope.dispatchJudges = m.dispatchJudges()
 	return scope
 }

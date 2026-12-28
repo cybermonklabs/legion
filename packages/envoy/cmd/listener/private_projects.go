@@ -254,6 +254,10 @@ func (p *privateProjects) placed() ([]string, bool) {
 	return p.current()
 }
 
+func (p *privateProjects) restricted() bool {
+	return p != nil && p.privacy.current() == bus.PrivacyAnswerRestricted
+}
+
 func (p *privateProjects) unknown() int64 {
 	if _, ok := p.current(); ok {
 		return 0

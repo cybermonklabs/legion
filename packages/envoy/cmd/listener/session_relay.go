@@ -2587,7 +2587,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 	if recipient.action != framePass {
 		return errors.New("the receiving registration no longer authorizes the frame")
 	}
-	msg.Data = withoutReferenceCounts(recipient.data(msg.Data))
+	msg.Data = recipient.data(msg.Data)
 	stored := msg
 	shown, scope := bus.RelayFrameSubjects(msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin)
 	msg.Subject = shown

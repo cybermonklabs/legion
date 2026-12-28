@@ -344,28 +344,6 @@ func (m *sessionRelays) recipientWithholds(ctx context.Context, sessionID string
 	return frameVerdict{action: framePass, projected: &projected}
 }
 
-// withoutReferenceCounts takes out of a frame what listeners and Dispatch alone decide by. Data that is no readable Dispatch
-// envelope stays, because whoever judged it for a session has refused such an event while anything is hidden.
-func withoutReferenceCounts(data []byte) []byte {
-	if !bytes.Contains(data, []byte(contracts.ReferenceCountsField)) {
-		return data
-	}
-	var item contracts.Envelope
-	if json.Unmarshal(data, &item) != nil || item.Source != "dispatch" {
-		return data
-	}
-	shown := item
-	var err error
-	if shown.Payload, err = contracts.WithoutReferenceCounts(item.Payload); err != nil {
-		return data
-	}
-	kept, err := rewriteFrame(data, item, shown)
-	if err != nil {
-		return data
-	}
-	return kept
-}
-
 func ownPerSessionForm(subject, sessionID string) bool {
 	form, ok := contracts.PerSessionFormOf(subject)
 	return ok && form.Session == sessionID

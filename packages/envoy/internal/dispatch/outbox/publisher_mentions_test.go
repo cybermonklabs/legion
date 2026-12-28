@@ -1641,7 +1641,7 @@ func TestCommentEnvelopeCorrelatesRepliesUnlessTheyReplyToAnAsk(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			item, err := envelope(tc.event, "", nil, false)
+			item, err := envelope(tc.event, "", nil)
 			if err != nil {
 				t.Fatalf("create comment envelope: %v", err)
 			}

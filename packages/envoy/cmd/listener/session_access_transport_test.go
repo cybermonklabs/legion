@@ -1332,8 +1332,8 @@ func (rig *citingRig) follow(t *testing.T, sessionID, person string, projects ..
 	return standIn
 }
 
-// TestAFrameSaysThatAKindWasCutAndHoldsNoCount: a comment names more public issues than an event lists. Each session is told
-// so, as on a deployment where nothing is private, and no frame holds the counts that decide it.
+// TestAFrameSaysThatAKindWasCutAndHoldsNoCount: a comment names more public issues than an event lists. A session is told so
+// where it sees every item, and no frame holds the counts by project.
 func TestAFrameSaysThatAKindWasCutAndHoldsNoCount(t *testing.T) {
 	t.Parallel()
 	for _, private := range []bool{false, true} {
@@ -1349,9 +1349,10 @@ func TestAFrameSaysThatAKindWasCutAndHoldsNoCount(t *testing.T) {
 			for index := range keys {
 				keys[index] = fmt.Sprintf("INFRA-%d", 1001+index)
 			}
+			const outside = "a full member's session outside"
 			readers := map[string]*sessionStandIn{
-				"a session that sees everything":  rig.follow(t, privOwner, rigHuman, "INFRA", "PRIV"),
-				"a full member's session outside": rig.follow(t, privIntruder, "outside@example.com", "INFRA"),
+				"a session that sees everything": rig.follow(t, privOwner, rigHuman, "INFRA", "PRIV"),
+				outside:                          rig.follow(t, privIntruder, "outside@example.com", "INFRA"),
 			}
 			rig.publish()
 			rig.post("/api/v1/issues/"+rig.issue+"/comments", map[string]any{"body": "Read " + strings.Join(keys, " and ") + "."})
@@ -1363,11 +1364,15 @@ func TestAFrameSaysThatAKindWasCutAndHoldsNoCount(t *testing.T) {
 				if err := json.Unmarshal([]byte(frame.item.Payload), &event); err != nil {
 					t.Fatal(err)
 				}
-				if kinds := string(event.Payload["references_changed_truncated_kinds"]); kinds != `["issue"]` {
-					t.Errorf("%s is told of the cut kinds %s, want the issues", name, kinds)
+				flag, kinds := `true`, `["issue"]`
+				if private && name == outside {
+					flag, kinds = "", ""
 				}
-				if bytes.Contains(frame.msg.Data, []byte(contracts.ReferenceCountsField)) {
-					t.Errorf("the frame of %s holds the counts: %s", name, event.Payload[contracts.ReferenceCountsField])
+				if gotFlag, gotKinds := string(event.Payload["references_changed_truncated"]), string(event.Payload["references_changed_truncated_kinds"]); gotFlag != flag || gotKinds != kinds {
+					t.Errorf("the frame of %s says %q and %q of the cut, want %q and %q", name, gotFlag, gotKinds, flag, kinds)
+				}
+				if counts := event.Payload[contracts.StoredOnlyFields()[0]]; counts != nil {
+					t.Errorf("the frame of %s holds the counts: %s", name, counts)
 				}
 			}
 		})

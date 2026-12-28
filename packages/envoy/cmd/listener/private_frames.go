@@ -117,7 +117,7 @@ func privateFrameVerdict(held sessionScope, current func() (private []string, re
 				pending = true
 				return false
 			}
-			return held.known && !slices.ContainsFunc(private, func(project string) bool {
+			return held.known && !scope.restricted && !slices.ContainsFunc(private, func(project string) bool {
 				return !slices.Contains(held.projects, project)
 			})
 		},

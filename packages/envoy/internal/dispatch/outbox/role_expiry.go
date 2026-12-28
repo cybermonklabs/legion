@@ -380,7 +380,7 @@ func rebuildControllerFeedCopy(ctx context.Context, deps Deps, held expiredCopy)
 	if err := json.Unmarshal(payload, &event.Payload); err != nil {
 		return contracts.Envelope{}, err
 	}
-	item, err := deps.envelope(ctx, event, "", nil)
+	item, err := envelope(event, "", nil)
 	if err != nil {
 		return contracts.Envelope{}, err
 	}

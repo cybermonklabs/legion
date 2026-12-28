@@ -138,11 +138,6 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		Project:       agent.LegionProject,
 		Envelope:      verdict.envelopeFor(target.envelope, agent.SessionID),
 	}}
-	if handoff.Envelope.Source == "dispatch" {
-		if kept, err := contracts.WithoutReferenceCounts(handoff.Envelope.Payload); err == nil {
-			handoff.Envelope.Payload = kept
-		}
-	}
 	if target.stampSender {
 		handoff.Envelope.Sender = senderStamp(ctx, clock.Real(), h.registry, h.sessions, handoff.Envelope.SourceSession)
 	}

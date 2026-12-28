@@ -1246,7 +1246,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 		if event.failure != nil || event.owner == "" {
 			continue
 		}
-		item, err := deps.envelope(ctx, event.event, event.slug, event.record)
+		item, err := envelope(event.event, event.slug, event.record)
 		if err == nil {
 			if err = item.Validate(); err != nil {
 				err = fmt.Errorf("validate envelope: %w", err)
@@ -2163,7 +2163,7 @@ func Envelope(event model.Event, slug string) (contracts.Envelope, []string, err
 		record = &recordIssue{key: *event.IssueKey, project: event.Project}
 		event.IssueKey, event.Project = nil, ""
 	}
-	item, err := envelope(event, slug, record, false)
+	item, err := envelope(event, slug, record)
 	if err != nil {
 		return contracts.Envelope{}, nil, err
 	}
@@ -2193,15 +2193,27 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	return []string{item.Topic}
 }
 
-// topicPayload is payload without the members that no reader of a topic gets: thread_logins, and the count of a cut kind's
-// items in each project unless counts says that listeners decide by it now.
-func topicPayload(payload any, counts bool) (any, error) {
-	left := []string{"thread_logins"}
-	if !counts {
-		left = append(left, model.ReferencesChangedTruncatedProjectsKey)
+var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins")
+
+func withoutUnpublished[V any](fields map[string]V) (kept map[string]V, changed bool) {
+	for _, name := range unpublishedFields {
+		if _, held := fields[name]; !held {
+			continue
+		}
+		if !changed {
+			kept, changed = maps.Clone(fields), true
+		}
+		delete(kept, name)
 	}
+	return kept, changed
+}
+
+func topicPayload(payload any) (any, error) {
 	if fields, object := payload.(map[string]any); object {
-		return withoutMembers(fields, left), nil
+		if kept, changed := withoutUnpublished(fields); changed {
+			return kept, nil
+		}
+		return payload, nil
 	}
 	raw, encoded := payload.(json.RawMessage)
 	if !encoded {
@@ -2219,42 +2231,10 @@ func topicPayload(payload any, counts bool) (any, error) {
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, err
 	}
-	if kept := withoutMembers(fields, left); len(kept) != len(fields) {
+	if kept, changed := withoutUnpublished(fields); changed {
 		return kept, nil
 	}
 	return payload, nil
-}
-
-func withoutMembers[V any](fields map[string]V, names []string) map[string]V {
-	kept := fields
-	for _, name := range names {
-		if _, present := kept[name]; !present {
-			continue
-		}
-		if len(kept) == len(fields) {
-			kept = maps.Clone(fields)
-		}
-		delete(kept, name)
-	}
-	return kept
-}
-
-// envelope is the bus envelope of event as it goes out now. While something is private or a person limited, it carries the
-// counts by which a listener and Dispatch decide which cut kinds a session is told of. Without them no session is told
-// of any, so a deployment that cannot be read sends none.
-func (deps Deps) envelope(ctx context.Context, event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
-	counts := false
-	if fields, _ := event.Payload.(map[string]any); fields[model.ReferencesChangedTruncatedProjectsKey] != nil {
-		if err := deps.lanes.statement(func() (err error) {
-			counts, err = deps.recipientAccessRequired(ctx, deps.Store.Pool)
-			return err
-		}); err != nil {
-			slog.Warn("dispatch outbox: an event goes out without the counts of the items it names, since access could not be read",
-				"event_id", event.ID, "error", err)
-			counts = false
-		}
-	}
-	return envelope(event, slug, record, counts)
 }
 
 // envelope builds the bus envelope of one event. Its payload is the event with one field the
@@ -2272,10 +2252,10 @@ func (deps Deps) envelope(ctx context.Context, event model.Event, slug string, r
 // comment sent to a session whose mention failed, which carries that mention's dedupe key
 // instead, whether that session is a destination of its own or the holder a role route reaches
 // (destinations.addSession, roleFallbackKey, destination.dedupeKey).
-func envelope(event model.Event, slug string, record *recordIssue, counts bool) (contracts.Envelope, error) {
+func envelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
 	carried := event
 	var err error
-	carried.Payload, err = topicPayload(event.Payload, counts)
+	carried.Payload, err = topicPayload(event.Payload)
 	if err != nil {
 		return contracts.Envelope{}, fmt.Errorf("encode the topic event payload: %w", err)
 	}

@@ -398,10 +398,10 @@ func TestARecordRowOfAnotherTypeHasNoEnvelope(t *testing.T) {
 	t.Parallel()
 	record := &recordIssue{key: recordIssueKey, project: "TT"}
 	actor := model.Actor{Kind: "session", ID: "legion-daemon:TT"}
-	if item, err := envelope(model.Event{ID: 7, Type: "result.recorded", Actor: actor, Payload: map[string]any{"issue": recordIssueKey}}, "", record, false); err == nil {
+	if item, err := envelope(model.Event{ID: 7, Type: "result.recorded", Actor: actor, Payload: map[string]any{"issue": recordIssueKey}}, "", record); err == nil {
 		t.Fatalf("a record row of type result.recorded was built for %s, want no envelope", item.Topic)
 	}
-	item, err := envelope(model.Event{ID: 8, Type: model.StepRecordedEventType, Actor: actor, Payload: map[string]any{"issue": recordIssueKey}}, "", record, false)
+	item, err := envelope(model.Event{ID: 8, Type: model.StepRecordedEventType, Actor: actor, Payload: map[string]any{"issue": recordIssueKey}}, "", record)
 	if want := contracts.DispatchRecordSubject("TT", recordIssueKey, model.StepRecordedEventType); err != nil || item.Topic != want {
 		t.Fatalf("a step.recorded row was built for %q (%v), want %s", item.Topic, err, want)
 	}
