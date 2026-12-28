@@ -26,6 +26,7 @@ import {
 } from "./host-records-receipt-workload";
 import type { Relay } from "./host-records-relay-wire";
 import { returnAndBack } from "./host-records-return";
+import { roleMessage } from "./host-records-role";
 import {
   eligible,
   type Json,
@@ -766,6 +767,15 @@ export class Scenarios {
           break;
         case "new-session":
           await this.follows(host, true);
+          break;
+        case "role-message":
+          await roleMessage(
+            host,
+            this.relay,
+            this.rig.listener,
+            () => host.start(true),
+            (of, words) => this.shown(of, words)
+          );
           break;
         case "keeper-blank-line": {
           const words = marker("blank-line");

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { envoyCall } from "./host-records-envoy-call";
 import { type Json, record, text } from "./host-records-runtime";
 
 export class Model {
@@ -44,8 +45,8 @@ export class Model {
         const words = text(last?.content);
         const hold = [...this.held].find(([marker]) => words.includes(marker))?.[1];
         const tools: Json[] = input.tools ?? [];
-        const setup = /HOST-RECORDS-(FOLLOW|UNFOLLOW):(\S+)/.exec(text(prompt?.content));
-        const wanted = setup?.[1] === "UNFOLLOW" ? "envoy_unsubscribe" : "envoy_subscribe";
+        const setup = /HOST-RECORDS-(FOLLOW|UNFOLLOW|ROLE):(\S+)/.exec(text(prompt?.content));
+        const { tool: wanted, args } = envoyCall(setup?.[1], setup?.[2] ?? "");
         const isWanted = (name = ""): boolean => name === wanted || name.endsWith(`__${wanted}`);
         const result = isToolResult(last);
         const previousAssistant = result
@@ -66,7 +67,7 @@ export class Model {
         const reply = "HOST-RECORDS-MODEL-ACK";
         const toolId = `toolu_${randomUUID()}`;
         const toolInput = topicTool
-          ? { topics: [setup![2]] }
+          ? args
           : { query: `select:mcp__legion__${wanted}`, max_results: 5 };
         const block = tool
           ? { type: "tool_use", id: toolId, name: tool.name, input: toolInput }

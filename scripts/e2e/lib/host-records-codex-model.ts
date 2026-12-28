@@ -1,3 +1,4 @@
+import { envoyCall } from "./host-records-envoy-call";
 import { type Json, record } from "./host-records-runtime";
 
 export type CodexModelRequest = {
@@ -20,13 +21,8 @@ function listed(items: unknown, namespace?: string): Tool[] {
 }
 
 function plan(latest: string): { tool: string; key: string; args: Json } | undefined {
-  const topic = /HOST-RECORDS-(FOLLOW|UNFOLLOW):([^\s"\\]+)/.exec(latest);
-  if (topic)
-    return {
-      tool: topic[1] === "UNFOLLOW" ? "envoy_unsubscribe" : "envoy_subscribe",
-      key: `${topic[1]}_${topic[2]}`,
-      args: { topics: [topic[2]] },
-    };
+  const asked = /HOST-RECORDS-(FOLLOW|UNFOLLOW|ROLE):([^\s"\\]+)/.exec(latest);
+  if (asked) return { key: `${asked[1]}_${asked[2]}`, ...envoyCall(asked[1], asked[2] ?? "") };
   const shell = /HOST-RECORDS-TOOL:([0-9a-f-]{36}):(\d+)/.exec(latest);
   if (shell)
     return {

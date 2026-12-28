@@ -26,6 +26,7 @@ import type { PiScenarios } from "./host-records-pi-scenarios";
 import { waitingMail } from "./host-records-pi-startup";
 import { stopTellsTheTruth } from "./host-records-pi-stop";
 import { legacyTakeover, newOldNew } from "./host-records-pi-upgrade";
+import { roleMessage } from "./host-records-role";
 
 export type PiSchedule = Schedule & { readonly host: "pi" };
 type Run = (scenarios: PiScenarios, dir: string) => Promise<void>;
@@ -68,6 +69,22 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
     run: listenerOnlyTopic,
   },
   { case: "follows", name: "role-kept", placement: ["local", "pod"], run: roleKept },
+  {
+    case: "follows",
+    name: "role-message",
+    placement: ["local"],
+    run: async (scenarios, dir) => {
+      const host = scenarios.pi(dir);
+      await host.start();
+      await roleMessage(
+        host,
+        scenarios.relay,
+        scenarios.rig.listener,
+        () => host.start(true),
+        (of, words) => scenarios.shown(of, words)
+      );
+    },
+  },
   { case: "follows", name: "role-moved", placement: ["local", "pod"], run: roleMoved },
   { case: "follows", name: "role-released", placement: ["local", "pod"], run: roleReleased },
   { case: "follows", name: "role-without-holder", placement: ["local"], run: roleWithoutHolder },

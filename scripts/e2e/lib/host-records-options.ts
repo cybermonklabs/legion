@@ -45,6 +45,7 @@ export const schedules: readonly Schedule[] = [
   { case: "lost-record", name: "quoted-native-line", placement: ["local", "pod"] },
   { case: "follows", name: "restart-backlog", placement: ["local", "pod"] },
   { case: "follows", name: "new-session", placement: ["local", "pod"] },
+  { case: "follows", name: "role-message", placement: ["local"] },
   { case: "origin", name: "session-dispatch-collision", placement: ["local"] },
   { case: "stop", name: "stop-not-known-retry", placement: ["local"] },
   { case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },

@@ -33,6 +33,7 @@ export const codexSchedules: readonly CodexSchedule[] = [
   { host: "codex", case: "lost-record", name: "quoted-native-line", placement: ["local"] },
   { host: "codex", case: "follows", name: "restart-backlog", placement: ["local"] },
   { host: "codex", case: "follows", name: "new-session", placement: ["local"] },
+  { host: "codex", case: "follows", name: "role-message", placement: ["local"] },
   { host: "codex", case: "origin", name: "session-dispatch-collision", placement: ["local"] },
   { host: "codex", case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
   { host: "codex", case: "expiry", name: "reconnect-losses", placement: ["local"] },

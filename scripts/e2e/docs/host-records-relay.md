@@ -92,7 +92,7 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 
 - `lost-record`: `record-deleted`, `marked-card-fork`, `quoted-native-line`.
 
-- `follows`: `restart-backlog`, `new-session`.
+- `follows`: `restart-backlog`, `new-session`, `role-message`.
 
 - `origin`: `session-dispatch-collision`.
 
@@ -118,7 +118,7 @@ Unknown or inapplicable host, case or schedule combinations exit 2 without start
 
 - `upgrade`: `legacy-takeover`.
 
-- `follows`: `restart-backlog`, `new-session`, `session-switch`, `listener-only-topic`, `role-kept`, `role-moved`, `role-released`, `role-without-holder`, `role-claim-refused`, `access-changed`, `access-changed-role-moved`.
+- `follows`: `restart-backlog`, `new-session`, `session-switch`, `listener-only-topic`, `role-kept`, `role-message`, `role-moved`, `role-released`, `role-without-holder`, `role-claim-refused`, `access-changed`, `access-changed-role-moved`.
 
 - `origin`: `session-dispatch-collision` (the forged-before-upgrade half runs inside `upgrade/legacy-takeover`).
 
@@ -144,7 +144,7 @@ Excluded for Oh My Pi: `lost-record` (Pi stores records in the conversation jour
 
 - `lost-record`: `marked-card-fork`, `record-deleted`, `quoted-native-line`.
 
-- `follows`: `restart-backlog`, `new-session`.
+- `follows`: `restart-backlog`, `new-session`, `role-message`.
 
 - `origin`: `session-dispatch-collision`.
 

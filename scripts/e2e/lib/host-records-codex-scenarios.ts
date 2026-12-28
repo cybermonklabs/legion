@@ -4,8 +4,6 @@ import {
   appendFileSync,
   mkdirSync,
   readdirSync,
-  readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -37,6 +35,7 @@ import {
 import type { Rig } from "./host-records-host";
 import type { Schedule, Selection } from "./host-records-options";
 import type { Relay } from "./host-records-relay-wire";
+import { roleMessage } from "./host-records-role";
 import { type Json, Refusal, record, until } from "./host-records-runtime";
 
 export type CodexContext = {
@@ -739,6 +738,21 @@ export class CodexScenarios {
         case "follows/new-session":
           await newSession(this, dir);
           break;
+        case "follows/role-message": {
+          const host = await this.started(dir);
+          await roleMessage(
+            host,
+            this.relay,
+            this.rig.listener,
+            () => host.resume(),
+            async (of, words) => {
+              const rows = await this.shown(of, words);
+              await of.idle();
+              return rows;
+            }
+          );
+          break;
+        }
         case "origin/session-dispatch-collision":
           await originCollision(this, dir);
           break;
