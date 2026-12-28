@@ -1,4 +1,4 @@
-"""The spec files no browser spec group runs, which the step targets of the BUILD file run."""
+"""Specs that run in separate steps outside the parallel browser projects."""
 
 E2E_CLOCK_SPECS = [
     "e2e/agent-workspace-budget.e2e.ts",

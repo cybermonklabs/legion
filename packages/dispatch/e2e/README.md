@@ -247,27 +247,27 @@ not claim those checks ran.
 
 For a spec you add or change, run the Bazel target that owns it at the proposed head.
 
-Each spec group target takes its inputs from a build action, `:e2e_<group>_closure`
-(`e2e/import-closure.bzl`): the group's specs, their import closure, and what the closure's modules
-read by path (`e2e/browser-reads.bzl`), which `e2e/browser-imports.ts` walks over the package's
-modules (`:e2e_closure_srcs`) in the tree being built. It resolves each import with TypeScript's
+The parallel projects run one spec file per target. For example, run
+`bazel test //packages/dispatch:e2e_spec_inbox_threads` for `e2e/inbox-threads.e2e.ts`.
+Its `:e2e_spec_inbox_threads_closure` action stages the spec, its imports and the files they
+read by path (`e2e/browser-reads.bzl`). `e2e/browser-imports.ts` follows imports through
+the modules in `:e2e_closure_srcs`. It resolves each import with TypeScript's
 resolver, under the options of the program that holds the module: `e2e/tsconfig.json` or a
 program it references. A spec you add, remove or rename, or a module whose imports you change,
 needs no file written again. An import of a file outside `:e2e_closure_srcs` fails that build, as
 does a computed import outside a callback Playwright runs in the browser (`page.evaluate`,
 `evaluateHandle`). The served web build provides modules for those callbacks.
 
-`bazel test //packages/dispatch:e2e_full_suite` runs the numbered real and stub groups.
-Their assignments are in `browser-groups.bzl`; standalone targets such as
-`//packages/dispatch:e2e_chromium_bus` are declared separately in `BUILD.bazel`.
-Only groups split across multiple targets declare `e2e/shard-weights.json` as runtime data.
-The runner stages the tracked table beside `e2e/shard-reporter.ts`, without copying it into the generated import closure.
+`bazel test //packages/dispatch:e2e_full_suite` runs every parallel real and stub target.
+`E2E_SPEC_PARTS` in `e2e/spec-targets.bzl` divides long files into numbered targets such as
+`e2e_spec_accessibility_part_1`. The parts share the file's closure. Only split targets read
+`e2e/shard-weights.json` to place rows. Standalone targets such as `e2e_chromium_bus` run separately.
 
-Bazel runs the browser targets side by side, and none runs alone. Each full shard keeps its
-writable files in its own test directory and holds its loopback ports until its services stop.
-A target's `cpu:N` tag reserves the CPUs it uses at its busiest: a full shard runs one Playwright
-worker, with its own Dispatch stack, for each CPU it reserves (`_FULL_SHARD_WORKERS`, or the
-group's own `workers`, passed as `DISPATCH_E2E_CPU_BUDGET`), `e2e_chromium_alone` reserves the
+Each target owns its writable files and holds its loopback ports until its services stop.
+An ordinary spec runs one Playwright worker. Split parts and the issue reference count spec
+run two. Each real worker has its own Dispatch stack. `DISPATCH_E2E_CPU_BUDGET` sets the
+worker count. The `cpu:N` tag reserves one CPU per worker plus one per real target to run
+its services. `e2e_chromium_alone` reserves the
 four CPUs of a CI test runner (its clock tests count main-thread time, which a test beside it
 would add to), and every other target reserves the 90th percentile of the cores it used alone,
 read once a second. Because no target uses much more than it reserves, the clock targets' bounds
@@ -395,8 +395,8 @@ server's `migrate` (`e2e/migrate-database.sh`), so a stack's server boots on a
 migrated database instead of migrating its own; a run with Dispatch B of another
 build, or an IAP pair, migrates at each server's boot as before. Where `DISPATCH_E2E_PG_TEMPLATE`
 names the archive of a prebuilt, migrated cluster (`:layout_postgres_template`), each stack unpacks that
-archive into its own directory, so a run neither creates a cluster nor migrates one: the layout shards, `e2e_embedder`,
-`e2e_firefox_alone` and the verified GitHub targets start so. Either way the server runs with
+archive into its own directory. The parallel real targets, layout shards, `e2e_embedder`,
+`e2e_firefox_alone` and the verified GitHub targets start this way. Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its
 own settings, and where its commits wait for a disk that stalls, a write a
@@ -753,7 +753,7 @@ A target fails when the rows it selects differ from its lane's list, so a spec t
 It also fails when a row placed on its shard ends in any way but passed, a skip included: the profile runs one browser, and none of its specs declares a skip.
 It keeps the names of the rows it selected and passed under `rows/` in its undeclared outputs, and `e2e/tools/leg-rows.ts` checks from the lists of a lane's targets that each row passed on exactly one.
 When a target comes near its 60 s, read the row times again from the targets' `playwright-report.json` files, or raise the lane's `shards` in `_VERIFIED_GITHUB_LANES` (`packages/dispatch/BUILD.bazel`).
-The specs and the modules they import come from the lane's `:e2e_verified_github_<lane>_closure`, as for a spec group, so an edit of a file the lane never reads leaves its results cached.
+The specs and the modules they import come from the lane's `:e2e_verified_github_<lane>_closure`, as for a parallel spec, so an edit of a file the lane never reads leaves its results cached.
 A program that the harness starts by path is no import: name it in the lane's `programs`, or in the targets' `data` when both lanes start it.
 
 Each command starts with `packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh`, which exports the paths of the built programs in the target's runfiles, and then runs `e2e/multiprocess-run.sh`.
@@ -2053,7 +2053,7 @@ another tab's sign-out on the lease that tab renews (`SIGN_OUT_RENEW_MS`,
 `nestingLayoutProject`:
 `chromium-layout`, the one project of `e2e/deep-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
 (`nestingLayoutSpecs`, e2e/configurations.ts), which `chromium`, `iphone`, `webkit` and `firefox` ignore.
-Each layout target runs a separate Playwright shard with four workers. The other spec groups do not select this project.
+Each layout target runs a separate Playwright shard with four workers. The parallel projects skip these files.
 It stays in the default selection, unlike the `-alone` and bus projects.
 `retries: 0`, so a layout check that fails once fails the target rather than passing on a retry,
 and the target's deadline, read from one attempt per row, holds each run.

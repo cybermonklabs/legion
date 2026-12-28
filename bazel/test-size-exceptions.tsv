@@ -324,230 +324,32 @@
 //packages/dispatch:bun_test_web_wide	medium	moderate	-	//packages/dispatch:bun_test_web_main_shell
 //packages/dispatch:e2e_chromium_alone	medium	long	-
 //packages/dispatch:e2e_firefox_alone	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1001	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1002	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1003	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1004	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1005	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1006	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1007	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1008	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1009	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1010	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1011	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1012	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1013	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1014	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1015	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1016	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1017	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1018	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1019	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1020	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1021	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1022	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1023	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1024	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1025	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1026	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1027	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1028	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1029	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1030	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1031	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1032	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1033	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1034	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1035	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1036	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1037	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1038	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1039	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1040	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1041	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1042	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1043	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1044	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1045	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1046	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1047	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1048	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1049	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1050	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1051	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1052	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1053	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1054	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1055	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1056	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1057	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1058	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1059	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1060	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1061	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1062	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1063	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1064	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1065	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1066	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1067	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1068	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1069	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1070	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1071	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1072	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1073	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1074	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1075	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1076	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1077	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1078	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1079	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1080	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1081	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1082	medium	moderate	-
-//packages/dispatch:e2e_full_shard_1083	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2001	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2002	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2003	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2004	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2005	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2006	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2007	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2008	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2009	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2010	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2011	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2012	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2013	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2014	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2015	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2016	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2017	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2018	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2019	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2020	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2042	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2043	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2044	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2045	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2046	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2047	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2048	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2049	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2050	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2051	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2052	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2053	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2054	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2055	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2056	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2057	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2058	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2059	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2060	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2061	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2062	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2063	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2064	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2065	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2066	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2067	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2068	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2069	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2070	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2071	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2072	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2073	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2074	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2075	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2076	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2077	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2078	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2079	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2080	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2081	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2082	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2083	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2084	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2085	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2086	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2087	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2088	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2089	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2090	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2091	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2092	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2093	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2094	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2095	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2096	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2097	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2098	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2099	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2100	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2101	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2128	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2129	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2130	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2133	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2134	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2135	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2136	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2137	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2138	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2139	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2140	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2141	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2142	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2143	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2144	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2145	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2146	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2147	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2148	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2149	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2150	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2151	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2152	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2153	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2154	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2155	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2156	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2157	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2158	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2159	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2160	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2161	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2162	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2163	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2164	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2165	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2166	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2167	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2168	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2170	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2171	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2172	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2173	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2174	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2175	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2176	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2177	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2178	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2179	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2180	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2181	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2182	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2183	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2184	medium	moderate	-
-//packages/dispatch:e2e_full_shard_2185	medium	moderate	-
-//packages/dispatch:e2e_full_shard_3001	medium	moderate	-
-//packages/dispatch:e2e_full_shard_3002	medium	moderate	-
-//packages/dispatch:e2e_full_shard_3003	medium	moderate	-
-//packages/dispatch:e2e_full_shard_3004	medium	moderate	-
 //packages/dispatch:e2e_github_bodies	medium	moderate	59
 //packages/dispatch:e2e_multiprocess_witness	medium	eternal	-
+//packages/dispatch:e2e_spec_agent_tokens	medium	moderate	-	//packages/dispatch:e2e_full_shard_1016
+//packages/dispatch:e2e_spec_agent_workspace	medium	moderate	-	//packages/dispatch:e2e_full_shard_1019
+//packages/dispatch:e2e_spec_approval	medium	moderate	-	//packages/dispatch:e2e_full_shard_1026
+//packages/dispatch:e2e_spec_ask_card_define_ends	medium	moderate	-	//packages/dispatch:e2e_full_shard_1032
+//packages/dispatch:e2e_spec_ask_card_quote	medium	moderate	-	//packages/dispatch:e2e_full_shard_1010
+//packages/dispatch:e2e_spec_ask_card_rewrite_instructions	medium	moderate	-	//packages/dispatch:e2e_full_shard_1001
+//packages/dispatch:e2e_spec_board	medium	moderate	-	//packages/dispatch:e2e_full_shard_1043
+//packages/dispatch:e2e_spec_compose_wait	medium	moderate	-	//packages/dispatch:e2e_full_shard_1034
+//packages/dispatch:e2e_spec_conversation	medium	moderate	-	//packages/dispatch:e2e_full_shard_1049
+//packages/dispatch:e2e_spec_document_table_edit	medium	moderate	-	//packages/dispatch:e2e_full_shard_1041
+//packages/dispatch:e2e_spec_done	medium	moderate	-	//packages/dispatch:e2e_full_shard_1004
+//packages/dispatch:e2e_spec_inbox_reading_pane	medium	moderate	-	//packages/dispatch:e2e_full_shard_1064
+//packages/dispatch:e2e_spec_insert_menu_items	medium	moderate	-	//packages/dispatch:e2e_full_shard_1061
+//packages/dispatch:e2e_spec_issue	medium	moderate	-	//packages/dispatch:e2e_full_shard_1056
+//packages/dispatch:e2e_spec_issue_page_q	medium	moderate	-	//packages/dispatch:e2e_full_shard_1060
+//packages/dispatch:e2e_spec_kept_edits	medium	moderate	-	//packages/dispatch:e2e_full_shard_1048
+//packages/dispatch:e2e_spec_keyed_writes_part_2	medium	moderate	-	//packages/dispatch:e2e_full_shard_2100
+//packages/dispatch:e2e_spec_refetch_budget	medium	moderate	-	//packages/dispatch:e2e_full_shard_1077
+//packages/dispatch:e2e_spec_search	medium	moderate	-	//packages/dispatch:e2e_full_shard_1027
+//packages/dispatch:e2e_spec_spec_form	medium	moderate	-	//packages/dispatch:e2e_full_shard_1076
+//packages/dispatch:e2e_spec_task_comment_drawing	medium	moderate	-	//packages/dispatch:e2e_full_shard_1078
+//packages/dispatch:e2e_spec_task_form	medium	moderate	-	//packages/dispatch:e2e_full_shard_1079
+//packages/dispatch:e2e_spec_textarea_list_continue	medium	moderate	-	//packages/dispatch:e2e_full_shard_1051
+//packages/dispatch:e2e_spec_whole_text_input	medium	moderate	-	//packages/dispatch:e2e_full_shard_1081
 //packages/dispatch:e2e_visual	medium	moderate	210
 //packages/dispatch:e2e_webkit_alone	medium	moderate	-
 //packages/dispatch:typecheck_e2e	medium	moderate	-

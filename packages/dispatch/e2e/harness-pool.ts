@@ -469,7 +469,10 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         ? stackBus({ dir: runDir, env })
         : undefined;
     const startStack = async (index: number): Promise<void> => {
-      const logDir = count === 1 ? undefined : join(runDir, `worker-${index}`, "log");
+      const logDir =
+        count > 1 || env.DISPATCH_E2E_LEG_NAME?.startsWith("full-shard-")
+          ? join(runDir, `worker-${index}`, "log")
+          : undefined;
       const processLogDir =
         harnessProcessCount === 2 ? join(runDir, `worker-${index}`, "processes") : undefined;
       const database =

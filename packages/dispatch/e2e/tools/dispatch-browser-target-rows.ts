@@ -227,8 +227,8 @@ export function targetRowFaults(
       }
       if (Number(seconds) > GROUP_SECONDS) {
         slow.push(
-          `${shown(target)} took ${seconds} s, more than the ${GROUP_SECONDS} s a spec group ` +
-            "may take: move specs from its list in packages/dispatch/browser-groups.bzl to a shorter group"
+          `${shown(target)} took ${seconds} s, more than the ${GROUP_SECONDS} s a browser target ` +
+            "may take. Check its split in E2E_SPEC_PARTS in packages/dispatch/e2e/spec-targets.bzl"
         );
       }
     }
