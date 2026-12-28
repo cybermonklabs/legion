@@ -29,8 +29,14 @@ type takeoverReads struct {
 	previous, records, walks, walkBounds, readBacks int
 	consumers, consumerLists, claims, all           int
 	laneReads                                       int
-	formLists, formReads                            int
+	formLists, formReads, leaders                   int
 	heads                                           map[string]int
+	nexts                                           []nextRead
+}
+
+type nextRead struct {
+	seq    uint64
+	filter string
 }
 
 func watchTakeoverWire(t *testing.T, url string) *takeoverWire {
@@ -84,6 +90,9 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 			reads.claims++
 			continue
 		}
+		if msg.Subject == "$JS.API.STREAM.INFO."+bus.Stream && string(msg.Data) == "{}" {
+			reads.leaders++
+		}
 		info := msg.Subject == "$JS.API.STREAM.INFO."+bus.Stream && len(msg.Data) != 0
 		if !info && msg.Subject != "$JS.API.STREAM.MSG.GET."+bus.Stream {
 			continue
@@ -108,6 +117,9 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 		}
 		if info {
 			continue
+		}
+		if read.Next != "" {
+			reads.nexts = append(reads.nexts, nextRead{seq: read.Seq, filter: read.Next})
 		}
 		switch {
 		case read.Seq > 0 && strings.HasPrefix(read.Next, "notifications.agent."):
