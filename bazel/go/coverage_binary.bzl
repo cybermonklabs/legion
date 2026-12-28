@@ -12,7 +12,7 @@ its 480 s deadline beside go_vet_linux, which compiled the module from nothing a
 
 Here one action builds the binary, and the test holds it in its runfiles and runs it. Bazel keeps
 the binary in its action cache and the remote cache until an input changes, and reserves for the
-action the CPUs and the memory its compiles take (memory). The srcs are the Go source files the
+action one CPU and the memory its compiles take (memory). The srcs are the Go source files the
 build reads and //:go_work, so an edit to a file no Go build reads builds no new binary: a go_srcs
 (bazel/go/srcs.bzl) over the package's test, or over its library beside the test files to run, each
 of which then compiles without the package's others. The action copies the srcs, links dereferenced (a
@@ -40,16 +40,23 @@ tool come only with a target that sets one. The runner is a tool of every target
 change to it, its handling of these two attributes too, makes Bazel build each target's binary
 again, the dispatch API's among them.
 
+The action reserves one CPU although go compiles on each CPU it sees, as do this repository's other
+actions that use several. Bazel starts a waiting action when the CPUs in use and six tenths of those
+it reserves fit into the machine's. On 4 CPUs, a CPU that comes free goes to a waiting action of one
+CPU, so three stay in use, and an action that reserves two or more is passed over for as long as
+others come. The memory is the real reservation: it alone decides which large builds run side by
+side, so it must cover the build's peak.
+
 seed names a go_module_seed (bazel/go/module_seed.bzl) of the same flags, so that the build compiles
 this repository's packages alone. A coverpkg that names slices, sort or maps changes the archive of
 nearly every package, since each imports them, so such a build needs a seed whose flags name them too.
 """
 
 def _memory_1500(_os, _inputs_size):
-    return {"cpu": 2, "memory": 1500}
+    return {"cpu": 1, "memory": 1500}
 
 def _memory_3000(_os, _inputs_size):
-    return {"cpu": 4, "memory": 3000}
+    return {"cpu": 1, "memory": 3000}
 
 _MEMORY = {
     1500: _memory_1500,

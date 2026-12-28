@@ -1,5 +1,0 @@
-kind: Fixed
-body: |-
-  A listener that accepts GitHub webhooks now reports not ready until its CI cache can find records for check deliveries that name no pull request.
-  The new listener does not spend its durable-consumer bind deadline while the first CI cache read keeps the old listener in service.
-time: 2026-12-23T16:26:37Z

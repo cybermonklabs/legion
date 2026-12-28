@@ -28,6 +28,7 @@ const (
 	RoleDeadLetterPrefix     = "notifications.envoy.deadletter.r."
 	CatchupPrefix            = "envoy.catchup.v1."
 	RoleServicePrefix        = "envoy.roles.v1."
+	RoleHoldersPrefix        = "envoy.roles.v1.holders.dispatch."
 	SessionInboxPrefix       = "_INBOX_envoy.session."
 	DaemonInboxPrefix        = "_INBOX_envoy.daemon."
 	AgentInputCutSubject     = "notifications.envoy.agentinput.cut"
@@ -88,6 +89,20 @@ const CatchupVerbMaxBytes = 15
 
 var catchupVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,14}$`)
 
+// The role service's verbs of a session that holds a role or claims one, each a token of its request
+// subject, envoy.roles.v1.<verb>.session.<sid>.<ctx>. Generated from ENVOY_ROLE_CALL_VERBS.
+const (
+	RoleCallVerbClaim   = "claim"
+	RoleCallVerbRead    = "read"
+	RoleCallVerbCatchup = "catchup"
+	RoleCallVerbReceipt = "receipt"
+	RoleCallVerbRefuse  = "refuse"
+	RoleCallVerbRelease = "release"
+)
+
+// roleCallVerbs is every verb, in ENVOY_ROLE_CALL_VERBS's order.
+var roleCallVerbs = []string{RoleCallVerbClaim, RoleCallVerbRead, RoleCallVerbCatchup, RoleCallVerbReceipt, RoleCallVerbRefuse, RoleCallVerbRelease}
+
 // RoleChainVerb is the role service's verb of the chain endpoint, whose request subject is
 // envoy.roles.v1.successors.<caller>.<identity>. Generated from ENVOY_ROLE_CHAIN_VERB.
 const RoleChainVerb = "successors"
@@ -95,11 +110,12 @@ const RoleChainVerb = "successors"
 // The callers of the chain endpoint, each a token of its request subject and reply prefix.
 // Generated from ENVOY_ROLE_CHAIN_CALLERS.
 const (
-	RoleChainCallerCatchup = "catchup"
+	RoleChainCallerCatchup  = "catchup"
+	RoleChainCallerListener = "listener"
 )
 
 // roleChainCallers is every caller, in ENVOY_ROLE_CHAIN_CALLERS's order.
-var roleChainCallers = []string{RoleChainCallerCatchup}
+var roleChainCallers = []string{RoleChainCallerCatchup, RoleChainCallerListener}
 
 // inboxRoot opens each reply prefix of a native client, and a chain caller's reply prefix is
 // <root><caller>.<identity>. It is unexported because natsgrant.ReplyRoot already names the
@@ -110,12 +126,12 @@ const inboxRoot = "_INBOX_envoy."
 // identity for which the reply subject of a chain request fits SubjectMaxBytes, and the PUB and
 // HPUB lines a caller sends with its request subject and that reply subject, measured whole (the
 // verb, spaces and closing CRLF), fit NatsMaxControlLineBytes. The HPUB line sets it:
-// HPUB <subject> <reply> <header size> <total size>\r\n with the request subject, 34 bytes besides
-// the identity (envoy.roles.v1.successors.catchup.), the reply subject, 87
-// besides it (_INBOX_envoy.catchup. and NativeReplySuffixMaxBytes), and both sizes at
-// NatsSizeFieldMaxDigits: 4 + 1 + (34 + id) + 1 + (87 + id) + 1 + 9 + 1 + 9 + 2 = 2·id + 149 ≤
-// 4,096, so id ≤ 1,973. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES.
-const RoleChainIdentityMaxBytes = 1973
+// HPUB <subject> <reply> <header size> <total size>\r\n with the request subject, 35 bytes besides
+// the identity (envoy.roles.v1.successors.listener.), the reply subject, 88
+// besides it (_INBOX_envoy.listener. and NativeReplySuffixMaxBytes), and both sizes at
+// NatsSizeFieldMaxDigits: 4 + 1 + (35 + id) + 1 + (88 + id) + 1 + 9 + 1 + 9 + 2 = 2·id + 151 ≤
+// 4,096, so id ≤ 1,972. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES.
+const RoleChainIdentityMaxBytes = 1972
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:
 // notifications.legion.<token>.input.v1.<sid>.<kind>. Generated from AGENT_INPUT_SEGMENT and
