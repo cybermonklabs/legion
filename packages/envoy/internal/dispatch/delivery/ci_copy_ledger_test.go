@@ -292,26 +292,36 @@ func (r *durableGapRig) handBackAndExpire(floorID, firstID, lastID int64) (first
 	return first, last
 }
 
-// TestAHandedBackCopyThatExpiresIsOneProvedGapRow pins the fetch record beside the tail that a
+// TestAHandedBackCopyThatExpiresIsProvedLostOnce pins the fetch record beside the tail that a
 // hand-back starts (TestAHandedBackCopyThatExpiresWithNothingAfterItIsAnUnprovedTail): the lane's
 // last copies are handed back and expire with nothing after them, so the tail runs from the first
-// of them, and their fetch rows prove the same copies lost once the floor passes them. The lane
-// holds one gap row and one loss range for them, each the durable's proof. Mutant: no fetch record
-// (the span stays unproved; fails).
-func TestAHandedBackCopyThatExpiresIsOneProvedGapRow(t *testing.T) {
+// of them, and their fetch rows prove the same copies lost once the floor passes them. The gap rows
+// name each copy once, each as the durable's proof, the proved loss ranges hold each copy once, and
+// the gap counter counts each copy once, whether the floor passes both copies in one watch or in
+// two. Mutant: no fetch record (the span stays unproved; fails).
+func TestAHandedBackCopyThatExpiresIsProvedLostOnce(t *testing.T) {
 	t.Parallel()
 	r := newDurableGapRig(t, time.Minute)
 	first, last := r.handBackAndExpire(91251, 91252, 91253)
-	want := []durableGapRange{{int64(first), int64(last)}}
+	copies := int64(last - first + 1)
 	testwait.Until(t, "the fetch rows to prove the handed-back copies lost", func() (string, bool) {
-		gaps, loss := r.proved("ci_event_gaps"), r.proved("ci_loss_recovery")
-		return fmt.Sprintf("proved gaps %v, proved loss ranges %v; gaps %v, loss ranges %v", gaps, loss,
-			r.ranges("ci_event_gaps"), r.ranges("ci_loss_recovery")), slices.Equal(gaps, want) && slices.Equal(loss, want)
+		gaps, proved, loss := r.ranges("ci_event_gaps"), r.proved("ci_event_gaps"), r.proved("ci_loss_recovery")
+		counted := ciMetricValue(t, r.meters, "envoy_dispatch_ci_intake_gap_messages_total")
+		return fmt.Sprintf("gaps %v (proved %v), proved loss ranges %v, %d copies counted; loss ranges %v", gaps, proved, loss, counted,
+				r.ranges("ci_loss_recovery")),
+			namesEachOnce(gaps, int64(first), int64(last)) && slices.Equal(gaps, proved) && namesEachOnce(loss, int64(first), int64(last)) && counted == copies
 	})
-	if gaps := r.ranges("ci_event_gaps"); !slices.Equal(gaps, want) {
-		t.Errorf("the lane holds gap rows %v for the handed-back copies, want one row %v", gaps, want)
+}
+
+// namesEachOnce reports whether ranges, in order, name each sequence of first..last exactly once
+// and nothing else.
+func namesEachOnce(ranges []durableGapRange, first, last int64) bool {
+	next := first
+	for _, g := range ranges {
+		if g.first != next || g.last < g.first {
+			return false
+		}
+		next = g.last + 1
 	}
-	if loss := r.ranges("ci_loss_recovery"); !slices.Equal(loss, want) {
-		t.Errorf("the lane holds loss ranges %v for the handed-back copies, want one range %v", loss, want)
-	}
+	return len(ranges) > 0 && next == last+1
 }
