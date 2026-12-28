@@ -31,11 +31,9 @@ import (
 const builderProject = "LEGION"
 
 const (
-	builderWaitingRoot   = "LEGION-2602"
-	builderLingeringRoot = "LEGION-2603"
-	builderMember        = "LEGION-2604"
-	builderTestingRoot   = "LEGION-2605"
-	builderPlanningRoot  = "LEGION-2606"
+	builderWaitingRoot  = "LEGION-2602"
+	builderTestingRoot  = "LEGION-2605"
+	builderPlanningRoot = "LEGION-2606"
 )
 
 type builderRig struct {
@@ -301,7 +299,6 @@ func TestEachBuildersTaskReachesItsOwnRoleOnce(t *testing.T) {
 	}{
 		{"a production check's look reaches its role naming no phase", aLookNamesNoPhase},
 		{"the root architect's start from admission reaches the architect naming no phase", theArchitectsStartNamesNoPhase},
-		{"a mid-phase re-admission sends the phase owner alone its task", aReadmissionSendsThePhaseOwnerAlone},
 		{"the resume task of a phase owner that comes back ready is sent once", aReadyOwnersResumeTaskIsSentOnce},
 		{"a transition's phase start goes at once beside another role's turn", aPhaseStartGoesAtOnceBesideATurn},
 	} {
@@ -346,47 +343,6 @@ func theArchitectsStartNamesNoPhase(r *builderRig) {
 		r.t.Fatalf("the architect holds %+v, want admission's start naming %s and no phase", start, ref)
 	}
 	r.wantSent(builderWaitingRoot, claim.RoleArchitect, start.ID)
-}
-
-func aReadmissionSendsThePhaseOwnerAlone(r *builderRig) {
-	others := []claim.Role{claim.RolePlanner, claim.RoleTester}
-	until := time.Now().Add(time.Hour)
-	root := record.Issue{Key: builderLingeringRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: builderProject, Tree: builderLingeringRoot, Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "done",
-		Rank: "U", LingerUntil: &until, LastDispatchSeq: 5, HandedOver: true}
-	parent := root.Key
-	r.put(root, record.Issue{Key: builderMember, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: builderProject, Tree: root.Key, Parent: &parent, Title: "Child", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", Rank: "V"})
-	r.openTree(root.Key)
-	r.admitClaims(r.suspended(root.Key, root.Key, claim.RoleArchitect), r.suspended(root.Key, builderMember, claim.RoleImplementer))
-	for _, role := range others {
-		r.admitClaims(r.suspended(root.Key, builderMember, role))
-	}
-	r.restoreClaims()
-
-	confirmOutboxNeverMerged(r.t, r.pool, root.Key)
-	r.apply("todo-again", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated",
-		Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true})
-	r.apply("tick-after-the-readmission", intake.ControllerTick{})
-	r.run()
-	r.boot(builderMember, claim.RoleImplementer)
-	for _, role := range others {
-		if resumed := len(resumesOf(r.rt, r.token(builderMember, role))); resumed != 1 {
-			r.t.Fatalf("the re-admission resumed the child's %s %d times, want its session brought back once by its own start", role, resumed)
-		}
-		r.boot(builderMember, role)
-	}
-
-	want := resumeTaskOf(r.t, r.pool, r.engine, builderMember)
-	resume := r.heldTask(builderMember, claim.RoleImplementer)
-	if !implementerStartHolds(resume.Task, want, claim.IssueBranch(builderMember)) {
-		r.t.Fatalf("the child's implementer holds %+v, want its phase's resume task %q with its branch preparation", resume, want)
-	}
-	r.wantSent(builderMember, claim.RoleImplementer, resume.ID)
-	for _, role := range others {
-		r.wantNothingSent(builderMember, role)
-	}
 }
 
 func aReadyOwnersResumeTaskIsSentOnce(r *builderRig) {

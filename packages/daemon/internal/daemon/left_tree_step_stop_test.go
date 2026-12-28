@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -60,6 +61,8 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	sup.deps.Store = trees
 	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 2, "legion", quietLogger())
+	var reads []string
+	admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 	clock := start
 	runner := &outbox{
 		dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, trees: trees,
@@ -119,6 +122,7 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("finish the root and fence the child's hand-over: %v", err)
 	}
+	reads = nil
 	apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
 	var carried *record.Issue
 	var stopped claim.Role
@@ -134,8 +138,9 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	}
 	var restarts int
 	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'
-		and payload->>'role' = 'implementer'`, childKey).Scan(&restarts); err != nil || restarts != 1 {
-		t.Fatalf("the hand-over queued %d starts of the stopped step's implementer, %v; want one: this test is of that start", restarts, err)
+		and payload->>'role' = 'implementer'`, childKey).Scan(&restarts); err != nil || restarts != 0 || !slices.Contains(reads, childKey) {
+		t.Fatalf("the hand-over queued %d positional starts of the stopped step's implementer, %v, and woke the task reads of %v; want none and a read of %s: the task workflow, not admission, starts its work (R69)",
+			restarts, err, reads, childKey)
 	}
 
 	for range 4 {
