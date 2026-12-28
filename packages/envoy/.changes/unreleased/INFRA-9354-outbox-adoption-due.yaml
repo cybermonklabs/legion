@@ -1,5 +1,0 @@
-kind: Fixed
-body: Dispatch finishes a pending delivery attempt that a build from before delivery intents left behind even while its outbox is woken more than once a second. Each wake used to put that adoption off again.
-time: 2026-12-27T04:20:00Z
-custom:
-  Issue: INFRA-9354

@@ -845,6 +845,12 @@ func TestPromptRefusesAPasteCutShortByAHangUp(t *testing.T) {
 	}
 }
 
+// promptHelperKernelAbort is the AGENT_SECRETS_PROMPT_HELPER under which the kernel, and not Go's
+// runtime, ends the helper on SIGABRT, and so writes the core that the process allows. Go under
+// GOTRACEBACK=crash gets there too, but first waits up to 10 s for all its threads to take a
+// SIGQUIT, which the prompt catches (runtime.sighandler).
+const promptHelperKernelAbort = "kernel-abort"
+
 // TestPromptSignalHelper is the process the signal tests start: the value prompt's reader on its
 // standard input, its controlling terminal. It names only the reader's error, never its value.
 //
@@ -852,6 +858,12 @@ func TestPromptRefusesAPasteCutShortByAHangUp(t *testing.T) {
 func TestPromptSignalHelper(t *testing.T) {
 	if os.Getenv("AGENT_SECRETS_PROMPT_HELPER") == "" {
 		t.Skip("subprocess helper")
+	}
+	if os.Getenv("AGENT_SECRETS_PROMPT_HELPER") == promptHelperKernelAbort {
+		var byKernel linuxSigaction
+		if err := sigaction(syscall.SIGABRT, &byKernel, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	_, err := readHidden(0, time.Time{}, nil, nil)
 	fmt.Printf("RETURNED %v\n", err)

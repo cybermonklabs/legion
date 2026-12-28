@@ -223,6 +223,7 @@ func (r *rhrRun) startProxy() {
 	}))
 	r.t.Cleanup(proxy.Close)
 	r.cfg.DispatchURL = proxy.URL
+	r.dispatch.acceptProofsAt(proxy.URL)
 }
 
 func (r *rhrRun) setUpDispatch() {
@@ -585,14 +586,13 @@ func (r *rhrRun) converge(issue string, within time.Duration) time.Duration {
 	var got, want []rhrPair
 	var status int
 	var body string
-	for time.Since(start) < within {
+	if testwait.Holds(within, 250*time.Millisecond, func() bool {
 		want = r.live(issue)
 		status, got, body = r.holders(issue)
-		if status == http.StatusOK && slices.Equal(got, want) {
-			r.note("%s: Dispatch lists %v = the daemon's live set, after %s; GET body %s", issue, got, time.Since(start).Round(time.Millisecond), body)
-			return time.Since(start)
-		}
-		time.Sleep(250 * time.Millisecond)
+		return status == http.StatusOK && slices.Equal(got, want)
+	}) {
+		r.note("%s: Dispatch lists %v = the daemon's live set, after %s; GET body %s", issue, got, time.Since(start).Round(time.Millisecond), body)
+		return time.Since(start)
 	}
 	r.check(false, "%s: after %s Dispatch answers %d %v (%s), the daemon's live set is %v", issue, within, status, got, body, want)
 	return time.Since(start)
@@ -787,20 +787,16 @@ func (r *rhrRun) paneLogs(token claim.Token) string {
 
 func (r *rhrRun) launchedFrom(token claim.Token, generation uint64, within time.Duration) (uint64, bool) {
 	var newest uint64
-	ok := false
-	deadline := time.Now().Add(within)
-	for time.Now().Before(deadline) {
+	launched := testwait.Holds(within, 100*time.Millisecond, func() bool {
+		found := false
 		for _, spec := range r.rt.LaunchesOf(token) {
 			if spec.Generation >= generation {
-				newest, ok = spec.Generation, true
+				newest, found = spec.Generation, true
 			}
 		}
-		if ok {
-			return newest, true
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return 0, false
+		return found
+	})
+	return newest, launched
 }
 
 func (r *rhrRun) newestGeneration(token claim.Token) uint64 {
@@ -889,14 +885,11 @@ func (r *rhrRun) notePuts(issue string, since time.Time, label string) []rhrPut 
 
 func (r *rhrRun) gone(issue, session string, within time.Duration) (time.Duration, bool) {
 	start := time.Now()
-	deadline := start.Add(within)
-	for time.Now().Before(deadline) {
-		if status, got, _ := r.holders(issue); status == http.StatusOK && !rhrNames(got, session) {
-			return time.Since(start), true
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return time.Since(start), false
+	dropped := testwait.Holds(within, 100*time.Millisecond, func() bool {
+		status, got, _ := r.holders(issue)
+		return status == http.StatusOK && !rhrNames(got, session)
+	})
+	return time.Since(start), dropped
 }
 
 func (r *rhrRun) kept(issue, session string, dwell time.Duration, after string) {
@@ -928,6 +921,21 @@ func (r *rhrRun) refusedDone(d rhrDone, mark int, within time.Duration) {
 	r.check(seen, "%s: within %s of its delivery no attempt to apply the done %s failed on the store's refusal", d.issue, within, d.id)
 	if seen {
 		r.note("%s: the intake's attempt to apply %s failed on the refusal: %s (error %v)", d.issue, d.id, refused.Message, refused.Attrs["error"])
+	}
+}
+
+func (r *rhrRun) unreadDone(d rhrDone, mark int, within time.Duration) {
+	r.t.Helper()
+	var unread *loggedRecord
+	seen := testwait.Holds(within, 100*time.Millisecond, func() bool {
+		unread = r.daemon.firstAfter(mark, func(l loggedRecord) bool {
+			return l.Attrs["event_id"] == d.id && l.Message == "read the Dispatch event back"
+		})
+		return unread != nil
+	})
+	r.check(seen, "%s: within %s of its delivery no attempt to read the done %s back from the stopped Dispatch failed", d.issue, within, d.id)
+	if seen {
+		r.note("%s: the intake's attempt to read %s back failed on the stopped Dispatch (error %v)", d.issue, d.id, unread.Attrs["error"])
 	}
 }
 
@@ -1023,21 +1031,15 @@ func (r *rhrRun) rowLease(issue string) string {
 
 func (r *rhrRun) oldKindRow() {
 	var posted []rhrAccess
-	ran := false
-	deadline := time.Now().Add(90 * time.Second)
-	for time.Now().Before(deadline) {
+	ran := testwait.Holds(90*time.Second, 250*time.Millisecond, func() bool {
 		posted = nil
 		for _, l := range r.accessLog(time.Time{}) {
 			if l.method == "POST" && l.path == "/api/v2/issues/"+r.bulk[1]+"/notice-comments" && strings.HasPrefix(l.caller, "legion-daemon:") {
 				posted = append(posted, l)
 			}
 		}
-		if len(posted) > 0 && r.count(`select count(*) from outbox where kind = 'dispatch_message' and issue = $1`, r.bulk[1]) == 0 {
-			ran = true
-			break
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
+		return len(posted) > 0 && r.count(`select count(*) from outbox where kind = 'dispatch_message' and issue = $1`, r.bulk[1]) == 0
+	})
 	left := r.count(`select count(*) from outbox where kind = 'dispatch_message' and issue = $1`, r.bulk[1])
 	r.check(ran, "the dispatch_message row of %s did not run: %d Dispatch posts by the daemon, %d rows left", r.bulk[1], len(posted), left)
 	for _, l := range posted {
@@ -1136,17 +1138,24 @@ func (r *rhrRun) dispatchDownAtStart() {
 	readyAt := time.Now()
 	held := r.claim(token)
 	r.note("the planner of %s is %s as session %s while Dispatch is down, %s after the stop", r.w, held.State, held.Session, readyAt.Sub(down).Round(time.Millisecond))
-	asked, ok := r.panes[token].firstAskedAfter(down)
-	deadline := time.Now().Add(30 * time.Second)
-	for !ok && time.Now().Before(deadline) {
-		time.Sleep(250 * time.Millisecond)
-		asked, ok = r.panes[token].firstAskedAfter(down)
-	}
+	var asked time.Time
+	ok := testwait.Holds(30*time.Second, 250*time.Millisecond, func() bool {
+		var reached bool
+		asked, reached = r.panes[token].firstAskedAfter(down)
+		return reached
+	})
 	r.check(ok, "no task reached the planner's model within 30 s of its ready with Dispatch down (the task is held for Dispatch)")
 	if ok {
 		r.note("its task reached its model with Dispatch down, %s after the stop", asked.Sub(down).Round(time.Millisecond))
 	}
-	time.Sleep(5 * time.Second)
+	tried := testwait.Holds(60*time.Second, 250*time.Millisecond, func() bool {
+		return r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1 and attempts > 0`, r.w) > 0
+	})
+	r.check(tried, "%s: with Dispatch down, no role_holders_publish row of it was tried within 60 s", r.w)
+	dropped := testwait.Holds(5*time.Second, 250*time.Millisecond, func() bool {
+		return r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, r.w) == 0
+	})
+	r.check(!dropped, "%s: with Dispatch still down, the daemon holds no role_holders_publish row of it, so it owes Dispatch no publication", r.w)
 	rows := r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, r.w)
 	r.note("role_holders_publish rows of %s while Dispatch is down: %d", r.w, rows)
 	r.dispatch.start()
@@ -1217,16 +1226,23 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.kept(r.y, y.Session, 3*time.Second, "after Y's stop")
 	yDone := r.personDone(r.y, y.Session)
 	r.refuseRolePublications()
+	yMark := r.daemon.count()
 	r.deliver(yDone)
-	time.Sleep(3 * time.Second)
+	yDelivered := time.Now()
+	r.refusedDone(yDone, yMark, 60*time.Second)
+	var yApplied, yOver bool
+	var got []rhrPair
+	testwait.Holds(3*time.Second, 250*time.Millisecond, func() bool {
+		yApplied, yOver = r.applied(yDone), r.over(y.Token)
+		got = r.listed(r.y)
+		return yApplied || yOver || !rhrNames(got, y.Session)
+	})
 	for line := range strings.Lines(r.daemonLog()) {
 		if strings.Contains(line, yDone.id) && strings.Contains(line, "level=WARN") {
 			r.note("daemon log: %.300s", strings.TrimSpace(line))
 		}
 	}
-	yApplied, yOver := r.applied(yDone), r.over(y.Token)
-	_, got, _ := r.holders(r.y)
-	r.note("3 s after Y's done was delivered with the store refusing the queue: applied %t; %s over %t; Dispatch lists %v; the daemon's live set is %v", yApplied, y.Token, yOver, got, r.live(r.y))
+	r.note("%s after Y's done was delivered with the store refusing the queue: applied %t; %s over %t; Dispatch lists %v; the daemon's live set is %v", time.Since(yDelivered).Round(time.Second), yApplied, y.Token, yOver, got, r.live(r.y))
 	r.check(!yApplied && !yOver, "%s: the store refused the outbox insert of its done, yet the daemon applied it (%t) or marked %s over (%t): the change stands with no publication owed",
 		r.y, yApplied, y.Token, yOver)
 	r.check(rhrNames(got, y.Session), "%s: with its done refused, Dispatch lists %v, want the kept session %s", r.y, got, y.Session)
@@ -1234,7 +1250,16 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.idle(oldToken)
 	status, answer := r.operatorStatus(oldToken, "stop", nil)
 	r.note("operator stop of %s: %d %.160s", oldToken, status, answer)
-	time.Sleep(3 * time.Second)
+	var gaveUp bool
+	settled := testwait.Holds(3*time.Second, 250*time.Millisecond, func() bool {
+		yApplied, yOver = r.applied(yDone), r.over(y.Token)
+		gaveUp = r.daemon.firstAfter(yMark, func(l loggedRecord) bool {
+			return l.Message == "intake: a message was given up" && l.Attrs["event_id"] == yDone.id
+		}) != nil
+		return yApplied || yOver || gaveUp
+	})
+	r.check(!settled, "%s: while the store still refused the outbox insert of its done, the daemon applied it (%t), marked %s over (%t) or gave it up (%t)",
+		r.y, yApplied, y.Token, yOver, gaveUp)
 	r.allowRolePublications()
 
 	r.operator(z.Token, "stop")
@@ -1242,10 +1267,16 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.kept(r.z, z.Session, 3*time.Second, "after Z's stop")
 	zDone := r.personDone(r.z, z.Session)
 	r.dispatch.stop()
+	zMark := r.daemon.count()
 	r.deliver(zDone)
-	time.Sleep(3 * time.Second)
-	zApplied, zOver := r.applied(zDone), r.over(z.Token)
-	r.note("with Dispatch down, 3 s after Z's done was delivered: applied %t; %s over %t", zApplied, z.Token, zOver)
+	zDelivered := time.Now()
+	r.unreadDone(zDone, zMark, 60*time.Second)
+	var zApplied, zOver bool
+	testwait.Holds(3*time.Second, 250*time.Millisecond, func() bool {
+		zApplied, zOver = r.applied(zDone), r.over(z.Token)
+		return zApplied || zOver
+	})
+	r.note("with Dispatch down, %s after Z's done was delivered: applied %t; %s over %t", time.Since(zDelivered).Round(time.Second), zApplied, z.Token, zOver)
 	r.check(!zApplied && !zOver, "%s: with Dispatch down the daemon applied its done (%t) or marked %s over (%t), though it cannot read the event back", r.z, zApplied, z.Token, zOver)
 
 	r.d.stop()
@@ -1267,16 +1298,10 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.note("after the restart the store holds %s for %s and Dispatch lists %v", ys, r.y, gotY)
 
 	var puts []rhrAccess
-	quiet := false
-	deadline := time.Now().Add(3 * time.Minute)
-	for time.Now().Before(deadline) {
+	quiet := testwait.Holds(3*time.Minute, time.Second, func() bool {
 		puts = rhrRolePuts(r.accessLog(booted))
-		if len(puts) > 0 && time.Since(puts[len(puts)-1].at) > 10*time.Second {
-			quiet = true
-			break
-		}
-		time.Sleep(time.Second)
-	}
+		return len(puts) > 0 && time.Since(puts[len(puts)-1].at) > 10*time.Second
+	})
 	issues, statuses := map[string]int{}, map[string]int{}
 	for _, l := range puts {
 		issues[l.path]++
@@ -1293,7 +1318,7 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	within := 150 * time.Second
 	start := time.Now()
 	var apart []string
-	for time.Since(start) < within {
+	agree := testwait.Holds(within, 250*time.Millisecond, func() bool {
 		apart = apart[:0]
 		for _, key := range all {
 			want := r.live(key)
@@ -1302,15 +1327,12 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 				apart = append(apart, fmt.Sprintf("   after the restart %s: Dispatch %v, daemon %v", key, got, want))
 			}
 		}
-		if len(apart) == 0 {
-			break
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
+		return len(apart) == 0
+	})
 	for _, line := range apart {
 		r.note("%s", line)
 	}
-	r.check(len(apart) == 0, "%d issues disagree with the daemon %s after the restart's PUTs settled", len(apart), within)
+	r.check(agree, "%d issues disagree with the daemon %s after the restart's PUTs settled", len(apart), within)
 	r.note("after the restart %d of %d issues agree with the daemon's live set, after %s (the eight-day probe %s left out)", len(all)-len(apart), len(all), time.Since(start).Round(time.Millisecond), r.bulk[0])
 	_, gotOld, body := r.holders(r.bulk[0])
 	r.note("after the boot's PUTs settled, %s: Dispatch lists %v (%s); the daemon's live set is %v", r.bulk[0], gotOld, body, r.live(r.bulk[0]))
@@ -1406,14 +1428,7 @@ func (r *rhrRun) processOf(token claim.Token) string {
 }
 
 func (r *rhrRun) holdsWithin(within time.Duration, want func() bool) bool {
-	deadline := time.Now().Add(within)
-	for time.Now().Before(deadline) {
-		if want() {
-			return true
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
-	return want()
+	return testwait.Holds(within, 200*time.Millisecond, want)
 }
 
 func (r *rhrRun) stopKept(issue string, c api.OperatorClaim) {
@@ -1517,14 +1532,33 @@ func (r *rhrRun) refusedEnd(issue, action string) {
 	r.exec(fmt.Sprintf(`create trigger acc_refuse_claim_end before insert or update on claims for each row
 		when (new.token = '%s' and new.state = '%s') execute function acc_refuse_claim_end()`, string(c.Token), ended))
 	r.note("the daemon's store now refuses every write of %s that sets state %s", c.Token, ended)
+	mark := r.daemon.count()
 	start := time.Now()
 	status, body := r.operatorStatus(c.Token, action, nil)
 	r.note("operator %s with the store refusing the write: %d %.300s", action, status, body)
-	time.Sleep(3 * time.Second)
+	if !testwait.Holds(3*time.Second, 100*time.Millisecond, func() bool {
+		return r.daemon.firstAfter(mark, func(l loggedRecord) bool {
+			return l.Message == supervise.RereadLine && l.Attrs["claim"] == string(c.Token)
+		}) != nil
+	}) {
+		r.note("within 3 s the daemon did not log that it read %s again after the refused write", c.Token)
+	}
+	var storedSession string
+	var answered int
+	var listed []rhrPair
+	var over bool
+	lost := testwait.Holds(3*time.Second, 250*time.Millisecond, func() bool {
+		_, storedSession = r.storedState(c.Token)
+		answered, listed, _ = r.holders(issue)
+		over = r.over(c.Token)
+		return storedSession != c.Session || answered != http.StatusOK || !rhrNames(listed, c.Session) || over
+	})
+	r.check(!lost, "%s: while the store refused the %s's write, the store holds session %q, Dispatch lists %v (%d) and %s is over %t; want the kept session %s in both and the claim not over",
+		issue, action, storedSession, listed, answered, c.Token, over, c.Session)
 	stored, _ := r.storedState(c.Token)
 	served := r.claim(c.Token)
-	r.note("3 s later: the store holds %s; the daemon's machine shows %s (inTurn %t); Dispatch lists %v; the daemon's live set is %v; the pane's process %s",
-		stored, served.State, served.InTurn, r.listed(issue), r.live(issue), r.processOf(c.Token))
+	r.note("%s after the operator's %s: the store holds %s; the daemon's machine shows %s (inTurn %t); Dispatch lists %v; the daemon's live set is %v; the pane's process %s",
+		time.Since(start).Round(time.Second), action, stored, served.State, served.InTurn, r.listed(issue), r.live(issue), r.processOf(c.Token))
 	r.exec(`drop trigger if exists acc_refuse_claim_end on claims`)
 	r.note("the trigger is dropped: the store takes the write again")
 	status, body = r.operatorStatus(c.Token, action, nil)
@@ -1571,7 +1605,9 @@ func (r *rhrRun) freshRelaunch(issue string) {
 	r.check(registered.Attrs["session"] != c.Session, "%s: the fresh-session relaunch registered the old session %s", issue, c.Session)
 	r.awaitReady(c.Token)
 	r.converge(issue, 60*time.Second)
-	time.Sleep(3 * time.Second)
+	testwait.Holds(3*time.Second, 100*time.Millisecond, func() bool {
+		return slices.ContainsFunc(r.putsOf(issue, relaunchAt), func(p rhrPut) bool { return rhrNames(p.holders, c.Session) })
+	})
 	for _, p := range r.notePuts(issue, relaunchAt, "the fresh-session relaunch") {
 		r.check(!rhrNames(p.holders, c.Session), "%s: a PUT at +%s after the relaunch began names the old session: %v", issue, p.at.Sub(relaunchAt).Round(time.Millisecond), p.holders)
 	}
@@ -1651,7 +1687,10 @@ func (r *rhrRun) restartAfterRefusedStop(issue string) {
 	booted := r.boot()
 	generation, relaunched := r.launchedFrom(c.Token, before+1, 90*time.Second)
 	if relaunched {
-		time.Sleep(20 * time.Second)
+		testwait.Holds(20*time.Second, 200*time.Millisecond, func() bool {
+			held, listed := r.listedClaim(c.Token)
+			return listed && (claimHeldIn(held, supervise.StateReady, nil) || claimHeldIn(held, supervise.StateIdle, nil))
+		})
 	}
 	after, listed := r.listedClaim(c.Token)
 	stored, storedSession = r.storedState(c.Token)
