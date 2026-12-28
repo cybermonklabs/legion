@@ -50,6 +50,7 @@ import {
   pagePinCookie,
   pinnedTo,
   processPinCookie,
+  responseAttributionHeader,
   webDistOf,
 } from "./harness-processes";
 import { withIssuePage } from "./issue-page-option";
@@ -1374,24 +1375,101 @@ async function crossProcessDocument(title: string): Promise<string> {
   return artifact.id;
 }
 
+function schemaNumbers(schema: BlockSchema, source: string): { version: number; creatable: number } {
+  const creatable = schemaCreatable(schema);
+  if (
+    !Number.isSafeInteger(schema.version) ||
+    !Number.isSafeInteger(creatable) ||
+    creatable < 1 ||
+    creatable > schema.version
+  ) {
+    throw new Error(`${source} declares invalid schema numbers ${schema.version}/${creatable}`);
+  }
+  return { version: schema.version, creatable };
+}
+
+type StoreProbeSchemas = Record<DispatchProcess, { version: number; creatable: number }>;
+
+async function readStoreProbeSchemas(): Promise<StoreProbeSchemas> {
+  const entries = dispatchProcesses.map((process) => entryChunkOf(webDistOf(process))).sort();
+  await expect
+    .poll(
+      async () => {
+        const read = await sql(
+          `select coalesce(b.entry, 'no dashboard build') from server_processes p
+           left join dashboard_builds b on b.build = p.dashboard_build
+           where p.heartbeat_at > now() - make_interval(secs => ${liveWindowSeconds})`
+        );
+        return read === "" ? [] : read.split("\n").sort();
+      },
+      { message: "the live fleet consists of Dispatch A and B" }
+    )
+    .toEqual(entries);
+  async function read(process: DispatchProcess) {
+    const response = await fetch(new URL("/api/v1/schema/blocks", baseUrl), {
+      headers: pinnedTo(process),
+    });
+    expect(response.status, `${builds[process]} reports its installed schema`).toBe(200);
+    const attribution = JSON.parse(response.headers.get(responseAttributionHeader) ?? "{}") as {
+      process?: DispatchProcess;
+    };
+    expect(attribution.process, `schema response pinned to ${builds[process]}`).toBe(process);
+    return schemaNumbers((await response.json()) as BlockSchema, builds[process]);
+  }
+  const [a, b] = await Promise.all([read("a"), read("b")]);
+  return { a, b };
+}
+
 async function syncedProbe(
   browser: Browser,
   target: DispatchProcess,
   artifactId: string,
+  installed: StoreProbeSchemas,
   query: Readonly<Record<string, string>> = {}
-): Promise<RoomProbe> {
+): Promise<RoomProbe & { expectedScope: "read-write" | "readonly" }> {
+  const { a, b } = installed;
+  const page = schemaNumbers(manifestOf(target), `${builds[target]}'s raw probe`);
+  const documentSince = 1;
+  const fleet = {
+    minVersion: Math.min(a.version, b.version),
+    maxCreatable: Math.max(a.creatable, b.creatable),
+  };
+  const expectedScope =
+    [a, b].every(({ version }) => version >= page.creatable) &&
+    [a, b].some(({ creatable }) => creatable >= page.creatable) &&
+    page.version >= Math.max(fleet.maxCreatable, documentSince)
+      ? "read-write"
+      : "readonly";
   const probe = await openRoomProbe(browser, target, artifactId, "alice", query);
   const name = `the raw socket on ${target}${query[WEB_CAPABILITIES_PARAM] === undefined ? "" : " with the capability"}`;
-  await expect
-    .poll(() => probe.synced() || probe.failure() !== undefined || probe.closes.length > 0, {
-      message: `${name} authenticated and took the room's state`,
-      timeout: 30_000,
-    })
-    .toBe(true);
-  expect(probe.failure(), name).toBeUndefined();
-  expect(probe.closes, name).toEqual([]);
-  expect(probe.scope(), name).toBe("read-write");
-  return probe;
+  try {
+    await expect
+      .poll(() => probe.synced() || probe.failure() !== undefined || probe.closes.length > 0, {
+        message: `${name} authenticated and took the room's state`,
+        timeout: 30_000,
+      })
+      .toBe(true);
+    const scope = probe.scope();
+    console.log(
+      `store probe schema admission: ${JSON.stringify({
+        phase: name,
+        a,
+        b,
+        page,
+        fleet,
+        documentSince,
+        expected: expectedScope,
+        observed: scope === undefined ? [] : [scope],
+      })}`
+    );
+    expect(probe.failure(), name).toBeUndefined();
+    expect(probe.closes, name).toEqual([]);
+    expect(scope, name).toBe(expectedScope);
+    return { ...probe, expectedScope };
+  } catch (error) {
+    await probe.close();
+    throw error;
+  }
 }
 
 function paragraphEdit(state: Uint8Array, text: string): Uint8Array {
@@ -1488,25 +1566,52 @@ function heldBeforeStored(
   return samples.filter((sample) => !sample.stored && names.some((name) => sample.holds[name]));
 }
 
+async function expectReadOnlyUpdateRefused(
+  id: string,
+  update: Uint8Array,
+  sender: RoomProbe,
+  witnesses: readonly RoomProbe[]
+): Promise<void> {
+  await expect
+    .poll(() => receiptsOf(sender), { message: "the read-only socket refused the update" })
+    .toEqual([false]);
+  expect(await storedHolds(id, update), "doc_updates excludes the read-only update").toBe(false);
+  for (const probe of [sender, ...witnesses]) {
+    expect(probe.holds(update), `the raw socket on ${probe.process} has no read-only update`).toBe(
+      false
+    );
+  }
+}
+
 // SLOW(>=2s): four raw sockets, the document's lock held for crossProcessHeldMs, then the wait
 test("safe delete: store across processes: held append: no socket on B receives E before doc_updates holds E", async ({
   browser,
 }) => {
+  await setSafeDeleteSwitches("b", {});
   const id = await crossProcessDocument("Held append");
-  const writer = await syncedProbe(browser, "a", id, capableSocket);
-  const capableOnB = await syncedProbe(browser, "b", id, capableSocket);
-  const earlierOnB = await syncedProbe(browser, "b", id);
-  const opened = [writer, capableOnB, earlierOnB];
+  const installed = await readStoreProbeSchemas();
+  const opened: RoomProbe[] = [];
   let gate: StoreGate | undefined;
   try {
+    const writer = await syncedProbe(browser, "a", id, installed, capableSocket);
+    opened.push(writer);
+    const capableOnB = await syncedProbe(browser, "b", id, installed, capableSocket);
+    opened.push(capableOnB);
+    const earlierOnB = await syncedProbe(browser, "b", id, installed);
+    opened.push(earlierOnB);
     const edit = paragraphEdit(writer.state(), `Edit E ${randomUUID()}`);
     expect(await storedHolds(id, edit), "doc_updates before E is sent").toBe(false);
     gate = await holdDocumentLock(id, Date.now() + 60_000);
     const sentAt = Date.now();
     await sendUpdate(writer, id, edit);
-    const freshOnB = await syncedProbe(browser, "b", id, capableSocket);
+    const freshOnB = await syncedProbe(browser, "b", id, installed, capableSocket);
     opened.push(freshOnB);
     const roomOfBHeldE = freshOnB.holds(edit);
+    if (writer.expectedScope === "readonly") {
+      await gate.commit();
+      await expectReadOnlyUpdateRefused(id, edit, writer, [capableOnB, earlierOnB, freshOnB]);
+      return;
+    }
     const onB = { capableOnB, earlierOnB, freshOnB };
     const names = Object.keys(onB);
     const take = () => crossProcessSample(id, edit, onB, { writer });
@@ -1574,19 +1679,29 @@ test("safe delete: store across processes: held append: no socket on B receives 
 test("safe delete: store across processes: receipt on B: a socket on B gets no receipt for its edit before doc_updates holds it, and none of 1 when B's append fails", async ({
   browser,
 }) => {
+  await setSafeDeleteSwitches("b", {});
   const id = await crossProcessDocument("Receipt on B");
-  const replayer = await syncedProbe(browser, "b", id, capableSocket);
-  const capableOnB = await syncedProbe(browser, "b", id, capableSocket);
-  const earlierOnB = await syncedProbe(browser, "b", id);
-  const opened = [replayer, capableOnB, earlierOnB];
-  const others = { capableOnB, earlierOnB };
-  const names = Object.keys(others);
+  const installed = await readStoreProbeSchemas();
+  const opened: RoomProbe[] = [];
   let gate: StoreGate | undefined;
   try {
+    const replayer = await syncedProbe(browser, "b", id, installed, capableSocket);
+    opened.push(replayer);
+    const capableOnB = await syncedProbe(browser, "b", id, installed, capableSocket);
+    opened.push(capableOnB);
+    const earlierOnB = await syncedProbe(browser, "b", id, installed);
+    opened.push(earlierOnB);
+    const others = { capableOnB, earlierOnB };
+    const names = Object.keys(others);
     const edit = paragraphEdit(replayer.state(), `Edit G ${randomUUID()}`);
     gate = await holdDocumentLock(id, Date.now() + 60_000);
     const sentAt = Date.now();
     await sendUpdate(replayer, id, edit);
+    if (replayer.expectedScope === "readonly") {
+      await gate.commit();
+      await expectReadOnlyUpdateRefused(id, edit, replayer, [capableOnB, earlierOnB]);
+      return;
+    }
     const take = () => crossProcessSample(id, edit, others, { replayer });
     const held = await sampleUntil(sentAt + crossProcessHeldMs, take);
     await gate.commit();
