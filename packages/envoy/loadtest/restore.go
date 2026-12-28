@@ -752,27 +752,27 @@ func writeRestoreSource(ctx context.Context, conn *pgx.Conn, src restoreRecord) 
 
 func readRestoreSource(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}) (copySource, bool, error) {
+}) (restoreRecord, bool, error) {
 	var exists bool
 	if err := q.QueryRow(ctx, `select to_regclass($1) is not null`, restoreSourceSchema+".source").Scan(&exists); err != nil {
-		return copySource{}, false, fmt.Errorf("read the restore's source record: %w", err)
+		return restoreRecord{}, false, fmt.Errorf("read the restore's source record: %w", err)
 	}
 	if !exists {
-		return copySource{}, false, nil
+		return restoreRecord{}, false, nil
 	}
 	var raw []byte
 	err := q.QueryRow(ctx, `select record from `+restoreSourceSchema+`.source`).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return copySource{}, false, nil
+		return restoreRecord{}, false, nil
 	}
 	if err != nil {
-		return copySource{}, false, fmt.Errorf("read the restore's source record: %w", err)
+		return restoreRecord{}, false, fmt.Errorf("read the restore's source record: %w", err)
 	}
-	var src copySource
-	if err := json.Unmarshal(raw, &src); err != nil {
-		return copySource{}, false, fmt.Errorf("decode the restore's source record: %w", err)
+	var rec restoreRecord
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return restoreRecord{}, false, fmt.Errorf("decode the restore's source record: %w", err)
 	}
-	return src, true, nil
+	return rec, true, nil
 }
 
 func runRestore(args []string) error {

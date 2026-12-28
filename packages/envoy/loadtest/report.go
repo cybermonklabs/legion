@@ -31,6 +31,7 @@ type report struct {
 	DisturbedPods      *reportDisturbedPods `json:"disturbed_pods,omitempty"`
 	Sizing             *reportSizing        `json:"sizing,omitempty"`
 	FixturePreparation *fixturePreparation  `json:"fixture_preparation,omitempty"`
+	CopyFill           *copyFillTimes       `json:"copy_fill,omitempty"`
 }
 
 type reportCPU struct {

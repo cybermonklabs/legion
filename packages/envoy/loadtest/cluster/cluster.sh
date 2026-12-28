@@ -401,12 +401,14 @@
 #       snapshot. copy.json records the source with its build start and how the multiple was chosen
 #       (floors, source and copy counts), and copy prints the snapshot time, the build's start, each
 #       kind's count in the source and the copy beside its floor, the multiple and, in step 5, the
-#       time the copy is ready. A missing or malformed flag is refused by name before any
+#       time the copy is ready. Step 5 also writes copy-steps.json: the restore's stages and the time
+#       each step of the multiply ended (public.loadtest_copy_progress), from which the report's
+#       fill section times the fill. A missing or malformed flag is refused by name before any
 #       step. A refused target guard ends copy with the guard's message, exit 1, and no Dispatch
 #       scaled above 0. copy creates and deletes no database but dispatch_rank.
 #       --private-projects 'none' means no private project. The runner leaves copy.json,
-#       census-<snapshot>.md and the two rankings in its step directory /work/copy; the Job has
-#       no Dispatch credential, so replay-mix writes them to the Job's log rather than uploading
+#       copy-steps.json, census-<snapshot>.md and the two rankings in its step directory /work/copy;
+#       the Job has no Dispatch credential, so replay-mix writes them to the Job's log rather than uploading
 #       them. --resume skips the source's ranking when it is already in /work/copy and runs the
 #       multiply again (which itself resumes). A database in the pod has the Postgres pod's log
 #       followed (kubectl logs -f) from the copy's start to its end into
@@ -3858,7 +3860,7 @@ copy_run() {
   copy_detached copy-rank-copy 5400 "loadgen copy -rank -rank-side copy" "$script"
   pg_stage_log copy "$pg_since"
   copy_migrate_stage
-  note "copy done: copy.json, census-<snapshot>.md and the two rankings are in the runner pod at $COPY_DIR; replay-mix's replay_collect and replay_judge (loadgen job-files) write them to the Job's log (the Job has no Dispatch credential to upload them)"
+  note "copy done: copy.json, copy-steps.json, census-<snapshot>.md and the two rankings are in the runner pod at $COPY_DIR; replay-mix's replay_collect and replay_judge (loadgen job-files) write them to the Job's log (the Job has no Dispatch credential to upload them)"
 }
 
 loadgen_mints() {
@@ -7293,7 +7295,7 @@ replay_collect() {
     runner_put "$dir/replay-prepared.json" "/work/steps/$name/replay-prepared.json"
   fi
   # shellcheck disable=SC2016 # $1 is the runner's sh variable
-  runner_exec sh -c 'd=/work/steps/$1; for f in /work/copy/copy.json /work/copy/census-*.md /work/copy/rank-*.json; do [ -e "$f" ] && cp -f "$f" "$d/"; done; for f in /work/stage-logs/postgres-*; do [ -e "$f" ] && ln -f "$f" "$d/"; done; exit 0' sh "$name" ||
+  runner_exec sh -c 'd=/work/steps/$1; for f in /work/copy/copy.json /work/copy/copy-steps.json /work/copy/census-*.md /work/copy/rank-*.json; do [ -e "$f" ] && cp -f "$f" "$d/"; done; for f in /work/stage-logs/postgres-*; do [ -e "$f" ] && ln -f "$f" "$d/"; done; exit 0' sh "$name" ||
     note "replay-mix $name: copying copy.json, the rankings and the copy's and seed's Postgres logs into the step dir failed; job-files ships what it finds"
   kube exec "$RUNNER_POD" -c runner -- tar -C "/work/steps/$name" -czf - . | tar -C "$dir" -xzf - 2>/dev/null ||
     note "replay-mix $name: copying the step's files back from the runner failed; they stay at /work/steps/$name"
@@ -7307,7 +7309,7 @@ replay_judge() {
     die "replay-mix $name: loadgen judge-input failed; the judge has no input"
   note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
   # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
-  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls copy.json copy-steps.json census-*.md rank-*.json migrate-jobs.json copy-migrate-*.log fleet.json images.json db-cpu.json layout.json rollout.json stand-ins.json hub-store.json background-start.json background-end.json phase.json background-before.json background-drain.json background-held.json background-base.json webhooks.json production-peak.json attribution-passes.json bus-stream.json ci-lane.json outbox-healthz.json outbox-watch.jsonl outbox-dump.json goroutines-*.log replay-prepared.json pods-window-deleted.json effects-faults.json 2>/dev/null) $(for f in phase-rooms.json phase-legion.json phase/meta.json phase/summary.json phase/merges.json phase/webhooks.json phase-probes/*; do [ ! -f "$f" ] || printf "%s\n" "$f"; done)' sh "$name" "$RUN" ||
     die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
 }
 

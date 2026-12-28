@@ -219,7 +219,8 @@ Reports are collected under `LOADTEST_VM_ROOT` on the worker; `down` stops the c
 Before loading, `loadgen restore` refuses manifest/part mismatches, snapshots over 24 h old, missing extensions, or dump TOCs naming no PostgreSQL version, two, or another major.minor than the copy's.
 `cluster.sh copy` multiplies each project (`--multiple`, else least reaching 10× per kind), scrubs private text, renames private keys and ranks source/copy; replicas keep workflow plans/runs.
 Private Markdown keeps typed joins, sparse history and delta bases; checkpoints are atomic.
-*copy.json* records renamed keys, dump/restore/ready times and the multiple's rule. Keep families in `loadtest_copy_progress` across phases; no sibling is invented.
+*copy.json* records renamed keys, dump/restore/ready times and the multiple's rule; *copy-steps.json* the restore's stages and each multiply step's end, which REPORT.md's fill section times, not gated.
+Keep families in `loadtest_copy_progress` across phases; no sibling is invented.
 External (Cloud SQL) copies use `--recovery-point`/`--build-start`, or `--reuse-copy` in their place to reuse a finished copy (`start`, `tenfold`); a copy in the pod is new each run.
 
 **Where each run goes.** Runs are Jobs in `dispatch-scratch` under `dispatch-scratch-runner` (`cluster.sh --help`, including EndpointSlices) with no Google identity; only the restore Job reads the dump bucket.

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The judge's exit status is read from the gated measures alone: 1 naming each that fails, else 2
@@ -95,6 +96,76 @@ func TestFixturePreparationReportsTheRecordedChangedEventCount(t *testing.T) {
 	renderFixturePreparationMarkdown(&absent, readStepFixturePreparation(t.TempDir()))
 	if !strings.Contains(absent.String(), "Unrecorded:") {
 		t.Errorf("an absent preparation record is not unrecorded: %s", absent.String())
+	}
+}
+
+// The report's fill section times the copy's fill from copy.json and copy-steps.json: each stage of
+// the restore, the span from the restore's end to the multiply's start, each run of one step of the
+// multiply (one replica's tables together), the multiply's counts after its last step and the span
+// from its end to ready, beside the whole fill in hours. Without copy-steps.json it gives the whole
+// fill and says its steps are unmeasured.
+func TestTheReportTimesTheCopysFill(t *testing.T) {
+	t.Parallel()
+	at := func(h, m int) time.Time { return time.Date(2026, 12, 28, h, m, 0, 0, time.UTC) }
+	ready := at(20, 0)
+	rec := copyRecord{CopyID: "fill", Multiple: 3, StartedAt: at(5, 0), FinishedAt: at(18, 0), ReadyAt: &ready,
+		Source: copySource{Kind: copySourceDump, SnapshotTime: at(0, 0), BuildStartedAt: at(1, 0)}}
+	steps := copyStepsRecord{CopyID: "fill",
+		RestoreStages: []restoreStage{{Name: restoreStageCopy, StartedAt: at(1, 0), EndedAt: at(1, 30)}, {Name: restoreStageLoad, StartedAt: at(1, 30), EndedAt: at(4, 0)}},
+		Steps: []copyStepDone{
+			{Step: copyStepCensus, DoneAt: at(5, 10)},
+			{Step: copyStepReplicate, Table: "issues", Replica: 1, DoneAt: at(7, 0)},
+			{Step: copyStepReplicate, Table: "events", Replica: 1, DoneAt: at(9, 0)},
+			{Step: copyStepReplicate, Table: "issues", Replica: 2, DoneAt: at(12, 0)},
+			{Step: copyStepRebuild, DoneAt: at(17, 0)},
+		}}
+	want := []struct {
+		name    string
+		minutes float64
+	}{
+		{"restore: stage-copy", 30}, {"restore: load", 150},
+		{"from the restore's end to the multiply's start: the source's ranking, and the steps of up between", 60},
+		{"multiply: census", 10}, {"multiply: replicate of replica 1 (2 tables)", 230}, {"multiply: replicate of replica 2 (1 table)", 180},
+		{"multiply: rebuild", 300}, {"multiply: its counts after its last step", 60},
+		{"from the multiply's end to ready: the probe projects, seed-finish and the copy's ranking", 120},
+	}
+	for _, withSteps := range []bool{true, false} {
+		step := judgeInputFixture(t)
+		writeJudgeStepJSON(t, step, copyRecordFile, rec)
+		if withSteps {
+			writeJudgeStepJSON(t, step, copyStepsFile, steps)
+		}
+		readAssembledInput(t, step)
+		in, run, err := readJudgeInput(step)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rep := judgeReport(in, run, runJudgeMeasures(in))
+		fill := rep.CopyFill
+		if fill == nil || fill.Hours == nil || *fill.Hours != 19 {
+			t.Fatalf("the report does not give the 19 h from the build's start to ready: %+v", fill)
+		}
+		md := renderReportMarkdown(rep)
+		if !strings.Contains(md, "From the build's start at 2026-12-28T01:00:00Z to the copy ready at 2026-12-28T20:00:00Z: 19.00 h.") {
+			t.Errorf("REPORT.md does not give the whole fill: %s", md)
+		}
+		if !withSteps {
+			if len(fill.Spans) != 0 || !strings.Contains(md, "Its steps are unmeasured: the step holds no copy-steps.json.") {
+				t.Errorf("a step without copy-steps.json is not unmeasured: %+v", fill)
+			}
+			continue
+		}
+		if len(fill.Spans) != len(want) {
+			t.Fatalf("the fill has %d spans, want %d: %+v", len(fill.Spans), len(want), fill.Spans)
+		}
+		for i, w := range want {
+			if s := fill.Spans[i]; s.Name != w.name || s.Seconds != w.minutes*60 {
+				t.Errorf("span %d is %q of %.0f s, want %q of %.0f s", i, s.Name, s.Seconds, w.name, w.minutes*60)
+			}
+		}
+		if row := "| multiply: replicate of replica 1 (2 tables) | 2026-12-28T05:10:00Z | 2026-12-28T09:00:00Z | 3h50m0s |"; !strings.Contains(md, row) {
+			t.Errorf("REPORT.md lacks the row %s: %s", row, md)
+		}
 	}
 }
 

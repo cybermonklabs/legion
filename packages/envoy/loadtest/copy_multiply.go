@@ -171,9 +171,9 @@ func (p copyProgress) mark(ctx context.Context, q copyExecer, step, table string
 		}
 		raw = encoded
 	}
-	_, err := q.Exec(ctx, `insert into public.loadtest_copy_progress (copy_id, step, table_name, replica, record)
-		values ($1, $2, $3, $4, $5::jsonb)
-		on conflict (copy_id, step, table_name, replica) do update set record = excluded.record, done_at = now()`,
+	_, err := q.Exec(ctx, `insert into public.loadtest_copy_progress (copy_id, step, table_name, replica, record, done_at)
+		values ($1, $2, $3, $4, $5::jsonb, clock_timestamp())
+		on conflict (copy_id, step, table_name, replica) do update set record = excluded.record`,
 		p.copyID, step, table, replica, raw)
 	if err != nil {
 		return fmt.Errorf("write copy progress %s %s %d: %w", step, table, replica, err)

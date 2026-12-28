@@ -152,6 +152,7 @@ go_library(
         "copy_rename.go",
         "copy_rules.go",
         "copy_scrub.go",
+        "copy_steps.go",
         "copy_version_forms.go",
         "copy_version_text.go",
         "copy_vocabulary.go",
@@ -281,6 +282,7 @@ go_library(
         "replay_seed_plan.go",
         "replay_served_answers.go",
         "report.go",
+        "report_copy_fill.go",
         "report_fixture.go",
         "report_sections.go",
         "restart.go",
@@ -753,6 +755,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
 

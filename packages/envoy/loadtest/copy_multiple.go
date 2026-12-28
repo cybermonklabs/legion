@@ -98,10 +98,11 @@ func copySourceCounts(rec *copyRecord, side func(copyKindCount) int64, openCheck
 }
 
 func readCopySource(ctx context.Context, database *store.Store, target copyTarget, recoveryPoint, buildStart time.Time) (copySource, error) {
-	src, restored, err := readRestoreSource(ctx, database.Pool)
+	restore, restored, err := readRestoreSource(ctx, database.Pool)
 	if err != nil {
 		return copySource{}, err
 	}
+	src := restore.copySource
 	switch {
 	case restored:
 		if !recoveryPoint.IsZero() && !recoveryPoint.Equal(src.SnapshotTime) {

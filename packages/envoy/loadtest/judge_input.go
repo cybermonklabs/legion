@@ -258,6 +258,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		Sizing:                sizing,
 		DisturbedPods:         disturbed,
 		FixturePreparation:    readStepFixturePreparation(step),
+		CopyFill:              readStepCopyFill(step),
 		RunnerMemory:          readStepRunnerMemory(step),
 		TreeFill:              treeFill,
 	}

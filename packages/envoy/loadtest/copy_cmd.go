@@ -352,6 +352,11 @@ func runCopyRank(ctx context.Context, database *store.Store, opts copyOptions, l
 	if err := saveCopyRecord(opts.OutDir, rec, logger); err != nil {
 		return nil, err
 	}
+	if side == "copy" {
+		if err := writeCopySteps(ctx, database.Pool, opts.OutDir, rec.CopyID, logger); err != nil {
+			return nil, err
+		}
+	}
 	return rec, nil
 }
 

@@ -92,6 +92,7 @@ type judgeInput struct {
 	DisturbedPods         *reportDisturbedPods
 	Sizing                *sizingReadings
 	FixturePreparation    *fixturePreparation
+	CopyFill              *copyFillTimes
 	HubStore              *hubStoreRecord
 	AttributionPasses     *attributionPassesRecord
 	BusStream             *busStreamReading
@@ -912,6 +913,7 @@ func renderReportMarkdown(r report) string {
 	renderRolloutMarkdown(&b, r.Rollout)
 	renderStandInsMarkdown(&b, r.StandIns, r.Measures)
 	renderFixturePreparationMarkdown(&b, r.FixturePreparation)
+	renderCopyFillMarkdown(&b, r.CopyFill)
 	renderDisturbedPodsMarkdown(&b, r.DisturbedPods)
 	renderSizingMarkdown(&b, r.Sizing)
 	return b.String()
@@ -973,6 +975,7 @@ type judgeInputJSON struct {
 	DisturbedPods         *reportDisturbedPods     `json:"disturbed_pods,omitempty"`
 	Sizing                *sizingReadings          `json:"sizing,omitempty"`
 	FixturePreparation    *fixturePreparation      `json:"fixture_preparation,omitempty"`
+	CopyFill              *copyFillTimes           `json:"copy_fill,omitempty"`
 	HubStore              *hubStoreRecord          `json:"hub_store,omitempty"`
 	AttributionPasses     *attributionPassesRecord `json:"attribution_passes,omitempty"`
 	BusStream             *busStreamReading        `json:"bus_stream,omitempty"`
@@ -1046,6 +1049,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Outbox:                j.Outbox,
 		LiveClient:            j.LiveClient,
 		FixturePreparation:    j.FixturePreparation,
+		CopyFill:              j.CopyFill,
 		MigrateJobs:           j.MigrateJobs,
 		Vectors:               j.Vectors,
 		Notes:                 j.Notes,

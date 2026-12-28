@@ -3,9 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -426,5 +432,79 @@ func TestTheCensusCountsEventsByTypeAtTheDumpAndTheCopy(t *testing.T) {
 	facts.EventTypes = nil
 	if m := checkStateChangedMeasure(facts); m.State != measureUnmeasured || m.Value != nil || m.Gated {
 		t.Errorf("with no count of events by type the line is %+v, want reported and unmeasured", m)
+	}
+}
+
+// TestTheCopyStepsHoldWhenEachStepEnded: the copy's copy-steps.json holds the restore's stages and
+// a row of each step of the multiply with the time that step ended, which is after its work, not
+// the start of the transaction that did it; a later save of the census record keeps the census's
+// time, so the rows stay in the order the steps ended.
+func TestTheCopyStepsHoldWhenEachStepEnded(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	start := time.Date(2026, 12, 28, 1, 0, 0, 0, time.UTC)
+	stages := []restoreStage{
+		{Name: restoreStageCopy, StartedAt: start, EndedAt: start.Add(time.Hour), Bytes: 7},
+		{Name: restoreStageLoad, StartedAt: start.Add(time.Hour), EndedAt: start.Add(3 * time.Hour), Bytes: 9},
+	}
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = writeRestoreSource(ctx, conn.Conn(), restoreRecord{
+		copySource: copySource{Kind: copySourceDump, SnapshotTime: start.Add(-time.Hour), BuildStartedAt: start}, Stages: stages})
+	conn.Release()
+	if err != nil {
+		t.Fatal(err)
+	}
+	progress := copyProgress{pool: database.Pool, copyID: "steps"}
+	if err := progress.ensure(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, &copyRecord{CopyID: "steps"}); err != nil {
+		t.Fatal(err)
+	}
+	var census time.Time
+	if err := database.Pool.QueryRow(ctx, `select done_at from public.loadtest_copy_progress where step = $1`, copyStepCensus).Scan(&census); err != nil {
+		t.Fatal(err)
+	}
+	var began time.Time
+	mp := &copyMultiplier{db: database, progress: progress}
+	if _, err := mp.runStep(ctx, copyStepReplicate, "issues", 1, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `select now()`).Scan(&began); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `select pg_sleep(0.3)`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.mark(ctx, database.Pool, copyStepCensus, "", 0, &copyRecord{CopyID: "steps", Multiple: 2}); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := writeCopySteps(ctx, database.Pool, dir, "steps", log.New(io.Discard, "", 0)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, copyStepsFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got copyStepsRecord
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Unread != "" || len(got.RestoreStages) != 2 || got.RestoreStages[1].Name != restoreStageLoad || !got.RestoreStages[1].EndedAt.Equal(stages[1].EndedAt) {
+		t.Fatalf("copy-steps.json lost the restore's stages: %s", raw)
+	}
+	if len(got.Steps) != 2 || got.Steps[0].Step != copyStepCensus || got.Steps[1].Step != copyStepReplicate || got.Steps[1].Table != "issues" || got.Steps[1].Replica != 1 {
+		t.Fatalf("copy-steps.json holds not the census then replica 1's issues, in the order they ended: %s", raw)
+	}
+	if !got.Steps[0].DoneAt.Equal(census) {
+		t.Errorf("saving the census record again moved its time from %s to %s", census, got.Steps[0].DoneAt)
+	}
+	if ran := got.Steps[1].DoneAt.Sub(began); ran < 300*time.Millisecond {
+		t.Errorf("the replicate step's row says it ended %s after its transaction began, before its 0.3 s of work ended", ran)
 	}
 }
