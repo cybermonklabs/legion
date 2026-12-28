@@ -111,9 +111,10 @@ for arm in before after; do
   prepare $arm none; verb=build run "$arm-clean" 16 30000 $targets
   [[ $how != tied ]] || tie 4
 done
-for edit in library test; do
+# Turns 1 and 2 are the warm-up: the first library edit builds the packages that import this one, later ones do not.
+for edit in library; do
   turn=0
-  for arm in before after after before; do
+  for arm in before after before after after before before after after before; do
     turn=$((turn + 1))
     prepare $arm "edit-$edit" "$arm $what $turn"
     verb=build run "$arm-$what-$edit-$turn" 4 8000 $targets
