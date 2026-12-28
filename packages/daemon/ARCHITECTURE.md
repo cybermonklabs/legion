@@ -64,7 +64,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   At `20261218200127` and `20261223231252` the recheck runs only the writer census and the suspension classes: each of those migrations raises in its own SQL on the rows `legacy_agent_waits` and `obsolete_holds` count, which rolls its transaction back.
   A fresh database and a database with no guarded version pending migrate with no check, and `store.Store.Migrate`, which tools and tests call, keeps its behaviour.
   A boot migrates forward only.
-  The one way back is `legion store downgrade`, run while no daemon serves the store: `--to compat` reads whether the compatibility image serves the store as it is, and `--to 6ca8f1c4` takes a store this release converted from `6ca8f1c4` back to the schema and the stored facts `6ca8f1c4` reads, in one transaction (`store.DowngradeTo6ca8f1c4`).
+  The way back of a store this release converted is `legion store downgrade`, run while no daemon serves the store: `--to compat` reads whether the compatibility image serves the store as it is, and `--to 6ca8f1c4` takes a store this release converted from `6ca8f1c4` back to the schema and the stored facts `6ca8f1c4` reads, in one transaction (`store.DowngradeTo6ca8f1c4`).
+  It plans from `store.RollbackPlan` for `6ca8f1c4`, as a refused boot's rollback does: it runs each `way_back` step inside its one transaction, with `inverseSupplements` after it, leaves each `standing` version recorded, and is unknown while the plan holds an `unknown` step; the repair migration alone is its own step, which keeps the capture tables as an archive where the way back in its header would drop them.
 
 - The rules of `internal/classify` are pure functions.
 

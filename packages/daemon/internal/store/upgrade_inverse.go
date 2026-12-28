@@ -133,19 +133,6 @@ func sortedVersions(applied map[int64]bool) []int64 {
 	return versions
 }
 
-var inverseStanding = map[int]string{
-	20261224023049: "6ca8f1c4 reads and writes no messages table",
-	20261224031757: "no task workflow import left this store, so nothing of it waits to be projected back, and 6ca8f1c4 names each column of pending_task_deliveries it reads and writes",
-	20261224034600: "6ca8f1c4 reads and writes no worker_event_ids table",
-	20261224171038: "6ca8f1c4 writes only 40-digit heads, which the widened checks admit",
-	20261225032803: "6ca8f1c4 reads and writes no task custody table, and every one of them is empty",
-	20261225065108: "it changes only the empty task custody tables",
-	20261225111443: "it adds a column only to the empty task_take_requests",
-	20261225162633: "it adds columns only to the empty task_agent_launches, and no task_launch_execution row is queued",
-	20261225205550: "it changes only the empty task_take_requests",
-	20261225210611: "6ca8f1c4 reads and writes no task_outside_grants table, and it is empty",
-}
-
 type inverseStep struct {
 	version int64
 	wayBack string
@@ -157,57 +144,52 @@ type inversePlan struct {
 	standing   []int64
 }
 
-const inverseVersionsNewestFirst = `select version::bigint from schema_version order by applied_at desc, version desc`
-
 const (
 	inverseUnembeddedCondition = "the store records a version this build does not embed, so its way back is unknown"
 	inverseNoWayBackCondition  = "the version carries no way back and the inverse has no step of its own for it"
 )
 
-func planInverse(ctx context.Context, q UpgradePrecheckReader, standing map[int]string) (inversePlan, []UpgradeFinding, error) {
-	all, err := migrations.All()
+// planInverse plans the downgrade from the rollback to 6ca8f1c4 (RollbackPlan), so the downgrade
+// and a refused boot's rollback read one list of the versions 6ca8f1c4 holds and one list of those
+// that stand for it.
+func planInverse(ctx context.Context, q UpgradePrecheckReader) (inversePlan, []UpgradeFinding, error) {
+	steps, err := RollbackPlan(ctx, q, RollbackTo6ca8f1c4)
 	if err != nil {
-		return inversePlan{}, nil, err
+		return inversePlan{}, nil, fmt.Errorf("plan the rollback to %s: %w", RollbackTo6ca8f1c4, err)
 	}
-	embedded := make(map[int]bool, len(all))
-	for _, migration := range all {
-		embedded[migration.Version] = true
-	}
-	old := make(map[int]bool, len(sOldVersions))
-	for _, version := range sOldVersions {
-		old[version] = true
-	}
-	rows, err := q.Query(ctx, inverseVersionsNewestFirst)
-	if err != nil {
-		return inversePlan{}, nil, fmt.Errorf("read the versions the store records: %w", err)
-	}
-	recorded, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return inversePlan{}, nil, fmt.Errorf("read the versions the store records: %w", err)
-	}
-	var plan inversePlan
-	var unknown []UpgradeFinding
-	for _, version := range recorded {
-		switch {
-		case old[int(version)]:
-		case !embedded[int(version)]:
-			unknown = append(unknown, UpgradeFinding{Migration: version, Condition: inverseUnembeddedCondition, Rows: 1, Issues: []string{}})
-		case version == migrations.UpgradeRepair:
-			plan.steps = append(plan.steps, inverseStep{version: version})
-		case standing[int(version)] != "":
-			plan.standing = append(plan.standing, version)
-		default:
-			block, err := migrations.WayBack(int(version))
-			if err != nil {
-				unknown = append(unknown, UpgradeFinding{Migration: version, Condition: inverseNoWayBackCondition, Rows: 1, Issues: []string{}})
-				continue
-			}
-			plan.steps = append(plan.steps, inverseStep{version: version, wayBack: inTransaction(block) + "\n" + inverseSupplements[version]})
-		}
-	}
+	plan, unknown := inversePlanOf(steps)
 	return plan, unknown, nil
 }
 
+// inversePlanOf turns the rollback's steps into the downgrade's plan. It adds two things the
+// rollback does not: the repair migration is the downgrade's own step, which retireRepair takes
+// back after the restores and which keeps the capture tables as an archive, where the way back in
+// its header would drop them; and a way back runs inside the downgrade's one transaction, with the
+// statements of inverseSupplements after it.
+func inversePlanOf(steps []RollbackStep) (inversePlan, []UpgradeFinding) {
+	var plan inversePlan
+	var unknown []UpgradeFinding
+	for _, step := range steps {
+		switch {
+		case step.Version == migrations.UpgradeRepair:
+			plan.steps = append(plan.steps, inverseStep{version: step.Version})
+		case step.Action == RollbackWayBack:
+			plan.steps = append(plan.steps, inverseStep{version: step.Version,
+				wayBack: inTransaction(step.WayBack) + "\n" + inverseSupplements[step.Version]})
+		case step.Action == RollbackStanding:
+			plan.standing = append(plan.standing, step.Version)
+		case step.Migration == "":
+			unknown = append(unknown, UpgradeFinding{Migration: step.Version, Condition: inverseUnembeddedCondition, Rows: 1, Issues: []string{}})
+		default:
+			unknown = append(unknown, UpgradeFinding{Migration: step.Version, Condition: inverseNoWayBackCondition, Rows: 1, Issues: []string{}})
+		}
+	}
+	return plan, unknown
+}
+
+// inverseSupplements are statements the downgrade runs after a version's way back: the way back of
+// 20261225052556 builds status_write_ids again without the tree fence triggers 6ca8f1c4's schema
+// holds on it.
 var inverseSupplements = map[int64]string{
 	20261225052556: `create or replace trigger status_write_ids_tree_fence after insert or update or delete on status_write_ids
 	for each row execute function legion_tree_fence('issue', 'issue');
@@ -425,7 +407,7 @@ func (c inverseCheck) result(project string) StoreDowngrade {
 func checkInverse(ctx context.Context, q UpgradePrecheckReader, project string) (inverseCheck, error) {
 	var check inverseCheck
 	var err error
-	if check.plan, check.unknown, err = planInverse(ctx, q, inverseStanding); err != nil {
+	if check.plan, check.unknown, err = planInverse(ctx, q); err != nil {
 		return check, err
 	}
 	cutover, err := readCutover(ctx, q)

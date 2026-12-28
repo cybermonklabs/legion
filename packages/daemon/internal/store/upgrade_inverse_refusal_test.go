@@ -806,9 +806,10 @@ func TestAnUnknownDowngradePrintsAListOfFindings(t *testing.T) {
 	}
 }
 
-// A recorded version this build embeds with no way back and no step of the downgrade's own leaves
-// the downgrade unknown, naming it, rather than passing over it. Its control is the downgrade's own
-// list of the versions it leaves standing, where that version stands and nothing is unknown.
+// A recorded version this build embeds with no way back, no step of the downgrade's own and no
+// entry among the versions that stand for 6ca8f1c4 leaves the downgrade unknown, naming it, rather
+// than passing over it. Its control is the same plan over the versions that stand for 6ca8f1c4
+// (rollbackTargetStanding), where that version stands and nothing is unknown.
 func TestAnEmbeddedVersionWithNoWayBackLeavesTheDowngradeUnknown(t *testing.T) {
 	t.Parallel()
 	const version = 20261224023049
@@ -816,24 +817,29 @@ func TestAnEmbeddedVersionWithNoWayBackLeavesTheDowngradeUnknown(t *testing.T) {
 		t.Fatalf("%d carries a way back, so this check cannot reach the version with none", version)
 	}
 	st, _ := convertedOldStore(t, "INVNOWAYBACK")
+	var recorded []int64
+	if err := pg.TransactRaw(testwait.Context(t), st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+		func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			recorded, err = recordedNewestFirstOf(ctx, tx)
+			return err
+		}); err != nil {
+		t.Fatalf("read the versions the store records: %v", err)
+	}
+	known, wayBack, err := rollbackKnown()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
 	for _, row := range []struct {
 		name     string
-		standing map[int]string
+		standing map[int64]string
 		unknown  bool
 	}{
-		{name: "no version left standing", standing: map[int]string{}, unknown: true},
-		{name: "control: the versions the downgrade leaves standing", standing: inverseStanding},
+		{name: "no version left standing", standing: map[int64]string{}, unknown: true},
+		{name: "control: the versions that stand for 6ca8f1c4", standing: rollbackTargetStanding(RollbackTo6ca8f1c4)},
 	} {
-		var plan inversePlan
-		var unknown []UpgradeFinding
-		if err := pg.TransactRaw(testwait.Context(t), st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
-			func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				plan, unknown, err = planInverse(ctx, tx, row.standing)
-				return err
-			}); err != nil {
-			t.Fatalf("%s: plan the downgrade: %v", row.name, err)
-		}
+		plan, unknown := inversePlanOf(rollbackSteps(recorded, RollbackTargetVersions(RollbackTo6ca8f1c4),
+			rollbackTargetRetained(RollbackTo6ca8f1c4), row.standing, known, wayBack))
 		named := slices.ContainsFunc(unknown, func(finding UpgradeFinding) bool {
 			return finding.Migration == version && finding.Condition == inverseNoWayBackCondition
 		})
@@ -847,4 +853,81 @@ func TestAnEmbeddedVersionWithNoWayBackLeavesTheDowngradeUnknown(t *testing.T) {
 			t.Errorf("%s: the plan leaves %v standing and reads %+v unknown, want %d standing and nothing unknown", row.name, plan.standing, unknown, version)
 		}
 	}
+}
+
+// The downgrade to 6ca8f1c4 plans each version the store records as the rollback to 6ca8f1c4 does
+// (RollbackPlan): a version the rollback takes back by its header's way back is a step of the
+// downgrade that runs that way back, a version that stands for 6ca8f1c4 stays standing, and a
+// version the rollback cannot take back leaves the downgrade unknown, naming it. The repair
+// migration alone is the downgrade's own step, which retires it rather than running its header's
+// way back. The store records a version this build does not embed beside the converted ones, so
+// the plan holds each of the three actions and the comparison is over none of them empty.
+func TestTheDowngradePlansEachRecordedVersionAsTheRollbackTo6ca8f1c4Does(t *testing.T) {
+	t.Parallel()
+	const ahead = 29991231235959
+	st, _ := convertedOldStore(t, "INVROLLBACKPLAN")
+	execAll(t, st, fmt.Sprintf(`insert into schema_version (version) values (%d)`, ahead))
+	var rollback []RollbackStep
+	var plan inversePlan
+	var unknown []UpgradeFinding
+	if err := pg.TransactRaw(testwait.Context(t), st.Pool(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+		func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			if rollback, err = RollbackPlan(ctx, tx, RollbackTo6ca8f1c4); err != nil {
+				return err
+			}
+			plan, unknown, err = planInverse(ctx, tx)
+			return err
+		}); err != nil {
+		t.Fatalf("plan the rollback and the downgrade: %v", err)
+	}
+	actions := map[RollbackAction]int{}
+	for _, step := range rollback {
+		actions[step.Action]++
+	}
+	if actions[RollbackWayBack] == 0 || actions[RollbackStanding] == 0 || actions[RollbackUnknown] == 0 {
+		t.Fatalf("the rollback plan of the store holds %v; want each action, so each is compared", actions)
+	}
+	if problems := downgradePlanProblems(rollback, plan, unknown); len(problems) != 0 {
+		t.Errorf("the downgrade plans the store otherwise than the rollback to 6ca8f1c4:\n%s", strings.Join(problems, "\n"))
+	}
+}
+
+func downgradePlanProblems(rollback []RollbackStep, plan inversePlan, unknown []UpgradeFinding) []string {
+	var problems []string
+	for _, step := range rollback {
+		at := slices.IndexFunc(plan.steps, func(planned inverseStep) bool { return planned.version == step.Version })
+		standing := slices.Contains(plan.standing, step.Version)
+		named := slices.ContainsFunc(unknown, func(finding UpgradeFinding) bool { return finding.Migration == step.Version })
+		var wayBack string
+		if at >= 0 {
+			wayBack = plan.steps[at].wayBack
+		}
+		switch {
+		case step.Version == migrations.UpgradeRepair:
+			if at < 0 || wayBack != "" || standing || named {
+				problems = append(problems, fmt.Sprintf("%d: the downgrade's own step %t (way back %q), standing %t, unknown %t; want its own step alone",
+					step.Version, at >= 0, wayBack, standing, named))
+			}
+		case step.Action == RollbackWayBack:
+			if want := inTransaction(step.WayBack) + "\n" + inverseSupplements[step.Version]; at < 0 || wayBack != want || standing || named {
+				problems = append(problems, fmt.Sprintf("%d: the rollback runs its way back; the downgrade's step %t (way back %q), standing %t, unknown %t",
+					step.Version, at >= 0, wayBack, standing, named))
+			}
+		case step.Action == RollbackStanding:
+			if at >= 0 || !standing || named {
+				problems = append(problems, fmt.Sprintf("%d: the rollback leaves it standing; the downgrade's step %t, standing %t, unknown %t",
+					step.Version, at >= 0, standing, named))
+			}
+		default:
+			if at >= 0 || standing || !named {
+				problems = append(problems, fmt.Sprintf("%d: the rollback cannot take it back (%s); the downgrade's step %t, standing %t, unknown %t",
+					step.Version, step.Reason, at >= 0, standing, named))
+			}
+		}
+	}
+	if planned := len(plan.steps) + len(plan.standing) + len(unknown); planned != len(rollback) {
+		problems = append(problems, fmt.Sprintf("the downgrade plans %d versions; the rollback plans %d", planned, len(rollback)))
+	}
+	return problems
 }

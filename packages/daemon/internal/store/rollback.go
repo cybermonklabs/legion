@@ -107,10 +107,22 @@ var versions6ca8f1c4 = []int64{
 	20261223090502, 20261223101322, 20261223101324, 20261223125516,
 }
 
+// standingFor6ca8f1c4 holds each version 6ca8f1c4 lacks that carries no way back and that 6ca8f1c4
+// runs with recorded, with the reason. A reason that begins with "where" holds only on a store
+// where its condition does; `legion store downgrade --to 6ca8f1c4` refuses each store where one
+// does not (the condition of 20261224031757 in inverseConditions), and the plan of a refused boot
+// names the condition for the operator to check.
 var standingFor6ca8f1c4 = map[int64]string{
 	20261224023049: "6ca8f1c4 reads and writes no messages table",
+	20261224031757: "where no task workflow import left this store: nothing of it waits to be projected back, and 6ca8f1c4 names each column of pending_task_deliveries it reads and writes",
 	20261224034600: "6ca8f1c4 reads and writes no worker_event_ids table",
 	20261224171038: "6ca8f1c4 writes only 40-digit heads, which the widened checks admit",
+	20261225032803: "where every task custody table is empty: 6ca8f1c4 reads and writes none of them",
+	20261225065108: "where the task custody tables are empty: it changes only them",
+	20261225111443: "where task_take_requests is empty: it adds a column only to it",
+	20261225162633: "where task_agent_launches is empty and no task_launch_execution row is queued: it adds columns only to task_agent_launches",
+	20261225205550: "where task_take_requests is empty: it changes only it",
+	20261225210611: "where task_outside_grants is empty: 6ca8f1c4 reads and writes no such table",
 }
 
 // RollbackTargetVersions answers the migration versions target holds, ascending, and nil for a
