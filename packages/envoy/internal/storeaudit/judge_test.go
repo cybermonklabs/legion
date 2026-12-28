@@ -95,18 +95,18 @@ func judgeSight(got record, add report) {
 }
 
 func (p process) judgeUnset(got record, add report) {
-	wrote, made := false, false
+	updated, made := false, false
 	for i, start := range got.Starts {
 		if !start.Served {
 			add("start %d never served with the variable unset", i+1)
 		}
 		for _, w := range start.Writes {
-			wrote = wrote || i == 0 && (w.Request.verb == "CREATE" || w.Request.verb == "UPDATE")
+			updated = updated || i == 0 && w.Request.verb == "UPDATE"
 			made = made || i == 1 && w.Request == request{"CREATE", p.makes}
 		}
 	}
-	if !wrote {
-		add("start 1 created and updated no store with the variable unset")
+	if !updated {
+		add("start 1 updated no store with the variable unset")
 	}
 	if !made {
 		add("start 2 did not create %s, which the rig deleted before it, with the variable unset", p.makes)
@@ -409,7 +409,8 @@ func TestARunIsRefused(t *testing.T) {
 		{"one line where two are needed", []situation{goesOn}, func(got *record) { last(got).Named[0].Lines = 1 }, "start 1 went on, and named KV_a in 1 lines, 1 of them after"},
 		{"no line after the serving point", []situation{goesOn}, func(got *record) { last(got).Named[0].AfterServing = 0 }, "start 1 went on, and named KV_a in 2 lines, 0 of them after"},
 		{"no service with the variable unset", unset, func(got *record) { last(got).Served = false }, "start 2 never served"},
-		{"no update with the variable unset", unset, func(got *record) { got.Starts[0].Writes = nil }, "start 1 created and updated no store"},
+		{"no write with the variable unset", unset, func(got *record) { got.Starts[0].Writes = nil }, "start 1 updated no store"},
+		{"a create alone with the variable unset", unset, func(got *record) { got.Starts[0].Writes[0].Request.verb = "CREATE" }, "start 1 updated no store"},
 		{"no create of the deleted store with the variable unset", unset, func(got *record) {
 			last(got).Writes = []write{{Source: sourceTrace, Request: request{"CREATE", "KV_a"}}, {Source: sourceTrace, Request: request{"UPDATE", "KV_made"}}}
 		}, "start 2 did not create KV_made"},
@@ -442,7 +443,6 @@ func TestARunIsAccepted(t *testing.T) {
 		{"a wait for a store that may hold up a start", without("KV_envoy_sessions", 1, 0, 2).but(waited), nil},
 		{"failed readiness reads without such a store", without("KV_envoy_ci_state", 1, 1, 2).but(func(got *record) { last(got).Unready = []string{"503"} }), nil},
 		{"the variable unset", withoutVariable, nil},
-		{"the variable unset, with a create in the first start", situation(withoutVariable).but(func(got *record) { got.Starts[0].Writes[0].Request.verb = "CREATE" }), nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, got := row.given()

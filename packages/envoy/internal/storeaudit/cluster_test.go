@@ -325,6 +325,16 @@ func (c *cluster) stores(t testing.TB, conn *nats.Conn) []string {
 	return slices.Sorted(slices.Values(listAll[string](t, conn, streamRequests+"NAMES")))
 }
 
+func (c *cluster) hasSubscriber(t testing.TB, conn *nats.Conn, d durable) bool {
+	t.Helper()
+	js, err := conn.JetStream(nats.MaxWait(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := js.ConsumerInfo(d.stream, d.name)
+	return err == nil && (info.PushBound || info.NumWaiting > 0)
+}
+
 func (c *cluster) subscribed(t testing.TB, conn *nats.Conn, streams []string) []string {
 	t.Helper()
 	var durables []string

@@ -301,13 +301,12 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 	var faults []string
 	asked := false
 	subscribed := map[string]bool{}
-	sampleDurables := func() {
-		for _, durable := range c.subscribed(t, conn, held) {
-			subscribed[durable] = true
-		}
-	}
 	settled := func() bool {
-		sampleDurables()
+		for _, d := range p.durables {
+			if slices.Contains(held, d.stream) && !subscribed[d.String()] {
+				subscribed[d.String()] = c.hasSubscriber(t, conn, d)
+			}
+		}
 		output := s.Output.String()
 		_, logged := readOutput(output, len(output), len(output), len(output), p)
 		return s.exited() || !slices.ContainsFunc(p.durables, func(d durable) bool { return slices.Contains(held, d.stream) && !subscribed[d.String()] }) &&
@@ -315,7 +314,9 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 	}
 	sample := func() {
 		sampled = time.Now()
-		sampleDurables()
+		for _, durable := range c.subscribed(t, conn, held) {
+			subscribed[durable] = true
+		}
 		if status, answer := s.call(t, http.MethodGet, p.ready.path, "", nil, p.ready.timeout); (status < 200 || status > 299) && !s.exited() {
 			got.Unready = append(got.Unready, fmt.Sprintf("%s after the serving point: %d %s", span(time.Since(served)), status, answer))
 		}
@@ -374,6 +375,7 @@ func (c *cluster) observe(t testing.TB, l *launch, r run, i int, conn *nats.Conn
 		servedAt, cutAt, answeredAt = len(output), len(output), len(output)
 	}
 	got.Named, got.Logged = readOutput(output, servedAt, cutAt, answeredAt, p)
+	maps.DeleteFunc(subscribed, func(_ string, bound bool) bool { return !bound })
 	got.Subscribed = slices.Sorted(maps.Keys(subscribed))
 	keepOutput(t, name+".log", []byte(s.Output.String()))
 	t.Logf("%s, its output's last lines:\n%s", name, lastLines(s.Output.String(), 60))

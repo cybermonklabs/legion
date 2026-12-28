@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -345,13 +346,15 @@ func (h *heard) readTrace(c *cluster, connections []connection, outputs []string
 }
 
 type outcome struct {
-	Hub      string   `json:"hub"`
-	Lacks    string   `json:"lacks,omitempty"`
-	Unset    bool     `json:"variable_unset,omitempty"`
-	Reduced  bool     `json:"reduced_grant,omitempty"`
-	Window   span     `json:"window"`
-	Problems []string `json:"problems"`
-	Unnamed  []string `json:"unnamed"`
+	Hub         string                `json:"hub"`
+	Lacks       string                `json:"lacks,omitempty"`
+	Unset       bool                  `json:"variable_unset,omitempty"`
+	Reduced     bool                  `json:"reduced_grant,omitempty"`
+	Window      span                  `json:"window"`
+	Grant       natsgrant.Permissions `json:"grant"`
+	GrantSource string                `json:"grant_source"`
+	Problems    []string              `json:"problems"`
+	Unnamed     []string              `json:"unnamed"`
 	record
 }
 

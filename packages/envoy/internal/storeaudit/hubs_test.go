@@ -163,10 +163,20 @@ func (c *cluster) remove(t testing.TB, stores ...string) {
 	c.did("the admin deleted %s", strings.Join(stores, ", "))
 }
 
-func grantOf(t testing.TB, p process) natsgrant.Permissions {
-	t.Helper()
+const treesGrant = "the tree's natsgrant"
+
+func grantSource(p process) string {
 	held := filepath.Join("testdata", "grants")
 	if _, err := os.Stat(held); errors.Is(err, fs.ErrNotExist) {
+		return treesGrant
+	}
+	return filepath.Join(held, p.machineID+".json")
+}
+
+func grantOf(t testing.TB, p process) natsgrant.Permissions {
+	t.Helper()
+	path := grantSource(p)
+	if path == treesGrant {
 		grant, extra := natsgrant.Dispatch(p.machineID), natsgrant.PrivateProjectsWrite()
 		if p.kind == "webhook-listener" {
 			grant, extra = natsgrant.WebhookListener(p.machineID), natsgrant.PrivateProjectsRead()
@@ -174,7 +184,6 @@ func grantOf(t testing.TB, p process) natsgrant.Permissions {
 		grant.Publish = slices.Concat(grant.Publish, extra)
 		return grant
 	}
-	path := filepath.Join(held, p.machineID+".json")
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read the grant of %s: %v", p.name, err)
