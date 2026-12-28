@@ -178,18 +178,19 @@ fn an_answer_that_rests_on_the_load_is_asked_again_where_the_load_read_another_t
     }
 }
 
-/// Each way in which the load does not agree with the plug-in, or is not seen whole: standard error says why. The first run
-/// asks no param, as the unit has no record; the second asks it for the record of the first, and asks the load it too. It
-/// takes no answer from a layer, and drops none: no layer of the first run rested on the load.
+/// Each way in which the load does not agree with the plug-in, or is not seen whole: standard error says why, and the keep
+/// on the load does not stand, so the unit runs in the same run. The first run asks no param, as the unit has no record;
+/// the second asks it for the record of the first, and asks the load it too. No layer in the store rests on the load.
 fn keeps_nothing(fault: &str, what: &str, said: &str) {
     let project = Project::new(&[("a", "one")]);
     project.scratch.write("states/one.txt", "");
     project.scratch.write(fault, what);
     project.run();
+    let layers = project.layers();
+    assert!(layers.values().all(|on_load| !on_load), "{layers:?}");
     let again = project.run();
     assert!(again.errors.contains(NOT_KEPT) && again.errors.contains(said), "{}", again.errors);
-    let (kept, dropped) = (&again.counts["answers_from_layers"], &again.counts["layers_that_no_longer_held"]);
-    assert!(kept == 0 && dropped == 0, "{}", again.errors);
+    assert!(again.units["a"].starts_with("ran"), "{:?} {}", again.units, again.errors);
     assert_eq!(project.loads(), 2, "{}", again.errors);
 }
 
@@ -381,18 +382,18 @@ fn an_answer_that_reads_more_for_one_question_is_asked_anew_in_each_run() {
     assert_eq!(project.loads(), 4);
 }
 
-/// A unit changes what the load reads for a question after the plug-in answered it: the two answers differ, and standard
-/// error says so. The next run asks again.
+/// A unit changes what the load reads for a question after the plug-in answered it: the two answers differ, standard error
+/// says so, and the unit that was kept on the old answer runs in the same run, with what was written. The next run keeps it.
 #[test]
-fn a_unit_that_changes_what_the_load_reads_for_a_question_is_named_on_standard_error() {
+fn a_unit_that_changes_what_the_load_reads_for_a_question_makes_a_unit_on_it_run_in_the_same_run() {
     let project = Project::new(&[("b", "two"), ("write_b", "w")]);
     project.run_with(&["b"]);
     let changed = project.run_with(&["b", "write_b"]);
-    assert!(changed.units["b"].starts_with("kept"), "{:?} {}", changed.units, changed.errors);
+    assert!(changed.units["b"].starts_with("ran"), "{:?} {}", changed.units, changed.errors);
     assert!(changed.units["write_b"].starts_with("ran"), "{:?}", changed.units);
     assert!(changed.errors.contains(&format!("{NOT_KEPT}the two loads differ")), "{}", changed.errors);
-    let after = project.run_with(&["b"]);
-    assert!(after.units["b"].starts_with("ran"), "{:?} {}", after.units, after.errors);
     assert_eq!(project.scratch.read("out/b.txt"), "twowrittenin");
+    let after = project.run_with(&["b"]);
+    assert!(after.units["b"].starts_with("kept"), "{:?} {}", after.units, after.errors);
     assert!(!after.errors.contains("load: "), "{}", after.errors);
 }

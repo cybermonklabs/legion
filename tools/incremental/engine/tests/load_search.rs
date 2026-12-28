@@ -1087,6 +1087,197 @@ fn an_answer_on_the_load_that_read_an_output_which_a_unit_of_the_run_writes_anew
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// A project of `loadgen-plugin` for one case of a load that does not hold in a run, in a directory of its own.
+struct Case {
+    dir: PathBuf,
+    state: State,
+}
+
+impl Case {
+    /// Units `u0`, `u1`, … with these params and words, each with `in/<unit>.txt` that holds `in`.
+    fn new(name: &str, units: &[(&str, &[&str])]) -> Self {
+        let dir = std::env::temp_dir().join(format!("load-case-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let spec = |(param, words): &(&str, &[&str])| Spec {
+            param: (*param).to_owned(),
+            words: words.iter().map(|word| (*word).to_owned()).collect(),
+        };
+        let files = (0..units.len()).map(|unit| (format!("in/u{unit}.txt"), "in".to_owned())).collect();
+        let units = units.iter().map(spec).collect();
+        let state = State {
+            units,
+            files,
+            dirs: BTreeSet::new(),
+            variable: None,
+            hidden: "h0".to_owned(),
+            give: 0,
+            accept: false,
+        };
+        let case = Self { dir, state };
+        fs::create_dir_all(case.root()).unwrap();
+        case.state.put(&case.root());
+        case
+    }
+
+    fn root(&self) -> PathBuf {
+        self.dir.join("project")
+    }
+
+    fn start(&self) -> Child {
+        spawn(self.state.command(&self.root(), &self.dir.join("store"), "run", &[], 1))
+    }
+
+    /// Sets the input of a unit.
+    fn input(&mut self, unit: usize, text: &str) {
+        self.state.files.insert(format!("in/u{unit}.txt"), text.to_owned());
+        self.state.put(&self.root());
+    }
+
+    /// Waits for a run of all units, which has to end well, and its programs: how each unit ended, and standard error.
+    fn end(&self, child: Child) -> (BTreeMap<String, String>, String) {
+        let (code, printed, errors) = finish(child);
+        wait_for_programs(&self.root()).unwrap();
+        assert_eq!(code, Some(0), "{errors}");
+        (ends(&printed), errors)
+    }
+
+    fn run(&self) -> (BTreeMap<String, String>, String) {
+        self.end(self.start())
+    }
+
+    /// What `out/<unit>.txt` holds.
+    fn out(&self, unit: usize) -> String {
+        text(&self.root().join(format!("out/u{unit}.txt")))
+    }
+
+    /// What `out/<unit>.txt` has to hold, where the only source of its param is the output of the unit `of` as it is now.
+    fn made_from(&self, unit: usize, of: usize) -> String {
+        let spec = &self.state.units[unit];
+        let input = text(&self.root().join(format!("in/u{unit}.txt")));
+        format!("{}[{}]|{}\n{input}", spec.param, spec.words.join(";"), self.out(of))
+    }
+
+    /// What `out/<unit>.txt` holds after a build from nothing, in a new directory with an empty store. The first run there
+    /// starts a plug-in before any output is there, and a unit may run on what it read then, so the second run counts.
+    fn built_from_nothing(&self, unit: usize) -> String {
+        let fresh = Self { dir: self.dir.join("fresh"), state: self.state.clone() };
+        fs::create_dir_all(fresh.root()).unwrap();
+        fresh.state.put(&fresh.root());
+        fresh.run();
+        fresh.run();
+        fresh.out(unit)
+    }
+}
+
+impl Drop for Case {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// u1 needs u0, and its param is the output of u0 as the load and the plug-in read it at their start. u0 writes it anew in
+/// the run. Both give the same answer, and only the look at what the load read sees the change: u1 runs in this run, after
+/// u0, and gives what a build from nothing gives (seed 11 of the search).
+#[test]
+fn a_keep_on_the_load_does_not_stand_where_a_unit_of_the_run_wrote_what_the_load_read() {
+    let mut case = Case::new("needs", &[("p0", &[]), ("p1", &["e:out:u0", "needs:u0"])]);
+    case.run();
+    case.run();
+    assert_eq!(case.run().0["u1"], "kept", "nothing changed");
+    case.input(0, "two");
+    let (said, errors) = case.run();
+    assert_eq!((said["u0"].as_str(), said["u1"].as_str()), ("ran", "ran"), "{errors}");
+    assert_eq!(case.out(1), case.made_from(1, 0), "{errors}");
+    assert_eq!(case.out(1), case.built_from_nothing(1));
+}
+
+/// The same, where u1 does not need u0, so that it is decided before u0 writes: it still runs in this run.
+#[test]
+fn a_keep_on_the_load_does_not_stand_where_a_unit_decided_beside_it_wrote_what_the_load_read() {
+    let mut case = Case::new("beside", &[("p0", &[]), ("p1", &["e:out:u0"])]);
+    case.run();
+    case.run();
+    assert_eq!(case.run().0["u1"], "kept", "nothing changed");
+    case.input(0, "two");
+    let (said, errors) = case.run();
+    assert_eq!(said["u1"], "ran", "{errors}");
+    assert_eq!(case.out(1), case.made_from(1, 0), "{errors}");
+}
+
+/// The engine puts an older output of u0 back in the run, which the load read as it was before: u1 runs.
+#[test]
+fn a_keep_on_the_load_does_not_stand_where_the_engine_put_back_what_the_load_read() {
+    let mut case = Case::new("restored", &[("p0", &[]), ("p1", &["e:out:u0", "needs:u0"])]);
+    case.run();
+    case.input(0, "two");
+    // Each unit gets a record for each input of u0. The last of these runs starts a plug-in that reads the output anew.
+    case.run();
+    case.run();
+    assert_eq!(case.out(1), case.made_from(1, 0));
+    case.input(0, "in");
+    let (said, errors) = case.run();
+    assert_eq!(said["u1"], "ran", "{errors}");
+    assert_eq!(case.out(1), case.made_from(1, 0), "{errors}");
+}
+
+/// Somebody edits the output of u0 while a run goes on, after the load read it. That may count only in the next run, as
+/// for each other file. After the next run u0 has its own output again, and u1 what is made from it.
+#[test]
+fn an_edit_of_what_the_load_read_while_a_run_goes_on_counts_at_the_latest_in_the_next_run() {
+    let units: [(&str, &[&str]); 3] =
+        [("p0", &[]), ("p1", &["e:out:u0", "needs:u0"]), ("p2", &["e:rand", "pause", "needs:u1"])];
+    let case = Case::new("edited", &units);
+    case.run();
+    let made = case.out(0);
+    fs::write(case.root().join("pause.txt"), "").unwrap();
+    let child = case.start();
+    let (paused, began) = (case.root().join("state/paused"), Instant::now());
+    while !paused.exists() {
+        assert!(began.elapsed() < DEADLINE, "u2 did not run");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    fs::write(case.root().join("out/u0.txt"), "edited").unwrap();
+    fs::write(case.root().join("go"), "").unwrap();
+    case.end(child);
+    let (said, errors) = case.run();
+    assert_eq!(case.out(0), made, "{said:?} {errors}");
+    assert_eq!(case.out(1), case.made_from(1, 0), "{said:?} {errors}");
+}
+
+/// u2 needs u1, which needs u0. u0 writes anew what the load read, and u2's own input was edited in the same step: in the
+/// first pass u1 is kept on the load and u2 runs on u1's output from before. Once the load does not hold, u1 runs, and u2
+/// is decided again on u1's new output and runs once more: no output made from the old one is left.
+#[test]
+fn a_unit_that_ran_on_the_output_of_a_keep_on_the_load_runs_again_once_that_keep_falls() {
+    let units: [(&str, &[&str]); 3] =
+        [("p0", &[]), ("p1", &["e:out:u0", "needs:u0"]), ("p2", &["q:out:u1", "needs:u1"])];
+    let mut case = Case::new("behind", &units);
+    case.run();
+    case.run();
+    case.input(0, "two");
+    case.input(2, "y");
+    let (said, errors) = case.run();
+    assert_eq!((said["u1"].as_str(), said["u2"].as_str()), ("ran", "ran"), "{errors}");
+    assert_eq!(case.out(1), case.made_from(1, 0), "{errors}");
+    assert_eq!(case.out(2), case.made_from(2, 1), "{errors}");
+}
+
+/// The load reads an output that is another one in each run, as one with a time in it, so it never holds. Each run has one
+/// pass more, in which each unit that rests on the load runs without asking, and no further pass for the load: each run
+/// ends, with one load. (In the first run the load may read that output after its unit wrote it.)
+#[test]
+fn a_load_that_never_holds_costs_one_pass_more_and_no_more() {
+    let case = Case::new("never", &[("p0", &["e:rand"]), ("p1", &["e:out:u0", "needs:u0"])]);
+    let loads = || text(&case.root().join("state/loads.log")).lines().count();
+    for number in 1..=3 {
+        let (said, errors) = case.run();
+        assert_eq!(said["u1"], "ran", "run {number}: {errors}");
+        assert_eq!(loads(), number, "run {number}: {errors}");
+        let said = errors.matches("load: nothing that rests on it is kept").count();
+        assert!(said == 1 || number == 1 && said == 0, "run {number}: {errors}");
+    }
+}
+
 /// Seeds from `LOAD_SEARCH_SEED` (1) on, until `LOAD_SEARCH_SECONDS` (3600) are over, or `LOAD_SEARCH_SEQUENCES` ran, in
 /// `LOAD_SEARCH_THREADS` (4) threads, with `LOAD_SEARCH_STEPS` (20) steps each. It stops at the first fault, and with
 /// `LOAD_SEARCH_GO_ON` set it goes on. One seed again: `LOAD_SEARCH_SEED=<seed> LOAD_SEARCH_SEQUENCES=1`.

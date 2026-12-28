@@ -226,8 +226,12 @@ Name a program that loads the project in the same way:
   It compares the answer, or the digest of the value, and not the text or what the answer rests on.
 - What the load read is known only at the end of a run, and nothing keeps it for the next one.
   So the engine keeps no answer that rests on the load, also not one that rests on it through another answer: each run asks your program each such answer anew.
-- Where an answer differs, the recorder did not see all that the load used, or something that the load read is not as it read it, standard error says `load: nothing that rests on it is kept: …` with why.
+- A unit that is kept on an answer that rests on the load stands only where the load holds: each answer is the same, the recorder saw all that the load used, and all of it is still as the load read it, also after a unit wrote it or the engine put an output back.
+  Where the load does not hold, standard error says `load: nothing that rests on it is kept: …` with why, your program starts anew, and the engine decides the units once more: each unit that rests on the load runs, after what it needs, and each behind it is decided again.
+  The load program does not start again in that run.
   An answer that says it is not all, a null, a gap, or a load that fails is such a reason.
+  Where the load program does not start, no unit that rests on the load is kept in that run.
+- Your program may answer and run units from what it read at its start: it starts anew where that may be another thing now.
 - With `INCREMENTAL_PROFILE`, the counts say how long the engine waited for the load program after the units (`load_wait_ms`) and its CPU time (`load_cpu_ms`).
 - `status` starts no load program, so it cannot know about a unit whose record rests on the load.
   It says `unknown   <unit>: it rests on the load of the project, which only a run starts`, and a unit behind it waits.

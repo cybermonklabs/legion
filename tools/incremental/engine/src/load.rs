@@ -2,22 +2,30 @@
 //!
 //! A plug-in that loads the project for itself, and is not watched, can name a program that loads it in the same way
 //! ([`crate::message::Load`]). The engine starts that program under the recorder, beside the plug-in, in each run. An answer
-//! of the plug-in that rests on `{"load": "project"}` rests on all that the load reads. After the last unit, the engine asks
-//! the load program each such answer of this run, in one request, and looks whether all that the load read is still as it
-//! read it. What the load read is known only at the end of a run, and nothing keeps it for the next one: so no layer that
-//! rests on the load is ever kept ([`crate::today::Today::close`]).
+//! of the plug-in that rests on `{"load": "project"}` rests on all that the load reads. Once the units of a pass ended, the
+//! engine asks the load program each such answer of this run, in one request, and looks whether all that the load read is
+//! still as it read it ([`crate::engine::Engine::confirm_load`]). A keep that rests on the load stands only where all of
+//! that holds: else the units are decided once more, the plug-in started anew, and no keep may rest on the load.
+//!
+//! What the load read is known only at the end of a run, and nothing keeps it for the next one: so no layer that rests on
+//! the load is ever kept ([`crate::today::Today::close`]).
 
 use crate::message::{Answer, Complete, Given, Load, Question};
+use crate::plugin::Program;
 use crate::start::Seen;
 use crate::world::digest;
 use std::path::Path;
 
-/// The load of a plug-in in one run, while its program runs.
+/// The load of a plug-in in one run.
 pub struct State {
     /// What the plug-in names.
     pub load: Load,
     /// The answer to `{"load": "project"}` in this run.
     pub answer: Answer,
+    /// The load program, until it is asked and ends, once the units of the first pass ended.
+    pub program: Option<Program>,
+    /// Why the load does not hold in this run, where it does not: no keep may rest on it then.
+    pub refused: Option<String>,
 }
 
 /// The name in `{"load": "project"}`.

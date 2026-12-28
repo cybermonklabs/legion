@@ -334,13 +334,27 @@ impl<'a> Engine<'a> {
         self.store
     }
 
-    /// Says that the load program runs, from the start of the run. Until it ends, the answer to the load is one of this run
-    /// alone, and no layer that rests on it is kept for another run ([`Today::close`]).
-    pub fn begin_load(&mut self, load: &Load) {
+    /// Says that the load program runs, from the start of the run, or why it did not start: then no keep may rest on the
+    /// load in this run. Until the program ends, the answer to the load is one of this run alone, and no layer that rests on
+    /// it is kept for another run ([`Today::close`]).
+    pub fn begin_load(&mut self, load: &Load, program: std::result::Result<Program, String>) {
+        let answer = self.answer_to_the_load();
+        let (program, refused) = match program {
+            Ok(program) => (Some(program), None),
+            Err(why) => {
+                eprintln!("load: nothing that rests on it is kept: it did not start: {why}");
+                (None, Some(format!("it did not start: {why}")))
+            }
+        };
+        self.load = Some(load::State { load: load.clone(), answer, program, refused });
+    }
+
+    /// A new answer to the load, of this moment alone: no layer that rests on another one holds.
+    fn answer_to_the_load(&mut self) -> Answer {
         let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let answer = Answer::Found(format!("{} {} {}", load::LOADING, std::process::id(), since.as_nanos()));
         self.world.set_load(load::PROJECT, answer.clone());
-        self.load = Some(load::State { load: load.clone(), answer });
+        answer
     }
 
     /// The digests that the engine knows, for a program that it starts beside the plug-in.
@@ -348,19 +362,36 @@ impl<'a> Engine<'a> {
         self.world.seen().clone()
     }
 
-    /// Asks the load program each answer that rests on the load, once the units ended, and compares it with the plug-in's.
-    /// Where one differs, the recorder did not see all that the load used, or something that it read is not as it read it
-    /// now, standard error says why.
-    pub fn end_load(&mut self, program: Program) {
-        let Some(state) = self.load.take() else { return };
-        let old = self.store.facts.note(Question::Load(load::PROJECT.to_owned()), state.answer);
+    /// Confirms the load of this run once the units of a pass ended ([`crate::drive`]): the load program gave each answer
+    /// that rests on the load as the plug-in did, the recorder saw all that it used, and all that it read is still as it
+    /// read it. True where it holds, or where there is nothing to confirm, as after the first pass.
+    ///
+    /// Where it does not hold, standard error says why, and no keep may rest on the load for the rest of the run: the units
+    /// that were kept on it run, after their needs, and those behind them are decided again. The plug-in starts anew, as
+    /// it may answer and run its units from what it read at its start, and so does the answer to the load, so that no layer
+    /// of the old process holds. False says that the units have to be decided once more.
+    pub fn confirm_load(&mut self) -> Result<bool> {
+        let Some(state) = self.load.as_mut() else { return Ok(true) };
+        let Some(program) = state.program.take() else { return Ok(true) };
+        let (load, answer) = (state.load.clone(), state.answer.clone());
+        let old = self.store.facts.note(Question::Load(load::PROJECT.to_owned()), answer);
         let (began, cpu) = (Instant::now(), profile::children_cpu_ms());
-        let settled = self.settle_load(program, &state.load, old);
+        let settled = self.settle_load(program, &load, old);
         profile::note("load_wait_ms", u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
         profile::note("load_cpu_ms", profile::children_cpu_ms().saturating_sub(cpu));
-        if let Err(why) = settled {
-            eprintln!("load: nothing that rests on it is kept: {why}");
+        let Err(why) = settled else { return Ok(true) };
+        eprintln!("load: nothing that rests on it is kept: {why}");
+        if let Some(plugin) = self.plugin.as_deref_mut() {
+            plugin.restart()?;
+            // What the old process numbered is not what the new one numbers.
+            self.facts.clear();
+            self.shared.clear();
         }
+        let answer = self.answer_to_the_load();
+        if let Some(state) = self.load.as_mut() {
+            (state.answer, state.refused) = (answer, Some(why));
+        }
+        Ok(false)
     }
 
     /// Whether the load program gave each answer that rests on the load as the plug-in did, the recorder saw all that it
@@ -672,6 +703,12 @@ impl<'a> Engine<'a> {
                         Verdict::Run(Why::Excluded(format!("{} changed while it was decided", self.text(question))));
                     record = None;
                 }
+                let on_load = record.as_ref().is_some_and(|one| self.rests_on_load(candidate.asker, one));
+                let refused = self.load.as_ref().and_then(|state| state.refused.clone()).filter(|_| on_load);
+                if let Some(why) = refused {
+                    let why = format!("it rests on the load of the project, which does not hold in this run: {why}");
+                    (verdict, record) = (Verdict::Run(Why::Excluded(why)), None);
+                }
                 let again = record.as_ref().and_then(|record| self.again(&candidate, record, &looks, &mut lists, at));
                 let kept = match &verdict {
                     Verdict::Keep { observed_by, outputs } | Verdict::Restore { observed_by, outputs } => {
@@ -680,8 +717,7 @@ impl<'a> Engine<'a> {
                     Verdict::Run(_) => None,
                 };
                 let seen = if kept.is_none() { self.seen(&candidate) } else { Map::default() };
-                let on_load =
-                    kept.is_some() && record.as_ref().is_some_and(|one| self.rests_on_load(candidate.asker, one));
+                let on_load = on_load && kept.is_some();
                 let Candidate { unit, asker, asks, before, standpoint, .. } = candidate;
                 let (turn, number) = (self.turn, withdrawn.number);
                 // A unit that is held again before it has a record may run already, since the first time.

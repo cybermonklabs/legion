@@ -11,6 +11,8 @@
 //! - `writes`: it writes its param to `gen/<unit>.txt` too, a second output;
 //! - `makes`: it makes a unit `<unit>.<item>` for each line `item=param` of `map.txt`, which fails where `fail/<item>` is
 //!   there;
+//! - `pause`: where `pause.txt` is there, its run removes it, writes `state/paused`, and waits until `go` is there, which
+//!   it removes: so a test can edit while a run goes on;
 //! - each source of its param, read at the load (`e:`) or when the question comes (`q:`), as a load reads what a question
 //!   needs: `lazy` (`params/<unit>.txt`), `q:out:<unit>` (the output of a unit that this one needs), `opt:<name>`
 //!   (`opt/<name>.txt`, which may be missing), `dir:<name>` (the names in `dirs/<name>`), `q:gen` (the names in `gen`, of
@@ -314,6 +316,13 @@ fn load_alone() {
 fn run(loaded: &Loaded, name: &str) -> Value {
     if fs::remove_file(format!("crash/{name}")).is_ok() {
         std::process::exit(1);
+    }
+    if loaded.unit(name).is_some_and(|unit| unit.has("pause")) && fs::remove_file("pause.txt").is_ok() {
+        fs::write("state/paused", "").expect("its state");
+        let began = std::time::Instant::now();
+        while fs::remove_file("go").is_err() && began.elapsed() < std::time::Duration::from_secs(60) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
     }
     let param = loaded.param(name).unwrap_or_default();
     let input = format!("in/{name}.txt");

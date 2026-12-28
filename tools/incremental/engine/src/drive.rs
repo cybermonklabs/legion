@@ -47,6 +47,10 @@ pub fn drive(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTre
 }
 
 /// The same, for as many of the wanted units as there are. One that another unit makes can be gone after that ran.
+///
+/// The units are decided again, all of them, where something was withdrawn while they were settled, or where the load of
+/// the project does not hold once they are ([`Engine::confirm_load`]): a keep that rests on the load stands only then. A unit
+/// that ran in an earlier pass and is kept in a later one, on the record of that run, ran.
 fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMap<String, End>> {
     let mut before = BTreeMap::new();
     let ends = loop {
@@ -60,12 +64,13 @@ fn settle(engine: &mut Engine, wanted: &[String], jobs: usize) -> Result<BTreeMa
                 *end = ran;
             }
         }
-        if engine.store().withdrawn()?.number == number {
+        // What the pass did is written before the load is confirmed, which can take long.
+        engine.close()?;
+        if engine.confirm_load()? && engine.store().withdrawn()?.number == number {
             break ends;
         }
         before = ends.into_iter().filter(|(_, end)| matches!(end, End::Ran(..))).collect();
     };
-    engine.close()?;
     Ok(ends)
 }
 
