@@ -335,17 +335,13 @@ impl<'a> Engine<'a> {
         let withdrawn = self.store.withdrawn()?;
         let records: Vec<_> = ends.iter().map(|(unit, end)| (unit, self.held_record(unit, end, &withdrawn))).collect();
         // An answer of the plug-in that a unit got in its run, and that this run did not look up, is asked now, after the
-        // units ran. Where that is another answer, the set is not made.
-        let mut once = Set::default();
+        // units ran. So is one that rests on what is another one since, because a unit changed it. Where that is another
+        // answer, the set is not made.
+        let listed = self.listed.clone();
+        let listed: Vec<QuestionNo> = listed.into_keys().map(|of| self.number(Question::Units(of))).collect();
         let held = records.iter().filter_map(|(_, record)| record.as_ref().ok());
         let notes = held.flat_map(|(record, _)| record.notes.iter().flat_map(|list| list.iter()));
-        let questions = notes.map(|note| self.store.facts.notes.get(*note).question);
-        let open = questions.filter(|question| {
-            let asked = self.store.facts.questions.get(*question);
-            let is_plugin = !World::answers(asked) && !matches!(asked, Question::Output(..) | Question::Made(()));
-            is_plugin && self.today.ground(*question).is_none() && once.insert(*question)
-        });
-        let open: Vec<QuestionNo> = open.collect();
+        let open = self.not_of_now(notes.map(|note| self.store.facts.notes.get(*note).question).chain(listed));
         if !open.is_empty() {
             let now = self.now()?;
             self.today.begin(now, self.ended());
@@ -398,6 +394,31 @@ impl<'a> Engine<'a> {
         let at_ms = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
         let (maker, lines) = ((*self.maker).clone(), self.lines());
         Ok(Left::Set(FactSet { maker, at_ms, withdrawn: withdrawn.number, settings, facts, units, lines }))
+    }
+
+    /// Which of these questions of the plug-in, and of those on which their answers rest, this run has to ask once more: it
+    /// did not say what the answer rests on, or something that the engine answers itself has another answer since.
+    fn not_of_now(&self, questions: impl Iterator<Item = QuestionNo>) -> Vec<QuestionNo> {
+        let facts = &self.store.facts;
+        let is_other = |note: &NoteNo| {
+            let Note { question, answer, .. } = facts.notes.get(*note);
+            let asked = facts.questions.get(*question);
+            World::answers(asked) && self.world.answer(asked).is_some_and(|now| !holds(answer, &now))
+        };
+        let (mut next, mut once, mut open): (Vec<QuestionNo>, _, _) = (questions.collect(), Set::default(), Vec::new());
+        while let Some(question) = next.pop() {
+            let asked = facts.questions.get(question);
+            let is_plugin = !World::answers(asked) && !matches!(asked, Question::Output(..) | Question::Made(()));
+            if !is_plugin || !once.insert(question) {
+                continue;
+            }
+            let ground = self.today.ground(question).map(|(_, rests)| rests);
+            next.extend(ground.into_iter().flatten().map(|rest| facts.notes.get(*rest).question));
+            if ground.is_none_or(|rests| rests.iter().any(is_other)) {
+                open.push(question);
+            }
+        }
+        open
     }
 
     /// The record that a unit ended with in this run, and who vouches for it, where it holds for a run without the plug-in.

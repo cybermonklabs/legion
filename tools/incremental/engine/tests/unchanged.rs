@@ -362,6 +362,68 @@ fn an_answer_that_a_run_got_otherwise_than_the_plug_in_gives_after_it_leaves_no_
     assert!(unchanged(&scratch, &Settings::new()).is_err(), "what was made with 2 is not kept with 3");
 }
 
+/// Which units there are rests on the directory `locks`, and so does "may it be kept", through another answer. Both are asked
+/// before the units run, and each unit then adds its lock there. Where `counts`, that other answer is how many locks there
+/// are. Gives what the run leaves, and the questions that were asked after the last unit.
+fn with_locks(scratch: &Scratch, counts: bool) -> (Left, Vec<Question>) {
+    scratch.write("locks/old", "");
+    let locks = [Question::Dir("locks".to_owned())];
+    let units = vec![unit("a"), needs("b", &["a"])];
+    let listed = json!(units.clone());
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Units(None) => full_of(listed.clone(), &locks),
+        Question::MayKeep(_) => layer("yes", &[own("locks", "all")]),
+        Question::Asks(unit) => full_of(json!({"asks": [own("code", unit)]}), &[]),
+        Question::Own(kind, _) if kind == "code" => layer("1", &[file("code")]),
+        Question::Own(kind, _) if kind == "locks" => {
+            let all = fs::read_dir(scratch.path("locks")).unwrap().count();
+            layer(&if counts { all.to_string() } else { "locks".to_owned() }, &locks)
+        }
+        _ => Given::Answer(Answer::Unknown),
+    };
+    let last = Cell::new(0);
+    let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let run = |name: &str| {
+        scratch.write(&format!("locks/{name}"), "");
+        let out = format!("{name}.out");
+        scratch.write(&out, name);
+        last.set(asked.borrow().len());
+        with_path(done(name, vec![got(own("code", name), "1")]), "out", &out)
+    };
+    let answer = |asker: Option<&str>, question: &Question| {
+        asked.borrow_mut().push(question.clone());
+        answer(asker, question)
+    };
+    let mut plugin = Closures::new(units, answer, run);
+    let (ends, left) = run_whole(scratch, &mut plugin);
+    assert!(ends.values().all(|end| matches!(end, End::Ran(..))), "{ends:?}");
+    let after = asked.borrow().iter().skip(last.get()).cloned().collect();
+    (left, after)
+}
+
+#[test]
+fn an_answer_that_rests_on_what_a_unit_changed_is_asked_again_and_the_set_holds() {
+    let scratch = Scratch::new();
+    let (left, after) = with_locks(&scratch, false);
+    assert!(is_set(&left), "{:?}", reasons(&left));
+    assert_eq!(ends(unchanged(&scratch, &Settings::new())), BTreeMap::from([("a".into(), KEPT), ("b".into(), KEPT)]));
+    assert_eq!(after.len(), 2, "only what rests on the directory itself: {after:?}");
+    assert!(after.contains(&Question::Units(None)) && after.contains(&own("locks", "all")), "{after:?}");
+    // It still is a fact.
+    scratch.write("locks/c", "");
+    assert!(is_changed(&unchanged(&scratch, &Settings::new()), &Question::Dir("locks".to_owned())));
+}
+
+#[test]
+fn an_answer_that_a_unit_made_another_one_leaves_no_set() {
+    let scratch = Scratch::new();
+    let (left, _) = with_locks(&scratch, true);
+    let reasons = reasons(&left);
+    let why = r#"the answer to {"own":["locks","all"]} changed while the units were settled"#;
+    assert!(reasons.iter().any(|one| one.contains(why)), "{reasons:?}");
+    assert!(unchanged(&scratch, &Settings::new()).is_err());
+}
+
 #[test]
 fn what_an_output_that_is_put_back_changes_is_looked_at_anew() {
     let scratch = Scratch::new();
