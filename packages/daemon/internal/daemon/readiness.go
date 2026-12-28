@@ -24,8 +24,8 @@ func readinessAttempt(attempt func(context.Context) error, bound time.Duration, 
 	}
 }
 
-// answerFreeDetails marks a context whose retry warnings print no words a service chose in an
-// answer (ProbeCredentials); the daemon's own boot prints the whole error.
+// answerFreeDetails keys the probe's presentedCredentials in its context (ProbeCredentials): its
+// retry warnings print no words a service chose in an answer; the daemon's own boot prints the whole error.
 type answerFreeDetails struct{}
 
 func retryDetail(ctx context.Context, err error) string {

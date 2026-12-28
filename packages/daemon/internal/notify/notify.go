@@ -157,7 +157,7 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		_, readErr = io.Copy(io.Discard, response.Body)
 	}
 	if readErr != nil {
-		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
+		return published{}, unreadAnswer("publish notice to "+topic, response.StatusCode, readErr)
 	}
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
 	return published{}, publishRefusal(op, response.StatusCode, answered, refusal)
@@ -273,18 +273,18 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 		return "", "", fmt.Errorf("look up the holder of role %s: %w", role, redact.RequestError(listenerServer, target, err))
 	}
 	defer response.Body.Close()
-	refused := func(reason string) error {
-		return fmt.Errorf("look up the holder of role %s: %w", role, &RoleLookupRefused{Status: response.StatusCode, Reason: reason})
+	refused := func(reason, cause string) error {
+		return fmt.Errorf("look up the holder of role %s: %w", role, &RoleLookupRefused{Status: response.StatusCode, Reason: reason, Cause: cause})
 	}
 	answerKind, failure := fault.EnvoyStatus(fault.EnvoyRoleLookup, response.StatusCode)
 	if answerKind == fault.EnvoyWithBody {
 		body, cut, readErr := redact.ReadBounded(response.Body, answerBodyLimit)
 		if readErr != nil {
-			return "", "", unreadAnswer("look up the holder of role "+role, response.Status, readErr)
+			return "", "", unreadAnswer("look up the holder of role "+role, response.StatusCode, readErr)
 		}
 		var answer listenerwire.RoleHolder
-		if json.Unmarshal(body, &answer) != nil || answer.Holder == "" {
-			return "", "", refused("the listener's answer names no holder: " + excerpt(body, cut))
+		if decodeErr := json.Unmarshal(body, &answer); decodeErr != nil || answer.Holder == "" {
+			return "", "", refused("the listener's answer names no holder: "+excerpt(body, cut), noHolder(decodeErr, len(body), cut))
 		}
 		return answer.Holder, cmp.Or(string(answer.HolderState), StateLive), nil
 	}
@@ -293,7 +293,7 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 		refusal, bodyFailure := fault.EnvoyRoleRefusalBody(fault.EnvoyRoleLookup, body, cut, readErr)
 		if bodyFailure.Class == fault.Transient {
 			if readErr != nil {
-				return "", "", unreadAnswer("look up the holder of role "+role, response.Status, &bodyFailure)
+				return "", "", unreadAnswer("look up the holder of role "+role, response.StatusCode, &bodyFailure)
 			}
 			bodyFailure.Err = fmt.Errorf("the listener's 404 is unreadable: %s", excerpt(body, cut))
 			return "", "", fmt.Errorf("look up the holder of role %s: %w", role,
@@ -305,17 +305,37 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 		case refusal.Reason == roleholder.Unclaimed:
 			return "", "", nil
 		}
-		return "", "", refused(fmt.Sprintf("the listener's 404 names no holder and gives reason %q, not %q: %s", refusal.Reason, roleholder.Unclaimed, excerpt(body, cut)))
+		return "", "", refused(fmt.Sprintf("the listener's 404 names no holder and gives reason %q, not %q: %s", refusal.Reason, roleholder.Unclaimed, excerpt(body, cut)),
+			fmt.Sprintf("the listener's 404 names no holder and gives a reason other than %q", roleholder.Unclaimed))
 	}
 	if failure.Class == fault.Transient {
-		return "", "", fmt.Errorf("look up the holder of role %s: %w", role, &RoleLookupOutage{Status: response.StatusCode, Answer: response.Status + ": " + excerpt(body, cut)})
+		return "", "", fmt.Errorf("look up the holder of role %s: %w", role, &RoleLookupOutage{Status: response.StatusCode, Answer: fmt.Sprintf("status %d: %s", response.StatusCode, excerpt(body, cut))})
 	}
-	return "", "", refused(fmt.Sprintf("listener returned %s: %s", response.Status, excerpt(body, cut)))
+	return "", "", refused(fmt.Sprintf("listener returned status %d: %s", response.StatusCode, excerpt(body, cut)), "")
+}
+
+// noHolder is why a 200 answer names no holder, in the decoder's words and none of the answer's:
+// a decoder's message can quote the answer (a syntax error names the byte it stopped at).
+func noHolder(decodeErr error, size int, cut bool) string {
+	var syntax *json.SyntaxError
+	var kind *json.UnmarshalTypeError
+	switch {
+	case cut:
+		return fmt.Sprintf("its answer is longer than %d bytes", answerBodyLimit)
+	case errors.As(decodeErr, &syntax):
+		return fmt.Sprintf("its answer is not JSON: the decoder stopped at byte %d of %d", syntax.Offset, size)
+	case errors.As(decodeErr, &kind):
+		return fmt.Sprintf("its answer is JSON of another shape: the decoder wanted a %s", kind.Type)
+	case decodeErr != nil:
+		return "its answer could not be decoded"
+	}
+	return "its answer names no holder"
 }
 
 type RoleLookupRefused struct {
 	Status int
-	Reason string
+	// Reason may quote the listener's answer; Cause says why without a word of it, or is empty.
+	Reason, Cause string
 }
 
 func (e *RoleLookupRefused) Error() string {
@@ -325,6 +345,9 @@ func (e *RoleLookupRefused) Error() string {
 // Unquoted is the refusal with none of the listener's answer, in which a service may echo a
 // credential: output that operators read prints this.
 func (e *RoleLookupRefused) Unquoted() string {
+	if e.Cause != "" {
+		return fmt.Sprintf("the Envoy listener refuses the role lookup (status %d): %s; its answer is not printed", e.Status, e.Cause)
+	}
 	return fmt.Sprintf("the Envoy listener refuses the role lookup (status %d); its answer is not printed", e.Status)
 }
 
@@ -361,8 +384,8 @@ func excerpt(body []byte, cut bool) string {
 	return strings.TrimSpace(text)
 }
 
-func unreadAnswer(what, status string, err error) error {
-	return fmt.Errorf("%s: the listener answered %s, and its answer could not be read to its end: %w", what, status, err)
+func unreadAnswer(what string, status int, err error) error {
+	return fmt.Errorf("%s: the listener answered status %d, and its answer could not be read to its end: %w", what, status, err)
 }
 
 type DeleteConditions struct {
@@ -392,7 +415,7 @@ func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, condi
 	if answer == fault.EnvoyWithBody {
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, refusalBodyLimit))
 		if readErr != nil {
-			return SessionDeleted{}, unreadAnswer("delete session "+session, response.Status, readErr)
+			return SessionDeleted{}, unreadAnswer("delete session "+session, response.StatusCode, readErr)
 		}
 		var kept listenerwire.DeleteSessionResponse
 		if json.Unmarshal(body, &kept) == nil && kept.Deleted != nil {

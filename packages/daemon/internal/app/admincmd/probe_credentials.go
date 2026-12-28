@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strconv"
 
 	"github.com/spf13/cobra"
 
@@ -34,8 +35,12 @@ func newProbeCredentialsCommand(stdout, stderr io.Writer, release string) *cobra
 			redact.PrintRefusal(stderr, "legion probe-credentials", err)
 			return 1
 		}
+		listener := strconv.Quote(report.ListenerSession)
+		if report.ListenerSessionWithheld {
+			listener = "withheld"
+		}
 		fmt.Fprintf(stdout, "probe-credentials: Dispatch credential=broker session=%q\n", report.DispatchSession)
-		fmt.Fprintf(stdout, "probe-credentials: Envoy listener credential=broker session=%q\n", report.ListenerSession)
+		fmt.Fprintf(stdout, "probe-credentials: Envoy listener credential=broker session=%s\n", listener)
 		return 0
 	})
 	return cmd

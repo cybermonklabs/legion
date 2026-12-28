@@ -2,7 +2,9 @@ package admincmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -37,7 +40,19 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		invalidGrant     = `{"error":"invalid_grant"}`
 		// echoed marks where a refusal's body quotes the credential its request presented.
 		echoed = "{credential}"
+		// codeShaped is a broker token with the form of a refusal's code, which Dispatch's API declares no code of.
+		codeShaped = "PROBE_TEST_ACCESS_28472"
 	)
+	// whoamiNaming is a whoami answer whose member names the credential the request presented.
+	whoamiNaming := func(member string) string {
+		fields := map[string]string{"kind": "agent", "owner": "operator@example.test", "project": "EXAMPLE", "session": dispatchSession}
+		fields[member] = echoed
+		encoded, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
 	type refusal struct {
 		status int
 		body   string
@@ -47,6 +62,11 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		dispatchBearer, listenerBearer, noIdentity, absentToken, echo bool
 		refusals                                                      map[int]refusal
 		requests                                                      []string
+		// issued is the broker's token when it is not brokerToken; listener is the listener's printed
+		// session when it is not listenerSession; the answer to request cut ends before its
+		// Content-Length, under a status line whose reason phrase is the credential it presented.
+		issued, listener string
+		cut              int
 	}{
 		{name: "broker", requests: []string{trade, whoami, project, listener}},
 		{name: "shared listener bearer", service: "Envoy listener", diagnostic: "envoy_token_file", listenerBearer: true},
@@ -62,19 +82,27 @@ func TestProbeCredentialsCommand(t *testing.T) {
 		{name: "unreadable pod token file", service: "Local identity", diagnostic: "AGENT_SECRETS_MACHINE_TOKEN_FILE", absentToken: true},
 		{name: "listener lookup fault", service: "Envoy listener", diagnostic: "status 500", refusals: map[int]refusal{4: {500, `{"error":"role lookup failed"}`}}, requests: []string{trade, whoami, project, listener}},
 		{name: "broker echoes the pod token", service: "Secrets broker", diagnostic: "invalid_grant", echo: true, refusals: map[int]refusal{1: {400, `{"error":"invalid_grant","error_description":"refused credential ` + echoed + `"}`}}, requests: []string{trade}},
-		{name: "Dispatch echoes the broker token", service: "Dispatch", diagnostic: "FORBIDDEN", echo: true, refusals: map[int]refusal{2: {403, `{"error":"refused credential ` + echoed + `","code":"FORBIDDEN"}`}}, requests: []string{trade, whoami}},
+		{name: "Dispatch echoes the broker token", service: "Dispatch", diagnostic: "ORIGIN_REFUSED", echo: true, refusals: map[int]refusal{2: {403, `{"error":"refused credential ` + echoed + `","code":"ORIGIN_REFUSED"}`}}, requests: []string{trade, whoami}},
 		{name: "listener echoes the broker token", service: "Envoy listener", diagnostic: "status 403", echo: true, refusals: map[int]refusal{4: {403, `{"error":"refused credential ` + echoed + `"}`}}, requests: []string{trade, whoami, project, listener}},
 		{name: "Dispatch echoes the token it asks to replace", diagnostic: "BROKER_TOKEN_NOT_ACTIVE", echo: true, refusals: map[int]refusal{2: {401, `{"error":"refused credential ` + echoed + `","code":"BROKER_TOKEN_NOT_ACTIVE"}`}}, requests: []string{trade, whoami, trade, whoami, project, listener}},
+		{name: "Dispatch's code is the code-shaped token", service: "Dispatch", diagnostic: "HTTP 403", echo: true, issued: codeShaped, refusals: map[int]refusal{2: {403, `{"error":"refused","code":"` + echoed + `"}`}}, requests: []string{trade, whoami}},
+		{name: "whoami names the token as the session", service: "Dispatch", diagnostic: "403 ACTOR_SESSION_MISMATCH", echo: true, refusals: map[int]refusal{2: {200, whoamiNaming("session")}}, requests: []string{trade, whoami}},
+		{name: "whoami names the token as the project", service: "Dispatch", diagnostic: "answers the project", echo: true, refusals: map[int]refusal{2: {200, whoamiNaming("project")}}, requests: []string{trade, whoami}},
+		{name: "whoami names the token as the owner of an unreadable project", service: "Dispatch", diagnostic: "PROJECT_NOT_FOUND", echo: true, refusals: map[int]refusal{2: {200, whoamiNaming("owner")}, 3: {404, `{"error":"no such project","code":"PROJECT_NOT_FOUND"}`}}, requests: []string{trade, whoami, project}},
+		{name: "listener names the token as the holder", echo: true, listener: "withheld", refusals: map[int]refusal{4: {200, `{"holder":"` + echoed + `","holder_state":"live"}`}}, requests: []string{trade, whoami, project, listener}},
+		{name: "listener's answer is not JSON", service: "Envoy listener", diagnostic: "status 200): its answer is not JSON", echo: true, refusals: map[int]refusal{4: {200, `{"holder":"` + echoed}}, requests: []string{trade, whoami, project, listener}},
+		{name: "listener's answer ends early under a status line with the token", diagnostic: "answered status 200, and its answer could not be read to its end", echo: true, cut: 4, refusals: map[int]refusal{4: {200, `{"holder":"` + echoed}}, requests: []string{trade, whoami, project, listener, listener}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
 			var requests, echoes []string
-			token := brokerToken
+			token := cmp.Or(tc.issued, brokerToken)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				key := r.Method + " " + r.URL.Path
 				mu.Lock()
 				requests = append(requests, key)
-				refused, found := tc.refusals[len(requests)]
+				request := len(requests)
+				refused, found := tc.refusals[request]
 				if key == trade && len(requests) > 1 {
 					token = replacementToken
 				}
@@ -99,6 +127,10 @@ func TestProbeCredentialsCommand(t *testing.T) {
 						echoes = append(echoes, credential)
 						mu.Unlock()
 						refused.body = strings.ReplaceAll(refused.body, echoed, credential)
+					}
+					if request == tc.cut {
+						cutShort(t, w, refused.status, presented, refused.body)
+						return
 					}
 					w.WriteHeader(refused.status)
 					_, _ = io.WriteString(w, refused.body)
@@ -216,7 +248,11 @@ runtime:
 					t.Fatal("the command printed the credential a refusal echoed")
 				}
 			}
-			for _, token := range []string{brokerToken, replacementToken, podToken, bearerToken} {
+			tokens := []string{brokerToken, replacementToken, podToken, bearerToken}
+			if tc.issued != "" {
+				tokens = append(tokens, tc.issued)
+			}
+			for _, token := range tokens {
 				if strings.Contains(stdout.String(), token) || strings.Contains(stderr.String(), token) {
 					t.Fatal("the command printed a token value")
 				}
@@ -230,15 +266,13 @@ runtime:
 					t.Errorf("stdout = %q, want two credential result lines", stdout.String())
 				}
 				for _, want := range []struct{ service, session string }{
-					{"Dispatch", dispatchSession},
-					{"Envoy listener", listenerSession},
+					{"Dispatch", strconv.Quote(dispatchSession)},
+					{"Envoy listener", cmp.Or(tc.listener, strconv.Quote(listenerSession))},
 				} {
 					if !slices.ContainsFunc(lines, func(line string) bool {
 						fields := strings.Fields(line)
 						return strings.Contains(line, want.service) && slices.Contains(fields, "credential=broker") &&
-							slices.ContainsFunc(fields, func(field string) bool {
-								return strings.Trim(strings.TrimPrefix(field, "session="), `"`) == want.session
-							})
+							slices.Contains(fields, "session="+want.session)
 					}) {
 						t.Errorf("stdout = %q, want %s's broker credential and returned session %q", stdout.String(), want.service, want.session)
 					}
@@ -252,5 +286,20 @@ runtime:
 				t.Errorf("requests = %v, want %v", requests, tc.requests)
 			}
 		})
+	}
+}
+
+// cutShort answers with a status line whose reason phrase is reason, and a body that ends before
+// its Content-Length.
+func cutShort(t *testing.T, w http.ResponseWriter, status int, reason, body string) {
+	t.Helper()
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		t.Errorf("take the connection to cut the answer short: %v", err)
+		return
+	}
+	defer conn.Close()
+	if _, err := fmt.Fprintf(conn, "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", status, reason, len(body)+30, body); err != nil {
+		t.Errorf("write the answer cut short: %v", err)
 	}
 }

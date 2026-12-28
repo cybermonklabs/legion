@@ -74,10 +74,13 @@ probe-credentials: Envoy listener credential=broker session="controller-session"
 `credential=broker` names what the probe sent.
 Dispatch's answer names the daemon session it authenticated, and the listener's authenticated role lookup shows that it accepted that credential for the read.
 The listener line gives the controller session from that lookup, or `session=""` if there is no holder.
+It prints `session=withheld` when the listener names a holder that is not printed: one that has no id's form, or that holds a credential the probe presented.
 If the role lookup returns HTTP 500, the probe reports a lookup fault on stderr and exits 1 without printing credential results.
 Startup can continue after a listener fault behind the credential check; the probe cannot verify a role read from a 500, which can also come from a proxy.
 A credential refusal names the service on stderr and exits 1.
-The refusal and each retry warning give the HTTP status and the service's error code, but no text from the service's answer: a service can echo the credential that it refuses, and the pod's log keeps what the probe prints.
+The refusal and each retry warning give the HTTP status number and the service's error code, but no text from the service's answer: a service can echo the credential that it refuses, and the pod's log keeps what the probe prints.
+They print Dispatch's code only when Dispatch's API declares it, and a value from an answer (the session, project or owner that `whoami` names) only when it has an id's form and holds no credential the probe presented.
+A listener answer that cannot be decoded keeps the decoder's reason, such as the byte where it stopped, without the answer's bytes.
 If Dispatch returns HTTP 401 with `BROKER_TOKEN_NOT_ACTIVE`, the probe trades for a fresh token and tries the read again once.
 Other Dispatch HTTP 401 or 403 responses stop the probe at once.
 The probe also exits 1 if `envoy_token_file` selects the shared Envoy bearer, or if `dispatch_token_broker` is not enabled.

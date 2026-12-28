@@ -23,6 +23,7 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/redact",
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchcode",
         "//packages/envoy/httpoutage",
         "//packages/envoy/tlsalert",
     ],

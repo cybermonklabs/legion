@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -20,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
 type credentials struct {
@@ -28,15 +32,19 @@ type credentials struct {
 }
 
 // CredentialProbeReport names the sessions returned by Dispatch and the listener's role lookup.
+// ListenerSessionWithheld means the listener named a holder the probe does not print (printable),
+// and ListenerSession is then empty.
 type CredentialProbeReport struct {
 	DispatchSession, ListenerSession string
+	ListenerSessionWithheld          bool
 }
 
 // ProbeCredentials checks the daemon's credentials without starting its workflow or renewing its token.
-// Its error and its retry warnings print no words a service chose in an answer (withoutAnswers): they
-// go to a candidate Job's log, and a service may echo the credential it refuses.
+// Its error and its retry warnings print no words a service chose in an answer (withoutAnswers), and
+// no value an answer gave that has no id's form or holds a credential the probe presented
+// (presentedCredentials): they go to a candidate Job's log, and a service may echo a credential.
 func ProbeCredentials(ctx context.Context, cfg config.Config, getenv func(string) string, release string, log *slog.Logger) (CredentialProbeReport, error) {
-	report, err := probeCredentials(context.WithValue(ctx, answerFreeDetails{}, true), cfg, getenv, release, log)
+	report, err := probeCredentials(context.WithValue(ctx, answerFreeDetails{}, &presentedCredentials{}), cfg, getenv, release, log)
 	return report, withoutAnswers(err)
 }
 
@@ -62,7 +70,7 @@ func probeCredentials(ctx context.Context, cfg config.Config, getenv func(string
 	if err != nil {
 		return CredentialProbeReport{}, err
 	}
-	dispatchClient := daemonDispatchClient(cfg, cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport), release, log, dispatch.WithoutContractDeclaration())
+	dispatchClient := daemonDispatchClient(cfg, cipherclient.NewTokenTransport(brokerClient, presentedIn(ctx).transport(http.DefaultTransport)), release, log, dispatch.WithoutContractDeclaration())
 	session, err := dispatchCredential(ctx, cfg, dispatchClient, log, probeDispatchRetry())
 	if err != nil {
 		return CredentialProbeReport{}, credentialServiceError("Dispatch", err)
@@ -74,7 +82,11 @@ func probeCredentials(ctx context.Context, cfg config.Config, getenv func(string
 	if listener.fault != nil {
 		return CredentialProbeReport{}, fmt.Errorf("Envoy listener: role lookup failed: %w", listener.fault)
 	}
-	return CredentialProbeReport{DispatchSession: session, ListenerSession: listener.holder}, nil
+	report := CredentialProbeReport{DispatchSession: session, ListenerSession: listener.holder}
+	if !presentedIn(ctx).printable(listener.holder) {
+		report.ListenerSession, report.ListenerSessionWithheld = "", true
+	}
+	return report, nil
 }
 
 func probeDispatchRetry() func(error) bool {
@@ -241,7 +253,7 @@ func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(s
 	if why == "" {
 		return nil, nil, nil
 	}
-	client, broker, err := daemonBrokerClient(cfg, why, getenv, log)
+	client, broker, err := daemonBrokerClient(cfg, why, getenv, log, presentedIn(ctx))
 	if err != nil {
 		return nil, nil, fmt.Errorf("Local identity: %w", err)
 	}
@@ -270,7 +282,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, daemonDispatch *
 	if err != nil {
 		return "", err
 	}
-	if err := checkDaemonCaller(caller, cfg.Project); err != nil {
+	if err := checkDaemonCaller(ctx, caller, cfg.Project); err != nil {
 		return "", err
 	}
 	if err := bootprobe.Run(ctx, "Dispatch read of the daemon's project", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
@@ -279,7 +291,7 @@ func dispatchCredential(ctx context.Context, cfg config.Config, daemonDispatch *
 		var refusal *dispatch.Error
 		if errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == dispatch.ProjectNotFound {
 			return "", fmt.Errorf("Dispatch project %s does not exist or is not readable by %s, the person in the daemon's BROKER_EXCHANGE_ACCOUNTS entry: %w",
-				cfg.Project, whoamiValue(caller.Owner), err)
+				cfg.Project, answerValue(ctx, caller.Owner), err)
 		}
 		return "", fmt.Errorf("check read access to Dispatch project %s: %w", cfg.Project, err)
 	}
@@ -315,7 +327,7 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 	if !cfg.ListenerPresentsBrokerToken() {
 		return listenerCredential{bearer: envoyToken}, listenerLookup{}, nil
 	}
-	credential := listenerCredential{transport: cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)}
+	credential := listenerCredential{transport: cipherclient.NewTokenTransport(brokerClient, presentedIn(ctx).transport(http.DefaultTransport))}
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		return listenerCredential{}, listenerLookup{}, err
@@ -385,7 +397,9 @@ func renewBrokerCredential(ctx context.Context, client *cipherclient.Client, hel
 	}
 }
 
-func daemonBrokerClient(cfg config.Config, why string, getenv func(string) string, log *slog.Logger) (*cipherclient.Client, cipheraddr.Address, error) {
+// daemonBrokerClient trades the daemon's pod identity at the broker; sent, when not nil, records
+// each subject token the trades present.
+func daemonBrokerClient(cfg config.Config, why string, getenv func(string) string, log *slog.Logger, sent *presentedCredentials) (*cipherclient.Client, cipheraddr.Address, error) {
 	RecordBrokerTLSTimeouts(tlsTimeouts)
 	identity, err := cipherclient.MachineIdentity(getenv)
 	if err != nil {
@@ -405,7 +419,7 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 		return nil, cipheraddr.Address{}, fmt.Errorf("%s: the key the daemon's trade proves: %w", why, err)
 	}
 	client, err := cipherclient.New(cipherclient.Config{
-		BrokerURL: broker, Key: key, Subject: identity, Session: dispatch.DaemonSession(cfg.Project),
+		BrokerURL: broker, Key: key, Subject: sent.source(identity), Session: dispatch.DaemonSession(cfg.Project),
 		NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(), Log: log,
 	})
 	if err != nil {
@@ -424,16 +438,16 @@ func tradeTransient(err error) bool {
 	return !errors.As(err, &identity) && !(errors.As(err, &refused) && refused.Permanent())
 }
 
-func checkDaemonCaller(caller dispatch.Caller, project string) error {
+func checkDaemonCaller(ctx context.Context, caller dispatch.Caller, project string) error {
 	session := dispatch.DaemonSession(project)
 	const entry = "the deployment must fix the secrets broker's exchange entry for the daemon's own account (BROKER_EXCHANGE_ACCOUNTS)"
 	switch {
 	case caller.Session == nil || *caller.Session != session:
 		return fmt.Errorf("GET /api/v1/whoami answers the session %s for the daemon's broker token, not %s, and Dispatch refuses every write the daemon makes as %s with it (403 ACTOR_SESSION_MISMATCH): %s so that it fixes the session %s",
-			whoamiValue(caller.Session), session, session, entry, session)
+			answerValue(ctx, caller.Session), session, session, entry, session)
 	case caller.Project == nil || *caller.Project != project:
 		return fmt.Errorf("GET /api/v1/whoami answers the project %s for the daemon's broker token, not %s: the token's project is not the daemon's, which is a fault of the exchange entry that gave it, and %s so that it names the project %s",
-			whoamiValue(caller.Project), project, entry, project)
+			answerValue(ctx, caller.Project), project, entry, project)
 	case caller.Owner == nil:
 		return fmt.Errorf("GET /api/v1/whoami answers the owner null for the daemon's broker token, which names the daemon's project, and an exchange entry that names a project names the person it acts for: %s so that it names the person the daemon acts for",
 			entry)
@@ -441,9 +455,102 @@ func checkDaemonCaller(caller dispatch.Caller, project string) error {
 	return nil
 }
 
-func whoamiValue(value *string) string {
-	if value == nil {
+// answerValue names, in an error, a value a service's answer gave: quoted, and in the probe only
+// when it is printable.
+func answerValue(ctx context.Context, value *string) string {
+	switch {
+	case value == nil:
 		return "null"
+	case !presentedIn(ctx).printable(*value):
+		return "(not printed: it has no id's form, or it holds a credential the probe presented)"
 	}
 	return strconv.Quote(*value)
+}
+
+// presentedCredentials holds each credential the probe presented: the subject token of each trade,
+// and the bearer and the DPoP proof of each request to Dispatch and the listener. The daemon's boot
+// holds none (a nil *presentedCredentials), and prints what its answers name.
+type presentedCredentials struct {
+	mu     sync.Mutex
+	values []string
+}
+
+func presentedIn(ctx context.Context) *presentedCredentials {
+	sent, _ := ctx.Value(answerFreeDetails{}).(*presentedCredentials)
+	return sent
+}
+
+func (p *presentedCredentials) add(value string) {
+	value = strings.TrimSpace(value)
+	if p == nil || value == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !slices.Contains(p.values, value) {
+		p.values = append(p.values, value)
+	}
+}
+
+// transport is base recording what each request presents; base itself outside the probe.
+func (p *presentedCredentials) transport(base http.RoundTripper) http.RoundTripper {
+	if p == nil {
+		return base
+	}
+	return presentingTransport{base: base, sent: p}
+}
+
+type presentingTransport struct {
+	base http.RoundTripper
+	sent *presentedCredentials
+}
+
+func (t presentingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if _, credential, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok {
+		t.sent.add(credential)
+	}
+	t.sent.add(r.Header.Get("DPoP"))
+	return t.base.RoundTrip(r)
+}
+
+// source is identity recording each subject token it gives a trade; identity itself outside the probe.
+func (p *presentedCredentials) source(identity cipherclient.Source) cipherclient.Source {
+	if p == nil {
+		return identity
+	}
+	return presentingSource{Source: identity, sent: p}
+}
+
+type presentingSource struct {
+	cipherclient.Source
+	sent *presentedCredentials
+}
+
+func (s presentingSource) Token(ctx context.Context) (string, string, error) {
+	token, kind, err := s.Source.Token(ctx)
+	s.sent.add(token)
+	return token, kind, err
+}
+
+// idForm is the form of the ids an answer names: a session, a project, a person.
+var idForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@+-]{0,127}$`)
+
+// printable reports whether the probe may print value, which an answer gave: an empty value, or one
+// with an id's form that holds no credential the probe presented, nor a run of one
+// (redact.Withheld). Outside the probe every value is printable.
+func (p *presentedCredentials) printable(value string) bool {
+	if p == nil || value == "" {
+		return true
+	}
+	if !idForm.MatchString(value) {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	words := make([]redact.Word, 0, len(p.values))
+	for _, credential := range p.values {
+		words = append(words, redact.Word{Text: credential})
+	}
+	shown, ok := redact.Withheld(value, words)
+	return ok && shown == value
 }

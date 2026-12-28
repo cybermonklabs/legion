@@ -1,7 +1,6 @@
 package notify
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/testport"
@@ -87,8 +85,7 @@ func TestRoleHolderNamesEveryHolderTheListenerNames(t *testing.T) {
 				case unread != nil && unread.Status != tc.status:
 					t.Fatalf("RoleHolder = %v; want the unreadable answer to carry status %d", err, tc.status)
 				}
-				statusLine := fmt.Sprintf("%d %s", tc.status, cmp.Or(http.StatusText(tc.status), "status code "+strconv.Itoa(tc.status)))
-				if want := "look up the holder of role legion-legion-legion-942-implementer: listener returned " + statusLine + ": " + tc.body; outage != nil && err.Error() != want {
+				if want := fmt.Sprintf("look up the holder of role legion-legion-legion-942-implementer: listener returned status %d: %s", tc.status, tc.body); outage != nil && err.Error() != want {
 					t.Fatalf("RoleHolder = %q; want the outage named %q", err, want)
 				}
 				return

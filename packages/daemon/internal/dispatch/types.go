@@ -6,15 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchcode"
 	"github.com/sjawhar/envoy/httpoutage"
-
-	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
 type Client interface {
@@ -885,14 +883,12 @@ func (e *Error) Error() string {
 	return e.Code + ": " + e.Message
 }
 
-var codeForm = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
-
-// Unquoted is the refusal with no words Dispatch chose: its code where the code has a code's form
-// (upper-case letters, digits and underscores, and no run that looks like a token) and no message.
-// A service may echo a credential in its message, so output that operators read prints this.
+// Unquoted is the refusal with no words Dispatch chose for this answer: its code where Dispatch's
+// API declares the code (dispatchcode.Known), and no message. A service may echo a credential in
+// its message or in a code it made up, so output that operators read prints this.
 func (e *Error) Unquoted() string {
 	switch {
-	case codeForm.MatchString(e.Code) && !redact.TokenShaped(e.Code):
+	case dispatchcode.Known(e.Code):
 		return e.Code + " (Dispatch's message is not printed)"
 	case e.Code != "":
 		return "(Dispatch's code and message are not printed)"
