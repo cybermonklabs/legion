@@ -273,10 +273,11 @@ func endsOrSetsATransaction(sql string) bool {
 		if token.Kind == pgmigrate.TokenWord {
 			word = strings.ToLower(sql[token.Start:token.End])
 		}
-		name, _ := token.Name(sql)
+		name, named := token.Name(sql)
 		switch {
 		case first && slices.Contains(transactionBoundaries, word),
 			opener == "prepare" && word == "transaction",
+			opener == "set" && token.Kind == pgmigrate.TokenQuoted && !named,
 			opener == "set" && slices.Contains(transactionModeSettings, strings.ToLower(name)):
 			return true
 		case opener == "set" && (word == "session" || word == "local"):
@@ -365,6 +366,7 @@ func searchStatementUnknown(parameters searchParameters, response *httptest.Resp
 // statement that does, read as Postgres reads it, and passes the statements the search's own
 // transactions send between the two. default_transaction_isolation and
 // default_transaction_deferrable change only later transactions, so the check passes them.
+// A Unicode-escaped setting name may name a mode the lexer cannot identify.
 func TestTheBeginTraceFindsAStatementThatEndsOrSetsItsTransaction(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -384,6 +386,7 @@ func TestTheBeginTraceFindsAStatementThatEndsOrSetsItsTransaction(t *testing.T) 
 		{"set default_transaction_isolation = 'read committed'", false},
 		{"set local default_transaction_deferrable to on", false},
 		{"select 'set transaction_isolation = 1'", false},
+		{`select 1 as U&"transaction\005Fisolation"`, false},
 		{"rollback", true},
 		{"commit; begin isolation level repeatable read read write", true},
 		{"/* retry */ commit and chain", true},
@@ -399,6 +402,9 @@ func TestTheBeginTraceFindsAStatementThatEndsOrSetsItsTransaction(t *testing.T) 
 		{"set local transaction_isolation to 'read committed'", true},
 		{"set session TRANSACTION_ISOLATION = 'read committed'", true},
 		{`set local /* c */ "Transaction_Isolation" to 'read committed'`, true},
+		{`set local U&"transaction\005Fisolation" = 'read committed'`, true},
+		{`set local U&"transaction\005Fread_only" = off`, true},
+		{`set local U&"transaction\005Fdeferrable" = on`, true},
 		{"set local statement_timeout = 1000; set transaction_isolation = 'read committed'", true},
 		{"set transaction_deferrable = on", true},
 		{"set local transaction_deferrable to on", true},
