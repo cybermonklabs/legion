@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-
 const embeddingsWriteCountsVersion = 20261224022140
 
 var embeddingsWriteCountsMigrationFiles = []migrationLockSpec{

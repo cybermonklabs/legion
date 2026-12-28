@@ -23,7 +23,7 @@ const (
 	// DefaultOutputTokens bounds one reply, the model's reasoning included: a model that reasons
 	// spends its reasoning against this bound before it writes a rewrite or its definitions.
 	DefaultOutputTokens = 32768
-	callTries = 3
+	callTries           = 3
 )
 
 // The purposes of a model call, as Call.Purpose names them: each the name of the call's system
@@ -37,10 +37,10 @@ const (
 // from a model group's settings (DISPATCH_REWRITE_DEFINE_MODEL_*, pointed at the stand-in under
 // DISPATCH_TEST_MODEL_URL).
 type Model struct {
-	Model agentloop.Model
-	Pace *modelpace.Caller
+	Model   agentloop.Model
+	Pace    *modelpace.Caller
 	Timeout time.Duration
-	Clock clock.Clock
+	Clock   clock.Clock
 }
 
 func (m Model) clock() clock.Clock {
@@ -77,10 +77,10 @@ type Call struct {
 // reply cut at its length), or its reply was not the object its schema names.
 type ModelError struct {
 	Purpose string
-	Fault agentloop.Fault
-	Detail string
-	Status int
-	Err error
+	Fault   agentloop.Fault
+	Detail  string
+	Status  int
+	Err     error
 }
 
 func (e *ModelError) Error() string {
@@ -189,14 +189,14 @@ func (m Model) try(ctx context.Context, deadline time.Time, c *Call, p prepared,
 	}
 	var piece time.Time
 	result, err := agentloop.Run(ctx, agentloop.Request{
-		Model:   m.Model,
-		System:  p.system,
-		History: history,
-		Input:   input,
+		Model:       m.Model,
+		System:      p.system,
+		History:     history,
+		Input:       input,
 		CacheSystem: true,
-		Session: p.session(),
-		Bounds:  agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
-		Final:   schema,
+		Session:     p.session(),
+		Bounds:      agentloop.Bounds{Time: left, Calls: 1, OutputTokens: output},
+		Final:       schema,
 		OnPartial: func(_ int, snapshot json.RawMessage) error {
 			if piece.IsZero() {
 				piece = clk.Now()

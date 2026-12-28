@@ -522,9 +522,9 @@ func (p *lanePublisher) tookOn(topic string, event int64) bool {
 }
 
 const (
-	answersStored = ""
+	answersStored      = ""
 	answersModeRefused = "mode refused"
-	answersOutage = "outage"
+	answersOutage      = "outage"
 )
 
 const standInLastSeen = 1762000000000
@@ -537,9 +537,9 @@ type standInListener struct {
 	answers     map[string]string
 	holders     map[string]string
 	roleOutages map[string]bool
-	held      map[string]chan struct{}
-	sends     []standInSend
-	envelopes int
+	held        map[string]chan struct{}
+	sends       []standInSend
+	envelopes   int
 }
 
 type standInSend struct {
@@ -554,7 +554,7 @@ const (
 	sendModeRefused = "refused"
 	sendOutage      = "outage"
 	sendKeptPrefix  = "kept for "
-	sendHeld = "held"
+	sendHeld        = "held"
 )
 
 func (s standInSend) String() string {

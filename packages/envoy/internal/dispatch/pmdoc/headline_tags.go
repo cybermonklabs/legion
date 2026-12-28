@@ -154,7 +154,7 @@ func headlineSourceOffset(tags []headlineTag, at int, late bool) int {
 }
 
 type headlineTagReader struct {
-	source string
+	source      string
 	uncommented int
 }
 

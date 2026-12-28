@@ -16,8 +16,8 @@ type kind struct {
 	expression string
 	literal    string
 	assertion  string
-	holds func(row, cell string, versions []int) string
-	covers []*kind
+	holds      func(row, cell string, versions []int) string
+	covers     []*kind
 }
 
 var transactionTime = kind{

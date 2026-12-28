@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/filetext"
 )
 
-
 // WriteFileText writes the text test's result for version $2 of file $1: state $3, text or
 // not_text, and the file text $4 in state text, null otherwise (FileTextColumns). It writes only a
 // row that still owes that version, so a result read from an older version's bytes, written after

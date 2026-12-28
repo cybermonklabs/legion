@@ -40,9 +40,9 @@ const OtherMethod = "other"
 // makes its series under mu and stores a new snapshot that holds it.
 type Observer struct {
 	histogram *metrics.Histogram
-	methods atomic.Pointer[map[string]bool]
-	series atomic.Pointer[map[seriesKey]*metrics.HistogramSeries]
-	mu sync.Mutex
+	methods   atomic.Pointer[map[string]bool]
+	series    atomic.Pointer[map[seriesKey]*metrics.HistogramSeries]
+	mu        sync.Mutex
 }
 
 type seriesKey struct{ method, route, code string }

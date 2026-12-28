@@ -96,13 +96,13 @@ type Publisher interface {
 
 // Deps is what an Announcer reads and publishes through.
 type Deps struct {
-	Pool *store.Pool
-	Publisher Publisher
-	Commit string
-	TupleKinds func() []string
-	MembershipWake <-chan struct{}
-	AnnouncedWake  <-chan struct{}
-	Lists BuildLists
+	Pool                     *store.Pool
+	Publisher                Publisher
+	Commit                   string
+	TupleKinds               func() []string
+	MembershipWake           <-chan struct{}
+	AnnouncedWake            <-chan struct{}
+	Lists                    BuildLists
 	Agreed                   func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
 	TestCutoverHoldDirectory string
 }
@@ -110,9 +110,9 @@ type Deps struct {
 // Announcer announces the fleet's build (Run) and remembers the latest announcement's commit
 // (FleetCommit) for /healthz.
 type Announcer struct {
-	deps  Deps
-	fleet atomic.Pointer[string]
-	clock clock.Clock
+	deps    Deps
+	fleet   atomic.Pointer[string]
+	clock   clock.Clock
 	settled bool
 	cutoff  time.Time
 }
@@ -224,10 +224,10 @@ func (a *Announcer) lapseAt(now time.Time, earliest *time.Time) time.Time {
 }
 
 type announced struct {
-	decided bool
+	decided     bool
 	unpublished bool
-	cutoff time.Time
-	lapse time.Time
+	cutoff      time.Time
+	lapse       time.Time
 }
 
 func (a *Announcer) announce(ctx context.Context) (announced, error) {

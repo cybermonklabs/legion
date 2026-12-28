@@ -593,7 +593,6 @@ func reportBytesARow(t *testing.T, ctx context.Context, pool *store.Pool, rows i
 		rows, total, float64(total)/float64(1<<20), total/rows)
 }
 
-
 func seedTupleLog(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	const who = `'{"kind":"system","id":"seed"}'::jsonb`
@@ -895,7 +894,6 @@ func writeInOneTransaction(t *testing.T, ctx context.Context, pool *store.Pool, 
 	}
 }
 
-
 type logReference struct {
 	currentOut        []int64
 	currentIn         []int64
@@ -1182,7 +1180,6 @@ func requireSameOrder(t *testing.T, name string, answered []Tuple, want []int64)
 		t.Errorf("%s answers the log rows %v in that order, and a walk of the whole log answers %v", name, got, want)
 	}
 }
-
 
 var graphTupleReadIndexes = []string{
 	"graph_tuples_current",

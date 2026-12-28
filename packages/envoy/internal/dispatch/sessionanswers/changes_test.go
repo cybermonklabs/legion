@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-
 var settlement = model.Actor{Kind: "system", ID: "document-settlement"}
 
 func afterReadFixture(t *testing.T) *answersFixture {

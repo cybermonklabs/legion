@@ -313,7 +313,7 @@ func TestTheIndependentReadingFollowsEachPlanRuleAsTheComputationDoes(t *testing
 		closed float64
 		write  func(c *planCase)
 		moves  bool
-		bars map[string]float64
+		bars   map[string]float64
 	}{
 		{"no plan reads the default steps", 10, throughEveryStep, false, nil},
 		{"a plan of two tasks reads the default steps", 10, func(c *planCase) {

@@ -36,8 +36,8 @@ const mentionAbandonedError = "the outbox published the comment's own copy inste
 // session, the receipt times out, the handler is cancelled, the session lacks the delivery mode -
 // and a session whose mention failed has no copy but the outbox's.
 type mentionDeliveries struct {
-	sessions mentionOutcomes
-	targets mentionOutcomes
+	sessions     mentionOutcomes
+	targets      mentionOutcomes
 	fallbackKeys map[string]string
 	// settledKeys is keyed like sessions, and holds for each session a mention of which has
 	// settled - one of its attempts sent, or every one of them failed or abandoned - the dedupe
@@ -67,14 +67,14 @@ type mentionDeliveries struct {
 	// be shown beside the mention it stands for (settledMention.beats). Which of the two a
 	// session's key came from is recorded beside this map, the wait a role route's forward
 	// takes turning on it (deliveredMentions).
-	settledKeys map[string]string
-	deliveredMentions map[string]struct{}
+	settledKeys        map[string]string
+	deliveredMentions  map[string]struct{}
 	targetFallbackKeys map[string]string
 	// held holds each destination of the comment a fallback row owns (comment_fallback_copies), so
 	// a row on either form of a session's subject owns that session's copy (recordedSet): the
 	// fallback pass publishes or settles it, and the event's own publish skips it
 	// (destinations.addDestination).
-	held recordedSet
+	held     recordedSet
 	unpinned *unpinnedRoleMentions
 }
 
@@ -186,7 +186,7 @@ func mentionStateOf(sent, resending, sending, abandoned bool) mentionState {
 }
 
 type mentionOutcomes struct {
-	kind mentionKind
+	kind   mentionKind
 	states map[string]mentionState
 }
 
@@ -198,8 +198,8 @@ func (o mentionOutcomes) state(key string) mentionState {
 }
 
 type unpinnedRoleMentions struct {
-	roles   map[string]unpinnedRole
-	holders map[string]mentionState
+	roles              map[string]unpinnedRole
+	holders            map[string]mentionState
 	unnamedLive        bool
 	unnamedResending   bool
 	unnamedWithinBound bool

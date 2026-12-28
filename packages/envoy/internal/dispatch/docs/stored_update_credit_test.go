@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-
 func settleReadCredited(t *testing.T, service *Service, artifactID string, edit func(*pmdoc.Node) *pmdoc.Node) (release func()) {
 	t.Helper()
 	release = holdPeerEdit(t, service, artifactID, &service.beforeObserveUpdate, edit)

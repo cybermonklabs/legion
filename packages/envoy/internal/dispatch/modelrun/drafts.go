@@ -17,13 +17,13 @@ type Drafts struct {
 	clock clock.Clock
 	write func(ctx context.Context, draft json.RawMessage, first bool) error
 
-	mu sync.Mutex
-	held json.RawMessage
-	last time.Time
+	mu       sync.Mutex
+	held     json.RawMessage
+	last     time.Time
 	trailing clock.Timer
 	armed    int
-	shown bool
-	failed error
+	shown    bool
+	failed   error
 }
 
 // NewDrafts is a Drafts that writes through write each period of every on c. write is told first

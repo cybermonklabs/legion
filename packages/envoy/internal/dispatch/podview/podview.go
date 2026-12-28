@@ -41,12 +41,12 @@ const (
 	TurnsLookback = 7 * 24 * time.Hour
 
 	restartWindow = "15m"
-	endWindow = "1h"
-	rateWindow = "5m"
+	endWindow     = "1h"
+	rateWindow    = "5m"
 
 	seriesTimeout   = 30 * time.Second
 	bigQueryTimeout = 15 * time.Minute
-	askedFor = 24 * time.Hour
+	askedFor        = 24 * time.Hour
 )
 
 var tableName = regexp.MustCompile(`^[a-z][a-z0-9-]{4,61}[a-z0-9]\.[A-Za-z0-9_]+\.[A-Za-z0-9_$-]+$`)
@@ -67,14 +67,14 @@ var ErrNoLocations = errors.New("the pod view names no cluster and namespace to 
 
 // Config is what the server reads pods with. A zero Project reads none.
 type Config struct {
-	Project string
-	Locations []Location
+	Project      string
+	Locations    []Location
 	PersonDomain string
-	Evictions []string
-	OOMKills string
-	DiskVolume string
-	SpendTable string
-	CallsTable string
+	Evictions    []string
+	OOMKills     string
+	DiskVolume   string
+	SpendTable   string
+	CallsTable   string
 
 	MonitoringAPI string
 	BigQueryAPI   string
@@ -160,20 +160,20 @@ type Session struct {
 // Reading is what the view shows of one session's pod. A nil figure is one its source did not
 // give; a zero read time is a source not read yet, or not configured.
 type Reading struct {
-	SessionID string
-	Pod       string
+	SessionID                   string
+	Pod                         string
 	Project, Cluster, Namespace string
 	State                       State
 	Restarts                    *int64
 	CPUCores, CPULimitCores     *float64
 	MemoryBytes, MemoryLimit    *float64
 	DiskBytes, DiskLimit        *float64
-	MeasuredAt time.Time
-	LastTurnAt  *time.Time
-	TurnsReadAt time.Time
-	SpendUSD    *float64
-	SpendReadAt time.Time
-	LogsURL string
+	MeasuredAt                  time.Time
+	LastTurnAt                  *time.Time
+	TurnsReadAt                 time.Time
+	SpendUSD                    *float64
+	SpendReadAt                 time.Time
+	LogsURL                     string
 }
 
 // Reader reads pods for the view. Its zero value is not usable; New makes one.

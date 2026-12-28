@@ -35,24 +35,24 @@ import (
 // that cannot count its one ask within the bounds leaves it marked and goes on with the marked asks
 // after it (recountAfter), so an ask that cannot be counted within the bounds holds back no other.
 type KeptCounts struct {
-	Pool *store.Pool
-	Clock clock.Clock
+	Pool         *store.Pool
+	Clock        clock.Clock
 	BeforeCommit func(asks []string)
 
-	manifest  string
-	fill      []string
-	fillAfter time.Time
-	warned    bool
-	unstored bool
-	singleCount bool
+	manifest     string
+	fill         []string
+	fillAfter    time.Time
+	warned       bool
+	unstored     bool
+	singleCount  bool
 	recountAfter string
 }
 
 const (
-	keptCountBatch = 10
-	keptCountFillList = 1000
-	keptCountRoll = 10 * time.Minute
-	keptCountRetry = 5 * time.Second
+	keptCountBatch            = 10
+	keptCountFillList         = 1000
+	keptCountRoll             = 10 * time.Minute
+	keptCountRetry            = 5 * time.Second
 	keptCountStatementBound   = 3500 * time.Millisecond
 	keptCountTransactionBound = 4500 * time.Millisecond
 )

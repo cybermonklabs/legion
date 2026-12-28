@@ -64,20 +64,20 @@ import (
 // earlier events and in that pass's own time, so the owner's later events can reach the holder
 // before it (planChains, publishFallbackCopies, copyHolder).
 type destination struct {
-	subject       string
-	label         string
-	id            string
-	role          string
-	dedupeKey     string
-	mentionKeys   map[string]string
-	settledKeys   map[string]string
-	mentionStates mentionHolds
-	liveMention   bool
-	waiting       bool
-	heldAsARow    bool
-	forward       *roleForward
-	intent       *model.DeliveryIntent
-	intentHolder string
+	subject           string
+	label             string
+	id                string
+	role              string
+	dedupeKey         string
+	mentionKeys       map[string]string
+	settledKeys       map[string]string
+	mentionStates     mentionHolds
+	liveMention       bool
+	waiting           bool
+	heldAsARow        bool
+	forward           *roleForward
+	intent            *model.DeliveryIntent
+	intentHolder      string
 	postIntentComment string
 	postIntentTargets []string
 	// followsThread is whether this copy of a comment event goes to a session because it follows
@@ -150,10 +150,10 @@ type batchEvent struct {
 	resolveLost    bool
 	mentionPending bool
 	directRefusals map[string]struct{}
-	incomplete bool
-	sends      []*chainSend
-	held    []blocker
-	outcome outcome
+	incomplete     bool
+	sends          []*chainSend
+	held           []blocker
+	outcome        outcome
 }
 
 func (e *batchEvent) skippedSubject(subject string) bool {
@@ -217,11 +217,11 @@ type chainSend struct {
 	state              sendState
 	err                error
 	fenced, connection bool
-	heldBy *batchEvent
-	after *chainSend
-	standIn *contracts.Envelope
-	intentDecided bool
-	intentKey     string
+	heldBy             *batchEvent
+	after              *chainSend
+	standIn            *contracts.Envelope
+	intentDecided      bool
+	intentKey          string
 	// turn is the turn an intent's send was launched with (model.SendTurn), nil for every other
 	// send: its relay sends only once the intent before it on the chain handed its turn on.
 	// launchedAhead is that the send was launched before it was the chain's next (sendChains,

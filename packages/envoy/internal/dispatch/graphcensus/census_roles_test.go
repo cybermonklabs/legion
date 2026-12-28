@@ -445,7 +445,7 @@ func TestTheRoleCensusReadsEveryRoleTheLogEverAddressed(t *testing.T) {
 		agentRouted = "census-agent-route"
 		answered    = "census-answer-named"
 		editAdded   = "census-edit-added"
-		reader = "ses_census_mention_reader"
+		reader      = "ses_census_mention_reader"
 	)
 	ctx := context.Background()
 	rig := newRoleCensusRig(t)

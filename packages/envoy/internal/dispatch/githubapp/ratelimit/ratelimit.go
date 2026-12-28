@@ -48,7 +48,7 @@ type Cause = githubrate.Cause
 
 // Store reads and writes github_rate_limits on a pool.
 type Store struct {
-	pool *store.Pool
+	pool  *store.Pool
 	setBy string
 }
 
@@ -73,9 +73,9 @@ func New(pool *store.Pool, options ...Option) *Store {
 // writer of the hold names it from the scope it wrote (githubapp.Client's heldScope, the redelivery
 // sweep's own App).
 type Held struct {
-	Key string
-	Kind githubrate.ScopeKind
-	ID   string
+	Key       string
+	Kind      githubrate.ScopeKind
+	ID        string
 	Stops     githubrate.Stops
 	StopsName string
 }
@@ -122,7 +122,7 @@ func (s *Store) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bo
 type Limit struct {
 	Scope string
 	Until time.Time
-	Wait time.Duration
+	Wait  time.Duration
 	// Strikes counts the limits Strike recorded with no Clear and no StrikeReset of quiet in
 	// between: the run the doubling wait is taken from.
 	Strikes   int
@@ -130,7 +130,7 @@ type Limit struct {
 	StartedAt time.Time
 	RESTOnly  bool
 	updatedAt time.Time
-	revision int64
+	revision  int64
 }
 
 const columns = `scope, until, extract(epoch from until - now()), strikes, coalesce(cause, ''), started_at, updated_at, coalesce(revision, 0), ` + restOnly

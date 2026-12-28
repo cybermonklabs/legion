@@ -67,12 +67,12 @@ func (w Window) String() string {
 // a bar of its own" (dispatch://INFRA-5577's spec, R2), which no column of the hours by phase
 // tells apart, since they share the one `step` column.
 type Facts struct {
-	PhaseHours map[string]float64
-	WorkHours float64
+	PhaseHours   map[string]float64
+	WorkHours    float64
 	ReviewRounds int
-	Root bool
-	Tree string
-	StepBars map[string]float64
+	Root         bool
+	Tree         string
+	StepBars     map[string]float64
 }
 
 // ZeroHours is whether the issue's hours are all zero: no work time and no phase holding any of

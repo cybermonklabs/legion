@@ -1,6 +1,5 @@
 package legion
 
-
 import (
 	"encoding/json"
 	"fmt"

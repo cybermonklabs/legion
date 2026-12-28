@@ -13,9 +13,9 @@ import (
 const (
 	// OutcomeReach is how far back a process's first step reads a repository's queue reads: a
 	// head that ended before it, while no process's bot read the queue, gets no outcome.
-	OutcomeReach = 24 * time.Hour
+	OutcomeReach      = 24 * time.Hour
 	queueReadsPerStep = 500
-	endsPerStep = 20
+	endsPerStep       = 20
 )
 
 type outcomeState struct {

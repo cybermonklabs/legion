@@ -110,7 +110,7 @@ type phaseSpan struct {
 }
 
 type timeline struct {
-	spans []phaseSpan
+	spans         []phaseSpan
 	firstObserved int
 }
 

@@ -33,7 +33,7 @@ type HubRule struct {
 	Marks   []HubBuildMark
 	Refused []string
 	General bool
-	Hold []Service
+	Hold    []Service
 }
 
 // A Service is one of the services that serve on the hub only behind its check.

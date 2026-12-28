@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-
 var defaultSteps = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 
 func defaultPlan(id, issue string, generation int64) PlanWrite {

@@ -7,7 +7,6 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
-
 const (
 	legionTitlePrefix     = "Legion "
 	legionTitleSeparator  = " · "
@@ -17,9 +16,9 @@ const (
 // SessionTitle is what a session's title says the session is: a role working one issue, one of
 // Legion's six or a role the issue's plan defines, or a project's controller.
 type SessionTitle struct {
-	Role string
-	Issue string
-	Project string
+	Role       string
+	Issue      string
+	Project    string
 	Controller bool
 }
 

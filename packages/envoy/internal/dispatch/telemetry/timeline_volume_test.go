@@ -408,8 +408,8 @@ const (
 	volumeP1ZNComments     = (volumeRootIssues + volumeZNCommentIssues) * volumeCommentsPerIssue
 	volumeTLComments       = volumeTLCommentIssues * volumeCommentsPerIssue
 	volumeChangedIssues    = 2001
-	volumeProjectEvents = 16_384
-	volumeDispatchRows  = volumeRootIssues + volumeP1ZNComments + volumeTLComments + volumeLongIssueEvents + volumeProjectEvents
+	volumeProjectEvents    = 16_384
+	volumeDispatchRows     = volumeRootIssues + volumeP1ZNComments + volumeTLComments + volumeLongIssueEvents + volumeProjectEvents
 )
 
 var timelineProjectNoise = fmt.Sprintf(`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)

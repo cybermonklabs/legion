@@ -654,12 +654,12 @@ func TestEvaluatorPostOrderHoldsNothingBackForARepositoryInItsBackoff(t *testing
 		first, second = "POST failure o/r #1", "POST success o/q #1"
 	)
 	for _, row := range []struct {
-		name string
-		refused bool
-		mintRefused bool
-		placesLeft  int
-		siblingFirst bool
-		fault string
+		name                   string
+		refused                bool
+		mintRefused            bool
+		placesLeft             int
+		siblingFirst           bool
+		fault                  string
 		unminted, later, after []string
 	}{
 		{name: "the held repository", refused: true, later: []string{second}, after: []string{first}},
@@ -806,8 +806,8 @@ func TestEvaluatorPostOrderTriesAFailingMintOncePerBackoff(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
-		name string
-		complete bool
+		name       string
+		complete   bool
 		unreadable bool
 	}{
 		{name: "a repository whose input is new"},
@@ -1414,7 +1414,7 @@ func TestEvaluatorPostOrderHoldsAMintForTheWaitGitHubNames(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
-		name string
+		name   string
 		refuse func(h *mergewindowtest.Harness)
 		wait   time.Duration
 	}{

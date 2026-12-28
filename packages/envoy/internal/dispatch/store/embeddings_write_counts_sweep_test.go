@@ -10,7 +10,6 @@ import (
 	"time"
 )
 
-
 type writeCountRow struct {
 	at    time.Time
 	class string

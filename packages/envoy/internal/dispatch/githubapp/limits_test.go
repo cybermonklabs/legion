@@ -35,9 +35,9 @@ type limitGitHub struct {
 	limitPath      string
 	limitAnswer    func(http.ResponseWriter)
 	requests       []string
-	mintsAwaited int
-	mintsArrived chan struct{}
-	graphQL *graphQLAnswer
+	mintsAwaited   int
+	mintsArrived   chan struct{}
+	graphQL        *graphQLAnswer
 }
 
 type graphQLAnswer struct {
@@ -216,7 +216,7 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 		name      string
 		answer    graphQLAnswer
 		secondary bool
-		unnamed bool
+		unnamed   bool
 	}{{
 		name:   "the budget spent, at 200",
 		answer: graphQLAnswer{status: http.StatusOK, header: map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, body: primary},
@@ -324,8 +324,8 @@ func TestAGraphQLLimitHoldsTheInstallationScopeOfTheTokenThatMetIt(t *testing.T)
 	answered := graphQLAnswer{status: http.StatusOK, body: `{"data":{"viewer":{"login":"dispatch"}}}`}
 	const query = "query { viewer { login } }"
 	for _, row := range []struct {
-		name string
-		minted bool
+		name      string
+		minted    bool
 		scope     string
 		heldOther bool
 	}{
@@ -438,12 +438,12 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 		}
 	}
 	cases := []struct {
-		name string
+		name    string
 		prepare func(t *testing.T, limits *ratelimit.Store, fake *limitGitHub)
 		request func(ctx context.Context, client *Client, token string) error
-		sent  bool
-		cause func(fake *limitGitHub, err error) string
-		absent []string
+		sent    bool
+		cause   func(fake *limitGitHub, err error) string
+		absent  []string
 	}{{
 		name: "a REST request a recorded limit holds",
 		prepare: func(t *testing.T, limits *ratelimit.Store, _ *limitGitHub) {
@@ -564,10 +564,10 @@ func TestALimitNotedAt200NeverCarriesTheQuerysData(t *testing.T) {
 	const marker = "a-private-repositorys-own-data-4324"
 	const target = "https://api.github.com/graphql"
 	rows := []struct {
-		name   string
-		status int
-		header http.Header
-		body   string
+		name    string
+		status  int
+		header  http.Header
+		body    string
 		wording string
 	}{{
 		name:    "the last point spent, with the query's data",
@@ -749,9 +749,9 @@ func TestAnInstallationsLimitMetByOneProcessHoldsTheOthersReads(t *testing.T) {
 		fmt.Fprint(w, `{"message":"API rate limit exceeded"}`)
 	}
 	for _, row := range []struct {
-		name string
-		meet func(t *testing.T, fake *limitGitHub, database *store.Store, a *Client, tokenA string)
-		queries bool
+		name      string
+		meet      func(t *testing.T, fake *limitGitHub, database *store.Store, a *Client, tokenA string)
+		queries   bool
 		queryWait time.Duration
 	}{{
 		name: "a primary limit on a REST read",
@@ -1181,7 +1181,7 @@ func TestASecondaryLimitHoldsEveryReadersQueries(t *testing.T) {
 	for _, row := range []struct {
 		name   string
 		answer graphQLAnswer
-		wait time.Duration
+		wait   time.Duration
 	}{
 		{"with a retry-after", graphQLAnswer{status: http.StatusOK, header: map[string]string{"Retry-After": stagedRetryAfter}, body: wording}, time.Hour},
 		{"worded alone", graphQLAnswer{status: http.StatusForbidden, body: wording}, time.Minute},

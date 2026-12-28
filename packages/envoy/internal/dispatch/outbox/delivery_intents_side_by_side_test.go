@@ -123,8 +123,8 @@ func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
 	t.Parallel()
 	const session, role = "s-stop", "r-stop"
 	for _, row := range []struct {
-		name string
-		post func(t *testing.T, rig *relayRig, number int) string
+		name     string
+		post     func(t *testing.T, rig *relayRig, number int) string
 		recorded func(t *testing.T, rig *relayRig, intent model.DeliveryIntent) string
 	}{
 		{

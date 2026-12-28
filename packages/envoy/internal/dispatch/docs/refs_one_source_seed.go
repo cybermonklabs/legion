@@ -44,9 +44,9 @@ const (
 // takes it up where the last committed batch left it.
 // kept for one release: one-source-ref-repair
 type oneSourceSeeder struct {
-	size int
-	done bool
-	held func(refs.OneSourceSeedBatch) time.Duration
+	size   int
+	done   bool
+	held   func(refs.OneSourceSeedBatch) time.Duration
 	seeded int64
 }
 

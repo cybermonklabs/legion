@@ -364,9 +364,9 @@ func (p *lockingPublisher) Connected() bool {
 func TestAPassThatFindsTheAnnounceLockHeldRetries(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
+		name      string
 		atPublish bool
-		booted []string
+		booted    []string
 	}{
 		{name: "through the announce"},
 		{name: "through the publish", atPublish: true, booted: []string{c1}},

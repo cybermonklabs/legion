@@ -84,8 +84,8 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			event := model.Event{
 				ID: eventID, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: map[string]any{
-					"id":       comment,
-					"mentions": []any{map[string]any{"target": row.target, "delivery": "steer", "session_id": nil}},
+					"id":               comment,
+					"mentions":         []any{map[string]any{"target": row.target, "delivery": "steer", "session_id": nil}},
 					"suppress_route":   row.target == roleTarget,
 					"suppressed_route": roleTarget,
 				},

@@ -139,11 +139,11 @@ func TestEvaluatorPostsARevokingHoldBeforeItsRepositorysFreeingChanges(t *testin
 	t.Parallel()
 	requireDatabaseInCI(t)
 	for _, row := range []struct {
-		name string
-		pFile string
+		name                   string
+		pFile                  string
 		queueCap               int
 		unanswered, lostAnswer bool
-		hold string
+		hold                   string
 	}{
 		{name: "held_by_the_pull_request_it_frees", pFile: "s.txt", hold: "Held by #2"},
 		{name: "waiting_for_the_queue_cap_place_it_takes", pFile: "p.txt", queueCap: 1, hold: "Waiting for the queue cap: "},

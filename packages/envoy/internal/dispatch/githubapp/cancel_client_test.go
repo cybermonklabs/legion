@@ -267,16 +267,16 @@ func TestCancelTokensAreRepositoryScoped(t *testing.T) {
 		return func(answer map[string]any) { answer[field] = value }
 	}
 	for _, row := range []struct {
-		name   string
-		grant  map[string]string
-		answer func(map[string]any)
-		list   string
-		call   func(context.Context, *CancelClient) error
+		name    string
+		grant   map[string]string
+		answer  func(map[string]any)
+		list    string
+		call    func(context.Context, *CancelClient) error
 		token   string
 		refusal error
-		minted string
-		bodies []string
-		sent   []string
+		minted  string
+		bodies  []string
+		sent    []string
 	}{
 		{name: "the read token names the repository and asks for Actions and Contents read", call: readToken,
 			token: "ghs_88_read_1", bodies: []string{readBody}, sent: []string{lookup, mint}},

@@ -35,12 +35,12 @@ type StoredKind struct{ From, Kind string }
 // external test (imported_drives_test.go), which drives the sites of the API and the document
 // service.
 type StoreDrive struct {
-	Name string
-	Sites []string
+	Name     string
+	Sites    []string
 	Database *store.Store
-	Ready func(*testing.T)
-	Drive func(*testing.T)
-	Counts map[StoredKind][]string
+	Ready    func(*testing.T)
+	Drive    func(*testing.T)
+	Counts   map[StoredKind][]string
 }
 
 // ImportedDrives builds the drives this package's external test package runs on one rig: the

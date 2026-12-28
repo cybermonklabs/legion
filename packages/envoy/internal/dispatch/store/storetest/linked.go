@@ -48,7 +48,7 @@ func LinkedStore(t testing.TB, database *store.Store, tracer pgx.QueryTracer) (*
 // comes is not held. Restore lets each waiting read and write go on, so a caller still waiting at a
 // freeze returns once the database answers it.
 type Link struct {
-	mu sync.Mutex
+	mu     sync.Mutex
 	frozen chan struct{}
 }
 
@@ -118,15 +118,15 @@ func (l *Link) frozenUntil() chan struct{} {
 
 type linkedConn struct {
 	net.Conn
-	link *Link
+	link    *Link
 	network string
 	closed  chan struct{}
 	closing sync.Once
 
-	mu sync.Mutex
+	mu          sync.Mutex
 	read, write time.Time
-	moved chan struct{}
-	held chan struct{}
+	moved       chan struct{}
+	held        chan struct{}
 }
 
 func (c *linkedConn) Read(p []byte) (int, error) {

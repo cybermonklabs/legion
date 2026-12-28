@@ -343,9 +343,9 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 		return parse(":::plan_task{#t2 needs=\"" + ref + "\"}\nDo it.\n:::\n")
 	}
 	for _, test := range []struct {
-		name  string
-		tree  *Node
-		prior *Node
+		name    string
+		tree    *Node
+		prior   *Node
 		refusal []string
 	}{
 		{name: "a requirement", tree: claim(requirement)},

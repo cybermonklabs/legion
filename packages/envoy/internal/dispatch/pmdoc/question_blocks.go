@@ -106,8 +106,8 @@ type blockScan struct {
 	unclosedFrontMatter               bool
 	blocks                            []QuestionBlock
 	seen                              map[string]struct{}
-	readAnswers bool
-	answers     []AnswerSpan
+	readAnswers                       bool
+	answers                           []AnswerSpan
 }
 
 type scanKind uint8

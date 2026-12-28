@@ -15,33 +15,33 @@ import (
 // by (comment, target, attempt), message_deliveries by (message, attempt) - and its post, target
 // and attempt are that row's.
 type DeliveryIntent struct {
-	ID string
-	PostKind string
-	PostID   string
-	Target  string
-	Attempt int
-	EventID    *int64
-	EventOwner string
-	EventSeq   int64
-	Addressee string
-	Reason string
+	ID            string
+	PostKind      string
+	PostID        string
+	Target        string
+	Attempt       int
+	EventID       *int64
+	EventOwner    string
+	EventSeq      int64
+	Addressee     string
+	Reason        string
 	Delivery      string
 	ConnectedOnly bool
-	DedupeID string
-	State string
+	DedupeID      string
+	State         string
 	AttemptCount  int
 	NextAttemptAt *time.Time
-	ClaimedAt *time.Time
+	ClaimedAt     *time.Time
 	// FirstTriedAt is when the relay first tried the intent, written by the try that finds it
 	// null and never again, and nil while no try has run. The listener take-over window is
 	// counted from it (dispatch://INFRA-7343, plan v9's outcome table: "counted from the intent's
 	// first try"), which an intent held behind an earlier event of its owner reaches long after
 	// its creation.
 	FirstTriedAt *time.Time
-	LastError *string
-	CreatedAt time.Time
-	SettledAt *time.Time
-	PastBound bool
+	LastError    *string
+	CreatedAt    time.Time
+	SettledAt    *time.Time
+	PastBound    bool
 }
 
 // GivesUp reports whether the intent had reached its bound when the outbox read it.

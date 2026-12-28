@@ -183,7 +183,7 @@ func newRig(t *testing.T) *rig {
 		EnvoyAccountTokenFile: accountToken,
 		Docs:                  documents,
 		Events:                broker,
-		Clock: clocktest.Held(),
+		Clock:                 clocktest.Held(),
 		// A take-over's backoff is a timer on that clock, so a send that waited one would wait for
 		// good: a window shorter than the first backoff (250 ms) starts no retry, and a send that
 		// fails in a way a later try could outlast settles at once, so the test fails on its row
@@ -494,18 +494,18 @@ func (r *rig) mentionedSubjects(t *testing.T, commentID string) []string {
 func agent(session string) string { return "session:" + session }
 
 type history struct {
-	from time.Time
+	from                                         time.Time
 	threadIssue, root, sessionReply, personReply string
-	mention string
-	askReply string
-	routedIssue, routed string
-	releasedIssue, released string
-	document, documentComment string
-	unpublished string
-	heardReply string
-	roleMention string
-	claimantMention string
-	keptMention string
+	mention                                      string
+	askReply                                     string
+	routedIssue, routed                          string
+	releasedIssue, released                      string
+	document, documentComment                    string
+	unpublished                                  string
+	heardReply                                   string
+	roleMention                                  string
+	claimantMention                              string
+	keptMention                                  string
 }
 
 func seedHistory(t *testing.T) (*rig, history) {

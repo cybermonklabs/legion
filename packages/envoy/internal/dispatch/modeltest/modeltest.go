@@ -38,34 +38,34 @@ const pieceRunes = 20
 
 // Reply is what the stand-in answers one request with.
 type Reply struct {
-	Text string
-	Status int
-	Delay time.Duration
-	Hold <-chan struct{}
+	Text          string
+	Status        int
+	Delay         time.Duration
+	Hold          <-chan struct{}
 	CutBeforeStop bool
-	ChunkDelay time.Duration
+	ChunkDelay    time.Duration
 }
 
 // Rule answers the requests it matches with its Reply. A request is matched by the first rule,
 // in the order they were scripted, whose fields that are set all hold.
 type Rule struct {
-	Model string
+	Model    string
 	Contains string
-	Match func(Request) bool
-	Once  bool
-	Reply Reply
+	Match    func(Request) bool
+	Once     bool
+	Reply    Reply
 }
 
 // Request is one request the stand-in got.
 type Request struct {
 	Protocol string
 	Path     string
-	Query  string
-	Header http.Header
-	Model string
-	Text string
-	Stream bool
-	Body   []byte
+	Query    string
+	Header   http.Header
+	Model    string
+	Text     string
+	Stream   bool
+	Body     []byte
 }
 
 // Model is one stand-in model, serving from its rules until the test ends.

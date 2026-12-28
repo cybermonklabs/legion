@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-
 type mark struct {
 	at    time.Time
 	value string
@@ -49,10 +48,10 @@ type issue struct {
 	handoffs       []handoff
 
 	statusMarks []mark
-	observed map[string][]mark
-	askTurns []span
-	plans []plan
-	runs []stepRun
+	observed    map[string][]mark
+	askTurns    []span
+	plans       []plan
+	runs        []stepRun
 
 	tree     string
 	reported bool
@@ -73,8 +72,8 @@ type population struct {
 	scope  Scope
 	window Window
 	issues map[string]*issue
-	keys []string
-	asks []askTurn
+	keys   []string
+	asks   []askTurn
 }
 
 type txBeginner interface {

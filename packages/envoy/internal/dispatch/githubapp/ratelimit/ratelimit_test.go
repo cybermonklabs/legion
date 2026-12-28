@@ -364,9 +364,9 @@ func TestSharedWaitLeavesOutOnlyTheRESTPrimaryPartOfAHold(t *testing.T) {
 		ratelimittest.HoldLimits(t, database, 3*time.Hour)
 	}
 	for _, row := range []struct {
-		name   string
-		writes []write
-		wait, shared time.Duration
+		name                   string
+		writes                 []write
+		wait, shared           time.Duration
 		exactWait, exactShared bool
 	}{
 		{name: "a REST primary limit", writes: []write{primary}, wait: time.Hour, exactWait: true},

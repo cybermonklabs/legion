@@ -8,7 +8,6 @@ import (
 	"strings"
 )
 
-
 // Facts is what Dispatch stores from GitHub's events, read for the proxy (githubfacts.Store).
 // Each method answers false where the store holds no answer it can stand behind, and the proxy
 // then reads GitHub.

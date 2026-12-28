@@ -624,7 +624,7 @@ func requireTakenOverAfterCut(t *testing.T, recorder *logtest.Recorder, cut, wor
 
 type probeClock struct {
 	clock.Clock
-	fake *clocktest.Fake
+	fake   *clocktest.Fake
 	holder atomic.Pointer[Outbox]
 
 	mu          sync.Mutex

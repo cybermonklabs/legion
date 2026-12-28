@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/testgo"
 )
 
-
 const (
 	countedRowEnv   = "SPECFORM_COUNTED_ROW"
 	countedSizeEnv  = "SPECFORM_COUNTED_SIZE"

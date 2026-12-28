@@ -78,10 +78,10 @@ type Config struct {
 	ProxyURL string
 	// CAFile is DISPATCH_BROKER_CA_FILE: the airlock authority's certificate, which the proxy's
 	// certificate for each GitHub host chains to.
-	CAFile string
+	CAFile            string
 	IAMCredentialsURL string
-	HTTP *http.Client
-	Log *slog.Logger
+	HTTP              *http.Client
+	Log               *slog.Logger
 }
 
 // Client holds Dispatch's session at the broker and the grants released on it.

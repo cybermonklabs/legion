@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-
 var alice = model.Actor{Kind: "user", ID: "alice", Act: &model.ActorAct{Session: "alice-agent"}, Proven: true}
 
 var bob = model.Actor{Kind: "user", ID: "bob", Proven: true}

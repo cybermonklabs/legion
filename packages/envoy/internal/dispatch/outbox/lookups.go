@@ -118,8 +118,8 @@ type lookups struct {
 	mentions     map[string]mentionDeliveries
 	leaves       map[string][]string
 	eventIntents map[int64][]eventIntent
-	editOnly map[string]struct{}
-	failed   map[string]error
+	editOnly     map[string]struct{}
+	failed       map[string]error
 }
 
 func (l *lookups) followers(askID string) ([]string, error) {

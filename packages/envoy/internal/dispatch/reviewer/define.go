@@ -19,7 +19,7 @@ type Definition struct {
 // Defined is what one Define answered.
 type Defined struct {
 	Definitions []Definition
-	Calls []Call
+	Calls       []Call
 }
 
 type defineReply struct {

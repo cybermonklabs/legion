@@ -52,9 +52,9 @@ func TestTheAccessLineCountsTheRequestsGitHubCalls(t *testing.T) {
 		limit = 1 << 20
 	)
 	for _, row := range []struct {
-		name  string
-		serve func(t *testing.T, ctx context.Context, app *githubapp.Client, link *githuboauth.Client)
-		options []githubapp.Option
+		name     string
+		serve    func(t *testing.T, ctx context.Context, app *githubapp.Client, link *githuboauth.Client)
+		options  []githubapp.Option
 		calls    int
 		received []string
 	}{

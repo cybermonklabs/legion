@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-
 // EmbeddingsWriteCountsTriggersLockTimeout bounds every lock wait of an attempt: every write of
 // embeddings queues behind its request while it waits, so it waits no longer than the migrations
 // that lock a written table for a moment do (they set `lock_timeout` to 500 ms for their own

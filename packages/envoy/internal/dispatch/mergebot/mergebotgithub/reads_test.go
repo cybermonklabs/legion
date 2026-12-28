@@ -91,10 +91,10 @@ var failedRuns = map[int64][]fixtureJob{
 }
 
 type fakeGitHub struct {
-	t       *testing.T
-	base    string
-	zipped  []byte
-	earlier []byte
+	t        *testing.T
+	base     string
+	zipped   []byte
+	earlier  []byte
 	readable []byte
 	files8   int
 	pageSize string

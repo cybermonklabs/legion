@@ -2,7 +2,6 @@ package store
 
 import "testing"
 
-
 // The helpers this package's own tests migrate a database with.
 var (
 	OpenEmptyTestStore           = openEmptyTestStore

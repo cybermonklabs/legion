@@ -45,13 +45,13 @@ const (
 // blocks of a document, whose node and placement the block terms count already, so each of their
 // terms counts only the tuples it states beyond a block's.
 type StoreKind struct {
-	Name, MovedBy, Driver string
-	Nodes, Tuples         int
-	Writes int64
+	Name, MovedBy, Driver                     string
+	Nodes, Tuples                             int
+	Writes                                    int64
 	RowsADay, TuplesADay, NodeRowsADay, Share float64
-	Replayed, Unreadable int64
-	Assumed int64
-	count string
+	Replayed, Unreadable                      int64
+	Assumed                                   int64
+	count                                     string
 }
 
 const movedParents = "block_parent_moved"

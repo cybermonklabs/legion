@@ -33,10 +33,10 @@ const passTimeout = 30 * time.Second
 // does not yet grant it, and not a failure: the Writer logs it once and runs on. A Dispatch that
 // connects as a static user runs no Writer (cmd/dispatch, startPrivateProjects).
 type Writer struct {
-	Bucket *envoybus.PrivateProjects
-	DB store.Queryer
-	Wake <-chan struct{}
-	Logger *slog.Logger
+	Bucket   *envoybus.PrivateProjects
+	DB       store.Queryer
+	Wake     <-chan struct{}
+	Logger   *slog.Logger
 	Interval time.Duration
 
 	state outcome

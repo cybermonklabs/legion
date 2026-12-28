@@ -218,11 +218,11 @@ const oneSourceSeedLeftQuery = `select exists (select 1 from refs_one_source_see
 
 // OneSourceSeedBatch is what one batch of the one source seed did (SeedOneSourceBatch).
 type OneSourceSeedBatch struct {
-	Kind string
+	Kind             string
 	Read, Candidates int
 	Owed             int64
-	NewKind, Done bool
-	Held time.Duration
+	NewKind, Done    bool
+	Held             time.Duration
 }
 
 // SeedOneSourceBatch runs one batch of the one source seed in a transaction of its own and commits

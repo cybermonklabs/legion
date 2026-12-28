@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-
 func signal(wake chan struct{}) {
 	select {
 	case wake <- struct{}{}:

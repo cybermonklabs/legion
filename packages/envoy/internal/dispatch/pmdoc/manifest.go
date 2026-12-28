@@ -62,23 +62,23 @@ func (e Element) Versions() (BlockElementVersions, bool) {
 }
 
 type compiledManifest struct {
-	schema       BlockSchema
-	types        map[string]BlockTypeSchema
-	waitingTypes map[string]bool
-	waitingOrder []string
-	nodes        map[string]bool
-	marks        map[string]bool
-	versions     map[Element]BlockElementVersions
-	uncreatable  map[Element]bool
-	creatable    int
-	linkKinds         []string
-	pointerAttributes map[string][]string
+	schema                   BlockSchema
+	types                    map[string]BlockTypeSchema
+	waitingTypes             map[string]bool
+	waitingOrder             []string
+	nodes                    map[string]bool
+	marks                    map[string]bool
+	versions                 map[Element]BlockElementVersions
+	uncreatable              map[Element]bool
+	creatable                int
+	linkKinds                []string
+	pointerAttributes        map[string][]string
 	serverAttributes         map[string][]string
 	markdownServerAttributes map[string][]string
-	admitted map[string]map[string]bool
-	placed   map[string]bool
-	maxSince int
-	json []byte
+	admitted                 map[string]map[string]bool
+	placed                   map[string]bool
+	maxSince                 int
+	json                     []byte
 }
 
 var active atomic.Pointer[compiledManifest]

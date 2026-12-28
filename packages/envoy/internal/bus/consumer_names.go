@@ -1,4 +1,3 @@
-
 package bus
 
 import (

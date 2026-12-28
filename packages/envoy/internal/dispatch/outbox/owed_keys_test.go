@@ -172,7 +172,7 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
+		name        string
 		afterRecord bool
 	}{
 		{name: "the role moves after the record made as of the comment, with no event of the issue", afterRecord: true},

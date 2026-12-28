@@ -28,12 +28,12 @@ const Application = "hubtest listener hub"
 // connection, named Application, comes from the store's pool, and a test can end it and hold its
 // redial (Drop, HoldDial).
 type Hub struct {
-	t   testing.TB
-	hub *pglisten.Hub
+	t    testing.TB
+	hub  *pglisten.Hub
 	pool *store.Pool
 
-	mu sync.Mutex
-	held chan struct{}
+	mu      sync.Mutex
+	held    chan struct{}
 	waiting chan struct{}
 }
 

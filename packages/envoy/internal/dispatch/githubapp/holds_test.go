@@ -215,7 +215,7 @@ func TestEachAnswerIsHeldForTheCauseGitHubNamed(t *testing.T) {
 	reset := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
 	app := githubrate.AppKey("4242")
 	for _, row := range []struct {
-		name string
+		name            string
 		answer          http.HandlerFunc
 		graphQL, minted bool
 		scope, key      string

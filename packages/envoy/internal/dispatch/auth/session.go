@@ -22,7 +22,7 @@ const SessionMaxAgeSeconds = 30 * 24 * 60 * 60
 
 const (
 	sessionCookieName = "dsession"
-	sessionFormat = "2"
+	sessionFormat     = "2"
 )
 
 const fingerprintLabel = "dispatch signing key fingerprint v1"

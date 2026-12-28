@@ -16,7 +16,7 @@ import (
 
 const (
 	adoptionRead = "order by 11"
-	passRead = "from delivery_intents newer"
+	passRead     = "from delivery_intents newer"
 )
 
 // TestAnOrdinaryPassRunsNoAdoptionRead: the adoption is not what an ordinary pass costs. Every

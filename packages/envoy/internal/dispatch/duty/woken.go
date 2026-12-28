@@ -13,24 +13,24 @@ import (
 // WokenLoop is one change-driven background loop: the work a timer loop would redo every period
 // whether or not anything changed, run instead when something says it changed. RunWoken runs it.
 type WokenLoop struct {
-	Lease string
+	Lease  string
 	Leases Leases
 	Logger *slog.Logger
-	Wake <-chan struct{}
+	Wake   <-chan struct{}
 	// MinGap is the least time from the start of one pass to the start of the next, whatever woke
 	// it: wakes that arrive sooner collapse into the one pass at the end of the gap, so a loop under
 	// load runs no more often than once per MinGap - the period of the timer it replaces - and an
 	// idle one not at all. Zero holds no pass back: at most one pass runs and at most one is owed,
 	// and the owed pass starts as soon as the running one ends.
 	MinGap time.Duration
-	Retry time.Duration
-	Clock interface {
+	Retry  time.Duration
+	Clock  interface {
 		Now() time.Time
 		NewTimer(time.Duration) clock.Timer
 	}
 	Waiting func(at time.Time, ok bool)
-	Pass func(context.Context) (next time.Time)
-	Idle func()
+	Pass    func(context.Context) (next time.Time)
+	Idle    func()
 }
 
 // RunWoken runs loop until ctx is cancelled: one pass at once, then a pass on each wake and at each
@@ -130,11 +130,11 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 		c = clock.Real()
 	}
 	var (
-		owed = true
-		due time.Time
+		owed      = true
+		due       time.Time
 		notBefore time.Time
-		timer clock.Timer
-		armed time.Time
+		timer     clock.Timer
+		armed     time.Time
 	)
 	defer func() {
 		if timer != nil {

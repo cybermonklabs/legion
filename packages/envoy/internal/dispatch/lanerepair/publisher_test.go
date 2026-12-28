@@ -25,8 +25,8 @@ import (
 )
 
 const (
-	repairRepo = "octo-org/octo-repo"
-	repairSHA  = "6dcb09b5b57875f334f61aebed695e2e4193db5e"
+	repairRepo    = "octo-org/octo-repo"
+	repairSHA     = "6dcb09b5b57875f334f61aebed695e2e4193db5e"
 	repairSubject = "notifications.github.octo-org.octo-repo.ci.repair"
 )
 

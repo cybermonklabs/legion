@@ -57,7 +57,7 @@ type tableInfo struct {
 	schema, name string
 	sql          string
 	columns      []columnInfo
-	key []int
+	key          []int
 }
 
 type columnInfo struct {

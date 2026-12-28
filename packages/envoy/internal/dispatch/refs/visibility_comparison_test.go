@@ -195,8 +195,8 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 		}
 	}
 	nodes := []struct {
-		name string
-		node graphstore.Node
+		name   string
+		node   graphstore.Node
 		readBy []string
 	}{
 		{"a project node of the author kind", node(authorComparedTestKind, "project", graphstore.VisibilityProject, aliceCookie),
@@ -247,9 +247,9 @@ func TestAKindComparesTheAuthorOrTheCredentialItsEntryStates(t *testing.T) {
 	}
 
 	forms := []struct {
-		name string
+		name       string
 		storeKinds bool
-		read func(t *testing.T, who model.Actor, kind, stored, id string) bool
+		read       func(t *testing.T, who model.Actor, kind, stored, id string) bool
 	}{
 		{"the loader's read (Node)", true, func(t *testing.T, who model.Actor, kind, _, id string) bool {
 			_, found, err := Node(ctx, tx, recordedReader(t, tx, who), kind, id, true)

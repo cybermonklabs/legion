@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	planTaskNeedsVersion = 20261222135742
+	planTaskNeedsVersion       = 20261222135742
 	planTaskWorkspaceMigration = "20261222142100_graph_supertags_plan_task_workspace"
 	planTaskWorkspaceVersion   = 20261222142100
 )
