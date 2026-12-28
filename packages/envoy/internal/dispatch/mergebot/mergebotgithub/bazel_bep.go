@@ -419,6 +419,10 @@ func (a bazelArchive) failedTargets(testedSHA string, staging bool) (*mergebot.F
 			a.streamErr = errors.Join(a.streamErr, fmt.Errorf("%s: %w: different tested commit", stream.Command, runner.ErrIncompleteBazelBEP))
 			stream.File = nil
 		}
+		if !stream.Complete && stream.File != nil &&
+			(stream.HeadSHA != testedSHA || !commitid.Valid(a.verifiedBase) || stream.BaseSHA != a.verifiedBase) {
+			stream.File = nil
+		}
 	}
 	for _, summary := range []*bazelSummary{&a.prepSummary, &a.canonical, &a.buildSummary} {
 		if !summary.bound {
@@ -440,12 +444,16 @@ func (a bazelArchive) failedTargets(testedSHA string, staging bool) (*mergebot.F
 		case "interrupted", "timed_out":
 			stream.File = summary.stoppedFile(phase)
 		case "exited":
-			if stream.File == nil && stream.BuildFailed && !a.baseUnbound && stream.BaseSHA != "" &&
+			if (stream.File == nil || !stream.Complete) && stream.BuildFailed && !a.baseUnbound && stream.BaseSHA != "" &&
 				summary.matchesDiagnosticExit(stream) &&
 				summary.FirstError != nil && summary.FirstError.Phase == phase && summary.FirstError.Text != "" {
-				stream.File = &mergebot.FailedTargetsFile{
-					Version: mergebot.FailedTargetsVersion, TargetsOnly: true, Infrastructure: summary.FirstError.Text,
+				if stream.File == nil {
+					stream.File = &mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, TargetsOnly: true}
 				}
+				if stream.File.Infrastructure != "" {
+					stream.File.Infrastructure += ": "
+				}
+				stream.File.Infrastructure += summary.FirstError.Text
 			}
 		}
 	}
@@ -496,6 +504,8 @@ func combineBazelFailures(first, second *mergebot.FailedTargetsFile) *mergebot.F
 	}
 	if first.Infrastructure == "" {
 		first.Infrastructure = second.Infrastructure
+	} else if second.Infrastructure != "" && second.Infrastructure != first.Infrastructure {
+		first.Infrastructure += ": " + second.Infrastructure
 	}
 	return first
 }

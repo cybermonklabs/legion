@@ -1,6 +1,7 @@
 package mergebot
 
 import (
+	"cmp"
 	"encoding/json"
 	"io"
 	"slices"
@@ -57,15 +58,19 @@ func (id configuredBazelTarget) normalized() (configuredBazelTarget, bool) {
 }
 
 type bazelTestEvidence struct {
-	summary string
-	signal  int32
+	summary        string
+	otherSummaries []string
+	signal         int32
 }
 
 // FailedTargetsFromBEP keeps labels for failed tests or failed target builds.
 // Without source inputs, the labels cannot name a member or clear the group.
 func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 	stream, err := ReadBazelFailureStream(r)
-	return stream.File, err
+	if err != nil {
+		return nil, err
+	}
+	return stream.File, nil
 }
 
 // BazelFailureStream describes one invocation. A complete event stream can
@@ -91,7 +96,8 @@ func (s BazelFailureStream) MatchesTestSummary(label, configuration, status stri
 	var id configuredBazelTarget
 	id.Label, id.Configuration.ID = label, configuration
 	id, valid := id.normalized()
-	return valid && status != "" && s.tests[id].summary == status
+	test := s.tests[id]
+	return valid && status != "" && test.summary == status && len(test.otherSummaries) == 0
 }
 
 // MatchesBuildFailure checks the configured target the recorder reports as failed.
@@ -118,10 +124,12 @@ func (s BazelFailureStream) FailureOutcomes(yield func(BazelFailureOutcome) bool
 		return
 	}
 	for id, test := range s.tests {
-		switch test.summary {
-		case "FAILED", "TIMEOUT", "FLAKY":
-			if !yield(BazelFailureOutcome{id.Label, id.Configuration.ID, test.summary}) {
-				return
+		for _, status := range append([]string{test.summary}, test.otherSummaries...) {
+			switch status {
+			case "FAILED", "TIMEOUT", "FLAKY":
+				if !yield(BazelFailureOutcome{id.Label, id.Configuration.ID, status}) {
+					return
+				}
 			}
 		}
 	}
@@ -187,11 +195,12 @@ func (s *BazelFailureStream) readOptions(event *bazelFailedTargetEvent) {
 }
 
 // ReadBazelFailureStream collects the invocation and its diagnostics in one pass.
+// A valid finish without the closure marker can supply diagnostics with ErrIncompleteBazelBEP.
 func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 	var stream BazelFailureStream
 	tests := map[configuredBazelTarget]bazelTestEvidence{}
 	var failedBuilds map[string]FailedTarget
-	var buildFailure bool
+	var buildFailure, conflictingSummaries bool
 	run, err := runner.ScanBazelBEP[bazelFailedTargetEvent](r, func(event *bazelFailedTargetEvent) error {
 		stream.readOptions(event)
 		if start := event.Started; start != nil {
@@ -216,10 +225,17 @@ func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 			}
 			if key, valid := id.normalized(); valid {
 				test := tests[key]
-				if test.summary == "" || test.summary == "PASSED" {
-					test.summary = event.Summary.OverallStatus
-					tests[key] = test
+				status := event.Summary.OverallStatus
+				if status == "" {
+					status = "NO_STATUS"
 				}
+				if test.summary == "" {
+					test.summary = status
+				} else if test.summary != status && !slices.Contains(test.otherSummaries, status) {
+					test.otherSummaries = append(test.otherSummaries, status)
+					conflictingSummaries = true
+				}
+				tests[key] = test
 			}
 		}
 		if id := event.ID.Result; id != nil && event.Result != nil && event.Result.ExecutionInfo.ExitCode >= 128 {
@@ -256,9 +272,12 @@ func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 	stream.Command, stream.ExitCode, stream.Complete = run.Command, run.ExitCode, run.Complete
 	stream.BuildFailed = run.ExitCode == 1 && buildFailure
 	if !run.Complete {
-		return stream, runner.ErrIncompleteBazelBEP
+		err = runner.ErrIncompleteBazelBEP
 	}
 	file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true}
+	if conflictingSummaries && run.Command == "test" && (run.Complete || run.ExitCode == 3 || stream.BuildFailed) {
+		file.Infrastructure = "the Bazel stream has conflicting summaries for a configured test"
+	}
 	stream.tests = tests
 	if stream.BuildFailed && (run.Command == "build" || run.Command == "test") {
 		for _, target := range failedBuilds {
@@ -269,22 +288,41 @@ func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 	if run.Command == "test" && (run.ExitCode == 3 || stream.BuildFailed) {
 		file.Targets = appendBazelFailedTests(file.Targets, tests)
 	}
-	if len(file.Targets) == 0 {
-		return stream, nil
+	if len(file.Targets) == 0 && file.Infrastructure == "" {
+		return stream, err
 	}
 	slices.SortFunc(file.Targets, func(a, b FailedTarget) int {
 		if byLabel := strings.Compare(a.Label, b.Label); byLabel != 0 {
 			return byLabel
 		}
-		return strings.Compare(a.Status, b.Status)
+		if byStatus := strings.Compare(a.Status, b.Status); byStatus != 0 {
+			return byStatus
+		}
+		return cmp.Compare(b.Exit, a.Exit)
+	})
+	file.Targets = slices.CompactFunc(file.Targets, func(a, b FailedTarget) bool {
+		return a.Label == b.Label && a.Status == b.Status
 	})
 	stream.File = file
-	return stream, nil
+	return stream, err
 }
 
 func appendBazelFailedTests(targets []FailedTarget, tests map[configuredBazelTarget]bazelTestEvidence) []FailedTarget {
 	byLabel := map[string]FailedTarget{}
 	for id, test := range tests {
+		if len(test.otherSummaries) != 0 {
+			before := len(targets)
+			for _, status := range append([]string{test.summary}, test.otherSummaries...) {
+				switch status {
+				case "FAILED", "TIMEOUT", "FLAKY":
+					targets = append(targets, FailedTarget{Label: id.Label, Status: status, Exit: test.signal})
+				}
+			}
+			if len(targets) == before && test.signal != 0 {
+				targets = append(targets, FailedTarget{Label: id.Label, Status: "FAILED", Exit: test.signal})
+			}
+			continue
+		}
 		// Neither an absent configuration nor an incomplete summary proves recovery.
 		if id.Configuration.ID != "" && test.summary == "PASSED" {
 			continue

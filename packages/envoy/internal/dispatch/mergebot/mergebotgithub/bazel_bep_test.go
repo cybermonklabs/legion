@@ -658,6 +658,43 @@ func TestBazelSummaryCoversBothFailedTests(t *testing.T) {
 	}
 }
 
+func TestBazelDuplicateConfiguredTestSummaries(t *testing.T) {
+	const configured = `{"id":{"testSummary":{"label":"//pkg:x_test","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":"`
+	const record = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"` + head + `","base_sha":"` + mergeBase + `","termination":"exited","event_file":"complete","command":"test","exit_code":3,"test_summaries":[{"label":"//pkg:x_test","configuration":"k8","status":"FAILED"}],"failed_targets":[{"label":"//pkg:x_test","configuration":"k8","kind":"test_failure","status":"FAILED"}]}`
+	first := strings.Replace(oneJobTestBEP, `"label":"//pkg:x_test"`, `"label":"//pkg:x_test","configuration":{"id":"k8"}`, 1)
+	for _, tc := range []struct {
+		name, extra, statuses string
+		unknown               bool
+	}{
+		{"same configured test timed out too", configured + `TIMEOUT"}}`, "FAILED,TIMEOUT", true},
+		{"same configured test also says passed", configured + `PASSED"}}`, "FAILED", true},
+		{"identical status", configured + `FAILED"}}`, "FAILED", false},
+		{"separate configuration passed", strings.Replace(configured+`PASSED"}}`, `"k8"`, `"arm64"`, 1), "FAILED", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			beforeFinish, finish, found := strings.Cut(first, `{"id":{"buildFinished"`)
+			if !found {
+				t.Fatal("fixture has no command finish")
+			}
+			stream := stagedBEP(beforeFinish + tc.extra + "\n" + `{"id":{"buildFinished"` + finish)
+			zipped := stagingZip(t, "bep.json", []byte(stream),
+				stagingZipMember{"ci-failed-targets.json", []byte(record)},
+				stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
+			cause := oneJobBEPFailures(t, zipped).StagingCause([]mergebot.MemberChange{{Number: 22}}, nil)
+			var statuses []string
+			for _, target := range cause.Targets {
+				if target.Label != "//pkg:x_test" {
+					t.Fatalf("unexpected test diagnostic: %+v", target)
+				}
+				statuses = append(statuses, target.Status)
+			}
+			if (cause.Unknown != "") != tc.unknown || cause.Complete || strings.Join(statuses, ",") != tc.statuses {
+				t.Fatalf("want statuses %s and unknown=%t: %+v", tc.statuses, tc.unknown, cause)
+			}
+		})
+	}
+}
+
 func TestBazelBuildSummaryMatchesConfiguredFailure(t *testing.T) {
 	const summary = `{"version":1,"producer":"github-actions","run_id":"acme/widgets/100/1/ci","head_sha":"` + head + `","base_sha":"` + mergeBase + `","termination":"exited","event_file":"complete","command":"build","exit_code":1,"failed_targets":[{"label":"//:required","configuration":"k8","kind":"build_failure","status":"FAILED_TO_BUILD","phase":"build"}]}`
 	stream := stagedBEP(strings.Replace(failedBuildBEP, `"label":"//:required"`, `"label":"@@//:required","configuration":{"id":"k8"}`, 1))
@@ -694,6 +731,8 @@ func TestBazelOrderWithTwoBoundSummaries(t *testing.T) {
 	const blocked = `{"id":{"testSummary":{"label":"//:unbuilt","configuration":{"id":"arm64"}}},"testSummary":{"overallStatus":"FAILED_TO_BUILD"}}`
 	const blockedRecord = `{"label":"//:unbuilt","configuration":"arm64","kind":"build_failure","status":"FAILED_TO_BUILD","phase":"test"}`
 	const blockedSummary = common + `"command":"test","exit_code":1,` + testOutcome + `,` + blockedRecord + `]}`
+	unclosedTest := strings.Replace(oneJobTestBEP, `,"lastMessage":true`, "", 1)
+	incompleteSummary := strings.Replace(testSummary, `"event_file":"complete"`, `"event_file":"incomplete"`, 1)
 	blockedTest := strings.Replace(oneJobTestBEP, "\n", "\n"+blocked+"\n", 1)
 	blockedTest = strings.Replace(blockedTest, `"TESTS_FAILED","code":3`, `"BUILD_FAILURE","code":1`, 1)
 	stream := func(bep, started string) []byte {
@@ -701,14 +740,23 @@ func TestBazelOrderWithTwoBoundSummaries(t *testing.T) {
 		return []byte(`{"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=` + mergeBase + `"]}}` + "\n" + stampedBEP(bep, other))
 	}
 	for _, tc := range []struct {
-		name, buildStart, testStart, testBEP, record, order string
+		name, buildStart, testStart, testBEP, record, order, reason string
+		wrongBase                                                   bool
 	}{
-		{"build first", "1000", "2000", oneJobTestBEP, testSummary, "//:required,//pkg:x_test"},
-		{"test first", "2000", "1000", oneJobTestBEP, testSummary, "//pkg:x_test,//:required"},
-		{"test reports a build failure", "1000", "2000", blockedTest, blockedSummary, "//:required,//pkg:x_test"},
+		{"build first", "1000", "2000", oneJobTestBEP, testSummary, "//:required,//pkg:x_test", "does not identify the tested merge", false},
+		{"test first", "2000", "1000", oneJobTestBEP, testSummary, "//pkg:x_test,//:required", "does not identify the tested merge", false},
+		{"test reports a build failure", "1000", "2000", blockedTest, blockedSummary, "//:required,//pkg:x_test", "does not identify the tested merge", false},
+		{"test first without closure", "2000", "1000", unclosedTest, incompleteSummary, "//pkg:x_test,//:required", "event stream is missing or unusable", false},
+		{"unclosed test has a malformed tail", "2000", "1000", unclosedTest + "\n{", incompleteSummary, "//:required", "event stream is missing or unusable", false},
+		{"unclosed test has a null tail", "2000", "1000", unclosedTest + "\nnull", incompleteSummary, "//:required", "event stream is missing or unusable", false},
+		{"unclosed test has the wrong base", "2000", "1000", unclosedTest, incompleteSummary, "//:required", "event stream is missing or unusable", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			zipped := stagingZip(t, "bep.json", stream(tc.testBEP, tc.testStart),
+			tests := stream(tc.testBEP, tc.testStart)
+			if tc.wrongBase {
+				tests = []byte(strings.Replace(string(tests), mergeBase, group, 1))
+			}
+			zipped := stagingZip(t, "bep.json", tests,
 				stagingZipMember{"build.json", stream(failedBuildBEP, tc.buildStart)},
 				stagingZipMember{"ci-failed-targets.json", []byte(tc.record)},
 				stagingZipMember{"ci-failed-targets-build.json", []byte(buildSummary)},
@@ -722,11 +770,39 @@ func TestBazelOrderWithTwoBoundSummaries(t *testing.T) {
 					t.Fatalf("lost the build diagnostic: %+v", target)
 				}
 			}
-			if !strings.Contains(cause.Unknown, "does not identify the tested merge") || strings.Join(labels, ",") != tc.order {
-				t.Fatalf("want diagnostics %s and only the unbound attempt checkout: %+v", tc.order, cause)
+			if !strings.Contains(cause.Unknown, tc.reason) || cause.Complete || strings.Join(labels, ",") != tc.order {
+				t.Fatalf("want diagnostics %s and %q: %+v", tc.order, tc.reason, cause)
 			}
 		})
 	}
+	t.Run("both command diagnostics survive", func(t *testing.T) {
+		const timedOut = `{"id":{"testSummary":{"label":"//pkg:x_test","configuration":{"id":"k8"}}},"testSummary":{"overallStatus":"TIMEOUT"}}`
+		const build = `{"id":{"started":{}},"started":{"command":"build"}}
+{"id":{"targetCompleted":{"label":"//:required"}},"completed":{"success":false}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}`
+		const message = "ERROR: saved compile failure"
+		tests := strings.Replace(oneJobTestBEP, `"label":"//pkg:x_test"`, `"label":"//pkg:x_test","configuration":{"id":"k8"}`, 1)
+		tests = strings.Replace(tests, "\n", "\n"+timedOut+"\n", 1)
+		testRecord := strings.ReplaceAll(testSummary, `"label":"//pkg:x_test"`, `"label":"//pkg:x_test","configuration":"k8"`)
+		buildRecord := strings.Replace(buildSummary, `"event_file":"complete"`, `"event_file":"incomplete"`, 1)
+		buildRecord = strings.TrimSuffix(buildRecord, "}") + `,"first_error":{"phase":"build","text":"` + message + `"}}`
+		zipped := stagingZip(t, "bep.json", stream(tests, "1000"),
+			stagingZipMember{"build.json", stream(build, "2000")},
+			stagingZipMember{"ci-failed-targets.json", []byte(testRecord)},
+			stagingZipMember{"ci-failed-targets-build.json", []byte(buildRecord)},
+			stagingZipMember{"event.json", []byte(mergeEvent)},
+			stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
+		cause := oneJobBEPFailuresForEvent(t, zipped, "pull_request").StagingCause(nil, nil)
+		var diagnostics []string
+		for _, target := range cause.Targets {
+			diagnostics = append(diagnostics, target.Label+" "+target.Status)
+		}
+		conflict := strings.Index(cause.Unknown, "conflicting summaries for a configured test")
+		if conflict < 0 || strings.Index(cause.Unknown, message) <= conflict || cause.Complete ||
+			strings.Join(diagnostics, ", ") != "//pkg:x_test FAILED, //pkg:x_test TIMEOUT, //:required FAILED_TO_BUILD" {
+			t.Fatalf("want both messages and all three diagnostics in command order: %+v", cause)
+		}
+	})
 }
 
 func TestStagingCanonicalBazelSummary(t *testing.T) {
@@ -1029,6 +1105,19 @@ func TestCompletedBazelSummaryPreservesFetchFailure(t *testing.T) {
 		if !strings.Contains(cause.Unknown, "summary contradicts the target outcomes") || strings.Contains(cause.Unknown, output) ||
 			len(cause.Targets) != 1 || cause.Targets[0].Label != "//:required" || cause.Targets[0].Log != "compile failed" {
 			t.Fatalf("want a contradiction and the original event diagnostic: %+v", cause)
+		}
+	})
+	t.Run("unclosed failed target keeps the saved diagnostic", func(t *testing.T) {
+		const target = `{"id":{"targetCompleted":{"label":"//:required"}},"completed":{"success":false}}`
+		stream := stagedBEP(strings.Replace(finished, "\n", "\n"+target+"\n", 1))
+		stream = strings.Replace(stream, `,"lastMessage":true`, "", 1)
+		archive := stagingZip(t, "bep.json", []byte(stream),
+			stagingZipMember{"ci-failed-targets.json", []byte(incomplete)},
+			stagingZipMember{"oom-kills.json", []byte(`{"vmstat":{"before":4,"after":4}}`)})
+		cause := oneJobBEPFailures(t, archive).StagingCause(nil, nil)
+		if !strings.Contains(cause.Unknown, output) || cause.Complete || len(cause.Targets) != 1 ||
+			cause.Targets[0].Label != "//:required" || cause.Targets[0].Status != "FAILED_TO_BUILD" {
+			t.Fatalf("want the event target and saved error without coverage: %+v", cause)
 		}
 	})
 }

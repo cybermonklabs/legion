@@ -130,11 +130,11 @@ func ScanBazelBEP[T any, P interface {
 	var out BazelInvocation
 	var finished, ended bool
 	for scan.Scan() {
-		var payload T
-		if ended || json.Unmarshal(scan.Bytes(), &payload) != nil {
+		var payload *T
+		if ended || json.Unmarshal(scan.Bytes(), &payload) != nil || payload == nil {
 			return BazelInvocation{}, fmt.Errorf("%w: invalid event or data after lastMessage", ErrIncompleteBazelBEP)
 		}
-		event := P(&payload)
+		event := P(payload)
 		frame := event.frame()
 		if frame.Started != nil {
 			if out.Command != "" || frame.Started.Command == "" {
