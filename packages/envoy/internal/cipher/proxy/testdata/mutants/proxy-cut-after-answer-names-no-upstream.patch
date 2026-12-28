@@ -1,0 +1,19 @@
+# proxy-cut-after-answer-names-no-upstream: a call its grant cuts after GitHub answered and before
+# any of that answer reached the command writes its one refusal line with nothing of GitHub's
+# answer, so a rate refusal GitHub gave in that window is counted nowhere.
+# must fail: TestACallCutAfterGitHubAnsweredNamesGitHubsAnswerOnItsOneLine
+# must fail: TestARefusalCutAfterGitHubAnsweredNamesItsClassOnItsOneLine
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -829,7 +829,8 @@
+ 			if result.upstreamStatus != 0 {
+ 				upstream = upstreamFields()
+ 			}
+-			s.refuse(w, r, info.callFor(chosen), why.status, why.code, why.why, upstream...)
++			_ = upstream // MUTANT: the cut's refusal line names nothing of the answer GitHub gave.
++			s.refuse(w, r, info.callFor(chosen), why.status, why.code, why.why)
+ 		},
+ 	}
+ 	// The service's answer, which the proxy carries and does not write: counted served whatever
