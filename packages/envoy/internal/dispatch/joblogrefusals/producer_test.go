@@ -49,6 +49,23 @@ if [ "$calls" -gt "${#requests[@]}" ]; then echo '{}'; exit 0; fi
 exit 1
 `
 
+// ghAPIWords answers what gh api prints on stderr for a GraphQL answer, which has no message of its
+// own: "gh: " and each error's message, one a line (cli/cli pkg/cmd/api, parseErrorResponse).
+func ghAPIWords(t *testing.T, body string) string {
+	t.Helper()
+	var answer struct {
+		Errors []struct{ Message string }
+	}
+	if err := json.Unmarshal([]byte(body), &answer); err != nil || len(answer.Errors) == 0 {
+		t.Fatalf("the GraphQL answer %q holds no errors for gh api to print (%v)", body, err)
+	}
+	messages := make([]string, 0, len(answer.Errors))
+	for _, e := range answer.Errors {
+		messages = append(messages, e.Message)
+	}
+	return "gh: " + strings.Join(messages, "\n")
+}
+
 // producerRun is one job's run of gh-read.sh's gh_wait_reset over a stand-in gh, then of the job's
 // refusal count (the step main-cache.yaml's select job runs, the same in each job that runs
 // gh-read.sh: cievents' TestEachProducerJobsReceiptCountsItsMarksForOwesLog), and the job's log as
@@ -74,8 +91,9 @@ func runProducer(t *testing.T, c refusalCase, temp string, requests ...string) p
 	route, status, words, answer := "repos/example/widgets", c.status, c.line, ""
 	switch c.status {
 	case "200":
-		// GraphQL answers its errors with a 200; gh prints the answer and its error's message.
-		route, status, words, answer = "graphql", "200 OK", "gh: "+c.message, c.line
+		// GraphQL answers its errors with a 200; gh api prints the answer on stdout and its errors'
+		// messages on stderr.
+		route, status, words, answer = "graphql", "200 OK", ghAPIWords(t, c.line), c.line
 	case "403":
 		status = "403 Forbidden"
 	case "429":
@@ -202,7 +220,9 @@ func receiptCount(t *testing.T, root string) string {
 // print of the mark, scans to that one record, under that request ID, and no lost mark, or to no
 // record. One refused answer is one record whatever its prints. Mutants: m-R3c (gh-read.sh reads
 // Retry-After before remaining 0): the row remaining 0 with Retry-After marks secondary; fails.
-// m-M1 (the header line split at every colon): the mark names request=1D2C; fails.
+// m-M1 (the header line split at every colon): the mark names request=1D2C; fails. m-TOPLEVELp
+// (gh-read.sh reads a documented message among a GraphQL answer's error messages): the answer whose
+// errors hold a RATE_LIMITED entry beside a FORBIDDEN entry is not marked; fails.
 func TestGhReadsPrintsOfOneRefusedAnswerScanAsOneRecord(t *testing.T) {
 	ran := 0
 	for _, c := range refusalCases(t) {
