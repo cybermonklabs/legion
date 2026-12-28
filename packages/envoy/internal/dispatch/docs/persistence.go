@@ -116,7 +116,7 @@ func (p *PgVersioned) loadStoredWithin(ctx context.Context, room string, use fun
 	if err != nil {
 		return DocumentStamp{}, err
 	}
-	tx, err := rooms.BeginTx(ctx, pgx.TxOptions{BeginQuery: beginStoredRead + store.AllowIdleSetting(coldReadTimeout)})
+	tx, err := rooms.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, BeginQuery: beginStoredRead + store.AllowIdleSetting(coldReadTimeout)})
 	if err != nil {
 		return DocumentStamp{}, fmt.Errorf("begin document load: %w", err)
 	}
