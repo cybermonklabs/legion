@@ -928,6 +928,11 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			return false, err
 		}
 		stop = askedStop
+		if askedStop && snapshot.Parent == nil && fact.TaskRootHistory == nil {
+			if fact.TaskRootHistory, err = q.recoverVerifiedCloseBeforeTaskStop(ctx, snapshot, hint.Revision); err != nil {
+				return false, err
+			}
+		}
 	}
 	if !snapshot.Open || !stop && !resume && !asked {
 		return false, nil
