@@ -244,12 +244,14 @@ export function useAnsweringSessions() {
       unread = 0,
       turnEnd,
       runCommand = async () => "",
+      nats = new FakeNats(),
     }: {
       readonly linked?: boolean
       readonly inPane?: boolean
       readonly unread?: number
       readonly turnEnd?: Promise<void>
       readonly runCommand?: () => Promise<string>
+      readonly nats?: FakeNats
     } = {},
   ) {
     const { directory, host, hostRecords } = machine
@@ -263,7 +265,6 @@ export function useAnsweringSessions() {
     const configFile = sessionConfigFile("claude", { ENVOY_CONFIG_FILE: configPath })
     globalThis.fetch = standIn.fetchImpl
     const identity = new SessionIdentity(SESSION, "/tmp")
-    const nats = new FakeNats()
     const shown: Shown[] = []
     let isLinked = linked
     let asked = 0

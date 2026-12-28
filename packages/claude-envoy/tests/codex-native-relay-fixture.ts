@@ -2125,6 +2125,13 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
       managedUserItems(native.frames).filter(({ item }) =>
         item.content.some(({ text }) => text !== queuedOrdinary && text.includes(queuedOrdinary)),
       )
+    const queuedCards = async () => {
+      const names = (await readdir(receipts)).filter((name) =>
+        /^(?:handled-)?[0-9a-f-]{36}\.json$/.test(name),
+      )
+      const kept = await Promise.all(names.map((name) => Bun.file(join(receipts, name)).json()))
+      return kept.filter(({ deliveryKey }) => deliveryKey !== undefined)
+    }
     const handledAsCard = async (seq: number, attempt: number) => {
       let copies = 1
       const reply = () => `_INBOX.managed-${seq}-${copies}`
@@ -2137,6 +2144,7 @@ if (["reply", "refusal", "capacity"].includes(${JSON.stringify(fault)})) {
         }
         return answers(reply()).includes("done")
       })
+      expect(await queuedCards()).toHaveLength(1)
       expect(cards()).toHaveLength(1)
       expect(JSON.stringify(cards())).not.toContain("message not shown")
       const records = await readFile(join(state, "codex-host-records", `${threadId}.jsonl`), "utf8")
