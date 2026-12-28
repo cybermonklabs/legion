@@ -512,9 +512,11 @@ minute that was not stored.
 
 The daemon publishes on its own NATS connection, the one its intake uses, through JetStream, and
 never through the listener's HTTP route, which refuses the github_rate subjects. The grant the
-NATS auth service gives a `daemon/-/*` entry of `BROKER_NATS_SERVICES` publishes
-`notifications.envoy.github_rate.>`, those three forms, and no other notification subject, and
-receives the stream's acknowledgements on `_INBOX.>`. A message takes at most 65,536 bytes in the
+NATS auth service gives a `daemon/-/*` or `daemon/-/-` entry of `BROKER_NATS_SERVICES` publishes
+`notifications.envoy.github_rate.>`, those three forms, and no other notification subject. A
+`daemon/-/*` entry receives the stream's acknowledgements on `_INBOX.>`. A `daemon/-/-` entry,
+whose grant the auth service narrows to the account's exchange projects, receives them on
+`_INBOX.<account>.>` alone, the account escaped to one NATS token. A message takes at most 65,536 bytes in the
 stream, its subject, headers and checksum included: a minute whose one message would take more
 goes as parts, each a message of its own under the next `seq`, the first with the windows, then
 whole callers, then whole holds, every part with the minute's `read_at` and `leaving`. Each message
@@ -821,7 +823,7 @@ Dispatch read them, delete the files, then install every App from
 Every agent runs from `ghcr.io/cybermonklabs/legion-worker`, which carries Oh My Pi, Legion's two plugins
 (`@sjawhar/pi-envoy` and `@sjawhar/pi-legion`), the `legion` CLI, a general toolchain (git, jj, gh,
 mise, Go (with gcc for cgo and the race detector), Node, uv, the AWS CLI, the Google Cloud SDK's
-gcloud and bq, azure-cli's az, kubectl, yq, unzip, patch, xz, bzip2, pigz, zstd, tmux, busybox, and
+gcloud, bq and gke-gcloud-auth-plugin, azure-cli's az, kubectl, yq, unzip, patch, xz, bzip2, pigz, zstd, tmux, busybox, and
 the host libraries Playwright's WebKit needs), a `chromium` launcher with an exact Chrome for
 Testing download pin and `agent-browser` (the browser driver compound-engineering's `ce-dogfood`
 skill runs for the tester and the architect), and the client tools a role's own work needs (`psql`, `redis-cli`, `sqlite3`,
@@ -1344,9 +1346,10 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
-- **`consumer_names`** (optional) is how the daemon names its five durable consumers,
-  `legion-go-<project>-dispatch`, `-github`, `-wake`, `-kept` and the hand-off consumer
-  `legion-go-<token>-answers`, `<token>` the project's letters and digits in lower case: `fixed` (the default) keeps those names,
+- **`consumer_names`** (optional) is how the daemon names its durable consumers,
+  `legion-go-<project>-dispatch`, `-github`, `-wake`, `-kept`, the five more that
+  `scoped_nats_intake` opens and the hand-off consumer `legion-go-<token>-answers`, `<token>` the
+  project's letters and digits in lower case: `fixed` (the default) keeps those names,
   and `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's
   `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an
   empty string or any other value is refused. Set `fresh` once the operator's
@@ -1359,8 +1362,10 @@ What each part is for:
   ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.
   Mount the token for the broker's `BROKER_NATS_K8S_AUDIENCE`, for at most 3600 seconds, and list
-  the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`. The
-  daemon reads the file again at each connect. The key outranks the variable
+  the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`, or under
+  `daemon/-/-` with `scoped_nats_intake: true`. A scoped daemon still reads public Dispatch and GitHub events, the shared wake and the notices Envoy stores for it. It reads private intake only for its account's exchange projects.
+  The scoped grant does not let the daemon delete either name of its project wake consumer.
+  The daemon reads the file again at each connect. The key outranks the variable
   `NATS_DAEMON_SERVICE_TOKEN_FILE`. Either one beside a setting of the daemon's own seed
   (`nats_daemon_nkey_seed_file`, `NATS_DAEMON_NKEY_SEED_FILE`, `NATS_DAEMON_NKEY_SEED`) refuses
   the start, naming both; the agents' seed stays allowed beside it. The daemon waits out a refusal
@@ -2452,7 +2457,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   `notifications.envoy.kept.daemon.<project>.>`, each saying that a message Envoy kept for one of
   the project's roles ended undelivered; nothing publishes them yet, and
   [Envoy](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what they
-  carry and what the daemon does with each). Each says how
+  carry and what the daemon does with each). With `scoped_nats_intake` there is a line for each of
+  the five more that the daemon then opens. Each says how
   many messages wait for the consumer, delivered and not yet handled or not yet delivered, the
   events the daemon will acknowledge without acting on included, and how long ago the oldest of
   them was stored (`oldest unknown` when that message is not known). A message is handled
@@ -2548,7 +2554,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   `webhook App missing` lines from, this release's and one of contract 152's alike — and `caches`,
   the caches of repositories no live record names, each kept until its `retainedUntil`; a plugin
   of an earlier contract is served the block in the shape it reads),
-  `consumers` (one entry for each of those durable consumers, in the order of the `consumer`
+  `consumers` (one entry for each durable consumer that has a `consumer` line, in the order of those
   lines: its `name`; `waiting`; `oldestAt` and `oldestAgeSeconds`, the
   stream time of the oldest waiting message and its age in whole seconds, never an estimate: both
   are null when nothing waits or that message is not known; `lastHandledAt`, null before the first;

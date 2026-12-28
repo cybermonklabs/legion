@@ -372,7 +372,10 @@ go_test(
         "testdata/consumer-list/*.json",
         "testdata/room-replies/*.json",
     ]) + [
+        "testdata/binding-consumer-info-v2.15.1.json",
+        "testdata/consumer-names-v2.15.1.json",
         "testdata/private-stream-subjects.json",
+        "testdata/stream-info-num-deleted-v2.15.1.json",
         "//packages/contracts:fixtures/envoy-native/lane-message-id.json",
     ],  # keep
     deadline = 60,  # keep
@@ -386,13 +389,13 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/id",

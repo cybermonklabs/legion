@@ -1,6 +1,7 @@
 /** @stack real sends held, refused and retried, and read marks written from a thread */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { PHONE_VIEWPORT_QUERY } from "../web/src/features/shell/useDialog";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import {
   createComment,
@@ -15,7 +16,6 @@ import {
 } from "./api";
 import { expectUncovered } from "./layout";
 import { isLiveSocketUrl } from "./live-socket-watch";
-import { PHONE_WIDTH } from "./reading-pane";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { answeredPost, holdPosts, refusePosts, WRITE_REFUSED, WRITE_REFUSED_TEXT } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
@@ -77,7 +77,7 @@ async function resizeAcrossPhoneWidth(
   page: Page,
   size: { readonly height: number; readonly width: number }
 ): Promise<void> {
-  const query = `(max-width: ${PHONE_WIDTH - 1}px)`;
+  const query = PHONE_VIEWPORT_QUERY;
   const change = await page.evaluateHandle((query) => {
     const list = window.matchMedia(query);
     const seen = Promise.withResolvers<void>();
