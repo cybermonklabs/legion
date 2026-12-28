@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -21,6 +22,8 @@ import (
 )
 
 const seedFinishPoll = 2 * time.Second
+
+const treeFillWork = "text_tree_rebuild"
 
 const (
 	seedEmbedTimeout  = 8 * time.Hour
@@ -70,6 +73,7 @@ func (c dispatchCoverage) readCoverage(ctx context.Context) (model.SearchCoverag
 type seedFinisher struct {
 	timeout, poll           time.Duration
 	embedTimeout, embedPoll time.Duration
+	skipTreeFill            bool
 	coverage                coverageReader
 	embedProgress           string
 	now                     func() time.Time
@@ -84,6 +88,7 @@ type seedFinishFlags struct {
 	tokenGiven            removedFlag
 	timeout, embedTimeout time.Duration
 	embedProgress         string
+	skipTreeFill          bool
 }
 
 func (f *seedFinishFlags) register(fs *flag.FlagSet) {
@@ -95,6 +100,7 @@ func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	f.tokenGiven.register(fs, "token", "-token-file")
 	fs.DurationVar(&f.embedTimeout, "embed-timeout", seedEmbedTimeout, "how long the wait for meaning search may take before it fails")
 	fs.StringVar(&f.embedProgress, "embed-progress", "", "where that wait's poll record is written (default $LOADTEST_ROOT/seedfinish.embed.json)")
+	fs.BoolVar(&f.skipTreeFill, "skip-tree-fill", false, "do not wait for the display tree fill (boot work "+treeFillWork+"): the run waits for it before its window (cluster.sh --tree-fill-wait)")
 }
 
 func (f *seedFinishFlags) resolve() error {
@@ -136,13 +142,13 @@ func runSeedFinish(args []string) error {
 	var f seedFinishFlags
 	f.register(fs)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>]]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-skip-tree-fill] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>]]")
 		_, _ = fmt.Fprintln(fs.Output(), "In order, each wait bounded by -timeout: waits for the outbox to publish every seed event; for each boot fill,")
 		_, _ = fmt.Fprintln(fs.Output(), "queue and debt the server owes on its own (its boot work: each fill of the records a migration left, the")
 		_, _ = fmt.Fprintln(fs.Output(), "display tree and keyword fills, the search and meaning-vector indexes, and the queues and block-index debts")
 		_, _ = fmt.Fprintln(fs.Output(), "its loops drain), in turn and then all of them at once (a meaning-vector fill paused for a backup, which only")
 		_, _ = fmt.Fprintln(fs.Output(), "an operator resumes, owes nothing); and for every project's term statistics totals (search_term_totals). A")
-		_, _ = fmt.Fprintln(fs.Output(), "build without a wait's tables skips that wait. With -url, it then waits for embeddings, bounded by")
+		_, _ = fmt.Fprintln(fs.Output(), "build without a wait's tables skips that wait, and -skip-tree-fill skips the display tree fill's. With -url, it then waits for embeddings, bounded by")
 		_, _ = fmt.Fprintln(fs.Output(), "-embed-timeout. It deletes the seed's idempotency keys (request_keys) when the build has them, vacuums the")
 		_, _ = fmt.Fprintln(fs.Output(), "seeded database and installs the commit-time trigger.")
 		_, _ = fmt.Fprintln(fs.Output(), "Use -embed-progress to write a progress record.")
@@ -164,7 +170,7 @@ func runSeedFinish(args []string) error {
 	}
 	defer conn.Close(context.Background())
 	fin := seedFinisher{
-		timeout: f.timeout, poll: seedFinishPoll,
+		timeout: f.timeout, poll: seedFinishPoll, skipTreeFill: f.skipTreeFill,
 		embedTimeout: f.embedTimeout, embedPoll: seedEmbedPoll, embedProgress: f.embedProgress,
 		now:   time.Now,
 		sleep: func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) },
@@ -259,6 +265,10 @@ func (f seedFinisher) waitOwed(ctx context.Context, owed func(context.Context) (
 
 func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 	for _, work := range bootwork.Works {
+		if f.skipTreeFill && work.Name == treeFillWork {
+			f.lg.Printf("-skip-tree-fill: not waiting for Dispatch's %s (%s); the run waits for it before its window", work.Name, work.What)
+			continue
+		}
 		present, err := work.Present(ctx, db)
 		if err != nil {
 			return err
@@ -278,6 +288,7 @@ func (f seedFinisher) waitBootWork(ctx context.Context, db pgSession) error {
 	return f.waitOwed(ctx, func(ctx context.Context) (int64, error) {
 		var err error
 		owed, err = bootwork.Owed(ctx, db)
+		owed = slices.DeleteFunc(owed, func(d bootwork.Debt) bool { return f.skipTreeFill && d.Name == treeFillWork })
 		return int64(len(owed)), err
 	}, func(int64) string {
 		return fmt.Sprintf("Dispatch owes its boot work again after each part of it settled: %v", owed)

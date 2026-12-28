@@ -65,6 +65,7 @@ type judgeInput struct {
 	DBConnectionsMax      *float64
 	CopyMaxConnections    string
 	RunnerMemory          *runnerMemoryReading
+	TreeFill              *treeFillReading
 	DiskStalls            *diskStallReadings
 	Entries               []replayEntryCounts
 	RequestLineP95        map[routeFamily]float64
@@ -324,6 +325,7 @@ func judgeDiagnostics(in judgeInput) []measure {
 	out = append(out, nodeDiskMeasures(in.NodeDisk)...)
 	out = append(out, databaseConnectionsMeasure(in))
 	out = append(out, runnerMemoryMeasure(in.RunnerMemory))
+	out = append(out, treeFillMeasures(in.TreeFill, in.Background)...)
 	out = append(out, diskStallMeasures(in.DiskStalls, in.CPU, in.CPUFile, in.Measured)...)
 	for _, s := range in.Statements {
 		m := diagnostic(fmt.Sprintf("db.statement.%d.total_exec_time_increase", s.QueryID), s.TotalExecTimeIncrease, "ms")
@@ -508,6 +510,7 @@ type requestLines struct {
 	sweeps           []compactionSweepPass
 	sweepUnread      string
 	sentBatches      []outboxSentBatch
+	treeFill         []treeFillLine
 	windowStart      time.Time
 	windowEnd        time.Time
 }
@@ -531,6 +534,10 @@ func (rl *requestLines) read(r io.Reader) error {
 			continue
 		case isSweep:
 			rl.sweeps = append(rl.sweeps, pass)
+			continue
+		}
+		if line, ok := treeFillLineOf(fields); ok {
+			rl.treeFill = append(rl.treeFill, line)
 			continue
 		}
 		if batch, ok := outboxSentBatchOf(fields); ok {
@@ -847,6 +854,7 @@ type judgeInputJSON struct {
 	DBConnectionsMax      *float64                 `json:"database_connections_max,omitempty"`
 	CopyMaxConnections    string                   `json:"copy_max_connections,omitempty"`
 	RunnerMemory          *runnerMemoryReading     `json:"runner_memory,omitempty"`
+	TreeFill              *treeFillReading         `json:"tree_fill,omitempty"`
 	DiskStalls            *diskStallReadings       `json:"disk_stalls,omitempty"`
 	Entries               []replayEntryCounts      `json:"entries"`
 	RequestLineP95        map[routeFamily]float64  `json:"request_line_p95,omitempty"`
@@ -907,6 +915,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		DBConnectionsMax:      j.DBConnectionsMax,
 		CopyMaxConnections:    j.CopyMaxConnections,
 		RunnerMemory:          j.RunnerMemory,
+		TreeFill:              j.TreeFill,
 		DiskStalls:            j.DiskStalls,
 		Entries:               j.Entries,
 		Fleet:                 j.Fleet,
