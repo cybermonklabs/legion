@@ -266,6 +266,7 @@ go_test(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clitest",
+        "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",

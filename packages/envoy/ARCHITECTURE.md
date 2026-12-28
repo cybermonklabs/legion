@@ -403,6 +403,8 @@ The three share one module, which pins their dependency versions, and one image;
 - Bazel's Go analysis checks Dispatch’s imports of Envoy internals and selections of raw bus handles in each production package.
   An existing exception names the exact import or member and its issue in a `//envoyboundary:allow` directive above that file’s `package` declaration.
   It does not exempt other imports or members in the file.
+  The analysis also refuses the public `fixtureenv` package in every non-`_test.go` file of Dispatch's packages, test-support packages included.
+  No `//envoyboundary:allow` directive exempts that refusal, since a directive names only an import of an Envoy internal package or a raw bus handle.
   Module notes separately govern imports between Dispatch packages; `cmd/dispatch-modules/baseline.txt` records existing exceptions to that order.
   Run `go run ./cmd/dispatch-modules write` after a change that can change its outputs: it writes the markers under `internal/dispatch/tables/lint-packages/` and sorts the baseline.
   Run `check --exact` to compare markers and the baseline with `write`'s output; the plain check allows a build constraint to change which files are active.

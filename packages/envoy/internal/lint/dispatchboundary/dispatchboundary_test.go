@@ -9,6 +9,7 @@ import (
 func TestDispatchBoundary(t *testing.T) {
 	analysistest.Run(t, analysistest.TestData(), Analyzer,
 		envoy+"internal/dispatch/delivery",
+		envoy+"internal/dispatch/delivery/fixtureenvtest",
 		envoy+"internal/dispatch/evals/independent/cmd",
 		envoy+"cmd/dispatch-seed",
 	)

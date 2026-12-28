@@ -1,0 +1,5 @@
+kind: Changed
+body: "The fixtureenv test helper moves from internal/fixtureenv to the public packages/envoy/fixtureenv, its callers import it there, and Dispatch may import it only in _test.go files."
+time: 2026-12-27T00:00:00Z
+custom:
+  Issue: INFRA-8489
