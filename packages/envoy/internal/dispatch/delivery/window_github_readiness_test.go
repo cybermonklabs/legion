@@ -248,10 +248,10 @@ func readinessTestPull(mergeable, parent string) map[string]any {
 	p := windowTestPull(7, "main")
 	p["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
 	p["reviewDecision"], p["mergeable"] = "APPROVED", mergeable
-	p["readinessHead"] = nil
+	p["statusCheckRollup"] = nil
 	p["potentialMergeCommit"] = map[string]any{
 		"oid": "test-merge", "parents": map[string]any{"nodes": []any{map[string]any{"oid": parent}, map[string]any{"oid": "head-7"}}},
-		"readinessMerge": nil,
+		"statusCheckRollup": nil,
 	}
 	return p
 }
@@ -816,7 +816,7 @@ func testReadinessRepairWhileCensusWaits(t *testing.T, r *WindowReconcile, fake 
 	case "policy":
 		fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
 	case "status":
-		fresh["readinessHead"] = map[string]any{
+		fresh["statusCheckRollup"] = map[string]any{
 			"commit": map[string]any{"oid": "head-7"},
 			"contexts": map[string]any{"totalCount": 1, "pageInfo": map[string]any{"hasNextPage": false},
 				"nodes": []any{map[string]any{"__typename": "StatusContext", "id": "status-31",
@@ -917,7 +917,7 @@ func TestGitHubReadinessCoverage(t *testing.T) {
 				}
 				return
 			case "incomplete_page":
-				p["readinessHead"] = map[string]any{"commit": map[string]any{"oid": "head-7"},
+				p["statusCheckRollup"] = map[string]any{"commit": map[string]any{"oid": "head-7"},
 					"contexts": map[string]any{"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": true}, "nodes": []any{}}}
 			case "lost_event":
 				p["reviewDecision"] = "CHANGES_REQUESTED"
@@ -1160,7 +1160,7 @@ func TestGitHubReadinessContinuesAfterAnIncompleteRollup(t *testing.T) {
 	if err := r.pool.QueryRow(ctx, coverage).Scan(&first); err != nil {
 		t.Fatal(err)
 	}
-	firstPull["readinessHead"] = map[string]any{"commit": map[string]any{"oid": "head-7"},
+	firstPull["statusCheckRollup"] = map[string]any{"commit": map[string]any{"oid": "head-7"},
 		"contexts": map[string]any{"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": true}, "nodes": []any{}}}
 	for n := 8; n <= 107; n++ {
 		p := readinessTestPull("UNKNOWN", "base")

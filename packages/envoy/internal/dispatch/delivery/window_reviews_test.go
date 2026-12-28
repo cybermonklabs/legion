@@ -1,7 +1,10 @@
 package delivery
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -27,74 +30,225 @@ func windowWritersOnly(query string, nodes []any, readers map[string]bool) []any
 	return kept
 }
 
-func windowQueryFields(query string, path ...string) map[string]string {
-	var scan scanner.Scanner
-	scan.Init(strings.NewReader(query))
-	scan.Mode = scanner.ScanIdents | scanner.ScanStrings
-	scan.Whitespace |= 1 << ','
-	skipGroup := func(open, close rune) rune {
-		for depth := 1; depth > 0; {
-			switch scan.Scan() {
-			case open:
-				depth++
-			case close:
-				depth--
-			case scanner.EOF:
-				return scanner.EOF
+type windowQuerySelection []windowQueryField
+
+type windowQueryField struct {
+	name, responseName, onType, text string
+	children                         windowQuerySelection
+}
+
+type windowQueryParser struct {
+	source string
+	scan   scanner.Scanner
+	token  rune
+	err    error
+}
+
+func parseWindowQuery(source string) (windowQuerySelection, error) {
+	p := windowQueryParser{source: source}
+	p.scan.Init(strings.NewReader(source))
+	p.scan.Mode = scanner.ScanIdents | scanner.ScanStrings
+	p.scan.Whitespace |= 1 << ','
+	p.scan.Error = func(_ *scanner.Scanner, message string) { p.fail(message) }
+	p.next()
+	if p.token == scanner.Ident && p.scan.TokenText() == "query" {
+		p.next()
+		if p.token == scanner.Ident {
+			p.next()
+		}
+		p.arguments()
+	}
+	selection := p.selection()
+	if p.token != scanner.EOF {
+		p.fail("expected end of query")
+	}
+	return selection, p.err
+}
+
+func (p *windowQueryParser) fail(message string) {
+	if p.err == nil {
+		p.err = fmt.Errorf("fixture GraphQL at %s: %s, got %q", p.scan.Position, message, p.scan.TokenText())
+	}
+}
+
+func (p *windowQueryParser) next() {
+	p.token = p.scan.Scan()
+	switch p.token {
+	case '@':
+		p.fail("directives are unsupported")
+	case '#':
+		p.fail("comments are unsupported")
+	}
+}
+
+func (p *windowQueryParser) consume(token rune) bool {
+	if p.token != token {
+		p.fail("expected " + scanner.TokenString(token))
+		return false
+	}
+	p.next()
+	return p.err == nil
+}
+
+func (p *windowQueryParser) name() string {
+	name := p.scan.TokenText()
+	if !p.consume(scanner.Ident) {
+		return ""
+	}
+	return name
+}
+
+func (p *windowQueryParser) arguments() {
+	if p.token != '(' {
+		return
+	}
+	p.next()
+	for depth := 1; p.err == nil && depth > 0; p.next() {
+		switch p.token {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case scanner.EOF:
+			p.fail("unterminated arguments")
+		}
+	}
+}
+
+func (p *windowQueryParser) selection() windowQuerySelection {
+	if !p.consume('{') {
+		return nil
+	}
+	var fields windowQuerySelection
+	for p.err == nil && p.token != '}' {
+		start := p.scan.Position.Offset
+		var field windowQueryField
+		if p.token == '.' {
+			if !p.consume('.') || !p.consume('.') || !p.consume('.') || p.name() != "on" {
+				p.fail("only inline fragments with a type condition are supported")
+				break
+			}
+			field.onType = p.name()
+			field.children = p.selection()
+		} else {
+			field.responseName = p.name()
+			field.name = field.responseName
+			if p.token == ':' {
+				p.next()
+				field.name = p.name()
+			}
+			p.arguments()
+			if p.token == '{' {
+				field.children = p.selection()
 			}
 		}
-		return scan.Scan()
-	}
-	for token := scan.Scan(); token != '{'; {
-		switch token {
-		case scanner.EOF:
-			return nil
-		case '(':
-			token = skipGroup('(', ')')
-		default:
-			token = scan.Scan()
+		if p.err == nil {
+			field.text = p.source[start:p.scan.Position.Offset]
+			fields = append(fields, field)
 		}
 	}
-	fields := map[string]string{}
-	for token := scan.Scan(); token == scanner.Ident; {
-		start, name := scan.Position.Offset, scan.TokenText()
-		token = scan.Scan()
-		if token == ':' {
-			scan.Scan()
-			token = scan.Scan()
-		}
-		if token == '(' {
-			token = skipGroup('(', ')')
-		}
-		if token == '{' {
-			token = skipGroup('{', '}')
-		}
-		fields[name] = query[start:scan.Position.Offset]
-	}
-	if len(path) > 0 {
-		return windowQueryFields(fields[path[0]], path[1:]...)
-	}
+	p.consume('}')
 	return fields
 }
 
-func windowWritersPull(fields map[string]string, pull map[string]any, readers map[string]bool) map[string]any {
-	if pull == nil {
+func windowFixtureQuery(t *testing.T, w http.ResponseWriter, source string) windowQuerySelection {
+	t.Helper()
+	selection, err := parseWindowQuery(source)
+	if err != nil {
+		t.Error(err)
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return nil
 	}
-	answered := make(map[string]any, len(pull))
-	for field := range fields {
-		if value, ok := pull[field]; ok {
-			answered[field] = value
+	return selection
+}
+
+func (s windowQuerySelection) field(name string) windowQueryField {
+	for _, field := range s {
+		if field.responseName == name {
+			return field
 		}
 	}
-	if check, ok := answered["approvalCheck"].(map[string]any); ok && check != nil {
-		answered["approvalCheck"] = windowApprovalCheckAnswered(fields["approvalCheck"], check)
+	return windowQueryField{}
+}
+
+func (s windowQuerySelection) at(path ...string) windowQuerySelection {
+	for _, name := range path {
+		s = s.field(name).children
 	}
-	if reviews, ok := answered["latestOpinionatedReviews"].(map[string]any); ok && reviews != nil {
-		nodes, _ := reviews["nodes"].([]any)
-		answered["latestOpinionatedReviews"] = map[string]any{"pageInfo": reviews["pageInfo"], "nodes": windowWritersOnly(fields["latestOpinionatedReviews"], nodes, readers)}
+	return s
+}
+
+func (s windowQuerySelection) selectedFields(object map[string]any, fields map[string]windowQueryField) {
+	for _, field := range s {
+		if field.onType != "" {
+			if field.onType == object["__typename"] || field.onType == "Node" && object["id"] != nil {
+				field.children.selectedFields(object, fields)
+			}
+			continue
+		}
+		if prior, exists := fields[field.responseName]; exists {
+			field.children = slices.Concat(prior.children, field.children)
+		}
+		fields[field.responseName] = field
+	}
+}
+
+func (s windowQuerySelection) projectObject(object map[string]any, readers map[string]bool) map[string]any {
+	if object == nil {
+		return nil
+	}
+	fields := make(map[string]windowQueryField, len(s))
+	s.selectedFields(object, fields)
+	answered := make(map[string]any, len(fields))
+	for _, field := range fields {
+		value, present := object[field.name]
+		if !present {
+			continue
+		}
+		value = windowFixtureFieldValue(field, value, readers)
+		answered[field.responseName] = field.children.project(value, readers)
 	}
 	return answered
+}
+
+func windowFixtureFieldValue(field windowQueryField, value any, readers map[string]bool) any {
+	record, _ := value.(map[string]any)
+	nodes, ok := record["nodes"].([]any)
+	if !ok {
+		return value
+	}
+	switch field.name {
+	case "checkSuites", "checkRuns":
+		nodes = windowApprovalCheckNodes(field.text, field.name, nodes)
+	case "latestOpinionatedReviews":
+		nodes = windowWritersOnly(field.text, nodes, readers)
+	default:
+		return value
+	}
+	filtered := maps.Clone(record)
+	filtered["nodes"] = nodes
+	return filtered
+}
+
+func (s windowQuerySelection) project(value any, readers map[string]bool) any {
+	switch value := value.(type) {
+	case map[string]any:
+		return s.projectObject(value, readers)
+	case []any:
+		answered := slices.Clone(value)
+		for i, node := range value {
+			answered[i] = s.project(node, readers)
+		}
+		return answered
+	case []map[string]any:
+		answered := slices.Clone(value)
+		for i, node := range value {
+			answered[i] = s.projectObject(node, readers)
+		}
+		return answered
+	default:
+		return value
+	}
 }
 
 func TestWindowFixtureProjectsPullRequestFields(t *testing.T) {
@@ -107,18 +261,62 @@ func TestWindowFixtureProjectsPullRequestFields(t *testing.T) {
 			p1:pullRequest(number:8) { state }
 		}
 	}`
-	pull := map[string]any{
-		"number": 7, "potentialMergeCommit": nil, "readinessHead": "rollup",
-		"state": "OPEN", "statusCheckRollup": "unaliased",
+	fields, err := parseWindowQuery(query)
+	if err != nil {
+		t.Fatal(err)
 	}
-	got := windowWritersPull(windowQueryFields(query, "repository", "p0"), pull, nil)
-	merge, hasMerge := got["potentialMergeCommit"]
-	if len(got) != 3 || got["number"] != 7 || got["readinessHead"] != "rollup" || !hasMerge || merge != nil {
+	pull := map[string]any{
+		"number": 7, "potentialMergeCommit": nil, "state": "OPEN", "readinessHead": "wrong source",
+		"statusCheckRollup": map[string]any{"contexts": map[string]any{"nodes": []any{
+			map[string]any{"__typename": "StatusContext", "state": "SUCCESS", "id": "unselected"},
+			map[string]any{"__typename": "CheckRun", "state": "wrong type"},
+		}}},
+	}
+	got := fields.at("repository", "p0").projectObject(pull, nil)
+	want := `{"number":7,"potentialMergeCommit":null,"readinessHead":{"contexts":{"nodes":[{"state":"SUCCESS"},{}]}}}`
+	encoded, err := json.Marshal(got)
+	if err != nil || string(encoded) != want {
 		t.Fatalf("pull request projection = %v, want number, explicit null test merge and readinessHead", got)
 	}
-	sibling := windowWritersPull(windowQueryFields(query, "repository", "p1"), pull, nil)
+	sibling := fields.at("repository", "p1").projectObject(pull, nil)
 	if len(sibling) != 1 || sibling["state"] != "OPEN" {
 		t.Fatalf("sibling projection = %v, want state", sibling)
+	}
+}
+
+func TestWindowFixtureProjectsNestedFieldsAndAliases(t *testing.T) {
+	query := `query{repository{p0:pullRequest(number:7){
+		state:mergeable baseRef{target{oid}} baseRef{target{short:oid}} labels{edges{item:node{name}}}
+	}}}`
+	pull := map[string]any{
+		"state": "OPEN", "mergeable": "MERGEABLE",
+		"baseRef": map[string]any{"name": "main", "target": map[string]any{"oid": "base", "message": "extra"}},
+		"labels": map[string]any{"edges": []any{
+			map[string]any{"cursor": "next", "node": map[string]any{"name": "ready", "color": "green"}},
+			nil,
+		}},
+	}
+	fields, err := parseWindowQuery(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := fields.at("repository", "p0").projectObject(pull, nil)
+	if got["state"] != "MERGEABLE" {
+		t.Errorf("alias state = %v, want source field mergeable", got["state"])
+	}
+	want := `{"baseRef":{"target":{"oid":"base","short":"base"}},"labels":{"edges":[{"item":{"name":"ready"}},null]},"state":"MERGEABLE"}`
+	encoded, err := json.Marshal(got)
+	if err != nil || string(encoded) != want {
+		t.Errorf("nested projection = %s (%v), want %s", encoded, err, want)
+	}
+	for _, sample := range []struct{ query, errorText string }{
+		{`{pullRequest{number ...Other state}}`, "only inline fragments"},
+		{`{pullRequest{number @skip(if:true) state}}`, "directives are unsupported"},
+		{"{pullRequest{number # skipped\n state}}", "comments are unsupported"},
+	} {
+		if _, err := parseWindowQuery(sample.query); err == nil || !strings.Contains(err.Error(), sample.errorText) {
+			t.Errorf("parse %q: %v, want %q", sample.query, err, sample.errorText)
+		}
 	}
 }
 

@@ -21,7 +21,7 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 			subject["potentialMergeCommit"] = nil
 			sibling := readinessTestPull("MERGEABLE", "base")
 			sibling["number"], sibling["headRefOid"] = 8, "head-8"
-			sibling["potentialMergeCommit"] = map[string]any{"oid": "merge-8", "readinessMerge": nil,
+			sibling["potentialMergeCommit"] = map[string]any{"oid": "merge-8", "statusCheckRollup": nil,
 				"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": "head-8"}}}}
 			fake.pulls = []map[string]any{subject, sibling}
 			if err := r.Pass(ctx); err != nil {
