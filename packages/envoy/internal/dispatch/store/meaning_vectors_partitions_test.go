@@ -118,6 +118,9 @@ func TestEveryMeaningVectorPartitionCleansItsGraphsInEachVacuum(t *testing.T) {
 		return names
 	}
 	const standing, held, later = "meaning_vectors_default", "meaning_vectors_p_before", "meaning_vectors_p_after"
+	if got := cleaned(); !slices.Equal(got, []string{standing}) {
+		t.Fatalf("a fresh database's partitions %q clean their graphs, want its one partition %s, so that a first boot alters none", got, standing)
+	}
 	for _, partition := range cleaned() {
 		execFixture(t, ctx, db, "take the option off a partition", `alter table public.`+partition+` reset (vacuum_index_cleanup)`)
 	}

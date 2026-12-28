@@ -22,6 +22,10 @@
 -- position, and before it locks the table, the order a fill batch takes the two in. Where the fill
 -- has begun, the rows stay and the rewrite copies them.
 --
+-- The default partition gets vacuum_index_cleanup = on here, so a fresh database's first boot has no
+-- partition to alter: the partition pass (store.EnsureMeaningVectorPartitions) gives it to each
+-- project's partition that lacks it, whose names no migration can write out.
+--
 -- text_repeat comes before the rewrite, with a constant default, which writes the catalog alone.
 -- The release before reads neither new column and reads the prefix of the three kinds alone.
 set local lock_timeout = '500ms';
@@ -37,6 +41,8 @@ begin
   end if;
 end;
 $$;
+
+alter table public.meaning_vectors_default set (vacuum_index_cleanup = on);
 
 alter table public.meaning_vectors add column text_repeat boolean not null default false;
 
