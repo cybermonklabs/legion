@@ -98,10 +98,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 			awaitWaiting(t, stream, name, 1)
 		}
 		lags := restarted.consumers.Lag(t.Context())
-		if len(lags) != len(consumers) {
-			t.Fatalf("lag under the daemon grant = %+v, want each of the four consumers", lags)
-		}
-		requireDaemonGrantLag(t, lags)
+		requireDaemonGrantLag(t, lags, consumers)
 
 		handler := &failFirstOfEachDaemonGrantHandler{}
 		stop := runDaemonGrantConsumers(t, restarted, handler)
@@ -240,10 +237,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 			awaitWaiting(t, stream, name, 1)
 		}
 		lags := restarted.consumers.Lag(t.Context())
-		if len(lags) != len(currents) {
-			t.Fatalf("lag on fresh names under the daemon grant = %+v, want each of the four consumers", lags)
-		}
-		requireDaemonGrantLag(t, lags)
+		requireDaemonGrantLag(t, lags, currents)
 		handler := &failFirstOfEachDaemonGrantHandler{}
 		stop := runDaemonGrantConsumers(t, restarted, handler)
 		defer stop()
@@ -559,8 +553,11 @@ func publishDaemonGrantEnvelope(t *testing.T, js jetstream.JetStream, subject, s
 	}
 }
 
-func requireDaemonGrantLag(t *testing.T, lags []intake.ConsumerLag) {
+func requireDaemonGrantLag(t *testing.T, lags []intake.ConsumerLag, consumers []string) {
 	t.Helper()
+	if len(lags) != len(consumers) {
+		t.Fatalf("lag under the daemon grant = %+v, want one of each consumer %q", lags, consumers)
+	}
 	for _, lag := range lags {
 		first, unavailable := lag.Name == dispatchGrantConsumer, intake.OldestNotHeld
 		if first {

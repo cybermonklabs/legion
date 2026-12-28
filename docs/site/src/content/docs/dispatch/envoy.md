@@ -1136,8 +1136,9 @@ acknowledges the notice either way, so the next one goes on.
 
 Legion's daemon reads Dispatch, GitHub and listener events, and Envoy's notices to it, from the
 stream through four durable consumers per project: `legion-go-<project>-dispatch` (filtering
-`notifications.dispatch.issue.>` alone), `legion-go-<project>-github` (filtering each repository
-the project works in),
+`notifications.dispatch.issue.>`, and the `project.updated` and `project.access_changed` events of
+the project and of each other project that its delivery order reads),
+`legion-go-<project>-github` (filtering each repository the project works in),
 `legion-go-<project>-wake` (filtering `notifications.legion.wake`, the listener's shared wake
 subject) and
 `legion-go-<project>-kept` (filtering `notifications.envoy.kept.daemon.<project>.>`, the notices

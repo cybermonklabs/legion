@@ -396,10 +396,7 @@ func consumerHolds(stored, written jetstream.ConsumerConfig) bool {
 }
 
 func filtersOf(config jetstream.ConsumerConfig) []string {
-	filters := slices.Clone(config.FilterSubjects)
-	if config.FilterSubject != "" {
-		filters = append(filters, config.FilterSubject)
-	}
+	filters := consumerFilters(config)
 	slices.Sort(filters)
 	return slices.Compact(filters)
 }
@@ -744,16 +741,16 @@ func (c *Consumers) oldestWaiting(ctx context.Context, progress *consumerProgres
 	if err != nil {
 		return time.Time{}, fmt.Errorf("read the oldest waiting message: %w", err)
 	}
-	if !slices.ContainsFunc(consumerFilters(info), func(filter string) bool { return filterTakes(filter, message.Subject) }) {
+	if !slices.ContainsFunc(consumerFilters(info.Config), func(filter string) bool { return filterTakes(filter, message.Subject) }) {
 		return time.Time{}, errOldestNotHeld
 	}
 	return message.Time, nil
 }
 
-func consumerFilters(info *jetstream.ConsumerInfo) []string {
-	filters := slices.Clone(info.Config.FilterSubjects)
-	if info.Config.FilterSubject != "" {
-		filters = append(filters, info.Config.FilterSubject)
+func consumerFilters(config jetstream.ConsumerConfig) []string {
+	filters := slices.Clone(config.FilterSubjects)
+	if config.FilterSubject != "" {
+		filters = append(filters, config.FilterSubject)
 	}
 	return filters
 }
@@ -776,7 +773,7 @@ func filterTakes(filter, subject string) bool {
 }
 
 func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
-	filters := consumerFilters(info)
+	filters := consumerFilters(info.Config)
 	var (
 		mu     sync.Mutex
 		first  *jetstream.RawStreamMsg
