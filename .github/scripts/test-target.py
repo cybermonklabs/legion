@@ -152,7 +152,12 @@ def run(args):
         selection, patterns = "browser", patterns.with_name("browser.txt")
     if selection == "stored":
         common.append("--keep_going")
-    build = ["bazel", "build", *common, "--jobs=64", f"--target_pattern_file={patterns}", "--build_tag_filters=-manual",
+    settings = []
+    if "build:test-env" in (checkout / ".bazelrc").read_text():
+        sandbox, = [line for line in Path.home().joinpath(".bazelrc").read_text().splitlines() if "LEGION_TEST_SANDBOX" in line]
+        settings = ["--config=test-env", sandbox.removeprefix("test "), "--config=ci-test-env"]
+    build = ["bazel", "build", *common, "--jobs=64", f"--target_pattern_file={patterns}", "--build_tag_filters=-manual", *settings,
+        f"--execution_log_compact_file={output / 'build-exec.binpb.zst'}",
         f"--build_event_json_file={output / 'build.json'}"]
     test = ["bazel", "test", *common, *(["--experimental_remote_merkle_tree_cache"] if trees else []), f"--jobs={jobs}", f"--target_pattern_file={patterns}", "--build_tests_only",
         "--test_tag_filters=-manual", "--test_size_filters=small", "--test_timeout=60,300,900,4200",
