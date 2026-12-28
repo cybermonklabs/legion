@@ -1282,7 +1282,7 @@ its own workers at one.
 Run wall-clock tests with one worker so that other rows do not affect the readings.
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
-`e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`, `e2e/code-highlighting-timing.e2e.ts`, `e2e/deep-documents.e2e.ts`, `e2e/model-aid-latency.e2e.ts`, and `e2e/textarea-list-newline-timing.e2e.ts` read their own clocks and take the one worker from the command that runs them.
+`e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`, `e2e/code-highlighting-timing.e2e.ts`, `e2e/deep-documents.e2e.ts`, and `e2e/model-aid-latency.e2e.ts` read their own clocks and take the one worker from the command that runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
 `bun run e2e -- --project=chromium-alone e2e/agent-workspace-budget.e2e.ts --workers=1`.
@@ -2108,9 +2108,6 @@ conversation's wake after exercising the pane and subscription budget.
 `deep-documents.e2e.ts` also runs only in `chromium-alone`; its default one-sample run asserts
 the editor call bounds and records the first-screen and key-to-display p90s, and
 `DISPATCH_E2E_DEEP_SAMPLES=20` asserts their measured targets too.
-`textarea-list-newline-timing.e2e.ts` also runs only in `chromium-alone`: it times the newline
-key in each writing box on a text of the boxes' size, and the key's other rows run in `chromium`,
-in `textarea-list-continue.e2e.ts`.
 `code-highlighting-timing.e2e.ts` also runs only in `chromium-alone`: it times the first draw of
 a version of 20 Go code blocks against the same blocks with no info string, and the highlighting
 rows themselves run in `chromium`, in `code-highlighting.e2e.ts`.
