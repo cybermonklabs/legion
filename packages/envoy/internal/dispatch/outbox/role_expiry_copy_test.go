@@ -316,13 +316,16 @@ func newRoleRigOfItsOwnServer(t *testing.T) (*testnats.Server, *roleRig) {
 
 func (r *roleRig) flipStored(t *testing.T, server *testnats.Server, body []byte) {
 	t.Helper()
+	previous := r.client.Connection()
+	before, own := previous.Stats().Reconnects, r.conn.Stats().Reconnects
 	server.FlipStored(t, bus.Stream, body)
-	if _, err := r.client.StreamID(testwait.Context(t)); err != nil {
-		t.Fatalf("reach the server that started again: %v", err)
-	}
-	testwait.Until(t, "the rig's own connection to come back", func() (natsgo.Status, bool) {
-		status := r.conn.Status()
-		return status, status == natsgo.CONNECTED
+	testwait.Until(t, "the outbox's client to connect to the server that started again", func() (uint64, bool) {
+		connected, reconnects := r.client.ConnectedConn(), previous.Stats().Reconnects
+		return reconnects, connected != nil && connected.IsConnected() && (connected != previous || reconnects > before)
+	})
+	testwait.Until(t, "the rig's own connection to come back", func() (uint64, bool) {
+		reconnects := r.conn.Stats().Reconnects
+		return reconnects, reconnects > own && r.conn.IsConnected()
 	})
 }
 

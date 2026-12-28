@@ -629,6 +629,7 @@ There are three exceptions for files the Job provides:
 - `DISPATCH_CHAT_TOKEN_FILE` and `DISPATCH_RERANK_CHAT_TOKEN_FILE` accept only `{gateway_token_file}`.
 
 Other rows pass through unchanged after substitution, including `DISPATCH_TEST_HOOKS=1` and `DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE`.
+The Job builds the server of a commit with `-tags testhooks` when a build of that commit has a `DISPATCH_TEST_*` row.
 The estimate refuses next-embedder rows, missing or invalid tokens-per-minute settings, and a whole embedding without a matching rate.
 It also refuses a sum above 39,600 seconds.
 A whole embedding with nonzero estimated time selects the on-demand class.
