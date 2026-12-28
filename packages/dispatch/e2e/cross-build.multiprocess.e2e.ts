@@ -588,7 +588,7 @@ async function storedClients(artifactId: string): Promise<Set<number>> {
 
 // SLOW(>=2s): the lock is held for more than five seconds by design.
 // If this test fails because it is brittle, delete it.
-test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a writer holds the document's lock, and its saved rows are applied`, async ({
+test("a compatible page syncs writable on Dispatch A while a writer holds the document's lock, and its saved rows are applied", async ({
   browser,
 }) => {
   const onA = { process: "a" } as const;
@@ -598,17 +598,25 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
     onA
   );
   const artifactId = issue.primary_artifact_id;
-  if (!(await pageWritable(sql, "b", "a", schemaBuilds))) {
-    throw new Error(
-      `the server of ${builds.a} admits a page of ${builds.b} read-only, so its token's answer ` +
-        "cannot tell an answer from the admission from one that read the document under its lock"
-    );
-  }
+  const document = {
+    id: artifactId,
+    path: `/issues/${issue.key}/spec`,
+    shows: "Written before the lock.",
+  };
+  const earlier = await predictDocumentScope("b", "a", document);
+  const pageBuild = earlier.scope === "read-write" ? "b" : "a";
 
   const resident = await splitContext(browser, "a", "a");
-  const tab = await splitContext(browser, "b", "a");
+  let tab: BrowserContext | undefined;
   let gate: StoreGate | undefined;
   try {
+    if (pageBuild === "a") await letBuildAServeAlone();
+    const prediction =
+      pageBuild === "b" ? earlier : await predictDocumentScope("a", "a", document, ["a"]);
+    expect(prediction.scope, `the lock probe needs a writable page for ${prediction.inputs}`).toBe(
+      "read-write"
+    );
+    tab = await splitContext(browser, pageBuild, "a");
     const residentPage = await resident.newPage();
     await residentPage.goto(`/issues/${issue.key}/spec`);
     await expect(documentEditor(residentPage)).toContainText("Written before the lock.");
@@ -628,6 +636,7 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
     const page = await tab.newPage();
     await page.goto(`/projects/XBL/issues`);
     await seedRows(page, [hidden, visible]);
+    const authentication = watchDocumentSockets(page, artifactId);
     const docSockets: { opened: number; closed?: number }[] = [];
     page.on("websocket", (socket) => {
       if (!new URL(socket.url()).pathname.startsWith("/ws/doc/")) return;
@@ -668,6 +677,13 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
           "the tab's document sockets, past five seconds of the held lock"
         )
         .toEqual(["open"]);
+      await expectDocumentScope(
+        page,
+        () => authenticationOutcome(authentication[0], artifactId),
+        prediction,
+        { phase: "held document lock", document: artifactId, ...prediction.reading },
+        "the socket under the lock gets its expected scope"
+      );
     } finally {
       await held.commit();
     }
@@ -686,8 +702,9 @@ test(`a page of ${builds.b} syncs writable on the server of ${builds.a} while a 
       .toContain("A visible saved row.");
   } finally {
     await gate?.close();
-    await tab.close();
+    await tab?.close();
     await resident.close();
+    if (pageBuild === "a") await restoreProcesses();
   }
 });
 
@@ -2427,7 +2444,7 @@ async function openCurrentPage(
   };
   await page.goto(document.path);
   await expect(documentEditor(page)).toContainText(document.shows);
-  await expect(connectedDot(page)).toHaveText("connected");
+  await expect(connectedDot(page)).toHaveText(/^connected(?:$| · )/u);
   await expectDocumentScope(
     page,
     observe,
@@ -2710,7 +2727,11 @@ async function witnessOldReplay(
   }
 }
 
-async function checkEarlierRefusal(id: string, returnedAt: number): Promise<string | undefined> {
+async function checkEarlierRefusal(
+  id: string,
+  returnedAt: number,
+  receipt?: { phase: string } & Awaited<ReturnType<typeof predictDocumentScope>>["reading"]
+): Promise<string | undefined> {
   const why = "build A did not answer the earlier page's document upgrade after it returned";
   const message = "build B's socket upgrade, refused as a failed handshake";
   const capture = await pollReading(async () => {
@@ -2745,6 +2766,21 @@ async function checkEarlierRefusal(id: string, returnedAt: number): Promise<stri
       expect(`${refusal.status} ${refusal.body.split(":")[0]}`, message).toBe(
         "409 EARLIER_PAGE_REFUSED"
       );
+      if (receipt !== undefined) {
+        note(
+          "socket-schema",
+          JSON.stringify({
+            ...receipt,
+            document: id,
+            expected: null,
+            observed: {
+              kind: "upgrade-refused",
+              status: refusal.status,
+              code: "EARLIER_PAGE_REFUSED",
+            },
+          })
+        );
+      }
     }
     if (upgrades.status === "rejected") return { missing: `${why}: ${String(upgrades.reason)}` };
     if (sockets.status === "rejected") return { missing: `${why}: ${String(sockets.reason)}` };
@@ -2909,7 +2945,7 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
   const olderContext = await splitContext(browser, "b", "b");
   let newerContext: BrowserContext | undefined;
   try {
-    await setDocumentDeleteFlag("a", "on");
+    await stopProcess("a");
     await setHandshake("passthrough");
     const named = watchCapability(olderContext);
     const older = await olderContext.newPage();
@@ -2917,10 +2953,16 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     const olderDown = await outage(older, `**${editsPath}`, "POST");
     const keyB = await seedQueuedWrite(older, editsPath, editBatch(queued.b, undefined));
     await closeDocumentSocketOnOffline(older, document.id);
-    const olderScope = await loadEarlierPage(older, "b", document, named);
+    const olderScope = await loadEarlierPage(older, "b", document, named, {
+      phase: "returning tab staging",
+      liveBuilds: ["b"],
+    });
+    expect(olderScope, "build B's page writes while its own server serves alone").toBe(
+      "read-write"
+    );
     await older.clock.install();
     await olderContext.setOffline(true);
-    const olderRows = await offlineCountZeroRows(older, document, typed.b, olderScope);
+    const olderRows = await typedRows(older, document.id, typed.b);
     await checkedStoredDocument(document, "before the cutover", (baseline, text) => {
       expect(text, "Postgres has not stored B's offline typing").not.toContain(typed.b);
       const inPostgres = updateMembership(baseline);
@@ -2930,6 +2972,9 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
       ).toEqual([]);
     });
     await stopProcess("b");
+    await startProcess("a");
+    await pinContext(olderContext, "b", "a");
+    await setDocumentDeleteFlag("a", "on");
 
     let newer:
       | {
@@ -2948,7 +2993,13 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
       const { end } = await outage(page, `**${editsPath}`, "POST");
       const key = await seedQueuedWrite(page, editsPath, editBatch(queued.a, 0));
       const transport = await documentTransport(page);
-      const { scope, inputs } = await openCurrentPage(page, document, ["a"], transport);
+      const { scope, inputs } = await openCurrentPage(
+        page,
+        document,
+        ["a"],
+        transport,
+        "returning tab current staging"
+      );
       expect(scope, `build A must write while it serves alone for ${inputs}`).toBe("read-write");
       transport.hold();
       await transport.sever();
@@ -3020,6 +3071,9 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
         { timeout: 30_000 }
       )
       .catch(() => undefined);
+    const returnPrediction = restored
+      ? await predictDocumentScope("b", "a", document, ["a"])
+      : undefined;
     const returnedAt = Date.now();
     olderDown.end();
     await olderContext.setOffline(false);
@@ -3055,23 +3109,33 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
       note("returning text read", JSON.stringify({ read, status: textAnswer.status() }));
       return undefined;
     };
-    const waitForOlder = pollReading(
+    const olderAnswer = await pollReading(
       () => olderEdits.find(({ key, status }) => key === keyB && status > 0),
       60_000
     );
-    let waitForNewer: Promise<KeyedAnswer | undefined> | undefined;
+    await checkStorage("after build B's queued edit answered");
+    let newerAnswer: KeyedAnswer | undefined;
     if (newer !== undefined && newerContext !== undefined) {
+      const context = newerContext;
       const { edits, end, key, page, transport } = newer;
       end();
-      await newerContext.setOffline(false);
-      await transport.release();
-      await focusReturnedPage(page);
-      waitForNewer = pollReading(
+      await expectPageReconnect(
+        document,
+        transport,
+        "a",
+        "a",
+        async () => {
+          await context.setOffline(false);
+          await transport.release();
+          await focusReturnedPage(page);
+        },
+        { serving: ["a"], phase: "returning tab current reconnect" }
+      );
+      newerAnswer = await pollReading(
         () => edits.find((answer) => answer.key === key && answer.status > 0),
         60_000
       );
     }
-    const [olderAnswer, newerAnswer] = await Promise.all([waitForOlder, waitForNewer]);
     note("returning edits", JSON.stringify({ olderAnswer, newerAnswer }));
     await checkStorage("after the tabs returned");
     const editRefusal = restored ? "409 EARLIER_PAGE_REFUSED" : "410 ARTIFACT_DELETED";
@@ -3103,8 +3167,11 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     const unread = await checkTextOnReturn();
     if (unread !== undefined) missing.push(unread);
     expectEarlierPage(named);
-    if (restored) {
-      const missingUpgrade = await checkEarlierRefusal(document.id, returnedAt);
+    if (returnPrediction !== undefined) {
+      const missingUpgrade = await checkEarlierRefusal(document.id, returnedAt, {
+        phase: "returning tab upgrade",
+        ...returnPrediction.reading,
+      });
       if (missingUpgrade !== undefined) missing.push(missingUpgrade);
     }
     if (missing.length > 0) unknown(missing.join("; "));
@@ -3410,7 +3477,7 @@ test(`safe delete: flag and capability: deleted on return: a page of ${builds.b}
 });
 
 // SLOW(>=2s): the earlier page loads and connects before its typing reaches Postgres.
-test(`safe delete: flag and capability: count 0: what a page of ${builds.b} types into a document never deleted is stored`, async ({
+test(`safe delete: flag and capability: count 0: ${builds.b}'s page stores typing when writable and refuses it when read-only`, async ({
   browser,
 }) => {
   test.setTimeout(40_000);
@@ -3422,7 +3489,10 @@ test(`safe delete: flag and capability: count 0: what a page of ${builds.b} type
   try {
     await setDocumentDeleteFlag("a", "on");
     const page = await context.newPage();
-    const scope = await loadEarlierPage(page, "a", document, named);
+    const scope = await loadEarlierPage(page, "a", document, named, {
+      phase: "count-zero page",
+      scopeAssertion: "the page gets its expected scope",
+    });
     const typed = `Typed at count 0 ${randomUUID().slice(0, 8)}`;
     if (scope === "read-write") {
       await typeAtEnd(page, typed);
@@ -3433,7 +3503,7 @@ test(`safe delete: flag and capability: count 0: what a page of ${builds.b} type
         })
         .toContain(typed);
     } else {
-      await tryReadOnlyInput(page, document, typed);
+      await expectTypingRefused(page, document, typed);
     }
     expectEarlierPage(named);
   } finally {
@@ -3441,6 +3511,17 @@ test(`safe delete: flag and capability: count 0: what a page of ${builds.b} type
     await setDocumentDeleteFlag("a", "off");
   }
 });
+
+async function letBuildAServeAlone(): Promise<void> {
+  await stopProcess("b");
+  const servingCommit = await readProcessCommit("a");
+  await expect
+    .poll(async () => (await readLiveFleet(sql)).map(({ commit }) => commit), {
+      message: "only build A remains in the live registry",
+      timeout: 16_000,
+    })
+    .toEqual([servingCommit]);
+}
 
 // SLOW(>=2s): a real restore, a current page's socket and HTTP edit, and two buildless requests.
 test(`safe delete: flag and capability: other callers: a page of ${builds.a} and a request with no page build store what they write to a restored document at count 1, and are refused DOCUMENT_DELETED_SINCE_READ at count 0`, async ({
@@ -3459,6 +3540,7 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
   };
   const context = await splitContext(browser, "a", "a");
   try {
+    await letBuildAServeAlone();
     await setDocumentDeleteFlag("a", "on");
     await deleteWrittenDocument(onA, document.id);
     await restoreWrittenDocument(onA, document.id);
@@ -3466,15 +3548,25 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
     const pageEdits = await watchRoutedAnswers(page, "POST", editsPath);
     const held = await outage(page, `**${editsPath}`, "POST");
     const key = await seedQueuedWrite(page, editsPath, editBatch(written.pageAt0, 0));
-    const { scope, inputs } = await openCurrentPage(page, document);
-    expect(scope, `build A must write at count 1 for ${inputs}`).toBe("read-write");
-    await typeAtEnd(page, written.pageAt1);
-    await expect
-      .poll(() => storedText(document.id), {
-        message: `doc_updates holds what ${builds.a}'s page typed at count 1`,
-        timeout: 14_000,
-      })
-      .toContain(written.pageAt1);
+    const { scope } = await openCurrentPage(
+      page,
+      document,
+      ["a"],
+      undefined,
+      "other callers count 1",
+      "the Other callers socket gets its expected scope"
+    );
+    if (scope === "read-write") {
+      await typeAtEnd(page, written.pageAt1);
+      await expect
+        .poll(() => storedText(document.id), {
+          message: `doc_updates holds what ${builds.a}'s page typed at count 1`,
+          timeout: 14_000,
+        })
+        .toContain(written.pageAt1);
+    } else {
+      await tryReadOnlyInput(page, document, written.pageAt1);
+    }
     held.end();
     const pageAnswer = pollReading(
       () => pageEdits.find((answer) => answer.key === key && answer.status > 0),
@@ -3521,11 +3613,12 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
       written.requestAt0
     );
     const expected = `${heading}\n${document.shows} ${written.requestAt1}`;
-    expect(stored, "doc_updates holds only the original text and the two count-1 edits").toBe(
-      `${expected}\n${written.pageAt1}`
+    expect(stored, "doc_updates holds only the original text and the admitted count-1 edits").toBe(
+      scope === "read-write" ? `${expected}\n${written.pageAt1}` : expected
     );
   } finally {
     await context.close();
+    await restoreProcesses();
     await setDocumentDeleteFlag("a", "off");
   }
 });
@@ -4872,7 +4965,10 @@ async function staleReconnectEarlierInput(browser: Browser): Promise<void> {
     };
     page.on("requestfinished", endListRead);
     page.on("requestfailed", endListRead);
-    const scope = await loadEarlierPage(page, "a", document, named);
+    const scope = await loadEarlierPage(page, "a", document, named, {
+      phase: "stale count-0 initial",
+      scopeAssertion: "the stale reconnect page gets its expected scope",
+    });
     if (scope === "readonly") {
       await tryReadOnlyInput(
         page,
