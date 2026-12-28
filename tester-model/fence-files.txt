@@ -1,0 +1,44 @@
+required //packages/envoy/internal/dispatch/legion:fence.go packages/envoy/internal/dispatch/legion/fence.go transaction step, raise, gate
+required //packages/envoy/internal/dispatch/processes:processes.go packages/envoy/internal/dispatch/processes/processes.go process registry's marker (FenceProtocol)
+required //packages/envoy/internal/dispatch/api:legion_fence.go packages/envoy/internal/dispatch/api/legion_fence.go request check
+required //packages/envoy/internal/dispatch/api:server.go packages/envoy/internal/dispatch/api/server.go request check's mount
+required //packages/envoy/internal/dispatch/api:server_fence_state.go packages/envoy/internal/dispatch/api/server_fence_state.go request check's state
+required //packages/envoy/internal/dispatch/api:route_callers.go packages/envoy/internal/dispatch/api/route_callers.go the raise's caller kind and its gate (callerFenceRaiser, refusingGate)
+required //packages/envoy/internal/dispatch/api:route_api_v2_projects_{key}_legion_fence+put.go packages/envoy/internal/dispatch/api/route_api_v2_projects_{key}_legion_fence+put.go the raise's route
+required //packages/envoy/internal/dispatch/api:handler_errors.go packages/envoy/internal/dispatch/api/handler_errors.go handler errors
+required //packages/envoy/internal/dispatch/api/apicode:codes.go packages/envoy/internal/dispatch/api/apicode/codes.go handler error codes
+required //packages/envoy/internal/dispatch/api/apicode:conditions.go packages/envoy/internal/dispatch/api/apicode/conditions.go handler error conditions
+required //packages/envoy/internal/dispatch/store:pool.go packages/envoy/internal/dispatch/store/pool.go store's commit-step list
+required //packages/envoy/internal/dispatch/store:pool_fence.go packages/envoy/internal/dispatch/store/pool_fence.go store's commit-step list (fence step)
+required //packages/envoy/internal/dispatch/store:ownerlock.go packages/envoy/internal/dispatch/store/ownerlock.go owner lock beside the gate's namespace
+required //packages/envoy/internal/dispatch/store:migrations/20261202165325_legion_fences.up.sql packages/envoy/internal/dispatch/store/migrations/20261202165325_legion_fences.up.sql migration of this PR (fence or role-holder revisions, as the 28-file list)
+required //packages/envoy/internal/dispatch/store:migrations/20261202231036_issue_role_holder_revisions.up.sql packages/envoy/internal/dispatch/store/migrations/20261202231036_issue_role_holder_revisions.up.sql migration of this PR (fence or role-holder revisions, as the 28-file list)
+required //packages/envoy/internal/dispatch/store:migrations/20261208055908_server_processes_legion_fence_trigger.up.sql packages/envoy/internal/dispatch/store/migrations/20261208055908_server_processes_legion_fence_trigger.up.sql migration of this PR (fence or role-holder revisions, as the 28-file list)
+required //packages/envoy/internal/dispatch/store:migrations/20261222211500_issue_role_session_holder_revisions.up.sql packages/envoy/internal/dispatch/store/migrations/20261222211500_issue_role_session_holder_revisions.up.sql migration of this PR (fence or role-holder revisions, as the 28-file list)
+required //packages/envoy/internal/dispatch/legion/fencemodel:BUILD.bazel packages/envoy/internal/dispatch/legion/fencemodel/BUILD.bazel model's package
+required //packages/envoy/internal/dispatch/legion/fencemodel:README.md packages/envoy/internal/dispatch/legion/fencemodel/README.md model's package
+required //packages/envoy/internal/dispatch/legion/fencemodel:defs.bzl packages/envoy/internal/dispatch/legion/fencemodel/defs.bzl model's package
+required //packages/envoy/internal/dispatch/legion/fencemodel:faults/go-no-epoch-comparison.patch packages/envoy/internal/dispatch/legion/fencemodel/faults/go-no-epoch-comparison.patch model's package
+required //packages/envoy/internal/dispatch/legion/fencemodel:faults/go-raise-at-fence-waits.patch packages/envoy/internal/dispatch/legion/fencemodel/faults/go-raise-at-fence-waits.patch model's package
+required //packages/envoy/internal/dispatch/legion/fencemodel:faults/go-raise-reads-before-gate.patch packages/envoy/internal/dispatch/legion/fencemodel/faults/go-raise-reads-before-gate.patch model's package
+required //packages/envoy/internal/dispatch/legion/fencemodel:faults/go-step-reads-before-gate.patch packages/envoy/internal/dispatch/legion/fencemodel/faults/go-step-reads-before-gate.patch model's package
+required //packages/envoy/internal/dispatch/legion/fencemodel:faults/no-epoch-comparison.patch packages/envoy/internal/dispatch/legion/fencemodel/faults/no-epoch-comparison.patch model's package
+required //packages/envoy/internal/dispatch/legion/fencemodel:faults/read-before-gate.patch packages/envoy/internal/dispatch/legion/fencemodel/faults/read-before-gate.patch model's package
+required //packages/envoy/internal/dispatch/legion/fencemodel:fence.qnt packages/envoy/internal/dispatch/legion/fencemodel/fence.qnt model's package
+required //packages/envoy/internal/dispatch/legion/fencemodel:replay_test.go packages/envoy/internal/dispatch/legion/fencemodel/replay_test.go model's package
+required //packages/envoy/internal/dispatch/legion/fencemodel:run.sh packages/envoy/internal/dispatch/legion/fencemodel/run.sh model's package
+extra //packages/contracts:scripts/gen-go.ts packages/contracts/scripts/gen-go.ts names the fence
+extra //packages/contracts:src/dispatch-api-fence.ts packages/contracts/src/dispatch-api-fence.ts names the fence
+extra //packages/dispatch:e2e/reset.ts packages/dispatch/e2e/reset.ts names the fence
+extra //packages/envoy/internal/contracts:generated.go packages/envoy/internal/contracts/generated.go names the fence
+extra //packages/envoy/internal/dispatch/api:openapi.go packages/envoy/internal/dispatch/api/openapi.go names the fence
+extra //packages/envoy/internal/dispatch/api:route_api_v2_projects_{key}_legion_fence+get.go packages/envoy/internal/dispatch/api/route_api_v2_projects_{key}_legion_fence+get.go names the fence
+extra //packages/envoy/internal/dispatch/api:suggestions.go packages/envoy/internal/dispatch/api/suggestions.go names the fence
+extra //packages/envoy/internal/dispatch/docs:ledger.go packages/envoy/internal/dispatch/docs/ledger.go names the fence
+extra //packages/envoy/internal/lint/fencewrite:contexts.go packages/envoy/internal/lint/fencewrite/contexts.go names the fence
+extra //packages/envoy/internal/lint/fencewrite:fencewrite.go packages/envoy/internal/lint/fencewrite/fencewrite.go names the fence
+extra //packages/envoy/internal/lint/fencewriter:fencewriter.go packages/envoy/internal/lint/fencewriter/fencewriter.go names the fence
+extra //packages/envoy/internal/lint/internal/program:flows.go packages/envoy/internal/lint/internal/program/flows.go names the fence
+extra //packages/envoy/internal/lint/internal/program:program.go packages/envoy/internal/lint/internal/program/program.go names the fence
+extra //packages/envoy/internal/lint/internal/routes:routes.go packages/envoy/internal/lint/internal/routes/routes.go names the fence
+extra //packages/envoy/internal/lint/lockwaits:lockwaits.go packages/envoy/internal/lint/lockwaits/lockwaits.go names the fence
