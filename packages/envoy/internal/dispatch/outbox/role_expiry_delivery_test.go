@@ -365,7 +365,7 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 				passExpiries(t, outbox)
 
 				checkKeptDeliverySettled(t, rig, subscription, post, role, settled, carried)
-				if cursor := keptNoticesAcked(t, rig.client); cursor != notice {
+				if cursor := keptNoticesAckedTo(t, rig.client, notice); cursor != notice {
 					t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the notice's sequence %d", cursor, notice)
 				}
 				if expiries := copyExpiryCount(t, rig.database); expiries != 0 {
@@ -409,7 +409,7 @@ func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testin
 
 			checkKeptDeliverySettled(t, rig, subscription, post, role,
 				append([]roleAttempt{expiredAttempt(carried)}, untouched...), []roleAttempt{carried})
-			if cursor := keptNoticesAcked(t, rig.client); cursor != notice {
+			if cursor := keptNoticesAckedTo(t, rig.client, notice); cursor != notice {
 				t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the notice's sequence %d", cursor, notice)
 			}
 		})
@@ -458,7 +458,7 @@ func TestAKeptDeliverysExpiryNoticeReadAgainSettlesNothingMore(t *testing.T) {
 			passExpiries(t, outbox)
 
 			checkKeptDeliverySettled(t, rig, subscription, post, role, []roleAttempt{expiredAttempt(carried)}, []roleAttempt{carried})
-			if acked := keptNoticesAcked(t, rig.client); acked != second.Sequence {
+			if acked := keptNoticesAckedTo(t, rig.client, second.Sequence); acked != second.Sequence {
 				t.Fatalf("Dispatch's durable made again acknowledged the notices through %d, want %d: both notices read again from the stream's first", acked, second.Sequence)
 			}
 			if expiries := copyExpiryCount(t, rig.database); expiries != 0 {
@@ -494,7 +494,7 @@ func TestAKeptDeliverysExpiryOfAPostTheStoreDoesNotHoldIsPassedOver(t *testing.T
 			if receipts := deliveryReceiptCount(t, rig.database); receipts != 0 {
 				t.Fatalf("the event log holds %d delivery receipts, want none", receipts)
 			}
-			if cursor := keptNoticesAcked(t, rig.client); cursor != notice {
+			if cursor := keptNoticesAckedTo(t, rig.client, notice); cursor != notice {
 				t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the notice's sequence %d", cursor, notice)
 			}
 			if expiries := copyExpiryCount(t, rig.database); expiries != 0 {
@@ -562,7 +562,7 @@ func TestAKeptDeliverysNoticeThatNamesNoCopyOfItIsPassedOver(t *testing.T) {
 			passExpiries(t, outbox)
 
 			checkKeptDeliverySettled(t, rig, subscription, post, tc.role, []roleAttempt{carried}, nil)
-			if cursor := keptNoticesAcked(t, rig.client); cursor != notice {
+			if cursor := keptNoticesAckedTo(t, rig.client, notice); cursor != notice {
 				t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the notice's sequence %d", cursor, notice)
 			}
 			if expiries := copyExpiryCount(t, rig.database); expiries != 0 {
@@ -690,7 +690,7 @@ func TestAKeptDeliverysNoticeReadBeforeItsAttemptIsQueuedIsRecordedAndHoldsNothi
 				t.Fatalf("the attempt still pending has %d receipts %+v, want none", len(receipts), receipts)
 			}
 			checkKeptDeliverySettled(t, rig, subscription, later, role, []roleAttempt{expiredAttempt(queued)}, []roleAttempt{queued})
-			if cursor := keptNoticesAcked(t, rig.client); cursor != last {
+			if cursor := keptNoticesAckedTo(t, rig.client, last); cursor != last {
 				t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the last notice's sequence %d: the pending attempt held nothing back", cursor, last)
 			}
 			earlyEnvelope := envelopeOf(t, earlyCopy).EventID
@@ -782,7 +782,7 @@ func TestAKeptDeliverysNoticeOfAnotherRoleSettlesNothingAndBlocksNothing(t *test
 				if ends := keptDeliveryExpiryRows(t, rig.database); !slices.Equal(ends, forgedEnds) {
 					t.Fatalf("the forged notice left the recorded ends %+v of copies, want %+v", ends, forgedEnds)
 				}
-				if cursor := keptNoticesAcked(t, rig.client); cursor != forgery {
+				if cursor := keptNoticesAckedTo(t, rig.client, forgery); cursor != forgery {
 					t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the forged notice's sequence %d", cursor, forgery)
 				}
 

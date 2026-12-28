@@ -91,7 +91,7 @@ func TestANoticeThatNamesNoCopyOfItsEventIsPassedOver(t *testing.T) {
 	if rows := expiryRows(t, rig.database, second.ID, role); len(rows) != 1 || rows[0].outcome == nil || *rows[0].outcome != expiryKept {
 		t.Fatalf("the outbox recorded %+v for event %d, want its one real notice kept again", rows, second.ID)
 	}
-	if cursor := keptNoticesAcked(t, rig.client); cursor != last.Sequence {
+	if cursor := keptNoticesAckedTo(t, rig.client, last.Sequence); cursor != last.Sequence {
 		t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the last notice's sequence %d", cursor, last.Sequence)
 	}
 	if lane := keptLane(t, rig.client, role); len(lane) != 4 {

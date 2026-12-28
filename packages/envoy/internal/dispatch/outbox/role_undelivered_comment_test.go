@@ -146,7 +146,7 @@ func TestARoleNobodyTakesGetsOneCommentAfterThreeKeeps(t *testing.T) {
 	outbox.scan(ctx, unfenced{})
 	outbox.passKeptExpiries(ctx, unfenced{})
 
-	if acked := keptNoticesAcked(t, rig.client); acked != again.Sequence {
+	if acked := keptNoticesAckedTo(t, rig.client, again.Sequence); acked != again.Sequence {
 		t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the repeated notice's sequence %d", acked, again.Sequence)
 	}
 
@@ -342,7 +342,7 @@ func TestTheCommentGoesToTheOwnerOfTheEvent(t *testing.T) {
 			if outcome, _ := lastExpiry(t, rig.database, event, role); outcome != expiryUndelivered {
 				t.Fatalf("event %d's last expiry is settled %q, want %s", event, outcome, expiryUndelivered)
 			}
-			if acked := keptNoticesAcked(t, rig.client); acked != next.Sequence {
+			if acked := keptNoticesAckedTo(t, rig.client, next.Sequence); acked != next.Sequence {
 				t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the next event's notice %d", acked, next.Sequence)
 			}
 			if rows := expiryRows(t, rig.database, later.ID, laterRole); len(rows) != 1 {
@@ -422,7 +422,7 @@ func TestTheEndAndItsCommentCommitTogether(t *testing.T) {
 		armed := armTakeover(t, rig.database, &deps)
 		outbox := holding(t, deps)
 		event := keptToTheLastNotice(t, rig, outbox, role)
-		acked := keptNoticesAcked(t, rig.client)
+		acked := keptNoticesSettled(t, rig.client)
 
 		armed.Store(true)
 		outbox.passKeptExpiries(ctx, unfenced{})
@@ -447,7 +447,7 @@ func TestTheEndAndItsCommentCommitTogether(t *testing.T) {
 		rig.silent(t, contracts.RoleTopicPrefix+role)
 		outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 		event := keptToTheLastNotice(t, rig, outbox, role)
-		acked := keptNoticesAcked(t, rig.client)
+		acked := keptNoticesSettled(t, rig.client)
 		if _, err := rig.database.Pool.Exec(ctx, `
 			create function refuse_comments() returns trigger language plpgsql as
 				$$ begin raise exception 'the test takes no comment'; end $$;

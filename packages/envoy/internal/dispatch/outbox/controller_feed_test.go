@@ -427,7 +427,7 @@ func TestAnUnreadControllerTakeoverCopyReachesALaterHolder(t *testing.T) {
 		t.Fatalf("publish the same notice under a distinct message identity: %v", err)
 	}
 	outbox.passKeptExpiries(ctx, unfenced{})
-	if acked := keptNoticesAcked(t, rig.client); acked != again.Sequence {
+	if acked := keptNoticesAckedTo(t, rig.client, again.Sequence); acked != again.Sequence {
 		t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the repeated notice's sequence %d", acked, again.Sequence)
 	}
 	if rows := expiryRows(t, rig.database, event.ID, feedRole); len(rows) != 1 || rows[0].settled {

@@ -105,7 +105,7 @@ func TestATakeoverBeforeTheFinalLockMakesTheRecordRollBack(t *testing.T) {
 		outbox := holding(t, deps)
 		outbox.scan(ctx, unfenced{})
 		expireUpTo(t, rig, outbox, unfenced{}, role, event.ID, maxRoleKeeps-1)
-		before := keptNoticesAcked(t, rig.client)
+		before := keptNoticesSettled(t, rig.client)
 		if last := expire(t, rig.client, role, newestCopyOf(t, rig, role, event.ID)); last.Attempt != maxRoleKeeps {
 			t.Fatalf("event %d's newest copy names attempt %d before the last expiry, want %d", event.ID, last.Attempt, maxRoleKeeps)
 		}

@@ -270,13 +270,47 @@ func lastMsgID(lane []bus.StoredMessage) string {
 	return lane[len(lane)-1].MsgID
 }
 
+// keptNoticesAcked reads the acknowledgement floor of Dispatch's durable on the kept-notices
+// stream as it stands. The outbox acknowledges a notice it recorded with an asynchronous ack,
+// which the server applies on the consumer's own goroutine, so a read made right after a pass can
+// come before the pass's last ack is applied: a check that the floor reached a notice reads it
+// with keptNoticesAckedTo, and a floor read as the baseline for "nothing more was acknowledged"
+// with keptNoticesSettled.
 func keptNoticesAcked(t *testing.T, client *bus.Client) uint64 {
+	t.Helper()
+	return keptNoticesState(t, client).AckFloorStreamSeq
+}
+
+func keptNoticesState(t *testing.T, client *bus.Client) bus.CIConsumerState {
 	t.Helper()
 	state, err := client.CIConsumerInfoOn(context.Background(), topology.KeptNoticesStream, topology.KeptNoticesDurable)
 	if err != nil || !state.Exists {
 		t.Fatalf("read Dispatch's durable on %s: %+v, %v", topology.KeptNoticesStream, state, err)
 	}
-	return state.AckFloorStreamSeq
+	return state
+}
+
+// keptNoticesAckedTo waits until the durable's acknowledgement floor reaches want and answers
+// the floor. A floor past want answers at once, so the caller's check of the exact floor still
+// fails on an acknowledgement too many.
+func keptNoticesAckedTo(t *testing.T, client *bus.Client, want uint64) uint64 {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("Dispatch's durable acknowledging the kept notices through %d", want), func() (uint64, bool) {
+		acked := keptNoticesAcked(t, client)
+		return acked, acked >= want
+	})
+}
+
+// keptNoticesSettled waits until the durable holds no delivered notice unacknowledged and
+// answers its floor: every pass before it acknowledged what it took, and the server has applied
+// those acks. Only a caller whose passes so far each recorded every notice they took may use it;
+// a notice given back stays pending, and the wait would not end.
+func keptNoticesSettled(t *testing.T, client *bus.Client) uint64 {
+	t.Helper()
+	return testwait.Until(t, "Dispatch's durable applying the acknowledgements of the passes so far", func() (uint64, bool) {
+		state := keptNoticesState(t, client)
+		return state.AckFloorStreamSeq, state.NumAckPending == 0
+	})
 }
 
 func newestCopyOf(t *testing.T, rig *roleRig, role string, eventID int64) bus.StoredMessage {
@@ -424,7 +458,7 @@ func TestANoticeForACopyTheOutboxNeverKeptIsPassedOver(t *testing.T) {
 			t.Fatalf("the outbox recorded %+v for role %s, want nothing", rows, r)
 		}
 	}
-	if cursor := keptNoticesAcked(t, rig.client); cursor != ack.Sequence {
+	if cursor := keptNoticesAckedTo(t, rig.client, ack.Sequence); cursor != ack.Sequence {
 		t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the misfiled notice's sequence %d, past both notices", cursor, ack.Sequence)
 	}
 	if lane := keptLane(t, rig.client, role); len(lane) != 1 {
@@ -468,7 +502,7 @@ func TestANoticeWhoseRoleIsNoRoleNameIsPassedOver(t *testing.T) {
 	if rows := expiryRows(t, rig.database, event.ID, invalid); len(rows) != 0 {
 		t.Fatalf("the outbox recorded %+v for role %s, want nothing", rows, invalid)
 	}
-	if cursor := keptNoticesAcked(t, rig.client); cursor != stored.Sequence {
+	if cursor := keptNoticesAckedTo(t, rig.client, stored.Sequence); cursor != stored.Sequence {
 		t.Fatalf("Dispatch's durable acknowledged the notices through %d, want it at the notice's sequence %d", cursor, stored.Sequence)
 	}
 }
