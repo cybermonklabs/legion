@@ -30,16 +30,15 @@ func storeConversationFile(t *testing.T, database *store.Store) string {
 }
 
 // A post on a file an agent's conversation holds, written before such a post was refused, names
-// no project, since the file is in none. The present search lists it to the parties of the
-// conversation's session, and the search at a past time reads its keyword versions under the same
-// rule, so the fill writes them with no project, as a version of the file's post, and goes on to
-// the events after it: a normal ask written after it has its versions too.
+// no project, since the file is in none, and so do its edit, the answer to an ask and a reply to a
+// comment. The present search lists it to the parties of the conversation's session, and the
+// search at a past time reads its keyword versions under the same rule, so the fill writes them
+// with no project, as a version of the file's post, and goes on to the events after it: a normal
+// ask written after it has its versions too.
 func TestAFillWritesThePostsOfAConversationsFileAndGoesOn(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name, kind, text, write, whole string
-	}{
-		{"an ask on the file", kindAsk, "Which photo goes on the cover?", `
+	posts := map[string]struct{ text, write, whole string }{
+		kindAsk: {"Which photo goes on the cover?", `
 			with asked as (
 				insert into asks (artifact_id, author, question)
 				select a.id, jsonb_build_object('kind', 'session', 'id', a.session_id), $2
@@ -49,7 +48,7 @@ func TestAFillWritesThePostsOfAConversationsFileAndGoesOn(t *testing.T) {
 			insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
 			select artifact_id, 1, 'ask.opened', author, to_jsonb(asked), true, now() from asked
 			returning payload->>'id', id`, `select question || ' ' || ask_search_suffix(options, answer) from asks where id = $1::uuid`},
-		{"a comment on the file", kindComment, "The second photo is sharper.", `
+		kindComment: {"The second photo is sharper.", `
 			with commented as (
 				insert into comments (artifact_id, author, body)
 				values ($1::uuid, '{"kind":"user","id":"alice"}', $2)
@@ -58,6 +57,46 @@ func TestAFillWritesThePostsOfAConversationsFileAndGoesOn(t *testing.T) {
 			insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
 			select artifact_id, 1, 'comment.created', author, to_jsonb(commented), true, now() from commented
 			returning payload->>'id', id`, `select body from comments where id = $1::uuid`},
+	}
+	for _, row := range []struct {
+		name, kind, change, text string
+	}{
+		{name: "an ask on the file", kind: kindAsk},
+		{"the edit of an ask on the file", kindAsk, `
+			with edited as (
+				update asks set question = $2, edited_at = now() where id = $1::uuid
+				returning *
+			)
+			insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
+			select artifact_id, 2, 'ask.edited', author, to_jsonb(edited), true, now() from edited
+			returning payload->>'id', id`, "Which photo goes on the back cover?"},
+		{"the answer to an ask on the file", kindAsk, `
+			with answered as (
+				update asks set state = 'answered', answer = jsonb_build_object('text', $2::text, 'user', 'alice', 'at', now())
+				where id = $1::uuid
+				returning *
+			)
+			insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
+			select artifact_id, 2, 'ask.answered', '{"kind":"user","id":"alice"}', to_jsonb(answered), true, now() from answered
+			returning payload->>'id', id`, "The second, it is sharper."},
+		{name: "a comment on the file", kind: kindComment},
+		{"the edit of a comment on the file", kindComment, `
+			with edited as (
+				update comments set body = $2, edited_at = now() where id = $1::uuid
+				returning *
+			)
+			insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
+			select artifact_id, 2, 'comment.edited', author, to_jsonb(edited), true, now() from edited
+			returning payload->>'id', id`, "The second photo is sharper and brighter."},
+		{"a reply to a comment on the file", kindComment, `
+			with replied as (
+				insert into comments (artifact_id, author, body, reply_to)
+				select artifact_id, '{"kind":"user","id":"bob"}', $2, id from comments where id = $1::uuid
+				returning *
+			)
+			insert into events (artifact_id, seq, type, actor, payload, notify, published_at)
+			select artifact_id, 2, 'comment.answered', author, to_jsonb(replied), true, now() from replied
+			returning payload->>'id', id`, "Agreed: the second goes on the cover."},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -65,17 +104,25 @@ func TestAFillWritesThePostsOfAConversationsFileAndGoesOn(t *testing.T) {
 			textversionstest.SeedProject(t, database)
 			broker := events.NewBroker()
 			before := textversionstest.WriteIssue(t, database, broker, 1)
+			written := posts[row.kind]
 			var post string
 			var event int64
-			if err := database.Pool.QueryRow(t.Context(), row.write, storeConversationFile(t, database), row.text).Scan(&post, &event); err != nil {
-				t.Fatalf("store %s and its event: %v", row.name, err)
+			if err := database.Pool.QueryRow(t.Context(), written.write, storeConversationFile(t, database), written.text).Scan(&post, &event); err != nil {
+				t.Fatalf("store the %s on the file and its event: %v", row.kind, err)
+			}
+			text, own := written.text, textversionstest.OneEach(event)
+			if row.change != "" {
+				if err := database.Pool.QueryRow(t.Context(), row.change, post, row.text).Scan(&post, &event); err != nil {
+					t.Fatalf("store %s and its event: %v", row.name, err)
+				}
+				text, own = row.text, append(own, textversionstest.OneEach(event)...)
 			}
 			after := textversionstest.WriteIssue(t, database, broker, 2)
 
 			if err := FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool), versions.HeadForm); err != nil {
 				t.Fatalf("the fill answered %v; want the version of %s and the versions of every event after it written", err, row.name)
 			}
-			textversionstest.RequireOnlyRowsOf(t, database, slices.Concat(before, textversionstest.OneEach(event), after))
+			textversionstest.RequireOnlyRowsOf(t, database, slices.Concat(before, own, after))
 			var issueKey *string
 			var project, body string
 			if err := database.Pool.QueryRow(t.Context(), `
@@ -84,8 +131,8 @@ func TestAFillWritesThePostsOfAConversationsFileAndGoesOn(t *testing.T) {
 				t.Fatalf("read the version of %s: %v", row.name, err)
 			}
 			var whole string
-			if err := database.Pool.QueryRow(t.Context(), row.whole, post).Scan(&whole); err != nil || !strings.HasPrefix(whole, row.text) {
-				t.Fatalf("read the whole text of %s, as its own row holds it: %q (%v); want one that starts %q", row.name, whole, err, row.text)
+			if err := database.Pool.QueryRow(t.Context(), written.whole, post).Scan(&whole); err != nil || !strings.Contains(whole, text) {
+				t.Fatalf("read the whole text of %s, as its own row holds it: %q (%v); want one that holds %q", row.name, whole, err, text)
 			}
 			if issueKey != nil || project != "" || body != whole {
 				t.Fatalf("the version of %s names issue %v and project %q with body %q; want no issue, no project and the body %q",
