@@ -689,12 +689,12 @@ _RELEASE_ONE_CODEX_LANES = glob(["src/__tests__/release-one-stack/*-codex-*.live
             _RELEASE_ONE_OLDER_CLAUDE + ":plugin",
             _RELEASE_ONE_OLDER_PI_ENVOY + ":package.json",
             _RELEASE_ONE_OLDER_PI_ENVOY + ":plugin",
-        ] if lane.endswith(("/older-plugins.live.test.ts", "/old-form-older.live.test.ts")) else []) + ([
+        ] if lane.endswith(("/older-plugins.live.test.ts", "/old-form-older.live.test.ts", "/old-form-balancer.live.test.ts")) else []) + ([
             _RELEASE_ONE_OLDER_CLAUDE + ":package.json",
             _RELEASE_ONE_OLDER_CLAUDE + ":plugin",
             "@pi_envoy_33_9_0//:package.json",
             "@pi_envoy_33_9_0//:plugin",
-        ] if lane.endswith("/old-form-released.live.test.ts") else []),
+        ] if lane.endswith(("/old-form-released.live.test.ts", "/old-form-released-balancer.live.test.ts")) else []),
         deadline = 200 if "/old-form-" in lane else 60,
         directory = "packages/envoy-client",
         env = _RELEASE_ONE_STACK_ENV | ({
@@ -706,10 +706,10 @@ _RELEASE_ONE_CODEX_LANES = glob(["src/__tests__/release-one-stack/*-codex-*.live
         } if lane.endswith("/browser.live.test.ts") else {}) | ({
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_CLAUDE_MANIFEST": "$(rlocationpath %s:package.json)" % _RELEASE_ONE_OLDER_CLAUDE,
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST": "$(rlocationpath %s:package.json)" % _RELEASE_ONE_OLDER_PI_ENVOY,
-        } if lane.endswith(("/older-plugins.live.test.ts", "/old-form-older.live.test.ts")) else {}) | ({
+        } if lane.endswith(("/older-plugins.live.test.ts", "/old-form-older.live.test.ts", "/old-form-balancer.live.test.ts")) else {}) | ({
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_CLAUDE_MANIFEST": "$(rlocationpath %s:package.json)" % _RELEASE_ONE_OLDER_CLAUDE,
             "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST": "$(rlocationpath @pi_envoy_33_9_0//:package.json)",
-        } if lane.endswith("/old-form-released.live.test.ts") else {}),
+        } if lane.endswith(("/old-form-released.live.test.ts", "/old-form-released-balancer.live.test.ts")) else {}),
         overlay = API_GENERATED,
         services = _DISPATCH_SERVICES,
         tags = [

@@ -213,6 +213,7 @@ export interface ProxyHolds {
    *  and forwards nothing. */
   readonly before?: (request: ProxiedRequest) => Promise<"forward" | "drop"> | undefined;
   readonly answer?: (request: ProxiedRequest, headers: Headers) => Response | undefined;
+  readonly after?: (request: ProxiedRequest, headers: Headers, answer: Response) => Response;
 }
 
 /**
@@ -275,8 +276,9 @@ export function startRecordingProxy(
           if (hasErrnoCode(error, "ECONNREFUSED")) return new Response(null, { status: 502 });
           throw error;
         });
-        record(answer.status);
-        return answer;
+        const passed = holds.after?.(taken, request.headers, answer) ?? answer;
+        record(passed.status);
+        return passed;
       };
       const forwarded = forward();
       forwarding.add(forwarded);

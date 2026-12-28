@@ -194,6 +194,8 @@ const LANES = {
   "base-first-rollout-moved": { baseFirst: true, ompRows: true, frames: true },
   "old-form-older": { ompRows: true, baseProcess: true, olderPlugins: true },
   "old-form-released": { ompRows: true, baseProcess: true, olderPlugins: true },
+  "old-form-balancer": { ompRows: true, baseProcess: true, olderPlugins: true },
+  "old-form-released-balancer": { ompRows: true, baseProcess: true, olderPlugins: true },
   "old-form-newest": { ompRows: true, baseProcess: true },
   "older-plugins": { omp: ["O"], claude: ["K"], olderPlugins: true },
   "delivery-id": { omp: ["F"], listenerProxy: true, issue: true },
