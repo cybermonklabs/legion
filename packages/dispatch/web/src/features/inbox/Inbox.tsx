@@ -31,9 +31,9 @@ import type { DisplayMenuProps, DisplayMenuSection } from "../../components/Disp
 import { EmptyState } from "../../components/EmptyState";
 import type { FilterChip } from "../../components/filter-chips";
 import {
-  FOCUS_ENDS_WITH_PRESS,
   armAtRowMarks,
   armHandOff,
+  FOCUS_ENDS_WITH_PRESS,
   firstFocusableIn,
   focusLost,
   focusOwnStop,
