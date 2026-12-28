@@ -587,11 +587,15 @@ func scanCommentDelivery(row pgx.Row, extra ...any) (model.CommentDelivery, erro
 }
 
 func loadCommentDelivery(ctx context.Context, q queryer, commentID, target string, attemptNumber int) (model.CommentDelivery, error) {
-	return scanCommentDelivery(q.QueryRow(ctx, `
+	attempt, err := scanCommentDelivery(q.QueryRow(ctx, `
 		select `+inboxsql.CommentDeliveryColumns+`
 		from comment_deliveries
 		where comment_id = $1 and target = $2 and attempt = $3
 	`, commentID, target, attemptNumber))
+	if err != nil {
+		return model.CommentDelivery{}, err
+	}
+	return timedCommentAttempt(ctx, q, attempt)
 }
 
 type createCommentDeliveryInput struct {
@@ -1009,6 +1013,10 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if attempt.State == "failed" && input.Error != nil {
+		if attempt, err = timedCommentAttempt(r.Context(), tx, attempt); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		if err := tx.Commit(r.Context()); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

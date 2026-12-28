@@ -27,7 +27,7 @@ import type {
 import { useSending } from "../../hooks/useSending";
 import { switchMessageInput } from "../agent-view/use-session-switch";
 import { AgentMessageComposer, agentSendKey } from "../agents/AgentMessageComposer";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { agentsQuery } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
@@ -78,10 +78,12 @@ const reviewer = {
 function attempt(
   session: string,
   state: MessageDelivery["state"],
-  error: string | null = null
+  error: string | null = null,
+  times: Pick<MessageDelivery, "first_tried_at" | "stopped_at"> = {}
 ): MessageDelivery {
   return {
     ...messageDeliveryFields(),
+    ...times,
     attempt: 1,
     created_at: new Date().toISOString(),
     delivery: "steer",
@@ -1059,14 +1061,19 @@ test("an outcome follows the delivery read after the answer", async () => {
           ? attempt(session, "sent")
           : session === "reviewer-session"
             ? attempt(session, "queued")
-            : attempt(session, "failed", refusedCopy),
+            : attempt(session, "failed", refusedCopy, {
+                first_tried_at: "2026-12-27T10:02:30Z",
+                stopped_at: "2026-12-27T10:02:42Z",
+              }),
       ])
     );
     await waitFor(() => expect(outcomeOf("planner-session")).toContain("Sent"));
     expect(outcomeOf("reviewer-session")).toContain(
       "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
     );
-    expect(outcomeOf("builder-session")).toContain(`Failed: ${refusedCopy}`);
+    expect(outcomeOf("builder-session")).toEndWith(
+      `Failed: ${refusedCopy}. Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
+    );
     expect(getBroadcast).toHaveBeenCalledWith("broadcast-1");
   } finally {
     createBroadcast.mockRestore();
@@ -1090,10 +1097,16 @@ test("an outcome follows the delivery read after the answer", async () => {
       "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
     );
     messageRead.resolve({
-      message: message("planner-session", body, [attempt("planner-session", "failed", failure)]),
+      message: message("planner-session", body, [
+        attempt("planner-session", "failed", failure, { stopped_at: "2026-12-28T10:02:42Z" }),
+      ]),
       replies: [],
     });
-    await waitFor(() => expect(outcomeOf("planner-session")).toContain(`Failed: ${failure}`));
+    await waitFor(() =>
+      expect(outcomeOf("planner-session")).toEndWith(
+        `Failed: ${failure}. Dispatch never tried to send it, and gave up at ${momentOnPage("2026-12-28T10:02:42Z")}.`
+      )
+    );
     expect(outcomeOf("planner-session")).not.toContain("Left out");
     expect(outcomeOf("planner-session")).toContain("planner-session");
     expect(getMessageThread).toHaveBeenCalledWith("message-planner-session");

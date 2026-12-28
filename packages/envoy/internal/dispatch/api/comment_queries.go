@@ -673,6 +673,7 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 	if scopeFor != nil {
 		scopes = make(map[string]commentScopes, len(comments))
 	}
+	var failed []failedAttempt
 	for index := range comments {
 		comment := &comments[index]
 		side := sides[comment.ID]
@@ -683,6 +684,7 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 		if comment.Deliveries == nil {
 			comment.Deliveries = []model.CommentDelivery{}
 		}
+		failed = appendFailedCommentAttempts(failed, comment.Deliveries)
 		if scopeFor == nil {
 			continue
 		}
@@ -691,6 +693,9 @@ func hydrateCommentSides(ctx context.Context, q queryer, scopeFor *model.Actor, 
 			comment.ReplyBlock.Scope = side.scopes.block
 		}
 		scopes[comment.ID] = side.scopes
+	}
+	if err := loadCommentAttemptTimes(ctx, q, failed); err != nil {
+		return nil, err
 	}
 	return scopes, nil
 }

@@ -67,7 +67,7 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
@@ -689,6 +689,31 @@ test("offers targeted-message retries and Reply on a closed issue", async () => 
   }
 });
 
+test("a message to a role names the role on its card, and one to a session does not", async () => {
+  const unsent = attempt({
+    error: "not sent",
+    session_id: "",
+    state: "failed",
+    stopped_at: "2026-12-28T10:02:42Z",
+  });
+  const stub = stubLists({
+    messages: [
+      thread(message("message-1", { deliveries: [unsent], target: "role:reviewer" })),
+      thread(message("message-2", { deliveries: [unsent], target: "session:s1" })),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const card = async (id: string) =>
+      (await screen.findByText(`Body of ${id}`)).closest("[data-turn]")?.textContent;
+    expect(await card("message-1")).toContain("to role:reviewer");
+    expect(await card("message-2")).not.toContain("role:");
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a targeted message its session answered with an error offers a mode change, not Retry", async () => {
   const stub = stubLists({
@@ -773,6 +798,62 @@ test("a mention its session answered with an error is pointed at a new comment, 
       )
     );
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+test("a failed mention says why, when Dispatch first tried it and when it stopped", async () => {
+  const times = { first_tried_at: "2026-12-27T10:02:30Z", stopped_at: "2026-12-28T10:02:42Z" };
+  const failed = (session: string, over: Partial<CommentDelivery>): CommentDelivery =>
+    mentionAttempt({
+      created_at: recentAttemptAt,
+      error: `${session} failed`,
+      session_id: session,
+      target: `session:${session}`,
+      ...over,
+    });
+  const sessions = ["tried", "untried", "earlier", "retried", "deleted"];
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", {
+        body: "@tried and the others, take a look",
+        deliveries: [
+          failed("tried", times),
+          failed("untried", { stopped_at: times.stopped_at }),
+          failed("earlier", {}),
+          failed("retried", {}),
+          failed("retried", { attempt: 2, error: null, state: "sent" }),
+          failed("deleted", {
+            ...times,
+            created_at: "2026-12-20T10:01:00Z",
+            error: DELETED_POST_DELIVERY_ERROR,
+          }),
+        ],
+        mentions: sessions.map((session) => ({
+          delivery: "steer",
+          session_id: session,
+          target: `session:${session}`,
+        })),
+      }),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    expect(
+      within(list)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent)
+    ).toEqual([
+      `session:tried… · failed · tried failed. First tried at ${momentOnPage(times.first_tried_at)}. Dispatch gave up after 24 hours, at ${momentOnPage(times.stopped_at)}. ${safeRetryGuidance("mention")}Retry`,
+      `session:untried… · failed · untried failed. Dispatch never tried to send it, and gave up at ${momentOnPage(times.stopped_at)}.Retry`,
+      `session:earlier… · failed · earlier failed. ${safeRetryGuidance("mention")}Retry`,
+      "session:retried… · failed · retried failed",
+      "session:retried… · sent",
+      "session:deleted… · Ended by the post's delete",
+    ]);
   } finally {
     view.unmount();
     stub.restore();
