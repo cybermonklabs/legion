@@ -10,6 +10,7 @@
   "dependencies": {
     "@toon-format/toon": "^4.1.1",
     "nats": "^2.29.2",
+    "yaml": "^2.7.0",
     "zod": "4.3.6"
   },
   "devDependencies": {

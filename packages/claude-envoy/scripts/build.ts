@@ -24,6 +24,7 @@ import {
   type SkillSource,
 } from "@legion/pi-shared/role-skills"
 import { thirdPartyNotices } from "../../../scripts/third-party-notices"
+import { CODEX_EXPLICIT_SKILLS } from "../../../scripts/codex-skill-transform"
 import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -491,19 +492,6 @@ async function buildOut(out: string, reads: string | undefined): Promise<void> {
 }
 
 const CODEX_SOURCES = [".codex-plugin", "bin", "hooks", "package.json", "README.md"] as const
-
-export const CODEX_EXPLICIT_SKILLS: Readonly<
-  Record<string, { readonly displayName: string; readonly shortDescription: string }>
-> = {
-  "thermonuclear-code-quality": {
-    displayName: "Thermonuclear Code Quality",
-    shortDescription: "Deep maintainability audit of a branch or PR diff",
-  },
-  "thermonuclear-deep-review": {
-    displayName: "Thermonuclear Deep Review",
-    shortDescription: "Deep correctness and security review of a diff",
-  },
-}
 
 export function codexSkill(
   name: string,
