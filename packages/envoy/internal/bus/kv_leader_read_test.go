@@ -349,12 +349,17 @@ func TestALeaderReadRefusesTheMessageOfAnotherKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open bucket %s through the relay: %v", bucket, err)
 	}
+	fromLeader, err := kv.ReadingFromLeader()
+	if err != nil {
+		t.Fatalf("read bucket %s from its leader: %v", bucket, err)
+	}
 	ctx := testwait.Context(t)
 	for name, read := range map[string]func() (any, error){
 		"NewestFromLeader":    func() (any, error) { return kv.NewestFromLeader(ctx, "ses_asked") },
 		"GetFromLeader":       func() (any, error) { return kv.GetFromLeader(ctx, "ses_asked") },
 		"GetLatestFromLeader": func() (any, error) { return kv.GetLatestFromLeader(ctx, "ses_asked") },
 		"ReadFromLeader":      func() (any, error) { return kv.ReadFromLeader(ctx, "ses_asked") },
+		"Get":                 func() (any, error) { return fromLeader.Get("ses_asked") },
 	} {
 		crossed.Store(false)
 		if _, err := read(); err != nil {

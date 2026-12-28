@@ -11,6 +11,8 @@ body: |-
   a session that has left. That next try, in the listener and in Dispatch, reads the record from the
   leader of its stream, where a replica could answer with an older one until all eight tries had
   failed. A read of a bucket's newest value from the leader fails when the answer names another key.
+  This also holds for an edge listener's ordinary reads and for the consumer record of a session,
+  where the answer of another key could read as a deleted record.
 time: 2026-12-28T18:30:00Z
 custom:
   Issue: INFRA-7052

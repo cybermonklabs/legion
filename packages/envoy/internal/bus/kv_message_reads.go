@@ -80,7 +80,10 @@ func (kv streamMessageReads) read(key string, revision uint64) (nats.KeyValueEnt
 		}
 		return kv.js.GetMsg(stream, revision, opt)
 	})
-	if err == nil && revision != 0 && message.Subject != subject {
+	if err == nil && message.Subject != subject {
+		if revision == 0 {
+			return nil, 0, fmt.Errorf("the read of %s was answered with the newest message of %s", subject, message.Subject)
+		}
 		return nil, 0, nats.ErrKeyNotFound
 	}
 	if errors.Is(err, nats.ErrMsgNotFound) {
