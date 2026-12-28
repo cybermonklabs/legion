@@ -297,6 +297,12 @@ func TestAToldFailureThatWasReplacedIsNotCalledOmitted(t *testing.T) {
 	if len(messages) != 3 || messages[1].Body != messages[2].Body {
 		t.Fatalf("persisted role notices = %+v, want the early failure, then one text for both roles: no current failure was told before", messages)
 	}
+	unread := reportPayload(2, nil, nil)
+	unread["check_runs"], unread["passed"], unread["failed"] = payload["check_runs"], payload["passed"], payload["failed"]
+	replayReportPayload(t, rig, unread)
+	if messages = roleMessagesOf(t, rig.pool, "LEGION-208"); len(messages) != 5 || messages[3].Body != messages[4].Body || strings.Contains(messages[4].Body, "omitted") {
+		t.Fatalf("persisted role notices = %+v, want one text for both roles after an event without run details too: the failure told before was replaced", messages[3:])
+	}
 }
 
 func TestSettlementCancelledRunSurvivesReplayAndGeneratedNotices(t *testing.T) {
@@ -556,6 +562,142 @@ func TestAFailureThatOnlyTheRunsByAppNamedIsStillReported(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestAReplacedFailureIsMarkedInANoticeWithoutRunDetails(t *testing.T) {
+	t.Parallel()
+	const mark = listedUnderReplaced
+	group := func(names ...string) map[string]any { return map[string]any{"count": len(names), "checks": names} }
+	detail := func(name string, id int64, conclusion, outcome string) map[string]any {
+		return map[string]any{"name": name, "id": id, "status": "completed", "conclusion": conclusion, "group": outcome, "disposition": "current", "app_id": 15368}
+	}
+	named := func(name string, id int64, conclusion string) map[string]any {
+		return map[string]any{"name": name, "id": id, "conclusion": conclusion, "app_id": 15368}
+	}
+	details := func(runs ...map[string]any) []map[string]any {
+		return append(runs, detail("lint", 201, "success", "passed"))
+	}
+	lint, unended := named("lint", 201, "success"), map[string]any{"name": "build", "id": 101, "app_id": 15368}
+	lists := func(outcome string, runs ...map[string]any) map[string]any {
+		event := map[string]any{"check_runs": append([]map[string]any{lint}, runs...), "passed": group("lint")}
+		if outcome == "passed" {
+			event["passed"] = group("lint", "build")
+		} else if outcome != "" {
+			event[outcome] = group("build")
+		}
+		return event
+	}
+	under := func(event map[string]any, id int64, conclusion, outcome string) map[string]any {
+		event["concluded_runs"] = []map[string]any{{"name": "build", "id": id, "conclusion": conclusion, "group": outcome}}
+		return event
+	}
+	failed, skipped := lists("failed", named("build", 101, "failure")), lists("skipped", named("build", 301, "skipped"))
+	older := lists("failed", named("build", 90, "failure"), named("deploy", 401, "success"))
+	older["passed"] = group("lint", "deploy")
+	lateSkip := lists("skipped", named("build", 101, "skipped"), named("deploy", 401, "success"))
+	lateSkip["passed"] = group("lint", "deploy")
+	for _, tc := range []struct {
+		name          string
+		details       []map[string]any
+		replaced      []int64
+		before, event map[string]any
+		notice, stuck string
+		late          map[string]any
+	}{
+		{"the event leaves the check out", details(), []int64{101}, failed, lists(""), `"build" failure` + mark + " (run 101", `"build" failure` + mark, nil},
+		{"the event has an empty list of details", details(), []int64{101}, failed, map[string]any{"check_runs": []map[string]any{lint}, "passed": group("lint"), "check_run_details": []any{}},
+			`"build" failure` + mark + " (run 101", `"build" failure` + mark, nil},
+		{"the event still lists the replaced run", details(), []int64{101}, failed, failed, `"build" failure` + mark + " (run 101", `"build" failure` + mark, nil},
+		{"the listener lost its record", details(), []int64{101}, failed, map[string]any{"check_runs": []map[string]any{named("deploy", 401, "success")}, "passed": group("deploy")},
+			`"build" failure` + mark + " (run 101", `"build" failure` + mark, nil},
+		{"the replaced run was cancelled", details(), []int64{101}, lists("cancelled", named("build", 101, "cancelled")), lists(""), `"build" cancelled` + mark + " (run 101", `"build" cancelled` + mark, nil},
+		{"the replaced failure stands under a skipped run", details(), []int64{101}, failed, under(skipped, 101, "failure", "failed"), `"build" failed` + mark + " (run 101", `"build" skipped`, nil},
+		{"the replaced run passed", details(detail("build", 90, "success", "passed")), []int64{101}, lists("passed", named("build", 101, "success")), lists(""), `"build" success (App`, `"build" success`, nil},
+		{"a newer run failed", details(), []int64{101}, failed, lists("failed", named("build", 301, "failure")), `"build" failure (run 301`, `"build" failure`, nil},
+		{"an older run failed", details(), []int64{101}, failed, older, `"build" failure (run 101`, `"build" failure`, nil},
+		{"a failure comes with no run id", details(), []int64{101}, failed, lists("failed"), `"build" failure (run 101`, `"build" failure`, nil},
+		{"another failed run stands", details(detail("build", 90, "failure", "failed")), []int64{101}, failed, lists(""), `"build" failure (run 101`, `"build" failure`, nil},
+		{"a cancelled run stands", details(detail("build", 90, "cancelled", "cancelled")), []int64{101}, failed, lists(""), `"build" failure (run 101`, `"build" failure`, nil},
+		{"the replaced run has no end and lends the failure of a new one", details(detail("build", 90, "success", "passed")), []int64{101}, lists("passed", unended), lists("failed", unended),
+			`"build" failed` + mark + " (run 101", `"build" failed` + mark, nil},
+		{"the replaced run has no end and lends the cancellation of a new one", details(detail("build", 90, "success", "passed")), []int64{101}, lists("passed", unended), lists("cancelled", unended),
+			`"build" cancelled` + mark + " (run 101", `"build" cancelled` + mark, nil},
+		{"the late end of the replaced run is skipped, under the failure of a new one", details(detail("build", 90, "success", "passed")), []int64{101}, lists("passed", unended), lists("failed", unended),
+			`"build" failed` + mark + " (run 101", `"build" skipped`, lateSkip},
+		{"the late end of the replaced run is a failure, beside the failure of a new one", details(detail("build", 90, "success", "passed")), []int64{101}, lists("passed", unended), lists("failed", unended),
+			`"build" failure` + mark + " (run 101", `"build" failure` + mark, failed},
+		{"a later event lists the replaced run as failed again", details(), []int64{101}, lists(""), failed, `"build" failure` + mark + " (run 101", `"build" failure` + mark, nil},
+		{"the replaced run has no end and lends a failure that stands", details(detail("build", 90, "failure", "failed")), []int64{101}, lists("failed", unended), lists("failed", unended),
+			`"build" failed (run 101`, `"build" failed`, nil},
+		{"a skipped run over a current failure was replaced", details(detail("build", 101, "failure", "failed")), []int64{301}, under(lists("skipped", named("build", 301, "skipped")), 101, "failure", "failed"), lists(""),
+			`"build" failed (run 101`, `"build" skipped`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := reportNoticeRig(t)
+			events := []map[string]any{tc.before, tc.event}
+			if tc.late != nil {
+				events = append(events, tc.late)
+			}
+			for i, fields := range events {
+				event := reportPayload(int64(i+1), nil, nil)
+				maps.Copy(event, fields)
+				if i == 0 {
+					event["check_run_details"], event["superseded_run_ids"] = tc.details, tc.replaced
+				}
+				replayReportPayload(t, rig, event)
+			}
+			marked := strings.Contains(tc.stuck, mark)
+			if text := headChecks(probePullRequest(t, rig.pool)); !strings.Contains(text, tc.stuck) || strings.Contains(text, mark) != marked || !strings.Contains(text, "unknown") {
+				t.Errorf("the review-stuck notice says %q, want %s under an unknown result", text, tc.stuck)
+			}
+			marked = strings.Contains(tc.notice, mark)
+			for _, message := range latestGeneratedReportNotices(t, rig, len(events)) {
+				if unknown, first := strings.Index(message.Body, "unknown"), strings.Index(message.Body, `"`); unknown < 0 || first < unknown {
+					t.Errorf("notice = %q, want it to call the result unknown before it lists a check", message.Body)
+				}
+				if !strings.Contains(message.Body, tc.notice) || strings.Contains(message.Body, mark) != marked {
+					t.Errorf("notice = %q, want %s", message.Body, tc.notice)
+				}
+			}
+		})
+	}
+}
+
+func TestANewFailureAfterAReplacedOneIsTold(t *testing.T) {
+	t.Parallel()
+	rig := reportNoticeRig(t)
+	group := func(names ...string) map[string]any { return map[string]any{"count": len(names), "checks": names} }
+	generation := int64(0)
+	settle := func(what string, readable bool, build int64, replaced []int64, notices int) {
+		generation++
+		event := reportPayload(generation, nil, nil)
+		runs := []map[string]any{{"name": "lint", "id": 201, "conclusion": "success", "app_id": 15368}}
+		if event["passed"] = group("lint"); build != 0 {
+			event["failed"], runs = group("build"), append(runs, map[string]any{"name": "build", "id": build, "conclusion": "failure", "app_id": 15368})
+		}
+		event["check_runs"] = runs
+		if readable {
+			details := []map[string]any{{"name": "lint", "id": 201, "status": "completed", "conclusion": "success", "group": "passed", "disposition": "current", "app_id": 15368}}
+			if len(replaced) == 0 {
+				details = append(details, map[string]any{"name": "build", "id": build, "status": "completed", "conclusion": "failure", "group": "failed", "disposition": "current", "app_id": 15368})
+			}
+			event["check_run_details"], event["superseded_run_ids"] = details, replaced
+		}
+		replayReportPayload(t, rig, event)
+		if messages := roleMessagesOf(t, rig.pool, "LEGION-208"); len(messages) != notices {
+			t.Fatalf("%s: %d role notices, want %d", what, len(messages), notices)
+		}
+	}
+	settle("build failed", true, 101, nil, 2)
+	settle("a rerun without build replaced it", true, 101, []int64{101}, 4)
+	settle("no run details, and no build", false, 0, nil, 6)
+	settle("the same again", false, 0, nil, 6)
+	settle("build failed anew, with no run details", false, 301, nil, 8)
+	settle("the same again", false, 301, nil, 8)
+	if last := roleMessagesOf(t, rig.pool, "LEGION-208")[7].Body; !strings.Contains(last, `"build" failure (run 301`) {
+		t.Fatalf("the last notice says %q, want the new failure 301", last)
+	}
 }
 
 func TestRunReportSkippedAndNeutralNeverClaimExecutionSuccess(t *testing.T) {

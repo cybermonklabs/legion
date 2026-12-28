@@ -159,7 +159,7 @@ func withoutDeliveredCheckFailures(pr record.PullRequest, told map[int64]bool) r
 		if run.RanNothing() && run.Verdict.ID != 0 {
 			id = run.Verdict.ID
 		}
-		if told[id] && slices.Contains(pr.Failing, run.Name) {
+		if told[id] && slices.Contains(pr.Failing, run.Name) && !isListedUnderReplaced(pr, run, record.RunFailed) {
 			reported = append(reported, run.Name)
 			return true
 		}
