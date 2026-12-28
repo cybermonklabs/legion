@@ -19,6 +19,8 @@ const model = "tests/models/delivery-promise/delivery_promise.qnt"
 
 const tracesEnv = "LEGION_TEST_DELIVERY_PROMISE_TRACES"
 
+const tracesDir = "_main/packages/envoy/modelreplay/deliverypromise/outcome-traces"
+
 var outcomes = []struct {
 	module, profile, outcome string
 	takes                    []string
@@ -145,8 +147,8 @@ func readArchive(t *testing.T, archives []string, current identity, opts modelre
 	if len(found) != 1 {
 		t.Fatalf("%s names %d archives %s.tar, want one: %q", tracesEnv, len(found), opts.Module, archives)
 	}
-	if !filepath.IsLocal(found[0]) {
-		t.Fatalf("%s names %s, want a path inside the Bazel runfiles", tracesEnv, found[0])
+	if want := tracesDir + "/" + opts.Module + ".tar"; found[0] != want {
+		t.Fatalf("%s names %s, want the runfiles path %s", tracesEnv, found[0], want)
 	}
 	path := filepath.Join(current.srcdir, found[0])
 	f, err := os.Open(path)

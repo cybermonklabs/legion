@@ -21,19 +21,27 @@ pin() {
 }
 
 bounded() {
-  local what=$1 left=$((bound - SECONDS)) status=0
+  local what=$1 left=$((bound - SECONDS)) status=0 group
   shift
   if [[ $left -le 0 ]]; then
     printf 'outcome-trace.sh: module %s: %s did not start within %d s\n' "$module" "$what" "$bound" >&2
     exit 1
   fi
-  out=$(timeout -s KILL "$left" "$@" 2>&1) || status=$?
+  timeout -s KILL "$left" "$@" >"$scratch/quint.log" 2>&1 &
+  group=$!
+  wait "$group" 2>/dev/null || status=$?
+  kill -KILL -- "-$group" 2>/dev/null || true
+  out=$(<"$scratch/quint.log")
   if [[ $status -eq 137 && $SECONDS -ge $bound ]]; then
     printf 'outcome-trace.sh: module %s: %s did not finish within %d s; its process group was killed:\n%s\n' "$module" "$what" "$bound" "$out" >&2
     exit 1
   fi
   return "$status"
 }
+
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+[[ $scratch == /* ]] || scratch=$PWD/$scratch
 
 version=$(pin "$quint_row" quint)
 evaluator_version=$(pin "$evaluator_row" quint-evaluator)
@@ -54,9 +62,6 @@ fi
 
 flags=(--main="$module" --n-traces=1 --max-samples="$samples" --max-steps="$steps" --seed="$seed" --mbt --n-threads=1 --backend=rust --verbosity=1)
 options="$model ${flags[*]}"
-scratch=$(mktemp -d)
-trap 'rm -rf -- "$scratch"' EXIT
-[[ $scratch == /* ]] || scratch=$PWD/$scratch
 status=0
 cd -- "${model%/*}"
 QUINT_HOME=$home NO_COLOR=1 FORCE_COLOR=0 bounded "quint run $options" "$quint" run "${model##*/}" \
