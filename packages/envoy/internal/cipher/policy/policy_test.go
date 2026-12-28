@@ -3,6 +3,7 @@ package policy_test
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
@@ -80,7 +81,7 @@ func TestEvaluateFollowsOwnerAndTierAlone(t *testing.T) {
 		for who, want := range row {
 			got, err := set.Evaluate(name, requesters[who])
 			want.Source = policytest.Source(name)
-			if err != nil || got != want {
+			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Errorf("Evaluate(%s, %s) = %+v, %v; want %+v", name, who, got, err, want)
 			}
 		}
@@ -132,7 +133,7 @@ func TestEvaluateTreatsAWithheldNameAsHumanTier(t *testing.T) {
 	} {
 		got, err := set.Evaluate(c.name, c.requester)
 		c.want.Source = policytest.Source(c.name)
-		if err != nil || got != c.want {
+		if err != nil || !reflect.DeepEqual(got, c.want) {
 			t.Errorf("Evaluate(%s, %+v) = %+v, %v; want %+v", c.name, c.requester, got, err, c.want)
 		}
 	}
@@ -215,7 +216,7 @@ func TestRequesters(t *testing.T) {
 		for who, want := range row {
 			got, err := set.Evaluate(name, requesters[who])
 			want.Source = policytest.Source(name)
-			if err != nil || got != want {
+			if err != nil || !reflect.DeepEqual(got, want) {
 				t.Errorf("Evaluate(%s, %s) = %+v, %v; want %+v", name, who, got, err, want)
 			}
 		}
@@ -268,11 +269,11 @@ func TestARestrictedMemberIsDeniedEverySecret(t *testing.T) {
 	for name, want := range unmarked {
 		source := policytest.Source(name)
 		want.Source = source
-		if got, err := set.Evaluate(name, policy.Requester{Operator: outsider}); err != nil || got != want {
+		if got, err := set.Evaluate(name, policy.Requester{Operator: outsider}); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("Evaluate(%s, the person unmarked) = %+v, %v; want %+v", name, got, err, want)
 		}
 		denied := policy.Decision{Outcome: policy.Deny, Reason: policy.ReasonRestrictedMember, Source: source}
-		if got, err := set.Evaluate(name, policy.Requester{Operator: outsider, Restricted: true}); err != nil || got != denied {
+		if got, err := set.Evaluate(name, policy.Requester{Operator: outsider, Restricted: true}); err != nil || !reflect.DeepEqual(got, denied) {
 			t.Errorf("Evaluate(%s, the person a restricted member) = %+v, %v; want %+v", name, got, err, denied)
 		}
 	}

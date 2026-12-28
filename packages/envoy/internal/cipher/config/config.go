@@ -53,6 +53,17 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
+type AppOperationBinding struct {
+	Source, AppID string
+}
+
+type LegacyGitHubInputs struct {
+	AppOperations   map[string]AppOperationBinding
+	Repositories    map[string][]string
+	FieldRequesters []string
+	FieldSecrets    []string
+}
+
 type Config struct {
 	PolicyConfiguration policy.Configuration
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
@@ -1905,6 +1916,33 @@ func parseAppOperations(setting, value string) (map[string]appops.Binding, error
 	return bindings, nil
 }
 
+func legacyGitHubInputs(bindings map[string]appops.Binding, accounts map[identity.Account]api.Account, policyConfig policy.Configuration) LegacyGitHubInputs {
+	inputs := LegacyGitHubInputs{
+		FieldRequesters: policyConfig.GitHubAppFieldRequesters,
+		FieldSecrets:    policyConfig.GitHubAppFieldSecrets,
+	}
+	if len(bindings) != 0 {
+		inputs.AppOperations = make(map[string]AppOperationBinding, len(bindings))
+		for caller, b := range bindings {
+			inputs.AppOperations[caller] = AppOperationBinding{Source: b.Source, AppID: b.AppID}
+		}
+	}
+	for account, a := range accounts {
+		if len(a.Repositories) == 0 {
+			continue
+		}
+		name := account.Address
+		if account.Kind == "google" {
+			name = "google:" + name
+		}
+		if inputs.Repositories == nil {
+			inputs.Repositories = make(map[string][]string)
+		}
+		inputs.Repositories[name] = a.Repositories
+	}
+	return inputs
+}
+
 type apiAccountEntry struct {
 	caller  string
 	account identity.Account
@@ -2724,6 +2762,12 @@ func MintedEntryDigest(profileDigest string, upstream PrivateUpstream) string {
 	}
 	sum := sha256.Sum256([]byte(profileDigest + "\n" + upstream.URL.Scheme + "://" + upstream.URL.Host))
 	return hex.EncodeToString(sum[:])
+}
+
+// ParseAirlockTestHost checks the syntax of a stand-in host setting. It is the syntax alone: a
+// caller outside the broker's own start applies refuseAirlockTestSettingsInProduction itself.
+func ParseAirlockTestHost(setting, value string) (string, error) {
+	return parseAirlockTestHost(setting, value)
 }
 
 func parseAirlockTestHost(setting, value string) (string, error) {

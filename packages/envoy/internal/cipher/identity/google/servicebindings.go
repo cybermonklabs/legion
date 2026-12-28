@@ -1,6 +1,10 @@
 package google
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+)
 
 type ServiceBindings struct {
 	entries []serviceAccountEntry
@@ -18,6 +22,20 @@ func (b ServiceBindings) Services() []string {
 	}
 	slices.Sort(services)
 	return slices.Compact(services)
+}
+
+func (b ServiceBindings) MachineService(subject string) string {
+	var provider Provider
+	read, claimed := provider.ReadSubject(subject)
+	if !claimed || read.Kind != identity.SubjectMachine {
+		return ""
+	}
+	for _, entry := range b.entries {
+		if entry.account == read.Account.Address {
+			return entry.service
+		}
+	}
+	return ""
 }
 
 func LoadConfigWithServiceBindings(getenv func(string) string, bindings ServiceBindings) (Config, error) {
