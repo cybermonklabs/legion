@@ -781,9 +781,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "delivery_check_catchup_gaps_outcome, a gap unavailable for jobs_not_found with the attempt that failed, and an open gap with no outcome, reason or failed attempt",
 		rows:  []map[string]string{{"outcome": "'unavailable'", "reason": "'jobs_not_found'", "failed_attempt": "2"}, nil},
 	},
-	"delivery_intents.post_kind":   {meets: "delivery_intents_post_kind_check", literal: "'comment'"},
-	"delivery_intents.reason":      {meets: "delivery_intents_reason_check", literal: "'mention'"},
-	"delivery_intents.state":       {meets: "delivery_intents_state_check", literal: "'pending'"},
 	"delivery_run_jobs.conclusion": {meets: "delivery_run_jobs_conclusion_check", literal: "'success'"},
 	"delivery_runs.conclusion":     {meets: "delivery_runs_conclusion_check", literal: "'success'"},
 	"delivery_settings": {
