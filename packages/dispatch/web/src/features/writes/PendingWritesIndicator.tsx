@@ -6,6 +6,7 @@ import {
   useId,
   useLayoutEffect,
   useRef,
+  useSyncExternalStore,
 } from "react";
 
 import { apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
@@ -34,6 +35,7 @@ import {
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
 import { heldForSignOut, uploadedPercent, waitingToSend } from "./shown-writes";
+import { hasLostCopy, listenForCopies } from "./restart-copies";
 import { EVERY_WRITE } from "./write-groups";
 import { ofKind, useWriteSelection, useWrites, type Write, writeDraft } from "./write-store";
 import { DISCARD_LABEL } from "./write-words";
@@ -199,7 +201,8 @@ export function PendingWritesIndicator(): ReactNode {
   const writes = useWrites();
   const rows = useWriteSelection("indicator", [EVERY_WRITE], shown);
   const panel = usePanelFocusReturn();
-  if (rows.length === 0) return null;
+  const atRisk = useSyncExternalStore(listenForCopies, hasLostCopy);
+  if (rows.length === 0 && !atRisk) return null;
   const out = rows.filter(
     (row) =>
       checkingEdit(row) === undefined &&
@@ -229,6 +232,7 @@ export function PendingWritesIndicator(): ReactNode {
       {...ARM_ON_PRESS}
       ref={panel}
     >
+      {atRisk ? <p role="alert">Some unsent changes will not survive a browser restart. Keep this tab open.</p> : null}
       {out.length === 0 ? null : (
         <p aria-live="polite" className={`font-medium ${textSecondaryOnSurface}`} role="status">
           {late ? `Dispatch has not confirmed ${count} — still trying` : `Saving ${count}…`}

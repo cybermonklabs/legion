@@ -14,6 +14,7 @@ import {
   SendStoppedError,
   stoppedErrorFor,
 } from "./keyed-write";
+import { removeCopy, saveCopy } from "./restart-copies";
 import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
 import { DEFAULT_MADE } from "./write-words";
 
@@ -207,9 +208,9 @@ export class WriteStorage {
     const name = `${ENTRY_PREFIX}${write.key}`;
     let kept = this.#storage !== undefined;
     try {
-      this.#storage?.setItem(name, JSON.stringify({ ...write, version: FORMAT_VERSION }));
+      if (this.#storage) saveCopy(this.#storage, name, JSON.stringify({ ...write, version: FORMAT_VERSION }));
     } catch {
-      removeEntry(this.#storage, name);
+      removeCopy(this.#storage, name);
       kept = false;
     }
     this.#confirm(write.key, WriteStorage.#settled(write));
@@ -218,13 +219,13 @@ export class WriteStorage {
 
   keepNothing(write: Pick<KeptWrite, "key" | "presentation" | "state">): void {
     if (this.#retired) return;
-    removeEntry(this.#storage, `${ENTRY_PREFIX}${write.key}`);
+    removeCopy(this.#storage, `${ENTRY_PREFIX}${write.key}`);
     this.#confirm(write.key, WriteStorage.#settled(write));
   }
 
   forget(key: string): void {
     if (this.#retired) return;
-    removeEntry(this.#storage, `${ENTRY_PREFIX}${key}`);
+    removeCopy(this.#storage, `${ENTRY_PREFIX}${key}`);
     this.#confirm(key, true);
   }
 
@@ -278,7 +279,7 @@ export class WriteStorage {
     this.#unconfirmed.clear();
     const storage = this.#storage;
     if (storage === undefined) return;
-    for (const name of entryNames(storage, ENTRY_PREFIX)) removeEntry(storage, name);
+    for (const name of entryNames(storage, ENTRY_PREFIX)) removeCopy(storage, name);
   }
 
   #confirm(key: string, confirmed: boolean): void {
