@@ -42,17 +42,29 @@ Every cluster operation names the run's own kubeconfig and context.
 `TestClaudePluginLayoutOnAnOlderWorkerLive` in `packages/daemon/internal/daemon/claude_plugin_layout_kind_live_test.go` builds behind `e2e`.
 It boots the head daemon through `overrides.runtime`, using `burstableLiveRuntime` over the daemon's own store and worker stream, with `opts.Agent = nil` and the real `keptPodStart` recorder.
 This test seam bypasses normal runtime assembly and boot checks, including the strict current-image plugin probe.
-Production boot validation is unchanged.
+
+Production launches no role on the older image.
+The boot probe runs the image's own `legion probe-image` in a probe pod with the head's daemon API contract, the older image's plugin declares contract 330, and the daemon stops at boot.
+A pod that an older daemon built keeps its layout after the head daemon restarts and starts a role in it again.
+The older boot stands in for that pod.
+Its runtime client rewrites each Sandbox pod template that carries the head's shared `role-secrets` volume, on create or in a JSON patch that adds or replaces `/spec/podTemplate`, into the older image's own credential layout.
+In that layout each role has its own `launcher-<role>`, `gh-<role>`, `private-<role>` and `state-<role>` volumes, and `agent-secrets-key-<role>` when the broker is set, mounted under `/var/run/legion/roles/<role>/`.
+They replace the head's `role-runtime`, `role-secrets` and `role-broker-keys` volumes.
+An older launcher reads its role's token from `/var/run/legion/roles/<role>/launcher/LAUNCHER_TOKEN` and cannot copy it from the head's shared `role-secrets` projection.
+The head boot builds C's pod in the head's layout.
+`layoutOlderSlots` in `packages/daemon/internal/daemon/claude_plugin_layout_slots_test.go` makes the rewrite, and its unit tests compare the result with a literal of the older layout.
+
 The driver checks Agent Sandbox installation and each launch's pod UID, requested image, actual imageID, gVisor runtime and zero container restarts explicitly.
+On each pod of the older image it also requires that older layout: no head-layout volume, and each role's own volumes with their sources, Secret mode, launcher token item and mounts.
 Actual imageIDs must match the node's recorded CRI identity of the loaded digest.
 
 The launches are:
 
-1. `A-new-older`: issue A's implementer starts on Claude Code in a new pod of the pinned older image.
+1. `A-new-older`: issue A's implementer starts on Claude Code in a new pod of the pinned older image, in that image's own credential layout.
 
 2. `A-resumed-older`: the daemon stops and boots on the same store and held API and stream sockets, now configured with the head image.
    After the restarted daemon adopts A's running process, the operator API stops and retries A.
-   The retried launch must have a newer generation, the same session, pod UID and actual imageID, and still run the older image.
+   The retried launch must have a newer generation, the same session, pod UID and actual imageID, and still run the older image in its own layout.
 
 3. `C-new-head`: issue C's implementer starts in a different pod of the head-built image during the second daemon boot.
 
@@ -183,7 +195,7 @@ It validates the driver's captured associations, not a signature over an externa
 
 ## Head proof and launch-only control
 
-Make a control branch from the final proof head and revert only `launch.claudeArgv` to call `claudelaunch.Argv` as main did.
+Make a control branch from the final proof head and change only `launch.claudeArgv`, so that it calls `claudelaunch.Argv` directly.
 Keep this driver, wrapper, reader, image pin, timers, deadline and assertions identical.
 The helper functions remain available so the control's e2e binary still builds.
 Record the full diff between that control and the head, then run the same script from each checkout.

@@ -104,12 +104,12 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	defer r.finish()
 
 	a := r.seed(1)
-	r.boot("older", layoutOlderImage)
+	r.boot("older", layoutOlderImage, layoutOlderSlotsConfig(r.rc))
 	first := r.capture("A-new-older", a, layoutOlderImage, nil)
 
 	r.d.stop()
 	c := r.seed(3)
-	r.boot("head", r.headImage)
+	r.boot("head", r.headImage, r.rc)
 	kept := testwait.Until(t, "A's running process is adopted by the restarted daemon", func() (api.OperatorClaim, bool) {
 		held := r.d.claim(a)
 		r.requireNotFailed(held)
@@ -275,7 +275,7 @@ func (r *layoutCaptureRun) configuration(image string) config.Config {
 	return cfg
 }
 
-func (r *layoutCaptureRun) boot(name, image string) {
+func (r *layoutCaptureRun) boot(name, image string, rc *rest.Config) {
 	r.cfg = r.configuration(image)
 	cfg := r.cfg
 	timers := map[string]string{}
@@ -292,7 +292,7 @@ func (r *layoutCaptureRun) boot(name, image string) {
 		runtime: func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, roleApps appauth.RoleApps,
 			_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 			held func() bool) (runtime.Runtime, error) {
-			rt, _, err := burstableLiveRuntime(ctx, cfg, r.rc, listener, r.leakCheck, r.log, burstableLiveRepository, func(opts *sandbox.Options) {
+			rt, _, err := burstableLiveRuntime(ctx, cfg, rc, listener, r.leakCheck, r.log, burstableLiveRepository, func(opts *sandbox.Options) {
 				opts.Store, opts.StreamURL, opts.Agent = st, address, nil
 				opts.KeptPodStart = keptPodStart(st, opts.Project)
 				opts.ProjectReleaseHolds = held
@@ -518,6 +518,7 @@ func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorCl
 }
 
 func (r *layoutCaptureRun) requirePod(held api.OperatorClaim, image, uid string) layoutPodCapture {
+	r.t.Helper()
 	if held.Locator == nil || held.Locator.Sandbox == nil {
 		r.t.Fatalf("%s has no Sandbox locator", held.Token)
 	}
@@ -546,6 +547,11 @@ func (r *layoutCaptureRun) requirePod(held api.OperatorClaim, image, uid string)
 		}
 		if got.Image != image || got.ImageID == "" || got.RuntimeClass != "gvisor" || got.Restarts != 0 || (uid != "" && got.UID != uid) {
 			r.t.Fatalf("%s pod facts %+v; want image %s, uid %q when set, gvisor and no container restart", held.Token, got, image, uid)
+		}
+		if image == layoutOlderImage {
+			if err := layoutRequireOlderSlots(pod.Spec, r.cfg.Runtime.Kubernetes.AgentSecrets != nil); err != nil {
+				r.t.Fatalf("%s pod %s does not carry the older image's slot layout: %v", held.Token, pod.Name, err)
+			}
 		}
 		arm := "head"
 		if image == layoutOlderImage {

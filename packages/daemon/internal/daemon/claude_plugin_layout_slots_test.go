@@ -1,0 +1,659 @@
+package daemon
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/launcher"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+)
+
+const (
+	layoutRoleRuntimeVolume    = "role-runtime"
+	layoutRoleSecretsVolume    = "role-secrets"
+	layoutRoleHomesVolume      = "role-homes"
+	layoutRoleBrokerKeysVolume = "role-broker-keys"
+)
+
+func layoutSharedVolume(name string) bool {
+	return name == layoutRoleRuntimeVolume || name == layoutRoleSecretsVolume || name == layoutRoleBrokerKeysVolume
+}
+
+func layoutOlderSlotsConfig(rc *rest.Config) *rest.Config {
+	older := rest.CopyConfig(rc)
+	older.Wrap(func(next http.RoundTripper) http.RoundTripper { return layoutOlderSlotsTransport{next} })
+	return older
+}
+
+type layoutOlderSlotsTransport struct{ http.RoundTripper }
+
+func (t layoutOlderSlotsTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	rewrite := layoutOlderSlotsRewrite(req)
+	if rewrite == nil || req.Body == nil || req.Body == http.NoBody {
+		return t.RoundTripper.RoundTrip(req)
+	}
+	body, err := io.ReadAll(req.Body)
+	if err = errors.Join(err, req.Body.Close()); err != nil {
+		return nil, err
+	}
+	rewritten, err := rewrite(body)
+	if err != nil {
+		return nil, fmt.Errorf("write %s %s in the older image's slot layout: %w", req.Method, req.URL.Path, err)
+	}
+	out := req.Clone(req.Context())
+	out.Body = io.NopCloser(bytes.NewReader(rewritten))
+	if !bytes.Equal(rewritten, body) {
+		out.ContentLength = int64(len(rewritten))
+		out.Header.Del("Content-Length")
+		out.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(rewritten)), nil }
+	}
+	return t.RoundTripper.RoundTrip(out)
+}
+
+func layoutOlderSlotsRewrite(req *http.Request) func([]byte) ([]byte, error) {
+	_, path, ok := strings.Cut(strings.TrimSuffix(req.URL.Path, "/"), "/apis/agents.x-k8s.io/")
+	if !ok {
+		return nil
+	}
+	parts := strings.Split(path, "/")
+	if len(parts) < 4 || parts[0] == "" || parts[1] != "namespaces" || parts[2] == "" || parts[3] != "sandboxes" {
+		return nil
+	}
+	switch {
+	case req.Method == http.MethodPost && len(parts) == 4:
+		return layoutOlderSlotsSandbox
+	case req.Method == http.MethodPatch && len(parts) == 5 && parts[4] != "":
+		contentType, _, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
+		if err == nil && contentType == string(types.JSONPatchType) {
+			return layoutOlderSlotsPatch
+		}
+	}
+	return nil
+}
+
+func layoutOlderSlotsSandbox(body []byte) ([]byte, error) {
+	var object, spec map[string]json.RawMessage
+	if err := json.Unmarshal(body, &object); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(object["spec"], &spec); err != nil {
+		return nil, fmt.Errorf("read the Sandbox's spec: %w", err)
+	}
+	template, err := layoutOlderSlotsTemplate(spec["podTemplate"])
+	if err != nil {
+		return nil, err
+	}
+	if template == nil {
+		return body, nil
+	}
+	spec["podTemplate"] = template
+	if object["spec"], err = json.Marshal(spec); err != nil {
+		return nil, err
+	}
+	return json.Marshal(object)
+}
+
+func layoutOlderSlotsPatch(body []byte) ([]byte, error) {
+	var ops []map[string]json.RawMessage
+	if err := json.Unmarshal(body, &ops); err != nil {
+		return nil, err
+	}
+	changed := false
+	for _, op := range ops {
+		var path, action string
+		if err := json.Unmarshal(op["path"], &path); err != nil {
+			return nil, fmt.Errorf("read a patch operation's path: %w", err)
+		}
+		if path != "/spec/podTemplate" {
+			continue
+		}
+		if err := json.Unmarshal(op["op"], &action); err != nil {
+			return nil, fmt.Errorf("read a patch operation's op: %w", err)
+		}
+		if action != "add" && action != "replace" {
+			continue
+		}
+		template, err := layoutOlderSlotsTemplate(op["value"])
+		if err != nil {
+			return nil, err
+		}
+		if template != nil {
+			op["value"] = template
+			changed = true
+		}
+	}
+	if !changed {
+		return body, nil
+	}
+	return json.Marshal(ops)
+}
+
+func layoutOlderSlotsTemplate(raw json.RawMessage) (json.RawMessage, error) {
+	var template map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &template); err != nil {
+		return nil, fmt.Errorf("read the pod template: %w", err)
+	}
+	var pod corev1.PodSpec
+	if err := json.Unmarshal(template["spec"], &pod); err != nil {
+		return nil, fmt.Errorf("read the pod template's spec: %w", err)
+	}
+	changed, err := layoutOlderSlots(&pod)
+	if err != nil {
+		return nil, err
+	}
+	if !changed {
+		return nil, nil
+	}
+	spec, err := json.Marshal(pod)
+	if err != nil {
+		return nil, err
+	}
+	template["spec"] = spec
+	return json.Marshal(template)
+}
+
+func layoutOlderSlots(pod *corev1.PodSpec) (bool, error) {
+	at := slices.IndexFunc(pod.Volumes, func(v corev1.Volume) bool { return v.Name == layoutRoleSecretsVolume })
+	if at < 0 {
+		return false, nil
+	}
+	shared := pod.Volumes[at].Projected
+	index := slices.IndexFunc(pod.Containers, func(c corev1.Container) bool { return c.Name == runtime.IssuePodContainer })
+	if shared == nil || index < 0 {
+		return false, fmt.Errorf("the %s volume is not a projection beside a %s container", layoutRoleSecretsVolume, runtime.IssuePodContainer)
+	}
+	container := &pod.Containers[index]
+	roles := layoutPodRoles(*container)
+	if len(roles) == 0 {
+		return false, errors.New("the roles container names no --role")
+	}
+	homeVolume := slices.IndexFunc(pod.Volumes, func(v corev1.Volume) bool { return v.Name == layoutRoleHomesVolume })
+	homeMount := slices.IndexFunc(container.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == layoutRoleHomesVolume })
+	if homeVolume < 0 || homeMount < 0 {
+		return false, fmt.Errorf("the roles container has no %s volume and mount", layoutRoleHomesVolume)
+	}
+	brokerKeys := slices.ContainsFunc(pod.Volumes, func(v corev1.Volume) bool { return v.Name == layoutRoleBrokerKeysVolume })
+	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
+	mode := int32(0o440)
+	var volumes, keys []corev1.Volume
+	var mounts []corev1.VolumeMount
+	for _, role := range roles {
+		source := layoutSlotSource(shared, role)
+		if source == nil {
+			return false, fmt.Errorf("the %s volume holds no launcher token for %s", layoutRoleSecretsVolume, role)
+		}
+		var gh []corev1.KeyToPath
+		for _, item := range source.Items {
+			if file, ok := strings.CutPrefix(item.Path, role+"/"+launcher.RoleGHDir+"/"); ok {
+				gh = append(gh, corev1.KeyToPath{Key: item.Key, Path: file})
+			}
+		}
+		ghSource := memory
+		if len(gh) > 0 {
+			ghSource = corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: source.Name, Items: gh, DefaultMode: &mode}}
+		}
+		agent := claim.Agent(role)
+		volumes = append(volumes,
+			corev1.Volume{Name: claim.SlotVolume(claim.SlotVolumeLauncher, agent), VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+				SecretName: source.Name, Items: []corev1.KeyToPath{{Key: launcher.LauncherTokenFile, Path: launcher.LauncherTokenFile}}, DefaultMode: &mode,
+			}}},
+			corev1.Volume{Name: claim.SlotVolume(claim.SlotVolumePrivate, agent), VolumeSource: memory},
+			corev1.Volume{Name: claim.SlotVolume(claim.SlotVolumeState, agent), VolumeSource: memory},
+			corev1.Volume{Name: claim.SlotVolume(claim.SlotVolumeGH, agent), VolumeSource: ghSource},
+		)
+		mounts = append(mounts, layoutSlotMounts(role, brokerKeys)...)
+		if brokerKeys {
+			keys = append(keys, corev1.Volume{Name: claim.SlotVolume(claim.SlotVolumeAgentSecretsKey, agent), VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: resource.NewQuantity(1<<20, resource.BinarySI)},
+			}})
+		}
+	}
+	var convertedVolumes []corev1.Volume
+	for i, volume := range pod.Volumes {
+		switch {
+		case i == homeVolume:
+			convertedVolumes = append(convertedVolumes, volumes...)
+		case volume.Name == layoutRoleBrokerKeysVolume:
+			convertedVolumes = append(convertedVolumes, keys...)
+		}
+		if !layoutSharedVolume(volume.Name) {
+			convertedVolumes = append(convertedVolumes, volume)
+		}
+	}
+	var convertedMounts []corev1.VolumeMount
+	for i, mount := range container.VolumeMounts {
+		if i == homeMount {
+			convertedMounts = append(convertedMounts, mounts...)
+		}
+		if !layoutSharedVolume(mount.Name) {
+			convertedMounts = append(convertedMounts, mount)
+		}
+	}
+	pod.Volumes, container.VolumeMounts = convertedVolumes, convertedMounts
+	return true, nil
+}
+
+func layoutSlotMounts(role string, broker bool) []corev1.VolumeMount {
+	slot := func(prefix string) string { return claim.SlotVolume(prefix, claim.Agent(role)) }
+	dir := sandbox.RolesDir + "/" + role + "/"
+	mounts := []corev1.VolumeMount{
+		{Name: slot(claim.SlotVolumeLauncher), MountPath: dir + launcher.RoleLauncherDir, ReadOnly: true},
+		{Name: slot(claim.SlotVolumeGH), MountPath: dir + launcher.RoleGHDir, ReadOnly: true},
+		{Name: slot(claim.SlotVolumePrivate), MountPath: dir + launcher.RolePrivateDir},
+		{Name: slot(claim.SlotVolumeState), MountPath: dir + launcher.RoleStateDir},
+	}
+	if broker {
+		mounts = append(mounts, corev1.VolumeMount{Name: slot(claim.SlotVolumeAgentSecretsKey), MountPath: dir + launcher.RoleAgentSecretsDir})
+	}
+	return mounts
+}
+
+func layoutSlotSource(shared *corev1.ProjectedVolumeSource, role string) *corev1.SecretProjection {
+	token := role + "/" + launcher.RoleLauncherDir + "/" + launcher.LauncherTokenFile
+	for _, source := range shared.Sources {
+		if source.Secret != nil && slices.ContainsFunc(source.Secret.Items, func(item corev1.KeyToPath) bool {
+			return item.Key == launcher.LauncherTokenFile && item.Path == token
+		}) {
+			return source.Secret
+		}
+	}
+	return nil
+}
+
+func layoutPodRoles(container corev1.Container) []string {
+	var roles []string
+	for i := 0; i+1 < len(container.Command); i++ {
+		if container.Command[i] == "--role" {
+			roles = append(roles, container.Command[i+1])
+			i++
+		}
+	}
+	return roles
+}
+
+func layoutRequireOlderSlots(pod corev1.PodSpec, broker bool) error {
+	index := slices.IndexFunc(pod.Containers, func(c corev1.Container) bool { return c.Name == runtime.IssuePodContainer })
+	if index < 0 {
+		return fmt.Errorf("no %s container", runtime.IssuePodContainer)
+	}
+	container := pod.Containers[index]
+	var problems []error
+	volumes := make(map[string]corev1.VolumeSource, len(pod.Volumes))
+	for _, volume := range pod.Volumes {
+		if layoutSharedVolume(volume.Name) {
+			problems = append(problems, fmt.Errorf("volume %s is the head daemon's shared layout", volume.Name))
+		}
+		volumes[volume.Name] = volume.VolumeSource
+	}
+	names := layoutPodRoles(container)
+	if len(names) == 0 {
+		problems = append(problems, errors.New("the roles container names no --role"))
+	}
+	for _, role := range names {
+		slot := claim.Agent(role)
+		launcherName := claim.SlotVolume(claim.SlotVolumeLauncher, slot)
+		launcherSecret := volumes[launcherName].Secret
+		for _, want := range layoutSlotMounts(role, broker) {
+			mounted := slices.ContainsFunc(container.VolumeMounts, func(m corev1.VolumeMount) bool {
+				return m.Name == want.Name && m.MountPath == want.MountPath && m.ReadOnly == want.ReadOnly &&
+					m.SubPath == "" && m.SubPathExpr == ""
+			})
+			if !mounted {
+				problems = append(problems, fmt.Errorf("role %s lacks mount %s at %s (readOnly %t)", role, want.Name, want.MountPath, want.ReadOnly))
+			}
+			source := volumes[want.Name]
+			memory := source.EmptyDir != nil && source.EmptyDir.Medium == corev1.StorageMediumMemory
+			var valid bool
+			switch want.Name {
+			case launcherName:
+				valid = layoutOlderSecret(launcherSecret) && len(launcherSecret.Items) == 1 &&
+					launcherSecret.Items[0].Key == launcher.LauncherTokenFile && launcherSecret.Items[0].Path == launcher.LauncherTokenFile
+			case claim.SlotVolume(claim.SlotVolumeGH, slot):
+				valid = memory && source.EmptyDir.SizeLimit == nil ||
+					layoutOlderSecret(source.Secret) && launcherSecret != nil && source.Secret.SecretName == launcherSecret.SecretName &&
+						!slices.ContainsFunc(source.Secret.Items, func(item corev1.KeyToPath) bool { return !layoutOlderGHItem(item) }) &&
+						slices.ContainsFunc(source.Secret.Items, func(item corev1.KeyToPath) bool { return item.Key == sandbox.GitHubPairsKey }) &&
+						slices.ContainsFunc(source.Secret.Items, func(item corev1.KeyToPath) bool { return item.Key == sandbox.PrepushRepositoriesKey })
+			case claim.SlotVolume(claim.SlotVolumeAgentSecretsKey, slot):
+				valid = memory && source.EmptyDir.SizeLimit != nil && source.EmptyDir.SizeLimit.CmpInt64(1<<20) == 0
+			default:
+				valid = memory && source.EmptyDir.SizeLimit == nil
+			}
+			if !valid {
+				problems = append(problems, fmt.Errorf("role %s volume %s has an invalid source, mode or size", role, want.Name))
+			}
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func layoutOlderSecret(secret *corev1.SecretVolumeSource) bool {
+	return secret != nil && secret.SecretName != "" && len(secret.Items) > 0 &&
+		secret.DefaultMode != nil && *secret.DefaultMode == 0o440 &&
+		(secret.Optional == nil || !*secret.Optional) &&
+		!slices.ContainsFunc(secret.Items, func(item corev1.KeyToPath) bool { return item.Mode != nil && *item.Mode != 0o440 })
+}
+
+func layoutOlderGHItem(item corev1.KeyToPath) bool {
+	switch item.Key {
+	case sandbox.GitHubPairsKey:
+		return item.Path == ghconfig.PairsFile
+	case sandbox.PrepushRepositoriesKey:
+		return item.Path == ghconfig.PrepushRepositoriesFile
+	}
+	if dir, ok := strings.CutSuffix(item.Path, "/"+ghconfig.HostsFile); ok {
+		return item.Key == sandbox.GitHubHostsKey(dir)
+	}
+	if dir, ok := strings.CutSuffix(item.Path, "/"+ghconfig.ConfigFile); ok {
+		return item.Key == sandbox.GitHubConfigKey(dir)
+	}
+	return false
+}
+
+func layoutHeadSlotsSpec() corev1.PodSpec {
+	mode := int32(0o440)
+	return corev1.PodSpec{
+		Containers: []corev1.Container{{
+			Name:    runtime.IssuePodContainer,
+			Command: []string{"/opt/legion/bin/legion", "launcher", "--roles-dir", sandbox.RolesDir, "--role", "architect", "--role", "implementer", "--stop-grace", "30s"},
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: "issue", MountPath: "/legion"},
+				{Name: layoutRoleRuntimeVolume, MountPath: sandbox.RolesDir},
+				{Name: "role-homes", MountPath: sandbox.RoleHomesDir},
+				{Name: layoutRoleBrokerKeysVolume, MountPath: sandbox.RolesDir + "/.broker-keys"},
+				{Name: layoutRoleSecretsVolume, MountPath: sandbox.RolesDir + "/.credentials", ReadOnly: true},
+			},
+		}},
+		Volumes: []corev1.Volume{
+			{Name: "issue", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			{Name: "role-homes", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			{Name: layoutRoleRuntimeVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}},
+			{Name: layoutRoleSecretsVolume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{DefaultMode: &mode, Sources: []corev1.VolumeProjection{
+				{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "legion-a-1-architect-boot"}, Items: []corev1.KeyToPath{
+					{Key: "LAUNCHER_TOKEN", Path: "architect/launcher/LAUNCHER_TOKEN"},
+				}}},
+				{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "legion-a-1-implementer-boot"}, Items: []corev1.KeyToPath{
+					{Key: "LAUNCHER_TOKEN", Path: "implementer/launcher/LAUNCHER_TOKEN"},
+					{Key: sandbox.GitHubHostsKey("octocat"), Path: "implementer/gh/octocat/hosts.yml"},
+					{Key: sandbox.GitHubConfigKey("octocat"), Path: "implementer/gh/octocat/config.yml"},
+					{Key: sandbox.GitHubPairsKey, Path: "implementer/gh/renames.txt"},
+					{Key: sandbox.PrepushRepositoriesKey, Path: "implementer/gh/prepush-repositories.txt"},
+				}}},
+			}}}},
+			{Name: layoutRoleBrokerKeysVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
+				Medium: corev1.StorageMediumMemory, SizeLimit: resource.NewQuantity(2<<20, resource.BinarySI),
+			}}},
+		},
+	}
+}
+
+func layoutWantOlderSlotsSpec() corev1.PodSpec {
+	mode := int32(0o440)
+	memory := func() corev1.VolumeSource {
+		return corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
+	}
+	key := func() corev1.VolumeSource {
+		return corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory, SizeLimit: resource.NewQuantity(1<<20, resource.BinarySI)}}
+	}
+	token := func(secret string) corev1.VolumeSource {
+		return corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: secret, DefaultMode: &mode,
+			Items: []corev1.KeyToPath{{Key: "LAUNCHER_TOKEN", Path: "LAUNCHER_TOKEN"}}}}
+	}
+	return corev1.PodSpec{
+		Containers: []corev1.Container{{
+			Name:    runtime.IssuePodContainer,
+			Command: []string{"/opt/legion/bin/legion", "launcher", "--roles-dir", sandbox.RolesDir, "--role", "architect", "--role", "implementer", "--stop-grace", "30s"},
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: "issue", MountPath: "/legion"},
+				{Name: "launcher-architect", MountPath: "/var/run/legion/roles/architect/launcher", ReadOnly: true},
+				{Name: "gh-architect", MountPath: "/var/run/legion/roles/architect/gh", ReadOnly: true},
+				{Name: "private-architect", MountPath: "/var/run/legion/roles/architect/private"},
+				{Name: "state-architect", MountPath: "/var/run/legion/roles/architect/state"},
+				{Name: "agent-secrets-key-architect", MountPath: "/var/run/legion/roles/architect/agent-secrets"},
+				{Name: "launcher-implementer", MountPath: "/var/run/legion/roles/implementer/launcher", ReadOnly: true},
+				{Name: "gh-implementer", MountPath: "/var/run/legion/roles/implementer/gh", ReadOnly: true},
+				{Name: "private-implementer", MountPath: "/var/run/legion/roles/implementer/private"},
+				{Name: "state-implementer", MountPath: "/var/run/legion/roles/implementer/state"},
+				{Name: "agent-secrets-key-implementer", MountPath: "/var/run/legion/roles/implementer/agent-secrets"},
+				{Name: "role-homes", MountPath: "/var/run/legion/roles/.homes"},
+			},
+		}},
+		Volumes: []corev1.Volume{
+			{Name: "issue", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			{Name: "launcher-architect", VolumeSource: token("legion-a-1-architect-boot")},
+			{Name: "private-architect", VolumeSource: memory()},
+			{Name: "state-architect", VolumeSource: memory()},
+			{Name: "gh-architect", VolumeSource: memory()},
+			{Name: "launcher-implementer", VolumeSource: token("legion-a-1-implementer-boot")},
+			{Name: "private-implementer", VolumeSource: memory()},
+			{Name: "state-implementer", VolumeSource: memory()},
+			{Name: "gh-implementer", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{SecretName: "legion-a-1-implementer-boot", DefaultMode: &mode,
+				Items: []corev1.KeyToPath{
+					{Key: sandbox.GitHubHostsKey("octocat"), Path: "octocat/hosts.yml"},
+					{Key: sandbox.GitHubConfigKey("octocat"), Path: "octocat/config.yml"},
+					{Key: sandbox.GitHubPairsKey, Path: "renames.txt"},
+					{Key: sandbox.PrepushRepositoriesKey, Path: "prepush-repositories.txt"},
+				}}}},
+			{Name: "role-homes", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+			{Name: "agent-secrets-key-architect", VolumeSource: key()},
+			{Name: "agent-secrets-key-implementer", VolumeSource: key()},
+		},
+	}
+}
+
+func layoutSandboxBody(t *testing.T, spec corev1.PodSpec) []byte {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"apiVersion": "agents.x-k8s.io/v1beta1", "kind": "Sandbox",
+		"metadata": map[string]any{"name": "legion-a-1", "annotations": map[string]string{"legion.dev/kept": "yes"}},
+		"spec":     map[string]any{"operatingMode": "Running", "podTemplate": map[string]any{"metadata": map[string]any{"labels": map[string]string{"legion.dev/issue": "a-1"}}, "spec": spec}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+func layoutSameJSON(t *testing.T, what string, got, want any) {
+	t.Helper()
+	gotJSON, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantJSON, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotJSON, wantJSON) {
+		t.Fatalf("%s:\n got %s\nwant %s", what, gotJSON, wantJSON)
+	}
+}
+
+type layoutSandboxRead struct {
+	Metadata json.RawMessage `json:"metadata"`
+	Spec     struct {
+		OperatingMode string `json:"operatingMode"`
+		PodTemplate   struct {
+			Metadata json.RawMessage `json:"metadata"`
+			Spec     corev1.PodSpec  `json:"spec"`
+		} `json:"podTemplate"`
+	} `json:"spec"`
+}
+
+func TestLayoutOlderSlotsWriteTheOlderImagesSlotLayout(t *testing.T) {
+	t.Parallel()
+	head := layoutHeadSlotsSpec()
+	if err := layoutRequireOlderSlots(head, true); err == nil {
+		t.Fatal("the older-slot check passed the head daemon's shared layout")
+	}
+	body := layoutSandboxBody(t, head)
+	rewritten, err := layoutOlderSlotsSandbox(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var before, after layoutSandboxRead
+	if err := errors.Join(json.Unmarshal(body, &before), json.Unmarshal(rewritten, &after)); err != nil {
+		t.Fatal(err)
+	}
+	layoutSameJSON(t, "the rewritten pod spec", after.Spec.PodTemplate.Spec, layoutWantOlderSlotsSpec())
+	if !bytes.Equal(before.Metadata, after.Metadata) || !bytes.Equal(before.Spec.PodTemplate.Metadata, after.Spec.PodTemplate.Metadata) ||
+		after.Spec.OperatingMode != "Running" {
+		t.Fatalf("the rewrite changed more than the pod spec: %s", rewritten)
+	}
+	if err := layoutRequireOlderSlots(after.Spec.PodTemplate.Spec, true); err != nil {
+		t.Fatalf("the older-slot check refused the rewritten spec: %v", err)
+	}
+	incomplete := layoutWantOlderSlotsSpec()
+	incomplete.Containers[0].VolumeMounts = slices.DeleteFunc(incomplete.Containers[0].VolumeMounts,
+		func(m corev1.VolumeMount) bool { return m.Name == "gh-implementer" })
+	if err := layoutRequireOlderSlots(incomplete, true); err == nil || !strings.Contains(err.Error(), "gh-implementer") {
+		t.Fatalf("the older-slot check accepted a role without its GitHub mount: %v", err)
+	}
+	wrongLimit := layoutWantOlderSlotsSpec()
+	for i := range wrongLimit.Volumes {
+		if wrongLimit.Volumes[i].Name == "agent-secrets-key-implementer" {
+			wrongLimit.Volumes[i].EmptyDir.SizeLimit = resource.NewQuantity(2<<20, resource.BinarySI)
+		}
+	}
+	if err := layoutRequireOlderSlots(wrongLimit, true); err == nil || !strings.Contains(err.Error(), "agent-secrets-key-implementer") {
+		t.Fatalf("the older-slot check accepted the wrong broker key size: %v", err)
+	}
+	moved := layoutWantOlderSlotsSpec()
+	for i := range moved.Volumes {
+		if moved.Volumes[i].Name == "gh-implementer" {
+			moved.Volumes[i].Secret.Items[2].Path = "octocat/" + ghconfig.PairsFile
+		}
+	}
+	if err := layoutRequireOlderSlots(moved, true); err == nil || !strings.Contains(err.Error(), "gh-implementer") {
+		t.Fatalf("the older-slot check accepted a GitHub item away from its key's path: %v", err)
+	}
+	missing := layoutHeadSlotsSpec()
+	missing.Containers[0].Command = append(missing.Containers[0].Command, "--role", "tester")
+	beforeError := missing.DeepCopy()
+	if _, err := layoutOlderSlots(&missing); err == nil || !strings.Contains(err.Error(), "no launcher token for tester") {
+		t.Fatalf("a role the projection does not hold: %v", err)
+	}
+	layoutSameJSON(t, "a pod whose rewrite was refused", missing, *beforeError)
+}
+
+func TestLayoutOlderSlotsTransportRewritesOnlySandboxTemplates(t *testing.T) {
+	t.Parallel()
+	var last *http.Request
+	var lastBody []byte
+	transport := layoutOlderSlotsTransport{roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		body, err := io.ReadAll(req.Body)
+		if err = errors.Join(err, req.Body.Close()); err != nil {
+			return nil, err
+		}
+		last, lastBody = req, body
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})}
+	send := func(method, path, contentType string, body []byte) []byte {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, "https://kind.invalid"+path, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", contentType)
+		response, err := transport.RoundTrip(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		_ = response.Body.Close()
+		if last.ContentLength != int64(len(lastBody)) {
+			t.Fatalf("%s %s sent ContentLength %d for %d bytes", method, path, last.ContentLength, len(lastBody))
+		}
+		if last.GetBody == nil {
+			t.Fatalf("%s %s lost GetBody", method, path)
+		}
+		replay, err := last.GetBody()
+		if err != nil {
+			t.Fatal(err)
+		}
+		replayed, err := io.ReadAll(replay)
+		if err = errors.Join(err, replay.Close()); err != nil || !bytes.Equal(lastBody, replayed) {
+			t.Fatalf("%s %s replay differs from what was sent: %v", method, path, err)
+		}
+		return lastBody
+	}
+	const sandboxes = "/apis/agents.x-k8s.io/v1beta1/namespaces/legion/sandboxes"
+
+	var created layoutSandboxRead
+	if err := json.Unmarshal(send(http.MethodPost, sandboxes, "application/json", layoutSandboxBody(t, layoutHeadSlotsSpec())), &created); err != nil {
+		t.Fatal(err)
+	}
+	layoutSameJSON(t, "the created Sandbox's pod spec", created.Spec.PodTemplate.Spec, layoutWantOlderSlotsSpec())
+
+	template, err := json.Marshal(map[string]any{"metadata": map[string]any{}, "spec": layoutHeadSlotsSpec()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch, err := json.Marshal([]map[string]any{
+		{"op": "test", "path": "/metadata/uid", "value": "uid-1"},
+		{"op": "add", "path": "/spec/podTemplate", "value": json.RawMessage(template)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ops []struct {
+		Op    string          `json:"op"`
+		Path  string          `json:"path"`
+		Value json.RawMessage `json:"value"`
+	}
+	if err := json.Unmarshal(send(http.MethodPatch, sandboxes+"/legion-a-1", string(types.JSONPatchType), patch), &ops); err != nil {
+		t.Fatal(err)
+	}
+	var patched struct {
+		Spec corev1.PodSpec `json:"spec"`
+	}
+	if len(ops) != 2 || ops[0].Op != "test" || ops[0].Path != "/metadata/uid" || string(ops[0].Value) != `"uid-1"` ||
+		ops[1].Op != "add" || ops[1].Path != "/spec/podTemplate" || json.Unmarshal(ops[1].Value, &patched) != nil {
+		t.Fatalf("the patched operations: %+v", ops)
+	}
+	layoutSameJSON(t, "the patched template's pod spec", patched.Spec, layoutWantOlderSlotsSpec())
+
+	untouched := layoutSandboxBody(t, layoutHeadSlotsSpec())
+	for _, request := range []struct{ method, path, contentType string }{
+		{http.MethodPatch, sandboxes + "/legion-a-1", string(types.MergePatchType)},
+		{http.MethodPost, "/api/v1/namespaces/legion/secrets", "application/json"},
+		{http.MethodPost, "/apis/other.example/v1/namespaces/legion/sandboxes", "application/json"},
+		{http.MethodPut, sandboxes + "/legion-a-1", "application/json"},
+	} {
+		if got := send(request.method, request.path, request.contentType, untouched); !bytes.Equal(got, untouched) {
+			t.Fatalf("%s %s %s changed its body", request.method, request.path, request.contentType)
+		}
+	}
+	for _, patch := range []string{
+		`[ {"op":"test","path":"/spec/podTemplate","value":null} ]`,
+		`[ {"op":"remove","path":"/spec/podTemplate"} ]`,
+		`[ {"op":"replace","path":"/spec/operatingMode","value":"Running"} ]`,
+	} {
+		if got := send(http.MethodPatch, sandboxes+"/legion-a-1", string(types.JSONPatchType), []byte(patch)); string(got) != patch {
+			t.Fatalf("a patch that writes no pod template changed: %s", got)
+		}
+	}
+	if got := send(http.MethodPatch, sandboxes+"/legion-a-1/status", string(types.JSONPatchType), patch); !bytes.Equal(got, patch) {
+		t.Fatal("the Sandbox status request changed")
+	}
+	controller := corev1.PodSpec{Containers: []corev1.Container{{Name: "controller", Command: []string{"legion", "launcher", "--role", "controller"}}}}
+	cache := append([]byte(" "), layoutSandboxBody(t, controller)...)
+	if got := send(http.MethodPost, sandboxes, "application/json", cache); !bytes.Equal(got, cache) {
+		t.Fatal("a Sandbox with no shared projection changed")
+	}
+}
