@@ -303,7 +303,8 @@ Dispatch judges the listeners stopped once 65 seconds of its own clock have pass
 `interest_clocks_before_test.qnt` replays each counterexample of the red-team report as a named run that ends with the property false.
 `interest_clocks_after_test.qnt` runs the same schedules on the design after, each ending with every property true.
 The manifest checks the design after in two entries, each with the simulator over two listeners for 120 seconds.
-`stall-notice-envoy-interest` has TLC enumerate one listener that never stops, sessions that join, leave and join again, one webhook and topic resolution, for 80 seconds, and catch three planted faults of the departure.
+`stall-notice-envoy-interest` has TLC enumerate one listener that never stops, a session that joins and leaves, one webhook and topic resolution, for 80 seconds, and catch three planted faults of the departure.
+Its claims are probes that record the call and leave the record as it was: claims and answers write no interest, so the probes' calls include every call a claim could start.
 `stall-notice-envoy-interest-stop` has TLC enumerate one listener that may stop and one session that stays, for 100 seconds, and catch four planted faults of the stopped-listener bound.
 Each TLC instance starts the listener's first scan at time 0, since a later first scan only shifts a trace in time.
 It checks the design before as `stall-notice-envoy-interest-before` and `stall-notice-envoy-interest-before-grace`, whose properties the simulator must find violated.

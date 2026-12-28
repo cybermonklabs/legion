@@ -42,21 +42,27 @@ module interest_clocks_after {
 }
 
 /// The design after for TLC, part one: departures. TLC enumerates every interleaving of one
-/// listener with sessions that join, leave and join again, one webhook, the reader's claims, answers
-/// and topic resolution, for 80 seconds from the listener's first scan, with the reader's clock 5 min
-/// 30 s ahead of real time (the design reads only differences of it) and no listener stop; part two
-/// (interest_clocks_after_stop_tlc) stops the listener. The first scan is at time 0, since a later
-/// first scan only shifts a trace in time. Two listeners are left to the simulator: each scan check
-/// reads the sessions at its write, so a second listener adds heartbeats and checks of the same
-/// kind, and its state multiplies the state space.
+/// listener that never stops, a session that joins and leaves, one webhook and the reader's topic
+/// resolution, for 80 seconds from the listener's first scan, with the reader's clock 5 min 30 s ahead
+/// of real time (the design reads only differences of it). The reader's claims are probes that leave
+/// the record as it was (claimProbe), so the calls checked include every call a claim could start.
+/// Part two (interest_clocks_after_stop_tlc) stops the listener and keeps real claims and answers;
+/// a session that joins again is left to the simulator and to rejoinedSessionIsReadTest. The first
+/// scan is at time 0, since a later first scan only shifts a trace in time. Two listeners are left to
+/// the simulator: each scan check reads the sessions at its write, so a second listener adds
+/// heartbeats and checks of the same kind, and its state multiplies the state space.
 module interest_clocks_after_tlc {
   import interest_clocks(
     DESIGN = "after", LISTENERS = Set(1), LOFFSETS = Set(0), ROFFSETS = Set(66),
-    HOLD = true, SCAN_BOUNDED = true, MAX_NOW = 16, MAX_TOGGLES = 3, MAX_WEBHOOKS = 1, MAX_STOPS = 0,
+    HOLD = true, SCAN_BOUNDED = true, MAX_NOW = 16, MAX_TOGGLES = 2, MAX_WEBHOOKS = 1, MAX_STOPS = 0,
     MAX_JUMP = 1, STOP_BOUND = 13,
   ) as M from "./interest_clocks"
   action init = M::initWith(Map(1 -> 0), 66, Map(1 -> 0))
-  action step = M::step
+  action step = any {
+    M::tick, M::join, M::leave, M::whStart, M::whWrite, M::claimProbe, M::resolveStart, M::resolveWrite,
+    nondet x = Set("T", "C").oneOf()
+    any { M::scanStart(1), M::scanEnd(1), M::scanWrite(1, x) },
+  }
   val departureEndsReads = M::departureEndsReads
   val claimsStopAfterTheListeners = M::claimsStopAfterTheListeners
   val subscribedReadsStayDue = M::subscribedReadsStayDue

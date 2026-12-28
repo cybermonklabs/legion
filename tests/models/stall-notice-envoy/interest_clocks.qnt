@@ -397,15 +397,14 @@ module interest_clocks {
 
   // ----- webhooks (head push, close, base push), in listener 1 -----
 
-  /// A close writes interest and owes a read as a head push does, in both designs, so the model
-  /// takes the kind "head" for both.
+  /// One webhook stands for the three kinds. A close writes interest and owes a read as a head push
+  /// does, in both designs. A base push writes as a head push does on a record that exists and
+  /// writes nothing otherwise, so a head push's traces include each of its traces.
   action whStart = {
-    nondet kind = Set("head", "base").oneOf()
     val c = rec.get("C")
     all {
       wh.phase == "idle", env.webhooks < MAX_WEBHOOKS,
-      kind != "base" or c.kept,
-      wh' = { phase: "read", kind: kind, interested: env.session, captured: if (c.kept) c.rev else 0 },
+      wh' = { phase: "read", kind: "head", interested: env.session, captured: if (c.kept) c.rev else 0 },
       env' = { ...env, webhooks: env.webhooks + 1 },
       now' = now, rec' = rec, hb' = hb, lst' = lst, rd' = rd, g' = g,
     }
@@ -414,7 +413,7 @@ module interest_clocks {
   action whWrite = {
     val c = rec.get("C")
     val lt = now + env.loff.get(1)
-    val writes = c.kept or (wh.kind != "base" and wh.interested)
+    val writes = c.kept or wh.interested
     val base = if (c.kept) c else noEntry
     all {
       wh.phase == "read",
@@ -460,6 +459,20 @@ module interest_clocks {
         rd' = r1,
         now' = now, env' = env, rec' = rec, hb' = hb, lst' = lst, wh' = wh,
       },
+    }
+  }
+
+  /// A claim that leaves the record as it was: it records the GitHub call a claim would start now.
+  /// Claims and answers write no interest, no heartbeat and no ghost of main, so every moment a claim
+  /// can start in a trace with claims is a moment a probe can start in a trace without them; an
+  /// instance that takes probes for claims checks a superset of the calls.
+  action claimProbe = {
+    val t = now + env.roff
+    val r1 = if (DESIGN == "after") look(rd, hb, t) else rd
+    all {
+      due(rec.get("C"), r1, t),
+      rd' = r1, g' = called("C"),
+      now' = now, env' = env, rec' = rec, hb' = hb, lst' = lst, wh' = wh,
     }
   }
 
