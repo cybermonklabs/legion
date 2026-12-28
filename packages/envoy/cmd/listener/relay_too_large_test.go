@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -338,8 +339,10 @@ func TestANakOfTheTooLargeNoticeSendsTheNoticeAgain(t *testing.T) {
 // A notice of a message with a holder epoch names it on every send, a redelivery included, until an
 // edge socket answers that the notice is not the one it builds (notice_not_canonical): from then on
 // the relay sends the message's notice as a build before the epoch makes it. A session's own nak and
-// an edge that could not read the stream each have it sent again with its epoch. Control: a relay
-// that leaves the epoch out on each delivery after the first fails those two rows.
+// an edge that could not read the stream each have it sent again with its epoch, and so does a
+// session's own nak that carries the edge's marks, since only a reply on the edge's subjects is an
+// edge's answer (relayAnswerOf). Controls: a relay that leaves the epoch out on each delivery after
+// the first fails those three rows, and one that reads the marks on any reply subject the last.
 func TestANoticeNamesItsHolderEpochUntilAnEdgeRefusesThatForm(t *testing.T) {
 	t.Parallel()
 	const epoch = 7
@@ -357,22 +360,30 @@ func TestANoticeNamesItsHolderEpochUntilAnEdgeRefusesThatForm(t *testing.T) {
 	for _, row := range []struct {
 		name, sessionID string
 		refuse          func(*sessionStandIn, relayedFrame)
-		older           bool
+		edge, older     bool
 		role, scope     string
 	}{
 		{"a session's nak", "ses_notice_epoch_naked",
 			func(standIn *sessionStandIn, frame relayedFrame) {
 				standIn.reply(frame, bus.RelayReplyNak)
-			}, false, "", ""},
-		{"an edge that could not read the stream", "ses_notice_epoch_unread", edgeAnswers(withheldNoticeUnread), false, "", ""},
-		{"an edge that builds another notice", "ses_notice_epoch_refused", edgeAnswers(withheldNoticeNotCanonical), true, "", ""},
-		{"such an edge, and a role frame whose role and origin name a project", "ses_notice_epoch_refused_role", edgeAnswers(withheldNoticeNotCanonical), true, "PRIV.notice-epoch", ""},
-		{"such an edge, and a role frame whose origin alone names a project", "ses_notice_epoch_refused_scope", edgeAnswers(withheldNoticeNotCanonical), true, "notice-epoch", contracts.RoleTopicPrefix + "PRIV.notice-epoch"},
+			}, false, false, "", ""},
+		{"a session's nak with that edge's marks", "ses_notice_epoch_marked", edgeAnswers(withheldNoticeNotCanonical), false, false, "", ""},
+		{"an edge that could not read the stream", "ses_notice_epoch_unread", edgeAnswers(withheldNoticeUnread), true, false, "", ""},
+		{"an edge that builds another notice", "ses_notice_epoch_refused", edgeAnswers(withheldNoticeNotCanonical), true, true, "", ""},
+		{"such an edge, and a role frame whose role and origin name a project", "ses_notice_epoch_refused_role", edgeAnswers(withheldNoticeNotCanonical), true, true, "PRIV.notice-epoch", ""},
+		{"such an edge, and a role frame whose origin alone names a project", "ses_notice_epoch_refused_scope", edgeAnswers(withheldNoticeNotCanonical), true, true, "notice-epoch", contracts.RoleTopicPrefix + "PRIV.notice-epoch"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			window := newNoticeAckWindow(t)
-			rig, _ := newRelayRigOnFakeClock(t, window.configure, shortenEdgeNakLadder)
+			var grant *edgeGrant
+			if row.edge {
+				grant = testEdgeGrant(t, metrics.New())
+			}
+			rig, _ := newRelayRigUnownedOnFakeClockAs(t, grant)
+			window.configure(rig.relays)
+			shortenEdgeNakLadder(rig.relays)
+			rig.relays.setOwned(true)
 			agent := contracts.LegacyAgentSubject(row.sessionID)
 			standIn := startSessionStandIn(t, rig.url, row.sessionID, nil)
 			rig.subscribe(t, consumerRegistration(row.sessionID, "epoch-1"))
