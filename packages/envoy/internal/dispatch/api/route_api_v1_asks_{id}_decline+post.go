@@ -29,9 +29,10 @@ var _ = declareRoute(routeDecl{
 		"followers. Other sessions that received the decline see declined_an_ask without dispatch_words. " +
 		"A token the secrets broker minted for a person's pod acts for its person but does not decline for " +
 		"them: it is 403 PERSON_POD_TOKEN and writes nothing.",
-	Handler:    (*server).declineAsk,
-	Successor:  successorIs(http.MethodPut, "/asks/{id}/state"),
-	WriteClass: scopeProject,
-	ID:         &idRoute{Kind: "ask", NotFound: apicode.NotFound},
-	Shape:      routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: declineAskInput{}},
+	Handler:     (*server).declineAsk,
+	GoingExempt: goingWriteNoToolYet,
+	Successor:   successorIs(http.MethodPut, "/asks/{id}/state"),
+	WriteClass:  scopeProject,
+	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},
+	Shape:       routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: declineAskInput{}},
 })
