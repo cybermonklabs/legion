@@ -160,7 +160,6 @@ type knownSessionsOpts struct {
 	openings   func(nats.JetStreamContext) nats.JetStreamContext
 	counters   KnownSessionCounters
 	bucketWrap func(bus.KeyValue) bus.KeyValue
-	censusView bool
 	repairs    func(error)
 }
 
@@ -199,10 +198,6 @@ func WithKnownSessionCounters(counters KnownSessionCounters) KnownSessionsOption
 
 func WithKnownSessionBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.bucketWrap = wrap }
-}
-
-func WithKnownSessionCensusView(enabled bool) KnownSessionsOption {
-	return func(o *knownSessionsOpts) { o.censusView = enabled }
 }
 
 func WithKnownSessionRepairs(report func(error)) KnownSessionsOption {
@@ -249,8 +244,6 @@ type KnownSessions struct {
 	markers           *kvchunk.Markers
 	topics            *store.TopicMatcher
 	unknown           map[string]map[string]json.RawMessage
-	census            kvwatch.Copy[CensusRow]
-	censusView        bool
 	markerPurgeFailed atomic.Bool
 
 	openMu  sync.RWMutex
@@ -293,7 +286,6 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		openings:     opts.openings,
 		counters:     opts.counters,
 		bucketWrap:   opts.bucketWrap,
-		censusView:   opts.censusView,
 		repairs:      opts.repairs,
 		topics:       store.NewTopicMatcher(),
 		chunks:       kvchunk.NewChunks(opts.now),
@@ -309,11 +301,6 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		Removed: func(key string, _ knownRow) {
 			s.topics.Remove(key)
 			delete(s.unknown, key)
-		},
-	})
-	s.census = kvwatch.NewCopy(kvwatch.Rows[CensusRow]{
-		Decode: func(entry kvwatch.Entry) (CensusRow, bool, error) {
-			return CensusRow{Value: entry.Value, Written: entry.Created}, true, nil
 		},
 	})
 	return s
@@ -919,11 +906,6 @@ func (s *KnownSessions) sweep() {
 			s.records.Remove(key)
 			s.topics.Remove(key)
 			delete(s.unknown, key)
-		}
-	}
-	for key, row := range s.census.All() {
-		if row.Written.UnixMilli() < cutoff {
-			s.census.Remove(key)
 		}
 	}
 }

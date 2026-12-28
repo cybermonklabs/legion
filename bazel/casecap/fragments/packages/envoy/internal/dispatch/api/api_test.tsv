@@ -272,7 +272,6 @@
 ["TestADeleteNamingBothABlockAndAFindIsRefused"]	300
 ["TestADeleteRenamesNoVersionWhenTwoCarryTheAcceptsTime"]	300
 ["TestADeleteRenamesTheVersionItsAcceptRecordedWhereAnotherCarriesTheAcceptsTime"]	300
-["TestADeleteSettlesAHeldCopyOfTheCommentWithNothingPublished"]	300
 ["TestADeleteThatRemovesATypedBlockIsRefusedUnlessItsGuardNamesItAsItStands"]	300
 ["TestADeleteWhoseSendMovesWhileItIsWrittenAnswersDeleteContended"]	300
 ["TestADeletedAcceptedSuggestionLeavesNoPartOfItsBodyInTheDocumentRead"]	300
@@ -869,7 +868,6 @@
 ["TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops"]	300
 ["TestAQueryWithNoIndexablePartAtACutFindsTheVersionsThenWithoutTheWord"]	300
 ["TestAQuestionMapHoldsItsDocumentToTheGrantsOfItsOwnSnapshot"]	300
-["TestAQuestionMapOfADocumentCostsOneStatement"]	300
 ["TestAQuestionMapPollAnswers304UntilAnInputChanges"]	300
 ["TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth"]	300
 ["TestAQuestionMapTagAnswersAsAMissingDocumentOnceItsReaderLeavesTheProject"]	300
@@ -3253,7 +3251,7 @@
 ["TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries"]	300
 ["TestOneBoardAnswerReadsItsCardsAndItsTreesFromOneSnapshot"]	300
 ["TestOneBoardAnswerReadsItsHeaderAndItsCardsFromOneSnapshot"]	300
-["TestOneEventForEachChangeOfAStateAndNoneWhenAResultChangesNoState"]	300
+["TestOneEventForEachChangeOfAStateOrResultReference"]	300
 ["TestOneExpressionDecidesWhoWaits"]	300
 ["TestOneJobsResultIsPublishedWhileAnotherJobRuns"]	300
 ["TestOnePassDrainsAQueueDeeperThanOneBatch"]	300

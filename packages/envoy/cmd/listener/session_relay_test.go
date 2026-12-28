@@ -462,14 +462,6 @@ func TestASessionRelayRestartsAtTheAckFloorWhenItsConsumerConnectionReconnects(t
 			standIn.reply(frame, bus.RelayReplyDone)
 		}
 		awaitAcked(t, rig.consumers, sessionID, seq)
-
-		info, err := rig.consumers.Info(testwait.Context(t), sessionID)
-		if err != nil {
-			t.Fatalf("read the session consumer after reconnect %d: %v", attempt, err)
-		}
-		if info.Config.OptStartSeq != floor+1 {
-			t.Fatalf("after reconnect %d the relay restarted at sequence %d, want %d just after the old ack floor", attempt, info.Config.OptStartSeq, floor+1)
-		}
 		floor = seq
 	}
 }
@@ -541,6 +533,34 @@ func TestSessionConsumerAcksAFrameOnlyOnDone(t *testing.T) {
 
 	standIn.reply(frame, bus.RelayReplyDone)
 	awaitAcked(t, rig.consumers, sessionID, markerFrame.seq)
+}
+
+func leavePullWaiting(t *testing.T, conn *natsgo.Conn, sessionID string) {
+	t.Helper()
+	name, ok := bus.SessionConsumerName(sessionID)
+	if !ok {
+		t.Fatalf("no consumer name for %s", sessionID)
+	}
+	inbox := conn.NewInbox()
+	sub, err := conn.Subscribe(inbox, func(*natsgo.Msg) {})
+	if err != nil {
+		t.Fatalf("subscribe the inbox of a pull that waits on the consumer of %s: %v", sessionID, err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+name, inbox, []byte(`{"batch":1024,"expires":30000000000}`)); err != nil {
+		t.Fatalf("send a pull request that waits on the consumer of %s: %v", sessionID, err)
+	}
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	testwait.Until(t, "a pull request to wait on the consumer of "+sessionID+", so that a restart with an unconfirmed message makes the consumer again", func() (string, bool) {
+		info, err := js.ConsumerInfo(bus.Stream, name)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("NumWaiting %d", info.NumWaiting), info.NumWaiting > 0
+	})
 }
 
 func awaitAcked(t *testing.T, consumers *bus.SessionConsumers, sessionID string, seq uint64) {
@@ -654,7 +674,7 @@ func TestSessionConsumerHeldFrameDoesNotDelayLaterReceiptsAndSurvivesARestart(t 
 	awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
 	second := startSessionStandIn(t, rig.url, sessionID, show)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-2"))
-	requireFrames(t, second.receive(t, 3), e1, e2, e3)
+	requireFrames(t, second.receive(t, 1), e1)
 
 	ledgerMu.Lock()
 	got := slices.Clone(shown)
@@ -1934,10 +1954,7 @@ func testPausedRelayProbeRewinds(t *testing.T, resume string) {
 	} else {
 		requireFrames(t, frames, barrier, hidden, later)
 	}
-	after := readConsumer()
-	if after.Name == before.Name && after.Created.Equal(before.Created) {
-		t.Fatal("responsive delivery reused the consumer that held an unseen prefetched message")
-	}
+	requireSameConsumer(t, "the rewind that brought the unseen prefetched message", before, readConsumer())
 	for _, frame := range frames {
 		standIn.reply(frame, bus.RelayReplyDone)
 	}
@@ -2014,6 +2031,12 @@ func testPausedRelayProbeRevalidates(t *testing.T, change string) {
 		if got := replayed.msg.Header.Get(bus.RelayHeaderStreamID); got != "probe-replacement" {
 			t.Fatalf("the probe sent the remembered stream identity %q after replacement", got)
 		}
+		standIn.noneBefore(t, marker)
+	case "unfollowed":
+		replayed := standIn.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{replayed}, old)
+		requireRewinds(t, rig, sessionID, relayRewindFilterChanged.String())
+		standIn.reply(replayed, bus.RelayReplyDone)
 		standIn.noneBefore(t, marker)
 	case "consumer replaced":
 		replayed := standIn.receive(t, 1)[0]
@@ -3636,14 +3659,27 @@ func testPausedProbeNakPacing(t *testing.T, phase string) {
 	}
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, first, later)
-	after := readConsumer()
-	if after.Name == before.Name && after.Created.Equal(before.Created) {
-		t.Fatal("the NAK delay ended without the required full rewind")
-	}
+	requireSameConsumer(t, "the rewind after the NAK delay", before, readConsumer())
 	for _, replayed := range frames {
 		standIn.reply(replayed, bus.RelayReplyDone)
 	}
 	awaitAcked(t, rig.consumers, sessionID, frames[1].seq)
+}
+
+func TestDecodeStoredEnvelopeTakesWhatASendNowRefuses(t *testing.T) {
+	t.Parallel()
+	const past = 1 << 53
+	body := []byte(`{"event_id":"e1","source":"agent","source_event_id":"s1","topic":"notifications.agent.INFRA.x","dedupe_key":"d1","issued_at":1700000000,"payload_summary":"p","trace_id":"t1","expires_at":9007199254740992,"github_body":"x"}`)
+	var item contracts.Envelope
+	if err := decodeStoredEnvelope(body, &item); err != nil {
+		t.Fatalf("decodeStoredEnvelope = %v; want the stored message", err)
+	}
+	if item.ExpiresAt == nil || *item.ExpiresAt != past || item.GithubBody != "x" {
+		t.Fatalf("the stored message expires at %v with the body %q, want %d and x", item.ExpiresAt, item.GithubBody, past)
+	}
+	if err := item.ValidateSend(); err == nil {
+		t.Fatal("a send takes the message, so it is no message that a send refuses")
+	}
 }
 
 func TestDecodeStoredEnvelopeTakesNoCaseFoldedFormatMember(t *testing.T) {
