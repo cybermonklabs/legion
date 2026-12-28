@@ -1039,7 +1039,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		if inFilter && wanted {
 			handled = consumeMessage(ctx, message, metadata, run, handlers)
 		} else {
-			handled = run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{})
+			handled = run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{}, nil)
 		}
 		if handled {
 			progress.settle(metadata, c.spec.Clock.Now())
@@ -1220,7 +1220,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		}
 	}
 	if decoded.Fact == nil {
-		return run.acknowledgeUnapplied(ctx, message, metadata, decoded)
+		return run.acknowledgeUnapplied(ctx, message, metadata, decoded, nil)
 	}
 	mayHaveFailed := run.mayHaveFailed(metadata)
 	if metadata != nil && metadata.NumDelivered >= 2 {
@@ -1273,7 +1273,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
 		return acknowledged(message, metadata, run, mayHaveFailed)
 	default:
-		return run.acknowledgeUnapplied(ctx, message, metadata, decoded)
+		return run.acknowledgeUnapplied(ctx, message, metadata, decoded, outcome.dropped)
 	}
 }
 
@@ -1304,6 +1304,7 @@ type messageOutcome struct {
 	what    string
 	nakWhat string
 	err     error
+	dropped func()
 }
 
 func ackOutcome() messageOutcome { return messageOutcome{kind: outcomeAcked} }
@@ -1451,9 +1452,10 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
 }
 
 func dropNotStored(log messageLog, decoded decodedMessage, attributes ...any) messageOutcome {
-	log(slog.LevelWarn, DispatchEventNotStoredLine,
-		append([]any{"event_id", decoded.EnvelopeID, "issue", decoded.IssueKey, "project", decoded.ProjectKey, "seq", decoded.ClaimedSeq}, attributes...)...)
-	return ackOutcome()
+	return messageOutcome{kind: outcomeAcked, dropped: func() {
+		log(slog.LevelWarn, DispatchEventNotStoredLine,
+			append([]any{"event_id", decoded.EnvelopeID, "issue", decoded.IssueKey, "project", decoded.ProjectKey, "seq", decoded.ClaimedSeq}, attributes...)...)
+	}}
 }
 
 func dispatchEventNumber(eventID string) (int64, bool) {

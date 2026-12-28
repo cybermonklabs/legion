@@ -37,7 +37,7 @@ func TestClearingAnIntakeFailureCountsAsSupervision(t *testing.T) {
 	run := consumerRun{pool: pool, spec: ConsumerSpec{Project: "CAPTURE", Logger: slog.Default(), AckWait: time.Minute}, remade: remade}
 	delivery := newDelivery(t, "consumer", "notifications.github.acme.widgets.pr.1", nil, 1, time.Now())
 	before := pool.PG().ClassCounts()
-	run.acknowledgeUnapplied(context.Background(), delivery, &delivery.metadata, decodedMessage{})
+	run.acknowledgeUnapplied(context.Background(), delivery, &delivery.metadata, decodedMessage{}, nil)
 	after := pool.PG().ClassCounts()
 	if remade.has("consumer", 1) {
 		t.Fatal("the completed clear did not forget the failure")
@@ -149,7 +149,7 @@ func TestAMessageThatNeverFailedIsAcknowledgedUnappliedWithoutTheStore(t *testin
 	t.Parallel()
 	run := productionRun(t, nil, &lockedBuffer{}, clocktest.New(time.Now()))
 	delivery := newDelivery(t, "consumer", "notifications.github.acme.widgets.pr.1", nil, 7, time.Now())
-	if !run.acknowledgeUnapplied(context.Background(), delivery, &delivery.metadata, decodedMessage{}) {
+	if !run.acknowledgeUnapplied(context.Background(), delivery, &delivery.metadata, decodedMessage{}, nil) {
 		t.Fatal("the message did not leave its consumer")
 	}
 	if acks, terms, naks := delivery.asked(); acks != 1 || terms != 0 || len(naks) != 0 {
@@ -169,14 +169,14 @@ func TestAMessageWhoseOpenFailureTheStoreKeepsIsGivenUpAtTheBound(t *testing.T) 
 	clock.Advance(run.spec.GiveUpAfter)
 
 	early := first.deliveredAgain(uint64(run.spec.GiveUpDeliveries) - 1)
-	if run.acknowledgeUnapplied(context.Background(), early, &early.metadata, decodedMessage{}) {
+	if run.acknowledgeUnapplied(context.Background(), early, &early.metadata, decodedMessage{}, nil) {
 		t.Fatal("the message left its consumer before the bound, while the store kept its open failure")
 	}
 	if acks, terms, naks := early.asked(); acks != 0 || terms != 0 || len(naks) != 1 {
 		t.Fatalf("before the bound the message asked %d acks, %d terms and naks %v, want one nak", acks, terms, naks)
 	}
 	last := first.deliveredAgain(uint64(run.spec.GiveUpDeliveries))
-	run.acknowledgeUnapplied(context.Background(), last, &last.metadata, decodedMessage{})
+	run.acknowledgeUnapplied(context.Background(), last, &last.metadata, decodedMessage{}, nil)
 	if acks, terms, naks := last.asked(); acks != 0 || terms != 1 || len(naks) != 0 {
 		t.Fatalf("at the bound the message asked %d acks, %d terms and naks %v, want one term", acks, terms, naks)
 	}

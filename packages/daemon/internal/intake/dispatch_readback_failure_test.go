@@ -135,6 +135,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 			t.Errorf("no delete of the open failure was tried, want one, refused")
 		}
 		r.requireNotProcessed(t)
+		r.requireNoNotStoredLine(t)
 
 		r.pool.refuse.Store(false)
 		third := first.deliveredAgain(3)
@@ -147,6 +148,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 			t.Errorf("intake_failures holds %+v, want the open failure deleted and no give-up", failure)
 		}
 		requireAsked(t, third, 1, 0, 0)
+		r.requireNotStoredLine(t, notStoredWant{subject: pair.subject, eventID: pair.eventID(), read: true, issue: pair.key, seq: pair.seq})
 		r.requireNothingHandled(t)
 		r.requireNotProcessed(t)
 	})
@@ -170,10 +172,14 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		if !found || !given.GivenUp() || given.GiveUpReason != record.GiveUpBound {
 			t.Fatalf("intake_failures holds %+v (found %t), want the message given up at the bound", given, found)
 		}
+		r.requireNoNotStoredLine(t)
 
 		r.pool.refuse.Store(false)
 		if replayed := r.replay(given.ID); replayed.Outcome != ReplayNoFact {
 			t.Errorf("the replay answered %+v, want no fact", replayed)
+		}
+		if lines := r.linesSaying(DispatchEventNotStoredLine); len(lines) != 1 {
+			t.Errorf("%d lines say %q once the replay closed the message, want one", len(lines), DispatchEventNotStoredLine)
 		}
 		r.requireReads(t, pair.asked(), pair.asked(), pair.asked())
 		r.requireNothingHandled(t)

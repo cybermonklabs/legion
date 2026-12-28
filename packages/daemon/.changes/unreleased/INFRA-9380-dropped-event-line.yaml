@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'The daemon writes `intake: a Dispatch event that Dispatch does not store was dropped` once, when it has acknowledged the event or a replay has closed it. Where the database refused the delete of the event''s recorded failure, the line came at each delivery, also while the event was put back.'
+time: 2026-12-28T20:45:00Z
+custom:
+  Issue: INFRA-9380

@@ -173,7 +173,7 @@ func (r consumerRun) position(metadata *jetstream.MsgMetadata, mayHaveFailed boo
 		time: metadata.Timestamp, openFailure: mayHaveFailed}
 }
 
-func (r consumerRun) acknowledgeUnapplied(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage) bool {
+func (r consumerRun) acknowledgeUnapplied(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decoded decodedMessage, dropped func()) bool {
 	mayHaveFailed := r.mayHaveFailed(metadata)
 	work, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), r.spec.AckWait)
 	defer cancel()
@@ -181,7 +181,13 @@ func (r consumerRun) acknowledgeUnapplied(ctx context.Context, message jetstream
 		return r.failed(ctx, message, metadata, decoded,
 			nakOutcome("delete the open failure of a message acknowledged unapplied", "nak a message to acknowledge unapplied", err))
 	}
-	return acknowledged(message, metadata, r, mayHaveFailed)
+	if !acknowledged(message, metadata, r, mayHaveFailed) {
+		return false
+	}
+	if dropped != nil {
+		dropped()
+	}
+	return true
 }
 
 func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error) bool {
