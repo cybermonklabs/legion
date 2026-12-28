@@ -711,7 +711,7 @@ test("the browser tab drops the project's name once Dispatch refuses the project
     act(() => page.queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey }));
   try {
     await waitFor(() => expect(document.title).toBe("CORE · Core · Dispatch"));
-    const projects = await page.listProjects.mock.results[0]?.value;
+    const projects = await api.listProjects();
     page.listProjects.mockRejectedValue(noAnswer());
     await readProjects();
     expect(document.title).toBe("CORE · Core · Dispatch");
