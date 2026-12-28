@@ -1,17 +1,46 @@
 diff --git a/packages/envoy/loadtest/envoyload/api_audit.go b/packages/envoy/loadtest/envoyload/api_audit.go
 --- a/packages/envoy/loadtest/envoyload/api_audit.go
 +++ b/packages/envoy/loadtest/envoyload/api_audit.go
-@@ -827,7 +827,12 @@
+@@ -692,7 +692,12 @@ func (e *AuditEngine) sleep(ctx context.Context, d time.Duration) error {
  	}
  }
  
 -func auditHoldBack(server string) (newest int, after time.Duration) { return 0, 0 }
 +func auditHoldBack(server string) (newest int, after time.Duration) {
 +	if server == "nats-1" {
-+		return 1600, 30 * time.Second
++		return 20000, 30 * time.Second
 +	}
 +	return 0, 0
 +}
  
  // Receive takes one message of server's connection: a marker, or an advisory, which the tally
  // takes only when it names that server, through the hold of the receive path.
+@@ -776,6 +781,12 @@ func (e *AuditEngine) releaseTail(s *auditServerState, answered time.Time) {
+ 		return
+ 	}
+ 	releaseAt := answered.Add(after)
++	var run uint64
++	for _, server := range e.servers {
++		server.qmu.Lock()
++		run += server.seq
++		server.qmu.Unlock()
++	}
+ 	s.qmu.Lock()
+ 	if s.tailReleased {
+ 		s.qmu.Unlock()
+@@ -783,11 +794,13 @@ func (e *AuditEngine) releaseTail(s *auditServerState, answered time.Time) {
+ 	}
+ 	s.tailReleased = true
+ 	s.tailRelease = releaseAt
+-	held := int64(s.tailLen)
++	held := min(int64(s.tailLen), int64(run/25))
+ 	for i := range s.tailLen {
+ 		idx := (s.tailHead + i) % len(s.tail)
+ 		item := s.tail[idx]
+-		item.releaseAt, item.held = releaseAt, true
++		if int64(s.tailLen-i) <= held {
++			item.releaseAt, item.held = releaseAt, true
++		}
+ 		s.queue = append(s.queue, item)
+ 		s.tail[idx] = auditQueued{}
+ 	}
