@@ -74,8 +74,19 @@ const noFileStoreLimit FileStoreLimit = 0
 
 func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
+	return l.startReady(t, memoryDirectoryOrDisk(t), n)
+}
+
+// StartClusterOnDisk is StartCluster for a test whose stores hold more than memoryStoreRoom.
+func (l FileStoreLimit) StartClusterOnDisk(t testing.TB, n int) *Cluster {
+	t.Helper()
+	return l.startReady(t, "", n)
+}
+
+func (l FileStoreLimit) startReady(t testing.TB, parent string, n int) *Cluster {
+	t.Helper()
 	l.require(t)
-	cluster := l.startCluster(t, memoryDirectoryOrDisk(t), n, "")
+	cluster := l.startCluster(t, parent, n, "")
 	cluster.awaitInitial(t)
 	return cluster
 }

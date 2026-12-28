@@ -20,10 +20,9 @@ func fullBucketValue(n int) []byte {
 	return slices.Repeat([]byte{byte('a' + n%26)}, fullBucketValueBytes)
 }
 
-// Three file replicas of the 90 MiB bucket exceed the shared 64 MiB /dev/shm on test actions.
 func TestABucketTheProvisioningStepMadeRefusesAPutAtItsByteLimitAndKeepsEveryKey(t *testing.T) {
 	t.Parallel()
-	h := hubOn(t, testnats.LargeFileStoreLimit.StartCluster(t, 3))
+	h := hubOn(t, testnats.LargeFileStoreLimit.StartClusterOnDisk(t, 3))
 	bucket := topology.InterestBucket
 	row := rowNamed(t, "KV_"+bucket)
 	if _, err := h.apply(t, []topology.Store{row}); err != nil {

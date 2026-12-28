@@ -55,7 +55,7 @@ func requireStoresWithinRoom(t testing.TB, dir string) {
 	if t.Failed() {
 		report = t.Logf
 	}
-	report("testnats: the cluster's stores in memory hold %d bytes at its stop, more than the %d that a start there keeps free for others (memoryStoreRoom): a test that writes this much starts one server, which keeps its store on the disk", size, memoryStoreRoom)
+	report("testnats: the cluster's stores in memory hold %d bytes at its stop, more than the %d that a start there keeps free for others (memoryStoreRoom): a test that writes this much starts one server, or a cluster with StartClusterOnDisk, which keep their stores on the disk", size, memoryStoreRoom)
 }
 
 func directorySize(dir string) (size int64, err error) {

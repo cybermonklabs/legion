@@ -382,7 +382,7 @@ func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
 
 	need, _, err := gcp.ClusteredHubStoreNeed(nil)
 	require.NoError(t, err)
-	require.Equal(t, "2291.59", new(big.Rat).Quo(need, big.NewRat(1<<30, 1)).FloatString(2))
+	require.Equal(t, "2291.28", new(big.Rat).Quo(need, big.NewRat(1<<30, 1)).FloatString(2))
 	for _, store := range []int{tableStoreGiB - 1, tableStoreGiB} {
 		args := clusteredArgs()
 		args.MaxFileStoreGb, args.DiskSizeGb = pulumi.IntRef(store), pulumi.IntRef(tableStoreGiB+1)

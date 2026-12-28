@@ -14,7 +14,7 @@ The tests of one Job share `/dev/shm`, which is 64 MiB where nothing sets its si
 The check at the start reserves nothing: clusters that start together see the same free room.
 So a cluster may not outgrow the room that a start keeps free for others.
 A test that passed otherwise fails when the stores of all its cluster's members together hold more than 16 MiB in memory at the stop.
-A test that writes more starts one server, which keeps its store on the disk.
+A test that writes more starts one server, or a cluster with `StartClusterOnDisk`; both keep their stores on the disk.
 
 nats-server allows its streams a share of the free room where its store is, so in memory it would refuse a stream that declares more bytes than that.
 So every test server starts with `LargeFileStoreLimit`, a fixed limit, where its configuration names none.
