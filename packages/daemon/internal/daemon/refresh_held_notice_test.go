@@ -178,12 +178,18 @@ func TestAHeldStalePluginRefreshKeepsOneNoticeForItsIssueAcrossRestart(t *testin
 	listener.mu.Lock()
 	accepted, refused := refreshPublications(listener.accepted), refreshPublications(listener.refused)
 	listener.mu.Unlock()
-	if len(accepted) != 1 || accepted[0] != first {
-		t.Fatalf("accepted held-refresh publications = %+v, want exactly the original issue notice %+v", accepted, first)
+	sameNotice := func(attempt listenerPublish) bool {
+		attempt.DedupeKey = first.DedupeKey
+		return attempt == first
 	}
-	for _, attempt := range refused {
-		if attempt != first {
-			t.Fatalf("held-refresh retry or copy = %+v, want the original issue route and payload %+v", attempt, first)
+	if len(accepted) != 1 || !sameNotice(accepted[0]) || accepted[0].DedupeKey != record.AfterRefusals(first.DedupeKey, len(refused)) {
+		t.Fatalf("accepted held-refresh publications = %+v, want exactly the original issue notice %+v under the key its %d refusals raised it to",
+			accepted, first, len(refused))
+	}
+	for at, attempt := range refused {
+		if !sameNotice(attempt) || attempt.DedupeKey != record.AfterRefusals(first.DedupeKey, at) {
+			t.Fatalf("held-refresh retry or copy %d = %+v, want the original issue route and payload %+v under the key of its %d earlier refusals",
+				at, attempt, first, at)
 		}
 	}
 	for _, line := range loggedLines(t, logs.String(), alertline.Message) {

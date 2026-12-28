@@ -679,8 +679,8 @@ func TestAKnownMergeMetadataStaysWithItsRepository(t *testing.T) {
 				where issue = '%s' and kind = 'merge_read'`, encoded, mergeReadIssue))
 
 			r.drain(3)
-			want := []intake.MergeRead{{Issue: mergeReadIssue, Generation: 3, Merge: record.Merge{Number: 7, Head: headB, Base: "base-b",
-				SHA: shaB, MergedAt: mergedB, Repo: tc.wantRepo}}}
+			want := []intake.MergeRead{{Issue: mergeReadIssue, Generation: 3, Merge: record.Merge{Number: 7, Head: headB, HeadConfirmed: true,
+				Base: "base-b", SHA: shaB, MergedAt: mergedB, Repo: tc.wantRepo}}}
 			if got := r.facts(); !slices.Equal(got, want) {
 				t.Fatalf("the read posted %+v, want only repo-b#7's metadata: %+v", got, want)
 			}

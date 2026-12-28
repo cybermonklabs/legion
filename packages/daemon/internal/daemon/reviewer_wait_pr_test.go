@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -263,6 +264,11 @@ func TestAClosedTreeEndsTheSessionOfAReviewerWaitingForItsPullRequest(t *testing
 				Clock: runner.now,
 			}, quietLogger(), workflowtest.Core)
 			runner.engine = engine
+			var read []string
+			runner.readAffectedIssue = func(_ context.Context, key string) error {
+				read = append(read, key)
+				return nil
+			}
 			sup.deps.PluginContract = api.DaemonAPIVersion()
 			rt := sup.deps.Runtime.(*fake.Runtime)
 			token := mustClaimToken(t, issue, claim.RoleReviewer)
@@ -312,6 +318,9 @@ func TestAClosedTreeEndsTheSessionOfAReviewerWaitingForItsPullRequest(t *testing
 			var startExists bool
 			if err := pool.QueryRow(ctx, `select exists (select 1 from outbox where id = $1)`, waiting.LastStartRow).Scan(&startExists); err != nil || startExists {
 				t.Fatalf("the invalid first-message start did not finish: still queued %t, read error %v\n%s", startExists, err, logs.String())
+			}
+			if !slices.Equal(read, []string{issue}) {
+				t.Fatalf("the first-message start read the issues %q, want %s once", read, issue)
 			}
 			live, err := st.TreeLive(ctx, "legion", issue)
 			if err != nil {
