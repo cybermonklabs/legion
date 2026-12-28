@@ -59,6 +59,9 @@ claude-envoy is the same design for Claude Code.
 - The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.
   The first watch's projection of the branch is made as the stream's walk of the whole transcript reads it, so the walk's slices of the event loop hold its work too.
 
+- A history request reads a subagent's session file only through the cursor the session made for it when the session's own `task` lifecycle event named that file in the folder named after the session's own file (`src/subagent-transcripts.ts`, pi-shared's `src/agent-stream-children.ts`).
+  The cursor is a random token, not a path, so a request from a browser can only choose among the subagents this process started, and any other cursor of that form gets no answer.
+
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.
 

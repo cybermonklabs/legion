@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  A subagent an Oh My Pi session started, whose session file is in the folder named after the
+  session's own file, now carries a transcript cursor in the session's `subagents` frame. A history
+  request with that cursor is answered with pages of the subagent's own session file, newest first,
+  with the same limits and the same conversion as the session's own history, and each request reads
+  the rows the subagent wrote since the last one. A subagent whose file cannot be read answers an
+  empty page. The cursor is a random token, not a path, so a request can name only a subagent this
+  process started; any other cursor of that form gets no answer.
+time: 2026-12-28T22:06:18Z
+custom:
+  Issue: LINUX-2501

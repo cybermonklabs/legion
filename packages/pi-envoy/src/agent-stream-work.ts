@@ -101,6 +101,7 @@ function finished(plan: readonly AgentStreamPlanEntry[]): boolean {
 export interface SessionSubagentsDeps {
   readonly publish: (subagents: readonly AgentStreamSubagent[]) => void;
   readonly sessionFile: () => string | undefined;
+  readonly transcriptCursor?: (sessionFile: string) => string | undefined;
 }
 
 export class SessionSubagents {
@@ -135,12 +136,17 @@ export class SessionSubagents {
       }
       this.#accepted.add(id);
       const agent = text(frame.agent);
+      const transcriptCursor =
+        sessionFile !== undefined && `${path.dirname(sessionFile)}.jsonl` === parent
+          ? this.#deps.transcriptCursor?.(sessionFile)
+          : undefined;
       this.#rows.set(id, {
         id,
         title,
         state: "running",
         ...(agent !== undefined && { agent }),
         startedAt: Date.now(),
+        ...(transcriptCursor !== undefined && { transcriptCursor }),
       });
       this.#endedIn.delete(id);
     } else {
@@ -229,6 +235,7 @@ export interface SessionWorkDeps {
   ) => void;
   readonly sessionFile: () => string | undefined;
   readonly failed: (action: SessionWorkAction, error: unknown) => void;
+  readonly transcriptCursor?: SessionSubagentsDeps["transcriptCursor"];
 }
 
 export class SessionWork {
@@ -245,6 +252,7 @@ export class SessionWork {
     this.#subagents = new SessionSubagents({
       publish: () => this.publish(),
       sessionFile: deps.sessionFile,
+      transcriptCursor: deps.transcriptCursor,
     });
   }
 
