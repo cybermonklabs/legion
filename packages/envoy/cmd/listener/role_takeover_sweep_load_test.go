@@ -28,7 +28,7 @@ type takeoverWire struct {
 type takeoverReads struct {
 	previous, records, walks, walkBounds  int
 	consumers, consumerLists, claims, all int
-	formLists, formReads                  int
+	formLists, formReads, leaders         int
 	heads                                 map[string]int
 	nexts                                 []nextRead
 }
@@ -88,6 +88,9 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 		case "$JS.API.STREAM.MSG.GET.KV_" + bus.RoleClaimBucket:
 			reads.claims++
 			continue
+		}
+		if msg.Subject == "$JS.API.STREAM.INFO."+bus.Stream && string(msg.Data) == "{}" {
+			reads.leaders++
 		}
 		info := msg.Subject == "$JS.API.STREAM.INFO."+bus.Stream && len(msg.Data) != 0
 		if !info && msg.Subject != "$JS.API.STREAM.MSG.GET."+bus.Stream {

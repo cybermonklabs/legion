@@ -36,23 +36,57 @@ func (c *Client) KeptMessageAt(ctx context.Context, at KeptPosition) (StoredMess
 	return stored, at.Is(stored), nil
 }
 
-// NewestKeptPosition is the newest kept message, or the zero position where the stream's leader
-// lists none.
-func (c *Client) NewestKeptPosition(ctx context.Context) (KeptPosition, error) {
-	end, err := c.storedEnd(ctx, storedRead{subject: KeptTopicPrefix + ">", read: "end"})
-	return KeptPosition{Sequence: end.seq, Stored: end.time}, err
+// StreamLeader is one term of a server as the notification stream's leader. A search passes over a
+// message that is damaged on the leader's own disk, so what one leader's reads left out, another
+// can answer, and so can the same server when it leads again.
+type StreamLeader struct {
+	Name  string
+	Since time.Time
 }
 
-// KeptSearch is how far a search for the messages of one kept subject past After got: the stream
-// holds none of them up to Through, for as long as it holds Witness.
+// Is reports whether l and other are one term. Two reads of a leader that gives no time are not,
+// unless it holds the stream's only copy.
+func (l StreamLeader) Is(other StreamLeader) bool {
+	return l.Name != "" && l.Name == other.Name && l.Since.Equal(other.Since)
+}
+
+func (i leaderStreamInfo) leader() StreamLeader {
+	switch {
+	case i.Cluster.LeaderSince != nil:
+		return StreamLeader{Name: i.Cluster.Leader, Since: *i.Cluster.LeaderSince}
+	case len(i.Cluster.Replicas) == 0:
+		return StreamLeader{Name: i.Cluster.Leader}
+	}
+	return StreamLeader{}
+}
+
+// StreamLeader reads which server leads the notification stream, and since when.
+func (c *Client) StreamLeader(ctx context.Context) (StreamLeader, error) {
+	info, err := c.leaderStreamInfo(ctx, "info", struct{}{})
+	if err != nil {
+		return StreamLeader{}, err
+	}
+	return info.leader(), nil
+}
+
+// NewestKeptPosition is the newest kept message, or the zero position where the stream's leader
+// lists none, and that leader, as it stood before the message was read.
+func (c *Client) NewestKeptPosition(ctx context.Context) (KeptPosition, StreamLeader, error) {
+	end, err := c.storedEnd(ctx, storedRead{subject: KeptTopicPrefix + ">", read: "end"})
+	return KeptPosition{Sequence: end.seq, Stored: end.time}, end.leader, err
+}
+
+// KeptSearch is how far a search for the messages of one kept subject past After got: none of them
+// lies at or before Through, for as long as the stream holds Witness and Leader leads it.
 type KeptSearch struct {
 	After, Through uint64
 	Witness        KeptPosition
+	Leader         StreamLeader
 }
 
 // NextKeptMessage answers for subject, a subject or a pattern under KeptTopicPrefix, what
 // NextStoredMessage answers from the sequence past after, and how far the search got, with an error
-// too. It goes on from searched where that covers after.
+// too. It goes on from searched where that covers after and its leader still leads.
 //
 // nats-server answers a search by subject under its stream's lock, which every publish waits for,
 // and loads each block from the search's start to its match, however rare the subject. A search from
@@ -80,6 +114,7 @@ func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint
 	if err != nil {
 		return StoredMessage{}, searched, err
 	}
+	leader := info.leader()
 	var messages uint64
 	for _, on := range info.State.Subjects {
 		messages += on
@@ -92,7 +127,7 @@ func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint
 		return c.NextKeptMessage(ctx, subject, after, KeptSearch{})
 	}
 	next := after + 1
-	if searched.After <= after && after < searched.Through {
+	if searched.After <= after && after < searched.Through && searched.Leader.Is(leader) {
 		_, stands, err := c.KeptMessageAt(ctx, searched.Witness)
 		if err != nil {
 			return StoredMessage{}, searched, err
@@ -104,7 +139,7 @@ func (c *Client) NextKeptMessage(ctx context.Context, subject string, after uint
 	for {
 		stored, err := c.NextStoredMessage(ctx, KeptTopicPrefix+">", next)
 		if err == nil && !SubjectContains(subject, stored.Subject) {
-			searched = KeptSearch{After: after, Through: stored.Sequence, Witness: witness}
+			searched = KeptSearch{After: after, Through: stored.Sequence, Witness: witness, Leader: leader}
 			next = stored.Sequence + 1
 			continue
 		}

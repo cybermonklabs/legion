@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -173,11 +178,123 @@ func TestAClaimReadsTheCopiesTheSweepSawWaitWithNoWalk(t *testing.T) {
 			t.Fatalf("forward %d of the claim is %s, want %s", i+1, forwarded.key, keys[i])
 		}
 	}
-	for _, start := range searchesOf(wire.count(client).nexts, bus.KeptTopicPrefix+">") {
+	sent := wire.count(client)
+	for _, start := range searchesOf(sent.nexts, bus.KeptTopicPrefix+">") {
 		if !slices.Contains(seen, start) {
 			t.Errorf("the claim read the kept messages from %d, want only the walk's end and the two copies, at %v: the sweep had seen each waiting copy", start, seen)
 		}
 	}
+	t.Logf("the claim asked %d times who leads the stream, in %d requests for %d copies", sent.leaders, sent.all, len(keys))
+}
+
+// flipStored damages one byte of each body on server's own disk, or makes it whole again.
+func flipStored(t *testing.T, server *testnats.Server, bodies [][]byte) {
+	t.Helper()
+	server.Stop(t)
+	path := filepath.Join(server.StoreDir(), "jetstream", "$G", "streams", bus.Stream, "msgs", "1.blk")
+	block, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the stream's first message block: %v", err)
+	}
+	for _, body := range bodies {
+		at := bytes.Index(block, body[1:])
+		if at < 1 {
+			t.Fatalf("the stream's first message block holds no %s", body)
+		}
+		block[at-1] ^= 0xff
+	}
+	if err := os.WriteFile(path, block, 0o640); err != nil {
+		t.Fatalf("write the stream's first message block: %v", err)
+	}
+	server.Start(t)
+}
+
+func TestACopyTheSweepsLeaderCouldNotReadIsHandedOverUnderTheNext(t *testing.T) {
+	t.Parallel()
+	const (
+		whole, damaged = 0, 2
+		during         = "kept-damaged-during-a-claim"
+		beforePass     = "kept-damaged-before-a-pass"
+		afterPass      = "kept-damaged-after-a-pass"
+	)
+	cluster := testnats.StartCluster(t, 3)
+	client, err := bus.ConnectOwningStream(cluster.URLs(), heldClient(t, bus.WithReplicas(3))...)
+	if err != nil {
+		t.Fatalf("connect the listener to the cluster: %v", err)
+	}
+	t.Cleanup(client.Close)
+	harness := newListenerDeliveryHarnessAt(t, client, clocktest.New(time.Now()).Now, []store.OpenOption{store.WithReplicas(3)}, session.WithSessionReplicas(3))
+	handing, moved := make(chan struct{}), make(chan struct{})
+	lane := newKeptLaneUnderClaim(t, harness, func(attempt int, _ string, _ contracts.Envelope) error {
+		if attempt == 1 {
+			close(handing)
+			<-moved
+		}
+		return nil
+	})
+
+	ctx := testwait.Context(t)
+	var last uint64
+	keep := func(role string) bus.StoredMessage {
+		t.Helper()
+		last = keepUnended(t, client, role)
+		stored, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), last)
+		if err != nil {
+			t.Fatalf("read back role %s's copy at %d: %v", role, last, err)
+		}
+		return stored
+	}
+	copies := map[string][]bus.StoredMessage{}
+	copies[afterPass] = append(copies[afterPass], keep(afterPass))
+	copies[beforePass] = append(copies[beforePass], keep(beforePass))
+	copies[during] = append(copies[during], keep(during), keep(during), keep(during))
+	copies[beforePass] = append(copies[beforePass], keep(beforePass))
+	copies[afterPass] = append(copies[afterPass], keep(afterPass))
+	skipped := [][]byte{copies[afterPass][0].Data, copies[beforePass][0].Data, copies[during][1].Data}
+	cluster.AwaitStreamStored(t, "$G", bus.Stream, 3, last)
+	leadAfterFlip := func() {
+		t.Helper()
+		flipStored(t, cluster.Servers[damaged], skipped)
+		cluster.AwaitReady(t)
+		cluster.AwaitStreamStored(t, "$G", bus.Stream, 3, last)
+		cluster.MoveStreamLeader(t, bus.Stream, damaged)
+	}
+	requireHandedOver := func(role string, meanwhile func()) {
+		t.Helper()
+		holder := "ses_" + strings.ReplaceAll(role, "-", "_")
+		lane.register(t, holder)
+		lane.claim(t, holder, role)
+		meanwhile()
+		for i, kept := range copies[role] {
+			var item contracts.Envelope
+			if err := json.Unmarshal(kept.Data, &item); err != nil {
+				t.Fatalf("decode the copy at %d: %v", kept.Sequence, err)
+			}
+			if got, want := lane.await(t, 1)[0].key, roleForwardDedupePrefix+item.DedupeKey; got != want {
+				t.Fatalf("forward %d of the claim of role %s is %s, want %s, the copy at %d", i+1, role, got, want, kept.Sequence)
+			}
+		}
+	}
+
+	leadAfterFlip()
+	sweep := newKeptRoleSweep()
+	for range 2 {
+		sweepAgain(t, *lane.deps.delivery, sweep)
+	}
+	walk := lane.deps.delivery.roleKeepDrains.walked.Load()
+	if walk == nil || len(walk.lanes[during][0]) != 2 || len(walk.lanes[beforePass][0]) != 1 || len(walk.lanes[afterPass][0]) != 1 || sweep.from != copies[during][0].Sequence {
+		t.Fatalf("under the leader with the damaged copies two passes left the walk %+v and the start at %d, want one copy fewer on each lane and the start past two of them, at %d", walk, sweep.from, copies[during][0].Sequence)
+	}
+
+	requireHandedOver(during, func() {
+		testwait.Receive(t, "the claim to hand over the copy before the damaged one", handing)
+		cluster.MoveStreamLeader(t, bus.Stream, whole)
+		close(moved)
+	})
+	leadAfterFlip()
+	requireHandedOver(beforePass, func() {})
+	sweepAgain(t, *lane.deps.delivery, sweep)
+	requireHandedOver(afterPass, func() {})
 }
 
 func startFormerLeader(t *testing.T, newest *atomic.Uint64) string {

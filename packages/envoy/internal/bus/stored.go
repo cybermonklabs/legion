@@ -112,8 +112,9 @@ func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64
 }
 
 type storedEnd struct {
-	seq  uint64
-	time time.Time
+	seq    uint64
+	time   time.Time
+	leader StreamLeader
 }
 
 type storedRead struct {
@@ -158,7 +159,7 @@ func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, 
 		return storedEnd{}, err
 	}
 	if *info.Total == 0 {
-		return storedEnd{}, nil
+		return storedEnd{leader: info.leader()}, nil
 	}
 	type sequenceAndTime struct {
 		Sequence uint64    `json:"seq"`
@@ -174,7 +175,7 @@ func (c *Client) storedEndOnce(ctx context.Context, subject string) (storedEnd, 
 	if last.Time.IsZero() {
 		return storedEnd{}, fmt.Errorf("bus: the stored-message answer from %s holds no valid timestamp", Stream)
 	}
-	return storedEnd{seq: last.Sequence, time: last.Time}, nil
+	return storedEnd{seq: last.Sequence, time: last.Time, leader: info.leader()}, nil
 }
 
 // StoredSubjects is each subject under filter that the stream holds a message on, and the stream's
@@ -192,7 +193,7 @@ func (c *Client) StoredSubjects(ctx context.Context, filter string) ([]string, u
 	return slices.Collect(maps.Keys(info.State.Subjects)), info.State.LastSeq, nil
 }
 
-type filteredStreamInfo struct {
+type leaderStreamInfo struct {
 	Total *int `json:"total"`
 	State struct {
 		LastSeq  uint64            `json:"last_seq"`
@@ -202,31 +203,38 @@ type filteredStreamInfo struct {
 	Error   *nats.APIError         `json:"error"`
 }
 
-func (c *Client) filteredStreamInfo(ctx context.Context, filter string, offset int) (filteredStreamInfo, error) {
-	request := struct {
+func (c *Client) filteredStreamInfo(ctx context.Context, filter string, offset int) (leaderStreamInfo, error) {
+	info, err := c.leaderStreamInfo(ctx, "filtered info", struct {
 		Filter string `json:"subjects_filter"`
 		Offset int    `json:"offset"`
-	}{Filter: filter, Offset: offset}
+	}{Filter: filter, Offset: offset})
+	if err != nil {
+		return leaderStreamInfo{}, err
+	}
+	if info.Total == nil || *info.Total < 0 {
+		return leaderStreamInfo{}, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
+	}
+	return info, nil
+}
+
+func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any) (leaderStreamInfo, error) {
 	data, err := json.Marshal(request)
 	if err != nil {
-		return filteredStreamInfo{}, err
+		return leaderStreamInfo{}, err
 	}
 	reply, err := c.requestRead(ctx, streamInfoSubject, data, leaderReadTry)
 	if err != nil {
-		return filteredStreamInfo{}, err
+		return leaderStreamInfo{}, err
 	}
-	var info filteredStreamInfo
+	var info leaderStreamInfo
 	if err := json.Unmarshal(reply.Data, &info); err != nil {
-		return filteredStreamInfo{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
 	}
 	if info.Error != nil {
-		return filteredStreamInfo{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, info.Error)
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, info.Error)
 	}
 	if err := answeredByLeader(info.Cluster); err != nil {
-		return filteredStreamInfo{}, fmt.Errorf("bus: read filtered info of %s: %w", Stream, err)
-	}
-	if info.Total == nil || *info.Total < 0 {
-		return filteredStreamInfo{}, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
+		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
 	}
 	return info, nil
 }
