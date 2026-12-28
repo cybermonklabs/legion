@@ -54,8 +54,9 @@ type store struct {
 // stores are every stream and bucket that bus, topology's table and names, consumernames,
 // natsgrant's hold barrier and listenerwire/native name, in the order the store accounts list
 // them. The intake receiver's two stores are no ordinary principal's: only INTAKE's crossings reach
-// them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor are the two mark stores or
-// the control store, from which CLIENTS takes Dispatch's two reads alone. The control and mark
+// them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor is the control store, from
+// which CLIENTS takes Dispatch's two reads alone; nor are the two mark stores, from which CLIENTS
+// takes the marks bucket's three reads (natsgrant.SessionMarkReads) alone. The control and mark
 // stores' rows come before topology's table, so that a table row of the same stream adds no row
 // that today's clients reach; the table's intake rows are left to the intake stores' own rows.
 func stores() []store {
@@ -272,6 +273,16 @@ func declare(step Step, in Inputs) (Layout, error) {
 		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
 		for _, read := range natsgrant.DispatchControlReads() {
 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
+		}
+		// The marks bucket's three reads, which Dispatch and the listeners hold, from the account
+		// that holds the bucket: the leader's two answer once, and the direct get of a mark is a
+		// singleton, as the readiness get is.
+		for _, read := range natsgrant.SessionMarkReads() {
+			response := Response{}
+			if strings.HasPrefix(read, jsAPI+"DIRECT.GET.") {
+				response = singleResponse
+			}
+			b.service(holder(kvStream+native.MarksBucket), ClientsAccount, read, response)
 		}
 	}
 	for _, family := range clientsFamilies() {

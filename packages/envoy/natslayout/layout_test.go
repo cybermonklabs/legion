@@ -1439,10 +1439,23 @@ func TestTheControlStoreCrossesIntoCLIENTSAsDispatchsTwoReadsAlone(t *testing.T)
 	}
 }
 
+// The mark stores sit in JETSTREAM at the first hold, where CLIENTS' whole JetStream imports from
+// JETSTREAM reach them as they reach every store there, and in STORE at the containment cut, where
+// every import of CLIENTS that reaches envoy_session_marks is one of the three reads Dispatch and the
+// listeners hold (TestCLIENTSReadsTheSessionMarksAtContainment), and none reaches
+// envoy_session_ends. The imports are written here as literals.
 func TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
 	t.Parallel()
 	first := declared(t, StepFirstHold, Inputs{})
 	contained := declared(t, StepContainment, Inputs{})
+	reads := map[string][]ServiceImport{
+		"envoy_session_marks": {
+			{Subject: "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks", From: "STORE"},
+			{Subject: "$JS.API.STREAM.INFO.KV_envoy_session_marks", From: "STORE"},
+			{Subject: "$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark.>", From: "STORE"},
+		},
+		"envoy_session_ends": nil,
+	}
 	for _, bucket := range []string{"envoy_session_marks", "envoy_session_ends"} {
 		t.Run(bucket, func(t *testing.T) {
 			t.Parallel()
@@ -1463,8 +1476,91 @@ func TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
 				"$JS.FC." + stream + ".>", "$JS.FC._.*." + stream + ".>",
 				"$KV." + bucket + ".>",
 			}
+			reaches := func(subjects ...string) bool {
+				return slices.ContainsFunc(subjects, func(subject string) bool {
+					return slices.ContainsFunc(forms, func(form string) bool { return natsgrant.SubjectsOverlap(subject, form) })
+				})
+			}
 			clients := mustAccount(t, contained, "CLIENTS")
-			for _, form := range forms {
+			var services []ServiceImport
+			for _, i := range clients.ServiceImports {
+				if reaches(i.Subject, i.LocalSubject()) {
+					services = append(services, i)
+				}
+			}
+			require.ElementsMatch(t, reads[bucket], services, "CLIENTS' service imports that reach %s", stream)
+			for _, i := range clients.StreamImports {
+				require.False(t, reaches(i.Subject, i.LocalSubject()), "CLIENTS imports stream %s as %s, which reaches %s", i.Subject, i.LocalSubject(), stream)
+			}
+		})
+	}
+}
+
+// At the containment cut CLIENTS reads envoy_session_marks through exactly natsgrant.SessionMarkReads,
+// each a same-name import from STORE, the account that holds the bucket: the stored-message get and
+// the stream's info, which the stream's leader answers, each export with nats-server's one answer, and
+// the direct get of a mark record, whose export is a singleton, as the readiness get's is. At the
+// first hold CLIENTS' whole-API import from JETSTREAM carries each. No import of CLIENTS, service or
+// stream, by its subject or its local name, reaches a mark's write, a delete or purge of the bucket,
+// any consumer call on its stream, its acknowledgements or flow control, or its direct get with no
+// key in the subject, whose body would name any key. The subjects are written here as literals.
+func TestCLIENTSReadsTheSessionMarksAtContainment(t *testing.T) {
+	t.Parallel()
+	const stream = "KV_envoy_session_marks"
+	reads := []struct {
+		name, subject string
+		response      Response
+	}{
+		{"stored-message-get", "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks", Response{}},
+		{"stream-info", "$JS.API.STREAM.INFO.KV_envoy_session_marks", Response{}},
+		{"direct-get-of-a-mark", "$JS.API.DIRECT.GET.KV_envoy_session_marks.$KV.envoy_session_marks.mark.>", Response{Type: topology.ResponseSingleton}},
+	}
+	var subjects []string
+	for _, read := range reads {
+		subjects = append(subjects, read.subject)
+	}
+	require.Equal(t, subjects, natsgrant.SessionMarkReads(), "the reads of the marks bucket that natsgrant grants")
+
+	first := declared(t, StepFirstHold, Inputs{})
+	contained := declared(t, StepContainment, Inputs{})
+	require.Equal(t, "STORE", holderOf(contained, stream), "the containment cut's holder of %s", stream)
+	for _, read := range reads {
+		t.Run(read.name, func(t *testing.T) {
+			t.Parallel()
+			whole := mustAccount(t, first, "CLIENTS").ServiceImports
+			k := slices.IndexFunc(whole, func(i ServiceImport) bool { return bus.SubjectContains(i.Subject, read.subject) })
+			require.GreaterOrEqual(t, k, 0, "no import of CLIENTS carries %s at the first hold", read.subject)
+			require.Equal(t, ServiceImport{Subject: "$JS.API.>", From: "JETSTREAM"}, whole[k], "the first hold's import that carries %s", read.subject)
+
+			require.Contains(t, mustAccount(t, contained, "CLIENTS").ServiceImports, ServiceImport{Subject: read.subject, From: "STORE"},
+				"CLIENTS imports no %s from STORE at the containment cut", read.subject)
+			store := mustAccount(t, contained, "STORE")
+			e := slices.IndexFunc(store.ServiceExports, func(e ServiceExport) bool { return e.Subject == read.subject })
+			require.GreaterOrEqual(t, e, 0, "STORE exports no %s", read.subject)
+			require.Contains(t, store.ServiceExports[e].To, "CLIENTS", "STORE's export of %s", read.subject)
+			require.Equal(t, read.response, store.ServiceExports[e].Response, "the response of STORE's export of %s", read.subject)
+		})
+	}
+	for _, refused := range []struct {
+		name  string
+		forms []string
+	}{
+		{"mark-write", []string{"$KV.envoy_session_marks.mark.s1", "$KV.envoy_session_marks.>"}},
+		{"message-delete", []string{"$JS.API.STREAM.MSG.DELETE.KV_envoy_session_marks"}},
+		{"stream-delete", []string{"$JS.API.STREAM.DELETE.KV_envoy_session_marks"}},
+		{"purge", []string{"$JS.API.STREAM.PURGE.KV_envoy_session_marks"}},
+		{"consumer-call", []string{
+			"$JS.API.CONSUMER.*.KV_envoy_session_marks", "$JS.API.CONSUMER.*.KV_envoy_session_marks.>",
+			"$JS.API.CONSUMER.*.*.KV_envoy_session_marks.>",
+			"$JS.ACK.KV_envoy_session_marks.>", "$JS.ACK._.*.KV_envoy_session_marks.>",
+			"$JS.FC.KV_envoy_session_marks.>", "$JS.FC._.*.KV_envoy_session_marks.>",
+		}},
+		{"direct-get-without-key", []string{"$JS.API.DIRECT.GET.KV_envoy_session_marks"}},
+	} {
+		t.Run(refused.name, func(t *testing.T) {
+			t.Parallel()
+			clients := mustAccount(t, contained, "CLIENTS")
+			for _, form := range refused.forms {
 				for _, i := range clients.ServiceImports {
 					require.False(t, natsgrant.SubjectsOverlap(i.Subject, form) || natsgrant.SubjectsOverlap(i.LocalSubject(), form),
 						"CLIENTS imports service %s as %s, which reaches %s", i.Subject, i.LocalSubject(), form)

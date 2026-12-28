@@ -1,0 +1,17 @@
+# nats-mark-read-direct-get-default-response: the containment cut exports the direct get of a mark to CLIENTS with nats-server's default response, not as a singleton.
+# package: ./natslayout/
+# must fail: TestCLIENTSReadsTheSessionMarksAtContainment/direct-get-of-a-mark
+# package: ./infra/core/
+# must fail: TestEachStepRendersItsGolden/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -279,9 +279,6 @@
+ 		// singleton, as the readiness get is.
+ 		for _, read := range natsgrant.SessionMarkReads() {
+ 			response := Response{}
+-			if strings.HasPrefix(read, jsAPI+"DIRECT.GET.") {
+-				response = singleResponse
+-			}
+ 			b.service(holder(kvStream+native.MarksBucket), ClientsAccount, read, response)
+ 		}
+ 	}

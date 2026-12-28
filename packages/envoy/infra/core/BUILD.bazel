@@ -19,6 +19,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude live_evidence_test.go
 # gazelle:exclude live_flow_control_test.go
 # gazelle:exclude live_held_render_test.go
+# gazelle:exclude live_marks_test.go
 # gazelle:exclude live_rig_test.go
 # gazelle:exclude snapshot_live_test.go
 
@@ -236,6 +237,7 @@ go_test(
         "live_evidence_test.go",
         "live_flow_control_test.go",
         "live_held_render_test.go",
+        "live_marks_test.go",
         "live_rig_test.go",
         "main_test.go",
         "snapshot_live_test.go",

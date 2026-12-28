@@ -1,0 +1,16 @@
+# nats-ends-store-info-imported: the containment cut crosses the ends bucket's stream info into CLIENTS beside the marks bucket's reads.
+# package: ./natslayout/
+# must fail: TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment/envoy_session_ends
+# package: ./infra/core/
+# must fail: TestDispatchAndTheListenersReadTheSessionMarksThroughCLIENTS/containment
+# must fail: TestEachStepRendersItsGolden/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -284,6 +284,7 @@
+ 			}
+ 			b.service(holder(kvStream+native.MarksBucket), ClientsAccount, read, response)
+ 		}
++		b.service(holder(kvStream+native.EndsBucket), ClientsAccount, jsAPI+"STREAM.INFO."+kvStream+native.EndsBucket, Response{})
+ 	}
+ 	for _, family := range clientsFamilies() {
+ 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})

@@ -1,0 +1,18 @@
+# nats-mark-read-direct-get-dropped: the containment cut crosses only the marks bucket's two leader reads into CLIENTS, so a listener's direct get of a mark gets no responder.
+# package: ./natslayout/
+# must fail: TestCLIENTSReadsTheSessionMarksAtContainment/direct-get-of-a-mark
+# must fail: TestTheMarkStoresHaveNoOrdinaryCLIENTSImportsAtContainment/envoy_session_marks
+# package: ./infra/core/
+# must fail: TestDispatchAndTheListenersReadTheSessionMarksThroughCLIENTS/containment
+# must fail: TestEachStepRendersItsGolden/containment
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -277,7 +277,7 @@
+ 		// The marks bucket's three reads, which Dispatch and the listeners hold, from the account
+ 		// that holds the bucket: the leader's two answer once, and the direct get of a mark is a
+ 		// singleton, as the readiness get is.
+-		for _, read := range natsgrant.SessionMarkReads() {
++		for _, read := range natsgrant.SessionMarkReads()[:2] {
+ 			response := Response{}
+ 			if strings.HasPrefix(read, jsAPI+"DIRECT.GET.") {
+ 				response = singleResponse
