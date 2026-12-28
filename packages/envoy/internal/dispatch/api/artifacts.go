@@ -2554,8 +2554,9 @@ const artifactAtSlugSelect = `
 func shownArtifactAtSlug(ctx context.Context, q queryer, target artifactTarget, slug string) (pgx.Row, error) {
 	where, args := target.atSlug(slug, "artifacts")
 	if target.Session != "" {
-		shown, err := conversationFilesSQL(ctx, q, target.Session, "artifacts.id")
-		if err != nil {
+		var shown string
+		var err error
+		if shown, args, err = conversationFilesSQL(ctx, q, target.Session, "artifacts.id", args...); err != nil {
 			return nil, err
 		}
 		where += shown
@@ -2651,11 +2652,11 @@ func (s *server) findArtifactByNameOrSlug(ctx context.Context, q queryer, target
 
 func lookupArtifactByNameOrSlug(ctx context.Context, q queryer, target artifactTarget, name string) (model.Artifact, error) {
 	if target.Session != "" {
-		shown, err := conversationFilesSQL(ctx, q, target.Session, "artifacts.id")
+		shown, args, err := conversationFilesSQL(ctx, q, target.Session, "artifacts.id", target.Session, name)
 		if err != nil {
 			return model.Artifact{}, err
 		}
-		artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `select `+docs.ArtifactColumns+agentArtifactByNameOrSlugFrom(shown), target.Session, name))
+		artifact, err := docs.ScanArtifact(q.QueryRow(ctx, `select `+docs.ArtifactColumns+agentArtifactByNameOrSlugFrom(shown), args...))
 		if err == nil {
 			noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: artifact.ID})
 		}

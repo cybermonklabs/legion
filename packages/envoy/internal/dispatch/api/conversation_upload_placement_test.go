@@ -147,6 +147,8 @@ func TestAFileToAHiddenConversationStaysItsWritersOwn(t *testing.T) {
 func TestASessionsReaderDoesNotWriteAVersionOfAnOutsidersFile(t *testing.T) {
 	t.Parallel()
 	rig := newConversationPlacementRig(t)
+	const limited = "dave"
+	seedMember(t, rig.database, rig.deps, limited, "restricted", privateTestProject)
 	for _, version := range []string{"v1", "v2"} {
 		name := version + "-same.txt"
 		outsiders, _ := uploadToConversation(t, rig, version, placedSession, "carol", name, "Words of an outsider.")
@@ -162,6 +164,23 @@ func TestASessionsReaderDoesNotWriteAVersionOfAnOutsidersFile(t *testing.T) {
 		again, _ := uploadToConversation(t, rig, version, placedSession, "carol", name, "The outsider's next words.")
 		if again != outsiders {
 			t.Errorf("the outsider's second upload went to the file %s, want a version of their own %s", again, outsiders)
+		}
+
+		seedExec(t, rig.database, "a version of the outsider's file by a build without a viewer", `insert into artifact_versions
+				(artifact_id, number, content, mime, size, sha256, authors)
+			values ($1, 3, '\x61', 'text/plain', 1, repeat('a', 64), '[{"kind":"user","id":"alice"}]')`, outsiders)
+		var hidden bool
+		if err := rig.served.deps.Store.Pool.QueryRow(store.WithViewer(t.Context(), store.Viewer{Person: limited, Sees: []string{privateTestProject}}),
+			`select not exists (select from artifact_versions where artifact_id = $1 and number = 1) from artifacts where id = $1`, outsiders).Scan(&hidden); err != nil || !hidden {
+			t.Fatalf("the limited member sees the outsider's file without its first version: %t, %v, so this row proves nothing", hidden, err)
+		}
+		if shown := readsThatShow(t, rig, func(path string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, limited)
+		}, placedSession, outsiders); len(shown) != 0 {
+			t.Errorf("a member who may not read the outsider's first version finds the file by %v, want none", shown)
+		}
+		if written, _ := uploadToConversation(t, rig, version, placedSession, limited, name, "A limited member's words."); written != readers {
+			t.Errorf("the limited member's upload went to the file %s, want a version of the project's %s", written, readers)
 		}
 	}
 }
