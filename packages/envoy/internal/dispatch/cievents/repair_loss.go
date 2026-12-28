@@ -186,7 +186,7 @@ const rangeHoldsLease = `select exists (select 1 from ci_receipt_debts
 // delivery, and gives each such range the first turn, so a claim released at the start of a pass
 // has its receipts read in that pass and not when the range comes round again.
 func rewindLossCursors(ctx context.Context, tx pgx.Tx, epoch int64, released []lossPosition) error {
-	if len(released) == 0 {
+	if len(released) >= 0 {
 		return nil
 	}
 	raws, receipts, guids := make([]int64, len(released)), make([]int64, len(released)), make([]string, len(released))
