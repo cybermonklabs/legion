@@ -51,22 +51,23 @@ const lastRequestIsStale = `(last_request_at is null or last_request_at < now() 
 // value a request's header carries (CodeQL go/clear-text-logging).
 //
 // The server calls it each time it resolves the person again, and it stores a request once an hour
-// at most. So it first reads whether the hour's request is stored, one statement, and opens the
-// write's transaction and waits for the row's lock only where it is not. The write asks again under
-// the lock, since two requests can both read an old row.
+// at most. So one statement creates the row where there is none and answers whether a row that
+// stood owes a request, and only that opens a transaction and waits for the row's lock
+// (writeStaleRequest), whose write asks again, since two requests can both read an old row. The
+// create can wait only for another transaction that creates the same person. It does work of its
+// own, so it keeps the role's default bound.
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
-	var recorded bool
-	err := s.pool.QueryRow(ctx, `select exists (select 1 from people where email = $1 and not `+lastRequestIsStale+`)`, email).Scan(&recorded)
-	if err == nil && !recorded {
-		err = s.writeRow(ctx, email, lockStaleRequestRow, `
-		with stale as (
-			update people set last_request_at = now() where email = $1 and `+lastRequestIsStale+`
-			returning 1
+	var stale bool
+	err := s.pool.QueryRow(ctx, `
+		with created as (
+			insert into people (email, last_request_at)
+			select $1, now() where not exists (select 1 from people where email = $1)
+			on conflict (email) do nothing
 		)
-		insert into people (email, last_request_at)
-		select $1, now() where not exists (select 1 from stale)
-		on conflict (email) do nothing
-	`, email)
+		select exists (select 1 from people where email = $1 and `+lastRequestIsStale+`)
+	`, email).Scan(&stale)
+	if err == nil && stale {
+		err = s.writeStaleRequest(ctx, email)
 	}
 	if err != nil {
 		return fmt.Errorf("record the person a request names: %w", err)
@@ -81,13 +82,17 @@ func (s *PgPeopleStore) RecordRequest(ctx context.Context, email string) error {
 	var stale bool
 	err := s.pool.QueryRow(ctx, `select exists (select 1 from people where email = $1 and `+lastRequestIsStale+`)`, email).Scan(&stale)
 	if err == nil && stale {
-		err = s.writeRow(ctx, email, lockStaleRequestRow, `
-		update people set last_request_at = now() where email = $1 and `+lastRequestIsStale, email)
+		err = s.writeStaleRequest(ctx, email)
 	}
 	if err != nil {
 		return fmt.Errorf("record the last authenticated request: %w", err)
 	}
 	return nil
+}
+
+func (s *PgPeopleStore) writeStaleRequest(ctx context.Context, email string) error {
+	return s.writeRow(ctx, email, lockStaleRequestRow, `
+		update people set last_request_at = now() where email = $1 and `+lastRequestIsStale, email)
 }
 
 func lockPersonRow(ctx context.Context, tx pgx.Tx, email string) error {

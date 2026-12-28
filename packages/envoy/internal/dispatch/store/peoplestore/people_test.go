@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -50,9 +51,42 @@ func TestPgPeopleStoreRecordsLastRequestAtMostHourly(t *testing.T) {
 	}
 }
 
+func TestTwoFirstRequestsOfOnePersonStoreOneRow(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(database.Pool, testSigningKey(), nil)
+	const login = "two-first-requests@example.test"
+	first, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = first.Rollback(context.Background()) })
+	if _, err := first.Exec(ctx, `insert into people (email, last_request_at) values ($1, now())`, login); err != nil {
+		t.Fatalf("create the person in a transaction still open: %v", err)
+	}
+	recorded := make(chan error, 1)
+	go func() { recorded <- people.Record(ctx, login) }()
+	storetest.WaitForLockWaiters(t, first, 1)
+	if err := first.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the second request's record", recorded); err != nil {
+		t.Fatalf("the second first request answered %v, want nil", err)
+	}
+	var rows, requests int
+	if err := database.Pool.QueryRow(ctx, `select count(*), count(last_request_at) from people where email = $1`, login).Scan(&rows, &requests); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 || requests != 1 {
+		t.Errorf("the person has %d rows, %d with a last request; want one, with it", rows, requests)
+	}
+}
+
 // The server records a request each time it resolves its caller again, and stores one an hour at
-// most, so a request within the hour of the last one costs one plain read: no transaction, no lock
-// wait and no write. Nor does RecordRequest open one for a person with no row, whom it never adds.
+// most, so a request within the hour of the last one costs one statement: no transaction and no lock
+// wait. So does the first request of a person with no row, whom Record adds in that statement and
+// RecordRequest never adds.
 // The pool's own statements are no part of that cost, and how long the machine takes decides whether
 // it sends one: a ping of a connection idle for over a second, and a new connection's setup.
 // Control: Record and RecordRequest that begin with writeRow send its transaction each time.
@@ -60,7 +94,8 @@ func TestPgPeopleStoreRecordsARequestWithinTheHourInOneStatement(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	sent := &storetest.SentStatements{}
-	people := NewPgPeopleStore(storetest.SentStore(t, storetest.Open(t), sent).Pool, testSigningKey(), nil)
+	database := storetest.Open(t)
+	people := NewPgPeopleStore(storetest.SentStore(t, database, sent).Pool, testSigningKey(), nil)
 	const login = "repeated-request@example.test"
 	if err := people.Record(ctx, login); err != nil {
 		t.Fatal(err)
@@ -70,6 +105,8 @@ func TestPgPeopleStoreRecordsARequestWithinTheHourInOneStatement(t *testing.T) {
 		record func(context.Context, string) error
 		login  string
 	}{
+		{"Record of a person with no row", people.Record, "first-request@example.test"},
+		{"Record of that person's next request", people.Record, "first-request@example.test"},
 		{"Record of a request within the hour", people.Record, login},
 		{"RecordRequest of a request within the hour", people.RecordRequest, login},
 		{"RecordRequest of a person with no row", people.RecordRequest, "nobody@example.test"},
@@ -87,6 +124,15 @@ func TestPgPeopleStoreRecordsARequestWithinTheHourInOneStatement(t *testing.T) {
 		})
 		if len(got) != 1 {
 			t.Errorf("%s sent %d statements, want one: %v", write.name, len(got), got)
+		}
+	}
+	for login, want := range map[string]bool{"first-request@example.test": true, "nobody@example.test": false} {
+		var stored bool
+		if err := database.Pool.QueryRow(ctx, `select exists (select 1 from people where email = $1 and last_request_at is not null)`, login).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if stored != want {
+			t.Errorf("a row with the request of %s stands: %t, want %t", login, stored, want)
 		}
 	}
 }
