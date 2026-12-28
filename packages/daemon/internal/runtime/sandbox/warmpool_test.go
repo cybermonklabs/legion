@@ -30,7 +30,7 @@ var warmRepo = ghrepo.MustParse("sjawhar/legion-smoke")
 func withWarmPool(size int) rigOption {
 	return withOptions(func(o *Options) {
 		o.Sandbox = virtualSandbox(&Virtual{
-			Repositories: []string{warmRepo.String()}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache,
+			Repositories: []string{warmRepo.String()}, DiskSize: resource.MustParse("64Gi"), GitCache: testVirtualGitCache,
 			WarmPool: map[string]int{warmRepo.String(): size}, MetadataDenialLabel: goldenMetadataDenialLabel,
 		})
 	})
@@ -613,7 +613,7 @@ func TestPoolHelloNeedsTheWarmPodsOwnToken(t *testing.T) {
 
 	plain := newRig(t, []k8sruntime.Object{gitCacheClient(map[string]string{gitCacheCAKey: string(newGitCacheCA(t))})},
 		withOptions(func(o *Options) {
-			o.Sandbox = virtualSandbox(&Virtual{Repositories: []string{warmRepo.String()}, DiskSize: resource.MustParse("64Gi"), GitCache: DefaultGitCache, MetadataDenialLabel: goldenMetadataDenialLabel})
+			o.Sandbox = virtualSandbox(&Virtual{Repositories: []string{warmRepo.String()}, DiskSize: resource.MustParse("64Gi"), GitCache: testVirtualGitCache, MetadataDenialLabel: goldenMetadataDenialLabel})
 		}))
 	loc := plain.spawn(rootSpec(t))
 	roleToken := string(plain.secret(roleSecretName(loc.Sandbox.Name, claim.RoleArchitect)).Data[LauncherTokenFile])

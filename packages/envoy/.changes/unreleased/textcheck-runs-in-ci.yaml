@@ -1,0 +1,5 @@
+kind: Changed
+body: |-
+  A pull request's `ci` now runs `textcheck_test` and `textcheck_cipher_deps_test`, which were built but not run there. They are `small` tests without their former 900-second deadline.
+custom:
+  Issue: textcheck-runs-in-ci
