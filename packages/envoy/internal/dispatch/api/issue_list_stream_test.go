@@ -2747,7 +2747,10 @@ func tripsOfItsTransaction(sent []storetest.RoundTrip) []string {
 	var trips []string
 	for _, trip := range sent {
 		var words []string
-		for _, statement := range trip.Statements {
+		for at, statement := range trip.Statements {
+			if at > 0 && statement.SQL == trip.Statements[at-1].SQL {
+				continue
+			}
 			switch word, _, _ := strings.Cut(strings.TrimSpace(statement.SQL), " "); {
 			case statement.SQL == issueFactsQuery:
 				words = append(words, "values")

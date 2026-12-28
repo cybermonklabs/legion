@@ -1886,7 +1886,7 @@ func (p *Pool) Stats() []PoolStats {
 	}
 	entries := make([]entry, 0, 14)
 	for _, request := range p.requests {
-		entries = append(entries, entry{"requests", request.pool})
+		entries = append(entries, entry{requestPoolName, request.pool})
 	}
 	entries = append(entries, []entry{
 		{"system", p.pool},
