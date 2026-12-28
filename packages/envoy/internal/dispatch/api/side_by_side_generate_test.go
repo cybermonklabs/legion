@@ -34,18 +34,18 @@ const (
 // not hold, each only to the mounts of its only.
 var sideBySideCallers = sync.OnceValue(func() []capturedCaller {
 	return []capturedCaller{
-	{id: sidebyside.CallerElsewhere, what: "the broker token of the request's own session, named for " + callerOtherProject + " alone",
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
-			session := cmp.Or(target.session, w.session)
-			if target.person {
-				return w.personSessionToken(session, "alice", []string{callerOtherProject}, false)
-			}
-			return w.sessionToken(session, "dispatch.write", []string{callerOtherProject})
-		})},
-	{id: "personal-unknown", what: "a personal token no row holds",
-		present: callerPresentsBearer(func(*testing.T, *callerWorld, callerTarget) string {
-			return PersonalAgentTokenPrefix + strings.Repeat("A", 43)
-		})},
+		{id: sidebyside.CallerElsewhere, what: "the broker token of the request's own session, named for " + callerOtherProject + " alone",
+			present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
+				session := cmp.Or(target.session, w.session)
+				if target.person {
+					return w.personSessionToken(session, "alice", []string{callerOtherProject}, false)
+				}
+				return w.sessionToken(session, "dispatch.write", []string{callerOtherProject})
+			})},
+		{id: "personal-unknown", what: "a personal token no row holds",
+			present: callerPresentsBearer(func(*testing.T, *callerWorld, callerTarget) string {
+				return PersonalAgentTokenPrefix + strings.Repeat("A", 43)
+			})},
 		{id: "personal-revoked", what: "alice's personal token that she revoked",
 			present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string { return w.endedTokens(t)["revoked_at"] })},
 		{id: "personal-expired", what: "alice's personal token that expired",
@@ -68,39 +68,39 @@ var sideBySideCallers = sync.OnceValue(func() []capturedCaller {
 					ClientID: ciphertoken.ExchangeClientID, Thumbprint: strings.Repeat("A", 43),
 				})
 			})},
-	{id: "broker-unknown", what: "a broker token the broker does not know",
-		present: callerBrokered(func(*testing.T, *callerWorld, callerTarget) string { return "caller-token-nobody-minted" })},
-	{id: "deploys-only", what: "a deploys-only broker token",
-		present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection { return deploysOnlyToken(w.key.jkt) })},
-	{id: "delegation-only", what: "a delegated broker token: the Legion daemon of the request's project acting for alice's session",
-		present: callerBrokered(func(t *testing.T, w *callerWorld, target callerTarget) string {
-			var answer ciphertoken.Introspection
-			if err := json.Unmarshal([]byte(delegationWireAnswer(t, w.key.jkt, cmp.Or(target.session, w.session))), &answer); err != nil {
-				t.Fatalf("decode the delegated answer: %v", err)
-			}
-			answer.Projects, answer.Act.Subject = []string{target.project}, legionDaemonSessionPrefix+target.project
-			answer.ExpiresAt = time.Now().Add(pastTheRun).Unix()
-			return w.says(answer)
-		})},
-	{id: "judge", what: "the Dispatch judge's read-only broker token",
-		present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection {
-			answer := readOnlyToken(w.key.jkt)
-			answer.Session, answer.Service = "dispatch-judge", "dispatch-judge"
-			return answer
-		})},
-	{id: "legion-publisher", what: "the Legion publisher's read-only broker token",
-		present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection {
-			answer := readOnlyToken(w.key.jkt)
-			answer.Session, answer.Service = "legion-full-suite-publisher", "legion-full-suite-publisher"
-			return answer
-		})},
-	{id: "box-approve", what: "alice's box sign-in token that holds person and approve, on the routes that create a credential",
-		only: credentialMounts(),
-		present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection {
-			answer := signInApproveAnswer(w.key.jkt)
-			answer.Session, answer.Machine = "ses_caller_box00001", "callers-box"
-			return answer
-		})},
+		{id: "broker-unknown", what: "a broker token the broker does not know",
+			present: callerBrokered(func(*testing.T, *callerWorld, callerTarget) string { return "caller-token-nobody-minted" })},
+		{id: "deploys-only", what: "a deploys-only broker token",
+			present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection { return deploysOnlyToken(w.key.jkt) })},
+		{id: "delegation-only", what: "a delegated broker token: the Legion daemon of the request's project acting for alice's session",
+			present: callerBrokered(func(t *testing.T, w *callerWorld, target callerTarget) string {
+				var answer ciphertoken.Introspection
+				if err := json.Unmarshal([]byte(delegationWireAnswer(t, w.key.jkt, cmp.Or(target.session, w.session))), &answer); err != nil {
+					t.Fatalf("decode the delegated answer: %v", err)
+				}
+				answer.Projects, answer.Act.Subject = []string{target.project}, legionDaemonSessionPrefix+target.project
+				answer.ExpiresAt = time.Now().Add(pastTheRun).Unix()
+				return w.says(answer)
+			})},
+		{id: "judge", what: "the Dispatch judge's read-only broker token",
+			present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection {
+				answer := readOnlyToken(w.key.jkt)
+				answer.Session, answer.Service = "dispatch-judge", "dispatch-judge"
+				return answer
+			})},
+		{id: "legion-publisher", what: "the Legion publisher's read-only broker token",
+			present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection {
+				answer := readOnlyToken(w.key.jkt)
+				answer.Session, answer.Service = "legion-full-suite-publisher", "legion-full-suite-publisher"
+				return answer
+			})},
+		{id: "box-approve", what: "alice's box sign-in token that holds person and approve, on the routes that create a credential",
+			only: credentialMounts(),
+			present: callerAnswering(func(w *callerWorld, _ callerTarget) ciphertoken.Introspection {
+				answer := signInApproveAnswer(w.key.jkt)
+				answer.Session, answer.Machine = "ses_caller_box00001", "callers-box"
+				return answer
+			})},
 	}
 })
 
@@ -339,8 +339,9 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerWorld, mount cal
 	rec.deletedDocument(t, w, mount, valid.kind, built)
 }
 
-// deletedDocument sends the mount's valid request for a document its Setup makes beside the one the
-// request names and then deletes, on a mount whose path names a document.
+// deletedDocument sends the mount's valid request for a document that its Setup makes beside the one
+// the request names and marks deleted, on a mount whose path names a document. No route of this build
+// marks one: its delete removes only a document that holds nothing (markDeleted).
 func (rec *sideBySideRecording) deletedDocument(t *testing.T, w *callerWorld, mount callerMount, as capturedCaller, built callerBuilt) {
 	t.Helper()
 	const detail = "a deleted document"
@@ -379,9 +380,7 @@ func (rec *sideBySideRecording) deletedDocument(t *testing.T, w *callerWorld, mo
 		Artifact model.Artifact `json:"artifact"`
 	}](t, created).Artifact
 	awaitSettled(t, w.database, document.ID)
-	if deleted := dispatchRequest(t, w.handler, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice"); deleted.Code/100 != 2 {
-		t.Fatalf("delete the document %s: status=%d body=%s", document.ID, deleted.Code, cutBody(deleted.Body.String()))
-	}
+	markDeleted(t, w.database, document.ID, 1)
 	named["id"], named["slug"] = document.ID, document.Slug
 	_, query, _ := strings.Cut(built.send.target, "?")
 	asked, err := url.ParseQuery(query)
@@ -565,18 +564,18 @@ func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 		}
 	}
 	for at, want := range map[string]int{
-		edits + ": " + string(sidebyside.KindKeyRepeated) + ": first":  http.StatusOK,
-		edits + ": " + string(sidebyside.KindKeyRepeated) + ": again":  http.StatusOK,
-		edits + ": " + string(sidebyside.KindKeyReused) + ": ":         http.StatusConflict,
-		edits + ": " + string(sidebyside.KindUnknownKey) + ": ":        http.StatusBadRequest,
-		edits + ": " + string(sidebyside.KindMissingRecord) + ": {id}": http.StatusNotFound,
-		edits + ": " + string(sidebyside.KindPastLimit) + ": ":         http.StatusRequestEntityTooLarge,
-		edits + ": " + string(sidebyside.KindTwoRefusals) + ": a refused body with an Idempotency-Key":                                       http.StatusBadRequest,
-		edits + ": " + string(sidebyside.KindTwoRefusals) + ": the valid body under the key a refused body named":                          http.StatusOK,
-		edits + ": " + string(kindRefusal) + ": a deleted document":                                                                          http.StatusGone,
-		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, matching":                                                         http.StatusNotModified,
-		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, stale":                                                            http.StatusOK,
-		asks + ": " + string(sidebyside.KindMissingRecord) + ": {key}":                                                                      http.StatusNotFound,
+		edits + ": " + string(sidebyside.KindKeyRepeated) + ": first":                                             http.StatusOK,
+		edits + ": " + string(sidebyside.KindKeyRepeated) + ": again":                                             http.StatusOK,
+		edits + ": " + string(sidebyside.KindKeyReused) + ": ":                                                    http.StatusUnprocessableEntity,
+		edits + ": " + string(sidebyside.KindUnknownKey) + ": ":                                                   http.StatusBadRequest,
+		edits + ": " + string(sidebyside.KindMissingRecord) + ": {id}":                                            http.StatusNotFound,
+		edits + ": " + string(sidebyside.KindPastLimit) + ": ":                                                    http.StatusRequestEntityTooLarge,
+		edits + ": " + string(sidebyside.KindTwoRefusals) + ": a refused body with an Idempotency-Key":            http.StatusBadRequest,
+		edits + ": " + string(sidebyside.KindTwoRefusals) + ": the valid body under the key a refused body named": http.StatusOK,
+		edits + ": " + string(kindRefusal) + ": a deleted document":                                               http.StatusGone,
+		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, matching":                             http.StatusNotModified,
+		comments + ": " + string(sidebyside.KindHeader) + ": If-None-Match, stale":                                http.StatusOK,
+		asks + ": " + string(sidebyside.KindMissingRecord) + ": {key}":                                            http.StatusNotFound,
 	} {
 		if got := statuses[at]; len(got) != 1 || got[0] != want {
 			t.Errorf("%s: answered %v, want %d once", at, got, want)

@@ -31,6 +31,7 @@ func TestTheReportCountsTheRequestsByRouteAndKind(t *testing.T) {
 	requests := append(everyKind("GET /api/v2/asks", sidebyside.KindPastLimit),
 		sidebyside.Request{World: "reads", Mount: "GET /api/v2/asks", Caller: "none", Kind: sidebyside.KindCaller},
 		sidebyside.Request{World: "reads", Mount: "GET /api/v2/asks", Caller: "cookie", Kind: sidebyside.KindSession, Detail: "again"},
+		sidebyside.Request{World: "reads", Mount: "GET /api/v2/asks", Caller: "cookie", Kind: sidebyside.KindHeader, Detail: "Dispatch-Trees: 1"},
 		sidebyside.Request{World: "writes", Mount: "POST /api/v2/asks", Caller: "cookie", Setup: 1, Kind: sidebyside.KindSession},
 		sidebyside.Request{World: "writes", Mount: "POST /api/v2/asks", Caller: "cookie", Kind: sidebyside.KindCaller},
 	)
@@ -56,7 +57,7 @@ func TestTheReportCountsTheRequestsByRouteAndKind(t *testing.T) {
 		t.Errorf("a run in which each kind was sent or named exits %d: %s", exit, why)
 	}
 	summary := got.markdown()
-	for _, named := range []string{"it takes no body", string(sidebyside.KindPastLimit), "GET /api/v2/asks: "} {
+	for _, named := range []string{"it takes no body", string(sidebyside.KindPastLimit), "GET /api/v2/asks: ", "(Dispatch-Trees: 1)"} {
 		if !strings.Contains(summary, named) {
 			t.Errorf("the summary names no %q:\n%s", named, summary)
 		}
