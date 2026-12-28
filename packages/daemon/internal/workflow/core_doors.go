@@ -46,7 +46,7 @@ func (e *Engine) refuseLostStart(ctx context.Context, tx pgx.Tx, issue record.Is
 	if owed.Kind != obligationStepKind || owed.Episode == 0 {
 		return nil
 	}
-	written, err := e.store.RecordRefusedStart(ctx, tx, issue.Project, issue.Key, obligationGeneration, owed.Episode, refusal)
+	written, err := e.store.RecordRefusedStart(ctx, tx, issue.Project, issue.Key, obligationGeneration, owed.Episode, refusal, inBoot(ctx))
 	if err != nil || !written {
 		return err
 	}

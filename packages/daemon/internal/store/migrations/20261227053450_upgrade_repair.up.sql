@@ -26,14 +26,17 @@
 -- reason; no daemon writes them. task_take_requests.start_row is the outbox sequence value a take
 -- drew when the daemon reserved it, 0 for a take reserved before this file ran: a claim a
 -- `claims stop` fenced (claims.stopped_start_row) runs a task taken above that mark, and none at
--- or below it.
+-- or below it. core_start_errors.start_row is the outbox sequence value a start refused for a lost
+-- model drew when the daemon recorded the refusal outside a boot, 0 for a refusal a boot recorded,
+-- a launch failure, or a row written before this file ran: the boot hands such a claim's worker
+-- back a refused start above that mark, and none at or below it.
 --
 -- Every statement can run again, and runs on a store of any version, so a conversion can run this
 -- file ahead of the pending range whose losses it captures and again at its sorted place. The
 -- holds_controller statements wait for project_pauses (20261115194357), the fence triggers for
 -- legion_tree_fence (20261222035058) and the admission trigger for the leader table
--- (20261222050643), and start_row for task_take_requests (20261225032803): on a store without
--- them, the run at the sorted place makes them.
+-- (20261222050643), start_row for task_take_requests (20261225032803) and for core_start_errors
+-- (20261217084905): on a store without them, the run at the sorted place makes them.
 --
 -- leader_admission refuses each insert of a leader row and each update of its epoch or project
 -- unless the transaction set legion.leader_admission to the standing cutover row's admission
@@ -70,6 +73,7 @@
 -- drop function if exists legion_leader_admission();
 -- alter table project_pauses drop column if exists holds_controller;
 -- alter table task_take_requests drop column if exists start_row;
+-- alter table core_start_errors drop column if exists start_row;
 -- drop table if exists claim_holds, person_holds, release_obligations, effect_reconciliations, writer_retirements,
 --     upgrade_captured_rows, upgrade_inserted_rows, upgrade_captured_values, upgrade_archived_rows,
 --     upgrade_join_wait_tasks, upgrade_cutover;
@@ -169,6 +173,14 @@ begin
     end if;
     alter table task_take_requests add column if not exists start_row bigint not null default 0;
 end $takes$;
+
+do $start_errors$
+begin
+    if to_regclass('core_start_errors') is null then
+        return;
+    end if;
+    alter table core_start_errors add column if not exists start_row bigint not null default 0;
+end $start_errors$;
 
 create table if not exists release_obligations (
     id bigserial primary key,

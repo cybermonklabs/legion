@@ -220,13 +220,19 @@ func (s *Postgres) ClearStartFailure(ctx context.Context, tx pgx.Tx, project, is
 	return err
 }
 
-func (s *Postgres) RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string) (bool, error) {
+// RecordRefusedStart records the refusal why of the owed start of effect owedEffect, once. Outside a
+// boot the refusal draws the next outbox sequence value as its start row, the place a start it stood
+// for would have been queued: a stop that fences the worker hands that start back only when the row
+// is above the stop's (StopOutlivesOwedStart). A refusal in a boot draws none, as a start row the boot
+// writes is no authority to lift a stop.
+func (s *Postgres) RecordRefusedStart(ctx context.Context, tx pgx.Tx, project, issue string, generation uint64, owedEffect int64, why string, boot bool) (bool, error) {
 	if project == "" || issue == "" || generation == 0 || generation > maxInt64 || owedEffect <= 0 {
 		return false, fmt.Errorf("record a refused start: incomplete obligation identity")
 	}
-	tag, err := tx.Exec(ctx, `insert into core_start_errors(project,issue,generation,owed_effect,last_error)
-		values ($1,$2,$3,$4,$5) on conflict (project,issue,generation,owed_effect) do nothing`,
-		project, issue, int64(generation), owedEffect, storetext.FarSideError(redact.TokenRunsShown(why, "[redacted]")))
+	tag, err := tx.Exec(ctx, `insert into core_start_errors(project,issue,generation,owed_effect,last_error,start_row)
+		values ($1,$2,$3,$4,$5,case when $6 then 0 else nextval(pg_get_serial_sequence('outbox', 'id')::regclass) end)
+		on conflict (project,issue,generation,owed_effect) do nothing`,
+		project, issue, int64(generation), owedEffect, storetext.FarSideError(redact.TokenRunsShown(why, "[redacted]")), boot)
 	if err != nil {
 		return false, fmt.Errorf("record the refused start of %s effect %d: %w", issue, owedEffect, err)
 	}

@@ -596,7 +596,7 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 			return err
 		}
 		o := r.owe.Owe
-		fenced, err := e.core.workerStopFenced(ctx, tx, r.on.issue, o.Task, claim.Role(o.Role))
+		fenced, err := e.core.workerStopFenced(ctx, tx, r.on.issue, o.Task, claim.Role(o.Role), r.identity)
 		if err != nil {
 			return err
 		}
@@ -625,12 +625,12 @@ func (e Events) HandBack(ctx context.Context, tx pgx.Tx, issue string) error {
 	return nil
 }
 
-func (c Core) workerStopFenced(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role) (bool, error) {
+func (c Core) workerStopFenced(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, owed owedIdentity) (bool, error) {
 	worker, err := c.flow.TaskWorker(ctx, tx, issue, task, role)
 	if err != nil || worker == "" {
 		return false, err
 	}
-	_, fenced, err := record.StopFencedTx(ctx, tx, worker)
+	_, fenced, err := record.StopOutlivesOwedStart(ctx, tx, worker, issue.Project, issue.Key, owed.generation, owed.ref.Episode)
 	return fenced, err
 }
 

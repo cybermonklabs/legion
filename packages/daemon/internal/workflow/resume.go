@@ -154,8 +154,13 @@ func (e *Engine) leftToItsStop(ctx context.Context, tx pgx.Tx, by, issue string,
 	return true, nil
 }
 
+func inBoot(ctx context.Context) bool {
+	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
+	return ok && runs.boot
+}
+
 func (e *Engine) bootLeavesToItsStop(ctx context.Context, tx pgx.Tx, issue record.Issue, start record.SuperviseRequest) (bool, error) {
-	if runs, ok := ctx.Value(factRunsKey{}).(*factRuns); !ok || !runs.boot {
+	if !inBoot(ctx) {
 		return false, nil
 	}
 	project, err := claim.ProjectToken(issue.Project)
@@ -166,7 +171,7 @@ func (e *Engine) bootLeavesToItsStop(ctx context.Context, tx pgx.Tx, issue recor
 	if err != nil {
 		return false, err
 	}
-	held, fenced, err := record.StopFencedTx(ctx, tx, token)
+	held, fenced, err := record.StopOutlivesOwedStart(ctx, tx, token, issue.Project, issue.Key, start.ObligationGeneration, start.OwedEffect)
 	if err != nil || !fenced {
 		return false, err
 	}

@@ -151,6 +151,27 @@ func StopFencedTx(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.
 	return held, held.StopFenced(), nil
 }
 
+// StopOutlivesOwedStart answers whether the stop of the claim that holds token fences it
+// (StopFencedTx) and outlives the owed start of effect owedEffect of the issue at generation: the
+// start row its refusal drew (RecordRefusedStart) is at or below the stop's row
+// (supervise.Claim.StopOutlives). A start with no refusal, or one whose refusal drew no row, stays
+// fenced while the claim is.
+func StopOutlivesOwedStart(ctx context.Context, tx pgx.Tx, token claim.Token, project, issue string, generation uint64,
+	owedEffect int64,
+) (supervise.Claim, bool, error) {
+	held, fenced, err := StopFencedTx(ctx, tx, token)
+	if err != nil || !fenced || owedEffect <= 0 {
+		return held, fenced, err
+	}
+	var row int64
+	if err := tx.QueryRow(ctx, `select coalesce(max(start_row), 0) from core_start_errors
+		where project = $1 and issue = $2 and generation = $3 and owed_effect = $4`,
+		project, issue, int64(generation), owedEffect).Scan(&row); err != nil {
+		return held, false, fmt.Errorf("read the start row of the refused start of %s effect %d: %w", issue, owedEffect, err)
+	}
+	return held, held.StopOutlives(row), nil
+}
+
 func (c *RoleClaim) ProjectReleased() bool {
 	return c != nil && c.State == supervise.StateQueued && c.ProjectReleaseStopped
 }

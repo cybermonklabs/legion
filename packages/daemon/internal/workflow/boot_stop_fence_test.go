@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -255,6 +256,86 @@ func TestTheBootHandsBackNoRefusedStartOfAWorkerAStopFenced(t *testing.T) {
 			if got := stoppedStartRowOf(t, pool, worker); got != stop {
 				t.Fatalf("the worker's stop row is %d after the boot, want %d", got, stop)
 			}
+		})
+	}
+}
+
+func checkerWorkerOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) claim.Token {
+	t.Helper()
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := engine.TaskWorker(t.Context(), tx, issueOf(t, pool, engine, key), "a", "checker")
+	_ = tx.Rollback(t.Context())
+	if err != nil {
+		t.Fatalf("name the worker of task a's checker: %v", err)
+	}
+	return worker
+}
+
+func stepReportsInABoot(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, summary, handoffRecord string) {
+	t.Helper()
+	bootBefore(t, pool, engine)
+	ctx := context.WithValue(context.Background(), factRunsKey{}, &factRuns{boot: true, ends: map[runAt]StepEnd{}, closed: map[string]bool{},
+		endedRuns: map[string]bool{}})
+	id := string(role) + "-" + handoffRecord + "-" + summary + "-in-a-boot"
+	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: wakeTokenOf(t, key, role), Summary: summary, Commit: stepHead,
+		HandoffRecord: handoffRecord, HandoffVersion: 1}
+	result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "api", id, fact, completion(pool, engine, id), engine, admissionStub{})
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("the %s's completion of %s in a boot's fact = %+v, %v; want it applied", role, key, result.Refusal, err)
+	}
+	factLeft(t, pool)
+}
+
+func TestTheBootHandsBackAStartOwedAfterTheStopOfItsWorkerAndRefusedForItsModel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		report func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, role claim.Role, summary, handoffRecord string)
+		handed bool
+	}{
+		{name: "a completion after the stop owed it", report: stepReports, handed: true},
+		{name: "a boot's fact after the stop owed it", report: stepReportsInABoot},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := listingModels("m-a", "m-b")
+			root := stepRoot(t, pool, phase.Implementing)
+			seedStepsAt(t, pool, root.Key, root.Generation, 1, map[string]string{"checker": "testing"}, "implementer", "checker")
+			worker := checkerWorkerOf(t, pool, engine, root.Key)
+			seedQueuedRoleClaim(t, pool, root.Key, root.Key, "checker", worker)
+			stop := stopAboveEveryRow(t, pool, worker)
+			loseCheckersModel(t, pool, root.Key)
+			tc.report(t, pool, lostChecker(), root.Key, claim.RoleImplementer, "built", "impl-1")
+			assertStartRefused(t, pool, lostChecker(), root.Key, "checker", 2, 0, checkerRefused(2))
+			seedTreeLifecycle(t, pool, root.Key)
+			refused := *coreObligationControllerNotices(t, pool, root.Key)[0].Obligation
+
+			rebooted(t, pool)
+			applyRefusingNothing(t, pool, engine, intake.DaemonBooted{Boot: 1})
+
+			if got := stoppedStartRowOf(t, pool, worker); got != stop {
+				t.Fatalf("the worker's stop row is %d after the boot, want %d", got, stop)
+			}
+			starts := fenceStartsOf(t, pool, root.Key, "checker")
+			if !tc.handed {
+				if len(starts) != 0 {
+					t.Fatalf("the boot handed the start a boot's fact owed back to %s, which the stop at row %d fenced, as the start rows %v; "+
+						"want none: a row a boot writes is no authority to lift the stop", worker, stop, startRowIDs(starts))
+				}
+				if errors := startErrorsOf(t, pool, root.Key); !slices.Equal(errors, []string{checkerRefused(2)}) {
+					t.Fatalf("the start errors of %s = %q, want the refusal still standing", root.Key, errors)
+				}
+				return
+			}
+			if len(starts) != 1 || starts[0].row <= stop {
+				t.Fatalf("the boot handed back to %s, which the stop at row %d fenced, the start rows %v; want one row above the stop: "+
+					"the start was owed after the stop and only its model's loss held it back", worker, stop, startRowIDs(starts))
+			}
+			assertRefusedStartHandedBack(t, pool, engine, root.Key, refused, root.Generation)
 		})
 	}
 }
