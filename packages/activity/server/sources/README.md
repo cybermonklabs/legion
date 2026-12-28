@@ -58,16 +58,20 @@ The endpoint can authenticate its caller, or the reader can use a projected toke
   Only transcript compactions carry a host and session; issue-level markers make no session attribution.
 
 The event window is `[from,to)`.
-Each incremental read whose lower bound is a store stamp (a load time, a Dispatch write time, a link version, an invalidation or epoch time) starts `storeVisibilityMarginMs` (15 minutes) before the previous cut, because the replica this login reads can show a row minutes after it was written; rows read again replace the same keys.
+Each incremental read whose lower bound is a store stamp (a load time, a Dispatch write time, a link version, an invalidation or epoch time) starts `storeVisibilityMarginMs` (15 minutes) before the previous cut.
+Rows read again replace the same keys.
+The store gives no upper bound on how long a write can take to become visible on the reading replica.
 The session-change read names each session with a write since then and has no upper bound: batches loaded or still loading, non-usage resets in those batches, invalidations, and links written in any state.
 A write after the observation that the refresh's reads see is named too, so a classifier answer it uncertifies is read again.
 Reset and invalidation records also identify sessions whose previously stored rows can disappear.
 The writer replaces affected session rows rather than adding counts to the prior generation.
-It compares interval revisions separately because the classifier can finish after the import checkpoint advances.
-After a refresh whose answers it kept, the writer reads the revisions of the members a store write moved: those the change read names, those with a classifier result from the newest run it saw on, and members with no kept answer. A new classifier epoch moves every member.
-The read of every member's revisions runs on a first refresh, after a new epoch, and when the writer kept no answers. It reads in parts of 32,768 consecutive member keys, each part named by the first and last `(host, session_id)` of its run, and the same key range filters every table the read scans.
-A part the store stops at its time or memory limit is cut in half down to 2,048 members, which is then tried again, and the sessions of a part that still fails are named in `UnreadSessionsError`.
-A read of given members' revisions, such as the members a write moved, names them in lists of 2,048.
+The classifier can finish after the transcript import checkpoint advances, so the writer keeps a separate checkpoint for revisions.
+When it can continue from its kept answers, it reads only the members named by the session-change read, members with a classifier result from the last observed run onward, and members with no kept answer.
+These reads name up to 2,048 sessions per statement.
+The writer reads every member on the first refresh, after a classifier epoch changes, or when it cannot continue from the kept revision answers.
+That read uses parts of 32,768 consecutive member keys, with the first and last `(host, session_id)` of each part bounding every scanned table.
+When the store stops a part at its time or memory limit, the reader divides it until it reaches the 2,048-member range threshold and retries the smaller reads.
+It reports the sessions a smallest part still cannot read in `UnreadSessionsError`.
 When a new certificate is pending, the writer keeps the work measured under the earlier certificate through its own frontier.
 It uses saved sums when the earlier intervals are unavailable in the store.
 To find earlier work that a new input may change, it reads non-usage resets, invalidations, and newly loaded calls that started before the frontier.

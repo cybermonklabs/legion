@@ -552,9 +552,8 @@ async function withLoopbackSources<T>(
   }
 }
 
-// The session-change read of a refresh 15 minutes after the last, whose window ended at `previous`.
-// A row 5 minutes before that end is one the replica this login reads can show only after the last
-// refresh (the store's owner measured up to 392 s); a row 50 minutes before it is old history.
+// The change read starts 15 minutes before the previous window's end. A row from 5 minutes
+// before that end is in the overlap, and a row from 50 minutes before it is outside it.
 const changePrevious = at + 100_000_000;
 export const changeCut = {
   from: at,

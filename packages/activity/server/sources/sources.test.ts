@@ -28,8 +28,7 @@ const incremental = {
   previous: cut.to,
   previousTo: cut.to - 1,
 };
-// The longest the replica this login reads was seen behind the store (its owner's measure).
-const replicaLagMs = 392_000;
+const visibilityDelayInFixtureMs = 392_000;
 const host = "fixture-host";
 const sessionId = "fixture-session";
 
@@ -449,7 +448,7 @@ test("reads the issue events written or issued since the previous refresh", asyn
     const [previous, previousTo] = await read(incremental);
     expect(previousTo).toBe(incremental.previousTo);
     expect(previous).toBeGreaterThan(0);
-    expect(previous).toBeLessThanOrEqual(incremental.previous - replicaLagMs);
+    expect(previous).toBeLessThanOrEqual(incremental.previous - visibilityDelayInFixtureMs);
   });
 });
 
@@ -491,11 +490,7 @@ test("reads the claims written or issued since the previous refresh", async () =
   expect(seen[0]?.[0]).toBe(0);
 });
 
-// The replica this login reads can show a row up to 392 s after the row's stamp (the store owner's
-// measured peak), and a loads row before its batch's rows. So each read whose lower bound is a stamp
-// (a write time, a load time, a link version, an invalidation or epoch time) starts at least that
-// far before the last cut, and it still reads only what changed, not every row from the start.
-test("each read bounded by a store stamp starts the replica's lag before the last cut", async () => {
+test("each incremental read bounded by a store stamp overlaps the previous cut", async () => {
   const starts = new Map<string, number>();
   const names = new Map(Object.entries(queries).map(([name, sql]) => [sql, name]));
   const read: StoreReader = async function* (sql, params, decode) {
@@ -541,7 +536,10 @@ test("each read bounded by a store stamp starts the replica's lag before the las
   );
   for (const [name, start] of starts) {
     expect([name, start > 0]).toEqual([name, true]);
-    expect([name, start <= incremental.previous - replicaLagMs]).toEqual([name, true]);
+    expect([name, start <= incremental.previous - visibilityDelayInFixtureMs]).toEqual([
+      name,
+      true,
+    ]);
   }
 });
 
