@@ -462,7 +462,7 @@ func (s *server) sendRewriteSideQuestion(ctx, waiting context.Context, run askRe
 }
 
 func (s *server) postRewriteSideQuestion(ctx context.Context, run askRewriteRun, writer, question string) (string, error) {
-	question = pmdoc.LineFeeds(question)
+	question = lineending.ToLF(question)
 	if err := blockBoundError(itemblocks.Check("body", question)); err != nil {
 		return "", err
 	}
