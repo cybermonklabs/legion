@@ -941,6 +941,82 @@ func TestTheKeptCountsManifestIsTheMigrations(t *testing.T) {
 	}
 }
 
+func TestTheFillRecountsAnAskAfterCanonicalLoginChanges(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const ask = "00000000-0000-4000-8000-000000000001"
+	w := &keptWorld{
+		t: t, ctx: t.Context(), database: database,
+		pools: [2]*store.Pool{database.Pool, database.Pool},
+		ids:   keptIDs{ask: ask},
+	}
+	w.exec(`create or replace function public.user_threads_login(p_author_id text) returns text
+		language sql immutable as $$ select lower(btrim(p_author_id, E' \t\n\x0b\f\r')) $$`)
+	var oldManifest string
+	if err := database.Pool.QueryRow(w.ctx, keptCountManifestSQL).Scan(&oldManifest); err != nil {
+		t.Fatal(err)
+	}
+	w.workers = [2]*KeptCounts{
+		{Pool: database.Pool, manifest: oldManifest},
+		{Pool: database.Pool, manifest: oldManifest},
+	}
+	w.replica(`
+		insert into asks (id, issue_key, author, question)
+			values ($1::uuid, 'KEPT-1', '{"kind":"user","id":"alice"}', 'Which way?');
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('comment', 'private-citer', 'comment', 'author', 'live', '{}', now(), $2::jsonb, 0);
+		insert into refs (from_kind, from_id, to_kind, to_id, kind)
+			values ('comment', 'private-citer', 'ask', $1, 'mentions')`,
+		ask, "{\"kind\":\"user\",\"id\":\"\u00a0alice\u00a0\"}")
+	w.settle()
+	w.requireStored(ask, "under the old normalization")
+	read := func(checks keptChecks) int {
+		return w.kept(database.Pool, keptAlice, []string{ask}, checks)[ask]
+	}
+	if got := read(keptChecks{}); got != 0 {
+		t.Fatalf("the old stored count for Alice was %d, want 0", got)
+	}
+	worker := w.workers[0]
+	worker.fillAfter = worker.clock().Now().Add(keptCountRoll)
+	if worked, err := worker.Pass(w.ctx); err != nil || worked {
+		t.Fatalf("before the login migration, the worker did work = %t, err = %v; want no work", worked, err)
+	}
+	t.Log("before the login migration, the ask was stored with no marks or pending work, and the worker had nothing to do")
+	migration, err := store.MigrationText(20261224182454)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.write(migration)
+	if got := read(keptChecks{}); got != 1 {
+		t.Fatalf("after the login migration and before the fill, Alice's live count = %d, want 1", got)
+	}
+	withoutPending := keptChecks{noPendingCheck: true}
+	if got := read(withoutPending); got != 1 {
+		t.Fatalf("ignoring pending work, the storage identity check gave Alice a count of %d, want 1", got)
+	}
+	withoutPending.noStorageCheck = true
+	if got := read(withoutPending); got != 0 {
+		t.Fatalf("without the storage identity and pending checks, Alice's stale count = %d, want 0", got)
+	}
+	var rebuildQueued bool
+	if err := database.Pool.QueryRow(w.ctx, `
+		select exists (select 1 from backlink_pending where kind = 'everything' and key = '')`).Scan(&rebuildQueued); err != nil {
+		t.Fatalf("read the login migration's queued backlink rebuild: %v", err)
+	}
+	if !rebuildQueued {
+		t.Fatal("the login migration did not queue a backlink rebuild for every ask")
+	}
+	t.Log("the login migration queued a backlink rebuild for every ask before the fill ran")
+	for _, worker := range w.workers {
+		worker.manifest = ""
+	}
+	w.settle()
+	w.requireStored(ask, "after filling counts under the new normalization")
+	if got := read(keptChecks{}); got != 1 {
+		t.Fatalf("after the fill, Alice's stored count = %d, want 1", got)
+	}
+}
+
 func TestTheGraphTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 	t.Parallel()
 	pending := keptChecks{noPendingCheck: true}

@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -57,13 +56,12 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 		}
 		add(name, func(_ *testing.T, w *callerWorld, mount callerMount) func(*testing.T) callerBuilt {
 			return w.writesBuild(mount, func(t *testing.T) callerSend {
-				signed, _ := w.forCaller(t, mount, capturedCaller{id: "iap"})
+				signed, _ := w.forMount(t, mount)
 				create := callerSend{method: http.MethodPost, target: "/api/v2/going-runs",
 					body:   map[string]string{"words": "Review the caller's rename"},
 					header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}
 				created := httptest.NewRecorder()
-				request := create.request(t, "", "")
-				request.Header.Set(identity.IAPAssertionHeader, signed.iapAssertion)
+				request := callerCookie("alice")(t, signed, create, callerTarget{})
 				signed.handler.ServeHTTP(created, request)
 				if created.Code != http.StatusCreated {
 					t.Fatalf("create the signed-in caller's run: %d %s", created.Code, created.Body)

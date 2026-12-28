@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 const CallTimeout = 5 * time.Second
@@ -68,9 +69,14 @@ func (c *Client) do(ctx context.Context, method, path string, body json.RawMessa
 }
 
 func (c *Client) send(ctx context.Context, method, path string, body json.RawMessage, browser bool) (json.RawMessage, error) {
+	_, answer, err := c.sendStatus(ctx, method, path, body, browser)
+	return answer, err
+}
+
+func (c *Client) sendStatus(ctx context.Context, method, path string, body json.RawMessage, browser bool) (int, json.RawMessage, error) {
 	token, err := c.Account.Read()
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	var reader io.Reader
 	if body != nil {
@@ -78,7 +84,7 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 	}
 	request, err := http.NewRequestWithContext(ctx, method, c.URL+path, reader)
 	if err != nil {
-		return nil, fmt.Errorf("agent-secrets: build %s %s request: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: build %s %s request: %w", method, path, err)
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
@@ -89,12 +95,12 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 	}
 	response, err := c.HTTP.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("agent-secrets: %s %s: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: %s %s: %w", method, path, err)
 	}
 	defer response.Body.Close()
 	responseBody, err := io.ReadAll(response.Body)
 	if err != nil {
-		return nil, fmt.Errorf("agent-secrets: read %s %s response: %w", method, path, err)
+		return 0, nil, fmt.Errorf("agent-secrets: read %s %s response: %w", method, path, err)
 	}
 	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
 		brokerErr := &Error{Status: response.StatusCode, Body: responseBody, RetryAfter: response.Header.Get("Retry-After")}
@@ -104,9 +110,9 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 		if err := json.Unmarshal(responseBody, &decoded); err == nil {
 			brokerErr.Code = decoded.Code
 		}
-		return nil, brokerErr
+		return 0, nil, brokerErr
 	}
-	return json.RawMessage(responseBody), nil
+	return response.StatusCode, json.RawMessage(responseBody), nil
 }
 
 func (c *Client) Pending(ctx context.Context, approver string) (json.RawMessage, error) {
@@ -193,6 +199,39 @@ func (c *Client) RevokeSignIn(ctx context.Context, signInID, person string) (jso
 		return nil, err
 	}
 	return c.do(ctx, http.MethodPost, "/v1/person-signins/"+url.PathEscape(signInID)+"/revoke", body)
+}
+
+type PersonAccess struct {
+	MachineLogins, SignIns, ExchangeEntries, PodOperatorMappings int
+}
+
+func (a PersonAccess) Any() bool {
+	return a.MachineLogins > 0 || a.SignIns > 0 || a.ExchangeEntries > 0 || a.PodOperatorMappings > 0
+}
+
+func (c *Client) PersonAccess(ctx context.Context, person string) (PersonAccess, error) {
+	query := url.Values{"person": {person}}
+	status, body, err := c.sendStatus(ctx, http.MethodGet, "/v1/person-access?"+query.Encode(), nil, false)
+	if err == nil && status != http.StatusOK {
+		err = &Error{Status: status, Body: body}
+	}
+	if err != nil {
+		return PersonAccess{}, fmt.Errorf("agent-secrets: ask what %s holds that outlives the browser: %w", person, err)
+	}
+	answer := wire.PersonAccessResponse{MachineLogins: -1, SignIns: -1, ExchangeEntries: -1, PodOperatorMappings: -1}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return PersonAccess{}, fmt.Errorf("agent-secrets: read what %s holds that outlives the browser: %w", person, err)
+	}
+	if answer.Person != fold.Login(person) {
+		return PersonAccess{}, fmt.Errorf("agent-secrets: asked what %s holds that outlives the browser, and the broker answered for %q", person, answer.Person)
+	}
+	if answer.MachineLogins < 0 || answer.SignIns < 0 || answer.ExchangeEntries < 0 || answer.PodOperatorMappings < 0 {
+		return PersonAccess{}, fmt.Errorf("agent-secrets: the broker's answer of what %s holds that outlives the browser lacks a count: %s", person, body)
+	}
+	return PersonAccess{
+		MachineLogins: answer.MachineLogins, SignIns: answer.SignIns,
+		ExchangeEntries: answer.ExchangeEntries, PodOperatorMappings: answer.PodOperatorMappings,
+	}, nil
 }
 
 type signInRevoke struct {

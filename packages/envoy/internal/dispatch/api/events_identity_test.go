@@ -48,7 +48,7 @@ func (i *endableIdentity) Login(*http.Request) (string, error) {
 
 const lookupCheck = time.Second
 
-func serveLiveSockets(t *testing.T, deps Deps) *httptest.Server {
+func serveLiveSockets(t *testing.T, deps Deps) (*httptest.Server, *server) {
 	t.Helper()
 	deps.LiveSocketClock = clocktest.Held()
 	deps.LiveSocketPingClock = clocktest.Held()
@@ -57,7 +57,7 @@ func serveLiveSockets(t *testing.T, deps Deps) *httptest.Server {
 	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	server := httptest.NewServer(mux)
 	testcleanup.Add(t, server.Close)
-	return server
+	return server, served
 }
 
 func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
@@ -78,11 +78,11 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
-	server := serveLiveSockets(t, deps)
+	server, served := serveLiveSockets(t, deps)
 
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil).servedBy(database).read()
 	subscribeEvents(t, client, "events", nil)
-	next := resolvedThrough(t, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
+	next := resolvedThrough(t, served, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
 
 	person.ended.Store(true)
 	closesAtTheNextLookup(t, fake, next, logins, "the event feed's socket", client.ended, func() string { return fmt.Sprint(client.err) }, func() {
@@ -111,14 +111,14 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	if err != nil {
 		t.Fatalf("new API dependencies: %v", err)
 	}
-	server := serveLiveSockets(t, deps)
+	server, served := serveLiveSockets(t, deps)
 
 	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil).read()
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	if data := client.agentFrame(t, "agent", "responder"); data != `{"v":1,"responding":true}` {
 		t.Fatalf("the agent view's first frame has data %s, want the session responding", data)
 	}
-	next := resolvedThrough(t, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
+	next := resolvedThrough(t, served, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
 
 	person.ended.Store(true)
 	closesAtTheNextLookup(t, fake, next, logins, "the agent view's socket", client.ended, func() string { return fmt.Sprint(client.err) }, func() {
@@ -158,7 +158,7 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 			peer.connect(t)
 			testcleanup.Add(t, peer.close)
 
-			next := resolvedThrough(t, fake, opened.Add(lookupCheck), 3, lookupCheck, rig.logins)
+			next := resolvedThrough(t, rig.served, fake, opened.Add(lookupCheck), 3, lookupCheck, rig.logins)
 			peer.appendParagraph(t, "typed while a member")
 			peer.barrier(t)
 			if refreshes := rig.pool.Refreshes(); refreshes != 0 {
@@ -201,6 +201,7 @@ type documentSocketRig struct {
 	documents  *docs.Service
 	logins     *countedLogins
 	server     *httptest.Server
+	served     *server
 	sockets    *servedSockets
 	email      string
 	generation int64
@@ -280,8 +281,8 @@ func newDocumentSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fak
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	served := register(mux, t.Context(), deps)
-	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
+	rig.served = register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, rig.served) })
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
 	testcleanup.Add(t, rig.server.Close)

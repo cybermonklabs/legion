@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -133,6 +134,55 @@ func (s *server) decisionFor(w http.ResponseWriter, r *http.Request, actor model
 	return decision, true
 }
 
+func (s *server) checkCredentialDecision(w http.ResponseWriter, r *http.Request, actor model.Actor) (personCredentialWrite, bool) {
+	write, err := s.beginPersonCredentialWrite(r, actor, nil, "", true)
+	if err != nil {
+		s.writeCredentialGuardError(w, r, err)
+		return personCredentialWrite{}, false
+	}
+	if err := write.tx.Commit(write.ctx); err != nil {
+		write.close()
+		s.writeAuthenticationError(w, r, err)
+		return personCredentialWrite{}, false
+	}
+	return write, true
+}
+
+func (s *server) refuseDecisionDeadline(w http.ResponseWriter, r *http.Request, write personCredentialWrite, err error) bool {
+	if err != nil && write.cancel != nil && errors.Is(write.ctx.Err(), context.DeadlineExceeded) {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	return false
+}
+
+func (s *server) refuseDecisionRelay(w http.ResponseWriter, r *http.Request, write personCredentialWrite, err error) bool {
+	if s.refuseDecisionDeadline(w, r, write, err) {
+		return true
+	}
+	var refused *cipher.Error
+	if !errors.As(err, &refused) {
+		return false
+	}
+	switch refused.Code {
+	case "MEMBERSHIP_HELD":
+		writeError(w, r, apicode.MembershipHeld, brokerDecisionMessage(refused.Body, "Dispatch holds the approver's credentials"))
+	case "HOLD_UNCHECKABLE":
+		writeError(w, r, apicode.IdentityUnavailable, brokerDecisionMessage(refused.Body, "whether Dispatch holds the approver cannot be read"))
+	default:
+		return false
+	}
+	return true
+}
+
+func brokerDecisionMessage(body json.RawMessage, fallback string) string {
+	var answer struct{ Error string }
+	if json.Unmarshal(body, &answer) == nil && answer.Error != "" {
+		return answer.Error
+	}
+	return fallback
+}
+
 func (s *server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -164,8 +214,15 @@ func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	body, err := client.Approve(r.Context(), r.PathValue("id"), decision, brokerApproverAtBrowser(r))
-	relayBrokerResponse(w, r, body, err)
+	write, ok := s.checkCredentialDecision(w, r, actor)
+	if !ok {
+		return
+	}
+	defer write.stop()
+	body, err := client.Approve(write.ctx, r.PathValue("id"), decision, brokerApproverAtBrowser(r))
+	if !s.refuseDecisionRelay(w, r, write, err) {
+		relayBrokerResponse(w, r, body, err)
+	}
 }
 
 func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
@@ -177,8 +234,15 @@ func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body, err := client.Deny(r.Context(), r.PathValue("id"), decision, brokerApproverAtBrowser(r))
-	relayBrokerResponse(w, r, body, err)
+	write, ok := s.checkCredentialDecision(w, r, actor)
+	if !ok {
+		return
+	}
+	defer write.stop()
+	body, err := client.Deny(write.ctx, r.PathValue("id"), decision, brokerApproverAtBrowser(r))
+	if !s.refuseDecisionRelay(w, r, write, err) {
+		relayBrokerResponse(w, r, body, err)
+	}
 }
 
 func (s *server) lookupMachineCredential(w http.ResponseWriter, r *http.Request) {

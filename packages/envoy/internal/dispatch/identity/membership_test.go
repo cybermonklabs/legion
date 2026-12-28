@@ -88,7 +88,7 @@ func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, cla
 		now:      time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC),
 	}
 	rig.people.now = func() time.Time { return rig.now }
-	if err := rule.WriteSignIn(context.Background(), rig.people, memberEmail, subject, session.RefreshToken, session.Claims.Name); err != nil {
+	if err := rule.WriteSignIn(context.Background(), rig.people, memberEmail, subject, session.RefreshToken, session.Claims.Name, session.Claims.HostedDomain, nil); err != nil {
 		t.Fatalf("record sign-in: %v", err)
 	}
 	rig.membership = &Membership{
@@ -441,7 +441,7 @@ func TestDomainMembershipWhoseRefreshFailsAfterAnotherAccountSignedInLeavesThatA
 	rig.now = rig.now.Add(2 * time.Hour)
 	var newGeneration int64
 	rig.membership.SignIn = refresherFunc(func(ctx context.Context, _ string) (oidc.Session, error) {
-		if err := rig.people.SignInSubject(ctx, memberEmail, "google-subject-B", "refresh-B", ""); err != nil {
+		if _, err := rig.people.SignInSubject(ctx, memberEmail, "google-subject-B", "refresh-B", "", "", nil); err != nil {
 			t.Errorf("the new account's sign-in: %v", err)
 		}
 		generation, err := rig.sessions.EnsureSession(ctx, memberEmail)

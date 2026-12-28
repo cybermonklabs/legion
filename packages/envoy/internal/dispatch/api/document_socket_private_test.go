@@ -170,7 +170,7 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 	})
 	release := lockArtifacts(t, rig.database)
 	started, checked := rig.served.roomReadsStarted.Load(), rig.served.heartbeatChecks.Load()
-	after := driveHeartbeats(t, fake, next, 1, check, 4)
+	after := driveHeartbeats(t, rig.served, fake, next, 1, check, 4)
 	checksReturnAlone(t, rig.served, "the four sockets' checks at the check after the change to return, their project reads held", checked, 4)
 	if reads := rig.served.roomReadsStarted.Load() - started; reads != 4 {
 		t.Fatalf("the first check from roomReadInterval on started %d project reads, want one for each of the four sockets", reads)
@@ -241,7 +241,7 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 	release := lockArtifacts(t, rig.database)
 	started = rig.served.roomReadsStarted.Load()
 	checked := rig.served.heartbeatChecks.Load()
-	next = driveHeartbeats(t, fake, next, 1, check, 2)
+	next = driveHeartbeats(t, rig.served, fake, next, 1, check, 2)
 	checksReturnAlone(t, rig.served, "both sockets' checks at the first project read after the listed person left the list to return, their project reads held", checked, 2)
 	if reads := rig.served.roomReadsStarted.Load() - started; reads != 2 {
 		t.Fatalf("the first check from roomReadInterval on started %d project reads, want one for each of the two sockets", reads)
@@ -278,7 +278,7 @@ func TestABrokerTokensDocumentSocketClosesAtItsKeptEndWhileItsProjectReadIsHeld(
 	lockArtifacts(t, rig.database)
 	checkOnce := func(at time.Time) time.Time {
 		checked := rig.served.heartbeatChecks.Load()
-		after := driveHeartbeats(t, fake, at, 1, check, 1)
+		after := driveHeartbeats(t, rig.served, fake, at, 1, check, 1)
 		checksReturnAlone(t, rig.served, "the socket's check at "+at.Format(time.RFC3339Nano)+" to return", checked, 1)
 		return after
 	}

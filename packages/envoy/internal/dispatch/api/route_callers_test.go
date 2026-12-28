@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -662,8 +663,12 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	for _, rule := range runGrantRules {
 		gated = append(gated, gatedRoute{&server{deps: Deps{Identity: rule.identity}}, "POST /api/v2/going-runs", rule.cases})
 	}
-	for _, identity := range []identity.Identity{identity.HeaderIdentity{}, identity.IAPIdentity{}} {
-		served := &server{deps: Deps{Identity: identity}}
+	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(person.actor.ID, 1, testSigningKey, false))
+	if err != nil {
+		t.Fatalf("parse the signed-in caller's cookie: %v", err)
+	}
+	for _, signIn := range []identity.Identity{identity.HeaderIdentity{}, identity.CookieIdentity{SigningKey: testSigningKey}} {
+		served := &server{deps: Deps{Identity: signIn}}
 		gated = append(gated,
 			gatedRoute{served, "PUT /api/v2/going-runs/{id}/plan-review", []callerCase{
 				{why: "the signed-in person reviewing a plan", caller: person, admitted: true},
@@ -709,6 +714,9 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 					request.Header.Set("Content-Type", "application/json")
 					if c.length != 0 {
 						request.ContentLength = c.length
+					}
+					if _, cookies := served.deps.Identity.(identity.CookieIdentity); cookies && c.caller.human {
+						request.AddCookie(cookie)
 					}
 					if c.dpop {
 						request.Header.Set("Authorization", "DPoP presented")

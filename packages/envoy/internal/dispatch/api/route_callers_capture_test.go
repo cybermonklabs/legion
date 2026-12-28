@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -154,12 +153,6 @@ var capturedCallers = []capturedCaller{
 	{id: "cookie-changed-login", what: "alice's sign-in cookie, sending the Dispatch-Login " + callerOutsider + ": a press another person made, " +
 		"retried after alice signed in in that tab",
 		present: callerPressed(callerCookie("alice"), callerOutsider)},
-	{id: "iap", what: "alice's assertion behind the Identity-Aware Proxy, which names her " + callerIAPEmail + ", and no cookie",
-		present: func(t *testing.T, w *callerWorld, send callerSend, _ callerTarget) *http.Request {
-			request := send.request(t, "", "")
-			request.Header.Set(identity.IAPAssertionHeader, w.iapAssertion)
-			return request
-		}},
 	{id: "shared", what: "the deployment's shared token", present: callerPresentsBearer(func(*testing.T, *callerWorld, callerTarget) string { return "agent-token" })},
 	{id: "personal-person", what: "alice's personal token that holds person; a personal token lists no project",
 		present: callerPresentsBearer(func(t *testing.T, w *callerWorld, _ callerTarget) string {
@@ -495,7 +488,7 @@ func (run *callerRun) answers(t *testing.T, w *callerWorld, mount callerMount, b
 		} else {
 			built = build(t)
 		}
-		selected, bound := w.forCaller(t, mount, kind)
+		selected, bound := w.forMount(t, mount)
 		request := kind.present(t, selected, built.send, built.target)
 		built.sentKey = request.Header.Get(contracts.IdempotencyKeyHeader)
 		reply := selected.send(t, bound, request)
@@ -618,7 +611,7 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	}
 	requests := callerRequests(t, mounts)
 	run := &callerRun{capture: true}
-	service, iap := newServiceTokenIssuer(t), newCallerIAP(t)
+	service := newServiceTokenIssuer(t)
 	t.Run("worlds", func(t *testing.T) {
 		for _, server := range callerServers {
 			for _, reads := range []bool{true, false} {
@@ -644,9 +637,9 @@ func TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 						t.Parallel()
 						var world *callerWorld
 						if reads {
-							world = newCallerReads(t, server, service, iap)
+							world = newCallerReads(t, server, service)
 						} else {
-							world = newCallerWrites(t, server, service, iap)
+							world = newCallerWrites(t, server, service)
 						}
 						for at := lane; at < len(sent); at += lanes {
 							mount := sent[at]

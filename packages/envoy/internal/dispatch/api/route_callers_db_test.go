@@ -44,6 +44,8 @@ const (
 		"a request with no credential gets the rule's 401 whether or not it carries an Idempotency-Key"
 	decisionKeyUnnamed = "decided difference at dispatch://INFRA-7328/comment/0a781c73-b398-4c8a-aac7-f7e1500fd7e7: " +
 		"the router's refusal of a keyed write names no key and stores nothing under it"
+	decisionServiceAccountLists = "decided difference in R10 of dispatch://INFRA-4143/spec: " +
+		"the access answers and project repositories refuse an unlisted verified service account with their own code"
 )
 
 func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public func(string) (callerAnswer, bool)) (string, callerReply, bool) {
@@ -69,6 +71,12 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 	case "none-unkeyed":
 		if keyed, ok := base("none"); ok && keyed.Status == http.StatusUnauthorized && keyed.reply() != want.reply() {
 			return decisionUnkeyed, want.reply().refusedAs(keyed.reply()), true
+		}
+	case "service-account-unlisted":
+		if want.reply() == (callerReply{status: http.StatusUnauthorized, code: mount.codeName(apicode.Unauthorized)}) {
+			if status, code := serviceTokenListRefusal(mount.name()); status == http.StatusForbidden {
+				return decisionServiceAccountLists, callerReply{status: status, code: code}, true
+			}
 		}
 	}
 	if code := rule.refusalCode(); want.Status == http.StatusNotFound && want.Projects == "" && !code.IsZero() && new(server).heldByTheHiddenTargetCheck(mount.route) {

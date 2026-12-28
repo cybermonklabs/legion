@@ -5,14 +5,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
+	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -30,54 +34,83 @@ type Membership struct {
 	SignIn   Refresher
 	Rule     SignInRule
 
-	Clock clock.Timeouts
-	Cache *Cache
+	Clock       clock.Timeouts
+	Cache       *Cache
+	TimingScale clock.DurationScale
 
 	refreshes singleflight.Group
+	started   sync.Map
+	paused    sync.Map
 }
 
 func (m *Membership) Confirm(ctx context.Context, email string) (time.Duration, error) {
-	return m.confirm(ctx, email, false)
+	return m.confirm(ctx, ctx, email, nil, false)
 }
 
-// ConfirmUntilCanceled stops waiting at the caller's deadline without canceling the shared refresh.
 func (m *Membership) ConfirmUntilCanceled(ctx context.Context, email string) error {
-	_, err := m.confirm(ctx, email, true)
+	_, err := m.confirm(ctx, ctx, email, nil, true)
 	return err
 }
 
-func (m *Membership) confirm(ctx context.Context, email string, cancelWait bool) (time.Duration, error) {
-	membership, found, err := m.People.Membership(ctx, email)
+var errConfirmationStartWindow = errors.New("the membership pass's refresh start window ended")
+
+func (m *Membership) confirm(ctx, beforeStart context.Context, email string, mayStart func() bool, cancelWait bool) (time.Duration, error) {
+	membership, found, err := m.People.Membership(beforeStart, email)
+	if err == nil && found && m.fresh(membership) {
+		return MembershipMaxAge - membership.ConfirmedAge, nil
+	}
+	if mayStart != nil && !mayStart() {
+		return 0, errConfirmationStartWindow
+	}
 	if err != nil {
 		return 0, err
 	}
-	if found && m.fresh(membership) {
-		return MembershipMaxAge - membership.ConfirmedAge, nil
+	flight := m.flight(ctx, email)
+	var result singleflight.Result
+	if !cancelWait {
+		result = <-flight
+	} else {
+		select {
+		case result = <-flight:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
 	}
-	refresh := func() (any, error) {
+	if result.Err != nil {
+		return 0, result.Err
+	}
+	return result.Val.(time.Duration), nil
+}
+
+func (m *Membership) flight(ctx context.Context, email string) <-chan singleflight.Result {
+	detached := poolguard.ForConcurrentWorker(store.WithoutBeforeCommit(context.WithoutCancel(ctx)))
+	return m.refreshes.DoChan(email, func() (any, error) {
 		c := m.Clock
 		if c == nil {
 			c = clock.Real()
 		}
-		refreshCtx, cancel := c.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
+		refreshCtx, cancel := c.WithTimeout(detached, m.TimingScale.Duration(refreshTimeout))
 		defer cancel()
-		return m.refresh(refreshCtx, email)
-	}
-	var stands any
-	if cancelWait {
-		select {
-		case result := <-m.refreshes.DoChan(email, refresh):
-			stands, err = result.Val, result.Err
-		case <-ctx.Done():
-			return 0, ctx.Err()
+		m.started.Store(email, time.Now())
+		defer m.started.Delete(email)
+		stands, err := m.recoveredRefresh(refreshCtx, email)
+		if errors.Is(err, ErrSignInUnavailable) {
+			m.paused.Store(email, time.Now())
+		} else {
+			m.paused.Delete(email)
 		}
-	} else {
-		stands, err, _ = m.refreshes.Do(email, refresh)
-	}
-	if err != nil {
-		return 0, err
-	}
-	return stands.(time.Duration), nil
+		return stands, err
+	})
+}
+
+func (m *Membership) recoveredRefresh(ctx context.Context, email string) (stands time.Duration, err error) {
+	defer func() {
+		if panicked := recover(); panicked != nil {
+			slog.Error("dispatch: the refresh of a lapsed membership panicked; the request is refused and the sign-in kept", "email", email, "panic", fmt.Sprint(panicked), "stack", string(debug.Stack()))
+			err = fmt.Errorf("%w: the refresh panicked: %v", ErrSignInUnavailable, panicked)
+		}
+	}()
+	return m.refresh(ctx, email)
 }
 
 func (m *Membership) ConfirmCurrent(ctx context.Context, email string, read func(context.Context, string) (auth.PersonMembership, bool, error)) error {
@@ -107,11 +140,11 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 		return MembershipMaxAge - membership.ConfirmedAge, nil
 	}
 	if !m.Rule.CanRefresh(membership.Subject) {
-		return 0, m.end(ctx, email, membership.Subject, "the address's sign-in recorded no Google account to confirm")
+		return 0, m.end(ctx, email, membership, auth.EndForget, "the address's sign-in recorded no Google account to confirm")
 	}
 	session, err := m.SignIn.Refresh(ctx, membership.RefreshToken)
 	if errors.Is(err, oidc.ErrGrantRefused) {
-		return 0, m.end(ctx, email, membership.Subject, err.Error())
+		return 0, m.end(ctx, email, membership, m.refusalMode(), err.Error())
 	}
 	if err != nil {
 		slog.Warn("dispatch: the sign-in issuer could not confirm a lapsed membership; the request is refused and the sign-in kept", "error", redact.Class(err))
@@ -119,25 +152,32 @@ func (m *Membership) refresh(ctx context.Context, email string) (time.Duration, 
 	}
 	person, err := m.Rule.Person(session.Claims)
 	if err != nil {
-		return 0, m.end(ctx, email, membership.Subject, err.Error())
+		return 0, m.end(ctx, email, membership, m.refusalMode(), err.Error())
 	}
 	if person != email {
-		return 0, m.end(ctx, email, membership.Subject, "the refreshed sign-in names "+person)
+		return 0, m.end(ctx, email, membership, m.refusalMode(), "the refreshed sign-in names "+person)
 	}
 	subject, err := m.Rule.ConfirmSubject(session.Claims, membership.Subject)
 	if err != nil {
-		return 0, m.end(ctx, email, membership.Subject, err.Error())
+		return 0, m.end(ctx, email, membership, m.refusalMode(), err.Error())
 	}
-	if err := m.Rule.WriteConfirm(ctx, m.People, email, subject, session.RefreshToken); err != nil {
+	if err := m.Rule.WriteConfirm(ctx, m.People, email, subject, membership.TokenRead, session.RefreshToken, session.Claims.HostedDomain); err != nil {
 		return 0, err
 	}
 	return MembershipMaxAge, nil
 }
 
-func (m *Membership) end(ctx context.Context, email, subject, reason string) error {
-	err := m.Rule.End(ctx, m.People, m.Sessions, email, subject, reason)
+func (m *Membership) end(ctx context.Context, email string, membership auth.PersonMembership, mode auth.EndMode, reason string) error {
+	err := m.Rule.End(ctx, m.People, m.Sessions, email, membership.Subject, membership.TokenRead, mode, reason)
 	m.Cache.ForgetLogin(email)
 	return err
+}
+
+func (m *Membership) refusalMode() auth.EndMode {
+	if m.Rule.Holds() {
+		return auth.EndHold
+	}
+	return auth.EndForget
 }
 
 func (m *Membership) fresh(membership auth.PersonMembership) bool {

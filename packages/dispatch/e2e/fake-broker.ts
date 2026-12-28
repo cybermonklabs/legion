@@ -516,6 +516,17 @@ const server = Bun.serve({
       state = emptyState();
       return Response.json({ ok: true });
     }
+    if (request.method === "GET" && url.pathname === "/v1/person-access") {
+      const person = url.searchParams.get("person") ?? "";
+      if (person === "") return brokerError(400, "PERSON_REQUIRED", "person is required");
+      const counts = {
+        exchange_entries: 0,
+        machine_logins: 0,
+        pod_operator_mappings: 0,
+        signins: 0,
+      };
+      return Response.json({ ...counts, person });
+    }
     if (url.pathname === "/healthz") return Response.json({ ok: true });
     return brokerError(404, "NOT_FOUND", "not found");
   },

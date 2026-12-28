@@ -411,7 +411,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		issuer := newServiceTokenIssuer(t)
 		handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{
 			store: flooredStore(t), clock: fake, metrics: registry, shares: shares,
-			oidc: issuer.discoveredVerifier(t),
+			oidc: issuer.discoveredVerifier(t), accessAccounts: []ServiceSubject{{Subject: serviceTokenSubject}},
 		})
 		startShareLedger(t, shares, fake)
 		seedShareProject(t, handler)
@@ -424,7 +424,7 @@ func TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused
 		tokA, tokB := mintWithJTI(jtiA), mintWithJTI(jtiB)
 		svcReq := func(jwt string) func() *http.Request {
 			return func() *http.Request {
-				req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=SHARE", nil)
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/access/person?person=alice@example.com", nil)
 				req.Header.Set("Authorization", "Bearer "+jwt)
 				return req
 			}

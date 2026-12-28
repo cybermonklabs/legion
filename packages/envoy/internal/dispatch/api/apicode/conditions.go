@@ -919,6 +919,8 @@ var (
 	// repositories of private projects. The route's caller rule (callerServiceAlone) decides it
 	// in front of every layer that reads the request.
 	CallerProvesNoService = Condition{"caller proves no service"}
+	// ServiceAccountOffRoute is a verified projected account presented to a route without a grant for it.
+	ServiceAccountOffRoute = Condition{"the route does not admit this service account"}
 	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
 	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The
 	// route's caller rule (callerProjectRepositoryReader) decides it in front of every layer that
