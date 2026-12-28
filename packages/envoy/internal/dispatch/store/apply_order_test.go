@@ -851,6 +851,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
 
+	"merge_bot_groups.members":                     {meets: "merge_bot_group_first_readiness, which reads the members as an array", literal: `'[{"number": 1}]'`},
+	"merge_bot_groups.left_out":                    {meets: "merge_bot_group_first_readiness, which reads the omissions as an array", literal: `'[{"number": 2, "reason": "fact_not_read"}]'`},
 	"merge_bot_merges.refused_kind":                {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
 	"merge_bot_pull_request_claims.body_issue_key": {meets: "merge_bot_pull_request_claims_body_issue_key_check", literal: "'ACME-1'"},
 

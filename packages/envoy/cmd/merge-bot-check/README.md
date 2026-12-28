@@ -271,7 +271,7 @@ Both help forms accept `-h` and exit successfully without reading an API.
   recorded group when the head and base stayed unchanged. Consecutive records of
   one unchanged wrongful omission count once. Passes that record no new group are
   not themselves judged; the summary counts omissions without a bounding group.
-  Redacted checks and unreadable heads, pass times or base histories are UNKNOWN.
+  Expired group days, redacted checks and unreadable heads, pass times or base histories are UNKNOWN.
   A wrong row takes precedence over UNKNOWN in the exit
   status. Use a Dispatch token that can see every project: a narrower token
   redacts checks and cannot give a clean result.
@@ -296,14 +296,15 @@ Both help forms accept `-h` and exit successfully without reading an API.
   whose merge target is `main`: its base is `main`, it is a layer of a stack whose trunk is `main`
   (GitHub's stack object on the pull request, open or not, read through GraphQL, since REST API
   version 2022-11-28 carries none), or its merge commit is on `main`'s first-parent history. A
-  ready pull request whose target is another branch is listed and left out; one whose base was not
-  read, or whose stack GraphQL could not answer, gives UNKNOWN. Each one's first ready record, read
-  back to its creation, gives its first ready time and its delivery rank; a left-out row recorded
-  before the groups read answered ranks takes the rank of the pull request's earliest record that
-  has one, and the report counts those. A rank not read, redacted, never recorded, or with an issue
-  and no `ranked` (the ordering inputs `mergewindow.CompareRank` reads, which the groups and staging
-  reads answer) gives UNKNOWN, so use a Dispatch token that sees every project. A wait runs from the
-  first ready time to GitHub's `merged_at`, or to the window's end. The check fails when the
+  ready pull request with another target is listed outside the population. An unread base or stack
+  gives UNKNOWN. Dispatch's first-readiness report supplies the first ready time, delivery rank and
+  any earlier unread readiness for each pull request. It also supplies the proposal and active
+  stagings at the window start. The live check requires that start to be within the 30-day group
+  retention window. A reopened pull request whose first-readiness history expired gives UNKNOWN.
+  If the first ready record has no rank, the check uses the earliest available rank and counts
+  these cases. A rank that is unread, redacted, absent, or lacks ordering inputs for a linked issue
+  gives UNKNOWN. Use a Dispatch token that sees every project. A wait runs from the first ready time
+  to GitHub's `merged_at` or the window's end. The check fails when the
   top-ranked 10% (rounded up, by
   `mergewindow.CompareRank`) wait over 2 hours at the median; when, at any hourly reading, the
   oldest of them ready and not merged has waited over 4 hours; when merges a day fall below the

@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -142,6 +143,28 @@ func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing
 	if recorded, err := bot.RecordGroup(t.Context(), g); err != nil || !recorded {
 		t.Fatalf("record first group: %t %v", recorded, err)
 	}
+	floor := g
+	floor.ID, floor.PassAt, floor.BaseSHA, floor.Members = uuid.Must(uuid.NewV7()), now.Add(-31*24*time.Hour), "floor", nil
+	floor.Judgement = storetest.Judgement(t, database.Pool, floor.PassAt)
+	if recorded, err := bot.RecordGroup(t.Context(), floor); err != nil || !recorded {
+		t.Fatalf("record carried group: %t %v", recorded, err)
+	}
+	stagingID := uuid.Must(uuid.NewV7())
+	seedExec(t, database, "active staging from the carried proposal", `insert into merge_bot_stagings
+		(repo,id,group_id,base_sha,members,commits,started_at)
+		values ($1,$2,$3,'floor','[{"number":17,"head":"0123456789abcdef0123456789abcdef01234567"}]','[]',$4)`,
+		g.Repo, stagingID, floor.ID, now.Add(-29*24*time.Hour))
+	latest := floor
+	latest.ID, latest.PassAt, latest.BaseSHA = uuid.Must(uuid.NewV7()), now, "latest"
+	latest.Judgement = storetest.Judgement(t, database.Pool, now)
+	if recorded, err := bot.RecordGroup(t.Context(), latest); err != nil || !recorded {
+		t.Fatalf("record current group and prune: %t %v", recorded, err)
+	}
+	var firstStillStored bool
+	if err := database.Pool.QueryRow(t.Context(), `select exists(select from merge_bot_groups where repo=$1 and id=$2)`,
+		g.Repo, g.ID).Scan(&firstStillStored); err != nil || firstStillStored {
+		t.Fatalf("first proposal present = %t %v, want pruned", firstStillStored, err)
+	}
 	seedExec(t, database, "reopened pull request with expired readiness", `
 		insert into pull_request_heads (repo,number,head_sha,state,merge_bot_readiness_history_incomplete)
 		values ('acme/widgets',8,'head-8','open',true)`)
@@ -152,20 +175,31 @@ func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing
 		Rank              *mergeBotRankV2 `json:"rank"`
 		HistoryIncomplete bool            `json:"history_incomplete"`
 	}
+	const path = "/api/v2/merge-bot/first-readiness?repo=acme/widgets&numbers=7,8,9"
+	expiredStart := url.QueryEscape(floor.PassAt.Format(time.RFC3339Nano))
+	assertRankRouteRefusal(t, dispatchRequest(t, handler, http.MethodGet, path+"&at="+expiredStart, nil, "alice"),
+		http.StatusGone, "MERGE_BOT_DAY_NOT_KEPT")
+	at := url.QueryEscape(now.Add(-60 * time.Hour).Format(time.RFC3339Nano))
 	for _, login := range []string{"alice", "bob"} {
-		response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-bot/first-readiness?repo=acme/widgets&numbers=7,8,9", nil, login)
+		response := dispatchRequest(t, handler, http.MethodGet, path+"&at="+at, nil, login)
 		if response.Code != http.StatusOK {
 			t.Fatalf("first readiness as %s = %d %s, want 200", login, response.Code, response.Body.String())
 		}
 		var answer struct {
-			FirstGroupAt   time.Time   `json:"first_group_at"`
-			FirstReadiness []readiness `json:"first_readiness"`
+			FirstGroupAt   time.Time           `json:"first_group_at"`
+			FirstReadiness []readiness         `json:"first_readiness"`
+			GroupAt        *mergeBotGroupV2    `json:"group_at"`
+			ActiveStagings []mergeBotStagingV2 `json:"active_stagings"`
 		}
 		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 			t.Fatal(err)
 		}
 		if len(answer.FirstReadiness) != 2 || !answer.FirstGroupAt.Equal(first) {
 			t.Fatalf("first readiness as %s = %+v, want two requested rows and first group at %s", login, answer, first)
+		}
+		if answer.GroupAt == nil || answer.GroupAt.ID != floor.ID.String() || len(answer.ActiveStagings) != 1 ||
+			answer.ActiveStagings[0].ID != stagingID.String() {
+			t.Fatalf("boundary as %s = group %+v, stagings %+v, want %s and %s", login, answer.GroupAt, answer.ActiveStagings, floor.ID, stagingID)
 		}
 		ok, expired := answer.FirstReadiness[0], answer.FirstReadiness[1]
 		if ok.Number != 7 || ok.FirstReadyAt == nil || !ok.FirstReadyAt.Equal(first) || ok.FirstReadyGroup != g.ID.String() || ok.Rank == nil {

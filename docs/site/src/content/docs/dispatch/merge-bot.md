@@ -777,8 +777,13 @@ each repository's accepted judgement. `merge_bot_outcomes` describes heads that 
 Its `base_runs` records the base run and attempt numbers used in the comparison.
 `merge_bot_queue_reads` stores exact queue membership.
 [recordQueueRead](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/window_queue.go)
-prunes that repository's reads older than **30 days** when recording a new read. The window's
-`pull_request_window_facts` stores mergeability pairs and read times.
+prunes that repository's reads older than **30 days** when recording a new read.
+Writing a new proposal prunes that repository's proposals older than the same cutoff when another
+proposal can answer every retained shadow lookup that could use them. Proposals also stay while a
+staging or its pending reports still need them. Dispatch keeps the first readiness time, source
+proposal, delivery rank and earlier unread evidence for each pull request until it has been closed or
+merged for more than 30 days. A pull request reopened after that evidence expires has incomplete
+first-readiness history. `pull_request_window_facts` stores mergeability pairs and read times.
 
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 Departure/comment records preserve their reporting outcome. Stored endings and cooldown counts
@@ -797,9 +802,8 @@ The loop reads the staging it just advanced by repository and staging id, not by
 completed history. Ref retention walks a partial index of ended stagings with undeleted refs,
 ordered by repository, ending time and id.
 
-All five routes are read-only with respect to GitHub. Their `repo` is `owner/name`; `day` is a real
-UTC date in `YYYY-MM-DD` form. The [HTTP API reference](/legion/dispatch/reference/api/) is generated
-from the operation descriptions and response schemas:
+The routes read records for `repo=owner/name`. The day routes take a UTC date in `YYYY-MM-DD` form.
+The [HTTP API reference](/legion/dispatch/reference/api/) describes each operation and its response.
 
 - `GET /api/v2/merge-bot/groups` reads proposals on that day, oldest first, including N and fixed
   reasons for omitted pull requests. For `stack_not_proven`, `own_readiness` gives `ready` or a
@@ -808,6 +812,11 @@ from the operation descriptions and response schemas:
 - `GET /api/v2/merge-bot/shadow` compares proposals with actual merge-group runs and queue reads.
   A run's cause comes from its run-cause record. Agreement needs the same base and ordered member
   heads. Missing membership, entry evidence or tests does not imply agreement.
+  Both `/groups` and `/shadow` return HTTP 410 `MERGE_BOT_DAY_NOT_KEPT` for a UTC day wholly before the
+  cutoff.
+- `GET /api/v2/merge-bot/first-readiness` reads retained first-readiness evidence for up to 100
+  comma-separated pull request `numbers`. The optional `at` parameter reads the proposal and active
+  stagings at an audit window's start. Ranks follow the same visibility as the day routes.
 - `GET /api/v2/merge-bot/staging` reads stagings started on that day, including later pushes and
   terminal updates; with `by=ended` it reads instead the stagings that ended on that day, whatever
   day they started. It returns an empty list when none started (or ended). Departure test details
