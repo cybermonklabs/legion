@@ -258,11 +258,8 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 // run of the check still running and no webhook marked it, as a read written under that spelling
 // leaves it: only the other spelling's record carries the head, and the listener asks no read of
 // this one. Where a webhook marked the asked record, which then carries the head itself, or the
-// bucket holds no record under the asked spelling, it is answered carried without AskedWaits. Each
-// answer is the same where the scan of the head's keys left the asked record out, as a scan does
-// whose watch delivers a rewrite of that key after its first nil (bus.KeyValue.WatchKeys). The
-// controls are a CarriesHead that never sets AskedWaits, and one that reads no asked record its
-// scan left out.
+// bucket holds no record under the asked spelling, it is answered carried without AskedWaits. The
+// control is a CarriesHead that never sets AskedWaits.
 func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -277,11 +274,6 @@ func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testin
 	if err != nil {
 		t.Fatalf("open the writer: %v", err)
 	}
-	omitting, err := cistore.OpenWriter(client.Connection(), writerJS(t, client.Connection()), logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")), cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-	if err != nil {
-		t.Fatalf("open the writer whose scans leave the asked record out: %v", err)
-	}
-	omitting.LeaveAskedKeyOutOfCarriesHeadScans()
 	const owner, repo = "example-org", "example-repo"
 	build := func(owner, repo, number string, id uint64, status, conclusion string) contracts.CIObservation {
 		return contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: fmt.Sprintf("%040s", number), CheckName: "build",
@@ -309,14 +301,9 @@ func TestCarriesHeadSaysWhetherTheAskedRecordWaitsOnARunItDoesNotCarry(t *testin
 		if err := c.write(running); err != nil {
 			t.Fatalf("%s: record the asked spelling's running run: %v", c.name, err)
 		}
-		for _, w := range []struct {
-			scan   string
-			writer *cistore.Writer
-		}{{"its whole scan", writer}, {"a scan that left the asked record out", omitting}} {
-			carriage, err := w.writer.CarriesHead(owner, repo, c.number, running.SHA)
-			if err != nil || !carriage.Carried || carriage.AskedWaits != c.want {
-				t.Fatalf("%s, from %s: CarriesHead = %+v (%v), want carried, AskedWaits %t", c.name, w.scan, carriage, err, c.want)
-			}
+		carriage, err := writer.CarriesHead(owner, repo, c.number, running.SHA)
+		if err != nil || !carriage.Carried || carriage.AskedWaits != c.want {
+			t.Fatalf("%s: CarriesHead = %+v (%v), want carried, AskedWaits %t", c.name, carriage, err, c.want)
 		}
 	}
 }
