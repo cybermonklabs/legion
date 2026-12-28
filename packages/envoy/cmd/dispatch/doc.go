@@ -368,8 +368,8 @@
 // and observed_timestamp_seconds gauges describe one upstream response: the highest used/limit
 // fraction seen for that exact reset. Each gauge name starts with github_api_rate_limit_.
 // latest_response_timestamp_seconds advances on a valid response even when the peak stays put.
-// The labels are installation (numeric), app (the App that minted the installation's token, where
-// the process knows it), resource, source="response", and window_slot. Slots are
+// The labels are installation (numeric), resource, source="response", and window_slot, and no
+// app: the budget is the installation's, whichever App's token paid it. Slots are
 // local to this process. Pair them with the reset value and the scrape target, never with a slot
 // from another process. Each reset stays for five minutes after it ends. window_overflow is 1
 // by installation, resource and source when a reset did not fit; the observed peak is then only

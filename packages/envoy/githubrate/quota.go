@@ -49,6 +49,8 @@ type QuotaResponse struct {
 	RequestID              string
 }
 
+// QuotaWindow is one installation's peak for one reset of one resource. Its QuotaSource names no
+// App (storeWindow).
 type QuotaWindow struct {
 	QuotaSource
 	Slot                   int
@@ -369,7 +371,12 @@ func quotaRemaining(bucket Bucket, header http.Header, at time.Time) (int, bool)
 	return remaining, err == nil && remaining >= 0 && remaining <= bucket.Limit
 }
 
+// storeWindow holds bucket under the installation and resource alone. The budget is the
+// installation's whichever token paid it, so a window names no App: the window gauges keep the
+// labels they had before the observer knew Apps, and the tokens of one installation whose App the
+// process knows and those whose App it does not fill one window.
 func (q *QuotaObserver) storeWindow(source QuotaSource, bucket Bucket, remaining int, at time.Time) {
+	source.App = ""
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	w := q.windows[source]

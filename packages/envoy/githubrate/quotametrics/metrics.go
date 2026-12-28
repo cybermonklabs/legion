@@ -30,9 +30,10 @@ func Handler(quota *githubrate.QuotaObserver) http.Handler {
 // Register serves quota's windows, refusals and inspection gaps on registry. Each source's
 // refusal count of every class and its gap count are served at 0 from its first observed answer:
 // a reader of increase() takes a counter's first sample as its baseline, so a refusal after a
-// scrape read that 0 counts, though one before it still starts its series above 0. A series names
-// the installation (app-<id> for an App's JSON Web Token, githubrate.UnknownInstallation for a
-// credential the process cannot name) and, where known, the App (app).
+// scrape read that 0 counts, though one before it still starts its series above 0. A refusal or
+// gap series names the installation (app-<id> for an App's JSON Web Token,
+// githubrate.UnknownInstallation for a credential the process cannot name) and, where known, the
+// App (app); a window series names the installation alone, as before Apps were known.
 func Register(registry *metrics.Registry, quota *githubrate.QuotaObserver) {
 	const prefix = "github_api_rate_limit_"
 	const (
