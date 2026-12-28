@@ -198,6 +198,11 @@ spec:
               exec > >(tee /scratch/out/bootstrap.log) 2>&1
               log_pid=$!
               trap 'exec 1>&3 2>&3; wait "$log_pid" || true; gcloud storage cp /scratch/out/bootstrap.log "$OUTPUT/bootstrap.log" >&3 || true' EXIT
+              runner=''
+              stop_job() { if [ -n "$runner" ]; then kill -TERM "$runner" 2>/dev/null || true; else exit "$1"; fi; }
+              trap 'stop_job 143' TERM
+              trap 'stop_job 130' INT
+              trap 'stop_job 129' HUP
               gcloud storage cp "$INPUT/tools.tar#$TOOLS_GENERATION" /scratch/tools.tar
               echo "$TOOLS_SHA256  /scratch/tools.tar" | sha256sum --check
               tar -xf /scratch/tools.tar -C /scratch/tools
@@ -230,7 +235,10 @@ spec:
               go build -o /scratch/bin/daemon-go-job-auth /scratch/tools/daemon-go-job-auth.go
               PATH="/scratch/bin:$PATH" bash /scratch/tools/daemon-go-job-run.sh /scratch/run.json /scratch/out "$OUTPUT" &
               runner=$!
-              trap 'kill -TERM "$runner" 2>/dev/null || true' TERM INT HUP
+              # The kubelet signals PID 1 only, and bash acts on a signal only once its foreground command ends, so
+              # the runner runs in the background and the traps above pass SIGTERM, SIGINT and SIGHUP on to it;
+              # before it starts, they end the Job. A wait that a trap interrupts returns while the runner runs on;
+              # once the runner has ended, bash keeps its status for the last wait.
               while kill -0 "$runner" 2>/dev/null; do wait "$runner" || true; done
               wait "$runner"
           resources:

@@ -75,6 +75,9 @@ os.set_blocking(woken, False)
 signal.set_wakeup_fd(woken)
 for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
     signal.signal(number, lambda *_: None)
+if len(sys.argv) > 3:
+    os.write(int(sys.argv[3]), b"r")
+    os.close(int(sys.argv[3]))
 
 def write(data):
     out.write(data)
@@ -129,47 +132,88 @@ while True:
 if pending:
     add(pending, b"")
 flush()
+# Python sets TERM, INT and HUP back to their defaults as it finalizes; os._exit skips that, so a stop signal
+# that comes after the last flush cannot end the batcher with status 143.
+os._exit(0)
 '
 
-daemon_go_batch_events() {
-  python3 -c "$daemon_go_batch_program" "${1:-15000}" "${2:-1}"
-}
-
 # daemon_go_wait PID waits for PID to end, through any trap that interrupts the wait, and returns its status.
+# A wait that a trap interrupts returns above 128 while PID runs on; once PID has ended, bash keeps its
+# status for the last wait, even when an earlier wait or its SIGCHLD handler reaped it.
 daemon_go_wait() {
   while kill -0 "$1" 2>/dev/null; do wait "$1" 2>/dev/null || true; done
   wait "$1"
 }
 
+# daemon_go_pipe FIFO opens FIFO as a pipe, and sets daemon_go_pipe_r and daemon_go_pipe_w to its read and write
+# ends. A FIFO that this shell holds open for reading and writing has a reader and a writer, so neither open blocks.
+daemon_go_pipe() {
+  local both opened=0
+  exec {both}<>"$1" || return 1
+  exec {daemon_go_pipe_r}<"$1" {daemon_go_pipe_w}>"$1" || opened=1
+  exec {both}>&-
+  return "$opened"
+}
+
+# daemon_go_stop SIGNAL is the trap of SIGNAL while daemon_go_run_tests runs: it stops go test and tells the
+# batcher to write each line as soon as it reads it.
+daemon_go_stop() {
+  daemon_go_stopped=${daemon_go_stopped:-$1}
+  [ -z "$daemon_go_producer" ] || kill -TERM "$daemon_go_producer" 2>/dev/null || true
+  [ -z "$daemon_go_batcher" ] || kill -TERM "$daemon_go_batcher" 2>/dev/null || true
+}
+
+# daemon_go_run_tests LOG ERR COMMAND... runs COMMAND, appends its stdout to LOG and its stderr to ERR, writes its
+# stdout to this shell's stdout in batches, and sets status to its exit status. The shell owns the three pipes,
+# so no stage blocks on an open, and a stage that cannot start closes its ends as it exits. The batcher says it
+# is ready only once it handles TERM, INT and HUP, and COMMAND starts only then. On one of those signals, the
+# runner stops COMMAND, has the batcher flush at once and after each read, waits until tee and the batcher have
+# written every line, and then raises the signal again. The runner sets no trap of its own for these signals,
+# so this function leaves them at their defaults when it returns.
 daemon_go_run_tests() {
-  local log=$1 err=$2 fifos traps tee_status=0 batch_status=0
+  local log=$1 err=$2 pipes made=0 ready='' batcher teer='' tee_status=0 batch_status=0
+  local events_r events_w batches_r batches_w ready_r ready_w
   shift 2
-  fifos=$(mktemp -d) && mkfifo "$fifos/events" "$fifos/batches" || { echo "step could not make its pipes in ${TMPDIR:-/tmp}" >&2; return 3; }
-  traps=$(trap -p TERM INT HUP)
-  daemon_go_producer='' daemon_go_stopped=''
-  trap 'daemon_go_stopped=TERM; [ -z "$daemon_go_producer" ] || kill -TERM "$daemon_go_producer" 2>/dev/null || true' TERM
-  trap 'daemon_go_stopped=INT; [ -z "$daemon_go_producer" ] || kill -TERM "$daemon_go_producer" 2>/dev/null || true' INT
-  trap 'daemon_go_stopped=HUP; [ -z "$daemon_go_producer" ] || kill -TERM "$daemon_go_producer" 2>/dev/null || true' HUP
-  python3 -c "$daemon_go_batch_program" 15000 1 <"$fifos/batches" &
-  local batcher=$!
-  tee -a -p "$log" <"$fifos/events" >"$fifos/batches" &
-  local teer=$!
-  "$@" >"$fifos/events" 2>>"$err" <&0 &
-  daemon_go_producer=$!
-  [ -z "$daemon_go_stopped" ] || kill -TERM "$daemon_go_producer" 2>/dev/null || true
   status=0
-  daemon_go_wait "$daemon_go_producer" || status=$?
-  daemon_go_wait "$teer" || tee_status=$?
-  daemon_go_wait "$batcher" || batch_status=$?
+  pipes=$(mktemp -d) || { echo "step could not make its pipes in ${TMPDIR:-/tmp}" >&2; return 3; }
+  { mkfifo "$pipes/events" "$pipes/batches" "$pipes/ready" &&
+    daemon_go_pipe "$pipes/events" && events_r=$daemon_go_pipe_r events_w=$daemon_go_pipe_w &&
+    daemon_go_pipe "$pipes/batches" && batches_r=$daemon_go_pipe_r batches_w=$daemon_go_pipe_w &&
+    daemon_go_pipe "$pipes/ready" && ready_r=$daemon_go_pipe_r ready_w=$daemon_go_pipe_w; } || made=$?
+  rm -rf "$pipes"
+  [ "$made" -eq 0 ] || { echo "step could not make its pipes in ${TMPDIR:-/tmp}" >&2; return 3; }
+  daemon_go_producer='' daemon_go_batcher='' daemon_go_stopped=''
+  trap 'daemon_go_stop TERM' TERM
+  trap 'daemon_go_stop INT' INT
+  trap 'daemon_go_stop HUP' HUP
+  (exec python3 -c "$daemon_go_batch_program" 15000 1 3 <&"$batches_r" 3>&"$ready_w" \
+    {events_r}<&- {events_w}>&- {batches_r}<&- {batches_w}>&- {ready_r}<&- {ready_w}>&-) &
+  batcher=$!
+  exec {batches_r}<&- {ready_w}>&-
+  until read -r -n 1 -u "$ready_r" ready || [ "$?" -le 128 ]; do :; done
+  exec {ready_r}<&-
+  [ -z "$ready" ] || daemon_go_batcher=$batcher
+  if [ -z "$daemon_go_stopped" ]; then
+    (trap '' TERM INT HUP; exec tee -a -p "$log" <&"$events_r" >&"$batches_w" {events_r}<&- {events_w}>&- {batches_w}>&-) &
+    teer=$!
+    "$@" >&"$events_w" 2>>"$err" <&0 {events_r}<&- {events_w}>&- {batches_w}>&- &
+    daemon_go_producer=$!
+  fi
+  exec {events_r}<&- {events_w}>&- {batches_w}>&-
+  [ -z "$daemon_go_stopped" ] || daemon_go_stop "$daemon_go_stopped"
+  if [ -n "$daemon_go_producer" ]; then daemon_go_wait "$daemon_go_producer" || status=$?; fi
   daemon_go_producer=''
-  rm -rf "$fifos"
+  [ -z "$teer" ] || daemon_go_wait "$teer" || tee_status=$?
+  daemon_go_wait "$batcher" || batch_status=$?
+  daemon_go_batcher=''
   trap - TERM INT HUP
-  eval "$traps"
+  [ "$tee_status" -eq 0 ] || echo "step could not write its log: $log" >&2
+  [ "$batch_status" -eq 0 ] || echo "the step's batched stdout stopped (exit $batch_status): Cloud Logging lacks the rest of its events, which $log keeps" >&2
   if [ -n "$daemon_go_stopped" ]; then
+    [ -n "$teer" ] || status=$((128 + $(kill -l "$daemon_go_stopped")))
     kill -s "$daemon_go_stopped" "$BASHPID"
   fi
-  [ "$tee_status" -eq 0 ] || { echo "step could not write its log: $log" >&2; return 3; }
-  [ "$batch_status" -eq 0 ] || echo "the step's batched stdout stopped (exit $batch_status): Cloud Logging lacks the rest of its events, which $log keeps" >&2
+  [ "$tee_status" -eq 0 ] || return 3
 }
 
 daemon_go_shared_executable() {

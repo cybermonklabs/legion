@@ -265,11 +265,12 @@ When the Job stops sooner, as when Go's output does not parse or Go cannot list 
 The test container's standard output, which the cluster's log store keeps, holds the same events in batches: one JSON array per line, holding the events of at most about one second or 15,000 bytes.
 A line that `go test` printed that is not a JSON object is a string in the array.
 A line that cannot fit in an array of at most 16,383 bytes goes to standard output on its own and unchanged, as each line did before batching, because the container runtime splits a log line longer than 16 KiB.
-When the pod is stopped, the Job stops `go test` and waits until every line that `step-<n>.log` holds is on standard output before it exits.
+When the pod is stopped, the Job sends SIGTERM to `go test`, and from then on writes each line to standard output as soon as it reads it, so a line that reaches `step-<n>.log` reaches standard output too unless the pod is killed in the same instant.
+The Job then waits until `go test` and every process that holds its output have ended, and exits on the signal.
 To read a pod's events back from the log store, unpack the arrays in the JSON that `gcloud logging read --format=json` prints:
 
 ```sh
-jq -c '.[] | .textPayload // .jsonPayload | (fromjson? // .) | if type == "array" then .[] else . end'
+jq -c '.[] | select(.resource.labels.container_name == "test") | .textPayload // .jsonPayload | (fromjson? // .) | if type == "array" and all(.[]; type == "object" or type == "string") then .[] else . end'
 ```
 
 The client prints `RESULT <name> pass|fail|skip|missing|not_run packages=<packages> skipped_subtests=<count>` for each name of a Go step, `PASS script:<path>` or `FAIL script:<path> exit <status>, its output in <out>/step-<n>.log` for each script step, and a final `VERDICT pass|fail|skip`.
