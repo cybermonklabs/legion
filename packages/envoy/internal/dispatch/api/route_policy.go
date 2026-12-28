@@ -1,7 +1,6 @@
 package api
 
 import (
-	"maps"
 	"net/http"
 	"slices"
 
@@ -62,12 +61,12 @@ func (route apiRoute) refusalPolicy() *apirefusal.RoutePolicy {
 		// A server built with no store answers DATABASE_UNAVAILABLE from any handler
 		// (writeHandlerError), so every handler is held to it, though no row declares it and the
 		// published document leaves it out: no deployment builds such a server.
-		HandlerCodes: codeSet(append(route.handlerRefusalCodes(), apicode.DatabaseUnavailable)),
+		HandlerCodes: apicode.NewSet(append(route.handlerRefusalCodes(), apicode.DatabaseUnavailable)...),
 		CheckLayer:   route.v2Bound(),
 		Report:       routePolicyReport,
 	}
 	if policy.CheckLayer {
-		policy.LayerCodes = codeSet(route.layerRefusalCodes())
+		policy.LayerCodes = apicode.NewSet(route.layerRefusalCodes()...)
 	}
 	return policy
 }
@@ -81,17 +80,8 @@ func (route apiRoute) planWritePolicy(policy *apirefusal.RoutePolicy) *apirefusa
 		return policy
 	}
 	planned := *policy
-	planned.HandlerCodes = maps.Clone(policy.HandlerCodes)
-	planned.HandlerCodes[apicode.GoingPlanChanged] = true
+	planned.HandlerCodes = policy.HandlerCodes.With(apicode.GoingPlanChanged)
 	return &planned
-}
-
-func codeSet(codes []apicode.Code) map[apicode.Code]bool {
-	set := make(map[apicode.Code]bool, len(codes))
-	for _, code := range codes {
-		set[code] = true
-	}
-	return set
 }
 
 func withinHandlerScope(handler http.HandlerFunc) http.HandlerFunc {

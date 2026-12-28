@@ -52,9 +52,9 @@ type RoutePolicy struct {
 	// Route names the route in a violation and in the log line.
 	Route string
 	// HandlerCodes is the set a write made inside the route's handler is held to.
-	HandlerCodes map[apicode.Code]bool
+	HandlerCodes apicode.Set
 	// LayerCodes is the set a write made by a layer is held to, where CheckLayer is true.
-	LayerCodes map[apicode.Code]bool
+	LayerCodes apicode.Set
 	// CheckLayer is whether a write made by a layer is checked at all; a route whose layers
 	// answer codes no set names leaves it false.
 	CheckLayer bool
@@ -128,7 +128,7 @@ func checkDeclared(r *http.Request, code apicode.Code) {
 		}
 		declared = policy.LayerCodes
 	}
-	if declared[code] {
+	if declared.Has(code) {
 		return
 	}
 	if report(r, policy, Violation{Route: policy.Route, Scope: scope, Code: code, Detail: "the code is not declared by its route"}) {

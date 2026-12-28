@@ -577,7 +577,7 @@ func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
 			var violations []apirefusal.Violation
 			policy := &apirefusal.RoutePolicy{
 				Route:        "POST /api/v2/scratch",
-				HandlerCodes: map[apicode.Code]bool{code: true, apicode.InternalError: true},
+				HandlerCodes: apicode.NewSet(code, apicode.InternalError),
 				Report:       func(v apirefusal.Violation) { violations = append(violations, v) },
 			}
 			request := httptest.NewRequest(http.MethodPost, "/api/v2/scratch", nil)
@@ -632,7 +632,7 @@ func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
 		var violations []apirefusal.Violation
 		policy := &apirefusal.RoutePolicy{
 			Route:        "POST /api/v2/scratch",
-			HandlerCodes: map[apicode.Code]bool{code: true},
+			HandlerCodes: apicode.NewSet(code),
 			Report:       func(v apirefusal.Violation) { violations = append(violations, v) },
 		}
 		request := httptest.NewRequest(http.MethodPost, "/api/v2/scratch", nil)
@@ -653,7 +653,7 @@ func TestABodyTheWriterWillNotSendIsInternal(t *testing.T) {
 		var reported, received []apirefusal.Violation
 		policy := &apirefusal.RoutePolicy{
 			Route:        "POST /api/v2/scratch",
-			HandlerCodes: map[apicode.Code]bool{code: true, apicode.InternalError: true},
+			HandlerCodes: apicode.NewSet(code, apicode.InternalError),
 			Report:       func(v apirefusal.Violation) { reported = append(reported, v) },
 		}
 		request := httptest.NewRequest(http.MethodPost, "/api/v2/scratch", nil)

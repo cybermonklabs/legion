@@ -17,8 +17,8 @@ const notDeclared = "dispatch: refusal code not declared by its route"
 
 func TestWriteChecksTheCodeAgainstItsRoutesPolicy(t *testing.T) {
 	// Not parallel: it swaps the default logger (recordLogs, logtest.SetDefault).
-	handlerCodes := map[apicode.Code]bool{apicode.AcceptFailed: true, apicode.ParentCycle: true, apicode.InternalError: true}
-	layerCodes := map[apicode.Code]bool{apicode.OriginRefused: true, apicode.InternalError: true}
+	handlerCodes := apicode.NewSet(apicode.AcceptFailed, apicode.ParentCycle, apicode.InternalError)
+	layerCodes := apicode.NewSet(apicode.OriginRefused, apicode.InternalError)
 	for _, row := range []struct {
 		kind       string
 		inHandler  bool
@@ -106,7 +106,7 @@ func TestWriteChecksTheCodeAgainstItsRoutesPolicy(t *testing.T) {
 		var violations []apirefusal.Violation
 		policy := &apirefusal.RoutePolicy{
 			Route:        "GET /api/v2/scratch",
-			HandlerCodes: map[apicode.Code]bool{apicode.AcceptFailed: true},
+			HandlerCodes: apicode.NewSet(apicode.AcceptFailed),
 			Report:       func(v apirefusal.Violation) { violations = append(violations, v) },
 		}
 		request := httptest.NewRequest(http.MethodGet, "/api/v2/scratch", nil)
