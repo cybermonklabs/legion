@@ -684,8 +684,12 @@ describe("nats_ready", () => {
 });
 
 const withoutPython = skipWithout("python3");
+if (process.env.TEST_SRCDIR && (withoutPython || !process.env.LOOPBACK_LIBPQ)) {
+  throw new Error("The Bazel rig needs python3 and its declared PostgreSQL client library");
+}
 const withoutLibpq =
   !withoutPython &&
+  process.env.LOOPBACK_LIBPQ === undefined &&
   Bun.spawnSync(
     ["python3", "-c", "import ctypes.util, sys; sys.exit(ctypes.util.find_library('pq') is None)"],
     { timeout: REQUEST_TIMEOUT_MS }
