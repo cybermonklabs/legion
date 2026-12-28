@@ -140,7 +140,7 @@ func TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore(t *testing.T) {
 
 const candidateTickApplication = "twobuild-candidate-tick"
 
-//nolint:paralleltest // it starts the candidate while the earlier build's process runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone.
+//nolint:paralleltest // it starts the candidate while the earlier build's process runs, with no slots reserved (dispatchSlots.reserve), which processSlots.poolSlot allows only a test that runs alone; and it holds the stating tick's start to one docs.BlockIndexReconcileInterval after the earlier build's 201 (requireStatedWithinInterval), a wall-clock bound load could break.
 func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)
 	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
@@ -148,8 +148,7 @@ func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t 
 	ready := startLaneReadStream(t, b.b, "/readyz", 25*time.Millisecond)
 	ready.waitForAnswer(t)
 	ask, answered := openEarlierAsk(t, old, issue)
-	stated := requireAskTick(t, b, ask, answered)
-	requireStatedByTheNextTick(t, b.b.Output.String(), ask, stated, answered)
+	requireStatedWithinInterval(t, ask, requireAskTick(t, b, ask, answered), answered)
 	ready.finish(t, 0)
 	requireReadyz(t, b.b.url(""), time.Second)
 }
@@ -300,32 +299,13 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) 
 	return askStated{opened: opened.At, marked: marked.At, started: started}
 }
 
-const tickCadenceSlack = time.Second
-
-func requireStatedByTheNextTick(t *testing.T, output, ask string, stated askStated, answered time.Time) {
+func requireStatedWithinInterval(t *testing.T, ask string, stated askStated, answered time.Time) {
 	t.Helper()
 	t.Logf("ask %s was stated %.1f ms after the earlier build opened it", ask, float64(stated.marked.Sub(stated.opened).Microseconds())/1000)
+	t.Logf("the tick that stated ask %s started %.1f ms after the earlier build opened it", ask, float64(stated.started.Sub(stated.opened).Microseconds())/1000)
 	t.Logf("the tick that stated ask %s started %s after the earlier build's 201; the 201 was %s after its insert trigger", ask, stated.started.Sub(answered), answered.Sub(stated.opened))
-	var next, prev time.Time
-	for _, line := range completeLines(output, finishedDecisionTickLine) {
-		tick := decisionStepLogTime(t, line, "tick_started")
-		if tick.After(answered) && (next.IsZero() || tick.Before(next)) {
-			next = tick
-		}
-		if tick.Before(stated.opened) && tick.After(prev) {
-			prev = tick
-		}
-	}
-	if !next.IsZero() && stated.started.After(next) {
-		t.Errorf("the tick that stated ask %s started at %s, after %s, the candidate's first tick since the earlier build's 201", ask, stated.started.Format(time.RFC3339Nano), next.Format(time.RFC3339Nano))
-	}
-	switch gap := stated.started.Sub(prev); {
-	case prev.IsZero():
-		t.Errorf("no tick of the candidate finished that had started before ask %s was written", ask)
-	case gap > docs.BlockIndexReconcileInterval+tickCadenceSlack:
-		t.Errorf("the tick that stated ask %s started %s after the candidate's last tick before the write, want at most one %s interval and %s", ask, gap, docs.BlockIndexReconcileInterval, tickCadenceSlack)
-	default:
-		t.Logf("the tick that stated ask %s started %s after the candidate's last tick before the write", ask, gap)
+	if stated.started.Sub(answered) > docs.BlockIndexReconcileInterval {
+		t.Errorf("the tick that stated ask %s started %s after the earlier build's 201, want at most one %s tick interval", ask, stated.started.Sub(answered), docs.BlockIndexReconcileInterval)
 	}
 }
 

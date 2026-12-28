@@ -520,7 +520,7 @@ func TestAStepOffServerMigratesFillsAndPublishesBeforeItListens(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = lock.Rollback(context.Background()) }()
-		if _, err := lock.Exec(ctx, `lock table document_search_backfill in access exclusive mode`); err != nil {
+		if _, err := lock.Exec(ctx, `lock table release_pass_receipts in access exclusive mode`); err != nil {
 			t.Fatal(err)
 		}
 		requireReadyz(t, p.url(""), 2*time.Second, "database")

@@ -20,7 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const blockIndexTestWakeChannel = "dispatch_test_block_index"
+const (
+	blockIndexWakeSetting     = "DISPATCH_TEST_BLOCK_INDEX_WAKE"
+	blockIndexTestWakeChannel = "dispatch_test_block_index"
+)
 
 func (state *startupState) configureWakes() {
 	embedder, natsClient, appCtx := state.embedder, state.natsClient, state.appCtx

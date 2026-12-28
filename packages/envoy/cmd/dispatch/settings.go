@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"regexp"
@@ -82,6 +83,23 @@ var removedSettings = []removedSetting{
 	{"DISPATCH_PARENT_STATUS_RULE", "the parent-status rule holds in the projects that DISPATCH_PARENT_STATUS_RULE_PROJECTS lists, separated by commas"},
 }
 
+var retiredSettings = []struct{ Name, Replacement string }{
+	{"ENVOY_STREAM_MAX_BYTES", "the stream's byte limit is the listener's setting"},
+	{"DISPATCH_MERGE_BOT_CI", "the merge bot starts CI by pushing its staging branch, and no setting chooses another way"},
+	{"DISPATCH_ANSWERER", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_API_VERSION", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_DEPLOYMENT", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_ENDPOINT", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_SCOPE", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_CHAT_ENDPOINT", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_CHAT_MODEL", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_CHAT_TOKEN_FILE", commandBarModelReplacesTheAnswerer},
+	{"DISPATCH_REVIEWER_APP_ID", "the verdict App is DISPATCH_VERDICT_APP_ID alone"},
+}
+
+const commandBarModelReplacesTheAnswerer = "the command bar's card calls its own model group: the DISPATCH_COMMAND_BAR_MODEL_* settings"
+
 const noSharedBrokerBearer = "the secrets broker takes Dispatch's own projected Kubernetes service-account token, not a shared bearer: name the file holding it in DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE and list that account in the broker's BROKER_API_ACCOUNTS"
 
 func refuseRemovedSettings(env settingValues) error {
@@ -91,6 +109,14 @@ func refuseRemovedSettings(env settingValues) error {
 		}
 	}
 	return nil
+}
+
+func warnRetiredSettings(env settingValues) {
+	for _, retired := range retiredSettings {
+		if _, set := env.lookup(retired.Name); set {
+			slog.Warn(retired.Name + " is no longer read by Dispatch: " + retired.Replacement)
+		}
+	}
 }
 
 func (s setting) fileVariable() string {

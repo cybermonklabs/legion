@@ -9,6 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
+const privacyStoresSetting = "DISPATCH_PRIVACY_STORES"
+
 func privacyStores(raw string, issuers []oidc.NamedIssuer, issuersJudged bool) (api.PrivacyStores, error) {
 	var names, entries []string
 	for index, item := range strings.Split(raw, ",") {

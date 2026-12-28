@@ -1558,10 +1558,6 @@ func listenPostgresProxy(t *testing.T, serve func(client net.Conn)) string {
 	if err != nil {
 		t.Fatalf("listen for the Postgres proxy: %v", err)
 	}
-	return servePostgresProxy(t, listener, serve)
-}
-
-func servePostgresProxy(t *testing.T, listener net.Listener, serve func(client net.Conn)) string {
 	t.Cleanup(func() { listener.Close() })
 	go func() {
 		for {
@@ -1634,10 +1630,6 @@ func forwardPostgresStartup(client net.Conn, upstream string, first []byte) {
 	if err != nil {
 		return
 	}
-	pumpPostgresStartup(client, server, first)
-}
-
-func pumpPostgresStartup(client, server net.Conn, first []byte) {
 	defer server.Close()
 	if _, err := server.Write(first); err != nil {
 		return

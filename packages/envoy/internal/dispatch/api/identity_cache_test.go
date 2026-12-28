@@ -712,7 +712,14 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			testcleanup.Add(t, release)
 			confirmed := make(chan *httptest.ResponseRecorder, 1)
 			go func() { confirmed <- p.serve(request(cookie)) }()
-			testwait.Receive(t, "the cookie's request to write its refresh's confirmation", held.wrote)
+			testwait.UntilBeforeAnswer(t, "the cookie's refresh to write its confirmation", "the cookie's request", confirmed, func() (struct{}, bool) {
+				select {
+				case <-held.wrote:
+					return struct{}{}, true
+				default:
+					return struct{}{}, false
+				}
+			})
 			p.retireAnEarlierReleasesToken(t)
 			ids, answered := make(chan uint64, 1), make(chan *httptest.ResponseRecorder, 1)
 			go func() {

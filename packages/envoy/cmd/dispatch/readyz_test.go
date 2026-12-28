@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -69,7 +70,21 @@ func requireReadyz(t *testing.T, baseURL string, bound time.Duration, missing ..
 
 func waitReadyz(t *testing.T, p *dispatchProcess, missing ...string) {
 	t.Helper()
-	p.WaitForOutput(t, p.listeningLine())
+	listening := p.listeningLine()
+	testwait.Eventually(t, "Dispatch to log "+listening, func() bool {
+		if strings.Contains(p.Output.String(), listening) {
+			return true
+		}
+		select {
+		case <-p.Exited:
+			if !strings.Contains(p.Output.String(), listening) {
+				t.Fatalf("Dispatch exited before it logged %q:\n%s", listening, p.Output)
+			}
+			return true
+		default:
+			return false
+		}
+	})
 	var last readyzObservation
 	defer func() {
 		if !last.matches(missing) {
