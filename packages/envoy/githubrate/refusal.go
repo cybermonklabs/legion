@@ -260,7 +260,7 @@ func readGraphQLRule(reader io.Reader, compressed bool) (ruleBody, bool) {
 	}
 	var read ruleBody
 	errors, nameless := 0, false
-	scanned, data := scanGraphQLEnvelope(reader, nil, func(errorType, message string) {
+	scanned, data := scanGraphQLEnvelope(reader, func(errorType, message string) {
 		errors++
 		nameless = nameless || errorType == "" && message == ""
 		read.note(errorType, message)

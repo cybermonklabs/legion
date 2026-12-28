@@ -67,27 +67,6 @@ func limitFromHeaders(status int, header http.Header) LimitKind {
 	}
 }
 
-func quotaLimitFromHeaders(status int, header http.Header) LimitKind {
-	if remaining := header.Values("X-RateLimit-Remaining"); len(remaining) == 1 && remaining[0] == "0" {
-		return PrimaryLimit
-	}
-	if status == http.StatusTooManyRequests {
-		return SecondaryLimit
-	}
-	if values := header.Values("Retry-After"); len(values) == 1 {
-		retry := strings.TrimSpace(values[0])
-		if len(retry) != 0 && retry[0] >= '0' && retry[0] <= '9' {
-			if _, ok := parseLimitSeconds(retry); ok {
-				return SecondaryLimit
-			}
-		}
-		if _, err := http.ParseTime(retry); err == nil {
-			return SecondaryLimit
-		}
-	}
-	return NoLimit
-}
-
 func limitWithRefusalWording(status int, kind LimitKind, body []byte) LimitKind {
 	if (status == http.StatusForbidden || status == http.StatusTooManyRequests) && (NamesSecondaryLimit(body) || kind == NoLimit && containsFold(body, rateLimitPhrase)) {
 		return SecondaryLimit
