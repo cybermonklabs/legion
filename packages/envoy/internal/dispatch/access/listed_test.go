@@ -117,7 +117,7 @@ func TestPasskeyInvitationFollowsTheLastListing(t *testing.T) {
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 				switch operation {
 				case "unlist_group":
-					if _, err := LockForAccessWrite(ctx, tx, "GROUPED", "crew", ""); err != nil {
+					if _, err := LockForAccessWrite(ctx, tx, "GROUPED", "crew", "", false); err != nil {
 						return err
 					}
 					_, _, err := RemovePrincipal(ctx, tx, broker, "GROUPED", PrincipalGroup, "crew", by)
