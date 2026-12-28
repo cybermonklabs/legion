@@ -1132,7 +1132,9 @@ func TestNoSocketReceivesAnUnstoredEdit(t *testing.T) {
 		refuse  func(service *Service, room string, instance *roomInstance)
 		capable int
 	}{
-		{"the closed issue's", (*Service).refuseClosedIssueAppend, contracts.DocumentAdmissionRevokedCloseCode},
+		{"the closed issue's", func(service *Service, room string, instance *roomInstance) {
+			service.refuseClosedIssueAppend(room, instance, time.Now())
+		}, contracts.DocumentAdmissionRevokedCloseCode},
 		{"the delete's", (*Service).refuseDeletedDocumentAppend, contracts.DocumentDeletedCloseCode},
 	} {
 		t.Run(refusal.name+" refusal fails its instance before it closes the room", func(t *testing.T) {
