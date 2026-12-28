@@ -17,26 +17,29 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// Fault names a fault that Control plants in a runtime, and that Run's steps must catch.
+type Fault string
+
 const (
-	unfencedFault     = "unfenced"
-	staleStopFault    = "stale-stop"
-	staleReportFault  = "stale-report"
-	wrongHarnessFault = "wrong-harness"
+	Unfenced     Fault = "unfenced"
+	StaleStop    Fault = "stale-stop"
+	StaleReport  Fault = "stale-report"
+	WrongHarness Fault = "wrong-harness"
 )
 
-// control is a fault Controls plants, with the harness it runs under and the failure that Run's
+// control is a fault Control plants, with the harness it runs under and the failure that Run's
 // steps must report for it.
 type control struct {
-	fault   string
+	fault   Fault
 	backend runtime.Backend
 	want    string
 }
 
 var controls = []control{
-	{unfencedFault, runtime.BackendOmp, "observe reported the wrong live incarnation"},
-	{staleStopFault, runtime.BackendOmp, "a stop of the replaced incarnation ended"},
-	{staleReportFault, runtime.BackendOmp, "observe reported the wrong live incarnation"},
-	{wrongHarnessFault, runtime.BackendClaude, "started harness omp, want claude"},
+	{Unfenced, runtime.BackendOmp, "observe reported the wrong live incarnation"},
+	{StaleStop, runtime.BackendOmp, "a stop of the replaced incarnation ended"},
+	{StaleReport, runtime.BackendOmp, "observe reported the wrong live incarnation"},
+	{WrongHarness, runtime.BackendClaude, "started harness omp, want claude"},
 }
 
 // staleReportDelay is how long after both live reports the stale-report control sends the
@@ -47,22 +50,29 @@ const staleReportDelay = 20 * time.Millisecond
 var suiteFault = flag.String("runtimetest.fault", "", "runtime suite control fault: unfenced, stale-stop, stale-report or wrong-harness")
 
 // controlMargin puts a control child's deadline this long before the deadline of the test that
-// starts it. The child cannot take testwait.Remaining as its timeout: under a 60-second test
-// deadline that leaves it less than testwait.Margin, and its first wait gives up at once. A child
-// that hangs in a testwait.Until, Eventually or Context wait gives up, and says why, before the
-// starting test's wait on it ends. One that hangs in a Receive wait, whose margin is a quarter of
-// its timeout, is killed by that wait first: the test still fails, without the child's reason.
+// starts it. That test kills a child still running halfway through controlMargin, after the
+// child's own -test.timeout alarm has had time to print its goroutines, and fails in the rest.
 const controlMargin = 5 * time.Second
 
-func controlTimeout(t *testing.T) string {
+// childMargin is what a control child's waits leave before its deadline, passed to it as
+// -testwait.margin in place of testwait.Margin. The child's -test.timeout already ends
+// controlMargin before the deadline of the test that starts it, so the child keeps only what its
+// own cleanup needs: twice the longest a measured child took from the end of its
+// testwait.Context to its exit, 3.24 s with a tmux spawn still running on a loaded host.
+const childMargin = 6500 * time.Millisecond
+
+// controlRun returns the context that bounds a control child's run, and the child's -test.timeout.
+func controlRun(t *testing.T) (context.Context, string) {
 	deadline, bounded := t.Deadline()
 	if !bounded {
-		return "-test.timeout=0"
+		return testwait.Context(t), "-test.timeout=0"
 	}
-	return "-test.timeout=" + max(time.Until(deadline)-controlMargin, time.Second).Truncate(time.Second).String()
+	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(-controlMargin/2))
+	t.Cleanup(cancel)
+	return ctx, "-test.timeout=" + max(time.Until(deadline)-controlMargin, time.Second).Truncate(time.Second).String()
 }
 
-func checkSuiteControl(t *testing.T, fault string, backend runtime.Backend, want string) {
+func checkSuiteControl(t *testing.T, c control) {
 	t.Helper()
 	bin, err := os.Executable()
 	if err != nil {
@@ -72,13 +82,14 @@ func checkSuiteControl(t *testing.T, fault string, backend runtime.Backend, want
 	for i, part := range name {
 		name[i] = "^" + regexp.QuoteMeta(part) + "$"
 	}
-	cmd := exec.CommandContext(testwait.Context(t), bin, "-test.run="+strings.Join(name, "/")+"/^"+regexp.QuoteMeta(string(backend))+"$", controlTimeout(t), "-runtimetest.fault="+fault)
+	ctx, timeout := controlRun(t)
+	cmd := exec.CommandContext(ctx, bin, "-test.run="+strings.Join(name, "/")+"/^"+regexp.QuoteMeta(string(c.backend))+"$", timeout, "-testwait.margin="+childMargin.String(), "-runtimetest.fault="+string(c.fault))
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), want) {
-		t.Fatalf("runtime suite control %s: want failure %q, got %v\n%s", fault, want, err, out)
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), c.want) {
+		t.Fatalf("runtime suite control %s: want failure %q, got %v\n%s", c.fault, c.want, err, out)
 	}
-	t.Logf("runtime suite control %s failed at the intended assertion:\n%s", fault, out)
+	t.Logf("runtime suite control %s failed at the intended assertion:\n%s", c.fault, out)
 }
 
 type trackedRuntime struct {
@@ -107,16 +118,16 @@ func sameIncarnation(a, b runtime.Locator) bool {
 }
 
 // withFault wraps rt in the runtime that plants fault, or returns it as it is for no fault.
-func withFault(rt runtime.Runtime, fault string) runtime.Runtime {
+func withFault(rt runtime.Runtime, fault Fault) runtime.Runtime {
 	tracked := trackedRuntime{Runtime: rt}
 	switch fault {
-	case unfencedFault:
+	case Unfenced:
 		return &unfencedRuntime{trackedRuntime: tracked}
-	case staleStopFault:
+	case StaleStop:
 		return &staleStopRuntime{trackedRuntime: tracked}
-	case staleReportFault:
+	case StaleReport:
 		return &staleReportRuntime{trackedRuntime: tracked}
-	case wrongHarnessFault:
+	case WrongHarness:
 		return &wrongHarnessRuntime{trackedRuntime: tracked}
 	}
 	return rt

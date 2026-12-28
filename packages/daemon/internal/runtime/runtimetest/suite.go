@@ -26,9 +26,9 @@ type Fixture struct {
 
 // Run checks the role lifecycle with each harness: start a tester and an implementer, stop the
 // tester, replace it with a new incarnation of the same claim, fence the old incarnation, and
-// freeze and thaw where the runtime implements runtime.Freezer. Controls checks that the same
-// steps catch each planted fault. Call each from a top-level test of its own, so that a sharded
-// target can run them in deadlines of their own.
+// freeze and thaw where the runtime implements runtime.Freezer. Control checks that the same
+// steps catch a planted fault. Call Run, and Control for each Fault, each from a top-level test of
+// its own, so that a sharded target can run them in deadlines of their own.
 func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture) {
 	t.Helper()
 	for _, backend := range []runtime.Backend{runtime.BackendOmp, runtime.BackendClaude} {
@@ -39,31 +39,29 @@ func Run(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture) {
 	}
 }
 
-// Controls requires Run's steps to fail at the intended assertion under each fault of controls.
-// Each fault runs in a child process of this test binary, and the children run at the same time.
-// In a child, -runtimetest.fault names the fault, and Controls runs the lifecycle with it.
-func Controls(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture) {
+// Control requires Run's steps to fail at the intended assertion under fault. It runs the fault in
+// a child process of this test binary, which -runtimetest.fault sends to the same test, where
+// Control runs the lifecycle with the fault.
+func Control(t *testing.T, factory func(*testing.T, runtime.Backend) Fixture, fault Fault) {
 	t.Helper()
-	planted := *suiteFault
-	if planted != "" && !slices.ContainsFunc(controls, func(c control) bool { return c.fault == planted }) {
-		t.Fatalf("unknown runtime suite control fault %q", planted)
+	i := slices.IndexFunc(controls, func(c control) bool { return c.fault == fault })
+	if i < 0 {
+		t.Fatalf("unknown runtime suite control fault %q", fault)
 	}
-	for _, c := range controls {
-		t.Run(c.fault, func(t *testing.T) {
-			t.Parallel()
-			switch planted {
-			case "":
-				checkSuiteControl(t, c.fault, c.backend, c.want)
-			case c.fault:
-				t.Run(string(c.backend), func(t *testing.T) {
-					lifecycle(t, factory(t, c.backend), c.backend, c.fault)
-				})
-			}
+	c := controls[i]
+	switch Fault(*suiteFault) {
+	case "":
+		checkSuiteControl(t, c)
+	case fault:
+		t.Run(string(c.backend), func(t *testing.T) {
+			lifecycle(t, factory(t, c.backend), c.backend, fault)
 		})
+	default:
+		t.Fatalf("this test runs runtime suite control %s, and -runtimetest.fault names %s", fault, *suiteFault)
 	}
 }
 
-func lifecycle(t *testing.T, f Fixture, backend runtime.Backend, fault string) {
+func lifecycle(t *testing.T, f Fixture, backend runtime.Backend, fault Fault) {
 	t.Helper()
 	freezer, canFreeze := f.Runtime.(runtime.Freezer)
 	if !canFreeze && f.CheckFrozen != nil {

@@ -14,14 +14,32 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// The suite's tests stay together in this order: the target's shards deal tests by their place in
+// the binary's list, so its five shards give each of them a shard, and a deadline, of its own.
+
 func TestRuntimeSuite(t *testing.T) {
 	t.Parallel()
 	runtimetest.Run(t, suiteFixture)
 }
 
-func TestRuntimeSuiteControls(t *testing.T) {
+func TestRuntimeSuiteControlUnfenced(t *testing.T) {
 	t.Parallel()
-	runtimetest.Controls(t, suiteFixture)
+	runtimetest.Control(t, suiteFixture, runtimetest.Unfenced)
+}
+
+func TestRuntimeSuiteControlStaleStop(t *testing.T) {
+	t.Parallel()
+	runtimetest.Control(t, suiteFixture, runtimetest.StaleStop)
+}
+
+func TestRuntimeSuiteControlStaleReport(t *testing.T) {
+	t.Parallel()
+	runtimetest.Control(t, suiteFixture, runtimetest.StaleReport)
+}
+
+func TestRuntimeSuiteControlWrongHarness(t *testing.T) {
+	t.Parallel()
+	runtimetest.Control(t, suiteFixture, runtimetest.WrongHarness)
 }
 
 func suiteFixture(t *testing.T, backend runtime.Backend) runtimetest.Fixture {

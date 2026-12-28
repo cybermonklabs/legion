@@ -16,9 +16,24 @@ func TestRuntimeSuite(t *testing.T) {
 	runtimetest.Run(t, suiteFixture)
 }
 
-func TestRuntimeSuiteControls(t *testing.T) {
+func TestRuntimeSuiteControlUnfenced(t *testing.T) {
 	t.Parallel()
-	runtimetest.Controls(t, suiteFixture)
+	runtimetest.Control(t, suiteFixture, runtimetest.Unfenced)
+}
+
+func TestRuntimeSuiteControlStaleStop(t *testing.T) {
+	t.Parallel()
+	runtimetest.Control(t, suiteFixture, runtimetest.StaleStop)
+}
+
+func TestRuntimeSuiteControlStaleReport(t *testing.T) {
+	t.Parallel()
+	runtimetest.Control(t, suiteFixture, runtimetest.StaleReport)
+}
+
+func TestRuntimeSuiteControlWrongHarness(t *testing.T) {
+	t.Parallel()
+	runtimetest.Control(t, suiteFixture, runtimetest.WrongHarness)
 }
 
 func suiteFixture(t *testing.T, _ runtime.Backend) runtimetest.Fixture {
