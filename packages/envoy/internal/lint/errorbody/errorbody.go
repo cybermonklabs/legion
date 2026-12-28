@@ -4,10 +4,16 @@
 // apirefusal.ErrorBody or dispatchwire.Problem literal built outside apirefusal's newBody but for
 // an empty one that names its type to api's document, as a routeAnswer's Body in a declareRow; in
 // apirefusal it reports a newBody that holds another number of those literals than one. Outside
-// apirefusal it also reports a WriteJSON or WriteHeader call, through a method expression too,
-// whose status is a constant of 400 or more, but in routes' writeSignInRefusedPage, which writes
-// an HTML page and no JSON refusal; and a map literal with code and error keys passed to a JSON
-// write (WriteJSON, Encode, Marshal or MarshalIndent).
+// apirefusal it also reports a WriteJSON or WriteHeader call whose status is a constant of 400 or
+// more, but in routes' writeSignInRefusedPage, which writes an HTML page and no JSON refusal; and a
+// map literal with code and error keys passed to a JSON write (WriteJSON, Encode, Marshal or
+// MarshalIndent).
+//
+// It knows each of those four types by its package path and name, so it sees a literal through an
+// import alias, a dot import, a type alias, and a pointer element whose literal leaves out its
+// type. It takes a call's status from the argument at the callee's first parameter of a built-in
+// integer type, so it finds the status at any position, through a method call, a method
+// expression or an instantiated generic function.
 //
 // A status that is not a constant at the call, such as one computed at run time or held in a
 // variable, is not followed.
@@ -30,12 +36,13 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name: "errorbody",
-	Doc:  "reports, in a non-test file of a package that writes refusals (internal/dispatch's api, routes, identity, githubapi and docs) or of apirefusal, an apicode.Code or apicode.Condition literal; a refusal body literal (an apirefusal.ErrorBody or a dispatchwire.Problem) outside apirefusal's newBody, other than an empty one that names its type to api's document (a routeAnswer's Body in a declareRow); outside apirefusal, a WriteJSON or WriteHeader call, through a method expression too, whose status is a constant of 400 or more (but in routes' writeSignInRefusedPage, an HTML page) and a map literal with both code and error keys passed to a JSON write (WriteJSON, Encode, Marshal or MarshalIndent); and an apirefusal newBody that holds another number of refusal body literals than one",
+	Doc:  "holds Dispatch's refusals to the one writer, apirefusal: it reports a refusal code, body or error status that a package writing refusals makes or writes outside it",
 	Run:  run,
 }
 
 const (
 	refusalPackage = "github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	codePackage    = "github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	writer         = "newBody"
 	routesPackage  = "github.com/sjawhar/envoy/internal/dispatch/routes"
 	htmlRefusal    = "writeSignInRefusedPage"
@@ -74,8 +81,8 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			ast.PreorderStack(declaration, nil, func(node ast.Node, stack []ast.Node) bool {
 				if call, ok := node.(*ast.CallExpr); ok && pass.Pkg.Path() != refusalPackage {
-					name, arguments := calleeName(pass, call)
-					if status, ok := errorStatus(pass, name, arguments); ok && !htmlPage {
+					name := calleeName(call)
+					if status, ok := errorStatus(pass, name, call); ok && !htmlPage {
 						report.Reportf(pass, call.Pos(), "a write of the error status %d outside apirefusal: write the refusal through apirefusal.Write, WriteAt or WriteBody, which answer the code by the version of the request's route", status)
 					}
 					if slices.Contains(jsonWrites, name) {
@@ -90,12 +97,11 @@ func run(pass *analysis.Pass) (any, error) {
 				if !ok {
 					return true
 				}
-				if kind, ok := literal.Type.(*ast.SelectorExpr); ok {
-					if pkg, ok := kind.X.(*ast.Ident); ok && pkg.Name == "apicode" && (kind.Sel.Name == "Code" || kind.Sel.Name == "Condition") {
-						report.Reportf(pass, literal.Pos(), "an apicode.%s literal outside package apicode: name a code through its constant, since the writers answer the zero Code 500 INTERNAL", kind.Sel.Name)
-					}
+				path, name := typeName(pass.TypesInfo.TypeOf(literal))
+				if path == codePackage && (name == "Code" || name == "Condition") {
+					report.Reportf(pass, literal.Pos(), "an apicode.%s literal outside package apicode: name a code through its constant, since the writers answer the zero Code 500 INTERNAL", name)
 				}
-				if !refusalBody(pass.TypesInfo.TypeOf(literal)) || schemaMarker(pass, literal, stack) {
+				if !slices.Contains(bodyTypes, path+"."+name) || schemaMarker(pass, literal, stack) {
 					return true
 				}
 				if inWriter {
@@ -118,41 +124,56 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-func refusalBody(typ types.Type) bool {
+func typeName(typ types.Type) (path, name string) {
+	if typ == nil {
+		return "", ""
+	}
+	if pointer, ok := typ.Underlying().(*types.Pointer); ok {
+		typ = pointer.Elem()
+	}
 	named, ok := types.Unalias(typ).(*types.Named)
 	if !ok || named.Obj().Pkg() == nil {
-		return false
+		return "", ""
 	}
-	return slices.Contains(bodyTypes, named.Obj().Pkg().Path()+"."+named.Obj().Name())
+	return named.Obj().Pkg().Path(), named.Obj().Name()
 }
 
-func calleeName(pass *analysis.Pass, call *ast.CallExpr) (string, []ast.Expr) {
+func calleeName(call *ast.CallExpr) string {
 	callee := ast.Unparen(call.Fun)
-	if selector, ok := callee.(*ast.SelectorExpr); ok {
-		if selection := pass.TypesInfo.Selections[selector]; selection != nil && selection.Kind() == types.MethodExpr {
-			return selector.Sel.Name, call.Args[1:]
-		}
+	switch generic := callee.(type) {
+	case *ast.IndexExpr:
+		callee = ast.Unparen(generic.X)
+	case *ast.IndexListExpr:
+		callee = ast.Unparen(generic.X)
 	}
-	return astread.CalledName(callee), call.Args
+	return astread.CalledName(callee)
 }
 
-func errorStatus(pass *analysis.Pass, name string, arguments []ast.Expr) (int64, bool) {
-	index := -1
-	switch name {
-	case "WriteJSON":
-		index = 1
-	case "WriteHeader":
-		index = 0
-	}
-	if index < 0 || index >= len(arguments) {
+func errorStatus(pass *analysis.Pass, name string, call *ast.CallExpr) (int64, bool) {
+	if name != "WriteJSON" && name != "WriteHeader" {
 		return 0, false
 	}
-	value := pass.TypesInfo.Types[arguments[index]].Value
-	if value == nil || value.Kind() != constant.Int {
+	callee := pass.TypesInfo.TypeOf(call.Fun)
+	if callee == nil {
 		return 0, false
 	}
-	status, exact := constant.Int64Val(value)
-	return status, exact && status >= 400
+	signature, ok := callee.Underlying().(*types.Signature)
+	if !ok {
+		return 0, false
+	}
+	for index := range min(signature.Params().Len(), len(call.Args)) {
+		basic, ok := types.Unalias(signature.Params().At(index).Type()).(*types.Basic)
+		if !ok || basic.Info()&types.IsInteger == 0 {
+			continue
+		}
+		value := pass.TypesInfo.Types[call.Args[index]].Value
+		if value == nil || value.Kind() != constant.Int {
+			return 0, false
+		}
+		status, exact := constant.Int64Val(value)
+		return status, exact && status >= 400
+	}
+	return 0, false
 }
 
 func schemaMarker(pass *analysis.Pass, literal *ast.CompositeLit, stack []ast.Node) bool {
