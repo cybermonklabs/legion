@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
@@ -76,9 +77,7 @@ func everyAdmittedGrant(t *testing.T) []admittedGrant {
 			}
 		}
 	}
-	session, err := natsgrant.Session("ses_a")
-	require.NoError(t, err)
-	return append(admitted, admittedGrant{"session ses_a", session})
+	return append(admitted, admittedGrant{"session ses_a", sessionAnswer(t, newSession(t, "ses_a", time.Hour))})
 }
 
 // matchesAny reports whether a literal subject matches an entry of entries by nats-server's own
