@@ -338,6 +338,67 @@ fn a_run_that_is_killed_while_the_load_runs_keeps_no_layer_that_rests_on_it() {
     assert!(kept == 0 && dropped == 0, "{}", again.errors);
 }
 
+/// The plug-in keeps from its start what a tool with a pool keeps: a worker, which holds a lock that the plug-in waits for
+/// at its start, and a temporary directory. The load does not hold, so the engine starts the plug-in anew. The new process
+/// does not wait for what the old one kept, nor finds it in its own temporary directory, and the run ends soon.
+#[test]
+fn a_plug_in_that_starts_anew_neither_waits_for_nor_finds_what_its_old_process_kept() {
+    let project = Project::new(&[("a", "one")]);
+    project.scratch.write("hold.txt", "");
+    let temporary = project.scratch.path("temporary");
+    std::fs::create_dir_all(&temporary).unwrap();
+    let first = project.command(&[]).env("TMPDIR", &temporary).output().unwrap();
+    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    project.scratch.write("differ.txt", "");
+    let mut engine =
+        project.command(&[]).env("TMPDIR", &temporary).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let began = Instant::now();
+    while engine.try_wait().unwrap().is_none() {
+        if began.elapsed() > Duration::from_secs(60) {
+            engine.kill().unwrap();
+            let workers = project.scratch.read("state/workers.log");
+            let _ = Command::new("kill").arg("-KILL").args(workers.split_whitespace()).status();
+            panic!("the run did not end: the new process waits for what the old one kept; workers: {workers}");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let again = engine.wait_with_output().unwrap();
+    let (errors, printed) = (String::from_utf8_lossy(&again.stderr), String::from_utf8_lossy(&again.stdout));
+    assert!(again.status.success() && errors.contains(NOT_KEPT) && errors.contains("the two loads differ"), "{errors}");
+    assert!(printed.lines().any(|line| line.starts_with("ran ") && line.contains(" a: ")), "{printed}");
+    let starts = project.scratch.read("state/starts.log");
+    assert_eq!(starts.lines().collect::<Vec<_>>(), ["0", "0", "0"], "one start in the first run, two in the second");
+}
+
+/// A unit that is kept in the first pass and runs in the second, as the load does not hold, is reported once, as run, and
+/// never first as kept: nothing about a unit is printed before the load is confirmed.
+#[test]
+fn a_unit_kept_before_the_load_did_not_hold_is_reported_once_as_run_and_only_after_the_load() {
+    let project = Project::new(&[("a", "one"), ("b", "two")]);
+    project.run();
+    project.scratch.write("differ.txt", "");
+    let ran = project.engine(&[]);
+    let printed = String::from_utf8(ran.stdout).unwrap();
+    for unit in ["a:", "b:"] {
+        let lines: Vec<&str> = printed.lines().filter(|line| line.split_whitespace().nth(1) == Some(unit)).collect();
+        assert!(lines.len() == 1 && lines[0].starts_with("ran "), "{unit} {printed}");
+    }
+    // The load waits a minute before its first line. The engine is killed once `a` ran and the pass ended.
+    std::fs::remove_file(project.scratch.path("differ.txt")).unwrap();
+    project.scratch.write("slow.txt", "");
+    project.scratch.write("in/a.txt", "other");
+    let mut engine = project.command(&[]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let began = Instant::now();
+    while !project.scratch.read("out/a.txt").ends_with("other") {
+        assert!(began.elapsed() < Duration::from_secs(60), "a did not run");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    engine.kill().unwrap();
+    let killed = engine.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&killed.stdout), "", "printed before the load was confirmed");
+}
+
 /// A store as an older engine left it: `loads` has a record of the load in the last form that it wrote, of which all that
 /// the load read still holds, and `sets` has a file. A run ends well, starts the load, and decides each unit on this run's
 /// answers; nothing fails because of these files. `collect` removes both directories.

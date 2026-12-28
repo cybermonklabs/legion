@@ -229,6 +229,7 @@ Name a program that loads the project in the same way:
 - A unit that is kept on an answer that rests on the load stands only where the load holds: each answer is the same, the recorder saw all that the load used, and all of it is still as the load read it, also after a unit wrote it or the engine put an output back.
   Where the load does not hold, standard error says `load: nothing that rests on it is kept: …` with why, your program starts anew, and the engine decides the units once more: each unit that rests on the load runs, after what it needs, and each behind it is decided again.
   The load program does not start again in that run.
+  Before your program starts anew, the engine ends the old process and every process that it started, so that a worker of the old one holds no lock that the new one waits for.
   An answer that says it is not all, a null, a gap, or a load that fails is such a reason.
   Where the load program does not start, no unit that rests on the load is kept in that run.
 - Your program may answer and run units from what it read at its start: it starts anew where that may be another thing now.

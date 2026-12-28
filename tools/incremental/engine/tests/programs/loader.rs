@@ -15,7 +15,10 @@
 //! its run reads it. A unit `write_<unit>` waits a moment and then writes `written` to `params/<unit>.txt`. A unit
 //! `after_<unit>` needs that unit. Where `deep.txt` is there, the known questions of a unit rest on its param, and so on the
 //! load only through another answer. Where `load-command.txt` is there, the load program that it names is the words that it
-//! holds, for a load that ends at once; with no word there is no program to start.
+//! holds, for a load that ends at once; with no word there is no program to start. Where `hold.txt` is there, the plug-in
+//! keeps from its start until its end what a tool with a pool keeps: it takes a lock on `state/hold.lock`, which it waits
+//! for, and hands it to a worker that sleeps, and it makes a temporary directory of its own. Before that it adds a line to
+//! `state/starts.log` with how many entries that directory had, and the worker's process ID to `state/workers.log`.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, Write, stdin, stdout};
@@ -98,6 +101,33 @@ fn touch() {
     std::fs::write("extra.txt", "touched").expect("extra.txt");
 }
 
+/// Waits for the lock that a worker of an older process may still hold, takes it, makes a temporary directory, and gives
+/// the lock to a new worker, which holds it until it is killed.
+fn hold() -> std::process::Child {
+    std::fs::create_dir_all("state").expect("its state");
+    let lock =
+        std::fs::File::options().create(true).truncate(false).write(true).open("state/hold.lock").expect("a lock");
+    lock.lock().expect("the lock");
+    let mine = std::env::temp_dir().join(format!("loader-{}", std::process::id()));
+    let found = std::fs::read_dir(&mine).map_or(0, Iterator::count);
+    std::fs::create_dir_all(&mine).expect("its directory");
+    std::fs::write(mine.join("mine.txt"), std::process::id().to_string()).expect("its directory");
+    let log = |name: &str, line: String| {
+        let file = std::fs::OpenOptions::new().create(true).append(true).open(format!("state/{name}"));
+        writeln!(file.expect("its log"), "{line}").expect("its log");
+    };
+    log("starts.log", format!("{found}"));
+    let worker = std::process::Command::new("sleep")
+        .arg("600")
+        .stdin(std::process::Stdio::from(lock))
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("a worker");
+    log("workers.log", worker.id().to_string());
+    worker
+}
+
 /// The load program: it answers and runs nothing.
 fn load_alone() {
     std::fs::create_dir_all("state").expect("its state");
@@ -134,6 +164,7 @@ fn main() {
     let command = std::fs::read_to_string("load-command.txt").map_or(json!([this, "load"]), named);
     let word = json!({"command": command, "leaves_out": ["state"]});
     hello(arguments.iter().any(|one| one == "--load").then_some(word));
+    let mut worker = Path::new("hold.txt").exists().then(hold);
     let units = load();
     for request in stdin().lock().lines() {
         let request: Value = serde_json::from_str(&request.expect("a line")).expect("a request");
@@ -165,5 +196,9 @@ fn main() {
             say(&json!({"ran": ran}));
         }
         say(&json!({"done": request["run"]["id"]}));
+    }
+    if let Some(worker) = worker.as_mut() {
+        let _ = worker.kill();
+        let _ = worker.wait();
     }
 }

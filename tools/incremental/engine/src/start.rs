@@ -127,7 +127,7 @@ pub trait Started {
     fn whole(&mut self, _parts: &[PathBuf]) -> Option<Seen> {
         None
     }
-    /// Ends it, and where it is watched also all that it started.
+    /// Ends it and all that it started: where it is watched also what left it, else what is still below it.
     fn kill(&mut self);
     /// Waits until it ends. Gives how it failed, or `None` where it did not.
     fn wait(&mut self) -> Result<Option<String>>;
@@ -176,6 +176,9 @@ impl Started for Child {
     }
 
     fn kill(&mut self) {
+        // First all that it started, while each is still below it: a worker that it kept would hold on to what the program
+        // had, as a lock, and a new start of the program would wait for that.
+        kill_below(self.id());
         let _ = Child::kill(self);
         let _ = Child::wait(self);
     }
@@ -183,6 +186,49 @@ impl Started for Child {
     fn wait(&mut self) -> Result<Option<String>> {
         let status = Child::wait(self).on("its end")?;
         Ok((!status.success()).then(|| status.to_string()))
+    }
+}
+
+/// Kills each process below this one. Each is first stopped, so that none starts another one while this looks for them.
+fn kill_below(pid: u32) {
+    let mut all: Vec<u32> = Vec::new();
+    for _ in 0..100 {
+        let new: Vec<u32> = below(pid).into_iter().filter(|one| !all.contains(one)).collect();
+        if new.is_empty() {
+            break;
+        }
+        signal("STOP", &new);
+        all.extend(new);
+    }
+    signal("KILL", &all);
+}
+
+/// The processes below this one now, as `/proc` has them.
+fn below(pid: u32) -> Vec<u32> {
+    let parent_of = |entry: std::fs::DirEntry| -> Option<(u32, u32)> {
+        let child = entry.file_name().to_str()?.parse().ok()?;
+        let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+        // The name of the program stands in brackets and may hold anything; the parent is the second field after it.
+        let parent = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
+        Some((child, parent))
+    };
+    let all: Vec<(u32, u32)> =
+        std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(parent_of).collect();
+    let mut found = vec![pid];
+    let mut at = 0;
+    while let Some(&parent) = found.get(at) {
+        found.extend(all.iter().filter(|(_, of)| *of == parent).map(|(child, _)| *child));
+        at += 1;
+    }
+    found.split_off(1)
+}
+
+/// Sends this signal to these processes, by the program `kill`, as the engine has no unsafe code.
+fn signal(name: &str, pids: &[u32]) {
+    if !pids.is_empty() {
+        let mut kill = Command::new("kill");
+        kill.arg(format!("-{name}")).args(pids.iter().map(u32::to_string));
+        let _ = kill.stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
 }
 
