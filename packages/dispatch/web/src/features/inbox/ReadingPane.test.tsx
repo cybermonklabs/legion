@@ -1613,6 +1613,35 @@ test("an approval whose request names a newer version than its document's last r
   }
 });
 
+test("an approval whose request names a newer version asks for its document no second time where that still answers with the older one", async () => {
+  await warmMarkdownRenderer();
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  const client = neverStale();
+  const { rerender, view } = renderPane({
+    ask: twoDocumentApproval(),
+    client,
+    seed: seedTwoDocuments,
+  });
+  try {
+    await screen.findByRole("region", { name: "Document version 4" });
+    const noMore = new Promise<never>(() => undefined);
+    getArtifact.mockImplementation(() =>
+      getArtifact.mock.calls.length > 20 ? noMore : Promise.resolve(phoneSpec("awaiting"))
+    );
+    for (let draw = 0; draw < 4; draw += 1) {
+      rerender(twoDocumentApproval(undefined, 5));
+      await afterFrameAndTasks();
+    }
+    expect(getArtifact).toHaveBeenCalledTimes(1);
+    await expectApproveHeld(answerAsk, "loading");
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+    answerAsk.mockRestore();
+  }
+});
+
 test("an approval whose compared older version Dispatch then refuses draws the text with no change marked", async () => {
   await warmMarkdownRenderer();
   const baseline = "# Plan\n\nThe plan ships behind a flag today.\n";
