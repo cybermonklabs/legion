@@ -152,8 +152,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/selection"
-          "${BAZEL:-bazel}" query --config=ci 'kind(rule, rdeps(//..., set(//packages/envoy/internal/dispatch/outbox:lane_batch_state_test.go //packages/envoy/internal/dispatch/outbox:role.go //packages/envoy/internal/dispatch/outbox:send_answer.go //packages/envoy/internal/dispatch/outbox:stopped_pass_test.go)))' | sed -E 's/^@@?//' | sort -u > "$RUNNER_TEMP/dependents.txt"
-          sed -E 's/^@@?//' "$RUNNER_TEMP/affected-targets.txt" | sort -u > "$RUNNER_TEMP/selected.txt"
+          "${BAZEL:-bazel}" query --config=ci 'kind(rule, rdeps(//..., set(//packages/envoy/internal/dispatch/outbox:lane_batch_state_test.go //packages/envoy/internal/dispatch/outbox:role.go //packages/envoy/internal/dispatch/outbox:send_answer.go //packages/envoy/internal/dispatch/outbox:stopped_pass_test.go)))' | sed -E 's|^@@?//|//|' | sort -u > "$RUNNER_TEMP/dependents.txt"
+          sed -E 's|^@@?//|//|' "$RUNNER_TEMP/affected-targets.txt" | sort -u > "$RUNNER_TEMP/selected.txt"
           if [[ $(<"$RUNNER_TEMP/selected.txt") == '//...' ]]; then cp "$RUNNER_TEMP/dependents.txt" "$RUNNER_TEMP/selected.txt"; fi
           comm -12 "$RUNNER_TEMP/selected.txt" "$RUNNER_TEMP/dependents.txt" > "$RUNNER_TEMP/affected-targets.txt"
           echo "Kept $(wc -l < "$RUNNER_TEMP/affected-targets.txt") of $(wc -l < "$RUNNER_TEMP/selected.txt") targets."
