@@ -48,6 +48,16 @@ func censusReadArgs(fixture *censusfixturetest.Fixture) []string {
 		"--run-id", "9007199254740993", "--attempt", "2", "--commit", strings.Repeat("a", 40)}
 }
 
+func runCensusCommand(t *testing.T, binary string, args []string, env ...[]string) (map[string]json.RawMessage, string) {
+	t.Helper()
+	command := exec.CommandContext(t.Context(), binary, args...)
+	command.Env = censusProcessEnv(env...)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	require.NoError(t, command.Run(), "stdout %s\nstderr %s", stdout.String(), stderr.String())
+	return censusProcessEnvelope(t, stdout.Bytes()), stderr.String()
+}
+
 func censusProcessEnvelope(t *testing.T, output []byte) map[string]json.RawMessage {
 	t.Helper()
 	decoder := json.NewDecoder(bytes.NewReader(output))
@@ -85,14 +95,9 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 	require.NoError(t, err)
 	defer fixture.Close()
 	args := censusReadArgs(fixture)
-	run := func(t *testing.T, args []string, extra ...[]string) (map[string]json.RawMessage, string) {
+	run := func(t *testing.T, args []string, extra ...string) (map[string]json.RawMessage, string) {
 		t.Helper()
-		command := exec.CommandContext(t.Context(), binary, args...)
-		command.Env = censusProcessEnv(append([][]string{fixture.Env()}, extra...)...)
-		var stdout, stderr bytes.Buffer
-		command.Stdout, command.Stderr = &stdout, &stderr
-		require.NoError(t, command.Run(), "stdout %s\nstderr %s", stdout.String(), stderr.String())
-		return censusProcessEnvelope(t, stdout.Bytes()), stderr.String()
+		return runCensusCommand(t, binary, args, fixture.Env(), extra)
 	}
 	t.Run("reading retains open and guarded closed observations", func(t *testing.T) {
 		now := time.Now().UTC()
@@ -128,7 +133,7 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 			index := slices.Index(args, flag)
 			missing := slices.Delete(slices.Clone(args), index, index+2)
 			before := fixture.Effects()
-			envelope, _ := run(t, missing, []string{"KUBECONFIG=" + fixture.KubeconfigFile, "GOOGLE_APPLICATION_CREDENTIALS=" + fixture.CredentialsFile, "GOOGLE_IMPERSONATE_SERVICE_ACCOUNT=" + fixture.ReaderServiceAccount})
+			envelope, _ := run(t, missing, "KUBECONFIG="+fixture.KubeconfigFile, "GOOGLE_APPLICATION_CREDENTIALS="+fixture.CredentialsFile, "GOOGLE_IMPERSONATE_SERVICE_ACCOUNT="+fixture.ReaderServiceAccount)
 			require.Equal(t, "null", string(envelope["reading"]))
 			var reason struct{ Code string }
 			require.NoError(t, json.Unmarshal(envelope["reason"], &reason))
@@ -177,12 +182,7 @@ func TestCensusCommandAlwaysReportsAReadingOrReason(t *testing.T) {
 			require.NoError(t, err)
 			defer failed.Close()
 			row.configure(failed)
-			command := exec.CommandContext(t.Context(), binary, censusReadArgs(failed)...)
-			command.Env = censusProcessEnv(failed.Env())
-			var stdout, stderr bytes.Buffer
-			command.Stdout, command.Stderr = &stdout, &stderr
-			require.NoError(t, command.Run(), "stdout %s; stderr %s", stdout.String(), stderr.String())
-			envelope := censusProcessEnvelope(t, stdout.Bytes())
+			envelope, _ := runCensusCommand(t, binary, censusReadArgs(failed), failed.Env())
 			require.Equal(t, "null", string(envelope["reading"]))
 			var reason struct{ Code, Message string }
 			require.NoError(t, json.Unmarshal(envelope["reason"], &reason))
@@ -249,15 +249,10 @@ func TestCensusCommandUsesNoCredentialFromItsEnvironment(t *testing.T) {
 					require.NoError(t, os.WriteFile(credentials, body, 0o600))
 				}
 			}
-			command := exec.CommandContext(t.Context(), binary, args...)
-			command.Env = censusProcessEnv(fixture.Env(), []string{
+			envelope, _ := runCensusCommand(t, binary, args, fixture.Env(), []string{
 				"GOOGLE_APPLICATION_CREDENTIALS=" + fixture.CredentialsFile, "GOOGLE_IMPERSONATE_SERVICE_ACCOUNT=" + fixture.ReaderServiceAccount,
 				"GOOGLE_EXTERNAL_ACCOUNT_ALLOW_EXECUTABLES=1", "AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE", "AWS_SECRET_ACCESS_KEY=census-ambient-secret", "AWS_REGION=us-east-1",
 			})
-			var stdout, stderr bytes.Buffer
-			command.Stdout, command.Stderr = &stdout, &stderr
-			require.NoError(t, command.Run(), "stdout %s\nstderr %s", stdout.String(), stderr.String())
-			envelope := censusProcessEnvelope(t, stdout.Bytes())
 			require.Equal(t, "null", string(envelope["reading"]))
 			var reason struct{ Code string }
 			require.NoError(t, json.Unmarshal(envelope["reason"], &reason))
@@ -310,12 +305,7 @@ func TestCensusCommandSendsALoopbackAddressToNoProxy(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(fixture.CredentialsFile, raw, 0o600))
 
-			command := exec.CommandContext(t.Context(), binary, args...)
-			command.Env = censusProcessEnv(fixture.Env(), []string{"HTTP_PROXY=" + proxy.URL, "http_proxy=" + proxy.URL})
-			var stdout, stderr bytes.Buffer
-			command.Stdout, command.Stderr = &stdout, &stderr
-			require.NoError(t, command.Run(), "stdout %s\nstderr %s", stdout.String(), stderr.String())
-			envelope := censusProcessEnvelope(t, stdout.Bytes())
+			envelope, _ := runCensusCommand(t, binary, args, fixture.Env(), []string{"HTTP_PROXY=" + proxy.URL, "http_proxy=" + proxy.URL})
 			mu.Lock()
 			defer mu.Unlock()
 			require.Empty(t, proxied, "the environment's proxy receives nothing meant for a loopback host")
