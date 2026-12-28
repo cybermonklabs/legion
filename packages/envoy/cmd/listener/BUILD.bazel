@@ -1008,6 +1008,7 @@ go_test(
         "served_series_test.go",
         "server_change_drain_test.go",
         "server_change_test.go",
+        "session_access_edge_grant_test.go",
         "session_access_test.go",
         "session_access_transport_test.go",
         "session_consumer_clean_stop_test.go",

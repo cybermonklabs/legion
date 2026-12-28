@@ -53,8 +53,14 @@ func listenerCredentialToken(t *testing.T, rig *privateRig, sessionID, person st
 
 func serveListenerAccess(t *testing.T, uri string, database *dispatchstore.Store, authorize dispatchapi.ListenerRecipientAuthorization) {
 	t.Helper()
+	serveListenerAccessAs(t, uri, "", uri, database, authorize)
+}
+
+// serveListenerAccessAs connects Dispatch with seed. The connection of adminURI sees every subscription of the server.
+func serveListenerAccessAs(t *testing.T, uri, seed, adminURI string, database *dispatchstore.Store, authorize dispatchapi.ListenerRecipientAuthorization) {
+	t.Helper()
 	requests := dispatchstoretest.Request(t, database)
-	service, err := envoybus.ConnectSessionAccess(t.Name(), []string{uri}, testnats.SeedOnly(""))
+	service, err := envoybus.ConnectSessionAccess(t.Name(), []string{uri}, testnats.SeedOnly(seed))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +70,7 @@ func serveListenerAccess(t *testing.T, uri string, database *dispatchstore.Store
 		t.Fatal(err)
 	}
 	t.Cleanup(stop)
-	observer := testnats.Connect(t, uri)
+	observer := testnats.Connect(t, adminURI)
 	t.Cleanup(observer.Close)
 	testwait.Until(t, "Dispatch's session-access subscription to reach the hub", func() ([]string, bool) {
 		subscriptions := testnats.Subscriptions(t, observer, bus.DispatchSessionAccessSubject)
