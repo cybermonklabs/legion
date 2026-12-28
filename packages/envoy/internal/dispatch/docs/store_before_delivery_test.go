@@ -76,6 +76,7 @@ func newStoreHoldRigWith(t *testing.T, shape func(*Deps), serve ...func(*websock
 	service.SetFormGate(formKept)
 	testcleanup.Add(t, func() {
 		switches.Set(safedeletehooks.Settings{})
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
