@@ -44,7 +44,10 @@ async function manifestOf(path: string, expectedSha256?: string): Promise<BlockS
       );
     }
   }
-  const text = bytes.toString("utf8");
+  return validatedManifest(bytes.toString("utf8"), path);
+}
+
+async function validatedManifest(text: string, path: string): Promise<BlockSchema> {
   const manifest: unknown = JSON.parse(text);
   if (!validateManifest) {
     // The Go parity runner uses the numeric rule without installed npm packages.
@@ -147,6 +150,15 @@ function manifestNumbers(manifest: BlockSchema): PageNumbers {
   return { version: manifest.version, creatable: schemaCreatable(manifest) };
 }
 
+export async function servedSchemaNumbers(manifest: Record<string, unknown>): Promise<PageNumbers> {
+  const { version, nodes, marks, types } = manifest;
+  const value = await validatedManifest(
+    JSON.stringify({ version, nodes, marks, types }),
+    "the served block manifest"
+  );
+  return manifestNumbers(value);
+}
+
 export async function readLiveFleet(read: Read): Promise<LiveProcess[]> {
   const rows = await read(
     `select instance, commit, schema_version, schema_creatable
@@ -185,7 +197,11 @@ export async function readLiveFleet(read: Read): Promise<LiveProcess[]> {
   });
 }
 
-export function admits(page: PageNumbers, live: readonly LiveProcess[]): boolean {
+export function admits(
+  page: PageNumbers,
+  live: readonly Pick<LiveProcess, "schema_version" | "schema_creatable">[],
+  documentSince = 1
+): boolean {
   let minVersion = Infinity;
   let maxCreatable = 0;
   for (const row of live) {
@@ -195,7 +211,7 @@ export function admits(page: PageNumbers, live: readonly LiveProcess[]): boolean
   return (
     page.creatable >= 1 &&
     page.creatable <= Math.min(minVersion, maxCreatable) &&
-    page.version >= maxCreatable
+    page.version >= Math.max(maxCreatable, documentSince)
   );
 }
 

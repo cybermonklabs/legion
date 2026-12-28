@@ -14,6 +14,7 @@ import {
   record,
   releaseCommitPattern,
   type Scenario,
+  verifyDeploymentReleaseInputs,
 } from "./production-read-evidence";
 import { type ProductionRoute, productionRouteIn } from "./production-route";
 
@@ -233,7 +234,8 @@ async function testCredential(origin: string, projectKeys: string[], login: stri
 export async function prepareSafeDeleteRun(
   env: NodeJS.ProcessEnv,
   runId: string,
-  directory: string
+  directory: string,
+  checkout = process.cwd()
 ): Promise<Preflight> {
   const take = (name: string, pattern: RegExp): string => {
     const value = env[name];
@@ -298,10 +300,7 @@ export async function prepareSafeDeleteRun(
       tag: take(`DISPATCH_CHECK_${label}_TAG`, /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u),
       digest: take(`DISPATCH_CHECK_${label}_DIGEST`, /^sha256:[0-9a-f]{64}$/u),
     });
-    const releases = {
-      s1: release("S1"),
-      s2: { ...release("S2"), commit: take("DISPATCH_CHECK_S2_COMMIT", releaseCommitPattern) },
-    };
+    const s2 = { ...release("S2"), commit: take("DISPATCH_CHECK_S2_COMMIT", releaseCommitPattern) };
     const route = staging ? undefined : await productionRouteIn(env);
     if (route !== undefined && origin !== route.origin) {
       throw new ScenarioSetupError("DISPATCH_URL must match the approved production route");
@@ -309,13 +308,33 @@ export async function prepareSafeDeleteRun(
     const kubernetes =
       route === undefined ? { context: "none", skipped: true } : readKubernetes(env, route.kube);
     const health = await checkHealth(origin, project, mode);
+    const releases = {
+      s1: release("S1"),
+      s2,
+      ...(mode === "deployment"
+        ? {
+            s2: {
+              ...s2,
+              mergeCommit: take("DISPATCH_CHECK_S2_MERGE_COMMIT", releaseCommitPattern),
+            },
+            served:
+              health.commit === s2.commit
+                ? { commit: s2.commit, digest: s2.digest }
+                : {
+                    commit: take("DISPATCH_CHECK_SERVED_COMMIT", releaseCommitPattern),
+                    digest: take("DISPATCH_CHECK_SERVED_DIGEST", /^sha256:[0-9a-f]{64}$/u),
+                  },
+          }
+        : {}),
+    };
     deployment = {
       health,
       releases,
       kubernetes,
       ...(testHarness ? { testHarness: true } : {}),
     };
-    deploymentEvidence(deployment, project, mode);
+    deploymentEvidence(deployment, project, mode, checkout);
+    if (mode === "deployment") verifyDeploymentReleaseInputs(deployment, env, checkout);
   }
   const prepared: Omit<Preflight, "context" | "revoke"> = {
     mode,

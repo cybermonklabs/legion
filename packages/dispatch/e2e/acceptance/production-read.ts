@@ -16,15 +16,23 @@ import {
   privateDirectory,
   putJson,
   type Receipt,
+  type RegistryEvidence,
+  type RegistryPhase,
+  type RegistryRead,
+  type RegistryRequest,
   type Request,
   readOrigin,
   readPrivateFile,
   readReceipt,
   record,
+  registryEvidenceFresh,
+  registryPhase,
+  registryRead,
+  registryRequest,
+  registrySql,
   requestFor,
   requestIn,
   requireEvidence,
-  type Scenario,
   scenarioIn,
   schema,
   sqlFor,
@@ -49,6 +57,7 @@ interface Captured {
   receipt: Receipt;
   raw: Buffer;
   artifactSha256: string | null;
+  artifactBody?: Buffer;
 }
 interface Coordination {
   env: NodeJS.ProcessEnv;
@@ -56,10 +65,10 @@ interface Coordination {
   route: ProductionRoute;
 }
 
-async function coordination(scenario: Scenario, issue: string): Promise<Coordination> {
+async function coordination(origin: string, issue: string): Promise<Coordination> {
   const route = await productionRouteIn(process.env);
   requireEvidence(
-    scenario.origin === route.origin,
+    origin === route.origin,
     "the recorded origin does not match the approved production route"
   );
   const env: NodeJS.ProcessEnv = { ...process.env, DISPATCH_URL: route.origin };
@@ -67,6 +76,7 @@ async function coordination(scenario: Scenario, issue: string): Promise<Coordina
     "DISPATCH_CHECK_BEARER",
     "DISPATCH_TOKEN",
     "DISPATCH_TOKEN_FILE",
+    "DISPATCH_CHECK_REGISTRY_DATABASE_URL",
     "DATABASE_URL",
   ]) {
     delete env[name];
@@ -147,7 +157,7 @@ function dispatch(config: Coordination, args: string[], deadline: number) {
 async function send(
   config: Coordination,
   directory: string,
-  request: Request,
+  request: Request | RegistryRequest,
   attempt: number,
   controller: string,
   deadline = Infinity
@@ -161,7 +171,14 @@ async function send(
     controller: { podAccount },
     database,
   } = config.route;
-  const body = `${config.issue}: in the approved controller pod running as ${podAccount}, read the stored safe-delete test documents from the production Dispatch database serving ${request.readOrigin}. Never substitute another database, login or credential.
+  const registry = "phase" in request;
+  const subject = registry
+    ? `the live server registry for ${request.phase}`
+    : "the stored safe-delete test documents";
+  const query = registry
+    ? "the fixed SELECT of live server_processes rows"
+    : "the before bound, the unchanged export SELECT, and the after bound";
+  const body = `${config.issue}: in the approved controller pod running as ${podAccount}, read ${subject} from the production Dispatch database serving ${request.readOrigin}. Never substitute another database, login or credential.
 
 The query is ${requestRef} (${requestName}, slug ${requestSlug}), stored on ${origin}. Extract the exact SQL file bytes from version 1 into a private file and set read_sql to its absolute path. Use the Bash wrapper in agent-infra legion/references/reads.md, “Dispatch's database”. Run this guard at the top of the wrapper, before the guide's credential setup:
 
@@ -169,7 +186,7 @@ The query is ${requestRef} (${requestName}, slug ${requestSlug}), stored on ${or
 ${controllerConnectionGuard(database)}
 \`\`\`
 
-Keep the guide's password-file credential setup and cleanup for ${database.login}. Replace its final psql invocation and query here-document with the block below. It checks the whole SQL file's SHA-256 and runs that file once in a read-only psql invocation: the before bound, the unchanged export SELECT, and the after bound. Save all three results as one stdout file; never reconstruct the bounds or reuse another invocation's results.
+Keep the guide's password-file credential setup and cleanup for ${database.login}. Replace its final psql invocation and query here-document with the block below. It checks the whole SQL file's SHA-256 and runs that file once in a read-only psql invocation: ${query}. Save its complete stdout. ${registry ? "" : "Never reconstruct the bounds or reuse another invocation's results."}
 
 \`\`\`bash
 ${controllerReadRecipe(request.sqlSha256)}
@@ -179,8 +196,10 @@ Upload ${outputName} as a new file on ${config.issue} on ${origin} using dispatc
 
 ${JSON.stringify({ schema, runId: request.runId, readOrigin: request.readOrigin, requestRef, outputRef, sqlSha256: request.sqlSha256 }, null, 2)}
 
-Add psqlStatus from psql_status. Use the complete $d/stdout for stdoutBytes (wc -c), stdoutSha256 (sha256sum), and stdoutBase64 (base64 -w0 into a separate file). Use jq --rawfile to load the base64 file, not a command-line argument. The decoder uses the same stdout parser as the test stack and reads all three results itself. Set retry to null unless a nonzero psql exit explicitly names the connection limit (connection_limit) or statement timeout (statement_timeout) in $d/stderr. Upload before the wrapper removes its private directory. Never attach credentials or stderr. The output reference must be ${outputRef}.`;
-  const path = join(directory, `controller-request-${attempt}.txt`);
+Add psqlStatus from psql_status. Use the complete $d/stdout for stdoutBytes (wc -c), stdoutSha256 (sha256sum), and stdoutBase64 (base64 -w0 into a separate file). Use jq --rawfile to load the base64 file, not a command-line argument. ${registry ? "Set retry to null." : "The decoder uses the same stdout parser as the test stack and reads all three results itself. Set retry to null unless a nonzero psql exit explicitly names the connection limit (connection_limit) or statement timeout (statement_timeout) in $d/stderr."} Upload before the wrapper removes its private directory. Never attach credentials or stderr. The output reference must be ${outputRef}.`;
+  const message =
+    "phase" in request ? `controller-${request.phase}.txt` : `controller-request-${attempt}.txt`;
+  const path = join(directory, message);
   const held = await readPrivateFile(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
     return undefined;
@@ -205,7 +224,7 @@ Add psqlStatus from psql_status. Use the complete $d/stdout for stdoutBytes (wc 
 async function publishSql(
   config: Coordination,
   directory: string,
-  request: Request,
+  request: Request | RegistryRequest,
   sql: string | Buffer,
   attempt: number,
   deadline = Infinity
@@ -239,7 +258,7 @@ async function publishSql(
   );
 }
 
-async function readLocal(request: Request, sql: Buffer): Promise<Captured> {
+async function readLocal(request: Request | RegistryRequest, sql: Buffer): Promise<Captured> {
   const url = process.env.DISPATCH_CHECK_DATABASE_URL ?? "";
   const parsed = /^postgres(?:ql)?:\/\/[^/?#]*\/[a-zA-Z0-9_]+(?:\?([^#]*))?$/u.exec(url);
   requireEvidence(parsed, "a local PostgreSQL URL with a database name is required");
@@ -273,6 +292,7 @@ async function readLocal(request: Request, sql: Buffer): Promise<Captured> {
         ![
           "DATABASE_URL",
           "DISPATCH_CHECK_DATABASE_URL",
+          "DISPATCH_CHECK_REGISTRY_DATABASE_URL",
           "DISPATCH_CHECK_BEARER",
           "DISPATCH_TOKEN",
           "DISPATCH_TOKEN_FILE",
@@ -315,7 +335,7 @@ async function readLocal(request: Request, sql: Buffer): Promise<Captured> {
 
 function remoteOutput(
   config: Coordination,
-  request: Request,
+  request: Request | RegistryRequest,
   attempt: number,
   deadline: number
 ): Captured | undefined {
@@ -380,7 +400,7 @@ function remoteOutput(
       digest(raw) === receipt.stdoutSha256,
     "the controller's stdout is truncated or does not match its digest"
   );
-  return { receipt, raw, artifactSha256: hash };
+  return { receipt, raw, artifactSha256: hash, artifactBody: body };
 }
 
 interface ReadAttempt {
@@ -715,9 +735,101 @@ async function collectBeforeResend(
   return true;
 }
 
+export async function readRegistryForPhase(
+  runId: string,
+  phase: RegistryPhase,
+  served: RegistryRead["served"]
+): Promise<RegistryEvidence> {
+  const mode = process.env.DISPATCH_CHECK_MODE ?? "deployment";
+  requireEvidence(
+    (mode === "test" || mode === "deployment") &&
+      process.env.DISPATCH_CHECK_KUBE_CONTEXT !== "none",
+    "registry reads require the test stack or approved deployment mode"
+  );
+  requireEvidence(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(runId) &&
+      registryPhase(phase),
+    "the registry query needs a run ID and a known pre-socket phase"
+  );
+  requireEvidence(
+    Number.isSafeInteger(served.version) &&
+      Number.isSafeInteger(served.creatable) &&
+      served.creatable >= 1 &&
+      served.creatable <= served.version,
+    "the served manifest pair is invalid"
+  );
+  const issue = mode === "test" ? null : productionReadIssue;
+  const origin = readOrigin(process.env.DISPATCH_URL, mode);
+  const directory = await privateDirectory();
+  const sql = Buffer.from(registrySql);
+  const request = registryRequest(runId, origin, issue, phase);
+  let captured: Captured | undefined;
+  let requestedAt: number;
+  if (issue === null) {
+    requestedAt = Date.now();
+    captured = await readLocal(request, sql);
+  } else {
+    requireEvidence(
+      process.env.DISPATCH_CHECK_READ_ISSUE === undefined ||
+        process.env.DISPATCH_CHECK_READ_ISSUE === issue,
+      `the production reader publishes only to ${productionReadIssue}`
+    );
+    const deadline = performance.now() + 60_000;
+    const config = await coordination(origin, issue);
+    const controller = await controllerFor(config, deadline);
+    await publishSql(config, directory, request, sql, 1, deadline);
+    requestedAt = Date.now();
+    await send(config, directory, request, 1, controller, deadline);
+    while (remaining(deadline) > 0) {
+      captured = remoteOutput(config, request, 1, deadline);
+      if (captured !== undefined) break;
+      await Bun.sleep(Math.min(1_000, remaining(deadline)));
+    }
+  }
+  const capturedAt = Date.now();
+  requireEvidence(captured, `the registry read returned no receipt for ${phase}`);
+  requireEvidence(
+    captured.receipt.psqlStatus === 0,
+    `the registry read failed for ${phase} (psql exit ${captured.receipt.psqlStatus})`
+  );
+  requireEvidence(
+    registryEvidenceFresh({ requestedAt, capturedAt }),
+    `the ${phase} registry evidence is too old or has invalid timing`
+  );
+  const snapshot = registryRead(phase, served, captured.raw);
+  const { outputSlug } = namesFor(request, 1);
+  const evidence = {
+    requestedAt,
+    capturedAt,
+    snapshot,
+    receipt: captured.receipt,
+    stdoutBase64: captured.raw.toString("base64"),
+    artifactSha256: captured.artifactSha256,
+    artifactBase64: captured.artifactBody?.toString("base64") ?? null,
+  };
+  await putJson(join(directory, `${outputSlug}.json`), evidence);
+  return evidence;
+}
+
 async function main() {
   const deadline = performance.now() + waitMs;
   const [command, ...argv] = process.argv.slice(2);
+  if (command === "registry") {
+    const [runId, phase, version, creatable, extra] = argv;
+    requireEvidence(
+      runId !== undefined && registryPhase(phase) && extra === undefined,
+      "use production-read.ts registry <run-id> <surface-step> <version> <creatable>"
+    );
+    console.log(
+      JSON.stringify(
+        await readRegistryForPhase(runId, phase, {
+          version: Number(version),
+          creatable: Number(creatable),
+        })
+      )
+    );
+    return;
+  }
   const resend = command === "request" && argv[0] === "--resend";
   const [arg, extra] = resend ? argv.slice(1) : argv;
   requireEvidence(
@@ -748,7 +860,7 @@ async function main() {
       scenario.origin === readOrigin(process.env.DISPATCH_URL, scenario.mode),
     "the recorded scenario mode or origin differs from the read environment"
   );
-  const config = issue === undefined ? undefined : await coordination(scenario, issue);
+  const config = issue === undefined ? undefined : await coordination(scenario.origin, issue);
   if (command === "request" && !resend) {
     const controller = config === undefined ? undefined : await controllerFor(config);
     const request = requestFor(scenario, scenarioSha256, config?.issue ?? null);
@@ -851,11 +963,13 @@ async function main() {
   }
 }
 
-try {
-  await main();
-} catch (error) {
-  console.error(
-    `UNKNOWN: ${error instanceof UnknownEvidence ? error.message : "the read request or evidence could not be read or saved"}`
-  );
-  process.exitCode = 3;
+if (import.meta.main) {
+  try {
+    await main();
+  } catch (error) {
+    console.error(
+      `UNKNOWN: ${error instanceof UnknownEvidence ? error.message : "the read request or evidence could not be read or saved"}`
+    );
+    process.exitCode = 3;
+  }
 }

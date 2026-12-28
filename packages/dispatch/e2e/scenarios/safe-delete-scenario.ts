@@ -5,11 +5,21 @@ import { runDispatchCli } from "@legion/envoy-client/dispatch-cli";
 import { FRAGMENT_NAME } from "@legion/proof-editor/roots";
 import { Y } from "@legion/proof-editor/sync-wire";
 import { type Browser, expect, type Page } from "@playwright/test";
-import { isUpdateVersion } from "../acceptance/production-read-evidence";
+import { readRegistryForPhase } from "../acceptance/production-read";
+import {
+  isUpdateVersion,
+  type RegistryEvidence,
+  type RegistryPhase,
+  record,
+  registryEvidenceFresh,
+  type ScenarioDocument,
+  UnknownEvidence,
+} from "../acceptance/production-read-evidence";
 import { openBearerContext } from "../bearer-browser";
 import { documentFrame } from "../document-frames";
 import { connectedDot, documentEditor } from "../editor";
 import { keptEditsPanel, storedRows } from "../kept-edits";
+import { admits, servedSchemaNumbers } from "../schema-admission";
 import {
   type RawSocketEvidence,
   rawDocumentSocket,
@@ -17,6 +27,7 @@ import {
   updateReceiptsHeader,
   versionReceipt,
 } from "../tools/raw-document-socket";
+import { authenticationOutcome, watchDocumentSockets } from "../witness/doc-wire";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const limit = 15_000;
@@ -66,6 +77,7 @@ type DocumentEvidence = {
   checks: Check[];
   rawSocket: RawSocketEvidence;
   bReplay: RawSocketEvidence;
+  registry?: ScenarioDocument["registry"];
   writeReceipts: string[];
   storage: "PENDING";
 };
@@ -349,17 +361,73 @@ async function typeMarker(page: Page, marker: string): Promise<void> {
   await page.keyboard.insertText(marker);
 }
 
-async function openEditor(page: Page, address: string, marker: string): Promise<void> {
+async function openEditor(
+  page: Page,
+  address: string,
+  marker: string,
+  id: string,
+  evidence?: RegistryEvidence
+): Promise<void> {
+  const assertFreshRegistry = (observedAt: number) => {
+    if (evidence !== undefined && !registryEvidenceFresh(evidence, observedAt)) {
+      throw new ScenarioSetupError(
+        `UNKNOWN: ${evidence.snapshot.phase}: registry evidence is too old or has invalid timing`
+      );
+    }
+  };
+  assertFreshRegistry(Date.now());
+  const sockets = evidence === undefined ? [] : watchDocumentSockets(page, id);
+  const snapshot = evidence?.snapshot;
+  const scope =
+    snapshot === undefined
+      ? undefined
+      : admits(snapshot.served, snapshot.live, 1)
+        ? "read-write"
+        : "readonly";
   await page.goto(address, { waitUntil: "domcontentloaded" });
+  if (evidence !== undefined && snapshot !== undefined) {
+    await waitFor(
+      async () => authenticationOutcome(sockets[0], id),
+      (observed) => observed !== undefined
+    );
+    const observedAt = Date.now();
+    assertFreshRegistry(observedAt);
+    const socket = sockets[0];
+    const observed = authenticationOutcome(socket, id);
+    if (
+      socket?.url.searchParams.get("schema_version") !== String(snapshot.served.version) ||
+      socket?.url.searchParams.get("schema_creatable") !== String(snapshot.served.creatable) ||
+      observed?.kind !== "authenticated" ||
+      observed.scope !== scope
+    ) {
+      throw new ScenarioSetupError(
+        `${snapshot.phase}: ${id}'s socket expected ${scope} at ${snapshot.served.version}/${snapshot.served.creatable}, observed ${JSON.stringify(observed ?? null)}`
+      );
+    }
+    evidence.socket = {
+      artifactId: id,
+      version: Number(socket.url.searchParams.get("schema_version")),
+      creatable: Number(socket.url.searchParams.get("schema_creatable")),
+      observedAt,
+      documentSince: 1,
+      scope: observed.scope,
+    };
+  }
   await expect(documentEditor(page)).toContainText(marker);
   await expect(connectedDot(page)).toHaveText("connected");
   await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
 }
 
-async function openStartingPage(page: Page, address: string, label: string): Promise<void> {
-  const ready = await drive(() => openEditor(page, address, seed).then(() => true));
-  if (ready !== true || (await page.context().cookies()).length !== 0) {
-    throw new ScenarioSetupError(`${label} was not a writable cookie-free document page`);
+async function openStartingPage(
+  page: Page,
+  address: string,
+  label: string,
+  id: string,
+  evidence: RegistryEvidence | undefined
+): Promise<void> {
+  await openEditor(page, address, seed, id, evidence);
+  if ((await page.context().cookies()).length !== 0) {
+    throw new ScenarioSetupError(`${label} was not a cookie-free document page`);
   }
 }
 
@@ -474,6 +542,30 @@ async function clickWrite(
   return { status: response?.status() ?? 0, code: responseCode(body) };
 }
 
+async function servedPair(site: SafeDeleteScenarioContext) {
+  const manifest = await api<unknown>(site, "/api/v1/schema/blocks");
+  if (manifest.status !== 200 || !record(manifest.body)) {
+    throw new ScenarioSetupError(
+      `UNKNOWN: the served block manifest answered ${answerLine(manifest)}`
+    );
+  }
+  try {
+    return await servedSchemaNumbers(manifest.body);
+  } catch {
+    throw new ScenarioSetupError("UNKNOWN: the served block manifest is invalid");
+  }
+}
+
+async function readRegistry(site: SafeDeleteScenarioContext, phase: RegistryPhase) {
+  const pair = await servedPair(site);
+  try {
+    return await readRegistryForPhase(site.runId, phase, pair);
+  } catch (error) {
+    const reason = error instanceof UnknownEvidence ? error.message : "the registry read failed";
+    throw new ScenarioSetupError(`UNKNOWN: ${phase}: ${reason}`);
+  }
+}
+
 async function runSurface(
   browser: Browser,
   site: SafeDeleteScenarioContext,
@@ -535,7 +627,8 @@ async function runSurface(
       const opened = trackWrites(first, artifactId);
       const secondOpened = trackWrites(second, artifactId);
       const isolation = await isolateSecondPage(second, site.origin, artifactId);
-      await openStartingPage(first, address, `${path}: first page`);
+      const step1 = staging ? undefined : await readRegistry(site, `${path}-step-1`);
+      await openStartingPage(first, address, `${path}: first page`, artifactId, step1);
 
       const aTyped = await drive(() => typeMarker(first, texts.A).then(() => true));
       const beforeDelete = await waitFor(
@@ -551,7 +644,8 @@ async function runSurface(
         `matching durable receipt: ${aReceipt}; ${answerLine(beforeDelete)}; ${markerLine(beforeDelete.body?.markdown, texts)}`
       );
 
-      await openStartingPage(second, address, `${path}: second page`);
+      const step1Second = staging ? undefined : await readRegistry(site, `${path}-step-1-second`);
+      await openStartingPage(second, address, `${path}: second page`, artifactId, step1Second);
       const initialSocket = secondOpened.addresses.find(
         (url) =>
           url.searchParams.get("delete_count") === "0" &&
@@ -688,19 +782,21 @@ async function runSurface(
       );
 
       const afterReceipts: string[] = [];
-      const cReceipt = await drive(async () => {
-        const after = await writer.newPage();
-        try {
-          const written = trackWrites(after, artifactId);
-          await openEditor(after, address, seed);
+      const after = await writer.newPage();
+      let step3: RegistryEvidence | undefined;
+      let cReceipt: boolean | undefined;
+      try {
+        const written = trackWrites(after, artifactId);
+        step3 = staging ? undefined : await readRegistry(site, `${path}-step-3`);
+        await openEditor(after, address, seed, artifactId, step3);
+        cReceipt = await drive(async () => {
           await typeMarker(after, texts.C);
-          const received = await waitFor(async () => written.receipt(texts.C), Boolean);
-          afterReceipts.push(...written.writeReceipts);
-          return received;
-        } finally {
-          await after.close();
-        }
-      });
+          return waitFor(async () => written.receipt(texts.C), Boolean);
+        });
+        afterReceipts.push(...written.writeReceipts);
+      } finally {
+        await after.close();
+      }
       mark(
         "C stored after restore",
         cReceipt === true,
@@ -751,8 +847,9 @@ async function runSurface(
         `${answerLine(bReplay)}; scope ${bReplay.scope ?? "none"}; sent ${bReplay.sent}; close ${bReplay.closeCode ?? "none"}; receipt ${bReplay.receipt ?? "none"}`
       );
       const earlier = rawEndpoint(site.origin, artifactId);
-      earlier.searchParams.set("schema_version", "22");
-      earlier.searchParams.set("schema_creatable", "18");
+      const pair = await servedPair(site);
+      earlier.searchParams.set("schema_version", String(pair.version));
+      earlier.searchParams.set("schema_creatable", String(pair.creatable));
       const rawSocket =
         (await drive(() =>
           rawDocumentSocket(site.origin, site.bearer, earlier, artifactId, earlierUpdate(texts.D))
@@ -826,6 +923,9 @@ async function runSurface(
         checks,
         rawSocket,
         bReplay,
+        ...(step1 === undefined || step1Second === undefined || step3 === undefined
+          ? {}
+          : { registry: [step1, step1Second, step3] }),
         writeReceipts,
         storage: "PENDING",
       };

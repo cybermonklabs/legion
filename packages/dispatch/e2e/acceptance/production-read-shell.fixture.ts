@@ -3,6 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Scenario } from "./production-read-evidence";
+import { fixtureRegistryEvidence } from "./production-registry.fixture";
 import { fixtureRoute, fixtureRouteBytes } from "./production-route.fixture";
 
 const { origin: production, controller } = fixtureRoute;
@@ -37,6 +39,32 @@ const doc = (path: "page" | "cli", artifactId: string, issueKey: string) => ({
   ].map((name) => ({ name, passed: true, observed: "fixture" })),
   rawSocket: { status: 409, sent: false, code: "EARLIER_PAGE_REFUSED" },
   writeReceipts: ["1", "2"],
+  registry: [
+    fixtureRegistryEvidence(
+      runId,
+      production,
+      "SDCHECK-3",
+      `${path}-step-1`,
+      undefined,
+      artifactId
+    ),
+    fixtureRegistryEvidence(
+      runId,
+      production,
+      "SDCHECK-3",
+      `${path}-step-1-second`,
+      undefined,
+      artifactId
+    ),
+    fixtureRegistryEvidence(
+      runId,
+      production,
+      "SDCHECK-3",
+      `${path}-step-3`,
+      undefined,
+      artifactId
+    ),
+  ],
 });
 const commit = "2".repeat(40);
 const image = `sha256:${"2".repeat(64)}`;
@@ -57,7 +85,8 @@ export const scenario = JSON.stringify({
     },
     releases: {
       s1: { tag: "s1", digest: `sha256:${"1".repeat(64)}` },
-      s2: { tag: "s2", digest: image, commit },
+      s2: { tag: "s2", digest: image, commit, mergeCommit: commit },
+      served: { commit, digest: image },
     },
     kubernetes: {
       context: "fixture",
@@ -70,6 +99,42 @@ export const scenario = JSON.stringify({
     doc("cli", "b0000000-0000-4000-8000-000000000002", "SDCHECK-2"),
   ],
 });
+
+export function scenarioAt(origin: string, mode: "test" | "deployment") {
+  const held: Scenario = JSON.parse(scenario);
+  held.origin = origin;
+  held.mode = mode;
+  const issue = mode === "test" ? null : "SDCHECK-3";
+  for (const document of held.documents) {
+    document.registry = [
+      fixtureRegistryEvidence(
+        runId,
+        origin,
+        issue,
+        `${document.path}-step-1`,
+        undefined,
+        document.artifactId
+      ),
+      fixtureRegistryEvidence(
+        runId,
+        origin,
+        issue,
+        `${document.path}-step-1-second`,
+        undefined,
+        document.artifactId
+      ),
+      fixtureRegistryEvidence(
+        runId,
+        origin,
+        issue,
+        `${document.path}-step-3`,
+        undefined,
+        document.artifactId
+      ),
+    ];
+  }
+  return JSON.stringify(held);
+}
 const src = (name: string) => fileURLToPath(new URL(name, import.meta.url));
 
 export type Env = Record<string, string | undefined>;

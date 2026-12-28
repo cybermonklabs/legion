@@ -18,6 +18,7 @@ import {
   fixture,
   runId,
   scenario,
+  scenarioAt,
   sentSessions,
   slug,
 } from "./production-read-shell.fixture";
@@ -329,7 +330,7 @@ test("command 2 refuses a recorded origin that matches the operator URL but not 
   const f = fixture();
   try {
     const origin = "https://different.example";
-    f.put("scenario.json", JSON.stringify({ ...JSON.parse(scenario), origin }));
+    f.put("scenario.json", scenarioAt(origin, "deployment"));
     const refused = await f.run("request", [], { DISPATCH_URL: origin });
     expect(refused.status, refused.stderr).toBe(3);
     expect(refused.stderr).toContain("origin does not match the approved production route");
@@ -393,7 +394,7 @@ test("reader bypasses the production profile in test and staging modes", async (
     expect(staged.status, staged.stderr).toBe(3);
     expect(staged.stderr).toContain("selects staging; no database read is allowed");
     const origin = "http://127.0.0.1:12345";
-    f.put("scenario.json", JSON.stringify({ ...JSON.parse(scenario), mode: "test", origin }));
+    f.put("scenario.json", scenarioAt(origin, "test"));
     const local = await f.run("request", [], {
       ...overrides,
       DISPATCH_CHECK_MODE: "test",
@@ -422,7 +423,7 @@ test("a fresh test-stack read cannot replace a saved result", async () => {
       DISPATCH_URL: origin,
       DISPATCH_CHECK_DATABASE_URL: "postgres://127.0.0.1:5432/fixture",
     };
-    f.put("scenario.json", JSON.stringify({ ...JSON.parse(scenario), mode: "test", origin }));
+    f.put("scenario.json", scenarioAt(origin, "test"));
     const output = "original test-stack stdout\n";
     writeFileSync(
       join(f.directory, "psql"),

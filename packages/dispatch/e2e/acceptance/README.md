@@ -25,11 +25,16 @@ Set `DISPATCH_SESSION_ID` to the calling agent's session.
 Use the credential broker to pass a short-lived personal bearer with `person` to the first command as `DISPATCH_CHECK_BEARER`.
 Revoke the bearer when the check ends.
 The first command records the releases named by `DISPATCH_CHECK_S1_TAG`, `DISPATCH_CHECK_S1_DIGEST`, `DISPATCH_CHECK_S2_TAG`, and `DISPATCH_CHECK_S2_DIGEST`.
-Set `DISPATCH_CHECK_S2_COMMIT` to the full commit from the same release record as `DISPATCH_CHECK_S2_DIGEST`, not to a commit read from `/healthz`.
-The run stops unless the reported server and fleet commits, each pod's reported commit, and each ready pod's image digest match that release.
+Set `DISPATCH_CHECK_S2_COMMIT` to the full commit from the same release record as `DISPATCH_CHECK_S2_DIGEST`.
+For production, set `DISPATCH_CHECK_S2_MERGE_COMMIT` to the full merge commit on `main`. If production serves a later release, set `DISPATCH_CHECK_SERVED_COMMIT` and `DISPATCH_CHECK_SERVED_DIGEST` from that release's record.
+The first command checks that the commit in `/healthz` contains the S2 merge. The server and fleet commits, every pod's commit, and every ready pod's image digest must match the selected release.
+Commands 1 and 4 use `gh` to verify the merge commit against the merged pull request. Keep the same release inputs for both commands. [S2 pull request](https://github.com/cybermonklabs/legion/pull/14311)
 For production, download the [version 1 route profile](dispatch://INFRA-9179/artifact/i8-production-route-json@v1) for the [approved I8 route](dispatch://INFRA-9179/artifact/plan-md@v98#b-i8-production-read). Preserve its bytes, set its permissions to 600, and set `DISPATCH_CHECK_PRODUCTION_ROUTE_FILE` to its absolute path. Commands 1 through 3 verify its SHA-256 before using the route. `DISPATCH_URL` must match the profile.
-Run command 1 from the host named in the profile. It checks the authenticated Kubernetes user with `kubectl auth whoami` before reading pods. Command 2 asks the current Envoy holder of the profile's controller role to read with the PostgreSQL login in the profile. Neither command accepts per-field route overrides.
-Production publishes the request and reads its reply only on [INFRA-9179](dispatch://INFRA-9179). Leave `DISPATCH_CHECK_READ_ISSUE` unset or set it to `INFRA-9179`; another issue is refused before any publication or lookup. Commands 2 and 3 use the operator's Dispatch and Envoy credentials, not the check bearer.
+Run command 1 from the host named in the profile. It checks the authenticated Kubernetes user with `kubectl auth whoami` before reading pods.
+Before the document sockets in steps 1 and 3, command 1 asks the current Envoy holder of the profile's controller role to read the live server registry with the PostgreSQL login in the profile.
+The read must return a live row, and every live row must match the schema pair the server serves. A missing, denied or inconsistent read gives `UNKNOWN`.
+Command 2 uses the same controller route for the stored document updates.
+Production publishes each request and reads its reply only on [INFRA-9179](dispatch://INFRA-9179). Leave `DISPATCH_CHECK_READ_ISSUE` unset or set it to `INFRA-9179`. Controller requests use the operator's Dispatch and Envoy credentials.
 
 From `packages/dispatch`, run the following four commands in order:
 

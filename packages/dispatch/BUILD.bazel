@@ -309,36 +309,74 @@ bun_test(
         "e2e/acceptance/production-read.ts",
         "e2e/acceptance/production-read-evidence.ts",
         "e2e/acceptance/production-read-fence.ts",
+        "e2e/acceptance/production-registry.fixture.ts",
+        "e2e/acceptance/production-route.fixture.ts",
         "e2e/pg-url.ts",
         ":e2e_data",
         ":e2e_shared_inputs",
         "//packages/proof-editor:srcs",
     ],
     script = "test:harness",
+    tools = ["git"],
 )
 
+_PRODUCTION_READ_WAIT_CASE = "(collect a |require a full wait)"
+
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = ["e2e/acceptance/production-read-commands.test.ts"],
+        bun_args = [
+            "--concurrent",
+            "--max-concurrency=4",
+            "--test-name-pattern",
+            shell.quote(pattern.replace("$", "$$")),
+            "e2e/acceptance/production-read-commands.test.ts",
+        ],
+        data = [
+            "e2e/acceptance/production-read.ts",
+            "e2e/acceptance/production-read-clock.fixture.ts",
+            "e2e/acceptance/production-read-dispatch.fixture.ts",
+            "e2e/acceptance/production-read-evidence.ts",
+            "e2e/acceptance/production-read-fence.ts",
+            "e2e/acceptance/production-read-issue.ts",
+            "e2e/acceptance/production-read-request.sh",
+            "e2e/acceptance/production-read-shell.fixture.ts",
+            "e2e/acceptance/production-read-wait.sh",
+            "e2e/acceptance/production-registry.fixture.ts",
+            "e2e/acceptance/production-route.fixture.ts",
+            "e2e/acceptance/production-route.ts",
+            "e2e/acceptance/production-route-pin.ts",
+            "e2e/pg-url.ts",
+            ":e2e_data",
+        ],
+        script = "test:harness",
+    )
+    for name, pattern in [
+        ("production_read_commands_test", "^(?!reader protocol:)"),
+        (
+            "production_read_protocol_test",
+            "^reader protocol: (?!" + _PRODUCTION_READ_WAIT_CASE + ")",
+        ),
+        (
+            "production_read_wait_test",
+            "^reader protocol: " + _PRODUCTION_READ_WAIT_CASE,
+        ),
+    ]
+]
+
 bun_test(
-    name = "production_read_commands_test",
+    name = "production_registry_test",
     size = "small",
-    srcs = ["e2e/acceptance/production-read-commands.test.ts"],
-    bun_args = ["e2e/acceptance/production-read-commands.test.ts"],
+    srcs = ["e2e/acceptance/production-registry.test.ts"],
+    bun_args = ["e2e/acceptance/production-registry.test.ts"],
     data = [
-        "e2e/acceptance/production-read.ts",
-        "e2e/acceptance/production-read-clock.fixture.ts",
-        "e2e/acceptance/production-read-dispatch.fixture.ts",
-        "e2e/acceptance/production-read-evidence.ts",
-        "e2e/acceptance/production-read-fence.ts",
-        "e2e/acceptance/production-read-issue.ts",
-        "e2e/acceptance/production-read-request.sh",
-        "e2e/acceptance/production-read-shell.fixture.ts",
-        "e2e/acceptance/production-read-wait.sh",
-        "e2e/acceptance/production-route.fixture.ts",
-        "e2e/acceptance/production-route.ts",
-        "e2e/acceptance/production-route-pin.ts",
-        "e2e/pg-url.ts",
         ":e2e_data",
+        ":e2e_shared_inputs",
     ],
     script = "test:harness",
+    tools = ["postgresql_server"],
 )
 
 bun_test(
@@ -351,6 +389,7 @@ bun_test(
         ":e2e_shared_inputs",
     ],
     script = "test:harness",
+    tools = ["git"],
 )
 
 bun_test(
@@ -364,8 +403,11 @@ bun_test(
         "e2e/acceptance/production-delete-check.spec.ts",
         ":e2e_data",
         ":e2e_shared_inputs",
+        "//packages/contracts:schemas/block-schema.schema.json",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
     ],
     script = "test:harness",
+    tools = ["git"],
 )
 
 bun_test(
