@@ -1402,6 +1402,13 @@ subject arrives before a durable covers it.
 
 Dispatch and edge listeners do not reconcile the notification stream.
 
+The listener keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as
+the stream holds it, and keeps atomic batches (`allow_atomic`) off. Dispatch sends fast batches only
+where the setting is on. A start, a keeper pass and the switch to interest retention set no value of
+their own, and a listener of a lower stream generation, whose writes would drop it, leaves the
+stream as it is. A server that knows no fast batch reports no such setting, and the listener's
+writes carry none.
+
 The consumer cap is the one of these the binary carries rather than reads from a setting: 24000,
 the most session consumers the stream holds at once. What keeps the count under it is not the cap
 but the deletes: a session's consumer goes with its deregistration or with its record at the

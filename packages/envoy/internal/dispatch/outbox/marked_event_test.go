@@ -42,7 +42,7 @@ func TestTheOutboxRunsNoRecipientLookupForAMarkedEvent(t *testing.T) {
 	moveTheRouting(t, database, w)
 
 	deps := withHeldRoles(Deps{Store: database})
-	pending, _, _, err := readBatch(ctx, deps)
+	pending, _, _, err := readBatch(ctx, deps, holding(t, deps).instance)
 	if err != nil {
 		t.Fatalf("read the batch: %v", err)
 	}
