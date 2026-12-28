@@ -162,6 +162,8 @@ type leanLexer struct {
 	termEnded    bool
 	afterField   bool
 	afterLoose   bool
+	readIndex    bool
+	inNumeral    bool
 	openBraces   []int
 	inAttributes int
 
@@ -185,6 +187,7 @@ func (l *leanLexer) next(interpolated bool) leanToken {
 	l.opensLine = token.text[len(token.text)-1] == '\n'
 	l.line += bytes.Count(token.text, []byte("\n"))
 	isDot := token.kind == leanDot && len(token.text) == 1
+	l.readIndex, l.inNumeral = (l.afterField || l.afterLoose) && !l.inNumeral && leanDigit(token.text[0]), isDot && l.readIndex
 	l.afterField, l.afterLoose = isDot && l.termEnded || token.kind == leanPipeDot, isDot && !l.termEnded
 	last, _ := utf8.DecodeLastRune(token.text)
 	l.termEnded = leanNameRest(last) || strings.ContainsRune(`)]}⟩"`, last)
@@ -431,10 +434,12 @@ func leanEscape(text []byte, inString bool) (width int, valid bool) {
 }
 
 func (l *leanLexer) number() (width int, valid bool) {
-	if l.afterField || l.afterLoose {
-		return len(l.rest) - len(bytes.TrimLeft(l.rest, "0123456789")), l.rest[0] != '0'
+	width, valid = leanNumber(l.rest)
+	if !l.afterField && !l.afterLoose {
+		return width, valid
 	}
-	return leanNumber(l.rest)
+	plain := valid && len(bytes.Trim(l.rest[:width], "0123456789.")) == 0
+	return len(l.rest) - len(bytes.TrimLeft(l.rest, "0123456789")), l.rest[0] != '0' && (plain || l.inNumeral)
 }
 
 func leanNumber(text []byte) (width int, valid bool) {

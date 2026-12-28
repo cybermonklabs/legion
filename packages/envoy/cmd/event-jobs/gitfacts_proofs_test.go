@@ -238,13 +238,13 @@ func TestLeanPlaceholdersCountsStandaloneTokensInCode(t *testing.T) {
 		{"part of a longer name", "sorryAx admitted my_sorry sorry' sorry! sorry₁ sorry_1 αsorry", 0},
 		{"part of a dotted name", "Foo.sorry sorry.foo Foo.admit.bar", 0},
 		{"a dot that ends no name", "exact sorry.\nexact h.1 sorry", 2},
-		{"a field", `(goal).admit h.1.sorry f x'.«a».sorry a[0].admit a[0]!.sorry ⟨a⟩.sorry "a".admit {a}.sorry s!"{a}".sorry`, 0},
+		{"a field", `(goal).admit h.1.2.sorry f x'.«a».sorry a[0].admit a[0]!.sorry ⟨a⟩.sorry "a".admit {a}.sorry s!"{a}".sorry`, 0},
 		{"a dot that is a bullet", "by\n  . sorry\n  . sorry", 2},
 		{"a dot before a modifier's name", "exact .private sorry (x).private sorry", 2},
 		{"a dot before a name that is no placeholder", "by\n  .simp\n  exact .inl sorry", 1},
 		{"a dot that ends a range", "[a..sorry]", 1},
 		{"three dots that end a range", "a...sorry", 1},
-		{"a field after a pipe", "x |>.sorry (x |>.1.sorry)", 0},
+		{"a field after a pipe", "x |>.sorry (x |>.1.2.sorry)", 0},
 		{"each operator that holds a bar", "f <| sorry || sorry ||| sorry <|> sorry |> sorry <||> sorry", 6},
 		{"a match arm", "match x with\n  | a => sorry\n  | _ => sorry", 2},
 		{"a minus that is no erased attribute's", "x - sorry (-sorry) [x - sorry]", 3},
@@ -358,7 +358,12 @@ func TestLeanReadsEachLiteralAsTheToolchainDoes(t *testing.T) {
 		{"a numeral before a range", `n 1..sorry`, 1},
 		{"a numeral with a digit too large for it", `(n 0b12, sorry)`, 1},
 		{"a numeral's field", `(1.5.sorry, 0x1.sorry)`, 0},
-		{"a field's number", `(n a.1e5sorry, n a.1_0sorry, n ·.1e5sorry, a.1.2)`, 0},
+		{"a field's number", `(a.1, a.1.2, a.1.2.3, a[0]!.1, ·.1.2.sorry, a |>.1)`, 0},
+		{"a field's number before another field", `(a.1.sorry)`, uncertain},
+		{"a third field's number before another field", `(a.1.2.3.sorry)`, uncertain},
+		{"a field's number after a pipe and before another field", `(a |>.1.sorry)`, uncertain},
+		{"a field's number before a name that starts with e", `(n a.1e5sorry)`, uncertain},
+		{"a field's number before a name that starts with _", `(n a.1_0sorry)`, uncertain},
 		{"a field's number before a placeholder", `(n a.1sorry, n a.12sorry)`, 2},
 		{"a field with the number 0", `(a.0, sorry)`, uncertain},
 		{"a hexadecimal numeral with no digit", `n 0xsorry sorry`, uncertain},
@@ -1193,11 +1198,34 @@ func TestLeanGivesNoCountForARefusedNumeralAfterAHash(t *testing.T) {
 	}
 }
 
+func TestLeanGivesNoCountForARefusedNumeralAfterADot(t *testing.T) {
+	t.Parallel()
+	for _, place := range []string{
+		"def a := f .%s\n", "def a := f\n  .%s\n", "def a := (.%s, sorry)\n", "def a := b +.%s\n", "def a := s!\"{.%s}\"\n", "def a := b |> .%s\n",
+		"def a := if b then.%s else sorry\n", "def a : b := by exact.%s\n", "def a : b := by ·.%s\n", "def a := fun {b}.%s\n",
+		"syntax \"n \" term : term\ndef a := n.%s\n", "def a := h.%s\n", "def a := h.1 .%s\n", "def a := h |>.%s\n", "def a := h.1.2.%s\n",
+		"def a := h.1|>.%s\n", "def a := 5.1.%s\n", "def a := (h).a.%s\n",
+	} {
+		for numeral, certain := range map[string]bool{
+			"1e": false, "1E": false, "1E+": false, "1e-": false, "1esorry": false, "1_": false, "1__": false, "1_sorry": false,
+			"1.5e": false, "1.2_": false, "1.sorry": false, "1.a": false, "1.«a»": false, "0x": false, "0b2": false, "1e5sorry": false, "1_0": false,
+			"1.2.3.sorry": false, "1.2.3e": false,
+			"1": true, "12": true, "1.2": true, "1.2.a": true, "1.2.3": true, "1.2.3.4.sorry": true,
+		} {
+			text := fmt.Sprintf(place, numeral)
+			if got, is := leanPlaceholders([]byte(text)); is != certain {
+				t.Errorf("placeholders of %q = %d, certain %v; want certain %v", text, got, is, certain)
+			}
+		}
+	}
+}
+
 func TestGitFactsRecordsNoFallingCountFromTextThatLeanReadsOtherwise(t *testing.T) {
 	t.Parallel()
 	const mixed = "import Lean\nmacro \"◆a\" : term => `(0)\nmacro \"n \" x:term:max y:term:max : term => `(($x : Nat) + $y)\n"
 	const numeral = "import Lean\nsyntax:max term:max \"~1\" : term\nmacro_rules | `($x~1) => `($x)\nsyntax \"n \" term:max term:max : term\n" +
 		"macro_rules | `(n $x $y) => `(($x : Nat) + $y)\ndef e5sorry : Nat := 2\n"
+	const piped = "import Lean\nmacro \"n \" \"|>.\" x:num y:term:max : term => `(($x : Nat) + $y)\n"
 	rows := []struct {
 		name, module, after string
 		count               *uint32
@@ -1225,6 +1253,16 @@ func TestGitFactsRecordsNoFallingCountFromTextThatLeanReadsOtherwise(t *testing.
 		{"a hexadecimal numeral with no digit in grind", "", "def a : True := by grind [#0x]\n", nil},
 		{"a numeral with a name after its dot in grind", "", "def a : True := by grind [#1.sorry]\n", nil},
 		{"a numeral with a name after its dot before a definition's mark", "", "def a := 1.sorry := 2\n", nil},
+		{"a field's number", "", "def a : Nat := h.1 + h.2.2.a\n", countOf(0)},
+		{"a numeral with no digit after its e after a dot", "", "def a : Nat := f .1e\n", nil},
+		{"a numeral with no digit after its plus after a dot", "", "def a : Nat := f .1E+\n", nil},
+		{"a numeral with no digit after its minus after a dot", "", "def a : Nat := f .1e-\n", nil},
+		{"a numeral that ends in _ after a dot", "", "def a : Nat := f .1_\n", nil},
+		{"a numeral with a name after its dot after a dot", "", "def a : Nat := f .1.sorry\n", nil},
+		{"a numeral with a name after its dot after a keyword's dot", "", "def a : Nat := if b then.1.sorry else 0\n", nil},
+		{"a numeral with a name after its dot after a tactic's dot", "", "def a : True := by exact.1.sorry\n", nil},
+		{"a numeral after a pipe's dot before a placeholder", "", piped + "def a : Nat := n |>.1_0sorry\n", nil},
+		{"a numeral after a pipe's dot before a placeholder in an imported grammar", piped, "def a : Nat := n |>.1_0sorry\n", nil},
 	}
 	before, after, want := map[string]string{}, map[string]string{}, make([]proofFile, len(rows))
 	for i, row := range rows {
