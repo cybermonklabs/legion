@@ -643,18 +643,42 @@ export default function (pi) {
   const codec = StringCodec();
   const stored = (): string => `notifications.agent.${sid}`;
 
+  /** Sends a frame as the listener does: one the session refuses goes out again, counted as one
+   *  more delivery, after 1 s and then after twice the last wait, up to 30 s. */
+  const listener: Pick<NatsConnection, "request"> = {
+    request(subject, payload, options) {
+      const reply = createInbox();
+      const answers = connection.subscribe(reply);
+      const sent = options?.headers ?? headers();
+      void (async () => {
+        let delivered = 1;
+        for await (const answer of answers) {
+          if (codec.decode(answer.data) !== "nak") continue;
+          await Bun.sleep(Math.min(30_000, 1_000 * 2 ** (delivered - 1)));
+          if (connection.isClosed()) return;
+          delivered += 1;
+          sent.set(RelayHeader.delivered, String(delivered));
+          connection.publish(subject, payload, { headers: sent, reply });
+        }
+      })();
+      const timeout = options?.timeout ?? 1_000;
+      return connection.request(subject, payload, { timeout, headers: sent, noMux: true, reply });
+    },
+  };
+
   let streamSeq = 0;
   const relayFrame = async (
     what: string,
     envelope: string,
     storedAt?: string,
-    subject = stored()
+    subject = stored(),
+    over: Pick<NatsConnection, "request"> = connection
   ): Promise<void> => {
     streamSeq += 1;
     const within = Math.floor(timeLeft());
     try {
       await sendRelayFrame({
-        connection,
+        connection: over,
         newHeaders: headers,
         sessionID: sid,
         subject,
@@ -725,7 +749,8 @@ export default function (pi) {
         `the session ${recipient} to take agent message ${envelope.event_id}`,
         JSON.stringify(envelope),
         undefined,
-        envelope.topic
+        envelope.topic,
+        listener
       );
     },
     async expectNoNativeRelay(id) {
