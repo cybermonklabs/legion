@@ -372,7 +372,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				s.writeHandlerError(w, r, fmt.Errorf("%s is classed %s and its path names no row", name, sightPath))
 			}
 		}
-		notFound, noun := sightNotFound(route)
+		notFound, message := sightNotFound(route)
 		browserLate := route.Caller.Kind.facts().browserLate
 		return func(w http.ResponseWriter, r *http.Request) {
 			caller, human, _ := admittedCallerOf(r)
@@ -400,7 +400,7 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				return
 			}
 			if !found || !sees {
-				writeError(w, r, notFound, noun+" not found")
+				writeError(w, r, notFound, message)
 				return
 			}
 			next(w, r)
@@ -497,12 +497,16 @@ type sightRow struct {
 func sightNotFound(route apiRoute) (apicode.Code, string) {
 	row, held := sightStatements[route.ProjectOf]
 	if !held {
-		return apicode.NotFound, "row"
+		return apicode.NotFound, "row not found"
 	}
+	code, message := row.code, row.noun+" not found"
 	if ids := route.IDs; ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
-		return ids.NotFound, row.noun
+		code = ids.NotFound
+		if ids.NotFoundMessage != "" {
+			message = ids.NotFoundMessage
+		}
 	}
-	return row.code, row.noun
+	return code, message
 }
 
 func (s *server) sightOf(of projectPath) (sightResolver, bool) {
