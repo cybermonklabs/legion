@@ -40,7 +40,7 @@ func TestAnIssuesPullRequestsKeepEveryCreditedPullRequest(t *testing.T) {
 		t.Errorf("events.issue_pull_requests of TL-7:\n got %q\nwant %q", got, want)
 	}
 
-	f.event = 90000
+	f.Event = 90000
 	f.dispatch("", "project.access_changed", d("11:00"), person, map[string]any{"visibility": "public"})
 	f.send(store)
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{

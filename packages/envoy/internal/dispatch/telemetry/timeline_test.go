@@ -363,7 +363,7 @@ func TestTheTimelinesFiguresByIssueType(t *testing.T) {
 	restore()
 
 	f := newTimelineFixture(t)
-	f.event = 97000
+	f.Event = 97000
 	at := "2026-12-12T12:00:00Z"
 	f.issue("TL-7", "issue.created", at, at, "todo", []string{"type:chore"}, []string{}, "")
 	f.issue("TL-7", "issue.closed", at, at, "done", []string{"type:chore"}, []string{}, "")
@@ -412,7 +412,7 @@ func TestLegionReaderReadsTheTimelineOfAPublicProjectAlone(t *testing.T) {
 	}
 
 	f := newTimelineFixture(t)
-	f.event = 90000
+	f.Event = 90000
 	f.dispatch("", "project.access_changed", "2026-12-13T00:00:00Z", person, map[string]any{"visibility": "public"})
 	f.send(store)
 	if got := store.Query(t, telemetrytest.Reader, segments); got != "23\t23" {

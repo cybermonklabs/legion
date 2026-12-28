@@ -206,7 +206,7 @@ func TestTheStoredBlockedByEdgesEqualTheLiveView(t *testing.T) {
 	restore()
 
 	f := newTimelineFixture(t)
-	f.event = 90000
+	f.Event = 90000
 	f.issue("TL-43", "issue.created", "2026-12-16T09:00:00Z", "2026-12-16T09:00:00Z", "todo", []string{"type:proof"}, []string{"TL-40"}, "")
 	f.send(store)
 	const late = "SELECT count() FROM events.issue_blocked_by_edges WHERE project = 'TL' AND issue_key = 'TL-43'"

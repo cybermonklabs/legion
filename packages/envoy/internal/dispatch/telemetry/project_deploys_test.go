@@ -20,13 +20,13 @@ func projectDeploysFixture(t *testing.T) *timelineFixture {
 	written := func(at time.Time, deploy displaymodel.Deploy, projects ...string) {
 		t.Helper()
 		for _, project := range projects {
-			f.event++
-			data, err := json.Marshal(model.Event{ID: f.event, Project: project, Type: "deploy.written", Actor: deploy.RecordedBy,
+			f.Event++
+			data, err := json.Marshal(model.Event{ID: f.Event, Project: project, Type: "deploy.written", Actor: deploy.RecordedBy,
 				CreatedAt: at, Payload: deploy})
 			if err != nil {
 				t.Fatal(err)
 			}
-			f.publish = append(f.publish, telemetrytest.Publish{Route: "dispatch-outbox", Event: data})
+			f.Publish = append(f.Publish, telemetrytest.Publish{Route: "dispatch-outbox", Event: data})
 		}
 	}
 	deployer, timeline := session("envoy-workflow-deploys"), model.Actor{Kind: "system", ID: "delivery-timeline"}
@@ -124,7 +124,7 @@ func TestLegionReaderReadsTheDeploysOfAPublicProjectAlone(t *testing.T) {
 		}
 	}
 	f := newTimelineFixture(t)
-	f.event = 90000
+	f.Event = 90000
 	f.dispatch("", "project.access_changed", "2026-12-16T00:00:00Z", person, map[string]any{"visibility": "public"})
 	f.send(store)
 	if got, want := store.Query(t, telemetrytest.Reader, public), "6\t0"; got != want {

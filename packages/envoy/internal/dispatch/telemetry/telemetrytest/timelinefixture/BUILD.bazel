@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "timelinefixture",
+    srcs = [
+        "exports.go",
+        "fixture.go",
+        "refresh.go",
+        "volume.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/timelinefixture",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/outbox",
+        "//packages/envoy/internal/dispatch/telemetry",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

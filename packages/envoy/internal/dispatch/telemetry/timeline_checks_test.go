@@ -14,7 +14,7 @@ import (
 )
 
 func (f *timelineFixture) result(issue, checkIssue, when, worker, role, check, commit, verdict string) string {
-	f.t.Helper()
+	f.T.Helper()
 	id := uuid.NewString()
 	actor := person
 	if worker != "" {
@@ -27,20 +27,20 @@ func (f *timelineFixture) result(issue, checkIssue, when, worker, role, check, c
 }
 
 func (f *timelineFixture) retraction(issue, checkIssue, when, worker, id, check, commit string) {
-	f.t.Helper()
+	f.T.Helper()
 	f.dispatch(checkIssue, "result.retracted", when, session(worker), f.payload(model.CheckResultRetractedEventPayload{ResultID: id,
 		Issue: issue, CheckIssue: checkIssue, CheckBlockID: check, CommitSHA: commit, Reason: "The run read the wrong commit."}))
 }
 
 func (f *timelineFixture) payload(value any) map[string]any {
-	f.t.Helper()
+	f.T.Helper()
 	data, err := json.Marshal(value)
 	if err != nil {
-		f.t.Fatal(err)
+		f.T.Fatal(err)
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(data, &payload); err != nil {
-		f.t.Fatal(err)
+		f.T.Fatal(err)
 	}
 	return payload
 }
@@ -375,13 +375,13 @@ func refillCheckResults(t *testing.T, store *telemetrytest.Store) {
 }
 
 func (f *timelineFixture) dispatchIn(project, issue, kind, when string, actor model.Actor, payload map[string]any) {
-	f.t.Helper()
-	f.event++
-	data, err := json.Marshal(model.Event{ID: f.event, Project: project, IssueKey: &issue, Type: kind, Actor: actor, CreatedAt: f.at(when), Payload: payload})
+	f.T.Helper()
+	f.Event++
+	data, err := json.Marshal(model.Event{ID: f.Event, Project: project, IssueKey: &issue, Type: kind, Actor: actor, CreatedAt: f.at(when), Payload: payload})
 	if err != nil {
-		f.t.Fatal(err)
+		f.T.Fatal(err)
 	}
-	f.publish = append(f.publish, telemetrytest.Publish{Route: "dispatch-outbox", Event: data})
+	f.Publish = append(f.Publish, telemetrytest.Publish{Route: "dispatch-outbox", Event: data})
 }
 
 const (
@@ -398,7 +398,7 @@ func recordingIssueFixture(t *testing.T, store *telemetrytest.Store) *timelineFi
 		t.Fatal(err)
 	}
 	f := newTimelineFixture(t)
-	f.event = 69000
+	f.Event = 69000
 	const when = "2026-12-20T10:00:00Z"
 	f.dispatchIn(recordingPublicProject, recordingPublicIssue, "issue.created", when, person, map[string]any{"key": recordingPublicIssue, "title": "public", "status": "todo",
 		"labels": []string{"type:spec-change"}, "blocked_by": []string{}, "assignee": "", "created_at": when})
@@ -676,7 +676,7 @@ func checkResultsKeepTheRowIssueFactsKeeps(t *testing.T, store *telemetrytest.St
 func checkAttemptFixture(t *testing.T) (*timelineFixture, string) {
 	t.Helper()
 	f := newTimelineFixture(t)
-	f.event = 72000
+	f.Event = 72000
 	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
 	f.issue("TL-61", "issue.created", d("09:00"), d("09:00"), "todo", []string{"type:spec-change"}, []string{}, "ann@example.com")
 	f.record("TL-61", d("10:30"), map[string]any{"id": "step-61t", "kind": "step", "role": "tester", "started_at": d("10:00"),
@@ -738,7 +738,7 @@ func nextComparableCheckFixture(t *testing.T, store *telemetrytest.Store) (*time
 		t.Fatal(err)
 	}
 	f := newTimelineFixture(t)
-	f.event = 71000
+	f.Event = 71000
 	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
 	f.issue("TL-51", "issue.created", d("09:00"), d("09:00"), "todo", []string{"type:spec-change"}, []string{}, "ann@example.com")
 	step := func(id, role, start, end, worker string) {

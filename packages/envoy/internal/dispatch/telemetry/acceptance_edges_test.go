@@ -251,7 +251,7 @@ func TestLegionReaderReadsTheResultsDeploysAndEdgesOfAPublicProjectAlone(t *test
 		}
 	}
 	f := newTimelineFixture(t)
-	f.event = 90000
+	f.Event = 90000
 	f.dispatch("", "project.access_changed", "2026-12-16T00:00:00Z", person, map[string]any{"visibility": "public"})
 	f.send(store)
 	if got, want := store.Query(t, telemetrytest.Reader, public), "3\t4\t2"; got != want {

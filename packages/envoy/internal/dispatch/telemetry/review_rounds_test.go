@@ -32,7 +32,7 @@ var (
 // delivery, delivered at when: review id, with action (submitted, edited, dismissed), its state,
 // author, body, the commit GitHub took it at, and its submitted_at.
 func (f *timelineFixture) reviewOf(delivery, when string, number, id int, action, state, author, body, commit, submitted string) {
-	f.t.Helper()
+	f.T.Helper()
 	f.githubAs("pull_request_review", delivery, when, map[string]any{"action": action,
 		"review": map[string]any{"id": id, "state": state, "submitted_at": submitted, "commit_id": commit, "body": body,
 			"user": map[string]any{"login": author}, "html_url": fmt.Sprintf("https://github.com/acme/widgets/pull/%d#pullrequestreview-%d", number, id)},
@@ -59,7 +59,7 @@ func legionFooter(session, head string, entry int) string {
 //   - #9: review 605 (commented, 12:55), credited to no issue.
 func reviewRoundsFixture(t *testing.T) (f *timelineFixture, bodies map[int]string) {
 	f = newTimelineFixture(t)
-	f.event = 80000
+	f.Event = 80000
 	d := func(hm string) string { return "2026-12-10T" + hm + ":00Z" }
 	f.dispatch("TL-1", "issue.pull_request_attribution_changed", d("12:00"), daemon, map[string]any{"repo": "acme/widgets", "number": 7, "from": "", "to": "TL-1"})
 	f.dispatch("TL-1", "issue.pull_request_attribution_changed", d("12:00"), daemon, map[string]any{"repo": "acme/widgets", "number": 8, "from": "", "to": "TL-1"})
@@ -214,7 +214,7 @@ func TestLegionReaderReadsTheReviewRoundsOfAPublicProjectAlone(t *testing.T) {
 		}
 	}
 	f := newTimelineFixture(t)
-	f.event = 90000
+	f.Event = 90000
 	f.dispatch("", "project.access_changed", "2026-12-13T00:00:00Z", person, map[string]any{"visibility": "public"})
 	f.send(store)
 	if got := store.Query(t, telemetrytest.Reader, rounds); got != "0" {

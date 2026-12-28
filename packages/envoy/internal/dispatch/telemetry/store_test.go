@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -15,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest/timelinefixture"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -43,13 +43,7 @@ func migratedStoreNoReader(t *testing.T) *telemetrytest.Store {
 	return store
 }
 
-func migratedStoreWith(t *testing.T, options telemetrytest.Options) *telemetrytest.Store {
-	t.Helper()
-	store := telemetrytest.Start(t, options)
-	store.Migrate(t)
-	store.GrantReaders(t)
-	return store
-}
+var migratedStoreWith = timelinefixture.MigratedStoreWith
 
 func migrateThrough(t *testing.T, store *telemetrytest.Store, version int) []int {
 	t.Helper()
@@ -301,12 +295,4 @@ func absolute(t *testing.T, path string) string {
 	return abs
 }
 
-func count(t *testing.T, store *telemetrytest.Store, query string) int {
-	t.Helper()
-	answer := store.Query(t, telemetrytest.Admin, query)
-	n, err := strconv.Atoi(answer)
-	if err != nil {
-		t.Fatalf("%s answered %q, not a count", query, answer)
-	}
-	return n
-}
+var count = timelinefixture.Count

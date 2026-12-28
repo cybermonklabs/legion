@@ -17,17 +17,17 @@ import (
 const prerequisiteEdgesMigration = "20261222075634_prerequisite_edges.up.sql"
 
 func (f *timelineFixture) dispatchOn(project, issue, kind, when string, actor model.Actor, payload any) {
-	f.t.Helper()
-	f.event++
-	event := model.Event{ID: f.event, Project: project, Type: kind, Actor: actor, CreatedAt: f.at(when), Payload: payload}
+	f.T.Helper()
+	f.Event++
+	event := model.Event{ID: f.Event, Project: project, Type: kind, Actor: actor, CreatedAt: f.at(when), Payload: payload}
 	if issue != "" {
 		event.IssueKey = &issue
 	}
 	data, err := json.Marshal(event)
 	if err != nil {
-		f.t.Fatal(err)
+		f.T.Fatal(err)
 	}
-	f.publish = append(f.publish, telemetrytest.Publish{Route: "dispatch-outbox", Event: data})
+	f.Publish = append(f.Publish, telemetrytest.Publish{Route: "dispatch-outbox", Event: data})
 }
 
 func prerequisiteEdgesFixture(t *testing.T) *timelineFixture {
@@ -172,7 +172,7 @@ func publicStackEdges(t *testing.T, store *telemetrytest.Store) {
 		}
 	}
 	f := newTimelineFixture(t)
-	f.event = 90000
+	f.Event = 90000
 	f.dispatch("", "project.access_changed", "2026-12-16T00:00:00Z", person, map[string]any{"visibility": "public"})
 	f.send(store)
 	if got, want := store.Query(t, telemetrytest.Reader, public), "1\t1"; got != want {
