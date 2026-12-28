@@ -21,6 +21,7 @@ var declaredSteps = []Step{StepFirstHold, StepContainment}
 var containmentHolders = map[string]string{
 	"ENVOY_NOTIFICATIONS":         "JETSTREAM",
 	"ENVOY_HOLD_BARRIER":          "JETSTREAM",
+	"ENVOY_KEPT_NOTICES":          "JETSTREAM",
 	"ENVOY_MAILBOXES":             "MAILBOXES",
 	"KV_envoy_interests":          "LEGACY",
 	"KV_envoy_sessions":           "LEGACY",
