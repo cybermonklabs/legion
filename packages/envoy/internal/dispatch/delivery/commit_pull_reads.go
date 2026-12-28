@@ -30,7 +30,7 @@ const CommitPullSettledFor = time.Hour
 // change at every push to the repository.
 const CommitPullHeldMost = 72 * time.Hour
 
-const commitPullHeldSpread = uint32(CommitPullHeldMost / 2 / time.Second)
+const commitPullHeldSpread = uint32(12 * time.Hour / time.Second)
 
 // CommitPullHeldUntil spreads the end of a hold by the commit and the second of its claim, so a
 // commit held again draws a new length. Spread by the commit alone, each commit kept its length,
