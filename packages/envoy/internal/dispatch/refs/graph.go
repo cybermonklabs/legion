@@ -606,13 +606,15 @@ func outsideTheView(edges []plainKeyEdge) string {
 }
 
 // plainKeyArms is the arms of query's read that answer edges beside the view, each held to the predicate of
-// its own far kind, which seen binds, and to test, a condition on the edge aliased g.
-func plainKeyArms(query Query, edges []plainKeyEdge, test, seen string) string {
+// its own far kind, which seen binds, and to test, a condition on the edge aliased g. The far end of an inbound
+// edge is what its row belongs to, so tests asks of it; the policy of an outbound edge's row asks for the project
+// of the near end alone, so the far end is held to the whole predicate.
+func plainKeyArms(query Query, edges []plainKeyEdge, test, seen string, tests edgeTests) string {
 	var arms strings.Builder
 	for _, edge := range edges {
-		end, kind := `g.to_`, edge.toKind
+		end, kind, visible := `g.to_`, edge.toKind, VisibleKind
 		if query.Direction == "in" {
-			end, kind = `g.from_`, edge.fromKind
+			end, kind, visible = `g.from_`, edge.fromKind, tests.kind
 		}
 		arms.WriteString(`
 			union all
@@ -620,7 +622,7 @@ func plainKeyArms(query Query, edges []plainKeyEdge, test, seen string) string {
 			from (select '` + edge.fromKind + `', e.from_id, '` + edge.kind + `', '` + edge.toKind + `', e.to_id, e.created_at, e.source_seq, e.dependency_kind
 				from (` + edge.rows + `) e (from_id, to_id, created_at, source_seq, dependency_kind)
 			) g (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind)
-			where ` + VisibleKind(kind, end+`id`, seen) + test)
+			where ` + visible(kind, end+`id`, seen) + test)
 	}
 	return arms.String()
 }
@@ -794,8 +796,9 @@ const EdgesTag = "/* refs.Edges */"
 //
 // Every arm carries the visibility predicate of the end it answers, bound from the registry
 // (visibility.go) and never applied to the rows in Go: an edge whose far end who may not see is
-// no row of this read, and neither is one at a block who may not see. The count binds each
-// source's predicate whole (BacklinkCounts), so a count and the list behind it agree on every row.
+// no row of this read, and neither is one at a block who may not see. A row that a policy has
+// admitted is asked only whether its far end is reserved (edgeTestsAt), as the count asks of its
+// sources (BacklinkCounts), so a count and the list behind it agree on every row.
 //
 // Where who's viewer does not see every row (readerAccess), the statement holds each row to the
 // access rule of its other end's kind (sourceReadable) before it orders the rows: on an inbound
@@ -829,6 +832,11 @@ const EdgesTag = "/* refs.Edges */"
 // graph_tuples_as_of_in and the arms' own indexes keyed on the far end, as the custom plan did
 // (check c-read-cost).
 func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]edgeRow, error) {
+	return readEdgeRowsBy(ctx, q, who, query, edgeTestsAt(ctx))
+}
+
+// readEdgeRowsBy is readEdgeRows with the tests of its rows' ends given, so a test can compare two of them.
+func readEdgeRowsBy(ctx context.Context, q BatchQueryer, who model.Actor, query Query, tests edgeTests) ([]edgeRow, error) {
 	argument, err := readerAccess(who)
 	if err != nil {
 		return nil, err
@@ -869,30 +877,31 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		// The citer is the far end of an inbound edge, and the from side of an edge names an
 		// artifact by its uuid (edgeFrom).
 		from := edgeFrom("g")
-		source += ` and ` + VisibleEnd(AnyKind, "g.from_kind", from, false, seen)
+		source += ` and ` + tests.end(AnyKind, "g.from_kind", from, false, seen)
+		linked := source + ` and ` + messageSourceSeen("g.from_kind", "g.from_id")
 		replies := ""
 		if itemBlocks {
 			replies = ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
 		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + source + replies +
-			outsideTheView(keyed) + plainKeyArms(query, keyed, replies, seen)
+			outsideTheView(keyed) + plainKeyArms(query, keyed, replies, seen, tests)
 		switch {
 		case document:
 			arms += `
 			union all
-			` + keyedBlockArm("block", documentBlockIDs(id), source+` and `+VisibleKind("block", "g.to_id", seen))
+			` + keyedBlockArm("block", documentBlockIDs(id), linked+` and `+VisibleKind("block", "g.to_id", seen))
 			if query.WholeDocuments {
 				// An ask's row holds its question's links alone, so the only edge from an ask
 				// that cites the document in an option or in its answer is that part's.
 				arms += `
 			union all
-			` + asksCitingTheDocument(id, seen)
+			` + asksCitingTheDocument(id, seen, tests)
 			}
 		case itemBlocks:
 			arms += `
 			union all
-			` + keyedBlockArm(item.BlockKind(), itemBlockIDs(item, blocks), source+` and `+VisibleKind(item.BlockKind(), "g.to_id", seen))
+			` + keyedBlockArm(item.BlockKind(), itemBlockIDs(item, blocks), linked+` and `+VisibleKind(item.BlockKind(), "g.to_id", seen))
 		}
 	case query.Direction == "out" && document:
 		// The document's own edges name it by its uuid, but the one the store states out of it
@@ -900,33 +909,33 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 		// that ref_key.
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
-			` and ` + visibleLinkEnd("g", seen) +
-			outsideTheView(keyed) + plainKeyArms(query, keyed, "", seen) + `
+			` and ` + tests.linkEnd("g", seen) +
+			outsideTheView(keyed) + plainKeyArms(query, keyed, "", seen, tests) + `
 			union all
 			select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.from_kind = ` + kind + ` and g.kind = '` + graphstore.TupleChangedByRun + `'
 			and g.from_id = (select a.ref_key from artifacts a where a.id = ` + blocks + `::uuid)` +
-			` and ` + VisibleEnd(AnyKind, "g.to_kind", "g.to_id", true, seen) + `
+			` and ` + tests.end(AnyKind, "g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq, b.from_node, null::text
 			from block_refs b where b.artifact_id = ` + blocks + `::uuid and ` + blockRefListed("b", "b.to_id") +
-			` and ` + deciderListed("b") + ` and ` + VisibleKind("block", "b.from_node", seen) + ` and ` + visibleLinkEnd("b", seen)
+			` and ` + deciderListed("b") + ` and ` + tests.kind("block", "b.from_node", seen) + ` and ` + tests.linkEnd("b", seen)
 	case query.Direction == "out" && itemBlocks:
 		tables, _ := item.tables()
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
-			` and ` + visibleLinkEnd("g", seen) +
-			outsideTheView(keyed) + plainKeyArms(query, keyed, "", seen) + `
+			` and ` + tests.linkEnd("g", seen) +
+			outsideTheView(keyed) + plainKeyArms(query, keyed, "", seen, tests) + `
 			union all
 			select r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, r.from_node, null::text
 			from ` + itemBlockLinks(item) + `
 			where r.` + tables.item + ` = ` + blocks + `::uuid and ` + itemBlockCurrent +
-			` and ` + VisibleKind(item.BlockKind(), "r.from_node", seen) + ` and ` + VisibleEnd(AnyKind, "r.to_kind", "r.to_id", true, seen)
+			` and ` + tests.kind(item.BlockKind(), "r.from_node", seen) + ` and ` + tests.end(AnyKind, "r.to_kind", "r.to_id", true, seen)
 	case query.Direction == "out":
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
 			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id +
-			` and ` + visibleLinkEnd("g", seen) +
-			outsideTheView(keyed) + plainKeyArms(query, keyed, "", seen)
+			` and ` + tests.linkEnd("g", seen) +
+			outsideTheView(keyed) + plainKeyArms(query, keyed, "", seen, tests)
 	default:
 		return nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}

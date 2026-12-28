@@ -477,9 +477,9 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 // (ReferencedBy) keeps it once overall, as it does for a comment citing the document from two
 // blocks. The arm over the document's blocks reads their ids once and then ask_block_refs by its
 // index of targets for each id, as keyedBlockArm reads every link table.
-func asksCitingTheDocument(param, seen string) string {
+func asksCitingTheDocument(param, seen string, tests edgeTests) string {
 	ask := `'` + string(ItemAsk) + `', r.ask_id::text, max(r.created_at), max(r.source_seq), `
-	visibleAsk := VisibleKind(string(ItemAsk), `r.ask_id::text`, seen) + ` and ` + VisibleKind(ItemAsk.BlockKind(), `r.from_node`, seen)
+	visibleAsk := tests.kind(string(ItemAsk), `r.ask_id::text`, seen) + ` and ` + tests.kind(ItemAsk.BlockKind(), `r.from_node`, seen)
 	return `select r.kind, ` + ask + `null::text, null::text
 		from ` + itemBlockLinks(ItemAsk) + `
 		where ` + itemBlockCurrent + ` and ` + visibleAsk + ` and r.to_kind = 'artifact' and r.to_id = ` + param + `

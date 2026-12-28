@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -579,11 +580,27 @@ func VisibleEnd(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param s
 	return endPredicate(kinds, kindExpr, idExpr, byRefKey, param, visibleWhere)
 }
 
-// visibleLinkEnd is VisibleEnd of the to end of the link that alias names. The row policy shows a link of
+// edgeTests are what a read of edges asks of an end of each row it reads.
+type edgeTests struct {
+	end  func(kinds NodeKinds, kindExpr, idExpr string, byRefKey bool, param string) string
+	kind func(kind, address, param string) string
+}
+
+// edgeTestsAt is what a read under ctx asks. A row policy has admitted each row of a read at the present
+// (unreservedWhere). A read at a cut takes its rows from a shadow, which has no policy, so it asks for the end's
+// own row too.
+func edgeTestsAt(ctx context.Context) edgeTests {
+	if _, past := asof.CutFrom(ctx); past {
+		return edgeTests{end: VisibleEnd, kind: VisibleKind}
+	}
+	return edgeTests{end: unreservedEnd, kind: unreservedKind}
+}
+
+// linkEnd is t's test of the to end of the link that alias names. The row policy shows a link of
 // store.PersonLinkKinds to whoever reads what it starts at, so such a link stands where the person's node is hidden.
-func visibleLinkEnd(alias, param string) string {
+func (t edgeTests) linkEnd(alias, param string) string {
 	return `(` + store.PersonLinkSQL(alias+`.kind`, alias+`.to_kind`) + ` or ` +
-		VisibleEnd(AnyKind, alias+`.to_kind`, alias+`.to_id`, true, param) + `)`
+		t.end(AnyKind, alias+`.to_kind`, alias+`.to_id`, true, param) + `)`
 }
 
 // unreservedEnd is VisibleEnd without its test of the source's own row (unreservedWhere).
@@ -761,11 +778,11 @@ func visibleWhere(kindExpr, address, authorIs string) string {
 			and not public.dispatch_graph_node_recorded(` + kindExpr + `, ` + address + `)))))`
 }
 
-// unreservedWhere is visibleWhere for the source of a row that a row policy has admitted. A row that links two nodes holds
-// the projects of both, so a reader who has the row sees them, and what is left to ask is whether the source's node is
-// reserved for an author who is not the acting person. To ask for the source's own row again, as visibleWhere does,
-// writes the table and the policy of every kind into each arm of a count, and Postgres then takes far longer to plan the
-// count than to run it.
+// unreservedWhere is visibleWhere for an end of a row that a row policy has admitted. A row that links two nodes holds
+// the projects of both, so a reader who has the row sees them, and what is left to ask is whether the end's node is
+// reserved for an author who is not the acting person. To ask for the end's own row again, as visibleWhere does,
+// writes the table and the policy of every kind into each arm of a read, and Postgres then takes far longer to plan the
+// read than to run it.
 func unreservedWhere(kindExpr, address, authorIs string) string {
 	return `coalesce((select ` + visibleHeldRow("visible_node", authorIs) + `
 		from (select (` + kindExpr + `)::text as kind, (` + address + `)::text as id offset 0) visible_key

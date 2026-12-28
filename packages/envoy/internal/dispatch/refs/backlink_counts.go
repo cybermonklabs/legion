@@ -932,13 +932,18 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 	}, refsSourceSeen())
 }
 
-// refsSourceSeen is the test of a refs row's source: unreservedEnd's, and for a message that the reader may read it. A
-// message that quotes one of another project is hidden with either project, and a refs row holds the project of the
-// message's own issue alone.
+// refsSourceSeen is the test of a refs row's source: unreservedEnd's, and messageSourceSeen's.
 func refsSourceSeen() string {
 	return unreservedEnd(refsSources, `r.from_kind`, `r.from_id`, false, backlinkSeen) + `
-		and (r.from_kind <> 'message' or current_user <> 'dispatch_app' or ` + viewerSeesEveryProject + ` or exists (
-			select 1 from (select ` + store.CanonicalUUID(`r.from_id`) + ` as id offset 0) source_key
+		and ` + messageSourceSeen(`r.from_kind`, `r.from_id`)
+}
+
+// messageSourceSeen is true of the source of a link that is no message, and of a message that the reader may read. A
+// message that quotes one of another project is hidden with either project, and a refs row holds the project of the
+// message's own issue alone.
+func messageSourceSeen(kindExpr, idExpr string) string {
+	return `(` + kindExpr + ` <> 'message' or current_user <> 'dispatch_app' or ` + viewerSeesEveryProject + ` or exists (
+			select 1 from (select ` + store.CanonicalUUID(idExpr) + ` as id offset 0) source_key
 			join messages source_row on source_row.id = source_key.id
 			offset 0))`
 }
