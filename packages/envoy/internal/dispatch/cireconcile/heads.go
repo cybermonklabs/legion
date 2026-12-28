@@ -6,6 +6,8 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
@@ -24,6 +27,10 @@ import (
 const maxPages = 100
 
 const maxWorkflowRunPages = 10
+
+const runJobsPerPage = 40
+
+const rerunJobsTries = 3
 
 type Writer interface {
 	RecordWorkflowRuns(context.Context, contracts.CIHead, []contracts.SuiteEventObservation, []string) (bool, error)
@@ -94,6 +101,7 @@ type headAnswer struct {
 	statuses     []github.RepoStatus
 	workflowRuns []githubapp.HeadWorkflowRun
 	listed       bool
+	attempts     map[int64]int
 
 	statusesUnread  bool
 	workflowsUnread bool
@@ -225,6 +233,37 @@ func (r *Reconciler) readWorkflowRuns(ctx context.Context, head pullHead, held h
 	return nil
 }
 
+func (r *Reconciler) readRerunJobs(ctx context.Context, head pullHead, held headRecord, lastTry bool, answer *headAnswer, c *counts) error {
+	short := held.ShortReruns(r.VerdictAppID)
+	for _, suite := range slices.Sorted(maps.Keys(short)) {
+		run, err := strconv.ParseInt(short[suite], 10, 64)
+		if err != nil {
+			continue
+		}
+		err = r.GitHub.ListWorkflowRunJobs(ctx, head.owner, head.repo, run, runJobsPerPage, nil, func(body []byte) (int, int, error) {
+			c.restRequests++
+			jobs, total, err := delivery.DecodeJobsPage(body)
+			for _, job := range jobs {
+				remember(&answer.attempts, job.CheckRunID, job.RunAttempt)
+			}
+			return len(jobs), total, err
+		})
+		if err == nil {
+			continue
+		}
+		var refused *githubapp.ActionsPageStatusError
+		final := lastTry || permanentVerifyFailure(err) || errors.As(err, &refused) && refused.Status == http.StatusForbidden
+		if r.stopAt(err, head.scope) != nil || ctx.Err() != nil || !final {
+			return err
+		}
+		c.restRequests++
+		r.Logger.Warn("ci reconcile did not read the jobs of a head's re-run",
+			"repository", head.repository(), "pr", head.number, "sha", head.sha, "suite", suite, "run", run, "error", err)
+		githubreads.NoteFailuref(ctx, "ci reconcile did not read the jobs of run %d of %s#%s at %s: %w", run, head.repository(), head.number, head.sha, err)
+	}
+	return nil
+}
+
 func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, answer headAnswer) (changedRecord, ok bool) {
 	if answer.listed {
 		changed, landed := r.recordWorkflowRuns(ctx, writer, head, answer.workflowRuns, actionsSuites(answer.runs))
@@ -233,7 +272,7 @@ func (r *Reconciler) record(ctx context.Context, writer Writer, head pullHead, a
 		}
 		changedRecord = changed
 	}
-	changedRuns, runsOK := r.recordRuns(ctx, writer, head, answer.runs, r.completedSuites(head, answer.suites))
+	changedRuns, runsOK := r.recordRuns(ctx, writer, head, answer.runs, r.completedSuites(head, answer.suites), answer.attempts)
 	if !runsOK {
 		return changedRecord || changedRuns, false
 	}
@@ -295,7 +334,7 @@ func (r *Reconciler) recordStatuses(ctx context.Context, writer Writer, head pul
 	return changedRecord, ok
 }
 
-func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun, suites []contracts.CIObservation) (changedRecord, ok bool) {
+func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHead, items []github.CheckRun, suites []contracts.CIObservation, attempts map[int64]int) (changedRecord, ok bool) {
 	listing := cistore.HeadListing{Runs: make([]contracts.CIObservation, 0, len(items)), Suites: suites}
 	for i := range items {
 		observation, mapped := githubCheckRunObservation(&items[i], head.owner, head.repo, head.number)
@@ -305,6 +344,7 @@ func (r *Reconciler) recordRuns(ctx context.Context, writer Writer, head pullHea
 				"repository", head.repository(), "pr", head.number, "sha", head.sha)
 			return false, false
 		}
+		observation.RunAttempt = attempts[items[i].GetID()]
 		if r.recordVerdict(observation, head) {
 			listing.Runs = append(listing.Runs, observation)
 		} else {

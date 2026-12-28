@@ -57,8 +57,9 @@
 //     listener's summary loop asks for a read of a record a webhook marked that waits on a check
 //     run or a suite that has not finished, or of any record that lacks a suite's end, a run the
 //     suite counts, its run count or the end of its newest attempt, once it has had no event for
-//     ten minutes and again on a doubling wait while it stays so (cistore's read requests), and the verify loop reads such a
-//     head whole.
+//     ten minutes and again on a doubling wait while it stays so (cistore's read requests), and the
+//     verify loop reads such a head whole. It asks as well, and at once, where a re-run ended with
+//     fewer runs known than GitHub counts, as one that keeps jobs of the attempt before does.
 //   - A head whose settlement the listener holds until a GitHub read (Verify, verify requests,
 //     ENVOY_CI_VERIFY on): the verify loop reads it whole and stamps the record's VerifiedRev.
 //
