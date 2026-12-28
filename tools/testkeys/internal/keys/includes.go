@@ -26,47 +26,60 @@ import (
 
 var asmReadsFile = regexp.MustCompile(`\.inc(?:bin|lude)\b`)
 
-var generated = map[string]bool{"go_asm.h": true, "_cgo_export.h": true}
+var generated = map[string]bool{"go_asm.h": true}
 
-// preamble is the C code of a cgo file: the comment before its import of "C", without the #cgo
-// lines, which the build carries in its own flags. It is a function of the file's bytes and of
-// this tool's build and of nothing else: no path, no setting of the go command, no file beside
-// it. The parser is given one fixed name for that reason, and a caller that wants the file's
-// name in an error puts it there.
-func preamble(src []byte) ([]byte, error) {
-	f, err := parser.ParseFile(token.NewFileSet(), "cgo.go", src, parser.ImportsOnly|parser.ParseComments)
+// unnamed stands in a preamble for the path of its file: a NUL, which no Go source holds, between
+// the quotes of each #line that cgo writes. withPath puts the path there.
+const unnamed = "\"\x00\""
+
+func withPath(text []byte, path string) []byte {
+	return bytes.ReplaceAll(text, []byte(unnamed), []byte(strconv.Quote(path)))
+}
+
+// preamble is the C code of a cgo file as cgo's ParseGo writes it into the files the C compiler
+// reads: for each import of "C", a #line, the comment before it with the comments joined as
+// commentText joins them (a block comment adds no line), and another #line, with the #cgo lines
+// blanked as ProcessCgoDirectives blanks them, since the build carries them in its own flags.
+// It is a function of the file's bytes and of this tool's build and of nothing else: no path, no
+// setting of the go command, no file beside it. The parser is given one fixed name for that
+// reason, the #line lines hold unnamed in place of the path, and a caller that wants the file's
+// name in an error puts it there. exports says whether a function of the file has an //export
+// line, which puts the preamble into _cgo_export.h as well.
+func preamble(src []byte) (text []byte, exports bool, err error) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "cgo.go", src, parser.SkipObjectResolution|parser.ParseComments)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var out []byte
 	for _, d := range f.Decls {
-		g, ok := d.(*ast.GenDecl)
-		if !ok {
-			continue
-		}
-		for _, s := range g.Specs {
-			spec, ok := s.(*ast.ImportSpec)
-			if !ok {
-				continue
-			}
-			if path, err := strconv.Unquote(spec.Path.Value); err != nil || path != "C" {
-				continue
-			}
-			doc := spec.Doc
-			if doc == nil && len(g.Specs) == 1 {
-				doc = g.Doc
-			}
-			if doc == nil {
-				continue
-			}
-			for _, c := range doc.List {
-				text, block := strings.CutPrefix(c.Text, "/*")
-				if block {
-					text = strings.TrimSuffix(text, "*/")
-				} else {
-					text = strings.TrimPrefix(text, "//")
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			exports = exports || d.Doc != nil && slices.ContainsFunc(d.Doc.List, func(c *ast.Comment) bool {
+				return strings.HasPrefix(c.Text, "//export ")
+			})
+		case *ast.GenDecl:
+			for _, s := range d.Specs {
+				spec, ok := s.(*ast.ImportSpec)
+				if !ok || spec.Path.Value != `"C"` {
+					continue
 				}
-				out = append(append(out, text...), '\n')
+				doc := spec.Doc
+				if doc == nil && len(d.Specs) == 1 {
+					doc = d.Doc
+				}
+				if doc == nil {
+					continue
+				}
+				out = fmt.Appendf(out, "#line %d %s\n", fset.Position(doc.Pos()).Line, unnamed)
+				for _, c := range doc.List {
+					if text, ok := strings.CutPrefix(c.Text, "//"); ok {
+						out = append(append(out, text...), '\n')
+					} else {
+						out = append(out, c.Text[2:len(c.Text)-2]...)
+					}
+				}
+				out = append(out, "\n#line 1 \"cgo-generated-wrapper\"\n"...)
 			}
 		}
 	}
@@ -76,63 +89,170 @@ func preamble(src []byte) ([]byte, error) {
 			lines[i] = nil
 		}
 	}
-	return bytes.Join(lines, []byte("\n")), nil
+	return bytes.Join(lines, []byte("\n")), exports, nil
 }
 
-const preambleFormat = "preamble/v2"
+const preambleFormat = "preamble/v3"
 
 type preambleRecord struct {
-	Format string `json:"format"`
-	Text   []byte `json:"text"`
+	Format  string `json:"format"`
+	Text    []byte `json:"text"`
+	Exports bool   `json:"exports"`
 }
 
 // storedPreamble is preamble, made once for one file's bytes and kept under them. Nothing the C
 // compiler says is kept: the compiler is asked on every run, so a header that changes, appears or
 // shadows another reaches the key through a dependency list made now. What is kept is this, which
 // cannot go stale, since its key holds the only thing it is made from.
-func (r *run) storedPreamble(ctx context.Context, src []byte) ([]byte, error) {
+func (r *run) storedPreamble(ctx context.Context, src []byte) ([]byte, bool, error) {
 	key := store.Key(preambleFormat, r.e.Analyser, hashBytes(src))
 	var rec preambleRecord
 	if r.readRecord(ctx, key, &rec) && rec.Format == preambleFormat {
-		return rec.Text, nil
+		return rec.Text, rec.Exports, nil
 	}
-	text, err := preamble(src)
+	text, exports, err := preamble(src)
+	if err != nil {
+		return nil, false, err
+	}
+	r.keepRecord(ctx, key, preambleRecord{Format: preambleFormat, Text: text, Exports: exports})
+	return text, exports, nil
+}
+
+// frame is what cgo writes around the preambles of a package in the C files the go command
+// compiles: the .cgo2.c of each cgo file holds its preamble between before and after, and
+// _cgo_export.h holds the preambles of the files that export a function, one after another,
+// between exportBefore and exportAfter. _cgo_export.c, which includes that header, and
+// _cgo_main.c are cgo's whole files. Outside the preambles these files hold no line that names
+// what they come from, so those of a probe hold the same directives as a package's.
+type frame struct {
+	before, after, exportBefore, exportAfter, exportC, mainC []byte
+}
+
+// probe is a cgo file whose preamble joins two block comments and a line comment and holds a #cgo
+// line, so that a frame is only taken where preamble writes the text cgo writes.
+const probe = "package probe\n\n/*\n#cgo CFLAGS: -DTESTKEYS_PROBE\n#define TESTKEYS_PROBE 1*/\n/* + 1\n*/\n// #define TESTKEYS_LINE 1\nimport \"C\"\n\n//export TestkeysProbe\nfunc TestkeysProbe() {}\n"
+
+// lineDirs is the expression with which cgo takes the directories out of each #line of the
+// preambles it writes into _cgo_export.h (writeExportHeader).
+var lineDirs = regexp.MustCompile(`(?m)^(#line\s+\d+\s+")[^"]*[/\\]([^"]*")`)
+
+// cgoFrame runs this toolchain's cgo on probe and takes its frame. What cgo writes around a
+// preamble turns on two of the flags it is given, which pick its sanitizer prologs; the frame is
+// made once for each choice of them.
+func (r *run) cgoFrame(ctx context.Context, flags []string) (*frame, error) {
+	var sanitize []string
+	for _, flag := range flags {
+		if (flag == "-fsanitize=thread" || flag == "-fsanitize=memory") && !slices.Contains(sanitize, flag) {
+			sanitize = append(sanitize, flag)
+		}
+	}
+	slices.Sort(sanitize)
+	key := strings.Join(sanitize, " ")
+	if f, ok := r.frames[key]; ok {
+		return f, nil
+	}
+	dir, err := os.MkdirTemp("", "testkeys-cgo-")
 	if err != nil {
 		return nil, err
 	}
-	r.keepRecord(ctx, key, preambleRecord{Format: preambleFormat, Text: text})
-	return text, nil
+	defer os.RemoveAll(dir)
+	file, objdir := filepath.Join(dir, "probe.go"), filepath.Join(dir, "obj")+string(filepath.Separator)
+	if err := os.WriteFile(file, []byte(probe), 0o644); err != nil {
+		return nil, err
+	}
+	if err := os.Mkdir(objdir, 0o755); err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, "go", slices.Concat([]string{"tool", "cgo", "-objdir", objdir, "-importpath", "testkeys/probe", "--"}, sanitize, []string{file})...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "CC="+r.bin.Env["CC"], "GOOS="+r.bin.Env["GOOS"], "GOARCH="+r.bin.Env["GOARCH"])
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		first, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n")
+		return nil, fmt.Errorf("cgo does not run: %w: %s", err, first)
+	}
+	text, _, err := preamble([]byte(probe))
+	if err != nil {
+		return nil, err
+	}
+	f := &frame{}
+	split := func(name string, part []byte) (before, after []byte, err error) {
+		whole, err := os.ReadFile(filepath.Join(objdir, name))
+		if err != nil {
+			return nil, nil, err
+		}
+		if bytes.Count(whole, part) != 1 {
+			return nil, nil, fmt.Errorf("the %s that cgo writes does not hold the preamble once as testkeys writes it", name)
+		}
+		before, after, _ = bytes.Cut(whole, part)
+		return before, after, nil
+	}
+	if f.before, f.after, err = split("probe.cgo2.c", withPath(text, file)); err != nil {
+		return nil, err
+	}
+	if f.exportBefore, f.exportAfter, err = split("_cgo_export.h", lineDirs.ReplaceAll(append([]byte("\n"), withPath(text, file)...), []byte("$1$2"))); err != nil {
+		return nil, err
+	}
+	if f.exportC, err = os.ReadFile(filepath.Join(objdir, "_cgo_export.c")); err != nil {
+		return nil, err
+	}
+	if f.mainC, err = os.ReadFile(filepath.Join(objdir, "_cgo_main.c")); err != nil {
+		return nil, err
+	}
+	if r.frames == nil {
+		r.frames = map[string]*frame{}
+	}
+	r.frames[key] = f
+	return f, nil
 }
 
+// compiler is the C compiler of a binary, the directories it holds for the system's, and the
+// flags it is asked with.
 type compiler struct {
 	bin    *golist.Binary
 	system []string
+	flags  []string
 }
+
+// keepPaths asks gcc to name each header by the path it found it at, inside one of its own
+// directories. Without it gcc writes the path of a system header with its links resolved, which
+// can lie outside each of them; such a header would join the key by its bytes and this machine's
+// path. A compiler that does not take the flag is asked without it.
+const keepPaths = "-fno-canonical-system-headers"
 
 func newCompiler(bin *golist.Binary) (*compiler, error) {
 	command := strings.Fields(bin.Env["CC"])
 	if len(command) == 0 {
 		return nil, errors.New("the go command names no C compiler to ask what that code includes")
 	}
-	cmd := exec.Command(command[0], append(command[1:], "-E", "-Wp,-v", "-xc", os.DevNull)...)
-	for _, kv := range os.Environ() {
-		if name, _, _ := strings.Cut(kv, "="); name != "CPATH" && !strings.HasSuffix(name, "INCLUDE_PATH") {
-			cmd.Env = append(cmd.Env, kv)
+	list := func(flags ...string) (string, error) {
+		cmd := exec.Command(command[0], slices.Concat(command[1:], flags, []string{"-E", "-Wp,-v", "-xc", os.DevNull})...)
+		for _, kv := range os.Environ() {
+			if name, _, _ := strings.Cut(kv, "="); name != "CPATH" && !strings.HasSuffix(name, "INCLUDE_PATH") {
+				cmd.Env = append(cmd.Env, kv)
+			}
+		}
+		cmd.Env = append(cmd.Env, "LC_ALL=C")
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		return stderr.String(), err
+	}
+	c := &compiler{bin: bin, flags: []string{keepPaths}}
+	listed, err := list(c.flags...)
+	if err != nil {
+		c.flags = nil
+		if listed, err = list(); err != nil {
+			return nil, fmt.Errorf("%s does not list its include directories: %w", command[0], err)
 		}
 	}
-	cmd.Env = append(cmd.Env, "LC_ALL=C")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("%s does not list its include directories: %w", command[0], err)
-	}
-	named, err := flagDirs(command[1:])
+	flagged, err := flagDirs(command[1:])
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", command[0], err)
 	}
-	c := &compiler{bin: bin}
-	for line := range strings.SplitSeq(stderr.String(), "\n") {
-		if dir, ok := strings.CutPrefix(line, " "); ok && filepath.IsAbs(dir) && !named[filepath.Clean(dir)] {
+	for line := range strings.SplitSeq(listed, "\n") {
+		if dir, ok := strings.CutPrefix(line, " "); ok && filepath.IsAbs(dir) && !flagged[filepath.Clean(dir)] {
 			c.system = append(c.system, filepath.Clean(dir))
 		}
 	}
@@ -194,14 +314,29 @@ func flagDirs(args []string) (map[string]bool, error) {
 	return named, nil
 }
 
-func (r *run) reads(ctx context.Context, c *compiler, pkg *golist.Package, file string) ([]string, error) {
-	command, language, flags := c.bin.Env["CC"], "c", slices.Concat(strings.Fields(c.bin.Env["CGO_CPPFLAGS"]), pkg.CPPFlags,
-		strings.Fields(c.bin.Env["CGO_CFLAGS"]), pkg.CFlags)
-	switch strings.ToLower(filepath.Ext(file)) {
+// unit is one file the go command gives the C compiler for a package. file names it in keys and
+// reasons, and path is the file the compiler reads: the file itself, or one that cgo writes for
+// it, made in objdir. Every file of a cgo package has objdir on its include path, after the
+// preprocessor flags, as the go command gives each its own, so that _cgo_export.h is found there.
+type unit struct {
+	st                 *pkgState
+	file, path, objdir string
+	reads              []string
+	err                error
+}
+
+func (r *run) reads(c *compiler, u *unit) ([]string, error) {
+	pkg := u.st.pkg
+	cpp := slices.Concat(strings.Fields(c.bin.Env["CGO_CPPFLAGS"]), pkg.CPPFlags)
+	if u.objdir != "" {
+		cpp = append(cpp, "-I", u.objdir)
+	}
+	command, language, flags := c.bin.Env["CC"], "c", slices.Concat(cpp, strings.Fields(c.bin.Env["CGO_CFLAGS"]), pkg.CFlags)
+	switch strings.ToLower(filepath.Ext(u.path)) {
 	case ".cc", ".cpp", ".cxx", ".mm":
 		command, language = c.bin.Env["CXX"], "c++"
-		flags = slices.Concat(strings.Fields(c.bin.Env["CGO_CPPFLAGS"]), pkg.CPPFlags, strings.Fields(c.bin.Env["CGO_CXXFLAGS"]), pkg.CXXFlags)
-		if strings.EqualFold(filepath.Ext(file), ".mm") {
+		flags = slices.Concat(cpp, strings.Fields(c.bin.Env["CGO_CXXFLAGS"]), pkg.CXXFlags)
+		if strings.EqualFold(filepath.Ext(u.path), ".mm") {
 			language = "objective-c++"
 		}
 	case ".m":
@@ -213,43 +348,87 @@ func (r *run) reads(ctx context.Context, c *compiler, pkg *golist.Package, file 
 	if len(args) == 0 {
 		return nil, errors.New("the go command names no compiler for it")
 	}
-	name := file
-	if filepath.Ext(file) == ".go" {
-		src, err := os.ReadFile(file)
-		if err != nil {
-			return nil, err
-		}
-		if src, err = r.storedPreamble(ctx, src); err != nil {
-			return nil, fmt.Errorf("%s: %w", filepath.Base(file), err)
-		}
-		dir, err := os.MkdirTemp("", "testkeys-")
-		if err != nil {
-			return nil, err
-		}
-		defer os.RemoveAll(dir)
-		name = filepath.Join(dir, "preamble.c")
-		if err := os.WriteFile(name, src, 0o644); err != nil {
-			return nil, err
-		}
+	if command == c.bin.Env["CC"] {
+		args = append(args, c.flags...)
 	}
 	args = append(args, "-M", "-MG", "-MT", "reads", "-I", pkg.Dir)
 	args = append(append(args, c.bin.GCCFlags...), flags...)
-	cmd := exec.Command(args[0], append(args[1:], "-x", language, name)...)
+	cmd := exec.Command(args[0], append(args[1:], "-x", language, u.path)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		first, _, _ := strings.Cut(strings.TrimSpace(strings.ReplaceAll(stderr.String(), name, filepath.Base(file))), "\n")
+		first, _, _ := strings.Cut(strings.TrimSpace(strings.ReplaceAll(stderr.String(), u.path, filepath.Base(u.file))), "\n")
 		return nil, fmt.Errorf("%w: %s", err, first)
 	}
 	_, list, _ := strings.Cut(string(out), ":")
 	var found []string
 	for _, word := range dependencyWords(list) {
-		if word != name {
+		// What objdir holds is made here from the preambles of the package and cgo's frame, which
+		// the module and the toolchain fix, so it names no file of its own in a key.
+		if word != u.path && (u.objdir == "" || !within(filepath.Clean(word), filepath.Clean(u.objdir))) {
 			found = append(found, word)
 		}
 	}
 	return found, nil
+}
+
+// cgoUnits writes into a new objdir what cgo writes for the C compiler from the package's cgo
+// files: a .cgo2.c for each, _cgo_export.h with the preambles of those that export a function,
+// and _cgo_export.c and _cgo_main.c, which the go command compiles too. root is to be removed.
+func (r *run) cgoUnits(ctx context.Context, st *pkgState) (units []*unit, root string, err error) {
+	pkg := st.pkg
+	f, err := r.cgoFrame(ctx, slices.Concat(strings.Fields(r.bin.Env["CGO_CPPFLAGS"]), pkg.CPPFlags, strings.Fields(r.bin.Env["CGO_CFLAGS"]), pkg.CFlags))
+	if err != nil {
+		return nil, "", err
+	}
+	if root, err = os.MkdirTemp("", "testkeys-cgo-"); err != nil {
+		return nil, "", err
+	}
+	objdir := filepath.Join(root, "b001") + string(filepath.Separator)
+	if err := os.Mkdir(objdir, 0o755); err != nil {
+		return nil, root, err
+	}
+	write := func(file, name string, parts ...[]byte) error {
+		path := filepath.Join(objdir, name)
+		if err := os.WriteFile(path, slices.Concat(parts...), 0o644); err != nil {
+			return err
+		}
+		if file != "" {
+			units = append(units, &unit{st: st, file: file, path: path, objdir: objdir})
+		}
+		return nil
+	}
+	var exported []byte
+	for _, file := range pkg.CgoFiles {
+		src, err := os.ReadFile(file)
+		if err != nil {
+			return nil, root, err
+		}
+		text, exports, err := r.storedPreamble(ctx, src)
+		if err != nil {
+			return nil, root, fmt.Errorf("%s: %w", filepath.Base(file), err)
+		}
+		text = withPath(text, file)
+		if err := write(file, strings.TrimSuffix(filepath.Base(file), ".go")+".cgo2.c", f.before, text, f.after); err != nil {
+			return nil, root, err
+		}
+		if exports {
+			exported = append(append(exported, '\n'), text...)
+		}
+	}
+	// go/build leaves out every file whose name begins with an underscore, so these two names
+	// are no file of the package.
+	if err := write("", "_cgo_export.h", f.exportBefore, lineDirs.ReplaceAll(exported, []byte("$1$2")), f.exportAfter); err != nil {
+		return nil, root, err
+	}
+	if err := write(filepath.Join(pkg.Dir, "_cgo_export.c"), "_cgo_export.c", f.exportC); err != nil {
+		return nil, root, err
+	}
+	if err := write(filepath.Join(pkg.Dir, "_cgo_main.c"), "_cgo_main.c", f.mainC); err != nil {
+		return nil, root, err
+	}
+	return units, root, nil
 }
 
 func dependencyWords(list string) []string {
@@ -298,14 +477,9 @@ func isCompiled(file string) bool {
 func within(path, dir string) bool { return strings.HasPrefix(path, dir+string(filepath.Separator)) }
 
 func (r *run) preprocess(ctx context.Context) error {
-	type unit struct {
-		st    *pkgState
-		file  string
-		reads []string
-		err   error
-	}
 	var units []*unit
-	var compiled *pkgState
+	var compiled []*pkgState
+	others := map[*pkgState][]string{}
 	var audited []*pkgState
 	unfollowed := func(st *pkgState, reason string) {
 		if r.unfollowed == "" {
@@ -317,18 +491,21 @@ func (r *run) preprocess(ctx context.Context) error {
 			continue
 		}
 		for _, file := range slices.Concat(st.pkg.CgoFiles, st.pkg.Others) {
-			if !slices.Contains(st.pkg.CgoFiles, file) && !isCompiled(file) {
+			cgo := slices.Contains(st.pkg.CgoFiles, file)
+			if !cgo && !isCompiled(file) {
 				continue
 			}
 			if r.e.BazelRoot != "" || len(st.pkg.CgoFiles) == 0 && strings.EqualFold(filepath.Ext(file), ".s") {
 				audited = append(audited, st)
 				break
 			}
-			u := &unit{st: st, file: file}
-			if compiled == nil {
-				compiled = st
+			if _, ok := others[st]; !ok {
+				compiled = append(compiled, st)
+				others[st] = nil
 			}
-			units = append(units, u)
+			if !cgo {
+				others[st] = append(others[st], file)
+			}
 		}
 	}
 	for _, st := range audited {
@@ -341,11 +518,29 @@ func (r *run) preprocess(ctx context.Context) error {
 		}
 	}
 	var c *compiler
-	if compiled != nil {
+	if len(compiled) > 0 {
 		var err error
 		if c, err = newCompiler(r.bin); err != nil {
-			unfollowed(compiled, "compiles C, and "+err.Error())
+			unfollowed(compiled[0], "compiles C, and "+err.Error())
 			return nil
+		}
+	}
+	for _, st := range compiled {
+		objdir := ""
+		if len(st.pkg.CgoFiles) > 0 {
+			made, root, err := r.cgoUnits(ctx, st)
+			if root != "" {
+				defer os.RemoveAll(root)
+			}
+			if err != nil {
+				unfollowed(st, "compiles C, and testkeys cannot write what cgo writes for it: "+err.Error())
+				continue
+			}
+			units = append(units, made...)
+			objdir = made[0].objdir
+		}
+		for _, file := range others[st] {
+			units = append(units, &unit{st: st, file: file, path: file, objdir: objdir})
 		}
 	}
 	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
@@ -354,7 +549,7 @@ func (r *run) preprocess(ctx context.Context) error {
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			u.reads, u.err = r.reads(ctx, c, u.st.pkg, u.file)
+			u.reads, u.err = r.reads(c, u)
 		})
 	}
 	wg.Wait()

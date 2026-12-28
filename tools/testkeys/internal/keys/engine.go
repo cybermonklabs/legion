@@ -140,6 +140,7 @@ type run struct {
 	headers    map[string]string
 	compiled   []string
 	unfollowed string
+	frames     map[string]*frame
 	audited    []link
 	repo       []string
 	variant    string

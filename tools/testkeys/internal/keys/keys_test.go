@@ -2,6 +2,7 @@ package keys
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -948,6 +950,22 @@ func TestAHeaderOutsideADependencysModuleJoinsTheKeyWithItsBytes(t *testing.T) {
 		// build's choice, not the system's.
 		"found through an -I flag of CC":       {cgo("#include <value.h>"), "includes value.h, which the compiler does not find", false, "gcc -I " + shared},
 		"found through an -isystem flag of CC": {cgo("#include <value.h>"), "includes value.h, which the compiler does not find", false, "gcc -isystem" + shared},
+		// cgo writes the preambles of the files that export a function one after the other into
+		// _cgo_export.h, which _cgo_export.c and any C file of the package can include: a macro of
+		// one preamble, or of that C file, selects the include of another.
+		"in the export header, under a macro of another file's preamble": {map[string]string{
+			"a.go": "package third\n\n/*\n#define ALT 1\n*/\nimport \"C\"\n\n//export A\nfunc A() {}\n",
+			"b.go": "package third\n\n/*\n#ifdef ALT\n#include \"" + header + "\"\n#endif\n*/\nimport \"C\"\n\n//export B\nfunc B() {}\n\nfunc N() int { return 1 }\n",
+		}, "includes " + header + ", which testkeys cannot read", false, ""},
+		"in the export header, under a macro of the C file that includes it": {map[string]string{
+			"third.go": "package third\n\n/*\n#ifdef WANT\n#include \"" + header + "\"\n#endif\n*/\nimport \"C\"\n\n//export A\nfunc A() {}\n\nfunc N() int { return 1 }\n",
+			"third.c":  "#define WANT 1\n#include \"_cgo_export.h\"\n",
+		}, "includes " + header + ", which testkeys cannot read", false, ""},
+		// cgo joins the comments of a preamble with nothing between them (commentText in
+		// cmd/cgo/ast.go), so the second comment goes on the line of the first.
+		"after a comment that ends on the line of a condition": {map[string]string{
+			"third.go": "package third\n\n/*\n#if 0*/\n/* || 1\n#include \"" + header + "\"\n#endif\nstatic int read_value(void) { return VALUE; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.read_value()) }\n",
+		}, "includes " + header + ", which testkeys cannot read", false, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			define := func(value string) {
@@ -1027,26 +1045,98 @@ func TestACompilerThatStopsAnsweringLeavesNoKeyThoughTheStoreHoldsOne(t *testing
 func TestThePreambleOfACgoFileIsAFunctionOfItsBytesAlone(t *testing.T) {
 	t.Parallel()
 	const src = "package third\n\n/*\n#include \"one.h\"\nstatic int three(void) { return 3; }\n*/\nimport \"C\"\n\nfunc N() int { return int(C.three()) }\n"
-	first, err := preamble([]byte(src))
+	first, _, err := preamble([]byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(first), "#include \"one.h\"") {
 		t.Fatalf("the preamble holds no include: %q", first)
 	}
-	again, err := preamble([]byte(src))
+	again, _, err := preamble([]byte(src))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(again) != string(first) {
 		t.Errorf("the same bytes gave %q and then %q", first, again)
 	}
-	other, err := preamble([]byte(strings.Replace(src, "return 3;", "return 4;", 1)))
+	other, _, err := preamble([]byte(strings.Replace(src, "return 3;", "return 4;", 1)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(other) == string(first) {
 		t.Errorf("one changed byte of the comment gave the same preamble %q", other)
+	}
+}
+
+// The files that testkeys gives the compiler for a cgo package hold what cgo writes into them: each
+// .cgo2.c up to the code cgo makes for the C names its file uses, and each directive of
+// _cgo_export.h, _cgo_export.c and _cgo_main.c. The package joins block comments, holds a #cgo
+// line and a #line of its own, puts a preamble on an import in parentheses, and has files with and
+// without an //export line.
+func TestTheFilesWrittenForCgoHoldWhatCgoWrites(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	files := map[string]string{
+		"a.go": "package third\n\n/*\n#line 7 \"/elsewhere/a.go\"\n#define ALT 1*/\n/* + 2\n*/\n// #cgo CFLAGS: -DA\nimport \"C\"\n\n//export A\nfunc A() {}\n",
+		"b.go": "package third\n\nimport (\n\t\"os\"\n\n\t// #ifdef ALT\n\t// #include <stdio.h>\n\t// #endif\n\t\"C\"\n)\n\nvar _ = os.Args\n\n//export B\nfunc B() {}\n",
+		"c.go": "package third\n\n// #define C_ONLY 1\n// static int c_only(void) { return C_ONLY; }\nimport \"C\"\n\nfunc N() int { return int(C.c_only()) }\n",
+	}
+	var cgoFiles []string
+	for name, src := range files {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cgoFiles = append(cgoFiles, path)
+	}
+	slices.Sort(cgoFiles)
+	theirs := filepath.Join(t.TempDir(), "b001") + string(filepath.Separator)
+	if err := os.Mkdir(theirs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", append([]string{"tool", "cgo", "-objdir", theirs, "-importpath", "example.com/third", "--"}, cgoFiles...)...)
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), "GOTOOLCHAIN=local", "CC=gcc")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("cgo: %v\n%s", err, out)
+	}
+	r := &run{e: engine(), bin: &golist.Binary{Env: map[string]string{"CC": "gcc", "GOOS": runtime.GOOS, "GOARCH": runtime.GOARCH}}}
+	units, root, err := r.cgoUnits(context.Background(), &pkgState{pkg: &golist.Package{Dir: dir, CgoFiles: cgoFiles}})
+	if root != "" {
+		defer os.RemoveAll(root)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	ours := units[0].objdir
+	read := func(dir, name string) []byte {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, file := range cgoFiles {
+		name := strings.TrimSuffix(filepath.Base(file), ".go") + ".cgo2.c"
+		if mine, cgo := read(ours, name), read(theirs, name); !bytes.HasPrefix(cgo, mine) {
+			t.Errorf("%s is not the start of what cgo writes:\n%s\ncgo writes:\n%s", name, mine, cgo)
+		}
+	}
+	directives := func(b []byte) []string {
+		var lines []string
+		for line := range strings.Lines(string(b)) {
+			if line = strings.TrimSpace(line); strings.HasPrefix(line, "#") {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+	for _, name := range []string{"_cgo_export.h", "_cgo_export.c", "_cgo_main.c"} {
+		if mine, cgo := directives(read(ours, name)), directives(read(theirs, name)); !slices.Equal(mine, cgo) {
+			t.Errorf("the directives of %s are\n%s\ncgo writes\n%s", name, strings.Join(mine, "\n"), strings.Join(cgo, "\n"))
+		}
+	}
+	if header := read(ours, "_cgo_export.h"); !bytes.Contains(header, []byte("#define ALT 1 + 2")) || bytes.Contains(header, []byte("C_ONLY")) {
+		t.Errorf("_cgo_export.h does not hold the preambles of the two files that export a function alone:\n%s", header)
 	}
 }
 
@@ -1120,8 +1210,11 @@ exec gcc "$@"
 			t.Fatalf("after the first run %s has no key: %s", name, key)
 		}
 	}
-	if got := asked(); got != 1 {
-		t.Fatalf("the first run asked the compiler %d times, want 1", got)
+	// The go command compiles three files that cgo writes for a package of one cgo file: its
+	// .cgo2.c, _cgo_export.c and _cgo_main.c.
+	const each = 3
+	if got := asked(); got != each {
+		t.Fatalf("the first run asked the compiler %d times, want %d", got, each)
 	}
 	// Under the file's bytes the store now holds a record whose text names a header no directory
 	// of this build holds. A run that takes the preamble from the store asks the compiler about
@@ -1136,8 +1229,8 @@ exec gcc "$@"
 			t.Errorf("%s has %q, want no key: the run parsed the file again rather than reading the preamble of the store", name, got)
 		}
 	}
-	if got := asked(); got != 2 {
-		t.Errorf("after two runs the compiler had been asked %d times, want 2: it is asked on every run", got)
+	if got := asked(); got != 2*each {
+		t.Errorf("after two runs the compiler had been asked %d times, want %d: it is asked on every run", got, 2*each)
 	}
 }
 

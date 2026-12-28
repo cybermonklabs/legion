@@ -178,9 +178,10 @@ func (l *links) read(pkg *golist.Package, files []string) error {
 			if !slices.Contains(pkg.CgoFiles, name) {
 				continue
 			}
-			if src, err = preamble(src); err != nil {
+			if src, _, err = preamble(src); err != nil {
 				return fmt.Errorf("%s: %w", filepath.Base(name), err)
 			}
+			src = withPath(src, filepath.Base(name))
 		} else {
 			for _, m := range asmSymbol.FindAll(src, -1) {
 				l.Links = append(l.Links, link{pkg.Path, asmPath.Replace(string(m))})
