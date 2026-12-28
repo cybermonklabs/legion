@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,6 +32,9 @@ type tourRefusal struct {
 }
 
 var tourRefusals = map[string][]tourRefusal{
+	"POST /api/v2/going-runs": {
+		{Name: "a personal token naming a session a broker token proved for another person", Change: refusalSessionOfAnotherPerson, Code: apicode.ActorSessionMismatch},
+	},
 	"PUT /api/v2/going-runs/{id}/plan-review": {
 		{Name: "a personal token cannot approve a plan", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
 	},
@@ -432,6 +436,19 @@ func refusalAnotherSession(t *testing.T, tour *routeTour, request tourRequest) t
 	tour.brokerSays(token, personScopedTokenAnswer(caller.jkt))
 	request.As = tourCaller{Token: token, Broker: caller}
 	request.Query = withQueryValue(request.Query, "session", "session-tour-another")
+	return request
+}
+
+// refusalSessionOfAnotherPerson keeps the step's credential, a personal token, and names in
+// `session=` a session that a broker token proved for another person: the tie such a proof writes
+// (access.TieSession) is written here directly.
+func refusalSessionOfAnotherPerson(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	session := "session-tour-of-another-person-" + uuid.NewString()
+	if err := access.TieSession(t.Context(), tour.database.Pool, session, "another-person-of-the-tour@d.example"); err != nil {
+		t.Fatalf("tie %s to another person: %v", session, err)
+	}
+	request.Query = withQueryValue(request.Query, "session", session)
 	return request
 }
 
