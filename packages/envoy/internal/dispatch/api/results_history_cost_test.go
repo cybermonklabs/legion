@@ -371,6 +371,42 @@ func reconcileUntil(t *testing.T, deps Deps, database *store.Store, what string,
 
 var pastHeadBasis = fmt.Sprintf("pull request 62 at %.7s", pastHeadCommit)
 
+func TestARecordedResultsReadThroughStoresNothingWithACappedHistory(t *testing.T) {
+	t.Parallel()
+	rig := newHistoryRig(t, fixtureAppPEM(t), "CAP", nil)
+	rig.histories.add(
+		longHistory(61, unheadedCommit, 300, trailerAt(10, rig.issue)),
+		longHistory(62, unheadedCommit, 10_000, trailerAt(10, rig.issue)),
+	)
+	rig.histories.name(unheadedCommit, 61, 62)
+	body := resultBody("k1", "pass", unheadedCommit, nil)
+	delete(body, "role")
+	response := recordResult(t, rig.stack.rig.handler, rig.issue, body)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("record k1's pass: status=%d body=%s", response.Code, response.Body.String())
+	}
+	asked := rig.histories.snapshot()
+	if asked[historyRoute(parityCompare, 61)] == 0 || asked[historyRoute(parityPull, 62)] == 0 {
+		t.Fatalf("the read-through did not reach the whole comparison and the capped count: %v", asked)
+	}
+
+	var heads []int32
+	var coverage *string
+	pool := rig.stack.rig.database.Pool
+	if err := pool.QueryRow(t.Context(), `
+		select array(select number from pull_request_heads where lower(repo) = lower($1) and number in (61, 62) order by number),
+		       (select coalesce(source, unread_reason, 'unknown') from commit_pull_coverage where repo = lower($1) and sha = $2)
+	`, parityRepo, unheadedCommit).Scan(&heads, &coverage); err != nil {
+		t.Fatalf("read the head rows and commit pull coverage after the POST: %v", err)
+	}
+	if len(heads) != 0 {
+		t.Errorf("cut read-through stored head rows %v, want none", heads)
+	}
+	if coverage != nil {
+		t.Errorf("cut read-through stored commit pull coverage %q, want no row", *coverage)
+	}
+}
+
 // TestARecordedResultsHistoryReadStopsAtItsDeadline: a result recorded at the head of a pull request
 // of 300 commits Dispatch holds no row of reads it through (readThroughPullRequests), whose
 // comparison GitHub holds past the read-through's GitHub deadline: the record answers once the
