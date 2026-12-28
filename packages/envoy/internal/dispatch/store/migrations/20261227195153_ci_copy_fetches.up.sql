@@ -20,3 +20,6 @@ create table ci_copy_fetches (
     fetched_at timestamptz not null default now(),
     primary key (stream_epoch, stream_seq)
 );
+
+-- The operators' read role reads every column: none holds a key, a token or its hash.
+grant select (stream_epoch, stream_seq, delivery_guid, kind, published_at, fetched_at) on public.ci_copy_fetches to dispatch_reader;
