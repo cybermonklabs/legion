@@ -37,10 +37,11 @@ type restCallKey struct{}
 
 type restCall struct {
 	restOptions
-	caller  context.Context
-	bounded context.Context
-	cancel  context.CancelFunc
-	request *http.Request
+	hopTicket *githubrate.Ticket
+	caller    context.Context
+	bounded   context.Context
+	cancel    context.CancelFunc
+	request   *http.Request
 
 	answer   *restAnswer
 	readErr  error
@@ -200,7 +201,9 @@ func (c *Client) buildREST() error {
 		if call != nil && call.bounded != nil {
 			permitCtx = call.bounded
 		}
-		if permit := restRequestPermit(permitCtx); permit != nil {
+		if call != nil && call.hopTicket != nil {
+			ticket = call.hopTicket
+		} else if permit := restRequestPermit(permitCtx); permit != nil {
 			var attempt RequestAttempt
 			if minted, ok := c.mintedToken(strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")); ok {
 				attempt = RequestAttempt{Installation: minted.installation, Resource: githubrate.GraphQL}
@@ -268,6 +271,9 @@ func (c *Client) buildREST() error {
 		bounded := call.bounded
 		if c.rate != nil && call.scope == c.appScope && req.Header.Get("Authorization") != "" && c.isAPIOrigin(req.URL) {
 			bounded = githubrate.WithApp(bounded, c.rateApp)
+		}
+		if call.hopTicket == nil {
+			call.hopTicket = ticket
 		}
 		bounded = sampled(bounded)
 		sent = true
