@@ -11,15 +11,14 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
-  chmodSync,
   cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
-  readdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -28,23 +27,23 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  CODEX_EXPLICIT_SKILLS,
-  generateRoleFiles,
-  hasDisableModelInvocation,
-  listGeneratedSkills,
-  readSkillTable,
-  SKILL_SOURCE_KEYS,
-  stripModelInvocationLine,
-  type Host,
-  type RoleSkills,
-  type SkillRoots,
-} from "./generate-role-files";
-import {
   applyCodexTransform,
   enforcePolicyYaml,
   parseEffectivePolicy,
   stripDisableModelInvocation,
 } from "./codex-skill-transform";
+import {
+  CODEX_EXPLICIT_SKILLS,
+  generateRoleFiles,
+  type Host,
+  hasDisableModelInvocation,
+  listGeneratedSkills,
+  type RoleSkills,
+  readSkillTable,
+  SKILL_SOURCE_KEYS,
+  type SkillRoots,
+  stripModelInvocationLine,
+} from "./generate-role-files";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
 const ROLES_DIR = join(REPO_ROOT, ".legion", "roles");
@@ -266,16 +265,32 @@ describe("install script", () => {
     // Create community fixtures for planner's needs before running
     const spDir = join(work, "install-community-sp");
     mkdirSync(join(spDir, "writing-plans"), { recursive: true });
-    writeFileSync(join(spDir, "writing-plans", "SKILL.md"), "---\nname: writing-plans\ndescription: test\n---\n\n# Test\n");
+    writeFileSync(
+      join(spDir, "writing-plans", "SKILL.md"),
+      "---\nname: writing-plans\ndescription: test\n---\n\n# Test\n"
+    );
     const ceDir = join(work, "install-community-ce");
     mkdirSync(join(ceDir, "ce-doc-review"), { recursive: true });
-    writeFileSync(join(ceDir, "ce-doc-review", "SKILL.md"), "---\nname: ce-doc-review\ndescription: test\n---\n\n# Test\n");
+    writeFileSync(
+      join(ceDir, "ce-doc-review", "SKILL.md"),
+      "---\nname: ce-doc-review\ndescription: test\n---\n\n# Test\n"
+    );
 
     const proc = Bun.spawn(
-      ["bash", script, "--role", "planner", "--host", "omp",
-       "--role-dest", roleDest,
-       "--community-root", `superpowers=${spDir}`,
-       "--community-root", `compound-engineering=${ceDir}`],
+      [
+        "bash",
+        script,
+        "--role",
+        "planner",
+        "--host",
+        "omp",
+        "--role-dest",
+        roleDest,
+        "--community-root",
+        `superpowers=${spDir}`,
+        "--community-root",
+        `compound-engineering=${ceDir}`,
+      ],
       {
         env: { ...process.env, HOME: fakeHome },
         stdout: "pipe",
@@ -297,10 +312,10 @@ describe("install script", () => {
 
   test("install-role-files.sh refuses missing role", async () => {
     const script = join(REPO_ROOT, "scripts", "install-role-files.sh");
-    const proc = Bun.spawn(
-      ["bash", script, "--role", "nonexistent", "--host", "omp"],
-      { stdout: "pipe", stderr: "pipe" }
-    );
+    const proc = Bun.spawn(["bash", script, "--role", "nonexistent", "--host", "omp"], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
     const exitCode = await proc.exited;
     expect(exitCode).not.toBe(0);
   });
@@ -317,16 +332,28 @@ describe("install script", () => {
     // Merger only has superpowers:verification-before-completion
     const spDir = join(work, "install-claude-sp");
     mkdirSync(join(spDir, "verification-before-completion"), { recursive: true });
-    writeFileSync(join(spDir, "verification-before-completion", "SKILL.md"),
-      "---\nname: verification-before-completion\ndescription: test\n---\n\n# Test\n");
+    writeFileSync(
+      join(spDir, "verification-before-completion", "SKILL.md"),
+      "---\nname: verification-before-completion\ndescription: test\n---\n\n# Test\n"
+    );
     const ceDir = join(work, "install-claude-ce");
     mkdirSync(ceDir, { recursive: true });
 
     const proc = Bun.spawn(
-      ["bash", script, "--role", "merger", "--host", "claude",
-       "--role-dest", roleDest,
-       "--community-root", `superpowers=${spDir}`,
-       "--community-root", `compound-engineering=${ceDir}`],
+      [
+        "bash",
+        script,
+        "--role",
+        "merger",
+        "--host",
+        "claude",
+        "--role-dest",
+        roleDest,
+        "--community-root",
+        `superpowers=${spDir}`,
+        "--community-root",
+        `compound-engineering=${ceDir}`,
+      ],
       {
         env: { ...process.env, HOME: fakeHome, CLAUDE_CONFIG_DIR: claudeConfig },
         stdout: "pipe",
@@ -337,7 +364,9 @@ describe("install script", () => {
     expect(exitCode).toBe(0);
 
     // Skills land under CLAUDE_CONFIG_DIR/skills/
-    expect(existsSync(join(claudeConfig, "skills", "verification-before-completion", "SKILL.md"))).toBe(true);
+    expect(
+      existsSync(join(claudeConfig, "skills", "verification-before-completion", "SKILL.md"))
+    ).toBe(true);
   });
 
   test("install-role-files.sh target for codex uses HOME/.agents/skills", async () => {
@@ -348,16 +377,28 @@ describe("install script", () => {
     // Controller only has superpowers:dispatching-parallel-agents
     const spDir = join(work, "install-codex-sp");
     mkdirSync(join(spDir, "dispatching-parallel-agents"), { recursive: true });
-    writeFileSync(join(spDir, "dispatching-parallel-agents", "SKILL.md"),
-      "---\nname: dispatching-parallel-agents\ndescription: test\n---\n\n# Test\n");
+    writeFileSync(
+      join(spDir, "dispatching-parallel-agents", "SKILL.md"),
+      "---\nname: dispatching-parallel-agents\ndescription: test\n---\n\n# Test\n"
+    );
     const ceDir = join(work, "install-codex-ce");
     mkdirSync(ceDir, { recursive: true });
 
     const proc = Bun.spawn(
-      ["bash", script, "--role", "controller", "--host", "codex",
-       "--role-dest", join(work, "install-codex-roles"),
-       "--community-root", `superpowers=${spDir}`,
-       "--community-root", `compound-engineering=${ceDir}`],
+      [
+        "bash",
+        script,
+        "--role",
+        "controller",
+        "--host",
+        "codex",
+        "--role-dest",
+        join(work, "install-codex-roles"),
+        "--community-root",
+        `superpowers=${spDir}`,
+        "--community-root",
+        `compound-engineering=${ceDir}`,
+      ],
       {
         env: { ...process.env, HOME: fakeHome },
         stdout: "pipe",
@@ -367,7 +408,9 @@ describe("install script", () => {
     const exitCode = await proc.exited;
     expect(exitCode).toBe(0);
 
-    expect(existsSync(join(fakeHome, ".agents", "skills", "dispatching-parallel-agents", "SKILL.md"))).toBe(true);
+    expect(
+      existsSync(join(fakeHome, ".agents", "skills", "dispatching-parallel-agents", "SKILL.md"))
+    ).toBe(true);
   });
 });
 
@@ -379,7 +422,7 @@ describe("reviewer control: empty legion skills (main baseline)", () => {
   test("the reviewer's legion row is empty on main", () => {
     const reviewer = SKILL_TABLE.reviewer;
     expect(reviewer).toBeDefined();
-    expect(reviewer!.legion).toEqual([]);
+    expect(reviewer?.legion).toEqual([]);
   });
 
   test("reviewer generation succeeds with zero legion skills", () => {
@@ -392,14 +435,13 @@ describe("reviewer control: empty legion skills (main baseline)", () => {
       repoRoot: REPO_ROOT,
       skillRoots,
     });
+    const reviewer = SKILL_TABLE.reviewer as RoleSkills;
     const legionSkills = result.skills.filter((name) =>
-      (SKILL_TABLE.reviewer!.legion as readonly string[]).includes(name)
+      (reviewer.legion as readonly string[]).includes(name)
     );
     expect(legionSkills).toEqual([]);
 
-    const communityCount =
-      SKILL_TABLE.reviewer!.superpowers.length +
-      SKILL_TABLE.reviewer!["compound-engineering"].length;
+    const communityCount = reviewer.superpowers.length + reviewer["compound-engineering"].length;
     expect(result.skills.length).toBe(communityCount);
   });
 });
@@ -527,7 +569,13 @@ describe("explicit-only skill controls", () => {
     });
 
     const yamlPath = join(
-      outDir, "codex", "skills", "test-role", "thermonuclear-code-quality", "agents", "openai.yaml"
+      outDir,
+      "codex",
+      "skills",
+      "test-role",
+      "thermonuclear-code-quality",
+      "agents",
+      "openai.yaml"
     );
     expect(existsSync(yamlPath)).toBe(true);
     const yaml = readFileSync(yamlPath, "utf8");
@@ -571,10 +619,7 @@ describe("SkillsPacks overlay 985406c4: reviewer with thermonuclear skills", () 
     const overlayRoot = join(work, "overlay-repo");
     const overlayTableDir = join(overlayRoot, "packages", "pi-shared", "src");
     mkdirSync(overlayTableDir, { recursive: true });
-    writeFileSync(
-      join(overlayTableDir, "role-skills.json"),
-      JSON.stringify(OVERLAY_TABLE)
-    );
+    writeFileSync(join(overlayTableDir, "role-skills.json"), JSON.stringify(OVERLAY_TABLE));
     mkdirSync(join(overlayRoot, ".legion", "roles"), { recursive: true });
 
     // Copy the reviewer role text
@@ -605,10 +650,7 @@ describe("SkillsPacks overlay 985406c4: reviewer with thermonuclear skills", () 
     const overlayRoot = join(work, "overlay-omp-repo");
     const overlayTableDir = join(overlayRoot, "packages", "pi-shared", "src");
     mkdirSync(overlayTableDir, { recursive: true });
-    writeFileSync(
-      join(overlayTableDir, "role-skills.json"),
-      JSON.stringify(OVERLAY_TABLE)
-    );
+    writeFileSync(join(overlayTableDir, "role-skills.json"), JSON.stringify(OVERLAY_TABLE));
     mkdirSync(join(overlayRoot, ".legion", "roles"), { recursive: true });
 
     const skillRoots = createCommunityFixtures(join(work, "overlay-omp-fixtures"), OVERLAY_TABLE);
@@ -637,10 +679,7 @@ describe("SkillsPacks overlay 985406c4: reviewer with thermonuclear skills", () 
     const overlayRoot = join(work, "overlay-codex-repo");
     const overlayTableDir = join(overlayRoot, "packages", "pi-shared", "src");
     mkdirSync(overlayTableDir, { recursive: true });
-    writeFileSync(
-      join(overlayTableDir, "role-skills.json"),
-      JSON.stringify(OVERLAY_TABLE)
-    );
+    writeFileSync(join(overlayTableDir, "role-skills.json"), JSON.stringify(OVERLAY_TABLE));
     mkdirSync(join(overlayRoot, ".legion", "roles"), { recursive: true });
 
     const skillRoots = createCommunityFixtures(join(work, "overlay-codex-fixtures"), OVERLAY_TABLE);
@@ -677,13 +716,13 @@ describe("SkillsPacks overlay 985406c4: reviewer with thermonuclear skills", () 
     const overlayRoot = join(work, "overlay-noinvoke-repo");
     const overlayTableDir = join(overlayRoot, "packages", "pi-shared", "src");
     mkdirSync(overlayTableDir, { recursive: true });
-    writeFileSync(
-      join(overlayTableDir, "role-skills.json"),
-      JSON.stringify(OVERLAY_TABLE)
-    );
+    writeFileSync(join(overlayTableDir, "role-skills.json"), JSON.stringify(OVERLAY_TABLE));
     mkdirSync(join(overlayRoot, ".legion", "roles"), { recursive: true });
 
-    const skillRoots = createCommunityFixtures(join(work, "overlay-noinvoke-fixtures"), OVERLAY_TABLE);
+    const skillRoots = createCommunityFixtures(
+      join(work, "overlay-noinvoke-fixtures"),
+      OVERLAY_TABLE
+    );
 
     for (const host of ["omp", "claude"] as const) {
       const outDir = join(work, `overlay-noinvoke-${host}`);
@@ -712,7 +751,9 @@ describe("SkillsPacks overlay 985406c4: reviewer with thermonuclear skills", () 
 // ---------------------------------------------------------------------------
 
 describe("per-role staging isolation", () => {
-  test("staging each role to --target-dir produces isolated directories", { timeout: 30_000 }, async () => {
+  test("staging each role to --target-dir produces isolated directories", {
+    timeout: 30_000,
+  }, async () => {
     const script = join(REPO_ROOT, "scripts", "install-role-files.sh");
     const stageRoot = join(work, "stage-isolation");
     mkdirSync(stageRoot, { recursive: true });
@@ -721,20 +762,31 @@ describe("per-role staging isolation", () => {
     const spDir = join(work, "stage-sp");
     const ceDir = join(work, "stage-ce");
     for (const name of [
-      "brainstorming", "dispatching-parallel-agents", "executing-plans",
-      "receiving-code-review", "requesting-code-review", "subagent-driven-development",
-      "systematic-debugging", "test-driven-development", "verification-before-completion",
-      "writing-plans", "writing-skills",
+      "brainstorming",
+      "dispatching-parallel-agents",
+      "executing-plans",
+      "receiving-code-review",
+      "requesting-code-review",
+      "subagent-driven-development",
+      "systematic-debugging",
+      "test-driven-development",
+      "verification-before-completion",
+      "writing-plans",
+      "writing-skills",
     ]) {
       mkdirSync(join(spDir, name), { recursive: true });
-      writeFileSync(join(spDir, name, "SKILL.md"),
-        `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`);
+      writeFileSync(
+        join(spDir, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`
+      );
     }
     for (const name of ["ce-doc-review", "ce-dogfood", "ce-simplify-code", "ce-strategy"]) {
       mkdirSync(join(ceDir, name), { recursive: true });
       const dmi = name === "ce-dogfood" ? "disable-model-invocation: true\n" : "";
-      writeFileSync(join(ceDir, name, "SKILL.md"),
-        `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`);
+      writeFileSync(
+        join(ceDir, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`
+      );
     }
 
     // Stage tester and architect to separate directories
@@ -743,11 +795,22 @@ describe("per-role staging isolation", () => {
         const dest = join(stageRoot, role, host, "skills");
         mkdirSync(dest, { recursive: true });
         const proc = Bun.spawn(
-          ["bash", script, "--role", role, "--host", host,
-           "--target-dir", dest,
-           "--roles-source", "/nonexistent",
-           "--community-root", `superpowers=${spDir}`,
-           "--community-root", `compound-engineering=${ceDir}`],
+          [
+            "bash",
+            script,
+            "--role",
+            role,
+            "--host",
+            host,
+            "--target-dir",
+            dest,
+            "--roles-source",
+            "/nonexistent",
+            "--community-root",
+            `superpowers=${spDir}`,
+            "--community-root",
+            `compound-engineering=${ceDir}`,
+          ],
           { stdout: "pipe", stderr: "pipe" }
         );
         const exitCode = await proc.exited;
@@ -756,10 +819,12 @@ describe("per-role staging isolation", () => {
     }
 
     // Tester has 5 skills; architect has 19. Verify isolation.
-    const testerSkills = readdirSync(join(stageRoot, "tester", "omp", "skills"))
-      .filter(n => existsSync(join(stageRoot, "tester", "omp", "skills", n, "SKILL.md")));
-    const architectSkills = readdirSync(join(stageRoot, "architect", "omp", "skills"))
-      .filter(n => existsSync(join(stageRoot, "architect", "omp", "skills", n, "SKILL.md")));
+    const testerSkills = readdirSync(join(stageRoot, "tester", "omp", "skills")).filter((n) =>
+      existsSync(join(stageRoot, "tester", "omp", "skills", n, "SKILL.md"))
+    );
+    const architectSkills = readdirSync(join(stageRoot, "architect", "omp", "skills")).filter((n) =>
+      existsSync(join(stageRoot, "architect", "omp", "skills", n, "SKILL.md"))
+    );
 
     expect(testerSkills.length).toBe(5);
     expect(architectSkills.length).toBe(19);
@@ -801,14 +866,18 @@ describe("per-role staging isolation", () => {
     }
     for (const name of allSp) {
       mkdirSync(join(spDir, name), { recursive: true });
-      writeFileSync(join(spDir, name, "SKILL.md"),
-        `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`);
+      writeFileSync(
+        join(spDir, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`
+      );
     }
     for (const name of allCe) {
       mkdirSync(join(ceDir, name), { recursive: true });
       const dmi = name === "ce-dogfood" ? "disable-model-invocation: true\n" : "";
-      writeFileSync(join(ceDir, name, "SKILL.md"),
-        `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`);
+      writeFileSync(
+        join(ceDir, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`
+      );
     }
 
     const stageRoot = join(work, "overlay-stage-root");
@@ -820,29 +889,42 @@ describe("per-role staging isolation", () => {
         const dest = join(stageRoot, role, host, "skills");
         mkdirSync(dest, { recursive: true });
         const proc = Bun.spawn(
-          ["bash", script, "--role", role, "--host", host,
-           "--target-dir", dest,
-           "--skill-table", join(tableDir, "role-skills.json"),
-           "--roles-source", "/nonexistent",
-           "--community-root", `superpowers=${spDir}`,
-           "--community-root", `compound-engineering=${ceDir}`],
+          [
+            "bash",
+            script,
+            "--role",
+            role,
+            "--host",
+            host,
+            "--target-dir",
+            dest,
+            "--skill-table",
+            join(tableDir, "role-skills.json"),
+            "--roles-source",
+            "/nonexistent",
+            "--community-root",
+            `superpowers=${spDir}`,
+            "--community-root",
+            `compound-engineering=${ceDir}`,
+          ],
           { stdout: "pipe", stderr: "pipe" }
         );
         const exitCode = await proc.exited;
-        const stderr = await new Response(proc.stderr).text();
+        const _stderr = await new Response(proc.stderr).text();
         expect(exitCode).toBe(0);
 
         // Verify the expected skill count
         const row = overlayTable[role];
         const expected = [...row.legion, ...row.superpowers, ...row["compound-engineering"]];
-        const installed = readdirSync(dest)
-          .filter(n => existsSync(join(dest, n, "SKILL.md")));
+        const installed = readdirSync(dest).filter((n) => existsSync(join(dest, n, "SKILL.md")));
         expect(installed.sort()).toEqual(expected.sort());
       }
     }
   });
 
-  test("reviewer-only: thermonuclear skills staged with explicit-only controls", { timeout: 15_000 }, async () => {
+  test("reviewer-only: thermonuclear skills staged with explicit-only controls", {
+    timeout: 15_000,
+  }, async () => {
     const script = join(REPO_ROOT, "scripts", "install-role-files.sh");
 
     // 985406c4 overlay table
@@ -858,22 +940,40 @@ describe("per-role staging isolation", () => {
     writeFileSync(join(tableDir, "role-skills.json"), JSON.stringify(overlayTable));
 
     const spDir = join(work, "reviewer-only-sp");
-    for (const name of ["requesting-code-review", "verification-before-completion", "writing-skills"]) {
+    for (const name of [
+      "requesting-code-review",
+      "verification-before-completion",
+      "writing-skills",
+    ]) {
       mkdirSync(join(spDir, name), { recursive: true });
-      writeFileSync(join(spDir, name, "SKILL.md"),
-        `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`);
+      writeFileSync(
+        join(spDir, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`
+      );
     }
 
     for (const host of ["omp", "claude", "codex"] as const) {
       const dest = join(work, "reviewer-only-out", host, "skills");
       mkdirSync(dest, { recursive: true });
       const proc = Bun.spawn(
-        ["bash", script, "--role", "reviewer", "--host", host,
-         "--target-dir", dest,
-         "--skill-table", join(tableDir, "role-skills.json"),
-         "--roles-source", "/nonexistent",
-         "--community-root", `superpowers=${spDir}`,
-         "--community-root", `compound-engineering=${join(work, "reviewer-only-ce")}`],
+        [
+          "bash",
+          script,
+          "--role",
+          "reviewer",
+          "--host",
+          host,
+          "--target-dir",
+          dest,
+          "--skill-table",
+          join(tableDir, "role-skills.json"),
+          "--roles-source",
+          "/nonexistent",
+          "--community-root",
+          `superpowers=${spDir}`,
+          "--community-root",
+          `compound-engineering=${join(work, "reviewer-only-ce")}`,
+        ],
         { stdout: "pipe", stderr: "pipe" }
       );
 
@@ -884,7 +984,7 @@ describe("per-role staging isolation", () => {
       expect(exitCode).toBe(0);
 
       // 5 skills total
-      const installed = readdirSync(dest).filter(n => existsSync(join(dest, n, "SKILL.md")));
+      const installed = readdirSync(dest).filter((n) => existsSync(join(dest, n, "SKILL.md")));
       expect(installed.length).toBe(5);
 
       // Thermonuclear skills present
@@ -921,9 +1021,18 @@ describe("per-role staging isolation", () => {
 
     // Implementer needs superpowers skills but we don't provide the root
     const proc = Bun.spawn(
-      ["bash", script, "--role", "implementer", "--host", "omp",
-       "--target-dir", dest,
-       "--roles-source", "/nonexistent"],
+      [
+        "bash",
+        script,
+        "--role",
+        "implementer",
+        "--host",
+        "omp",
+        "--target-dir",
+        dest,
+        "--roles-source",
+        "/nonexistent",
+      ],
       { stdout: "pipe", stderr: "pipe" }
     );
     const exitCode = await proc.exited;
@@ -933,7 +1042,9 @@ describe("per-role staging isolation", () => {
     expect(stderr).toContain("no community root for superpowers");
   });
 
-  test("Dockerfile staging command simulation: per-role isolation verified", { timeout: 30_000 }, async () => {
+  test("Dockerfile staging command simulation: per-role isolation verified", {
+    timeout: 30_000,
+  }, async () => {
     // Simulate the exact Dockerfile RUN command locally
     const script = join(REPO_ROOT, "scripts", "install-role-files.sh");
     const stageRoot = join(work, "dockerfile-sim");
@@ -951,14 +1062,18 @@ describe("per-role staging isolation", () => {
     }
     for (const name of allSp) {
       mkdirSync(join(spDir, name), { recursive: true });
-      writeFileSync(join(spDir, name, "SKILL.md"),
-        `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`);
+      writeFileSync(
+        join(spDir, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`
+      );
     }
     for (const name of allCe) {
       mkdirSync(join(ceDir, name), { recursive: true });
       const dmi = name === "ce-dogfood" ? "disable-model-invocation: true\n" : "";
-      writeFileSync(join(ceDir, name, "SKILL.md"),
-        `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`);
+      writeFileSync(
+        join(ceDir, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`
+      );
     }
 
     // Run the Dockerfile's exact command pattern for each role and host
@@ -968,11 +1083,22 @@ describe("per-role staging isolation", () => {
       for (const host of hosts) {
         const dest = join(stageRoot, role, host, "skills");
         const proc = Bun.spawn(
-          ["bash", script, "--role", role, "--host", host,
-           "--target-dir", dest,
-           "--roles-source", "/nonexistent",
-           "--community-root", `superpowers=${spDir}`,
-           "--community-root", `compound-engineering=${ceDir}`],
+          [
+            "bash",
+            script,
+            "--role",
+            role,
+            "--host",
+            host,
+            "--target-dir",
+            dest,
+            "--roles-source",
+            "/nonexistent",
+            "--community-root",
+            `superpowers=${spDir}`,
+            "--community-root",
+            `compound-engineering=${ceDir}`,
+          ],
           { stdout: "pipe", stderr: "pipe" }
         );
         const exitCode = await proc.exited;
@@ -987,7 +1113,7 @@ describe("per-role staging isolation", () => {
       for (const host of hosts) {
         const dest = join(stageRoot, role, host, "skills");
         const installed = readdirSync(dest)
-          .filter(n => existsSync(join(dest, n, "SKILL.md")))
+          .filter((n) => existsSync(join(dest, n, "SKILL.md")))
           .sort();
         expect(installed).toEqual(expected);
       }
@@ -1054,9 +1180,12 @@ describe("real deployed role data", () => {
       const fixtureRoot = join(work, "real-data-fixture", role);
       const fixtureTableDir = join(fixtureRoot, "packages", "pi-shared", "src");
       mkdirSync(fixtureTableDir, { recursive: true });
-      writeFileSync(join(fixtureTableDir, "role-skills.json"), JSON.stringify({
-        [role]: { legion: row.legion, superpowers: [], "compound-engineering": [] },
-      }));
+      writeFileSync(
+        join(fixtureTableDir, "role-skills.json"),
+        JSON.stringify({
+          [role]: { legion: row.legion, superpowers: [], "compound-engineering": [] },
+        })
+      );
       mkdirSync(join(fixtureRoot, ".legion", "roles"), { recursive: true });
       const roleFile = join(ROLES_DIR, `${role}.md`);
       if (existsSync(roleFile)) {
@@ -1066,7 +1195,11 @@ describe("real deployed role data", () => {
       for (const host of ["omp", "claude", "codex"] as const) {
         const hostOut = join(outDir, `${role}-${host}`);
         const result = generateRoleFiles({
-          role, host, outDir: hostOut, repoRoot: fixtureRoot, skillRoots,
+          role,
+          host,
+          outDir: hostOut,
+          repoRoot: fixtureRoot,
+          skillRoots,
         });
 
         for (const name of result.skills) {
@@ -1085,19 +1218,27 @@ describe("real deployed role data", () => {
     const outDir = join(work, "real-data-modes");
     const fixtureRoot = join(work, "real-data-modes-fixture");
     const fixtureTableDir = join(fixtureRoot, "packages", "pi-shared", "src");
+    const testerRow = SKILL_TABLE.tester as RoleSkills;
     mkdirSync(fixtureTableDir, { recursive: true });
-    writeFileSync(join(fixtureTableDir, "role-skills.json"), JSON.stringify({
-      tester: { legion: SKILL_TABLE.tester!.legion, superpowers: [], "compound-engineering": [] },
-    }));
+    writeFileSync(
+      join(fixtureTableDir, "role-skills.json"),
+      JSON.stringify({
+        tester: { legion: testerRow.legion, superpowers: [], "compound-engineering": [] },
+      })
+    );
     mkdirSync(join(fixtureRoot, ".legion", "roles"), { recursive: true });
     cpSync(join(ROLES_DIR, "tester.md"), join(fixtureRoot, ".legion", "roles", "tester.md"));
 
     const skillRoots: SkillRoots = { legion: join(REPO_ROOT, "skills"), community: {} };
     generateRoleFiles({
-      role: "tester", host: "omp", outDir, repoRoot: fixtureRoot, skillRoots,
+      role: "tester",
+      host: "omp",
+      outDir,
+      repoRoot: fixtureRoot,
+      skillRoots,
     });
 
-    for (const name of SKILL_TABLE.tester!.legion) {
+    for (const name of testerRow.legion) {
       const skillMd = join(outDir, "omp", "skills", "tester", name, "SKILL.md");
       const stat = statSync(skillMd);
       // Readable by owner
@@ -1122,16 +1263,15 @@ describe("real deployed role data", () => {
 
     // Run against real legion skills for the tester role (which has only legion-fast-feedback)
     const proc = Bun.spawn(
-      ["bash", script, "--role", "tester", "--host", "omp",
-       "--role-dest", roleDest],
+      ["bash", script, "--role", "tester", "--host", "omp", "--role-dest", roleDest],
       {
         env: { ...process.env, HOME: fakeHome },
         stdout: "pipe",
         stderr: "pipe",
       }
     );
-    const exitCode = await proc.exited;
-    const stderr = await new Response(proc.stderr).text();
+    const _exitCode = await proc.exited;
+    const _stderr = await new Response(proc.stderr).text();
 
     // The script will fail because community roots aren't provided and tester
     // has superpowers/compound-engineering skills. Test with --skill-table pointing
@@ -1139,14 +1279,26 @@ describe("real deployed role data", () => {
     // Instead, create a minimal table
     const tableDir = join(work, "real-omp-table");
     mkdirSync(tableDir, { recursive: true });
-    writeFileSync(join(tableDir, "role-skills.json"), JSON.stringify({
-      tester: { legion: ["legion-fast-feedback"], superpowers: [], "compound-engineering": [] },
-    }));
+    writeFileSync(
+      join(tableDir, "role-skills.json"),
+      JSON.stringify({
+        tester: { legion: ["legion-fast-feedback"], superpowers: [], "compound-engineering": [] },
+      })
+    );
 
     const proc2 = Bun.spawn(
-      ["bash", script, "--role", "tester", "--host", "omp",
-       "--role-dest", roleDest,
-       "--skill-table", join(tableDir, "role-skills.json")],
+      [
+        "bash",
+        script,
+        "--role",
+        "tester",
+        "--host",
+        "omp",
+        "--role-dest",
+        roleDest,
+        "--skill-table",
+        join(tableDir, "role-skills.json"),
+      ],
       {
         env: { ...process.env, HOME: fakeHome },
         stdout: "pipe",
@@ -1158,13 +1310,21 @@ describe("real deployed role data", () => {
     expect(exitCode2).toBe(0);
 
     // Skills land under $HOME/.agents/skills/ (approved plan), NOT $HOME/.omp/agent/skills/
-    expect(existsSync(join(fakeHome, ".agents", "skills", "legion-fast-feedback", "SKILL.md"))).toBe(true);
+    expect(
+      existsSync(join(fakeHome, ".agents", "skills", "legion-fast-feedback", "SKILL.md"))
+    ).toBe(true);
     // The old path must NOT be used
     expect(existsSync(join(fakeHome, ".omp", "agent", "skills"))).toBe(false);
 
     // The installed SKILL.md must match the real source byte-for-byte
-    const installed = readFileSync(join(fakeHome, ".agents", "skills", "legion-fast-feedback", "SKILL.md"), "utf8");
-    const source = readFileSync(join(REPO_ROOT, "skills", "legion-fast-feedback", "SKILL.md"), "utf8");
+    const installed = readFileSync(
+      join(fakeHome, ".agents", "skills", "legion-fast-feedback", "SKILL.md"),
+      "utf8"
+    );
+    const source = readFileSync(
+      join(REPO_ROOT, "skills", "legion-fast-feedback", "SKILL.md"),
+      "utf8"
+    );
     expect(installed).toBe(source);
 
     // Role text installed
@@ -1186,14 +1346,26 @@ describe("real deployed role data", () => {
 
     const tableDir = join(work, "no-sideeffect-table");
     mkdirSync(tableDir, { recursive: true });
-    writeFileSync(join(tableDir, "role-skills.json"), JSON.stringify({
-      tester: { legion: ["legion-fast-feedback"], superpowers: [], "compound-engineering": [] },
-    }));
+    writeFileSync(
+      join(tableDir, "role-skills.json"),
+      JSON.stringify({
+        tester: { legion: ["legion-fast-feedback"], superpowers: [], "compound-engineering": [] },
+      })
+    );
 
     const proc = Bun.spawn(
-      ["bash", script, "--role", "tester", "--host", "omp",
-       "--role-dest", roleDest,
-       "--skill-table", join(tableDir, "role-skills.json")],
+      [
+        "bash",
+        script,
+        "--role",
+        "tester",
+        "--host",
+        "omp",
+        "--role-dest",
+        roleDest,
+        "--skill-table",
+        join(tableDir, "role-skills.json"),
+      ],
       {
         env: { ...process.env, HOME: fakeHome },
         stdout: "pipe",
@@ -1230,9 +1402,7 @@ describe("stripModelInvocationLine", () => {
 
   test("throws when required and absent", () => {
     const input = "---\nname: test\n---\n\n# Test\n";
-    expect(() => stripModelInvocationLine("test.md", input, true)).toThrow(
-      /front matter has no/
-    );
+    expect(() => stripModelInvocationLine("test.md", input, true)).toThrow(/front matter has no/);
   });
 
   test("returns unchanged when not required and absent", () => {
@@ -1271,7 +1441,7 @@ describe("launch-time activation", () => {
 
   async function stageAllRoles(
     base: string,
-    table?: Record<string, RoleSkills>,
+    table?: Record<string, RoleSkills>
   ): Promise<{ stagedRoot: string }> {
     const useTable = table ?? SKILL_TABLE;
     const stagedRoot = join(base, "staged");
@@ -1286,14 +1456,18 @@ describe("launch-time activation", () => {
     }
     for (const name of allSp) {
       mkdirSync(join(spDir, name), { recursive: true });
-      writeFileSync(join(spDir, name, "SKILL.md"),
-        `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`);
+      writeFileSync(
+        join(spDir, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`
+      );
     }
     for (const name of allCe) {
       mkdirSync(join(ceDir, name), { recursive: true });
       const dmi = name === "ce-dogfood" ? "disable-model-invocation: true\n" : "";
-      writeFileSync(join(ceDir, name, "SKILL.md"),
-        `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`);
+      writeFileSync(
+        join(ceDir, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`
+      );
     }
 
     const tableFile = join(base, "role-skills.json");
@@ -1304,12 +1478,24 @@ describe("launch-time activation", () => {
         const dest = join(stagedRoot, role, host, "skills");
         mkdirSync(dest, { recursive: true });
         const proc = Bun.spawn(
-          ["bash", INSTALL_SCRIPT, "--role", role, "--host", host,
-           "--target-dir", dest,
-           "--skill-table", tableFile,
-           "--roles-source", "/nonexistent",
-           "--community-root", `superpowers=${spDir}`,
-           "--community-root", `compound-engineering=${ceDir}`],
+          [
+            "bash",
+            INSTALL_SCRIPT,
+            "--role",
+            role,
+            "--host",
+            host,
+            "--target-dir",
+            dest,
+            "--skill-table",
+            tableFile,
+            "--roles-source",
+            "/nonexistent",
+            "--community-root",
+            `superpowers=${spDir}`,
+            "--community-root",
+            `compound-engineering=${ceDir}`,
+          ],
           { stdout: "pipe", stderr: "pipe" }
         );
         const exitCode = await proc.exited;
@@ -1326,7 +1512,7 @@ describe("launch-time activation", () => {
     base: string,
     role: string,
     host: string,
-    table?: Record<string, RoleSkills>,
+    table?: Record<string, RoleSkills>
   ): Promise<{ stagedRoot: string }> {
     const useTable = table ?? SKILL_TABLE;
     const stagedRoot = join(base, "staged");
@@ -1336,26 +1522,42 @@ describe("launch-time activation", () => {
     if (!row) throw new Error(`no entry for role ${role}`);
     for (const n of row.superpowers) {
       mkdirSync(join(spDir, n), { recursive: true });
-      writeFileSync(join(spDir, n, "SKILL.md"),
-        `---\nname: ${n}\ndescription: test\n---\n\n# ${n}\n`);
+      writeFileSync(
+        join(spDir, n, "SKILL.md"),
+        `---\nname: ${n}\ndescription: test\n---\n\n# ${n}\n`
+      );
     }
     for (const n of row["compound-engineering"]) {
       mkdirSync(join(ceDir, n), { recursive: true });
       const dmi = n === "ce-dogfood" ? "disable-model-invocation: true\n" : "";
-      writeFileSync(join(ceDir, n, "SKILL.md"),
-        `---\nname: ${n}\ndescription: test\n${dmi}---\n\n# ${n}\n`);
+      writeFileSync(
+        join(ceDir, n, "SKILL.md"),
+        `---\nname: ${n}\ndescription: test\n${dmi}---\n\n# ${n}\n`
+      );
     }
     const tableFile = join(base, "role-skills.json");
     writeFileSync(tableFile, JSON.stringify(useTable));
     const dest = join(stagedRoot, role, host, "skills");
     mkdirSync(dest, { recursive: true });
     const proc = Bun.spawn(
-      ["bash", INSTALL_SCRIPT, "--role", role, "--host", host,
-       "--target-dir", dest,
-       "--skill-table", tableFile,
-       "--roles-source", "/nonexistent",
-       "--community-root", `superpowers=${spDir}`,
-       "--community-root", `compound-engineering=${ceDir}`],
+      [
+        "bash",
+        INSTALL_SCRIPT,
+        "--role",
+        role,
+        "--host",
+        host,
+        "--target-dir",
+        dest,
+        "--skill-table",
+        tableFile,
+        "--roles-source",
+        "/nonexistent",
+        "--community-root",
+        `superpowers=${spDir}`,
+        "--community-root",
+        `compound-engineering=${ceDir}`,
+      ],
       { stdout: "pipe", stderr: "pipe" }
     );
     const exitCode = await proc.exited;
@@ -1367,8 +1569,7 @@ describe("launch-time activation", () => {
   }
 
   function activate(args: string[]) {
-    return Bun.spawn(["bash", ACTIVATE_SCRIPT, ...args],
-      { stdout: "pipe", stderr: "pipe" });
+    return Bun.spawn(["bash", ACTIVATE_SCRIPT, ...args], { stdout: "pipe", stderr: "pipe" });
   }
 
   test("activating a role creates symlinks to staged skills", { timeout: 30_000 }, async () => {
@@ -1378,8 +1579,15 @@ describe("launch-time activation", () => {
 
     const target = join(base, "discovery");
     const proc = activate([
-      "--role", "implementer", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "implementer",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).toBe(0);
     const stdout = await new Response(proc.stdout).text();
     expect(stdout).toContain("activated role=implementer host=omp");
@@ -1414,20 +1622,29 @@ describe("launch-time activation", () => {
       for (const host of ["omp", "claude", "codex"] as const) {
         const target = join(base, "d", role, host);
         const proc = activate([
-          "--role", role, "--host", host,
-          "--staged-root", stagedRoot, "--target", target]);
+          "--role",
+          role,
+          "--host",
+          host,
+          "--staged-root",
+          stagedRoot,
+          "--target",
+          target,
+        ]);
         expect(await proc.exited).toBe(0);
         const row = overlayTable[role];
         const expected = [...row.legion, ...row.superpowers, ...row["compound-engineering"]].sort();
         const linked = readdirSync(target)
-          .filter(n => lstatSync(join(target, n)).isSymbolicLink()).sort();
+          .filter((n) => lstatSync(join(target, n)).isSymbolicLink())
+          .sort();
         expect(linked).toEqual(expected);
       }
     }
   });
 
-  test("reviewer -> implementer switch removes reviewer links completely",
-    { timeout: 30_000 }, async () => {
+  test("reviewer -> implementer switch removes reviewer links completely", {
+    timeout: 30_000,
+  }, async () => {
     const overlayTable: Record<string, RoleSkills> = {
       ...SKILL_TABLE,
       reviewer: {
@@ -1442,21 +1659,39 @@ describe("launch-time activation", () => {
     const target = join(base, "switch-discovery");
 
     let proc = activate([
-      "--role", "reviewer", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "reviewer",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).toBe(0);
     expect(existsSync(join(target, "thermonuclear-code-quality"))).toBe(true);
 
     proc = activate([
-      "--role", "implementer", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "implementer",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).toBe(0);
 
     expect(existsSync(join(target, "thermonuclear-code-quality"))).toBe(false);
     expect(existsSync(join(target, "thermonuclear-deep-review"))).toBe(false);
 
     const implRow = overlayTable.implementer;
-    for (const name of [...implRow.legion, ...implRow.superpowers, ...implRow["compound-engineering"]]) {
+    for (const name of [
+      ...implRow.legion,
+      ...implRow.superpowers,
+      ...implRow["compound-engineering"],
+    ]) {
       expect(existsSync(join(target, name))).toBe(true);
     }
     for (const name of readdirSync(target)) {
@@ -1469,7 +1704,10 @@ describe("launch-time activation", () => {
     mkdirSync(base, { recursive: true });
     const fakeStaged = join(base, "staged", "tester", "omp", "skills");
     mkdirSync(join(fakeStaged, "thermonuclear-code-quality"), { recursive: true });
-    writeFileSync(join(fakeStaged, "thermonuclear-code-quality", "SKILL.md"), "---\nname: t\n---\n");
+    writeFileSync(
+      join(fakeStaged, "thermonuclear-code-quality", "SKILL.md"),
+      "---\nname: t\n---\n"
+    );
     mkdirSync(join(fakeStaged, "systematic-debugging"), { recursive: true });
     writeFileSync(join(fakeStaged, "systematic-debugging", "SKILL.md"), "---\nname: s\n---\n");
 
@@ -1483,8 +1721,15 @@ describe("launch-time activation", () => {
     );
 
     const proc = activate([
-      "--role", "tester", "--host", "omp",
-      "--staged-root", join(base, "staged"), "--target", target]);
+      "--role",
+      "tester",
+      "--host",
+      "omp",
+      "--staged-root",
+      join(base, "staged"),
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).not.toBe(0);
     const stderr = await new Response(proc.stderr).text();
     expect(stderr).toContain("LEAK");
@@ -1492,8 +1737,9 @@ describe("launch-time activation", () => {
     expect(lstatSync(join(target, "some-skill")).isSymbolicLink()).toBe(true);
   });
 
-  test("preflight refuses conflict with unrelated file at needed name",
-    { timeout: 15_000 }, async () => {
+  test("preflight refuses conflict with unrelated file at needed name", {
+    timeout: 15_000,
+  }, async () => {
     const base = join(work, "act-conflict-file");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageOneRole(base, "tester", "omp");
@@ -1504,16 +1750,26 @@ describe("launch-time activation", () => {
     writeFileSync(join(target, "legion-fast-feedback", "SKILL.md"), "user override");
 
     const proc = activate([
-      "--role", "tester", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "tester",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).not.toBe(0);
     const stderr = await new Response(proc.stderr).text();
     expect(stderr).toContain("conflict");
-    expect(readFileSync(join(target, "legion-fast-feedback", "SKILL.md"), "utf8")).toBe("user override");
+    expect(readFileSync(join(target, "legion-fast-feedback", "SKILL.md"), "utf8")).toBe(
+      "user override"
+    );
   });
 
-  test("preflight refuses conflict with unrelated symlink at needed name",
-    { timeout: 15_000 }, async () => {
+  test("preflight refuses conflict with unrelated symlink at needed name", {
+    timeout: 15_000,
+  }, async () => {
     const base = join(work, "act-conflict-link");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageOneRole(base, "tester", "omp");
@@ -1525,8 +1781,15 @@ describe("launch-time activation", () => {
     symlinkSync(extTarget, join(target, "legion-fast-feedback"));
 
     const proc = activate([
-      "--role", "tester", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "tester",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).not.toBe(0);
     const stderr = await new Response(proc.stderr).text();
     expect(stderr).toContain("conflict");
@@ -1534,8 +1797,9 @@ describe("launch-time activation", () => {
     expect(readlinkSync(join(target, "legion-fast-feedback"))).toBe(extTarget);
   });
 
-  test("unrelated files and links are preserved across activation",
-    { timeout: 15_000 }, async () => {
+  test("unrelated files and links are preserved across activation", {
+    timeout: 15_000,
+  }, async () => {
     const base = join(work, "act-preserve");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageOneRole(base, "tester", "omp");
@@ -1551,8 +1815,15 @@ describe("launch-time activation", () => {
     symlinkSync(externalTarget, join(target, "external-link"));
 
     const proc = activate([
-      "--role", "tester", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "tester",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).toBe(0);
 
     expect(readFileSync(join(target, "user-custom-skill", "SKILL.md"), "utf8")).toBe("user skill");
@@ -1561,7 +1832,11 @@ describe("launch-time activation", () => {
     expect(readlinkSync(join(target, "external-link"))).toBe(externalTarget);
 
     const testerRow = SKILL_TABLE.tester;
-    for (const n of [...testerRow.legion, ...testerRow.superpowers, ...testerRow["compound-engineering"]]) {
+    for (const n of [
+      ...testerRow.legion,
+      ...testerRow.superpowers,
+      ...testerRow["compound-engineering"],
+    ]) {
       expect(lstatSync(join(target, n)).isSymbolicLink()).toBe(true);
     }
   });
@@ -1573,17 +1848,33 @@ describe("launch-time activation", () => {
     const target = join(base, "dangling-disc");
 
     let proc = activate([
-      "--role", "tester", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "tester",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).toBe(0);
 
-    rmSync(join(stagedRoot, "tester", "omp", "skills", "legion-fast-feedback"), { recursive: true });
+    rmSync(join(stagedRoot, "tester", "omp", "skills", "legion-fast-feedback"), {
+      recursive: true,
+    });
     expect(lstatSync(join(target, "legion-fast-feedback")).isSymbolicLink()).toBe(true);
     expect(existsSync(join(target, "legion-fast-feedback"))).toBe(false);
 
     proc = activate([
-      "--role", "implementer", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "implementer",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).toBe(0);
 
     for (const name of readdirSync(target)) {
@@ -1600,8 +1891,15 @@ describe("launch-time activation", () => {
     const target = join(base, "idempotent-disc");
 
     let proc = activate([
-      "--role", "tester", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "tester",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).toBe(0);
     let stdout = await new Response(proc.stdout).text();
     expect(stdout).toMatch(/\d+ linked, 0 kept/);
@@ -1612,8 +1910,15 @@ describe("launch-time activation", () => {
     }
 
     proc = activate([
-      "--role", "tester", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "tester",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).toBe(0);
     stdout = await new Response(proc.stdout).text();
     expect(stdout).toMatch(/0 linked, \d+ kept/);
@@ -1631,19 +1936,35 @@ describe("launch-time activation", () => {
     const target = join(base, "heal-disc");
 
     let proc = activate([
-      "--role", "tester", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "tester",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).toBe(0);
 
     // Simulate interrupted switch: remove some tester links, add partial implementer
     const testerRow = SKILL_TABLE.tester;
-    const testerSkills = [...testerRow.legion, ...testerRow.superpowers, ...testerRow["compound-engineering"]];
+    const testerSkills = [
+      ...testerRow.legion,
+      ...testerRow.superpowers,
+      ...testerRow["compound-engineering"],
+    ];
     for (let i = 0; i < Math.floor(testerSkills.length / 2); i++) {
       rmSync(join(target, testerSkills[i]));
     }
     const implRow = SKILL_TABLE.implementer;
-    const implSkills = [...implRow.legion, ...implRow.superpowers, ...implRow["compound-engineering"]];
-    const partialName = implSkills.find(n => !testerSkills.includes(n))!;
+    const implSkills = [
+      ...implRow.legion,
+      ...implRow.superpowers,
+      ...implRow["compound-engineering"],
+    ];
+    const partialName = implSkills.find((n) => !testerSkills.includes(n)) as string;
+    expect(partialName).toBeDefined();
     symlinkSync(
       join(stagedRoot, "implementer", "omp", "skills", partialName),
       join(target, partialName)
@@ -1651,49 +1972,77 @@ describe("launch-time activation", () => {
 
     // Heal by running full implementer activation
     proc = activate([
-      "--role", "implementer", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "implementer",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).toBe(0);
 
-    const entries = readdirSync(target).filter(n => lstatSync(join(target, n)).isSymbolicLink());
+    const entries = readdirSync(target).filter((n) => lstatSync(join(target, n)).isSymbolicLink());
     expect(entries.sort()).toEqual(implSkills.sort());
     for (const name of entries) {
       expect(readlinkSync(join(target, name))).toBe(
-        join(stagedRoot, "implementer", "omp", "skills", name));
+        join(stagedRoot, "implementer", "omp", "skills", name)
+      );
     }
   });
 
-  test("previous-role links under same staged root are cleaned",
-    { timeout: 30_000 }, async () => {
+  test("previous-role links under same staged root are cleaned", { timeout: 30_000 }, async () => {
     const base = join(work, "act-prev-role");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageAllRoles(base);
     const target = join(base, "prev-role-disc");
 
     let proc = activate([
-      "--role", "tester", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "tester",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).toBe(0);
     const testerRow = SKILL_TABLE.tester;
-    const testerSkills = [...testerRow.legion, ...testerRow.superpowers, ...testerRow["compound-engineering"]];
+    const testerSkills = [
+      ...testerRow.legion,
+      ...testerRow.superpowers,
+      ...testerRow["compound-engineering"],
+    ];
     expect(readdirSync(target).sort()).toEqual(testerSkills.sort());
 
     proc = activate([
-      "--role", "implementer", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "implementer",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).toBe(0);
 
     const implRow = SKILL_TABLE.implementer;
-    const implSkills = [...implRow.legion, ...implRow.superpowers, ...implRow["compound-engineering"]];
-    const entries = readdirSync(target).filter(n => lstatSync(join(target, n)).isSymbolicLink());
+    const implSkills = [
+      ...implRow.legion,
+      ...implRow.superpowers,
+      ...implRow["compound-engineering"],
+    ];
+    const entries = readdirSync(target).filter((n) => lstatSync(join(target, n)).isSymbolicLink());
     expect(entries.sort()).toEqual(implSkills.sort());
     for (const name of entries) {
       expect(readlinkSync(join(target, name))).toContain(stagedRoot);
     }
   });
 
-  test("concurrent roles: isolated targets with SAME HOME",
-    { timeout: 30_000 }, async () => {
+  test("concurrent roles: isolated targets with SAME HOME", { timeout: 30_000 }, async () => {
     const overlayTable: Record<string, RoleSkills> = {
       ...SKILL_TABLE,
       reviewer: {
@@ -1712,11 +2061,25 @@ describe("launch-time activation", () => {
 
     const [exit1, exit2] = await Promise.all([
       activate([
-        "--role", "reviewer", "--host", "omp",
-        "--staged-root", stagedRoot, "--target", pane1Target]).exited,
+        "--role",
+        "reviewer",
+        "--host",
+        "omp",
+        "--staged-root",
+        stagedRoot,
+        "--target",
+        pane1Target,
+      ]).exited,
       activate([
-        "--role", "implementer", "--host", "omp",
-        "--staged-root", stagedRoot, "--target", pane2Target]).exited,
+        "--role",
+        "implementer",
+        "--host",
+        "omp",
+        "--staged-root",
+        stagedRoot,
+        "--target",
+        pane2Target,
+      ]).exited,
     ]);
     expect(exit1).toBe(0);
     expect(exit2).toBe(0);
@@ -1729,11 +2092,12 @@ describe("launch-time activation", () => {
     const p2 = readdirSync(pane2Target).sort();
     expect(p2).not.toContain("thermonuclear-code-quality");
     const implRow = overlayTable.implementer;
-    expect(p2).toEqual([...implRow.legion, ...implRow.superpowers, ...implRow["compound-engineering"]].sort());
+    expect(p2).toEqual(
+      [...implRow.legion, ...implRow.superpowers, ...implRow["compound-engineering"]].sort()
+    );
   });
 
-  test("concurrent roles: isolated CLAUDE_CONFIG_DIR targets",
-    { timeout: 30_000 }, async () => {
+  test("concurrent roles: isolated CLAUDE_CONFIG_DIR targets", { timeout: 30_000 }, async () => {
     const base = join(work, "act-concurrent-claude");
     mkdirSync(base, { recursive: true });
     const { stagedRoot } = await stageAllRoles(base);
@@ -1743,22 +2107,40 @@ describe("launch-time activation", () => {
 
     const [exit1, exit2] = await Promise.all([
       activate([
-        "--role", "architect", "--host", "claude",
-        "--staged-root", stagedRoot, "--target", pane1Target]).exited,
+        "--role",
+        "architect",
+        "--host",
+        "claude",
+        "--staged-root",
+        stagedRoot,
+        "--target",
+        pane1Target,
+      ]).exited,
       activate([
-        "--role", "tester", "--host", "claude",
-        "--staged-root", stagedRoot, "--target", pane2Target]).exited,
+        "--role",
+        "tester",
+        "--host",
+        "claude",
+        "--staged-root",
+        stagedRoot,
+        "--target",
+        pane2Target,
+      ]).exited,
     ]);
     expect(exit1).toBe(0);
     expect(exit2).toBe(0);
 
     const p1 = readdirSync(pane1Target).sort();
     const archRow = SKILL_TABLE.architect;
-    expect(p1).toEqual([...archRow.legion, ...archRow.superpowers, ...archRow["compound-engineering"]].sort());
+    expect(p1).toEqual(
+      [...archRow.legion, ...archRow.superpowers, ...archRow["compound-engineering"]].sort()
+    );
 
     const p2 = readdirSync(pane2Target).sort();
     const testerRow = SKILL_TABLE.tester;
-    expect(p2).toEqual([...testerRow.legion, ...testerRow.superpowers, ...testerRow["compound-engineering"]].sort());
+    expect(p2).toEqual(
+      [...testerRow.legion, ...testerRow.superpowers, ...testerRow["compound-engineering"]].sort()
+    );
     expect(p2).not.toContain("brainstorming");
   });
 
@@ -1770,18 +2152,14 @@ describe("launch-time activation", () => {
   });
 
   test("refuses relative target", async () => {
-    const proc = activate([
-      "--role", "architect", "--host", "omp",
-      "--target", "relative/path"]);
+    const proc = activate(["--role", "architect", "--host", "omp", "--target", "relative/path"]);
     expect(await proc.exited).not.toBe(0);
     const stderr = await new Response(proc.stderr).text();
     expect(stderr).toContain("absolute path");
   });
 
   test("refuses empty target", async () => {
-    const proc = activate([
-      "--role", "architect", "--host", "omp",
-      "--target", ""]);
+    const proc = activate(["--role", "architect", "--host", "omp", "--target", ""]);
     expect(await proc.exited).not.toBe(0);
     const stderr = await new Response(proc.stderr).text();
     expect(stderr).toContain("missing --target");
@@ -1791,9 +2169,7 @@ describe("launch-time activation", () => {
     const base = join(work, "act-unknown-role");
     mkdirSync(base, { recursive: true });
     const target = join(base, "disc");
-    const proc = activate([
-      "--role", "joiner", "--host", "omp",
-      "--target", target]);
+    const proc = activate(["--role", "joiner", "--host", "omp", "--target", target]);
     expect(await proc.exited).not.toBe(0);
     const stderr = await new Response(proc.stderr).text();
     expect(stderr).toContain("unknown role type");
@@ -1802,9 +2178,15 @@ describe("launch-time activation", () => {
 
   test("activation refuses missing staged directory", async () => {
     const proc = activate([
-      "--role", "architect", "--host", "omp",
-      "--staged-root", "/nonexistent/stage",
-      "--target", join(work, "act-missing")]);
+      "--role",
+      "architect",
+      "--host",
+      "omp",
+      "--staged-root",
+      "/nonexistent/stage",
+      "--target",
+      join(work, "act-missing"),
+    ]);
     expect(await proc.exited).not.toBe(0);
     const stderr = await new Response(proc.stderr).text();
     expect(stderr).toContain("staged skills not found");
@@ -1825,8 +2207,15 @@ describe("launch-time activation", () => {
     for (const host of ["omp", "claude", "codex"] as const) {
       const target = join(base, `d-${host}`);
       const proc = activate([
-        "--role", "reviewer", "--host", host,
-        "--staged-root", stagedRoot, "--target", target]);
+        "--role",
+        "reviewer",
+        "--host",
+        host,
+        "--staged-root",
+        stagedRoot,
+        "--target",
+        target,
+      ]);
       expect(await proc.exited).toBe(0);
       for (const name of ["thermonuclear-code-quality", "thermonuclear-deep-review"]) {
         const lt = readlinkSync(join(target, name));
@@ -1898,11 +2287,22 @@ describe("real packaged tree paths", () => {
     const dest = join(base, "out");
     mkdirSync(dest, { recursive: true });
     const proc = Bun.spawn(
-      ["bash", INSTALL_SCRIPT, "--role", "architect", "--host", "omp",
-       "--target-dir", dest,
-       "--roles-source", "/nonexistent",
-       "--community-root", `superpowers=${spDir}`,
-       "--community-root", `compound-engineering=${join(base, "ce")}`],
+      [
+        "bash",
+        INSTALL_SCRIPT,
+        "--role",
+        "architect",
+        "--host",
+        "omp",
+        "--target-dir",
+        dest,
+        "--roles-source",
+        "/nonexistent",
+        "--community-root",
+        `superpowers=${spDir}`,
+        "--community-root",
+        `compound-engineering=${join(base, "ce")}`,
+      ],
       { stdout: "pipe", stderr: "pipe" }
     );
     const exitCode = await proc.exited;
@@ -1979,34 +2379,54 @@ describe("worker staging acceptance probe", () => {
     }
     for (const name of allSp) {
       mkdirSync(join(spDir, name), { recursive: true });
-      writeFileSync(join(spDir, name, "SKILL.md"),
-        `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`);
+      writeFileSync(
+        join(spDir, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`
+      );
     }
     for (const name of allCe) {
       mkdirSync(join(ceDir, name), { recursive: true });
       const dmi = name === "ce-dogfood" ? "disable-model-invocation: true\n" : "";
-      writeFileSync(join(ceDir, name, "SKILL.md"),
-        `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`);
+      writeFileSync(
+        join(ceDir, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`
+      );
     }
     return { spDir, ceDir };
   }
 
   async function stageRole(
-    base: string, role: string, host: string,
+    base: string,
+    role: string,
+    host: string,
     table: Record<string, RoleSkills>,
-    spDir: string, ceDir: string, stagedRoot: string,
+    spDir: string,
+    ceDir: string,
+    stagedRoot: string
   ) {
     const tableFile = join(base, "role-skills.json");
     if (!existsSync(tableFile)) writeFileSync(tableFile, JSON.stringify(table));
     const dest = join(stagedRoot, role, host, "skills");
     mkdirSync(dest, { recursive: true });
     const proc = Bun.spawn(
-      ["bash", INSTALL_SCRIPT, "--role", role, "--host", host,
-       "--target-dir", dest,
-       "--skill-table", tableFile,
-       "--roles-source", "/nonexistent",
-       "--community-root", `superpowers=${spDir}`,
-       "--community-root", `compound-engineering=${ceDir}`],
+      [
+        "bash",
+        INSTALL_SCRIPT,
+        "--role",
+        role,
+        "--host",
+        host,
+        "--target-dir",
+        dest,
+        "--skill-table",
+        tableFile,
+        "--roles-source",
+        "/nonexistent",
+        "--community-root",
+        `superpowers=${spDir}`,
+        "--community-root",
+        `compound-engineering=${ceDir}`,
+      ],
       { stdout: "pipe", stderr: "pipe" }
     );
     const exitCode = await proc.exited;
@@ -2020,19 +2440,18 @@ describe("worker staging acceptance probe", () => {
     const dir = join(stagedRoot, role, host, "skills");
     if (!existsSync(dir)) return [];
     return readdirSync(dir)
-      .filter(n => existsSync(join(dir, n, "SKILL.md")))
+      .filter((n) => existsSync(join(dir, n, "SKILL.md")))
       .sort();
   }
 
   function expectedSkillNames(role: string): string[] {
     const row = SKILL_TABLE[role];
     if (!row) throw new Error(`no SKILL_TABLE entry for ${role}`);
-    return SKILL_SOURCE_KEYS.flatMap(k => [...row[k]]).sort();
+    return SKILL_SOURCE_KEYS.flatMap((k) => [...row[k]]).sort();
   }
 
   function activate(args: string[]) {
-    return Bun.spawn(["bash", ACTIVATE_SCRIPT, ...args],
-      { stdout: "pipe", stderr: "pipe" });
+    return Bun.spawn(["bash", ACTIVATE_SCRIPT, ...args], { stdout: "pipe", stderr: "pipe" });
   }
 
   // ---------------------------------------------------------------------------
@@ -2075,7 +2494,7 @@ describe("worker staging acceptance probe", () => {
   for (const role of ALL_ROLES) {
     test(`no duplicate skill names in ${role}`, () => {
       const row = SKILL_TABLE[role];
-      const all = SKILL_SOURCE_KEYS.flatMap(k => [...row[k]]);
+      const all = SKILL_SOURCE_KEYS.flatMap((k) => [...row[k]]);
       const seen = new Set<string>();
       for (const name of all) {
         expect(seen.has(name)).toBe(false); // `${name} appears twice in ${role}`
@@ -2090,8 +2509,7 @@ describe("worker staging acceptance probe", () => {
   //    Non-reviewer roles must NOT have thermonuclear-* in staged output.
   // ---------------------------------------------------------------------------
 
-  test("reviewer-only thermonuclear visibility with overlay",
-    { timeout: 30_000 }, async () => {
+  test("reviewer-only thermonuclear visibility with overlay", { timeout: 30_000 }, async () => {
     const overlayTable: Record<string, RoleSkills> = {
       ...SKILL_TABLE,
       reviewer: {
@@ -2124,8 +2542,15 @@ describe("worker staging acceptance probe", () => {
     // (it won't appear because staging is correct, but verify the guard runs)
     const target = join(base, "disc");
     const proc = activate([
-      "--role", "implementer", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "implementer",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).toBe(0);
     const entries = readdirSync(target);
     for (const entry of entries) {
@@ -2170,22 +2595,35 @@ describe("worker staging acceptance probe", () => {
     // Activate tester
     const target = join(base, "disc");
     let proc = activate([
-      "--role", "tester", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "tester",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).toBe(0);
 
     const testerExpected = expectedSkillNames("tester");
-    let entries = readdirSync(target).filter(n => lstatSync(join(target, n)).isSymbolicLink()).sort();
+    let entries = readdirSync(target)
+      .filter((n) => lstatSync(join(target, n)).isSymbolicLink())
+      .sort();
     expect(entries).toEqual(testerExpected);
 
     // Simulate interrupted switch: remove some tester links, add partial implementer link
     const firstTesterSkill = testerExpected[0];
-    const rmSync2 = (p: string) => { try { rmSync(p); } catch {} };
+    const rmSync2 = (p: string) => {
+      try {
+        rmSync(p);
+      } catch {}
+    };
     rmSync2(join(target, firstTesterSkill));
 
     const implExpected = expectedSkillNames("implementer");
     // Add one implementer-only skill as a partial link
-    const implOnly = implExpected.find(n => !testerExpected.includes(n));
+    const implOnly = implExpected.find((n) => !testerExpected.includes(n));
     if (implOnly) {
       symlinkSync(
         join(stagedRoot, "implementer", "omp", "skills", implOnly),
@@ -2195,11 +2633,20 @@ describe("worker staging acceptance probe", () => {
 
     // Heal by activating implementer
     proc = activate([
-      "--role", "implementer", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "implementer",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     expect(await proc.exited).toBe(0);
 
-    entries = readdirSync(target).filter(n => lstatSync(join(target, n)).isSymbolicLink()).sort();
+    entries = readdirSync(target)
+      .filter((n) => lstatSync(join(target, n)).isSymbolicLink())
+      .sort();
     expect(entries).toEqual(implExpected);
 
     // Every link must point into the implementer staged dir
@@ -2213,8 +2660,7 @@ describe("worker staging acceptance probe", () => {
   // 6. Shared-HOME isolation: two activations, separate targets, same HOME
   // ---------------------------------------------------------------------------
 
-  test("shared HOME isolation: two roles, separate targets",
-    { timeout: 30_000 }, async () => {
+  test("shared HOME isolation: two roles, separate targets", { timeout: 30_000 }, async () => {
     const base = join(work, "probe-shared-home");
     mkdirSync(base, { recursive: true });
     const stagedRoot = join(base, "staged");
@@ -2229,19 +2675,35 @@ describe("worker staging acceptance probe", () => {
     const targetB = join(sharedHome, "pane-B", "skills");
 
     let proc = activate([
-      "--role", "tester", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", targetA]);
+      "--role",
+      "tester",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      targetA,
+    ]);
     expect(await proc.exited).toBe(0);
 
     proc = activate([
-      "--role", "architect", "--host", "omp",
-      "--staged-root", stagedRoot, "--target", targetB]);
+      "--role",
+      "architect",
+      "--host",
+      "omp",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      targetB,
+    ]);
     expect(await proc.exited).toBe(0);
 
     const testerSkills = readdirSync(targetA)
-      .filter(n => lstatSync(join(targetA, n)).isSymbolicLink()).sort();
+      .filter((n) => lstatSync(join(targetA, n)).isSymbolicLink())
+      .sort();
     const architectSkills = readdirSync(targetB)
-      .filter(n => lstatSync(join(targetB, n)).isSymbolicLink()).sort();
+      .filter((n) => lstatSync(join(targetB, n)).isSymbolicLink())
+      .sort();
 
     // Compare against role-skills.json oracle (not hardcoded counts)
     expect(testerSkills).toEqual(expectedSkillNames("tester"));
@@ -2252,13 +2714,15 @@ describe("worker staging acceptance probe", () => {
 
     // Tester links point into tester staged dir
     for (const name of testerSkills) {
-      expect(readlinkSync(join(targetA, name)))
-        .toStartWith(join(stagedRoot, "tester", "omp", "skills"));
+      expect(readlinkSync(join(targetA, name))).toStartWith(
+        join(stagedRoot, "tester", "omp", "skills")
+      );
     }
     // Architect links point into architect staged dir
     for (const name of architectSkills) {
-      expect(readlinkSync(join(targetB, name)))
-        .toStartWith(join(stagedRoot, "architect", "omp", "skills"));
+      expect(readlinkSync(join(targetB, name))).toStartWith(
+        join(stagedRoot, "architect", "omp", "skills")
+      );
     }
   });
 
@@ -2272,16 +2736,25 @@ describe("worker staging acceptance probe", () => {
     expect(existsSync(join(REPO_ROOT, "scripts", "activate-role.sh"))).toBe(true);
 
     // Role-skills table
-    expect(existsSync(join(REPO_ROOT, "packages", "pi-shared", "src", "role-skills.json"))).toBe(true);
+    expect(existsSync(join(REPO_ROOT, "packages", "pi-shared", "src", "role-skills.json"))).toBe(
+      true
+    );
 
     // Role text source (6 roles, not controller)
-    for (const role of ALL_ROLES.filter(r => r !== "controller")) {
+    for (const role of ALL_ROLES.filter((r) => r !== "controller")) {
       const roleMd = join(ROLES_DIR, `${role}.md`);
       if (!existsSync(roleMd)) {
         // Role text may not exist for every role in the sparse checkout,
         // but the roles we need (the 6 in the Dockerfile) must have it.
         // The Dockerfile hardcodes: architect planner implementer tester reviewer merger
-        const dockerfileRoles = ["architect", "planner", "implementer", "tester", "reviewer", "merger"];
+        const dockerfileRoles = [
+          "architect",
+          "planner",
+          "implementer",
+          "tester",
+          "reviewer",
+          "merger",
+        ];
         if (dockerfileRoles.includes(role)) {
           expect(existsSync(roleMd)).toBe(true); // will fail with a clear message
         }
@@ -2298,7 +2771,9 @@ describe("worker staging acceptance probe", () => {
     }
 
     // Dockerfile itself exists
-    expect(existsSync(join(REPO_ROOT, "packages", "daemon", "docker", "worker.Dockerfile"))).toBe(true);
+    expect(existsSync(join(REPO_ROOT, "packages", "daemon", "docker", "worker.Dockerfile"))).toBe(
+      true
+    );
   });
 
   // ---------------------------------------------------------------------------
@@ -2307,7 +2782,9 @@ describe("worker staging acceptance probe", () => {
 
   test("Dockerfile staging references match HEAD files", () => {
     const dockerfile = readFileSync(
-      join(REPO_ROOT, "packages", "daemon", "docker", "worker.Dockerfile"), "utf8");
+      join(REPO_ROOT, "packages", "daemon", "docker", "worker.Dockerfile"),
+      "utf8"
+    );
 
     // Dockerfile references install-role-files.sh and activate-role.sh
     expect(dockerfile).toContain("scripts/install-role-files.sh");
@@ -2324,17 +2801,17 @@ describe("worker staging acceptance probe", () => {
     // and skill staging (7 roles, includes controller). Match all and find the one with 7.
     const roleLoopMatches = [...dockerfile.matchAll(/for role in ([^;]+); do/g)];
     const stagingLoop = roleLoopMatches
-      .map(m => m[1].trim().split(/\s+/).sort())
-      .find(roles => roles.includes("controller"));
+      .map((m) => m[1].trim().split(/\s+/).sort())
+      .find((roles) => roles.includes("controller"));
     expect(stagingLoop).toBeDefined();
-    expect(stagingLoop!).toEqual(ALL_ROLES.sort());
+    expect(stagingLoop).toEqual(ALL_ROLES.sort());
 
     // The role text loop should be the other one (6 roles, no controller)
     const textLoop = roleLoopMatches
-      .map(m => m[1].trim().split(/\s+/).sort())
-      .find(roles => !roles.includes("controller"));
+      .map((m) => m[1].trim().split(/\s+/).sort())
+      .find((roles) => !roles.includes("controller"));
     if (textLoop) {
-      expect(textLoop).toEqual(ALL_ROLES.filter(r => r !== "controller").sort());
+      expect(textLoop).toEqual(ALL_ROLES.filter((r) => r !== "controller").sort());
     }
 
     // The host list in Dockerfile staging loop matches expected hosts
@@ -2351,7 +2828,9 @@ describe("worker staging acceptance probe", () => {
 
   test("no role omitted from Dockerfile staging", () => {
     const dockerfile = readFileSync(
-      join(REPO_ROOT, "packages", "daemon", "docker", "worker.Dockerfile"), "utf8");
+      join(REPO_ROOT, "packages", "daemon", "docker", "worker.Dockerfile"),
+      "utf8"
+    );
     for (const role of ALL_ROLES) {
       // Each role must appear in the staging loop
       expect(dockerfile).toContain(role);
@@ -2372,17 +2851,20 @@ describe("codex-skill-transform (shared transform)", () => {
     mkdirSync(skillDir, { recursive: true });
     // SKILL.md with no disable-model-invocation in front matter,
     // but with the string in the body
-    writeFileSync(join(skillDir, "SKILL.md"), [
-      "---",
-      "name: my-skill",
-      "description: A test skill",
-      "---",
-      "",
-      "# My Skill",
-      "",
-      "This skill uses disable-model-invocation: true in its docs.",
-      "",
-    ].join("\n"));
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      [
+        "---",
+        "name: my-skill",
+        "description: A test skill",
+        "---",
+        "",
+        "# My Skill",
+        "",
+        "This skill uses disable-model-invocation: true in its docs.",
+        "",
+      ].join("\n")
+    );
 
     const result = applyCodexTransform(skillDir);
     expect(result.applied).toBe(false);
@@ -2397,18 +2879,21 @@ describe("codex-skill-transform (shared transform)", () => {
     const base = join(work, "xform-known");
     const skillDir = join(base, "thermonuclear-code-quality");
     mkdirSync(skillDir, { recursive: true });
-    writeFileSync(join(skillDir, "SKILL.md"), [
-      "---",
-      "name: thermonuclear-code-quality",
-      "description: Use when asked for a thermonuclear code-quality review.",
-      "disable-model-invocation: true",
-      "metadata:",
-      "  plugins: pi-legion",
-      "---",
-      "",
-      "# Thermonuclear Code Quality",
-      "",
-    ].join("\n"));
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      [
+        "---",
+        "name: thermonuclear-code-quality",
+        "description: Use when asked for a thermonuclear code-quality review.",
+        "disable-model-invocation: true",
+        "metadata:",
+        "  plugins: pi-legion",
+        "---",
+        "",
+        "# Thermonuclear Code Quality",
+        "",
+      ].join("\n")
+    );
 
     const result = applyCodexTransform(skillDir);
     expect(result.applied).toBe(true);
@@ -2435,16 +2920,19 @@ describe("codex-skill-transform (shared transform)", () => {
     const base = join(work, "xform-unknown");
     const skillDir = join(base, "my-custom-review");
     mkdirSync(skillDir, { recursive: true });
-    writeFileSync(join(skillDir, "SKILL.md"), [
-      "---",
-      "name: my-custom-review",
-      "description: Reviews things carefully.",
-      "disable-model-invocation: true",
-      "---",
-      "",
-      "# My Custom Review",
-      "",
-    ].join("\n"));
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      [
+        "---",
+        "name: my-custom-review",
+        "description: Reviews things carefully.",
+        "disable-model-invocation: true",
+        "---",
+        "",
+        "# My Custom Review",
+        "",
+      ].join("\n")
+    );
 
     const result = applyCodexTransform(skillDir);
     expect(result.applied).toBe(true);
@@ -2461,16 +2949,19 @@ describe("codex-skill-transform (shared transform)", () => {
     const base = join(work, "xform-quoted");
     const skillDir = join(base, "quoted-skill");
     mkdirSync(skillDir, { recursive: true });
-    writeFileSync(join(skillDir, "SKILL.md"), [
-      "---",
-      'name: "quoted-skill"',
-      "description: 'A skill with \"quotes\" and colons: inside'",
-      "disable-model-invocation: true",
-      "---",
-      "",
-      "# Quoted Skill",
-      "",
-    ].join("\n"));
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      [
+        "---",
+        'name: "quoted-skill"',
+        "description: 'A skill with \"quotes\" and colons: inside'",
+        "disable-model-invocation: true",
+        "---",
+        "",
+        "# Quoted Skill",
+        "",
+      ].join("\n")
+    );
 
     const result = applyCodexTransform(skillDir);
     expect(result.applied).toBe(true);
@@ -2484,13 +2975,13 @@ describe("codex-skill-transform (shared transform)", () => {
     // The quotes and colons must be inside a JSON-quoted string
     // Parse the YAML to verify it's valid
     const lines = yaml.split("\n");
-    const displayLine = lines.find(l => l.includes("display_name:"));
+    const displayLine = lines.find((l) => l.includes("display_name:"));
     expect(displayLine).toBeDefined();
     // JSON.stringify escapes internal quotes
-    const shortDescLine = lines.find(l => l.includes("short_description:"));
+    const shortDescLine = lines.find((l) => l.includes("short_description:"));
     expect(shortDescLine).toBeDefined();
     // The value should be a valid JSON string
-    const descValue = shortDescLine!.split("short_description: ")[1];
+    const descValue = shortDescLine?.split("short_description: ")[1];
     expect(() => JSON.parse(descValue)).not.toThrow();
     expect(JSON.parse(descValue)).toContain("quotes");
     expect(JSON.parse(descValue)).toContain("colons:");
@@ -2500,16 +2991,19 @@ describe("codex-skill-transform (shared transform)", () => {
     const base = join(work, "xform-existing-yaml");
     const skillDir = join(base, "existing-yaml-skill");
     mkdirSync(join(skillDir, "agents"), { recursive: true });
-    writeFileSync(join(skillDir, "SKILL.md"), [
-      "---",
-      "name: existing-yaml-skill",
-      "description: Skill with existing yaml",
-      "disable-model-invocation: true",
-      "---",
-      "",
-      "# Existing Yaml Skill",
-      "",
-    ].join("\n"));
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      [
+        "---",
+        "name: existing-yaml-skill",
+        "description: Skill with existing yaml",
+        "disable-model-invocation: true",
+        "---",
+        "",
+        "# Existing Yaml Skill",
+        "",
+      ].join("\n")
+    );
     // Pre-existing openai.yaml
     const existingYaml = [
       "interface:",
@@ -2600,24 +3094,27 @@ describe("codex-skill-transform (shared transform)", () => {
     const base = join(work, "xform-escape");
     const skillDir = join(base, "escape-skill");
     mkdirSync(skillDir, { recursive: true });
-    writeFileSync(join(skillDir, "SKILL.md"), [
-      "---",
-      "name: escape-skill",
-      'description: Review for "security" & correctness: check all paths',
-      "disable-model-invocation: true",
-      "---",
-      "",
-      "# Escape Skill",
-      "",
-    ].join("\n"));
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      [
+        "---",
+        "name: escape-skill",
+        'description: Review for "security" & correctness: check all paths',
+        "disable-model-invocation: true",
+        "---",
+        "",
+        "# Escape Skill",
+        "",
+      ].join("\n")
+    );
 
     applyCodexTransform(skillDir);
 
     const yaml = readFileSync(join(skillDir, "agents", "openai.yaml"), "utf8");
     // The description is JSON.stringify-escaped inside the YAML
-    const shortDescLine = yaml.split("\n").find(l => l.includes("short_description:"));
+    const shortDescLine = yaml.split("\n").find((l) => l.includes("short_description:"));
     expect(shortDescLine).toBeDefined();
-    const value = shortDescLine!.split("short_description: ")[1];
+    const value = shortDescLine?.split("short_description: ")[1];
     // Must be valid JSON string
     const parsed = JSON.parse(value);
     expect(parsed).toContain('"security"');
@@ -2629,16 +3126,19 @@ describe("codex-skill-transform (shared transform)", () => {
     const base = join(work, "xform-enforce-true");
     const skillDir = join(base, "enforce-true-skill");
     mkdirSync(join(skillDir, "agents"), { recursive: true });
-    writeFileSync(join(skillDir, "SKILL.md"), [
-      "---",
-      "name: enforce-true-skill",
-      "description: Skill with existing yaml policy true",
-      "disable-model-invocation: true",
-      "---",
-      "",
-      "# Enforce True Skill",
-      "",
-    ].join("\n"));
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      [
+        "---",
+        "name: enforce-true-skill",
+        "description: Skill with existing yaml policy true",
+        "disable-model-invocation: true",
+        "---",
+        "",
+        "# Enforce True Skill",
+        "",
+      ].join("\n")
+    );
     const existingYaml = [
       "interface:",
       '  display_name: "Existing"',
@@ -2669,13 +3169,10 @@ describe("codex-skill-transform (shared transform)", () => {
     const base = join(work, "xform-enforce-comment-true");
     const skillDir = join(base, "comment-true-skill");
     mkdirSync(join(skillDir, "agents"), { recursive: true });
-    writeFileSync(join(skillDir, "SKILL.md"), [
-      "---",
-      "name: comment-true-skill",
-      "disable-model-invocation: true",
-      "---",
-      "",
-    ].join("\n"));
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      ["---", "name: comment-true-skill", "disable-model-invocation: true", "---", ""].join("\n")
+    );
     // Commented-out false must not mask the real true
     const existingYaml = [
       "interface:",
@@ -2703,13 +3200,10 @@ describe("codex-skill-transform (shared transform)", () => {
     const base = join(work, "xform-enforce-flow");
     const skillDir = join(base, "flow-skill");
     mkdirSync(join(skillDir, "agents"), { recursive: true });
-    writeFileSync(join(skillDir, "SKILL.md"), [
-      "---",
-      "name: flow-skill",
-      "disable-model-invocation: true",
-      "---",
-      "",
-    ].join("\n"));
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      ["---", "name: flow-skill", "disable-model-invocation: true", "---", ""].join("\n")
+    );
     const existingYaml =
       'interface:\n  display_name: "Flow"\npolicy: { allow_implicit_invocation: true, other: 1 }\n';
     writeFileSync(join(skillDir, "agents", "openai.yaml"), existingYaml);
@@ -2730,13 +3224,10 @@ describe("codex-skill-transform (shared transform)", () => {
     const base = join(work, "xform-enforce-quoted");
     const skillDir = join(base, "quoted-skill");
     mkdirSync(join(skillDir, "agents"), { recursive: true });
-    writeFileSync(join(skillDir, "SKILL.md"), [
-      "---",
-      "name: quoted-skill",
-      "disable-model-invocation: true",
-      "---",
-      "",
-    ].join("\n"));
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      ["---", "name: quoted-skill", "disable-model-invocation: true", "---", ""].join("\n")
+    );
     const existingYaml = [
       "interface:",
       '  display_name: "Quoted"',
@@ -2759,21 +3250,20 @@ describe("codex-skill-transform (shared transform)", () => {
     const base = join(work, "xform-enforce-absent");
     const skillDir = join(base, "enforce-absent-skill");
     mkdirSync(join(skillDir, "agents"), { recursive: true });
-    writeFileSync(join(skillDir, "SKILL.md"), [
-      "---",
-      "name: enforce-absent-skill",
-      "description: Skill with existing yaml no policy",
-      "disable-model-invocation: true",
-      "---",
-      "",
-      "# Enforce Absent Skill",
-      "",
-    ].join("\n"));
-    const existingYaml = [
-      "interface:",
-      '  display_name: "Existing"',
-      "",
-    ].join("\n");
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      [
+        "---",
+        "name: enforce-absent-skill",
+        "description: Skill with existing yaml no policy",
+        "disable-model-invocation: true",
+        "---",
+        "",
+        "# Enforce Absent Skill",
+        "",
+      ].join("\n")
+    );
+    const existingYaml = ["interface:", '  display_name: "Existing"', ""].join("\n");
     writeFileSync(join(skillDir, "agents", "openai.yaml"), existingYaml);
 
     const result = applyCodexTransform(skillDir);
@@ -2796,16 +3286,19 @@ describe("codex-skill-transform (shared transform)", () => {
     const base = join(work, "xform-enforce-invalid");
     const skillDir = join(base, "enforce-invalid-skill");
     mkdirSync(join(skillDir, "agents"), { recursive: true });
-    writeFileSync(join(skillDir, "SKILL.md"), [
-      "---",
-      "name: enforce-invalid-skill",
-      "description: Skill with existing yaml policy invalid",
-      "disable-model-invocation: true",
-      "---",
-      "",
-      "# Enforce Invalid Skill",
-      "",
-    ].join("\n"));
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      [
+        "---",
+        "name: enforce-invalid-skill",
+        "description: Skill with existing yaml policy invalid",
+        "disable-model-invocation: true",
+        "---",
+        "",
+        "# Enforce Invalid Skill",
+        "",
+      ].join("\n")
+    );
     const existingYaml = [
       "interface:",
       '  display_name: "Existing"',
@@ -2834,13 +3327,10 @@ describe("codex-skill-transform (shared transform)", () => {
     const base = join(work, "xform-enforce-unrelated");
     const skillDir = join(base, "unrelated-skill");
     mkdirSync(join(skillDir, "agents"), { recursive: true });
-    writeFileSync(join(skillDir, "SKILL.md"), [
-      "---",
-      "name: unrelated-skill",
-      "disable-model-invocation: true",
-      "---",
-      "",
-    ].join("\n"));
+    writeFileSync(
+      join(skillDir, "SKILL.md"),
+      ["---", "name: unrelated-skill", "disable-model-invocation: true", "---", ""].join("\n")
+    );
     const existingYaml = [
       "interface:",
       '  display_name: "Unrelated"',
@@ -2946,7 +3436,7 @@ describe("codex-skill-transform (shared transform)", () => {
     // The comment is preserved
     expect(result).toContain("# allow_implicit_invocation: false");
     // The uncommented true is replaced
-    expect(result).not.toMatch(/^  allow_implicit_invocation: true$/m);
+    expect(result).not.toMatch(/^ {2}allow_implicit_invocation: true$/m);
   });
 
   test("enforcePolicyYaml handles flow map", () => {
@@ -2958,13 +3448,9 @@ describe("codex-skill-transform (shared transform)", () => {
   });
 
   test("enforcePolicyYaml adds field to existing policy section", () => {
-    const input = [
-      "interface:",
-      '  display_name: "X"',
-      "policy:",
-      "  custom_field: true",
-      "",
-    ].join("\n");
+    const input = ["interface:", '  display_name: "X"', "policy:", "  custom_field: true", ""].join(
+      "\n"
+    );
     const result = enforcePolicyYaml(input);
     expect(result).toContain("allow_implicit_invocation: false");
     expect(result).toContain("custom_field: true");
@@ -2972,11 +3458,7 @@ describe("codex-skill-transform (shared transform)", () => {
   });
 
   test("enforcePolicyYaml appends policy section when absent", () => {
-    const input = [
-      "interface:",
-      '  display_name: "X"',
-      "",
-    ].join("\n");
+    const input = ["interface:", '  display_name: "X"', ""].join("\n");
     const result = enforcePolicyYaml(input);
     expect(result).toContain("policy:");
     expect(result).toContain("allow_implicit_invocation: false");
@@ -3008,12 +3490,14 @@ describe("codex-skill-transform (shared transform)", () => {
   });
 
   test("parseEffectivePolicy: duplicate root keys are invalid", () => {
-    const input = "policy:\n  allow_implicit_invocation: true\npolicy:\n  allow_implicit_invocation: false\n";
+    const input =
+      "policy:\n  allow_implicit_invocation: true\npolicy:\n  allow_implicit_invocation: false\n";
     expect(parseEffectivePolicy(input).valid).toBe(false);
   });
 
   test("parseEffectivePolicy: duplicate keys in flow map are invalid", () => {
-    const input = 'policy: { allow_implicit_invocation: false, "allow_implicit_invocation": true }\n';
+    const input =
+      'policy: { allow_implicit_invocation: false, "allow_implicit_invocation": true }\n';
     expect(parseEffectivePolicy(input).valid).toBe(false);
   });
 
@@ -3046,7 +3530,8 @@ describe("codex-skill-transform (shared transform)", () => {
   });
 
   test("enforcePolicyYaml: duplicate-key input leaves content unchanged", () => {
-    const input = "policy:\n  allow_implicit_invocation: true\npolicy:\n  allow_implicit_invocation: false\n";
+    const input =
+      "policy:\n  allow_implicit_invocation: true\npolicy:\n  allow_implicit_invocation: false\n";
     expect(enforcePolicyYaml(input)).toBe(input);
   });
 
@@ -3083,7 +3568,8 @@ describe("codex-skill-transform (shared transform)", () => {
   });
 
   test("enforcePolicyYaml: flow map splice preserves surrounding text", () => {
-    const input = "interface:\n  display_name: X\npolicy: {allow_implicit_invocation: true, custom: 5}\n";
+    const input =
+      "interface:\n  display_name: X\npolicy: {allow_implicit_invocation: true, custom: 5}\n";
     const result = enforcePolicyYaml(input);
     expect(result).toContain("allow_implicit_invocation: false");
     expect(result).toContain("custom: 5");
@@ -3129,34 +3615,54 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
     }
     for (const name of allSp) {
       mkdirSync(join(spDir, name), { recursive: true });
-      writeFileSync(join(spDir, name, "SKILL.md"),
-        `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`);
+      writeFileSync(
+        join(spDir, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: test\n---\n\n# ${name}\n`
+      );
     }
     for (const name of allCe) {
       mkdirSync(join(ceDir, name), { recursive: true });
       const dmi = name === "ce-dogfood" ? "disable-model-invocation: true\n" : "";
-      writeFileSync(join(ceDir, name, "SKILL.md"),
-        `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`);
+      writeFileSync(
+        join(ceDir, name, "SKILL.md"),
+        `---\nname: ${name}\ndescription: test\n${dmi}---\n\n# ${name}\n`
+      );
     }
     return { spDir, ceDir };
   }
 
   async function stageRole(
-    base: string, role: string, host: string,
+    base: string,
+    role: string,
+    host: string,
     table: Record<string, RoleSkills>,
-    spDir: string, ceDir: string, stagedRoot: string,
+    spDir: string,
+    ceDir: string,
+    stagedRoot: string
   ) {
     const tableFile = join(base, "role-skills.json");
     if (!existsSync(tableFile)) writeFileSync(tableFile, JSON.stringify(table));
     const dest = join(stagedRoot, role, host, "skills");
     mkdirSync(dest, { recursive: true });
     const proc = Bun.spawn(
-      ["bash", INSTALL_SCRIPT, "--role", role, "--host", host,
-       "--target-dir", dest,
-       "--skill-table", tableFile,
-       "--roles-source", "/nonexistent",
-       "--community-root", `superpowers=${spDir}`,
-       "--community-root", `compound-engineering=${ceDir}`],
+      [
+        "bash",
+        INSTALL_SCRIPT,
+        "--role",
+        role,
+        "--host",
+        host,
+        "--target-dir",
+        dest,
+        "--skill-table",
+        tableFile,
+        "--roles-source",
+        "/nonexistent",
+        "--community-root",
+        `superpowers=${spDir}`,
+        "--community-root",
+        `compound-engineering=${ceDir}`,
+      ],
       { stdout: "pipe", stderr: "pipe" }
     );
     const exitCode = await proc.exited;
@@ -3167,14 +3673,13 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
   }
 
   function activate(args: string[]) {
-    return Bun.spawn(["bash", ACTIVATE_SCRIPT, ...args],
-      { stdout: "pipe", stderr: "pipe" });
+    return Bun.spawn(["bash", ACTIVATE_SCRIPT, ...args], { stdout: "pipe", stderr: "pipe" });
   }
 
   function expectedSkillNames(role: string, table: Record<string, RoleSkills>): string[] {
     const row = table[role];
     if (!row) throw new Error(`no entry for role ${role}`);
-    return SKILL_SOURCE_KEYS.flatMap(k => [...row[k]]).sort();
+    return SKILL_SOURCE_KEYS.flatMap((k) => [...row[k]]).sort();
   }
 
   // ---------------------------------------------------------------------------
@@ -3184,8 +3689,9 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
 
   for (const role of ALL_ROLES) {
     for (const host of ALL_HOSTS) {
-      test(`Dockerfile sim: ${role}/${host} staged output matches overlay table`,
-        { timeout: 15_000 }, async () => {
+      test(`Dockerfile sim: ${role}/${host} staged output matches overlay table`, {
+        timeout: 15_000,
+      }, async () => {
         const base = join(work, `wimg-${role}-${host}`);
         mkdirSync(base, { recursive: true });
         const stagedRoot = join(base, "staged");
@@ -3195,7 +3701,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
         const dir = join(stagedRoot, role, host, "skills");
         expect(existsSync(dir)).toBe(true);
         const actual = readdirSync(dir)
-          .filter(n => existsSync(join(dir, n, "SKILL.md")))
+          .filter((n) => existsSync(join(dir, n, "SKILL.md")))
           .sort();
         const expected = expectedSkillNames(role, OVERLAY_TABLE);
         expect(actual.length).toBeGreaterThan(0);
@@ -3211,8 +3717,9 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
   // ---------------------------------------------------------------------------
 
   for (const host of ALL_HOSTS) {
-    test(`consumer discovery on ${host}: activated skills match overlay table`,
-      { timeout: 30_000 }, async () => {
+    test(`consumer discovery on ${host}: activated skills match overlay table`, {
+      timeout: 30_000,
+    }, async () => {
       // Pick two roles: one that has thermonuclear (reviewer) and one that doesn't (tester)
       const base = join(work, `wimg-disc-${host}`);
       mkdirSync(base, { recursive: true });
@@ -3224,13 +3731,20 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
       // Activate reviewer
       const reviewerTarget = join(base, `disc-reviewer-${host}`);
       let proc = activate([
-        "--role", "reviewer", "--host", host,
-        "--staged-root", stagedRoot, "--target", reviewerTarget]);
+        "--role",
+        "reviewer",
+        "--host",
+        host,
+        "--staged-root",
+        stagedRoot,
+        "--target",
+        reviewerTarget,
+      ]);
       expect(await proc.exited).toBe(0);
 
       // Consumer view: list skill directories with SKILL.md
       let entries = readdirSync(reviewerTarget)
-        .filter(n => existsSync(join(reviewerTarget, n, "SKILL.md")))
+        .filter((n) => existsSync(join(reviewerTarget, n, "SKILL.md")))
         .sort();
       expect(entries).toEqual(expectedSkillNames("reviewer", OVERLAY_TABLE));
 
@@ -3242,12 +3756,19 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
       // Activate tester in separate target
       const testerTarget = join(base, `disc-tester-${host}`);
       proc = activate([
-        "--role", "tester", "--host", host,
-        "--staged-root", stagedRoot, "--target", testerTarget]);
+        "--role",
+        "tester",
+        "--host",
+        host,
+        "--staged-root",
+        stagedRoot,
+        "--target",
+        testerTarget,
+      ]);
       expect(await proc.exited).toBe(0);
 
       entries = readdirSync(testerTarget)
-        .filter(n => existsSync(join(testerTarget, n, "SKILL.md")))
+        .filter((n) => existsSync(join(testerTarget, n, "SKILL.md")))
         .sort();
       expect(entries).toEqual(expectedSkillNames("tester", OVERLAY_TABLE));
     });
@@ -3257,7 +3778,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
   // 3. No leakage: thermonuclear skills never appear for non-reviewer roles
   // ---------------------------------------------------------------------------
 
-  for (const role of ALL_ROLES.filter(r => r !== "reviewer")) {
+  for (const role of ALL_ROLES.filter((r) => r !== "reviewer")) {
     test(`no thermonuclear leakage for ${role}`, { timeout: 15_000 }, async () => {
       const base = join(work, `wimg-leak-${role}`);
       mkdirSync(base, { recursive: true });
@@ -3267,7 +3788,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
 
       // Verify staging: no thermonuclear in staged output
       const dir = join(stagedRoot, role, "omp", "skills");
-      const staged = readdirSync(dir).filter(n => existsSync(join(dir, n, "SKILL.md")));
+      const staged = readdirSync(dir).filter((n) => existsSync(join(dir, n, "SKILL.md")));
       for (const name of staged) {
         expect(name.startsWith("thermonuclear-")).toBe(false);
       }
@@ -3275,8 +3796,15 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
       // Activate and verify no thermonuclear in discovery
       const target = join(base, "disc");
       const proc = activate([
-        "--role", role, "--host", "omp",
-        "--staged-root", stagedRoot, "--target", target]);
+        "--role",
+        role,
+        "--host",
+        "omp",
+        "--staged-root",
+        stagedRoot,
+        "--target",
+        target,
+      ]);
       expect(await proc.exited).toBe(0);
 
       const discovered = readdirSync(target);
@@ -3321,10 +3849,14 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
 
     for (const name of ["thermonuclear-code-quality", "thermonuclear-deep-review"]) {
       const skillMd = readFileSync(
-        join(stagedRoot, "reviewer", "omp", "skills", name, "SKILL.md"), "utf8");
+        join(stagedRoot, "reviewer", "omp", "skills", name, "SKILL.md"),
+        "utf8"
+      );
       expect(skillMd).toContain("disable-model-invocation: true");
       // No openai.yaml on omp
-      expect(existsSync(join(stagedRoot, "reviewer", "omp", "skills", name, "agents", "openai.yaml"))).toBe(false);
+      expect(
+        existsSync(join(stagedRoot, "reviewer", "omp", "skills", name, "agents", "openai.yaml"))
+      ).toBe(false);
     }
   });
 
@@ -3337,15 +3869,20 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
 
     for (const name of ["thermonuclear-code-quality", "thermonuclear-deep-review"]) {
       const skillMd = readFileSync(
-        join(stagedRoot, "reviewer", "claude", "skills", name, "SKILL.md"), "utf8");
+        join(stagedRoot, "reviewer", "claude", "skills", name, "SKILL.md"),
+        "utf8"
+      );
       expect(skillMd).toContain("disable-model-invocation: true");
       // No openai.yaml on claude
-      expect(existsSync(join(stagedRoot, "reviewer", "claude", "skills", name, "agents", "openai.yaml"))).toBe(false);
+      expect(
+        existsSync(join(stagedRoot, "reviewer", "claude", "skills", name, "agents", "openai.yaml"))
+      ).toBe(false);
     }
   });
 
-  test("explicit-only: codex staging strips line, adds openai.yaml",
-    { timeout: 15_000 }, async () => {
+  test("explicit-only: codex staging strips line, adds openai.yaml", {
+    timeout: 15_000,
+  }, async () => {
     // install-role-files.sh now handles the codex transform directly.
     // This is the same code path the Dockerfile uses.
     const base = join(work, "wimg-explicit-codex");
@@ -3360,7 +3897,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
       // Line stripped on codex
       expect(skillMd).not.toContain("disable-model-invocation: true");
       // Rest of front matter preserved
-      expect(skillMd).toContain("name: " + name);
+      expect(skillMd).toContain(`name: ${name}`);
       expect(skillMd).toContain("metadata:");
       expect(skillMd).toContain("plugins: pi-legion");
       // openai.yaml present with correct policy
@@ -3373,8 +3910,9 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
     }
   });
 
-  test("explicit-only: non-reviewer codex staging has no openai.yaml, no stripping",
-    { timeout: 15_000 }, async () => {
+  test("explicit-only: non-reviewer codex staging has no openai.yaml, no stripping", {
+    timeout: 15_000,
+  }, async () => {
     // Non-reviewer roles have no thermonuclear skills, so no transform should run.
     const base = join(work, "wimg-explicit-codex-impl");
     mkdirSync(base, { recursive: true });
@@ -3383,7 +3921,7 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
     await stageRole(base, "implementer", "codex", OVERLAY_TABLE, spDir, ceDir, stagedRoot);
 
     const dir = join(stagedRoot, "implementer", "codex", "skills");
-    const skills = readdirSync(dir).filter(n => existsSync(join(dir, n, "SKILL.md")));
+    const skills = readdirSync(dir).filter((n) => existsSync(join(dir, n, "SKILL.md")));
     // No thermonuclear skills for implementer
     expect(skills).not.toContain("thermonuclear-code-quality");
     expect(skills).not.toContain("thermonuclear-deep-review");
@@ -3398,8 +3936,9 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
   //     The activated directory must contain the transform result, not verbatim.
   // ---------------------------------------------------------------------------
 
-  test("explicit-only: codex reviewer install+activate produces discovery-ready skills",
-    { timeout: 30_000 }, async () => {
+  test("explicit-only: codex reviewer install+activate produces discovery-ready skills", {
+    timeout: 30_000,
+  }, async () => {
     const base = join(work, "wimg-codex-e2e");
     mkdirSync(base, { recursive: true });
     const stagedRoot = join(base, "staged");
@@ -3409,8 +3948,15 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
     // Activate into a target directory (simulates what ACP does at session start)
     const target = join(base, "discovery");
     const proc = activate([
-      "--role", "reviewer", "--host", "codex",
-      "--staged-root", stagedRoot, "--target", target]);
+      "--role",
+      "reviewer",
+      "--host",
+      "codex",
+      "--staged-root",
+      stagedRoot,
+      "--target",
+      target,
+    ]);
     const exitCode = await proc.exited;
     expect(exitCode).toBe(0);
 
@@ -3433,8 +3979,9 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
   //     and show the failing assertion.
   // ---------------------------------------------------------------------------
 
-  test("explicit-only: without codex transform, skill retains disable-model-invocation (defect demo)",
-    { timeout: 15_000 }, async () => {
+  test("explicit-only: without codex transform, skill retains disable-model-invocation (defect demo)", {
+    timeout: 15_000,
+  }, async () => {
     // Simulate old install-role-files.sh: plain cp, no codex transform
     const base = join(work, "wimg-codex-defect");
     mkdirSync(base, { recursive: true });
@@ -3463,8 +4010,9 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
   //     on codex reviewer. This ensures one implementation, two code paths.
   // ---------------------------------------------------------------------------
 
-  test("explicit-only: generateRoleFiles and install-role-files.sh agree on codex form",
-    { timeout: 15_000 }, async () => {
+  test("explicit-only: generateRoleFiles and install-role-files.sh agree on codex form", {
+    timeout: 15_000,
+  }, async () => {
     // TS generator path
     const tsRoot = join(work, "wimg-codex-ts");
     const tsTableDir = join(tsRoot, "packages", "pi-shared", "src");
@@ -3476,8 +4024,10 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
     const tsCe = join(work, "wimg-codex-ts-ce");
     for (const n of OVERLAY_TABLE.reviewer.superpowers) {
       mkdirSync(join(tsSp, n), { recursive: true });
-      writeFileSync(join(tsSp, n, "SKILL.md"),
-        `---\nname: ${n}\ndescription: test\n---\n\n# ${n}\n`);
+      writeFileSync(
+        join(tsSp, n, "SKILL.md"),
+        `---\nname: ${n}\ndescription: test\n---\n\n# ${n}\n`
+      );
     }
     mkdirSync(tsCe, { recursive: true });
 
@@ -3487,7 +4037,10 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
       host: "codex",
       outDir: tsOut,
       repoRoot: tsRoot,
-      skillRoots: { legion: join(REPO_ROOT, "skills"), community: { superpowers: tsSp, "compound-engineering": tsCe } },
+      skillRoots: {
+        legion: join(REPO_ROOT, "skills"),
+        community: { superpowers: tsSp, "compound-engineering": tsCe },
+      },
     });
 
     // Shell installer path
@@ -3522,8 +4075,9 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
   //    disable-model-invocation on codex). metadata.plugins is preserved.
   // ---------------------------------------------------------------------------
 
-  test("SkillsPacks front matter: metadata.plugins preserved on omp",
-    { timeout: 15_000 }, async () => {
+  test("SkillsPacks front matter: metadata.plugins preserved on omp", {
+    timeout: 15_000,
+  }, async () => {
     const base = join(work, "wimg-frontmatter-omp");
     mkdirSync(base, { recursive: true });
     const stagedRoot = join(base, "staged");
@@ -3532,7 +4086,9 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
 
     for (const name of ["thermonuclear-code-quality", "thermonuclear-deep-review"]) {
       const skillMd = readFileSync(
-        join(stagedRoot, "reviewer", "omp", "skills", name, "SKILL.md"), "utf8");
+        join(stagedRoot, "reviewer", "omp", "skills", name, "SKILL.md"),
+        "utf8"
+      );
       // Verify the SkillsPacks c0c26842c front matter: metadata.plugins line
       expect(skillMd).toContain("metadata:");
       expect(skillMd).toContain("plugins: pi-legion");
@@ -3560,7 +4116,9 @@ describe("worker-image verification (integration with SkillsPacks c0c26842c)", (
 
     // The Dockerfile installs it at the expected path
     const dockerfile = readFileSync(
-      join(REPO_ROOT, "packages", "daemon", "docker", "worker.Dockerfile"), "utf8");
+      join(REPO_ROOT, "packages", "daemon", "docker", "worker.Dockerfile"),
+      "utf8"
+    );
     expect(dockerfile).toContain("/opt/legion/bin/activate-role");
 
     // The staged root is at the Dockerfile's expected path

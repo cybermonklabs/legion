@@ -67,11 +67,7 @@ export function hasDisableModelInvocation(text: string): boolean {
 /** Strip the disable-model-invocation line from the front matter.
  *  Returns the text unchanged when the line is absent.
  *  Throws when `required` is true and the line is not found. */
-export function stripDisableModelInvocation(
-  file: string,
-  text: string,
-  required: boolean,
-): string {
+export function stripDisableModelInvocation(file: string, text: string, required: boolean): string {
   const bounds = frontMatterBounds(text);
   if (!bounds) {
     if (required) {
@@ -81,12 +77,10 @@ export function stripDisableModelInvocation(
   }
   const fm = text.slice(bounds[0], bounds[1]);
   const lines = fm.split("\n");
-  const idx = lines.findIndex((line) => line === DISABLE_LINE);
+  const idx = lines.indexOf(DISABLE_LINE);
   if (idx < 0) {
     if (required) {
-      throw new Error(
-        `${file}: front matter has no "${DISABLE_LINE}" line`,
-      );
+      throw new Error(`${file}: front matter has no "${DISABLE_LINE}" line`);
     }
     return text;
   }
@@ -106,10 +100,7 @@ function readFrontMatterValue(text: string, key: string): string | null {
     if (!line.startsWith(prefix)) continue;
     let val = line.slice(prefix.length);
     // Strip surrounding quotes
-    if (
-      (val.startsWith('"') && val.endsWith('"')) ||
-      (val.startsWith("'") && val.endsWith("'"))
-    ) {
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
       val = val.slice(1, -1);
     }
     return val;
@@ -142,9 +133,10 @@ function titleCase(kebab: string): string {
  *  - `valid` is `false` when the YAML has parse errors (malformed syntax,
  *    duplicate mapping keys, etc.)
  */
-export function parseEffectivePolicy(
-  content: string,
-): { readonly value: boolean | undefined; readonly valid: boolean } {
+export function parseEffectivePolicy(content: string): {
+  readonly value: boolean | undefined;
+  readonly valid: boolean;
+} {
   const doc = parseDocument(content);
   if (doc.errors.length > 0) return { value: undefined, valid: false };
 
@@ -152,7 +144,7 @@ export function parseEffectivePolicy(
   if (!isMap(root)) return { value: undefined, valid: true };
 
   // Find the policy key.
-  let policyNode: unknown = undefined;
+  let policyNode: unknown;
   for (const item of root.items) {
     if (isPair(item) && isScalar(item.key) && item.key.value === "policy") {
       policyNode = item.value;
@@ -164,7 +156,7 @@ export function parseEffectivePolicy(
   if (!isMap(policyNode)) return { value: undefined, valid: true };
 
   // Find allow_implicit_invocation as a direct child of policy.
-  let aiValue: unknown = undefined;
+  let aiValue: unknown;
   let found = false;
   for (const child of policyNode.items) {
     if (isPair(child) && isScalar(child.key) && child.key.value === "allow_implicit_invocation") {
@@ -216,8 +208,11 @@ export function enforcePolicyYaml(content: string): string {
 
   const root = doc.contents;
   if (!isMap(root)) {
-    return content + (content.endsWith("\n") ? "" : "\n") +
-      "policy:\n  allow_implicit_invocation: false\n";
+    return (
+      content +
+      (content.endsWith("\n") ? "" : "\n") +
+      "policy:\n  allow_implicit_invocation: false\n"
+    );
   }
 
   // Find the policy pair.
@@ -254,7 +249,7 @@ export function enforcePolicyYaml(content: string): string {
   if (aiValueNode?.range) {
     // Splice the original text: replace the value span with "false".
     const [start, valueEnd] = aiValueNode.range;
-    return content.slice(0, start) + "false" + content.slice(valueEnd);
+    return `${content.slice(0, start)}false${content.slice(valueEnd)}`;
   }
 
   // Policy mapping exists but has no allow_implicit_invocation.
@@ -295,7 +290,7 @@ export function applyCodexTransform(skillDir: string): TransformResult {
     const parsed = parseEffectivePolicy(existing);
     if (!parsed.valid) {
       throw new Error(
-        `${yamlPath}: cannot parse policy from existing openai.yaml; leaving both files unchanged`,
+        `${yamlPath}: cannot parse policy from existing openai.yaml; leaving both files unchanged`
       );
     }
     yamlAction = parsed.value === false ? "preserve" : "enforce";
@@ -319,7 +314,7 @@ export function applyCodexTransform(skillDir: string): TransformResult {
   const known = CODEX_EXPLICIT_SKILLS[name];
   const displayName = known?.displayName ?? titleCase(readFrontMatterValue(text, "name") ?? name);
   const shortDescription =
-    known?.shortDescription ?? (readFrontMatterValue(text, "description") ?? "");
+    known?.shortDescription ?? readFrontMatterValue(text, "description") ?? "";
 
   mkdirSync(join(skillDir, "agents"), { recursive: true });
   writeFileSync(
@@ -331,7 +326,7 @@ export function applyCodexTransform(skillDir: string): TransformResult {
       "policy:",
       "  allow_implicit_invocation: false",
       "",
-    ].join("\n"),
+    ].join("\n")
   );
 
   return { applied: true, preservedExisting: false, enforced: false };

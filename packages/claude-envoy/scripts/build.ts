@@ -23,9 +23,9 @@ import {
   roleSkills,
   type SkillSource,
 } from "@legion/pi-shared/role-skills"
+import { CODEX_EXPLICIT_SKILLS } from "../../../scripts/codex-skill-transform"
 import { pluginSkills } from "../../../scripts/plugin-skills"
 import { thirdPartyNotices } from "../../../scripts/third-party-notices"
-import { CODEX_EXPLICIT_SKILLS } from "../../../scripts/codex-skill-transform"
 import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -416,13 +416,7 @@ async function bundleFromPackageRoot(
   return inputs.map((input) => resolve(packageRoot, input))
 }
 
-const PLUGIN_SOURCES = [
-  ".claude-plugin",
-  ".mcp.json",
-  ".omp-plugin",
-  "bin",
-  "hooks",
-] as const
+const PLUGIN_SOURCES = [".claude-plugin", ".mcp.json", ".omp-plugin", "bin", "hooks"] as const
 
 export function shippedSkills(
   plugin: "claude-envoy" | "codex-envoy",

@@ -23,14 +23,7 @@
  * Override with --community-root <source>=<path> for each source.
  */
 
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
   applyCodexTransform,
@@ -61,7 +54,14 @@ export interface RoleSkills {
 }
 
 // Re-export shared transform types for test consumers
-export { applyCodexTransform, CODEX_EXPLICIT_SKILLS, enforcePolicyYaml, hasDisableModelInvocation, parseEffectivePolicy, stripDisableModelInvocation };
+export {
+  applyCodexTransform,
+  CODEX_EXPLICIT_SKILLS,
+  enforcePolicyYaml,
+  hasDisableModelInvocation,
+  parseEffectivePolicy,
+  stripDisableModelInvocation,
+};
 // Alias for backward compatibility with existing callers
 export const stripModelInvocationLine = stripDisableModelInvocation;
 
@@ -100,16 +100,12 @@ export interface SkillRoots {
 function resolveSkillDir(roots: SkillRoots, source: SkillSourceKey, name: string): string {
   const root = source === "legion" ? roots.legion : roots.community[source];
   if (!root) {
-    throw new Error(
-      `no skill root for "${source}"; provide --community-root ${source}=<path>`
-    );
+    throw new Error(`no skill root for "${source}"; provide --community-root ${source}=<path>`);
   }
   const dir = join(root, name);
   const file = join(dir, "SKILL.md");
   if (!existsSync(file)) {
-    throw new Error(
-      `${source} skill "${name}" is not at ${file}; the role skill table names it`
-    );
+    throw new Error(`${source} skill "${name}" is not at ${file}; the role skill table names it`);
   }
   return dir;
 }
@@ -210,9 +206,9 @@ export function listGeneratedSkills(outDir: string, host: Host, role: string): s
 function usage(): never {
   process.stderr.write(
     "usage:\n" +
-    "  bun scripts/generate-role-files.ts --role <role> --host <omp|claude|codex> --out <dir> [--community-root <source>=<path>]\n" +
-    "  bun scripts/generate-role-files.ts --all --out <dir> [--community-root <source>=<path>]\n" +
-    "  bun scripts/generate-role-files.ts --list <role>\n"
+      "  bun scripts/generate-role-files.ts --role <role> --host <omp|claude|codex> --out <dir> [--community-root <source>=<path>]\n" +
+      "  bun scripts/generate-role-files.ts --all --out <dir> [--community-root <source>=<path>]\n" +
+      "  bun scripts/generate-role-files.ts --list <role>\n"
   );
   process.exit(2);
 }
@@ -280,8 +276,11 @@ if (import.meta.main) {
   const skillRoots: SkillRoots = {
     legion: join(repoRoot, "skills"),
     community: {
-      superpowers: communityRoots.superpowers ?? join(repoRoot, "node_modules", "superpowers", "skills"),
-      "compound-engineering": communityRoots["compound-engineering"] ?? join(repoRoot, "node_modules", "compound-engineering", "skills"),
+      superpowers:
+        communityRoots.superpowers ?? join(repoRoot, "node_modules", "superpowers", "skills"),
+      "compound-engineering":
+        communityRoots["compound-engineering"] ??
+        join(repoRoot, "node_modules", "compound-engineering", "skills"),
     },
   };
 
