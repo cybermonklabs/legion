@@ -79,7 +79,8 @@ def web_test_shards(name, files, srcs, small = []):
         )
         labels.append(":" + target)
 
-        # CI runs the small tests that an edit selects: an edit of any other test selects none.
+        # bazel-diff does not name the small tests for an edit of another directory's test. It does
+        # name the suite below, and CI runs the small tests of a named suite.
         walk = name + ("_small_walk" if directory in small else "_walk")
         walks.setdefault(walk, {})[target + "_closure"] = sorted(tests)
     for walk, closures in walks.items():

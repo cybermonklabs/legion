@@ -792,8 +792,9 @@ _E2E_READERS = {
     for path in {read: None for reads in _E2E_READ_INPUTS.values() for read in reads}
 }
 
-# CI runs the small tests that an edit selects. Their groups have a walk of their own, so that an
-# edit of any other spec selects none of them.
+# The groups whose test is small have a walk of their own, so bazel-diff does not name those tests
+# for an edit of another group's spec. It does name e2e_full_suite, which holds them: CI builds each
+# member of a named suite and runs the small ones.
 _E2E_WALK_OF = {
     group["id"]: group["mode"] + ("_small" if group.get("size") == "small" else "")
     for group in _BROWSER_GROUPS_RUN

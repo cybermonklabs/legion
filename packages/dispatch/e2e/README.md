@@ -251,11 +251,12 @@ Each spec group target takes its inputs from a built directory, `:e2e_<group>_cl
 (`e2e/import-closure.bzl`): the group's specs, their import closure, and what the closure's modules
 read by path (`e2e/browser-reads.bzl`). One build action, a walk, writes the directories of many
 groups: `:e2e_real_walk` and `:e2e_stub_walk`, one for each stack, and `:e2e_real_small_walk` for the
-groups whose test is small, so CI does not select those tests for an edit of another spec. A walk
-runs `e2e/browser-imports.ts` over the package's modules (`:e2e_closure_srcs`) in the tree being
-built. It resolves each import with TypeScript's resolver, under the options of the program that
-holds the module: `e2e/tsconfig.json` or a program it references. A spec you add, remove or rename,
-or a module whose imports you change, needs no file written again. An import of a file outside
+groups whose test is small. For an edit of one spec, bazel-diff names the tests that share its walk
+and `:e2e_full_suite`; CI builds each member of that suite and runs the small ones. A walk runs
+`e2e/browser-imports.ts` over the package's modules (`:e2e_closure_srcs`) in the tree being built.
+It resolves each import with TypeScript's resolver, under the options of the program that holds the
+module: `e2e/tsconfig.json` or a program it references. A spec you add, remove or rename, or a
+module whose imports you change, needs no file written again. An import of a file outside
 `:e2e_closure_srcs`, or of another group's spec, fails that build and names the group, as does a
 computed import outside a callback Playwright runs in the browser (`page.evaluate`,
 `evaluateHandle`). The served web build provides modules for those callbacks.
