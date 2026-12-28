@@ -33,8 +33,23 @@ func TestTheFillStoresTheTextsOfTheLastThirtyDaysAndNoDocumentVersion(t *testing
 	}
 	withFillBatch(t, 1)
 	version := pmdoc.DisplayTreeVersionNow()
+	countLeft := func() int64 {
+		t.Helper()
+		at, err := openCursor(ctx, fill, version)
+		if err != nil {
+			t.Fatalf("open the cursor: %v", err)
+		}
+		left, err := rowsLeft(ctx, fill, at)
+		if err != nil {
+			t.Fatalf("count the rows left: %v", err)
+		}
+		return left
+	}
 
 	ageEveryText(t, database, 31)
+	if left := countLeft(); left != 0 {
+		t.Errorf("before the pass over texts of 31 days %d rows are left, want none", left)
+	}
 	old, err := fillVersion(ctx, fill, version, unpaced())
 	if err != nil || !old.finished {
 		t.Fatalf("fill the texts of 31 days: finished=%v, %v", old.finished, err)
@@ -45,9 +60,13 @@ func TestTheFillStoresTheTextsOfTheLastThirtyDaysAndNoDocumentVersion(t *testing
 
 	ageEveryText(t, database, 29)
 	seed(t, database, `delete from text_tree_rebuild`)
+	left := countLeft()
 	recent, err := fillVersion(ctx, fill, version, unpaced())
 	if err != nil || !recent.finished {
 		t.Fatalf("fill the texts of 29 days: finished=%v, %v", recent.finished, err)
+	}
+	if recent.rows == 0 || left != int64(recent.rows) {
+		t.Errorf("before the pass over texts of 29 days %d rows were left, want the %d it then took", left, recent.rows)
 	}
 	for _, text := range texts {
 		mode := pmdoc.DisplayLatest
