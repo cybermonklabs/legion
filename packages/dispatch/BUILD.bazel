@@ -764,7 +764,21 @@ _BROWSER_GROUPS = [
     for index, number in enumerate(BROWSER_SPLIT_SPECS[spec]["shards"])
 ]
 
-_BROWSER_GROUPS_RUN = [group for group in _BROWSER_GROUPS if group["specs"]]
+_FIREFOX_LANE = ["e2e/agent-view.e2e.ts", "e2e/board.e2e.ts", "e2e/broadcast.e2e.ts", "e2e/code-line-replace.e2e.ts", "e2e/csp.e2e.ts", "e2e/deep-links.e2e.ts", "e2e/doc-reload-line.e2e.ts", "e2e/download-names.e2e.ts", "e2e/file-views-base.e2e.ts", "e2e/heavy-streamed-turn.e2e.ts", "e2e/inbox-phone.e2e.ts", "e2e/inbox-reading-pane.e2e.ts", "e2e/issue-page-d.e2e.ts", "e2e/issue-page-i.e2e.ts", "e2e/issue-page-j.e2e.ts", "e2e/issue.e2e.ts", "e2e/issues-table.e2e.ts", "e2e/keyboard-agents-picker.e2e.ts", "e2e/keyboard-session-pickers.e2e.ts", "e2e/keyed-send.e2e.ts", "e2e/keyed-writes.e2e.ts", "e2e/live-socket.e2e.ts", "e2e/margin-composer-hold.e2e.ts", "e2e/markdown-table-width.e2e.ts", "e2e/mermaid.e2e.ts", "e2e/nav.e2e.ts", "e2e/offline-edits.e2e.ts", "e2e/phone-conversation.e2e.ts", "e2e/picture-link-click.e2e.ts", "e2e/priorities.e2e.ts", "e2e/scroll-box-names.e2e.ts", "e2e/search.e2e.ts", "e2e/shell.e2e.ts", "e2e/table-controls-interactions.e2e.ts", "e2e/table-controls.e2e.ts", "e2e/textarea-undo.e2e.ts", "e2e/whole-text-input.e2e.ts"]
+
+_BROWSER_GROUPS_RUN = [group for group in _BROWSER_GROUPS if group["specs"]] + [
+    {
+        "id": "firefox_%d" % part,
+        "mode": "real",
+        "number": 9000 + part,
+        "seconds": 100,
+        "size": "medium",
+        "specs": _FIREFOX_LANE,
+        "split": "%d/4" % part,
+        "workers": 4,
+    }
+    for part in range(1, 5)
+]
 
 _E2E_READ_INPUTS = {
     module: [
