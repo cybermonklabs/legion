@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -830,5 +831,102 @@ func TestTheStagedCopyRefusesPartsLargerThanTheStagesFreeSpace(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(stage); err != nil || len(entries) != 0 {
 		t.Errorf("the refused stage holds %d entries (%v), want none", len(entries), err)
+	}
+}
+
+// TestTheOffsetRepairMakesAStreamedDumpTheFileDump dumps one database to a file and to a pipe:
+// pg_dump writes the data offsets into the file's TOC and leaves them unset in the pipe's, and the
+// repair fills them so the two archives hold the same bytes apart from the header's dump time.
+func TestTheOffsetRepairMakesAStreamedDumpTheFileDump(t *testing.T) {
+	t.Parallel()
+	admin, _ := restoreTestServer(t)
+	dsn := testdb.DatabaseOn(t, admin, "", "dump_offsets")
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`create table wide (id int primary key, body text)`,
+		`insert into wide select i, repeat(md5(i::text), 40) from generate_series(1, 20000) i`,
+		`create table narrow (id int)`,
+		`insert into narrow select generate_series(1, 1000)`,
+		`create table empty (id int)`,
+	} {
+		if _, err := conn.Exec(ctx, stmt); err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+	}
+	_ = conn.Close(ctx)
+	target, err := newRestoreTarget(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file.pgdump")
+	if err := target.run(ctx, newLogger("offsets-test"), "pg_dump", "--format=custom", "--compress=zstd", "--file="+file); err != nil {
+		t.Fatal(err)
+	}
+	var piped, stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, "pg_dump", "--format=custom", "--compress=zstd")
+	cmd.Env = append(os.Environ(), target.env...)
+	cmd.Stdout, cmd.Stderr = &piped, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("pg_dump to a pipe: %v %s", err, &stderr)
+	}
+	stream := filepath.Join(dir, "stream.pgdump")
+	if err := os.WriteFile(stream, piped.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := 12 + 7*(1+int(want[8]))
+	firstDifference := func(got []byte) int {
+		for i := range max(len(got), len(want)) {
+			if i >= 12 && i < clock {
+				continue
+			}
+			if i >= len(got) || i >= len(want) || got[i] != want[i] {
+				return i
+			}
+		}
+		return -1
+	}
+	if at := firstDifference(piped.Bytes()); at < 0 {
+		t.Fatal("the piped dump already equals the file dump, so the repair would prove nothing")
+	}
+
+	fill, err := fillDumpOffsets(stream, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fill.DataBlocks != 3 || fill.Filled != 3 {
+		t.Errorf("the repair found %d data blocks and wrote %d offsets; want 3 of each, one a table", fill.DataBlocks, fill.Filled)
+	}
+	got, err := os.ReadFile(stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if at := firstDifference(got); at >= 0 {
+		t.Errorf("the repaired dump differs from the file dump at byte %d of %d", at, len(want))
+	}
+
+	if fill, err := fillDumpOffsets(file, true); err != nil || fill.Filled != 0 {
+		t.Errorf("the repair of the file dump wrote %d offsets (%v); want none, since pg_dump wrote them", fill.Filled, err)
+	}
+	if again, _ := os.ReadFile(file); !bytes.Equal(again, want) {
+		t.Error("the repair changed the file dump, whose offsets pg_dump had written")
+	}
+
+	older := slices.Clone(piped.Bytes())
+	older[6] = 15
+	refused := filepath.Join(dir, "older.pgdump")
+	if err := os.WriteFile(refused, older, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fillDumpOffsets(refused, true); err == nil || !strings.Contains(err.Error(), "1.16") {
+		t.Errorf("the repair of an archive of version 1.15 answered %v; want a refusal naming version 1.16", err)
 	}
 }
