@@ -1094,6 +1094,30 @@ var standInRows = []standInRow{
 		stands: map[string]string{"1": "0", "2": "1", "4": "3"},
 	},
 	{
+		name:   "two equal paragraphs around a list at the start, the list's copy moved to the end and a longer list dropped: both paragraphs are certain and stand in",
+		live:   "Same.\n\n- a\n- b\n\nSame.\n\n- a\n- b\n- x\n\nOne.\n\nTwo.\n",
+		upload: "Same.\n\n- a\n- b\n\nSame.\n\nOne.\n\nTwo.\n\n- a\n- b\n",
+		stands: map[string]string{"0": "0", "2": "2", "4": "3", "5": "4"},
+	},
+	{
+		name:   "the same upload after an unchanged named callout, which does not end the shared start: both paragraphs are certain and stand in",
+		live:   standInCallout("c", "Kept.") + "\nSame.\n\n- a\n- b\n\nSame.\n\n- a\n- b\n- x\n\nOne.\n\nTwo.\n",
+		upload: standInCallout("c", "Kept.") + "\nSame.\n\n- a\n- b\n\nSame.\n\nOne.\n\nTwo.\n\n- a\n- b\n",
+		stands: map[string]string{"0": "0", "0/0": "0/0", "1": "1", "3": "3", "5": "4", "6": "5"},
+	},
+	{
+		name:   "the same upload after a named callout whose words change, which ends the shared start though it keeps its id: neither paragraph is certain, and neither stands in",
+		live:   standInCallout("c", "Kept.") + "\nSame.\n\n- a\n- b\n\nSame.\n\n- a\n- b\n- x\n\nOne.\n\nTwo.\n",
+		upload: standInCallout("c", "Kept!") + "\nSame.\n\n- a\n- b\n\nSame.\n\nOne.\n\nTwo.\n\n- a\n- b\n",
+		stands: map[string]string{"0": "0", "0/0": "0/0", "5": "4", "6": "5"},
+	},
+	{
+		name:   "two equal quotes a best reading may swap around a changed one, beside a longer run of repeated paragraphs: the paragraphs' common subsequence gives the quotes no stand-in",
+		live:   "# H\n\n> p\n\n> k\n\n> p\n\n# D\n\n" + strings.Repeat("R\n\n", 6),
+		upload: "# H\n\n> p\n\n> p\n\n> k\n>\n> z\n\n# D\n\n" + strings.Repeat("R\n\n", 7),
+		stands: map[string]string{"0": "0", "2/0": "3/0", "4": "4"},
+	},
+	{
 		name:   "two paragraphs changed on either side of a unique heading, while two repeated paragraphs trade places",
 		live:   "S\n\nT\n\na\n\n## H\n\nb\n\nT\n\nS\n",
 		upload: "S\n\nT\n\na!\n\n## H\n\nb!\n\nS\n\nT\n",

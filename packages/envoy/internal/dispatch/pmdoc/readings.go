@@ -132,6 +132,10 @@ func (r *readings) same(i, j int) bool {
 	return r.live.key[i] == r.next.key[j] && !r.live.idKey[i]
 }
 
+func (r *readings) sameWritten(i, j int) bool {
+	return r.a.written[r.live.blocks[i]] == r.a.written[r.next.blocks[j]]
+}
+
 func (t *readingTree) siblingsOf(parent int) []int {
 	if parent < 0 {
 		return t.roots
@@ -201,7 +205,7 @@ func (r *readings) force() {
 	}
 	keep := func(i, j int) {
 		size := live.end[i] - i
-		if live.idKey[i] && r.a.written[live.blocks[i]] != r.a.written[next.blocks[j]] {
+		if live.idKey[i] && !r.sameWritten(i, j) {
 			size = 1
 		} else if next.end[j]-j != size {
 			return
@@ -258,10 +262,10 @@ func (r *readings) sharedEndPairs() [][2]int {
 	live, next := r.live.roots, r.next.roots
 	shorter := min(len(live), len(next))
 	start, end := 0, 0
-	for start < shorter && r.same(live[start], next[start]) {
+	for start < shorter && r.sameWritten(live[start], next[start]) {
 		start++
 	}
-	for end < shorter-start && r.same(live[len(live)-1-end], next[len(next)-1-end]) {
+	for end < shorter-start && r.sameWritten(live[len(live)-1-end], next[len(next)-1-end]) {
 		end++
 	}
 	pairs := make([][2]int, 0, start+end)

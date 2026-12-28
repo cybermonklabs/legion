@@ -261,6 +261,10 @@ func TestWithHeadroomTheShortenedSearchCompletesAndReadsTheWholeSearchesReadings
 			"two equal paragraphs around a list at the start, the list's copy moved to the end and a longer list dropped",
 			"Same.\n\n- a\n- b\n\nSame.\n\n- a\n- b\n- x\n\nOne.\n\nTwo.\n", "Same.\n\n- a\n- b\n\nSame.\n\nOne.\n\nTwo.\n\n- a\n- b\n",
 		},
+		{
+			"an unchanged named callout, then two equal paragraphs around a list, the list's copy moved to the end and a longer list dropped",
+			standInCallout("c", "Kept.") + "\nSame.\n\n- a\n- b\n\nSame.\n\n- a\n- b\n- x\n\nOne.\n\nTwo.\n", standInCallout("c", "Kept.") + "\nSame.\n\n- a\n- b\n\nSame.\n\nOne.\n\nTwo.\n\n- a\n- b\n",
+		},
 	}
 	for _, count := range []int{2, 3, 8, 32} {
 		shapes = append(shapes, alignSample{fmt.Sprintf("%d equal lines, all replaced", count), shortcutLines(count, shortcutText("a")), shortcutLines(count, shortcutText("b"))})

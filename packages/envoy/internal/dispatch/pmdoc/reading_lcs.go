@@ -26,7 +26,7 @@ func (r *readings) everyLCS(part *readingPart, left *int) [][2]int {
 	var pairs [][2]int
 	for _, pair := range every {
 		i, j := live[pair[0]], next[pair[1]]
-		if r.forced[i] < 0 && r.forcedBy[j] < 0 && r.same(i, j) {
+		if r.forced[i] < 0 && r.forcedBy[j] < 0 && r.scope[i] == part.id && r.nextScope[j] == part.id && r.same(i, j) {
 			pairs = append(pairs, [2]int{i, j})
 		}
 	}

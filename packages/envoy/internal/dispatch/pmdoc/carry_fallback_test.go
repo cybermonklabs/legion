@@ -38,6 +38,12 @@ func TestAFallenBackPartCarriesIDsAsTheUpdatePairsItsChildren(t *testing.T) {
 			stands: map[string]string{"0": "0", "2": "2"},
 		},
 		{
+			name: "an unchanged named callout before a repeated paragraph around a changed one: the callout does not end the shared start, so each copy is certain and stands in",
+			live: standInCallout("c", "Kept.") + "\nTBD\n\nx\n\nTBD\n", upload: standInCallout("c", "Kept.") + "\nTBD\n\ny\n\nTBD\n",
+			kept:   []string{"0", "0/0", "1", "3"},
+			stands: map[string]string{"0": "0", "0/0": "0/0", "1": "1", "3": "3"},
+		},
+		{
 			name: "sixteen copies, other text and a list holding one more copy, a paragraph inserted before them: each copy is certain and stands in",
 			live: same + "Other text.\n\n- Same.\n", upload: "New text.\n\n" + same + "Other text.\n\n- Same.\n",
 			carried: withCopies(map[string]string{"16": "17", "17": "18", "17/0": "18/0", "17/0/0": "18/0/0"}),
