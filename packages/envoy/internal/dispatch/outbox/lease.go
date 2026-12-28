@@ -187,6 +187,10 @@ type Outbox struct {
 	// pass reads and writes it.
 	keptDeliveriesPrunedAt time.Time
 	givenUpNotesPrunedAt   time.Time
+	// keptDurableUncreatable is set once the expiry pass has reported that Dispatch's kept-notices
+	// durable is missing and cannot be created on its connection (bus.ErrKeptNoticesDurableUncreatable),
+	// so the report names the topology Job once and not on every pass; a pull that succeeds clears it.
+	keptDurableUncreatable atomic.Bool
 }
 
 // New returns an outbox for deps, with an instance id of its own. Run starts it. It makes the

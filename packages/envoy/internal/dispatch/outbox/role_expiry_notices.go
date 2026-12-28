@@ -44,12 +44,20 @@ func (o *Outbox) takeKeptNotices(ctx context.Context, hold fence) (full, failed 
 			return false, false
 		}
 	}
+	if errors.Is(err, bus.ErrKeptNoticesDurableUncreatable) {
+		if o.keptDurableUncreatable.CompareAndSwap(false, true) {
+			slog.Error("dispatch outbox: Dispatch's kept-notices durable is missing and Dispatch cannot create it, as under the containment layout, where the stream is in STORE; run the topology Job to make it. No kept notice is recorded until it exists",
+				"error", err)
+		}
+		return false, true
+	}
 	if err != nil {
 		if !lostToContextEnd(ctx, err) {
 			slog.Error("dispatch outbox: take the listeners' kept notices from Dispatch's durable", "error", err)
 		}
 		return false, true
 	}
+	o.keptDurableUncreatable.Store(false)
 	for i, message := range taken {
 		if ctx.Err() != nil || o.pastDeadline(hold) {
 			giveBackKeptNotices(taken[i:])
