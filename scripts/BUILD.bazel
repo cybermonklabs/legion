@@ -196,6 +196,21 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "merger_role_probe_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/merger-role",
+        "test_probe",
+    ],
+    data = [
+        "e2e/merger-role/probe.py",
+        "e2e/merger-role/test_probe.py",
+    ],
+)
+
 tool_harness_test(
     name = "dispatch_compose_credential_live_test",
     size = "small",
@@ -725,9 +740,6 @@ exports_files(
     [
         "e2e/daemon-go-job.sh",
         "e2e/daemon-go-job.yaml",
-        "e2e/docs/daemon-go-job.md",
-        "e2e/docs/results-many-heads.md",
-        "e2e/docs/verification-results.md",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )

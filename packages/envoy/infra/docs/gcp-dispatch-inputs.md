@@ -173,6 +173,18 @@ component renders or to `oidcIssuer` (below). The cluster's own issuer, the `ser
 output, is known only once the cluster resolves, so the component does not compare `natsAudience`
 with it: do not give it as `natsAudience` either.
 
+`ownReplyInbox`, `false` by default, sets `ENVOY_MACHINE_ID` to `<hostname>`, the machine id of
+Dispatch's grant, on `envoy-dispatch`, and on the migrate Job with `migrateStep`. A Dispatch image
+that reads the variable then takes the replies to its outbox's sends under Dispatch's own reply
+prefix, `_INBOX_envoy.dispatch.<hostname>`, which no session's grant reaches. Before you turn it on,
+let the hub grant that prefix: the brokers behind `natsAudience`, or the program that renders the
+hub's static user for `dispatchMachineId`, must run a release whose `natsgrant.Dispatch` holds it.
+Without the grant, the hub refuses the subscription, no new Dispatch pod becomes ready, and the
+outbox sends nothing. False leaves the variable unset: such an image starts, takes those replies
+under `_INBOX.`, and sends one event at a time. An image that does not read the variable ignores it.
+Each change of the input replaces the app's pods once. `clusterOnly` refuses it, since that mode
+runs no Dispatch.
+
 `existingCluster`, `existingDatabaseInstance` and `existingNetwork` run the component in a cluster,
 on a Cloud SQL instance and on a VPC network that another program makes, and `regionalNetwork`
 controls the regional part of its network ([A cluster and a database instance the component does
@@ -486,6 +498,9 @@ The previous default was `db-custom-1-3840` (3.75 GB, 100 connections), whose on
 every query. A deployment that left `databaseTier` unset moves to the new default on its next
 update; one whose instance runs another tier, set by hand, sets `databaseTier` to that tier so the
 update does not resize it.
+
+The component creates the instance in the `ENTERPRISE` edition. The provider's default for PostgreSQL 16
+and later is `ENTERPRISE_PLUS`, which refuses a custom machine type such as `db-custom-4-15360`.
 
 `databaseAvailabilityType` is the Cloud SQL instance's availability type: `ZONAL`, the default and
 the instance's value before the input existed, keeps it in one zone, and `REGIONAL` keeps a
@@ -1286,6 +1301,9 @@ and with `clusterOnly` a `gcp` provider alone. It creates its Kubernetes provide
 cluster's stable exec-plugin kubeconfig, so the machine running Pulumi needs
 `gke-gcloud-auth-plugin`; with `clusterOnly` it creates no Kubernetes provider and needs no
 plugin for one.
+The kubeconfig carries no access token, because one from the `gcp` provider expires in about an
+hour: each preview would then show the Kubernetes provider changing, and the token would be stored
+in the stack's state.
 The kubeconfig is the component's own cluster's, or the one it renders from the lookup of the
 cluster `existingCluster` names. With `existingCluster` the provider also carries
 `clusterIdentifier`, the cluster's issuer. The refusals of `existingCluster`,
@@ -1307,7 +1325,7 @@ identity holds that permission, building the member from the principal's known f
 from the `principal` output, which resolves only once every child has registered, the app
 Deployment's readiness wait included, and that wait needs the grant already in place. Whether IAM
 accepts that member before the project's first Workload Identity cluster creates its pool is
-unproven (`docs/plans/2026-10-14-dispatch-gcp-plan.md`, the hardening ledger); if it refuses it,
+unproven; if it refuses it,
 the first apply stops at the app's readiness wait, and a grant made then lets the next apply
 finish. The component itself grants that
 principal `roles/secretmanager.secretAccessor` only on the NATS seed secret (and on the Azure key
