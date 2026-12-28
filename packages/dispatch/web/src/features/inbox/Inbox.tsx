@@ -395,7 +395,6 @@ const PHONE_ITEM_CONTROLS = [
   "[data-inbox-back]",
   "[data-inbox-previous]",
   "[data-inbox-next]",
-  "[data-inbox-more]",
 ];
 /** The bulk bar's snooze picker, its list's trigger: `h` hands it focus and Escape takes it back
  *  to the list. */

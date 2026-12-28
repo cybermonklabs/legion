@@ -30,19 +30,6 @@ function answeringBody(element: Element | null): Element | null {
   return element.closest(ANSWERING) ?? element.querySelector(ANSWERING);
 }
 
-export function askAnswerControl(
-  element: Element | null,
-  selector: string,
-  index = 0
-): HTMLElement | null {
-  const body = answeringBody(element);
-  if (body === null) return null;
-  for (const control of body.querySelectorAll<HTMLElement>(selector)) {
-    if (control.closest(ANSWERING) === body && index-- === 0) return control;
-  }
-  return null;
-}
-
 export function registerAskCard(element: Element, actions: AskCardActions): () => void {
   cards.set(element, actions);
   return () => {

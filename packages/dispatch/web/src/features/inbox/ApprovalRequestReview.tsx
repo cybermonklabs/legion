@@ -5,7 +5,6 @@ import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client"
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { dsControlBox } from "../../components/design-controls";
 import { heldPress } from "../../components/held-press";
-import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
@@ -44,8 +43,6 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
   approved: "Approved",
   approving: "Approving…",
   awaiting: "Awaiting approval",
-  await_you: "await you",
-  awaits_you: "awaits you",
   documents: "Documents of this request",
   edited:
     "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
@@ -88,40 +85,6 @@ export function useRequestDocuments(
 
 function awaitsReview(documents: readonly RequestDocument[]): boolean {
   return documents.some(({ state }) => state === "awaiting" || state === "failed");
-}
-
-export function requestDocumentsApproved(documents: readonly RequestDocument[]): boolean {
-  return documents.length > 0 && documents.every(({ state }) => state === "approved");
-}
-
-function documentWord(name: string): string {
-  const bare = name.replace(/\.[a-z0-9]+$/i, "");
-  return `${bare.charAt(0).toUpperCase()}${bare.slice(1)}`;
-}
-
-export function RequestAwaits({ documents }: { documents: readonly RequestDocument[] }): ReactNode {
-  let firstWaiting: AskApprovalDocument | undefined;
-  let waitingCount = 0;
-  for (const { document, state } of documents) {
-    if (state !== "awaiting") continue;
-    firstWaiting ??= document;
-    waitingCount++;
-  }
-  if (firstWaiting === undefined) return null;
-  const only = waitingCount === 1;
-  const label = only
-    ? `${documentWord(firstWaiting.name)} v${firstWaiting.version}`
-    : `${waitingCount} ${APPROVAL_REQUEST_WORDS.await_you}`;
-  return (
-    <span
-      className={approvalPillClassName("awaiting", "compact")}
-      data-request-awaits=""
-      title={only ? `${label} ${APPROVAL_REQUEST_WORDS.awaits_you}` : label}
-    >
-      {label}
-      {only ? <span className="sr-only">{` ${APPROVAL_REQUEST_WORDS.awaits_you}`}</span> : null}
-    </span>
-  );
 }
 
 interface ApprovePress extends AskPress {
