@@ -29,7 +29,7 @@ const (
 	routeRate  = 400_000
 )
 
-const routePingLines = "ping_interval: \"1s\"\nping_max: 3\nwrite_deadline: \"1h\"\n"
+const routePingLines = "ping_interval: \"1s\"\nping_max: 3\n"
 
 var staleRoute = regexp.MustCompile(`\[INF\] .*Router connection closed: Stale Connection`)
 
