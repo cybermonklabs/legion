@@ -607,6 +607,81 @@ func TestTaskIssueQueueReloadsTheIssueOfAFinalizedPullRequest(t *testing.T) {
 	r.handled(through)
 }
 
+func TestTaskReadinessNotificationRetriesAfterSnapshotFailure(t *testing.T) {
+	t.Parallel()
+	r := newBusRig(t)
+	issue := r.key(1)
+	var failedFirstRead atomic.Bool
+	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+		if !cutoverSnapshot(req, issue) {
+			return false
+		}
+		if !failedFirstRead.Swap(true) {
+			http.Error(w, "workflow snapshot unavailable", http.StatusServiceUnavailable)
+			return true
+		}
+		writeCutoverSnapshot(t, w, r.cfg.Project, issue, 5)
+		return true
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
+	w := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: r.cfg.Project,
+		log: quietLogger(), now: time.Now, records: record.NewStore()}
+	applying := make(chan intake.IssueHint, 1)
+	release := make(chan struct{})
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+		select {
+		case applying <- hint:
+		default:
+		}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer, func(spec *intake.ConsumerSpec) {
+		spec.NakDelay = time.Millisecond
+	})
+	defer consumers.Close()
+	readiness := r.event(issue, report.TaskGitHubReadinessChangedEvent, 5,
+		map[string]any{"kind": "system", "id": "github-readiness"},
+		map[string]any{"repository": liveRepo, "number": 7, "head": strings.Repeat("a", 40)})
+	through := r.publish(readiness)
+	hint := testwait.ReceiveWithin(t, taskCutoverObservation, "the readiness cue after a failed snapshot",
+		"JetStream must redeliver the same notification", applying)
+	if hint.Issue != issue || hint.Event != readiness.ID || hint.Revision != 5 || !hint.Reload {
+		t.Fatalf("readiness handoff = %+v, want a fresh read of %s at revision 5 for event %d", hint, issue, readiness.ID)
+	}
+	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := stream.Consumer(ctx, "legion-go-"+r.cfg.Project+"-dispatch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := consumer.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.AckFloor.Stream >= through || info.NumAckPending == 0 {
+		t.Fatalf("JetStream reports ack floor %d and %d pending acknowledgements while application of %d is held",
+			info.AckFloor.Stream, info.NumAckPending, through)
+	}
+	if info.Delivered.Stream != through || info.NumRedelivered == 0 {
+		t.Fatalf("JetStream reports delivery %+v and %d redelivered messages, want a redelivery of stream sequence %d",
+			info.Delivered, info.NumRedelivered, through)
+	}
+	close(release)
+	r.handled(through)
+}
+
 func startTaskQueueReceiver(t *testing.T, ctx context.Context, r *busRig, client *dispatch.HTTPClient, handoff func(context.Context, intake.IssueHint, func(error)) bool, tune ...func(*intake.ConsumerSpec)) *intake.Consumers {
 	t.Helper()
 	spec := intake.ConsumerSpec{
