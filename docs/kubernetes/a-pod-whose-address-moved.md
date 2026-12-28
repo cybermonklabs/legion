@@ -17,7 +17,7 @@ So the runtime compares a role's addresses with what it hands now on every evalu
 - **The secrets broker's enrollment**, for a role that enrolls, is read from the pod spec at the same point:
   the `agent-secrets-token` volume's projection of the broker's token (its audience, expiry and path) and the role's own key directory, which a generation of the role started now runs against.
   Like the stream, both are fixed for the pod's life, so turning `runtime.kubernetes.agent_secrets` on, or changing its `audience` or `token_expiry_seconds`, leaves every running workflow role holding a pod that lacks them.
-  Where the block names an `exchange_audience`, the `agent-secrets-exchange` volume's projection of the exchange token (its audience, expiry and path) is read the same way, and a pod that lacks it, or projects another audience, has drifted for its update round as an enrollment that lacks its token has.
+  Where the block names an `exchange_audience`, the `agent-secrets-exchange` volume's projection of the exchange token (its audience, expiry and path) is read the same way, and a pod that lacks it, or projects another audience, has drifted as an enrollment that lacks its token has.
 
 - **The other five** are read from a record on the issue Sandbox (`addresses.go`).
   Before it sends a generation's start command, the daemon merge-patches the role's own annotation, `legion.dev/addresses-<role>`, with the generation and, for each of the five, its variable, its name and the sha256 of its whole value.
@@ -47,12 +47,9 @@ the first of them relaunched replaces the pod, under the pod's launch turn, and 
 None of them is charged, and none is found gone when the pod is replaced under it.
 What an issue pod lacks that its workers can be asked about first — the broker enrollment its roles are started against now, the exchange identity, the operator mount holding a file `role_config_files` names for any of its roles, the session store it was created under, and the gh projection a pod made now would carry — is drift rather than a moved address (`driftedInPod`):
 The relaunch keeps that pod.
-If the session store changed, the role waits for its update round instead of starting in it.
-The enrollment, the session store, a gh layout from before contract 152, and the exchange identity where a launch into the pod is refused until a round replaces it open an update round.
-A slot also opens a round if its current GitHub App reaches an owner that the slot did not mount under narrowed credentials or under another App.
-A new installation of the same App drains instead, as does an owner missing from a slot with no recorded built App outside the narrowed-credentials window.
-The overlays' mount and other changes to the exchange identity also drain: the pod keeps working until it is next made ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
-An update round replaces the pod after all requested roles answer, no turn runs and the latest reports name no running background work, or when the round reaches its bound.
+If the session store changed, the role waits for an update round instead of starting in it, and so does a role that would hold no required credential without the exchange identity.
+Such a waiting role opens the round, and the round replaces the pod after all requested roles answer, no turn runs and the latest reports name no running background work, or when it reaches its bound ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+For every other one of these the pod keeps working until it is next made.
 The controller's pod holds every one of those facets as a moved address, since no round covers it (`roundCovers`):
 it is replaced at its relaunch when its one launcher dials a stale stream, when it lacks the broker enrollment under `runtime.kubernetes.agent_secrets`, and when it lacks the mount of one of its own `role_config_files`.
 A role whose environment alone moved, the broker's URL and the other addresses its agent is told among them, starts its next generation in the same pod, handed the current values, and the pod and its other roles are left as they are.

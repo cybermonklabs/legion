@@ -545,31 +545,19 @@ func TestARecountTakesTheCountsOfTheWriterItWaitedFor(t *testing.T) {
 	requireWordCountsHoldTheirRows(t, store, "the walk after the writer and the recount", "WORDX")
 }
 
-// The counts equal their rows after every batch of the search items fill, of the worker as it takes
+// The counts equal their rows after every batch of the worker as it writes the first rows and takes
 // edits and deletes, and of the walk with an edit between its batches.
-func TestTheWordCountsHoldThroughTheFillTheWorkerAndTheWalk(t *testing.T) {
+func TestTheWordCountsHoldThroughTheWorkerAndTheWalk(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
-	fixture := seedSearchItemsToWalk(t, database)
+	fixture := seedSearchItems(t, database)
+	seedSearchItemsIssue(t, database, 2, "The second issue")
+	seedSearchItemsIssue(t, database, 3, "The third issue")
 	check := func(step string) {
 		t.Helper()
 		requireWordCountsHoldTheirRows(t, database, step, "SRCH")
 	}
-	for batch := 0; ; batch++ {
-		if batch == 50 {
-			t.Fatal("50 source fill batches did not finish")
-		}
-		result, err := database.fillSearchItemsBatch(ctx, 2)
-		if err != nil {
-			t.Fatalf("source fill batch %d: %v", batch, err)
-		}
-		check(fmt.Sprintf("source fill batch %d", batch))
-		if result.finished {
-			break
-		}
-	}
-	requireSearchItems(t, storedSearchItems(t, database), expectedSearchItems(t, database))
 	drain := func(step string) {
 		t.Helper()
 		for batch := range 100 {
@@ -585,6 +573,7 @@ func TestTheWordCountsHoldThroughTheFillTheWorkerAndTheWalk(t *testing.T) {
 		}
 		t.Fatalf("%s: 100 worker batches did not finish", step)
 	}
+	drain("the first rows of all five source kinds")
 
 	seedSearchItemsExec(t, database, "an issue title edit",
 		`update issues set title = 'quokka' where key = 'SRCH-2'`)
