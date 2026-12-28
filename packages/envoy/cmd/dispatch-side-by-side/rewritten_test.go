@@ -120,6 +120,9 @@ func TestASideThatNeverSettlesIsADifferenceAndEndsItsWorld(t *testing.T) {
 			if log.Sent != [2]int{1, 1} || log.Stopped == nil || log.Stopped.Request != 0 {
 				t.Errorf("sent %v, stopped %+v; want the world stopped at its first request", log.Sent, log.Stopped)
 			}
+			if len(log.Answered) != len(log.Requests) || log.Answered[0].Status != http.StatusOK {
+				t.Errorf("%d answers of the base beside %d requests: %+v, want the 200 beside the one, or every later world's answers move to other requests", len(log.Answered), len(log.Requests), log.Answered)
+			}
 			whole := joinRuns([]worldRun{{name: "reads", log: newRunLog(nil)}, {name: "writes", log: log}})
 			found := newReport(nil, nil, whole.log, scope{})
 			if exit, why := found.verdict(); exit != 1 || !strings.Contains(why, "1 worlds stopped where a side never settled") {

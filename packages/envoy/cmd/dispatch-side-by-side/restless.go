@@ -104,5 +104,6 @@ func (r *runner) stop(at int, requests []sidebyside.Request, sides [2]served) {
 		r.log.Differences = append(r.log.Differences, r.cmp.answers(at, sides[base].answer, sides[head].answer)...)
 	}
 	r.log.Differences = append(r.log.Differences, found)
+	r.log.Answered = append(r.log.Answered, answeredBy(sides[base].answer))
 	r.log.Requests, r.log.Stopped = requests[:at+1], stopped
 }
