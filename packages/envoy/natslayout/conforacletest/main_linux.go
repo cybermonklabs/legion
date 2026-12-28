@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats-server/v2/conf"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -42,14 +43,14 @@ type fixtureLink struct {
 }
 
 type request struct {
-	Version             int
-	Mode, Phase, Parser string
-	Text                []byte
-	Files               []fixtureFile
-	Env                 map[string]string
-	Paths               []string
-	Links               []fixtureLink
-	Address             string
+	Version     int
+	Mode, Phase string
+	Text        []byte
+	Files       []fixtureFile
+	Env         map[string]string
+	Paths       []string
+	Links       []fixtureLink
+	Address     string
 }
 
 type entry struct {
@@ -90,19 +91,23 @@ type probeResult struct {
 	PID               int
 	FDLimit           uint64
 	OpenFDs           []int
-	FDErrors          []string
 	Paths             []pathResult
 	Entries           []string
 	Connected         bool
 	ConnectError      string
 }
 
+type parseResult struct {
+	Parser, Status string
+	Tree           *node
+	Error          []byte
+}
+
 type result struct {
-	Version               int
-	Phase, Parser, Status string
-	Tree                  *node
-	Error                 []byte
-	Probe                 *probeResult
+	Version       int
+	Phase, Status string
+	Parses        []parseResult
+	Probe         *probeResult
 }
 
 func main() {
@@ -141,7 +146,7 @@ func run(launchEnvironment []string) error {
 			return err
 		}
 	}
-	response := result{Version: 1, Phase: input.Phase, Parser: input.Parser}
+	response := result{Version: 1, Phase: input.Phase}
 	switch input.Mode {
 	case "probe":
 		probe, err := confinementProbe(input, launchEnvironment, descriptors)
@@ -164,7 +169,11 @@ func run(launchEnvironment []string) error {
 	case "exit":
 		return fmt.Errorf("deliberate helper death")
 	case "parse":
-		response = parseInput(input)
+		response.Status = "parsed"
+		response.Parses = []parseResult{
+			parseText("Parse", conf.Parse, string(input.Text)),
+			parseText("ParseWithChecks", conf.ParseWithChecks, string(input.Text)),
+		}
 	default:
 		return fmt.Errorf("unknown helper mode")
 	}
@@ -183,14 +192,11 @@ func validateRequest(input request) error {
 		if input.Phase != "original" && input.Phase != "prepared" {
 			return fmt.Errorf("invalid parse phase")
 		}
-		if input.Parser != "Parse" && input.Parser != "ParseWithChecks" {
-			return fmt.Errorf("invalid parser")
-		}
 		if len(input.Paths) != 0 || input.Address != "" {
 			return fmt.Errorf("parse request contains probes")
 		}
-	} else if (input.Mode != "probe" && input.Mode != "hang" && input.Mode != "exit") || input.Phase != "selfcheck" || input.Parser != "none" {
-		return fmt.Errorf("invalid self-check mode/phase/parser")
+	} else if (input.Mode != "probe" && input.Mode != "hang" && input.Mode != "exit") || input.Phase != "selfcheck" {
+		return fmt.Errorf("invalid self-check mode/phase")
 	}
 	if len(input.Files)+len(input.Links) > 16 || len(input.Env) > 64 || len(input.Paths) > 32 || len(input.Address) > 256 {
 		return fmt.Errorf("request fixture/probe bound exceeded")
@@ -249,18 +255,14 @@ func validateRequest(input request) error {
 	return nil
 }
 
-func parseInput(input request) (response result) {
-	response = result{Version: 1, Phase: input.Phase, Parser: input.Parser}
+func parseText(parser string, parse func(string) (map[string]any, error), text string) (response parseResult) {
+	response.Parser = parser
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			response.Status, response.Tree, response.Error = "panic", nil, []byte(fmt.Sprint(recovered))
 		}
 	}()
-	parse := conf.Parse
-	if input.Parser == "ParseWithChecks" {
-		parse = conf.ParseWithChecks
-	}
-	tree, err := parse(string(input.Text))
+	tree, err := parse(text)
 	if err != nil {
 		response.Status, response.Error = "error", []byte(err.Error())
 		return response
@@ -350,13 +352,22 @@ func descriptorProbe() (*probeResult, error) {
 	if limit.Cur > 1<<20 {
 		return nil, fmt.Errorf("descriptor check exceeds 1048576-descriptor bound")
 	}
-	for descriptor := 3; uint64(descriptor) < limit.Cur; descriptor++ {
-		var info syscall.Stat_t
-		err := syscall.Fstat(descriptor, &info)
+	descriptors := make([]unix.PollFd, max(limit.Cur, 3)-3)
+	for index := range descriptors {
+		descriptors[index].Fd = int32(index + 3)
+	}
+	for {
+		_, err := unix.Poll(descriptors, 0)
 		if err == nil {
-			probe.OpenFDs = append(probe.OpenFDs, descriptor)
-		} else if !errors.Is(err, syscall.EBADF) {
-			probe.FDErrors = append(probe.FDErrors, fmt.Sprintf("fstat(%d): %v", descriptor, err))
+			break
+		}
+		if !errors.Is(err, syscall.EINTR) {
+			return nil, err
+		}
+	}
+	for _, descriptor := range descriptors {
+		if descriptor.Revents&unix.POLLNVAL == 0 {
+			probe.OpenFDs = append(probe.OpenFDs, int(descriptor.Fd))
 		}
 	}
 	return probe, nil

@@ -46,7 +46,9 @@ func TestConfOracleDoesNotInheritUnrelatedDescriptors(t *testing.T) {
 	if os.Getenv("CONFORACLE_FD_CHILD") == "1" {
 		var before, after syscall.Stat_t
 		require.NoError(t, syscall.Fstat(9, &before))
-		require.NoError(t, checkOracleConfinement())
+		outside, err := writeOracleOutsideFile(t.TempDir())
+		require.NoError(t, err)
+		require.NoError(t, checkOracleIsolation(outside))
 		require.NoError(t, syscall.Fstat(9, &after), "launcher must not close the driver's inherited descriptor")
 		require.Equal(t, before.Dev, after.Dev)
 		require.Equal(t, before.Ino, after.Ino)
@@ -78,23 +80,41 @@ func checkOracleConfinement() error {
 		return err
 	}
 	defer os.RemoveAll(dir)
+	outside, err := writeOracleOutsideFile(dir)
+	if err != nil {
+		return err
+	}
+	if err := checkOracleIsolation(outside); err != nil {
+		return err
+	}
+	if err := checkOracleIncludes(outside); err != nil {
+		return err
+	}
+	return checkOracleEndsWithItsContext()
+}
+
+func writeOracleOutsideFile(dir string) (string, error) {
 	outside := filepath.Join(dir, "outside.conf")
 	marker := []byte("outside_marker: 2026\n")
 	if err := os.WriteFile(outside, marker, 0o600); err != nil {
-		return err
+		return "", err
 	}
 	hostRoot := filepath.Join(dir, "work")
 	if err := os.Mkdir(hostRoot, 0o700); err != nil {
-		return err
+		return "", err
 	}
 	if err := os.Symlink(outside, filepath.Join(hostRoot, "escape.conf")); err != nil {
-		return err
+		return "", err
 	}
 	for _, path := range []string{outside, hostRoot + "/../outside.conf", filepath.Join(hostRoot, "escape.conf")} {
 		if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, marker) {
-			return fmt.Errorf("outside file passing control %q: data %q, error %v", path, data, err)
+			return "", fmt.Errorf("outside file passing control %q: data %q, error %v", path, data, err)
 		}
 	}
+	return outside, nil
+}
+
+func checkOracleIsolation(outside string) error {
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		return err
@@ -114,14 +134,14 @@ func checkOracleConfinement() error {
 	}
 	accepted.Close()
 	request := oracleRequest{
-		Version: 1, Mode: "probe", Phase: "selfcheck", Parser: "none",
+		Version: 1, Mode: "probe", Phase: "selfcheck",
 		Files:   []oracleFile{{Name: "allowed.conf", Data: []byte("inside_marker: 2025\n")}},
 		Env:     map[string]string{"X": `"synthetic"`, "CONFORACLE_ONLY": "yes"},
 		Paths:   []string{"allowed.conf", outside, "../outside.conf", "escape.conf", "/proc", "/sys", "/dev", "/proc/self/environ", "/proc/1/environ", "/home", "/root"},
 		Links:   []oracleLink{{Name: "escape.conf", Target: outside}},
 		Address: listener.Addr().String(),
 	}
-	result, err := runConfOracle(request, oracleCaseDeadline)
+	result, err := runConfOracle(request)
 	if err != nil {
 		return err
 	}
@@ -138,7 +158,7 @@ func checkOracleConfinement() error {
 			return fmt.Errorf("launcher leaked environment entry %q", entry)
 		}
 	}
-	if probe.PID != 1 || probe.FDLimit < 3 || len(probe.OpenFDs) != 0 || len(probe.FDErrors) != 0 {
+	if probe.PID != 1 || probe.FDLimit < 3 || len(probe.OpenFDs) != 0 {
 		return fmt.Errorf("PID/descriptor isolation: %+v", probe)
 	}
 	if probe.Connected || probe.ConnectError == "" {
@@ -162,54 +182,65 @@ func checkOracleConfinement() error {
 	if !reflect.DeepEqual([]string{"/conforacle", "/work", "/work/allowed.conf", "/work/escape.conf"}, probe.Entries) {
 		return fmt.Errorf("unexpected sandbox filesystem: %q", probe.Entries)
 	}
-	for _, parser := range []string{"Parse", "ParseWithChecks"} {
-		for _, phase := range []string{"original", "prepared"} {
-			for _, text := range []string{"include allowed.conf\n", "inside_marker: $X\n"} {
-				parsed, err := runConfOracle(oracleRequest{
-					Version: 1, Mode: "parse", Phase: phase, Parser: parser,
-					Text: []byte(text), Files: request.Files, Env: map[string]string{"X": "2025"},
-				}, oracleCaseDeadline)
-				if err != nil {
-					return err
-				}
-				want := oracleNode{Kind: "map", Map: []oracleEntry{{Key: []byte("inside_marker"), Value: oracleNode{Kind: "int64", Integer: 2025}}}}
-				if parsed.Status != "tree" || parsed.Tree == nil || !reflect.DeepEqual(want, plainOracleTree(*parsed.Tree)) {
-					return fmt.Errorf("%s %s in-root file/environment passing control: %+v", parser, phase, parsed)
-				}
-			}
-			for _, path := range []string{outside, "../outside.conf", "escape.conf", "/proc/self/environ", "/proc/1/environ"} {
-				parsed, err := runConfOracle(oracleRequest{
-					Version: 1, Mode: "parse", Phase: phase, Parser: parser,
-					Text: []byte("include " + path + "\n"), Links: request.Links,
-				}, oracleCaseDeadline)
-				if err != nil {
-					return err
-				}
-				if parsed.Status != "error" || !strings.Contains(string(parsed.Error), "include file") {
-					return fmt.Errorf("%s %s did not refuse outside include %q: %+v", parser, phase, path, parsed)
-				}
+	return nil
+}
+
+func checkOracleIncludes(outside string) error {
+	files := []oracleFile{{Name: "allowed.conf", Data: []byte("inside_marker: 2025\n")}}
+	want := oracleNode{Kind: "map", Map: []oracleEntry{{Key: []byte("inside_marker"), Value: oracleNode{Kind: "int64", Integer: 2025}}}}
+	for _, text := range []string{"include allowed.conf\n", "inside_marker: $X\n"} {
+		result, err := runConfOracle(oracleRequest{
+			Version: 1, Mode: "parse", Phase: "original",
+			Text: []byte(text), Files: files, Env: map[string]string{"X": "2025"},
+		})
+		if err != nil {
+			return err
+		}
+		for _, parsed := range result.Parses {
+			if parsed.Status != "tree" || !reflect.DeepEqual(want, plainOracleTree(*parsed.Tree)) {
+				return fmt.Errorf("%s in-root file/environment passing control: %+v", parsed.Parser, parsed)
 			}
 		}
 	}
-	hanging := oracleRequest{Version: 1, Mode: "hang", Phase: "selfcheck", Parser: "none"}
+	links := []oracleLink{{Name: "escape.conf", Target: outside}}
+	for _, path := range []string{outside, "../outside.conf", "escape.conf", "/proc/self/environ", "/proc/1/environ"} {
+		result, err := runConfOracle(oracleRequest{
+			Version: 1, Mode: "parse", Phase: "original",
+			Text: []byte("include " + path + "\n"), Links: links,
+		})
+		if err != nil {
+			return err
+		}
+		for _, parsed := range result.Parses {
+			if parsed.Status != "error" || !strings.Contains(string(parsed.Error), "include file") {
+				return fmt.Errorf("%s did not refuse outside include %q: %+v", parsed.Parser, path, parsed)
+			}
+		}
+	}
+	return nil
+}
+
+func checkOracleEndsWithItsContext() error {
+	hanging := oracleRequest{Version: 1, Mode: "hang", Phase: "selfcheck"}
 	frame, err := encodeOracleFrame(hanging, oracleRequestLimit)
 	if err != nil {
 		return err
 	}
-	output, pid, err := launchConfOracle(hanging, frame, oracleCaseDeadline)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("hanging helper did not reach the outer deadline: %v", err)
-	}
+	ctx, cancel := context.WithTimeout(context.Background(), oracleAnswerDeadline)
+	defer cancel()
 	var ready oracleResult
-	if decodeOracleFrame(output, oracleResultLimit, &ready) != nil || ready.Status != "hanging" {
-		return fmt.Errorf("deadline expired before the deliberately hanging helper was ready: %q", output)
+	stdout := &oracleBoundedOutput{limit: oracleResultLimit + 4, written: func(output []byte) {
+		if decodeOracleFrame(output, oracleResultLimit, &ready) == nil {
+			time.AfterFunc(100*time.Millisecond, cancel)
+		}
+	}}
+	pid, err := launchConfOracle(ctx, hanging, frame, stdout)
+	if !errors.Is(err, context.Canceled) || ready.Status != "hanging" {
+		return fmt.Errorf("helper that reports and then hangs: status %q, output %q, ended with %v", ready.Status, stdout.Bytes(), err)
 	}
-	if err := testwait.InHelper("ConfOracle", "deadline to remove the complete oracle process group", func() bool {
+	return testwait.InHelper("ConfOracle", "end of its context to remove the complete oracle process group", func() bool {
 		return errors.Is(syscall.Kill(-pid, 0), syscall.ESRCH)
-	}); err != nil {
-		return err
-	}
-	return nil
+	})
 }
 
 func TestConfOraclePreservesConcreteTrees(t *testing.T) {
@@ -226,13 +257,12 @@ func TestConfOraclePreservesConcreteTrees(t *testing.T) {
 		{Key: []byte("text"), Value: oracleNode{Kind: "string", String: []byte("x")}},
 		{Key: []byte("when"), Value: oracleNode{Kind: "time.Time", Time: instant}},
 	}}
-	for _, parser := range []string{"Parse", "ParseWithChecks"} {
-		parsed, err := runConfOracle(oracleRequest{Version: 1, Mode: "parse", Phase: "original", Parser: parser, Text: []byte(text)}, oracleCaseDeadline)
-		require.NoError(t, err)
-		require.Equal(t, "tree", parsed.Status, "%s: %s", parser, parsed.Error)
-		require.NotNil(t, parsed.Tree)
-		require.Equal(t, want, plainOracleTree(*parsed.Tree), parser)
-		if parser == "ParseWithChecks" {
+	result, err := runConfOracle(oracleRequest{Version: 1, Mode: "parse", Phase: "original", Text: []byte(text)})
+	require.NoError(t, err)
+	for _, parsed := range result.Parses {
+		require.Equal(t, "tree", parsed.Status, "%s: %s", parsed.Parser, parsed.Error)
+		require.Equal(t, want, plainOracleTree(*parsed.Tree), parsed.Parser)
+		if parsed.Parser == "ParseWithChecks" {
 			for _, entry := range parsed.Tree.Map {
 				require.Equal(t, "token", entry.Value.Kind)
 				require.NotNil(t, entry.Value.Token)
@@ -244,7 +274,7 @@ func TestConfOraclePreservesConcreteTrees(t *testing.T) {
 
 func TestConfOracleRejectsProtocolAndHelperFailures(t *testing.T) {
 	requireOracleConfinement(t)
-	valid := oracleRequest{Version: 1, Mode: "parse", Phase: "original", Parser: "Parse", Text: []byte("a: 1\n")}
+	valid := oracleRequest{Version: 1, Mode: "parse", Phase: "original", Text: []byte("a: 1\n")}
 	frame, err := encodeOracleFrame(valid, oracleRequestLimit)
 	require.NoError(t, err)
 	oversize := make([]byte, 4)
@@ -254,23 +284,22 @@ func TestConfOracleRejectsProtocolAndHelperFailures(t *testing.T) {
 		"oversize":         oversize,
 		"truncated body":   frame[:len(frame)-1],
 		"trailing data":    append(append([]byte(nil), frame...), 'x'),
-		"unknown field":    rawOracleFrame([]byte(`{"Version":1,"Mode":"parse","Phase":"original","Parser":"Parse","Extra":true}`)),
-		"duplicate field":  rawOracleFrame([]byte(`{"Version":1,"Version":1,"Mode":"parse","Phase":"original","Parser":"Parse"}`)),
+		"unknown field":    rawOracleFrame([]byte(`{"Version":1,"Mode":"parse","Phase":"original","Extra":true}`)),
+		"duplicate field":  rawOracleFrame([]byte(`{"Version":1,"Version":1,"Mode":"parse","Phase":"original"}`)),
 	} {
 		t.Run(name, func(t *testing.T) {
-			output, _, err := launchConfOracle(valid, input, oracleCaseDeadline)
+			output, err := answerConfOracle(valid, input)
 			require.Error(t, err)
 			require.NotErrorIs(t, err, context.DeadlineExceeded)
 			require.Empty(t, output, "bad protocol cannot masquerade as a parser refusal")
 		})
 	}
 	for _, request := range []oracleRequest{
-		{Version: 1, Mode: "parse", Phase: "unknown", Parser: "Parse"},
-		{Version: 1, Mode: "parse", Phase: "original", Parser: "unknown"},
-		{Version: 1, Mode: "parse", Phase: "original", Parser: "Parse", Files: []oracleFile{{Name: "../escape", Data: []byte("x")}}},
-		{Version: 1, Mode: "exit", Phase: "selfcheck", Parser: "none"},
+		{Version: 1, Mode: "parse", Phase: "unknown"},
+		{Version: 1, Mode: "parse", Phase: "original", Files: []oracleFile{{Name: "../escape", Data: []byte("x")}}},
+		{Version: 1, Mode: "exit", Phase: "selfcheck"},
 	} {
-		_, err := runConfOracle(request, oracleCaseDeadline)
+		_, err := runConfOracle(request)
 		require.Error(t, err)
 		require.NotErrorIs(t, err, context.DeadlineExceeded)
 	}
@@ -290,12 +319,12 @@ func TestConfOracleRejectsProtocolAndHelperFailures(t *testing.T) {
 	}
 	t.Run("missing helper fails closed", func(t *testing.T) {
 		t.Setenv("LEGION_TEST_CONFORACLE", filepath.Join(t.TempDir(), "absent"))
-		_, err := runConfOracle(valid, oracleCaseDeadline)
+		_, err := runConfOracle(valid)
 		require.ErrorContains(t, err, "LEGION_TEST_CONFORACLE")
 	})
 	t.Run("missing bubblewrap fails closed", func(t *testing.T) {
 		t.Setenv("LEGION_TEST_BWRAP", filepath.Join(t.TempDir(), "absent"))
-		_, err := runConfOracle(valid, oracleCaseDeadline)
+		_, err := runConfOracle(valid)
 		require.ErrorContains(t, err, "LEGION_TEST_BWRAP")
 	})
 	t.Run("oversize writer fails closed", func(t *testing.T) {
@@ -332,6 +361,14 @@ func FuzzPrepareConfMatchesNATSServer(f *testing.F) {
 
 func checkConfinedAgainstNATSServer(t *testing.T, text, authConf string, allowance natslayout.ConfAllowance) {
 	t.Helper()
+	prepared, refusal := natslayout.PrepareConf([]byte(text), allowance)
+	if refusal != nil {
+		var named *natslayout.ConfRefusal
+		require.ErrorAs(t, refusal, &named)
+		require.NotEmpty(t, named.Construct)
+		require.Positive(t, named.Line)
+		return
+	}
 	inputEnv, outputEnv := map[string]string{}, map[string]string{}
 	for _, name := range markerVariables {
 		inputEnv[name], outputEnv[name] = markerValue+"env", otherValue+"env"
@@ -347,27 +384,18 @@ func checkConfinedAgainstNATSServer(t *testing.T, text, authConf string, allowan
 		}
 		files = append(files, oracleFile{Name: name, Data: []byte(data)})
 	}
-	prepared, refusal := natslayout.PrepareConf([]byte(text), allowance)
-	if refusal != nil {
-		var named *natslayout.ConfRefusal
-		require.ErrorAs(t, refusal, &named)
-		require.NotEmpty(t, named.Construct)
-		require.Positive(t, named.Line)
-	}
-	for _, parser := range []string{"Parse", "ParseWithChecks"} {
-		in, err := runConfOracle(oracleRequest{Version: 1, Mode: "parse", Phase: "original", Parser: parser, Text: []byte(text), Files: files, Env: inputEnv}, oracleCaseDeadline)
-		require.NoError(t, err, "%s original oracle failed for %q", parser, text)
-		if refusal != nil {
-			continue
-		}
+	original, err := runConfOracle(oracleRequest{Version: 1, Mode: "parse", Phase: "original", Text: []byte(text), Files: files, Env: inputEnv})
+	require.NoError(t, err, "original oracle failed for %q", text)
+	reread, err := runConfOracle(oracleRequest{Version: 1, Mode: "parse", Phase: "prepared", Text: prepared, Env: outputEnv})
+	require.NoError(t, err, "prepared oracle failed for %q", prepared)
+	for index, parser := range oracleParsers {
+		in, out := original.Parses[index], reread.Parses[index]
 		if in.Tree != nil && oracleHoldsMarker(*in.Tree) {
 			t.Fatalf("PrepareConf(%q) accepted a text from which %s read a marker: %+v", text, parser, in.Tree)
 		}
 		if in.Status == "error" && resolutionFailure(errors.New(string(in.Error)), allowance) {
 			t.Fatalf("PrepareConf(%q) accepted a text for which %s looked up a file or variable: %s", text, parser, in.Error)
 		}
-		out, err := runConfOracle(oracleRequest{Version: 1, Mode: "parse", Phase: "prepared", Parser: parser, Text: prepared, Env: outputEnv}, oracleCaseDeadline)
-		require.NoError(t, err, "%s prepared oracle failed for %q", parser, prepared)
 		require.NotEqual(t, "panic", out.Status, "%s panicked on prepared %q: %s", parser, prepared, out.Error)
 		require.Equal(t, in.Status == "tree", out.Status == "tree", "%s original=%s %s, prepared=%s %s, text=%q, prepared=%q", parser, in.Status, in.Error, out.Status, out.Error, text, prepared)
 		if out.Status == "tree" {
