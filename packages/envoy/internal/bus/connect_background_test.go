@@ -53,6 +53,7 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}
+	allNotificationsDurable(t, owner, "before-the-first-connection", natsgo.DeliverNewPolicy)
 	owner.Close()
 	srv.Stop(t)
 
@@ -63,7 +64,7 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	t.Cleanup(client.Close)
 
 	var streamed, core atomic.Int32
-	if _, err := subscribeAllNotifications(client, func(msg *natsgo.Msg) {
+	if _, err := client.Subscribe("", bus.Stream, "before-the-first-connection", func(msg *natsgo.Msg) {
 		streamed.Add(1)
 		_ = msg.Ack()
 	}); err == nil {
