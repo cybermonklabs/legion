@@ -975,7 +975,7 @@ func (c *comparisonReader) holdsMissCause(key causeKey, err error) *readCause {
 	case errors.Is(err, delivery.ErrComparisonShareSpent):
 		return &readCause{key: key, err: notKnownErr(model.ReasonComparisonBudgetSpent, err)}
 	case errors.Is(err, githubapp.ErrCompareNotFound):
-		return &readCause{key: key, err: notKnownErr(model.ReasonCommitNotFound, err)}
+		return &readCause{key: key, err: notKnownErr(model.ReasonRepositoryUnreadable, err)}
 	case delivery.RepositoryUnreadable(err):
 		return &readCause{key: key, err: notKnownErr(model.ReasonRepositoryUnreadable, err)}
 	}
