@@ -10,6 +10,18 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
+type (
+	UnreadableReads = bustest.UnreadableReads
+	StoredRead      = bustest.StoredRead
+)
+
+const NextRead = bustest.NextRead
+
+func StartUnreadableReads(t testing.TB, target string) *UnreadableReads {
+	t.Helper()
+	return bustest.StartUnreadableReads(t, target)
+}
+
 // TestClient is internal/bus/bustest.Client: a client named for the test, connected and closed
 // when the test ends.
 func TestClient(t testing.TB, uri string, options ...ConnectOption) *Client {
@@ -25,6 +37,11 @@ func HeldClient(t testing.TB, uri string, options ...ConnectOption) *Client {
 func Answered(t testing.TB, options ...ConnectOption) []ConnectOption {
 	t.Helper()
 	return bustest.Answered(t, options...)
+}
+
+func AnsweredOnTheWallClock(t testing.TB, options ...ConnectOption) []ConnectOption {
+	t.Helper()
+	return bustest.AnsweredOnTheWallClock(t, options...)
 }
 
 func Close(t testing.TB, client *Client) {

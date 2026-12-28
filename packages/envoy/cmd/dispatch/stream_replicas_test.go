@@ -26,11 +26,7 @@ const replicasTestClientID = "Iv1.replicas"
 func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	client, err := envoybustest.Connect(cluster.URLs(), envoybustest.WithEnvironment(bootEnvironment(nil).lookup))
-	if err != nil {
-		t.Fatalf("connect for the earlier sweep: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := envoybustest.TestClient(t, cluster.URL(), envoybustest.AnsweredOnTheWallClock(t, envoybustest.WithEnvironment(bootEnvironment(nil).lookup))...)
 	conn := client.Connection()
 	buckets, err := conn.JetStream(natsgo.MaxWait(envoybustest.RequestTimeout))
 	if err != nil {

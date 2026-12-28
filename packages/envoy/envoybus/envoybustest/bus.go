@@ -23,6 +23,9 @@ type (
 	RequestOptions          = bus.RequestOptions
 	Keep                    = bus.Keep
 	KeptCopyExpiry          = bus.KeptCopyExpiry
+	KeptRoleCursor          = bus.KeptRoleCursor
+	KeptSearch              = bus.KeptSearch
+	StoredKeptRoleCursor    = bus.StoredKeptRoleCursor
 	KeyValue                = bus.KeyValue
 	CIConsumerState         = bus.CIConsumerState
 	NotificationStreamState = bus.NotificationStreamState
@@ -45,7 +48,9 @@ const (
 	RoleClaimBucket                = bus.RoleClaimBucket
 	SessionBucket                  = bus.SessionBucket
 	WebhookRedeliveryBucket        = bus.WebhookRedeliveryBucket
+	KeptCopyOutbox                 = bus.KeptCopyOutbox
 	KeptRoleSubjectPrefix          = bus.KeptRoleSubjectPrefix
+	KeptTopicPrefix                = bus.KeptTopicPrefix
 	PublishDedupePrefix            = bus.PublishDedupePrefix
 	StreamIDMetadataKey            = bus.StreamIDMetadataKey
 	NkeySeedEnvVar                 = bus.NkeySeedEnvVar
@@ -211,6 +216,10 @@ func ForwardMsgID(key string, subject string) string {
 
 func KeptRoleSubject(role string) string {
 	return bus.KeptRoleSubject(role)
+}
+
+func KeptRoleCursorSubject(role string) string {
+	return bus.KeptRoleCursorSubject(role)
 }
 
 func KeptExpiredSubject(role string) string {

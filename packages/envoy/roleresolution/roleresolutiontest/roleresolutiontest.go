@@ -24,16 +24,19 @@ type Registry = store.Registry
 // which a test registers a session as its plugin does.
 type SessionRegistry = session.SessionRegistry
 
-type SessionRegistryOption = session.SessionRegistryOption
+type (
+	RegistryOption        = store.OpenOption
+	SessionRegistryOption = session.SessionRegistryOption
+)
 
 // DeliveryConsumer is the delivery a session registers when it reads its consumer itself.
 const DeliveryConsumer = session.DeliveryConsumer
 
 // OpenRoleRegistry forwards to internal/listenertest.OpenRoleRegistry: the registry stops its
 // watchers when the test ends.
-func OpenRoleRegistry(t testing.TB, conn *natsgo.Conn) *Registry {
+func OpenRoleRegistry(t testing.TB, conn *natsgo.Conn, opts ...RegistryOption) *Registry {
 	t.Helper()
-	return listenertest.OpenRoleRegistry(t, conn)
+	return listenertest.OpenRoleRegistry(t, conn, opts...)
 }
 
 // OpenSessionRegistry forwards to internal/listenertest.OpenSessionRegistry: the registry stops its
@@ -41,6 +44,15 @@ func OpenRoleRegistry(t testing.TB, conn *natsgo.Conn) *Registry {
 func OpenSessionRegistry(t testing.TB, conn *natsgo.Conn, opts ...SessionRegistryOption) *SessionRegistry {
 	t.Helper()
 	return listenertest.OpenSessionRegistry(t, conn, opts...)
+}
+
+// WithRequestWait bounds each request that opening the role registry sends.
+func WithRequestWait(d time.Duration) RegistryOption {
+	return store.WithRequestWait(d)
+}
+
+func WithSessionRequestWait(d time.Duration) SessionRegistryOption {
+	return session.WithSessionRequestWait(d)
 }
 
 // WithSessionClock dates and judges the registry's registrations on now.
