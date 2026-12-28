@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -44,13 +45,10 @@ func newRecoveryRigOn(t *testing.T, verify bool, on func(*clocktest.Fake) clock.
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))
-	if err != nil {
-		t.Fatalf("connect through the hold: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond))
 	fake := verifyFake()
 	store := openStore(t, bustest.Fixture(client.Conn), WithVerify(verify), WithClock(on(fake)))
+	keepOnlyTheStoresOwnReads(t, store)
 	client.AddDisconnectHook(store.Disconnected)
 	rewatched := make(chan struct{}, 1)
 	client.AddReconnectHook(func(ctx context.Context, conn *natsgo.Conn) error {
@@ -66,6 +64,19 @@ func newRecoveryRigOn(t *testing.T, verify bool, on func(*clocktest.Fake) clock.
 		hold: hold, conn: client.Connection(), fake: fake, store: store,
 		z: testSummarizer(store, recoveryDebounce), pub: &recPub{},
 		logs: logs, logger: logging.NewWithWriter("test", logs), rewatched: rewatched,
+	}
+}
+
+func keepOnlyTheStoresOwnReads(t *testing.T, store *Store) {
+	t.Helper()
+	store.StopWatch()
+	store.watcher = kvwatch.New("cistore", store.kv(), ciCache{store}, kvwatch.WithLogger(store.logger.Slog()), kvwatch.WithStreamProbeInterval(0))
+	store.watcher.Start()
+	if err := store.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatalf("the cache of the watcher that checks no stream is not ready: %v", err)
+	}
+	if err := store.watcher.WaitFollowing(testwait.Context(t)); err != nil {
+		t.Fatalf("the watcher that checks no stream does not follow the bucket: %v", err)
 	}
 }
 
@@ -736,6 +747,9 @@ func TestAMaxAgeReadLostWithItsConnectionIsReadAgainAnExpiryRetryOn(t *testing.T
 		return r.conn.Status().String(), r.conn.IsConnected()
 	})
 	testwait.Receive(t, "the reconnect hook's Rewatch of the store", r.rewatched)
+	if age := r.store.maxAge.Load(); age != 0 {
+		t.Fatalf("before expiryRetry had passed the store kept the age %d ms, want none: only the sweep's next read may bring it", age)
+	}
 
 	r.fake.Set(started.Add(expiryRetry))
 	testwait.Until(t, "the read the sweep made again at expiryRetry to keep the bucket's MaxAge", func() (int64, bool) {

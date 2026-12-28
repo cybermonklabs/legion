@@ -17,11 +17,7 @@ func TestASecondDeliveryOfACommitTakesItsPendingJobsWhileTheFirstWaitsForAHeldHa
 	t.Parallel()
 	h := head{"example-org", "example-repo", "66", "6666666666666666666666666666666666666666"}
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))
-	if err != nil {
-		t.Fatalf("connect through the handshake hold: %v", err)
-	}
-	t.Cleanup(client.Close)
+	client := bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond))
 	t.Cleanup(hold.Release)
 	conn := client.Connection()
 	testnats.OwnConnectTimeout(t, conn)

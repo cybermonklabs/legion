@@ -55,11 +55,7 @@ func TestASameRecordCallerIsNotHeldByAWriteWaitingForItsConnection(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			down := row.begin(t)
-			client, err := bus.ConnectOwningStream([]string{down.url}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))
-			if err != nil {
-				t.Fatalf("connect through the hold: %v", err)
-			}
-			t.Cleanup(client.Close)
+			client := bustest.HeldClient(t, down.url, bus.WithReconnectWait(10*time.Millisecond))
 			t.Cleanup(down.restore)
 			s := openStore(t, bustest.Fixture(client.Conn))
 			fake, steps, _ := onBackoffFake(s)

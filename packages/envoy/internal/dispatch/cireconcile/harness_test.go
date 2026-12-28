@@ -81,6 +81,7 @@ type harness struct {
 	github         *fakeGitHub
 	pool           *store.Pool
 	bus            *bus.Client
+	listenerBus    *bus.Client
 	listener       *cistore.Store
 	webhook        http.HandlerFunc
 	logs           *syncBuffer
@@ -174,6 +175,7 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 		giveUp:     testwait.Context(t),
 		natsGiveUp: testnats.Context(t),
 	}
+	h.listenerBus = client
 	h.reconciler.Open = h.openWriter(h.ciClock.Now)
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -236,7 +238,7 @@ func (h *harness) startListener(options ...cistore.Option) {
 	options = append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
 		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify),
 		cistore.WithSummaryObserver(h.summary), cistore.WithMergeWindowApp(h.mergeWindowApp), cistore.WithVerdictApp(h.verdict)}, options...)
-	listener := listenertest.OpenCIStore(h.t, bustest.Fixture(h.bus.Conn), options...)
+	listener := listenertest.OpenCIStore(h.t, bustest.Fixture(h.listenerBus.Conn), options...)
 	ci, err := bus.OpenKeyValue(h.giveUp, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)
 	if err != nil {
 		h.t.Fatalf("open the CI bucket: %v", err)

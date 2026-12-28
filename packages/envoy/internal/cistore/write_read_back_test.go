@@ -25,11 +25,7 @@ func TestAWriteWhoseCreateOrUpdateTheDropLostIsReadBackOnceTheConnectionIsBack(t
 			h := head{"example-org", "example-repo", "45", "4545454545454545454545454545454545454545"}
 			hold := testnats.StartReplyHold(t, testnats.URL(t))
 			t.Cleanup(hold.Restore)
-			client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))
-			if err != nil {
-				t.Fatalf("connect through the hold: %v", err)
-			}
-			t.Cleanup(client.Close)
+			client := bustest.HeldClient(t, hold.URL(), bus.WithReconnectWait(10*time.Millisecond))
 			s := openStore(t, bustest.Fixture(client.Conn))
 			_, steps, start := onBackoffFake(s)
 			conn := client.Connection()

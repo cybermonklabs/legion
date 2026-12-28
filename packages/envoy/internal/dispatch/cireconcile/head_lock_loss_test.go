@@ -40,7 +40,7 @@ func newHeadLockCut(t *testing.T) *headLockCut {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
-	h := newHarnessOn(t, verdictAppID, hold.URL(), bus.WithReconnectWait(10*time.Millisecond))
+	h := newLossHarness(t, hold.URL())
 	return &headLockCut{h: h, hold: hold, locked: make(chan *testnats.HeldReplies, 1), proceed: make(chan struct{})}
 }
 
@@ -226,7 +226,10 @@ func TestARecordWriteThatMeetsItsConnectionDownEndsThePassAndFreesItsLease(t *te
 					h.startListener()
 					h.besideAListenerThatMarksRecords()
 					h.listHeads(pull)
-					h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
+					pushed := fakePull{number: pull.number, sha: row.after}
+					for _, at := range []fakePull{pull, pushed} {
+						h.github.setCheckRuns(gitHubRepository, at.sha, runAt(at, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
+					}
 					l.arm(cut, pull)
 					passed := make(chan struct{})
 					go func() {
@@ -243,24 +246,20 @@ func TestARecordWriteThatMeetsItsConnectionDownEndsThePassAndFreesItsLease(t *te
 					}
 					l.writeHeadInTheOutage(t, pull, row.before, row.after)
 					l.restore(t)
-					if !row.moved {
-						if _, err := h.pool.Exec(h.ctx, `update pull_request_heads set event_at = $3 where repo = $1 and number = $2`,
-							gitHubRepository, pull.number, longAgo); err != nil {
-							t.Fatalf("move the event of #%d's head back past the grace: %v", pull.number, err)
-						}
+					if _, err := h.pool.Exec(h.ctx, `update pull_request_heads set event_at = $3 where repo = $1 and number = $2`,
+						gitHubRepository, pull.number, longAgo); err != nil {
+						t.Fatalf("move the event of #%d's head back past the grace: %v", pull.number, err)
 					}
 					h.reconciler.Pass(h.ctx)
 
-					state := h.stateAt(gitHubRepository, pull.number, pull.sha)
+					if state := h.stateAt(gitHubRepository, pushed.number, pushed.sha); state == nil || state.Checks["ci-ok"].Conclusion != "success" {
+						t.Fatalf("the record of the head %s is %+v, want ci-ok's success written by the pass after the connection was back", pushed.sha, state)
+					}
 					if row.moved {
 						h.requireFormerHead(gitHubRepository, pull.number, pull.sha)
-						if state != nil {
+						if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state != nil {
 							t.Fatalf("a pass wrote a record of the head its pull request left during the outage: %+v", state)
 						}
-						return
-					}
-					if state == nil || state.Checks["ci-ok"].Conclusion != "success" {
-						t.Fatalf("the head's record is %+v, want ci-ok's success written by the pass after the connection was back", state)
 					}
 				})
 			}

@@ -69,7 +69,7 @@ func newOutageRig(t *testing.T, lost ...int64) *outageRig {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	r.client = bustest.Client(t, r.hold.URL(), bustest.Answered(t, bus.WithEnvironment(testnats.SeedOnly("")), bus.WithReconnectWait(10*time.Millisecond))...)
+	r.client = bustest.HeldClient(t, r.hold.URL(), bus.WithEnvironment(testnats.SeedOnly("")), bus.WithReconnectWait(10*time.Millisecond))
 	for range len(lost) + 3 {
 		if _, err := js.Publish(cievidence.CopiesSubjectPrefix+"octo-org.octo-repo.check_run.completed", []byte("copy")); err != nil {
 			t.Fatal(err)
@@ -261,7 +261,11 @@ func TestALossPassWhosePublishAFullStreamRefusesKeepsItsClaimAndReadsGitHubOnce(
 	if err := r.js.PurgeStream(bus.Stream); err != nil {
 		t.Fatalf("empty the CI lane: %v", err)
 	}
+	r.logs.Reset()
 	r.step.Run(t.Context(), time.Now().Add(time.Hour))
+	if logs := r.logs.String(); strings.Count(logs, "dispatch ci loss recovery: scan") != 1 || !strings.Contains(logs, `"scanned":0`) {
+		t.Fatalf("the pass once the stream had room logged:\n%s\nwant one scan of the lost range that found no unclaimed receipt", logs)
+	}
 	if reads, published := r.reads(t), r.published(t); !slices.Equal(reads, []int64{91}) || len(published) != 0 {
 		t.Fatalf("after the pass once the stream had room the step had read %v from GitHub and published %v, want the claim kept: one read of 91 and no answer", reads, published)
 	}

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -46,11 +47,7 @@ func TestAWriteUnderACallersLockAnswersWhileAReconnectsHandshakeIsHeld(t *testin
 			t.Cleanup(closeDirect)
 			openStore(t, direct)
 			hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-			client, err := bus.Connect([]string{hold.URL()})
-			if err != nil {
-				t.Fatalf("connect through the handshake hold: %v", err)
-			}
-			t.Cleanup(client.Close)
+			client := bustest.HeldClient(t, hold.URL())
 			t.Cleanup(hold.Release)
 			conn := client.Connection()
 			testnats.OwnConnectTimeout(t, conn)
@@ -63,7 +60,7 @@ func TestAWriteUnderACallersLockAnswersWhileAReconnectsHandshakeIsHeld(t *testin
 			t.Cleanup(cancel)
 			answered := make(chan error, 1)
 			go func() { answered <- row.write(ctx, w, stream) }()
-			err = testwait.Receive(t, "the write of "+row.name+" to answer while the handshake holds nats.go's lock", answered)
+			err := testwait.Receive(t, "the write of "+row.name+" to answer while the handshake holds nats.go's lock", answered)
 			testnats.RequireLockHeld(t, conn)
 			requireLost(t, "a write of "+row.name+" under its caller's lock during a held handshake", err)
 		})
@@ -78,15 +75,12 @@ func TestAWholeListingUnderACallersLockAnswersTheLossOfItsReadOfOtherSpellings(t
 	onStandingFake(w.store)
 	ctx, cancel := context.WithTimeout(bus.WithLockHeld(context.Background()), time.Hour)
 	t.Cleanup(cancel)
-	write := func(ctx context.Context) (bool, error) {
-		return w.RecordHeadRuns(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
-			[]contracts.CIObservation{h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")})
-	}
 	requireLost(t, "a whole listing whose read of the head's other spellings the drop lost", r.lose(t, "$JS.API.CONSUMER.CREATE.KV_"+bus.CIStateBucket, func() error {
-		_, err := write(ctx)
+		_, err := w.RecordHeadRuns(ctx, contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha},
+			[]contracts.CIObservation{h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z")})
 		return err
 	}))
-	if changed, err := write(r.ctx); err != nil || changed {
-		t.Fatalf("the listing written again once the connection was back changed the record %v (%v), want the runs the lost write had landed", changed, err)
+	if st := getState(t, r.store, h.owner, h.repo, h.number, h.sha); st.Checks["check-0"].Conclusion != "success" {
+		t.Fatalf("the head's own record is %+v, want check-0, written before the read that the drop lost", st)
 	}
 }
