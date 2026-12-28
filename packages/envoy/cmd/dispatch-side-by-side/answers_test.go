@@ -225,6 +225,26 @@ func TestAFutureTimeMatchesByItsDistanceFromTheRequestThatMadeIt(t *testing.T) {
 	}
 }
 
+// A request that writes a time into its own past, such as a test hook that ages a row to now()
+// less a second, can land it at another step of the run on each side. It matches by how far before
+// the request it lies, give or take the request's span on the two sides.
+func TestATimeARequestWritesIntoItsPastMatchesByItsDistanceBeforeTheRequest(t *testing.T) {
+	t.Parallel()
+	run := onePlainRequest()
+	run.window(base, 1, runStart.Add(4*time.Second), runStart.Add(5*time.Second))
+	run.window(head, 1, runStart.Add(6*time.Second), runStart.Add(7*time.Second))
+	at := func(d time.Duration) string {
+		return `{"validated_at":"` + runStart.Add(d).Format(time.RFC3339Nano) + `"}`
+	}
+	if got := run.answers(1, jsonAnswer(200, at(900*time.Millisecond)), jsonAnswer(200, at(3300*time.Millisecond))); len(got) != 0 {
+		t.Fatalf("3.2 s before request 1 on each side, in request 0 on the base and after it on the head: got %+v, want no difference", got)
+	}
+	nearer := run.answers(1, jsonAnswer(200, at(900*time.Millisecond)), jsonAnswer(200, at(5500*time.Millisecond)))
+	if len(nearer) != 1 || nearer[0].Where != "body /validated_at" {
+		t.Fatalf("3.2 s before request 1 on the base and 0.5 s on the head: got %+v, want one difference at /validated_at", nearer)
+	}
+}
+
 func TestABodyThatIsNotJSONIsComparedAsText(t *testing.T) {
 	t.Parallel()
 	run := onePlainRequest()

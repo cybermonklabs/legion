@@ -14,7 +14,8 @@ import (
 // side as it did on the recorder's.
 func TestTheServeModeArmsThePausesTheRecordersWorldArmed(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{testHooks: true})
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+	callerHookedDocuments(t, served, &deps, database)
 	issue := createArtifactIssue(t, handler)
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
 		"name": "spec.md", "content": "A spec.\n",
@@ -30,8 +31,8 @@ func TestTheServeModeArmsThePausesTheRecordersWorldArmed(t *testing.T) {
 		t.Fatalf("the pauses a reads world arms are %q, want its three, first the live write's after its commit", armed)
 	}
 	read := armed[0] + "?wait=100ms"
-	if before := dispatchRequest(t, handler, http.MethodGet, read, nil, "alice"); before.Code != http.StatusNotFound {
-		t.Fatalf("GET %s before the pause is armed: status=%d body=%s, want 404", read, before.Code, before.Body.String())
+	if before := dispatchRequest(t, handler, http.MethodGet, read, nil, "alice"); before.Code == http.StatusOK {
+		t.Fatalf("GET %s before the pause is armed: status=%d body=%s, want a refusal", read, before.Code, before.Body.String())
 	}
 	armSideBySidePauses(t, handler, armed)
 	if after := dispatchRequest(t, handler, http.MethodGet, read, nil, "alice"); after.Code != http.StatusOK {

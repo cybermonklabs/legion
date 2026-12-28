@@ -56,6 +56,7 @@ var opWords = map[string]string{"INSERT": "inserted", "UPDATE": "updated", "DELE
 // own random ids. Rows still unsettled then pair where they fit best. A row that pairs with none is
 // named by its table and key, an event by its type, number and owner.
 func (c *comparer) rows(at int, shapes map[string]tableShape, left, right []change) []difference {
+	c.request = at
 	lefts, rights := byTable(left), byTable(right)
 	tables := map[string]bool{}
 	for table := range lefts {

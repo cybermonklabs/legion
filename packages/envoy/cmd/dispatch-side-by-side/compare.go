@@ -85,10 +85,12 @@ type comparer struct {
 		known    bool
 		low, top time.Duration
 	}
+	// request is the request whose answer, rows or envelopes are being compared.
+	request int
 }
 
 func newComparer() *comparer {
-	return &comparer{ids: map[string]string{}, back: map[string]string{}}
+	return &comparer{ids: map[string]string{}, back: map[string]string{}, request: -1}
 }
 
 // windowSlack covers the step between the clock that times a request and the database's clock,
@@ -165,23 +167,38 @@ func (c *comparer) place(s side, t time.Time) place {
 // sameTime holds a time each side made to have been made at the same step of the run: within the
 // same request, or after the same request and before the next. A time past the run, such as an
 // expiry, must lie as far ahead of the request that made it on the head as on the base, give or take
-// how far apart the two sides ran one request.
+// how far apart the two sides ran one request. A time within the run that the compared request
+// wrote into its own past, such as now() less a second, lies as far before that request on each
+// side, give or take the longer of the request's two spans. A time before the run is the seed's, the
+// same on both sides.
 func (c *comparer) sameTime(left, right time.Time) bool {
 	if left.Equal(right) {
 		return true
 	}
 	l, r := c.place(base, left), c.place(head, right)
-	if l.kind != r.kind {
-		return false
-	}
-	switch l.kind {
-	case during, between:
-		return l.at == r.at
-	case beyond:
+	switch {
+	case l.kind == beyond && r.kind == beyond:
 		step := right.Sub(left)
 		return c.lag.known && step >= c.lag.low && step <= c.lag.top
+	case l.kind == beforeRun || r.kind == beforeRun || l.kind == beyond || r.kind == beyond:
+		return false
+	case l == r:
+		return true
 	}
-	return false
+	return l.at != atBoot && r.at != atBoot && c.behindRequest(left, right)
+}
+
+func (c *comparer) behindRequest(left, right time.Time) bool {
+	if c.request < 0 || c.request >= len(c.windows[base]) || c.request >= len(c.windows[head]) {
+		return false
+	}
+	lw, rw := c.windows[base][c.request], c.windows[head][c.request]
+	if lw.start.IsZero() || rw.start.IsZero() || !left.Before(lw.start) || !right.Before(rw.start) {
+		return false
+	}
+	apart := lw.start.Sub(left) - rw.start.Sub(right)
+	spread := max(lw.end.Sub(lw.start), rw.end.Sub(rw.start)) + windowSlack
+	return apart >= -spread && apart <= spread
 }
 
 // match holds a value each side made to name the same thing: the first meeting of two values pairs
@@ -291,6 +308,7 @@ func (c *comparer) sameString(left, right string) bool {
 }
 
 func (c *comparer) answers(at int, left, right answer) []difference {
+	c.request = at
 	var found []difference
 	differ := func(where, l, r string) {
 		found = append(found, difference{Request: at, Where: where, Base: l, Head: r})
@@ -347,6 +365,7 @@ func (c *comparer) answers(at int, left, right answer) []difference {
 // published compares what each side published on the bus while it served request at: the outbox
 // relay's envelopes and the agent publisher's, each lane in its order.
 func (c *comparer) published(at int, left, right sidebyside.Published) []difference {
+	c.request = at
 	var found []difference
 	differ := func(where, l, r string) {
 		found = append(found, difference{Request: at, Where: where, Base: l, Head: r})
