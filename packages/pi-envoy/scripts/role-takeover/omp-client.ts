@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { appendFileSync } from "node:fs";
 import type { PiApi } from "@legion/pi-shared/pi-types";
+import envoyExtension from "../../extensions/envoy";
 import { type BranchEntry, createStandInHost, type EventHandler } from "../../test/stand-in-host";
 
 const ROLE_CLAIM_ENTRY = "envoy-role-claim";
@@ -17,11 +18,7 @@ interface Command {
   readonly everyMs?: number;
 }
 
-const { ROLE_TAKEOVER_CWD, ROLE_TAKEOVER_CLIENT_LOG, ROLE_TAKEOVER_PLUGIN, ENVOY_HEARTBEAT_MS } =
-  process.env;
-const { default: envoyExtension }: typeof import("../../extensions/envoy") = await import(
-  ROLE_TAKEOVER_PLUGIN ?? "../../extensions/envoy"
-);
+const { ROLE_TAKEOVER_CWD, ROLE_TAKEOVER_CLIENT_LOG, ENVOY_HEARTBEAT_MS } = process.env;
 const cwd = ROLE_TAKEOVER_CWD ?? process.cwd();
 const heartbeatMs = Number(ENVOY_HEARTBEAT_MS);
 
@@ -29,7 +26,6 @@ let sessionID = "";
 let heartbeatPass: (() => void) | undefined;
 let ticking: Timer | undefined;
 const { entries, handlers, messages, pi, tools, userMessages } = createStandInHost();
-const notices: string[] = [];
 
 const sessionManager = {
   getSessionId: () => sessionID,
@@ -55,7 +51,9 @@ const context = {
   },
   ui: {
     notify: (message: string, level: string) => {
-      notices.push(`${level}: ${message}`);
+      if (ROLE_TAKEOVER_CLIENT_LOG !== undefined) {
+        appendFileSync(ROLE_TAKEOVER_CLIENT_LOG, `${level}: ${message}\n`);
+      }
     },
     onTerminalInput: () => () => undefined,
     getEditorText: () => "",
@@ -160,12 +158,6 @@ async function run(command: Command): Promise<Record<string, unknown>> {
 
 function answer(line: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(line)}\n`);
-}
-
-if (ROLE_TAKEOVER_CLIENT_LOG !== undefined) {
-  process.on("exit", () => {
-    appendFileSync(ROLE_TAKEOVER_CLIENT_LOG, `${notices.join("\n")}\n`);
-  });
 }
 
 answer({ ready: true, pid: process.pid });
