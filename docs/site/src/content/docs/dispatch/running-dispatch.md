@@ -513,7 +513,7 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass issue-last-event-fill`, `pass version-counts-fill`, `pass task-run-starts-fill` and
+  `pass issue-last-event-fill`, `pass version-counts-fill` and
   `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
@@ -1104,9 +1104,11 @@ first; Dispatch checks the first for you.
   more: beside a running server whose keys it does not share, it logs why, finishes the requests
   it is answering, and exits 1.
 - **Give every server the same embedder settings.** Each stored vector records the embedder that
-  made it, and each server drops the vectors another embedder made and embeds that text again, so
-  two servers set up differently keep replacing each other's work. A rollout that changes the
-  settings settles once the last old server stops. For the same reason, a new model on Azure goes
+  made it, and the servers work for one embedder at a time. It stays the active one for as long as
+  any live server carries it, one without the `worker` role included. A `worker` with other settings
+  drops no vector and embeds nothing, so after a change of the settings the embedding queue can wait
+  until the last server with the old settings stops. Then the new embedder becomes active, drops the
+  vectors of the old one and embeds their texts again. For the same reason, a new model on Azure goes
   under a new deployment name: the name, not the model, tells the vectors apart.
 - **Every migration leaves the version before it able to read and write the database**
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
@@ -1252,7 +1254,7 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`, and runs the `listener hub`, `room sync`, `schema installer`, `startup announcer`, `pprof`, `NATS stream presence`, `GitHub call receipts`, `caller shares` and `GitHub rate publisher` jobs.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
 The keyword fill and the BM25 counts fill run in `api` because they pause on the answer latency that their own process's routes record.
-The search word counts' walk does not pause, so it runs in `worker`, on a lease caller of its own.
+The search word counts' walk does not pause, so it runs in `worker`, as the job `search word counts walk`, on a lease caller and under a lease of its own, `search-word-counts-fill`.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the sizes of their configurable pools, the total `connections`, the declared `lease_callers` and the `process` ID.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
@@ -1448,16 +1450,20 @@ files and configuration that its servers will use:
    the server does at startup, it reads a removed setting set to an empty value as unset. It
    ignores every other environment variable.
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
-   again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
+   again, as `config check` does, with one difference: it names each `DISPATCH_` setting it does
+   not know in a `WARN` line, by its name alone, and goes on, so a deployment can set a name before
+   the release that reads it. Every other problem, a removed or invalid setting among them, still
+   stops it before it opens the database, and `config check` still exits nonzero on an unknown
+   setting. Then it applies pending migrations. It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
-   the readable task-run starts fill, the decisions step's first phase, the parent status repair
+   the decisions step's first phase, the parent status repair
    (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
    dashboard assets' publication and pruning. It logs how many asks are outside the anchor
    artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
-   leaves them to the new servers, which build them in the background once they are ready; a
+   leaves them to the new worker processes, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
    publication or prune exits nonzero, so do not roll out the image if it fails. It registers no
    serving process and announces no build.
@@ -1532,10 +1538,6 @@ What the release passes leave, and how each one fails:
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
   `release_pass_receipts` for this build, as the decisions step's first phase does.
-- The readable task-run starts fill records, for each plan task in a stored document version,
-  the first version of its current run in `artifact_version_forms.task_run_starts`.
-  It defers unreadable versions and records a `task-run-starts-fill` receipt in
-  `release_pass_receipts` for this build, including when nothing was owed.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
@@ -1647,6 +1649,9 @@ server that takes over after another dies starts from what is left.
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one
   closed after this run waits for the next start of a server whose roles include `worker` or the
   next `migrate` run.
+
+An upgrade can remove or rename a table or column.
+Saved SQL, your own database tools and a secrets broker that uses Dispatch's tables are not checked and can break.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll
