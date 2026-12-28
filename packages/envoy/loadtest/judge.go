@@ -55,6 +55,7 @@ type judgeInput struct {
 	Effects               []measure
 	Statements            []rankedStatement
 	StatementsPartial     bool
+	StatementsWindowMs    *float64
 	OutboxOldestUnsentMax *float64
 	OutboxBeforeWindow    int
 	OutboxBeforeWindowMax *float64
@@ -67,6 +68,7 @@ type judgeInput struct {
 	DiskStalls            *diskStallReadings
 	Entries               []replayEntryCounts
 	RequestLineP95        map[routeFamily]float64
+	IssueListDBMs         *dbMsReading
 	Fleet                 *reportFleet
 	GitHubFake            *githubFakeWindow
 	Measured              reportWindow
@@ -326,10 +328,12 @@ func judgeDiagnostics(in judgeInput) []measure {
 	for _, s := range in.Statements {
 		m := diagnostic(fmt.Sprintf("db.statement.%d.total_exec_time_increase", s.QueryID), s.TotalExecTimeIncrease, "ms")
 		if in.StatementsPartial {
-			m.Reason = "partial: pg_stat_statements evicted a statement in the window (dealloc rose)"
+			m.Reason = statementsPartialReason
 		}
 		out = append(out, m)
 	}
+	out = append(out, statementShareMeasures(in)...)
+	out = append(out, issueListDBMsMeasure(in.IssueListDBMs))
 	for _, e := range in.Entries {
 		for _, c := range []struct {
 			suffix string
@@ -427,6 +431,51 @@ func liveDeliveryMeasures(window windowSeries, path events.DeliveryPath) []measu
 	return out
 }
 
+const (
+	statementSharesTop      = 10
+	statementsPartialReason = "partial: pg_stat_statements evicted a statement in the window (dealloc rose)"
+)
+
+func statementShareMeasures(in judgeInput) []measure {
+	top := in.Statements[:min(len(in.Statements), statementSharesTop)]
+	out := make([]measure, 0, len(top))
+	for i, s := range top {
+		id := fmt.Sprintf("db.statement.%d.time_share", s.QueryID)
+		query := clipText(strings.Join(strings.Fields(s.Query), " "))
+		if in.StatementsWindowMs == nil || *in.StatementsWindowMs <= 0 {
+			out = append(out, unmeasuredReport(id, unitRatio, pgStatementsFileName+" holds no statements_start and statements_end with time between them, "+
+				"the whole readings at the window's edges: "+query))
+			continue
+		}
+		total := *in.StatementsWindowMs
+		m := diagnostic(id, s.TotalExecTimeIncrease/total, unitRatio)
+		m.Basis = &measureBasis{AtOrBelow: int64(math.Round(s.TotalExecTimeIncrease)), Total: int64(math.Round(total))}
+		m.Reason = fmt.Sprintf("rank %d: %.0f of the %.0f ms every statement ran in the window (%s's readings at its edges): %s",
+			i+1, s.TotalExecTimeIncrease, total, pgStatementsFileName, query)
+		if in.StatementsPartial {
+			m.Reason += "; " + statementsPartialReason
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func issueListDBMsMeasure(r *dbMsReading) measure {
+	const id = "route." + issueListV1Route + ".db_ms_share"
+	switch {
+	case r == nil:
+		return unmeasuredReport(id, unitRatio, "the step holds no "+finalLogPrefix+"<pod>"+finalLogSuffix+", the Dispatch pods' logs the run followed")
+	case r.Unstamped > 0:
+		return unmeasuredReport(id, unitRatio, fmt.Sprintf("%d of the window's %d request lines give no db_ms", r.Unstamped, r.Lines))
+	case r.All == 0:
+		return unmeasuredReport(id, unitRatio, fmt.Sprintf("the window's %d request lines give no database time", r.Lines))
+	}
+	m := diagnostic(id, float64(r.Route)/float64(r.All), unitRatio)
+	m.Basis = &measureBasis{AtOrBelow: r.Route, Total: r.All}
+	m.Reason = fmt.Sprintf("%d of the %d ms of db_ms the window's %d request lines give, in the Dispatch pods' logs", r.Route, r.All, r.Lines)
+	return m
+}
+
 func ungated(measures []measure) []measure {
 	for i := range measures {
 		measures[i].Gated = false
@@ -506,6 +555,7 @@ type requestLines struct {
 	sweeps           []compactionSweepPass
 	sweepUnread      string
 	sentBatches      []outboxSentBatch
+	dbMs             dbMsReading
 	windowStart      time.Time
 	windowEnd        time.Time
 }
@@ -542,6 +592,7 @@ func (rl *requestLines) read(r io.Reader) error {
 		if !rl.windowStart.IsZero() && (line.At.Before(rl.windowStart) || !line.At.Before(rl.windowEnd)) {
 			continue
 		}
+		rl.dbMs.add(line, fields)
 		if class := classifyRoute(line.Method, line.Route); class.Family != familyNone {
 			rl.byFamily[class.Family] = append(rl.byFamily[class.Family], line.ElapsedMS)
 		}
@@ -836,6 +887,7 @@ type judgeInputJSON struct {
 	Effects               []measure                `json:"effects,omitempty"`
 	Statements            []rankedStatement        `json:"statements"`
 	StatementsPartial     bool                     `json:"statements_partial"`
+	StatementsWindowMs    *float64                 `json:"statements_window_ms,omitempty"`
 	OutboxOldestUnsentMax *float64                 `json:"outbox_oldest_unsent_max"`
 	OutboxBeforeWindow    int                      `json:"outbox_before_window,omitempty"`
 	OutboxBeforeWindowMax *float64                 `json:"outbox_before_window_max,omitempty"`
@@ -847,6 +899,7 @@ type judgeInputJSON struct {
 	DiskStalls            *diskStallReadings       `json:"disk_stalls,omitempty"`
 	Entries               []replayEntryCounts      `json:"entries"`
 	RequestLineP95        map[routeFamily]float64  `json:"request_line_p95,omitempty"`
+	IssueListDBMs         *dbMsReading             `json:"issue_list_db_ms,omitempty"`
 	Fleet                 *reportFleet             `json:"fleet,omitempty"`
 	GitHubFake            *githubFakeWindow        `json:"github_fake,omitempty"`
 	ResultsMix            bool                     `json:"results_mix,omitempty"`
@@ -895,6 +948,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Effects:               j.Effects,
 		Statements:            j.Statements,
 		StatementsPartial:     j.StatementsPartial,
+		StatementsWindowMs:    j.StatementsWindowMs,
 		OutboxOldestUnsentMax: j.OutboxOldestUnsentMax,
 		OutboxBeforeWindow:    j.OutboxBeforeWindow,
 		OutboxBeforeWindowMax: j.OutboxBeforeWindowMax,
@@ -907,6 +961,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Entries:               j.Entries,
 		Fleet:                 j.Fleet,
 		RequestLineP95:        j.RequestLineP95,
+		IssueListDBMs:         j.IssueListDBMs,
 		GitHubFake:            j.GitHubFake,
 		Measured:              j.Run.Window,
 		ResultsMix:            j.ResultsMix,

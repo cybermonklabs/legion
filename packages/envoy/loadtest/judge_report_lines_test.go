@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -263,5 +264,138 @@ func TestThePeakConnectionsAreReportedBesideDispatchsShareOfProductionsMaxConnec
 		!strings.Contains(m.Reason, "summary.json holds no resources.pg_conns_total reading, so the run's peak is not known beside "+share) ||
 		!strings.Contains(m.Reason, `the copy's max_connections is not known: copy-meta.json's postgres.settings.max_connections, which meta.json holds as copy, is ""`) {
 		t.Errorf("a step with no connections reading and no copy gives db.connections.max %+v, want reported, unmeasured, saying neither was read", m)
+	}
+}
+
+// TestTheReportSharesTheWindowsDatabaseTimeByStatement: the 10 statements with the most execution
+// time in the window are each reported, not gated, with their share of every statement's time in
+// the window, read from pg-statements.json's whole readings at both edges and not from its top list
+// alone, and with the start of their query on one line. Of 10,000 ms in the window, statement 101
+// ran 3,000 ms (0.3), statement 102 1,000 ms (0.1) and statements 103 to 112 500 ms each (0.05); ten
+// statements the top list leaves out ran the other 1,000 ms. Statements 111 and 112, ranked after
+// the first ten, get no line. A dealloc rise marks each line partial, and a file with no readings at
+// the edges leaves each line unmeasured.
+func TestTheReportSharesTheWindowsDatabaseTimeByStatement(t *testing.T) {
+	t.Parallel()
+	const longQuery = "select i.key, i.title, i.status, i.priority, i.assignee, i.rank from issues i\n  where i.project = $1 order by i.rank limit $2"
+	const longStart = "select i.key, i.title, i.status, i.priority, i.assignee, i.rank from issues i wh"
+	query := func(q int64) string {
+		if q == 101 {
+			return longQuery
+		}
+		return fmt.Sprintf("select * from table_%d where id = $1", q)
+	}
+	increases := map[int64]float64{101: 3000, 102: 1000}
+	for q := int64(103); q <= 112; q++ {
+		increases[q] = 500
+	}
+	var start, end []pgStatementReading
+	var top []rankedStatement
+	for q := int64(101); q <= 112; q++ {
+		start = append(start, pgStatementReading{QueryID: q, Calls: 10, TotalExecTime: 7000, Query: query(q)})
+		end = append(end, pgStatementReading{QueryID: q, Calls: 20, TotalExecTime: 7000 + increases[q], Query: query(q)})
+		top = append(top, rankedStatement{QueryID: q, Query: query(q), CallsIncrease: 10, TotalExecTimeIncrease: increases[q]})
+	}
+	for q := int64(201); q <= 210; q++ {
+		end = append(end, pgStatementReading{QueryID: q, Calls: 1, TotalExecTime: 100, Query: query(q)})
+	}
+	judged := func(partial bool, start, end []pgStatementReading) []measure {
+		dir := judgeInputFixture(t)
+		writeJudgeStepJSON(t, dir, pgStatementsFileName, pgStatementsOut{Statements: top, StatementsPartial: partial,
+			StatementsStart: start, StatementsEnd: end, LockWaits: []pgLockWaitGroup{}})
+		readAssembledInput(t, dir)
+		rep, _, _ := judgeStep(t, dir)
+		return rep.Measures
+	}
+	want := []struct {
+		query int64
+		share float64
+	}{{101, 0.3}, {102, 0.1}, {103, 0.05}, {104, 0.05}, {105, 0.05}, {106, 0.05}, {107, 0.05}, {108, 0.05}, {109, 0.05}, {110, 0.05}}
+
+	whole := judged(false, start, end)
+	for _, w := range want {
+		id := fmt.Sprintf("db.statement.%d.time_share", w.query)
+		m := measureByID(t, whole, id)
+		if m.Gated || m.State != measurePass || m.Value == nil || *m.Value != w.share || m.Unit != unitRatio {
+			t.Errorf("%s is %+v (value %v), want a reported share of %g", id, m, shown(m.Value), w.share)
+		}
+		if strings.Contains(m.Reason, "partial") {
+			t.Errorf("%s is marked partial with no dealloc rise: %s", id, m.Reason)
+		}
+		text := query(w.query)
+		if w.query == 101 {
+			text = longStart
+		}
+		if !strings.Contains(m.Reason, text) || strings.Contains(m.Reason, "\n") || strings.Contains(m.Reason, "limit $2") {
+			t.Errorf("%s's reason does not give the start of its query, about 80 characters on one line, %q:\n%s", id, text, m.Reason)
+		}
+	}
+	for _, id := range []string{"db.statement.111.time_share", "db.statement.112.time_share", "db.statement.201.time_share"} {
+		if hasMeasure(whole, id) {
+			t.Errorf("%s is reported beside the window's 10 statements of most time", id)
+		}
+	}
+
+	for _, w := range want {
+		id := fmt.Sprintf("db.statement.%d.time_share", w.query)
+		if m := measureByID(t, judged(true, start, end), id); m.Value == nil || *m.Value != w.share || !strings.Contains(m.Reason, "partial") {
+			t.Errorf("after a dealloc rise %s is %+v (value %v), want %g marked partial", id, m, shown(m.Value), w.share)
+		}
+	}
+
+	bare := judged(false, nil, nil)
+	for _, w := range want {
+		id := fmt.Sprintf("db.statement.%d.time_share", w.query)
+		if m := measureByID(t, bare, id); m.Gated || m.State != measureUnmeasured || m.Value != nil || !strings.Contains(m.Reason, pgStatementsFileName) {
+			t.Errorf("with no readings at the edges %s is %+v, want reported, unmeasured, naming %s", id, m, pgStatementsFileName)
+		}
+	}
+}
+
+// TestTheReportSharesTheWindowsDatabaseTimeOfTheIssueList: route.GET /api/v1/issues.db_ms_share is
+// GET /api/v1/issues's share of the db_ms of every request line in the window, over every Dispatch
+// pod's log, reported and not gated. Two pods log 1,000 ms in the window, 250 of them on the list's
+// two lines; a list line before the window does not count. A line in the window with no db_ms
+// leaves the share unmeasured.
+func TestTheReportSharesTheWindowsDatabaseTimeOfTheIssueList(t *testing.T) {
+	t.Parallel()
+	line := func(at time.Time, route string, dbMs int) string {
+		s := "time=" + at.Format(time.RFC3339Nano) + ` level=INFO msg="dispatch: request" method=GET route=` + route +
+			" path=" + strings.ReplaceAll(route, "{key}", "FIXT-1") + ` caller_kind=shared-token caller="" status=200 elapsed_ms=40 bytes=1200`
+		if dbMs >= 0 {
+			s += fmt.Sprintf(" db_ms=%d db_calls=2", dbMs)
+		}
+		return s + "\n"
+	}
+	in := winStart.Add(time.Minute)
+	logs := map[string]string{
+		"final-metrics-a.log": line(in, "/api/v1/issues", 100) + line(in, "/api/v1/issues/{key}", 250) + line(in, "/api/v1/issues/{key}", 250) +
+			line(winStart.Add(-time.Second), "/api/v1/issues", 9000),
+		"final-metrics-b.log": line(in, "/api/v1/issues", 150) + line(in, "/api/v1/issues/{key}", 250),
+	}
+	judged := func() []measure {
+		dir := judgeInputFixture(t)
+		if err := os.Remove(filepath.Join(dir, "final-metrics-pod.log")); err != nil {
+			t.Fatal(err)
+		}
+		for name, text := range logs {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		readAssembledInput(t, dir)
+		rep, _, _ := judgeStep(t, dir)
+		return rep.Measures
+	}
+	const id = "route.GET /api/v1/issues.db_ms_share"
+	m := measureByID(t, judged(), id)
+	if m.Gated || m.State != measurePass || m.Value == nil || *m.Value != 0.25 || m.Unit != unitRatio ||
+		m.Basis == nil || *m.Basis != (measureBasis{AtOrBelow: 250, Total: 1000}) {
+		t.Errorf("%s is %+v (value %v, basis %+v), want a reported 0.25 of 250 in 1000 ms", id, m, shown(m.Value), m.Basis)
+	}
+
+	logs["final-metrics-b.log"] += line(in, "/api/v1/priorities", -1)
+	if m := measureByID(t, judged(), id); m.Gated || m.State != measureUnmeasured || m.Value != nil {
+		t.Errorf("with a request line in the window that gives no db_ms %s is %+v, want reported and unmeasured", id, m)
 	}
 }

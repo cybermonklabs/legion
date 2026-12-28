@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -36,25 +37,52 @@ type compactionSweepReading struct {
 	Unmeasured string                `json:"unmeasured,omitempty"`
 }
 
-func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *int64, *compactionSweepReading, []outboxSentBatch, error) {
+type dbMsReading struct {
+	Route     int64 `json:"route"`
+	All       int64 `json:"all"`
+	Lines     int64 `json:"lines"`
+	Unstamped int64 `json:"unstamped"`
+}
+
+var issueListV1Method, issueListV1Pattern, _ = strings.Cut(issueListV1Route, " ")
+
+func (r *dbMsReading) add(line requestLine, fields []lineField) {
+	r.Lines++
+	i := slices.IndexFunc(fields, func(f lineField) bool { return f.Key == "db_ms" })
+	if i < 0 {
+		r.Unstamped++
+		return
+	}
+	ms, err := strconv.ParseInt(fields[i].Value, 10, 64)
+	if err != nil {
+		r.Unstamped++
+		return
+	}
+	r.All += ms
+	if line.Method == issueListV1Method && line.Route == issueListV1Pattern {
+		r.Route += ms
+	}
+}
+
+func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *int64, *compactionSweepReading, []outboxSentBatch, *dbMsReading, error) {
 	logs, err := filepath.Glob(filepath.Join(step, finalLogPrefix+"*"+finalLogSuffix))
 	if err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, err
 	}
 	if len(logs) == 0 {
-		return nil, nil, &compactionSweepReading{Unmeasured: "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"}, nil, nil
+		return nil, nil, &compactionSweepReading{Unmeasured: "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"}, nil, nil, nil
 	}
 	rl := requestLines{byFamily: map[routeFamily][]int64{}, windowStart: ws, windowEnd: we}
 	var unread string
 	for _, path := range logs {
 		f, err := os.Open(path)
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("the Dispatch pods' logs: %w", err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("the Dispatch pods' logs: %w", err)
 		}
 		err = rl.read(f)
 		_ = f.Close()
 		if err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("%s: %w", path, err)
+			return nil, nil, nil, nil, nil, fmt.Errorf("%s: %w", path, err)
 		}
 		if unread == "" && rl.sweepUnread != "" {
 			unread = filepath.Base(path) + "'s " + rl.sweepUnread
@@ -62,7 +90,7 @@ func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *i
 	}
 	p95, largest := requestLineP95OfFamilies(rl.byFamily), rl.artifactsLargest
 	if unread != "" {
-		return p95, largest, &compactionSweepReading{Unmeasured: unread}, rl.sentBatches, nil
+		return p95, largest, &compactionSweepReading{Unmeasured: unread}, rl.sentBatches, &rl.dbMs, nil
 	}
 	sweep := &compactionSweepReading{Passes: []compactionSweepPass{}}
 	for _, p := range rl.sweeps {
@@ -71,7 +99,7 @@ func readStepPodLogs(step string, ws, we time.Time) (map[routeFamily]float64, *i
 		}
 	}
 	slices.SortStableFunc(sweep.Passes, func(a, b compactionSweepPass) int { return a.At.Compare(b.At) })
-	return p95, largest, sweep, rl.sentBatches, nil
+	return p95, largest, sweep, rl.sentBatches, &rl.dbMs, nil
 }
 
 func compactionSweepPassOf(fields []lineField) (compactionSweepPass, bool, error) {

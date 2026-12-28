@@ -118,9 +118,9 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 
 	unread := make(map[string]string)
 
-	stmts, partial, lockWaits, err := readStepStatements(step)
+	stmts, partial, lockWaits, windowMs, err := readStepStatements(step)
 	if !keepOptionalJudgePart(unread, partPGStatements, &stmts, err) {
-		partial, lockWaits = false, nil
+		partial, lockWaits, windowMs = false, nil, nil
 	}
 	restarts, err := readStepPodRestarts(step, ws, we)
 	keepOptionalJudgePart(unread, partPodRestarts, &restarts, err)
@@ -132,7 +132,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	keepOptionalJudgePart(unread, partProbe, &probe, err)
 	effects, err := readStepEffects(step)
 	keepOptionalJudgePart(unread, partEffects, &effects, err)
-	requestLineP95, artifactsLargest, compactionSweep, sentBatches, err := readStepPodLogs(step, ws, we)
+	requestLineP95, artifactsLargest, compactionSweep, sentBatches, issueListDBMs, err := readStepPodLogs(step, ws, we)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -219,12 +219,14 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		Statements:            stmts,
 		Effects:               effects,
 		StatementsPartial:     partial,
+		StatementsWindowMs:    windowMs,
 		OutboxOldestUnsentMax: unsent.Max,
 		OutboxBeforeWindow:    unsent.BeforeWindow,
 		OutboxBeforeWindowMax: unsent.BeforeWindowMax,
 		LockWaits:             lockWaits,
 		Entries:               replayEntries(sum),
 		RequestLineP95:        requestLineP95,
+		IssueListDBMs:         issueListDBMs,
 		ArtifactsLargestBytes: artifactsLargest,
 		Fleet:                 fleet,
 		Copy:                  copyFacts,
@@ -603,19 +605,30 @@ func readStepFile[T any](path, readNoun, parseNoun string, optional bool) (v T, 
 	return v, true, nil
 }
 
-func readStepStatements(step string) ([]rankedStatement, bool, *int, error) {
+func readStepStatements(step string) ([]rankedStatement, bool, *int, *float64, error) {
 	f, found, err := readStepFile[struct {
-		Statements        *[]rankedStatement `json:"statements"`
-		StatementsPartial bool               `json:"statements_partial"`
-		LockWaits         *[]pgLockWaitGroup `json:"lock_waits"`
+		Statements        *[]rankedStatement   `json:"statements"`
+		StatementsPartial bool                 `json:"statements_partial"`
+		StatementsStart   []pgStatementReading `json:"statements_start"`
+		StatementsEnd     []pgStatementReading `json:"statements_end"`
+		LockWaits         *[]pgLockWaitGroup   `json:"lock_waits"`
 	}](filepath.Join(step, pgStatementsFileName), "statements", "a statements file", true)
 	if err != nil || !found {
-		return nil, false, nil, err
+		return nil, false, nil, nil, err
 	}
 	if f.Statements == nil || f.LockWaits == nil {
-		return nil, false, nil, fmt.Errorf("%s lacks its statements or lock_waits array", pgStatementsFileName)
+		return nil, false, nil, nil, fmt.Errorf("%s lacks its statements or lock_waits array", pgStatementsFileName)
 	}
-	return *f.Statements, f.StatementsPartial, new(len(*f.LockWaits)), nil
+	var windowMs *float64
+	if f.StatementsStart != nil && f.StatementsEnd != nil {
+		all, _ := topStatementsByIncrease(f.StatementsStart, f.StatementsEnd, false, 0)
+		var total float64
+		for _, s := range all {
+			total += s.TotalExecTimeIncrease
+		}
+		windowMs = &total
+	}
+	return *f.Statements, f.StatementsPartial, new(len(*f.LockWaits)), windowMs, nil
 }
 
 func readStepProbe(step string) ([]measure, error) {
