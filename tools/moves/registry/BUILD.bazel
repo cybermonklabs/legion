@@ -223,6 +223,7 @@ go_test_part(
         "LEGION_REGISTRY_HEAD_PACKAGES": "$(rlocationpath :head_packages)",
         "LEGION_REGISTRY_PROJECTOR": "$(rlocationpath //tools/moves/internal/registryinputs)",
         "LEGION_REGISTRY_REPOSITORY_CACHE": "$(rlocationpath @registry_head_bazel//:repository-cache.txt)",
+        "LEGION_REGISTRY_TYPESCRIPT": "$(rlocationpath @registry_inputs//:typescript)",
     },
     shared = True,
     tags = [
