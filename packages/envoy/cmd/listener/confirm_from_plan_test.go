@@ -9,10 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -227,11 +225,14 @@ func TestConfirmFromPlanKeepsReplacementConsumerWhenEntryRecreated(t *testing.T)
 
 // TestConfirmFromPlanHandlesConcurrentInterestChange exercises a session whose interest row is
 // replaced with different topics by another writer (simulating a concurrent registration with
-// changed interests on another listener). The beforeRepairPlan hook writes a new interest row
-// with different topics. confirmRegisteredFromPlan's fence detects the row moved, falls to full
-// registeredTarget, and sets the consumer filter to the other writer's topics. The key assertion:
-// the consumer ends up filtering on the topics the bucket holds, not the topics this registration
-// planned.
+// changed interests on another listener). The beforeRepairPlan hook deletes the consumer and
+// writes a new interest row with different topics. The consumer deletion makes Ensure create a
+// new consumer (Created=true), so the closure returns filterWriteLanded and the fence reads
+// storedTopics. The fence sees the new revision, calls the closure again (passed=true →
+// filterWriteNotMade), and returns errFilterOlderRow. confirmRegisteredFromPlan falls to the
+// full repairRegistered path, which reads the bucket and builds the filter from the replaced
+// topics. The key assertion: the consumer ends up filtering on the topics the bucket holds, not
+// the topics this registration planned.
 func TestConfirmFromPlanHandlesConcurrentInterestChange(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -241,11 +242,19 @@ func TestConfirmFromPlanHandlesConcurrentInterestChange(t *testing.T) {
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", original))
 	freezeRegistrationBudgets(rig.deps)
 
+	ctx := testwait.Context(t)
 	var once sync.Once
 	var passes atomic.Int32
 	rig.deps.consumers.beforeRepairPlan = func() {
 		passes.Add(1)
 		once.Do(func() {
+			// Delete the consumer so Ensure creates it rather than settling. Without the
+			// deletion, Ensure sees the consumer already has the plan topics and returns
+			// filterWriteSettled; the fence never reads storedTopics, so the row-moved
+			// condition is never detected and the test counts only one pass.
+			if _, _, err := rig.consumers.DeleteAnswered(ctx, sessionID, nil); err != nil {
+				t.Errorf("delete the consumer of %s under the confirmation: %v", sessionID, err)
+			}
 			if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{replaced}); err != nil {
 				t.Errorf("write a different interest row for %s under the confirmation: %v", sessionID, err)
 			}
@@ -256,11 +265,12 @@ func TestConfirmFromPlanHandlesConcurrentInterestChange(t *testing.T) {
 	rig.deps.consumers.beforeRepairPlan = nil
 
 	if made := passes.Load(); made < 2 {
-		t.Fatalf("confirmRegisteredFromPlan made %d passes, want at least 2: the first from plan data and a second from full registeredTarget after the fence detected the row moved to the other writer's topics", made)
+		t.Fatalf("confirmRegisteredFromPlan made %d passes, want at least 2: the first from plan data (Ensure created the consumer after the hook deleted it) and a second from full registeredTarget after the fence detected the row moved to the other writer's topics", made)
 	}
 
-	// The consumer must filter on 'replaced', not 'original': the bucket holds the other writer's
-	// row, so registeredTarget built the filter from 'replaced'.
+	// The consumer must filter on 'replaced', not 'original': the full path's registeredTarget
+	// reads the bucket and builds the filter from the replaced topics. This assertion is the
+	// negative control: without the full path, the consumer would keep the original topics.
 	requireFilters(t, rig, sessionID, replaced)
 
 	// Verify the consumer receives a message on the replaced topic, not the original.
@@ -268,70 +278,47 @@ func TestConfirmFromPlanHandlesConcurrentInterestChange(t *testing.T) {
 	rig.awaitPending(t, sessionID, 1)
 }
 
-// TestConfirmFromPlanUsesFullPathAfterLostConnection exercises a session whose NATS connection
-// drops during confirmRegisteredFromPlan's Ensure call. The lost connection triggers
-// relockAfterReconnect. After reconnect, firstPass is false, so the full repairRegistered path
-// is used. The consumer must be confirmed from bucket reads.
+// TestConfirmFromPlanUsesFullPathAfterLostConnection exercises a session whose delivery
+// connection drops between storedRowFilter and Ensure in repairRegisteredFromPlan. The
+// afterRepairPlan hook closes the delivery connection. Ensure fails with
+// ErrRequestLostWithConnection (the SessionConsumers client uses lossAtOnce, so the error
+// returns immediately without waiting for reconnect). relockAfterReconnect waits for the
+// delivery client to open a new connection (ensureConnWithContext), then re-locks the session
+// and loops with firstPass=false. The full repairRegistered path runs and confirms the
+// consumer from bucket reads. The key assertion: passes >= 2, the second pass runs the full
+// path. The negative control: without closing the delivery connection, Ensure settles and
+// passes == 1.
 func TestConfirmFromPlanUsesFullPathAfterLostConnection(t *testing.T) {
 	t.Parallel()
-	rig, _, client := mainHeldRig(t)
-	rig.deps.clock = clocktest.New(time.Unix(0, 0))
-	caches := listenerCaches(rig.harness.registry, rig.harness.sessions, nil, nil)
-	entered := make(chan struct{}, 1)
-	moveStores := make(chan struct{})
-	moved := make(chan error, 1)
-	client.AddReconnectHook(func(ctx context.Context, conn *natsgo.Conn) error {
-		select {
-		case entered <- struct{}{}:
-		default:
-		}
-		select {
-		case <-moveStores:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-		err := rewatchListenerKVWatchers(ctx, conn, caches)
-		select {
-		case moved <- err:
-		default:
-		}
-		return err
-	})
+	rig := newSessionConsumerRig(t)
 	const sessionID = "ses_plan_reconnect"
 	const topic = "notifications.dispatch.issue.PLANRECONNECT.>"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
+	freezeRegistrationBudgets(rig.deps)
 
 	var passes atomic.Int32
-	reached, proceed := make(chan struct{}), make(chan struct{})
+	var closedOnce sync.Once
 	rig.deps.consumers.beforeRepairPlan = func() {
-		pass := passes.Add(1)
-		if pass == 1 {
-			close(reached)
-			<-proceed
-		}
+		passes.Add(1)
 	}
-	answered := postAsync(rig, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1", topic))
-	testwait.Receive(t, "the registration's confirm to begin its first pass", reached)
-	old := client.Connection()
-	old.Close()
-	testwait.Receive(t, "the reconnect hook to run", entered)
-	close(proceed)
+	rig.deps.consumers.afterRepairPlan = func() {
+		closedOnce.Do(func() {
+			// Close the delivery connection after storedRowFilter (which uses the
+			// registry's main connection) but before Ensure (which uses the delivery
+			// connection). The SessionConsumers client has lossAtOnce, so the next
+			// request returns ErrRequestLostWithConnection immediately. The delivery
+			// client's ensureConnWithContext then opens a new connection (the shared
+			// NATS server is still up), and relockAfterReconnect resumes the loop.
+			rig.deps.consumers.consumers.Connection().Close()
+		})
+	}
 
-	testwait.Until(t, "the confirm to wait for reconnect or make a second pass", func() (string, bool) {
-		return "", passes.Load() > 1
-	})
-
-	close(moveStores)
-	if err := testwait.Receive(t, "the reconnect hook to move the stores", moved); err != nil {
-		t.Fatalf("the reconnect hook's rewatch: %v", err)
-	}
-	if status := testwait.Receive(t, "the registration's answer", answered); status != http.StatusOK {
-		t.Fatalf("the registration answered %d, want 200", status)
-	}
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
 	rig.deps.consumers.beforeRepairPlan = nil
+	rig.deps.consumers.afterRepairPlan = nil
 
 	if made := passes.Load(); made < 2 {
-		t.Fatalf("confirmRegisteredFromPlan made %d passes, want at least 2: the first cut off by the lost connection and the second from full registeredTarget after the reconnect", made)
+		t.Fatalf("confirmRegisteredFromPlan made %d passes, want at least 2: the first lost its delivery connection (afterRepairPlan closed it) and the second ran the full registeredTarget path after the reconnect", made)
 	}
 	requireFilters(t, rig, sessionID, topic)
 }
@@ -375,12 +362,15 @@ func TestConfirmFromPlanHandlesLaneHolderChange(t *testing.T) {
 }
 
 // TestConfirmFromPlanSessionReplacementRetainsRowRevision exercises a session whose interest row
-// is replaced by itself (same topics, different revision) through a second UpsertPlanned in
+// is replaced by itself (same topics, different revision) through a second Upsert in
 // beforeRepairPlan. This simulates a concurrent registration on the same listener that wrote the
-// same topics but incremented the revision. The fence detects the row moved, falls to full
-// registeredTarget, and the consumer ends up settled. The key assertion: confirmRegisteredFromPlan
-// does not wrongly skip the full path when the revision changed even though the topics are the
-// same.
+// same topics but incremented the revision. The hook also deletes the consumer so that Ensure
+// creates it (Created=true), returning filterWriteLanded and triggering the fence to read
+// storedTopics. The fence detects the row moved (new revision > plan revision), falls to full
+// registeredTarget, and the consumer ends up settled through bucket reads. The key assertion:
+// confirmRegisteredFromPlan does not wrongly skip the full path when the revision changed even
+// though the topics are the same. The negative control: without the consumer deletion, Ensure
+// settles (the consumer already has the right filter), the fence never checks, and passes == 1.
 func TestConfirmFromPlanSessionReplacementRetainsRowRevision(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)
@@ -389,12 +379,20 @@ func TestConfirmFromPlanSessionReplacementRetainsRowRevision(t *testing.T) {
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", topic))
 	freezeRegistrationBudgets(rig.deps)
 
+	ctx := testwait.Context(t)
 	var once sync.Once
 	var passes atomic.Int32
 	var replacedRevision uint64
 	rig.deps.consumers.beforeRepairPlan = func() {
 		passes.Add(1)
 		once.Do(func() {
+			// Delete the consumer so Ensure creates it rather than settling. Without the
+			// deletion, Ensure sees the consumer already has the plan topics and returns
+			// filterWriteSettled; the fence never reads storedTopics, so the revision
+			// change is never detected and the test counts only one pass.
+			if _, _, err := rig.consumers.DeleteAnswered(ctx, sessionID, nil); err != nil {
+				t.Errorf("delete the consumer of %s under the confirmation: %v", sessionID, err)
+			}
 			// Write the same topics again: the interest row gets a new revision.
 			if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{topic}); err != nil {
 				t.Errorf("re-upsert the same topics for %s under the confirmation: %v", sessionID, err)
@@ -411,7 +409,7 @@ func TestConfirmFromPlanSessionReplacementRetainsRowRevision(t *testing.T) {
 	rig.deps.consumers.beforeRepairPlan = nil
 
 	if made := passes.Load(); made < 2 {
-		t.Fatalf("confirmRegisteredFromPlan made %d passes, want at least 2: the first with the known revision and a second after the fence found the revision moved to %d", made, replacedRevision)
+		t.Fatalf("confirmRegisteredFromPlan made %d passes, want at least 2: the first with the known revision (Ensure created the consumer after the hook deleted it) and a second after the fence found the revision moved to %d", made, replacedRevision)
 	}
 	requireFilters(t, rig, sessionID, topic)
 }
