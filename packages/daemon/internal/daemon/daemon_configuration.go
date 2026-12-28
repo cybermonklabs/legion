@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -179,6 +180,7 @@ type plan struct {
 	stateToken              string
 	secrets                 map[string]string
 	listener                listenerCredential
+	roleSide                notify.Roles
 	nats                    natsConnection
 	instructions            string
 	instructionsCopies      *instructionsCopies

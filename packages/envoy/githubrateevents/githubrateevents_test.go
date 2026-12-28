@@ -389,13 +389,16 @@ func TestAPassWaitsUntilClickHousesDurableReadsTheLane(t *testing.T) {
 	}
 	accumulator.Record(call)
 	pass.Once(t.Context(), at.Add(2*time.Minute))
-	testwait.Until(t, "ClickHouse's durable to hold both held minutes and the current minute", func() (uint64, bool) {
+	info := testwait.Until(t, "ClickHouse's durable to count the three messages", func() (*natsgo.ConsumerInfo, bool) {
 		info, err := legacy.ConsumerInfo(bus.Stream, bus.ClickHouseDurable)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return info.NumPending, info.NumPending == 3
+		return info, info.NumPending >= 3
 	})
+	if info.NumPending != 3 {
+		t.Fatalf("ClickHouse's durable holds %d messages, want both held minutes and the current minute", info.NumPending)
+	}
 	sub, err := legacy.PullSubscribe("", bus.ClickHouseDurable, natsgo.Bind(bus.Stream, bus.ClickHouseDurable))
 	if err != nil {
 		t.Fatal(err)
@@ -426,6 +429,9 @@ func TestAPassWaitsUntilClickHousesDurableReadsTheLane(t *testing.T) {
 			(i > 0 && len(payload.HoldsSet) != 0) {
 			t.Errorf("message %d has holds %+v, want the first minute's hold only", i, payload.HoldsSet)
 		}
+	}
+	if got := stored(); got != 3 {
+		t.Fatalf("the notification stream holds %d messages, want both held minutes and the current minute", got)
 	}
 }
 
