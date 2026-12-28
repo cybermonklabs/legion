@@ -49,19 +49,20 @@ const staleReportDelay = 20 * time.Millisecond
 
 var suiteFault = flag.String("runtimetest.fault", "", "runtime suite control fault: unfenced, stale-stop, stale-report or wrong-harness")
 
-// controlMargin puts a control child's deadline this long before the deadline of the test that
-// starts it. That test kills a child still running halfway through controlMargin, after the
+var suiteChild = flag.Bool("runtimetest.child", false, "run the runtime suite lifecycle in this process; Run sets it on the child process it starts")
+
+// controlMargin puts a child's deadline this long before the deadline of the test that starts it. That test kills a child still running halfway through controlMargin, after the
 // child's own -test.timeout alarm has had time to print its goroutines, and fails in the rest.
 const controlMargin = 5 * time.Second
 
-// childMargin is what a control child's waits leave before its deadline, passed to it as
-// -testwait.margin in place of testwait.Margin. The child's -test.timeout already ends
-// controlMargin before the deadline of the test that starts it, so the child keeps only what its
-// own cleanup needs: twice the longest a measured child took from the end of its
-// testwait.Context to its exit, 3.24 s with a tmux spawn still running on a loaded host.
+// childMargin is what a child's waits leave before its deadline, passed to it as -testwait.margin
+// in place of testwait.Margin. The child's -test.timeout already ends controlMargin before the
+// deadline of the test that starts it, so the child keeps only what its own cleanup needs: twice
+// the longest a measured child took from the end of its testwait.Context to its exit, 3.24 s with
+// a tmux spawn still running on a loaded host.
 const childMargin = 6500 * time.Millisecond
 
-// controlRun returns the context that bounds a control child's run, and the child's -test.timeout.
+// controlRun returns the context that bounds a child's run, and the child's -test.timeout.
 func controlRun(t *testing.T) (context.Context, string) {
 	deadline, bounded := t.Deadline()
 	if !bounded {
@@ -72,19 +73,29 @@ func controlRun(t *testing.T) (context.Context, string) {
 	return ctx, "-test.timeout=" + max(time.Until(deadline)-controlMargin, time.Second).Truncate(time.Second).String()
 }
 
-func checkSuiteControl(t *testing.T, c control) {
+// runChild runs the test t names, and its subtest sub when sub is not empty, in a child process of
+// this test binary with the given flags, and returns the child's output.
+func runChild(t *testing.T, sub string, flags ...string) ([]byte, error) {
 	t.Helper()
 	bin, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	name := strings.Split(t.Name(), "/")
+	if sub != "" {
+		name = append(name, sub)
+	}
 	for i, part := range name {
 		name[i] = "^" + regexp.QuoteMeta(part) + "$"
 	}
 	ctx, timeout := controlRun(t)
-	cmd := exec.CommandContext(ctx, bin, "-test.run="+strings.Join(name, "/")+"/^"+regexp.QuoteMeta(string(c.backend))+"$", timeout, "-testwait.margin="+childMargin.String(), "-runtimetest.fault="+string(c.fault))
-	out, err := cmd.CombinedOutput()
+	args := append([]string{"-test.run=" + strings.Join(name, "/"), timeout, "-testwait.margin=" + childMargin.String()}, flags...)
+	return exec.CommandContext(ctx, bin, args...).CombinedOutput()
+}
+
+func checkSuiteControl(t *testing.T, c control) {
+	t.Helper()
+	out, err := runChild(t, string(c.backend), "-runtimetest.fault="+string(c.fault))
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), c.want) {
 		t.Fatalf("runtime suite control %s: want failure %q, got %v\n%s", c.fault, c.want, err, out)
