@@ -6,14 +6,18 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -377,5 +381,202 @@ func TestCIPurgeRefusesRecreatedStreamOrConsumerAfterRecordingItsGap(t *testing.
 				t.Fatalf("the copy after replacing %s must survive: %v, err=%v", tc.name, msg, err)
 			}
 		})
+	}
+}
+
+const rejectCIPurgeMarkSQL = `create function reject_ci_purge_mark() returns trigger language plpgsql as $$ begin raise exception 'mark rejected'; end $$;
+	create trigger reject_ci_purge_mark before update of operator_purge on ci_event_gaps for each row execute function reject_ci_purge_mark()`
+
+type purgeGapRow struct {
+	first, last             int64
+	closed, marked, counted bool
+}
+
+func purgeGapRows(t *testing.T, pool *store.Pool) []purgeGapRow {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), `select first_seq, last_seq, closed_at is not null, operator_purge, counted_at is not null
+		from ci_event_gaps order by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var gaps []purgeGapRow
+	for rows.Next() {
+		var row purgeGapRow
+		if err := rows.Scan(&row.first, &row.last, &row.closed, &row.marked, &row.counted); err != nil {
+			t.Fatal(err)
+		}
+		gaps = append(gaps, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return gaps
+}
+
+func startPurgeCopies(t *testing.T, denyPurge bool) (nats.JetStreamContext, string) {
+	t.Helper()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	addPurgeCopyStream(t, js, denyPurge)
+	addPurgeCopyConsumer(t, js)
+	for range 3 {
+		if _, err := js.Publish(purgeCopySubject, []byte("event")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return js, url
+}
+
+// A purge that succeeded but whose mark failed leaves a closed row that the command did not mark.
+// Once the intake finds those copies gone, that row holds them: the intake marks it, counts it once,
+// and writes no second row for the same range.
+func TestTheIntakeCountsOnceARangeWhosePurgeSucceededAndWhoseMarkFailed(t *testing.T) {
+	r := newBackfillRig(t, time.Now().UTC())
+	stop := r.startIntakeUntilStopped()
+	at := time.Now().UTC().Truncate(time.Second)
+	sha := backfillSHA(1)
+	r.deliverStatus(sha, "ci/purge", "success", 1, at, "legion-bot[bot]", 77)
+	stop()
+	_, first := r.publishStatus(sha, "ci/purge", "failure", 2, at.Add(time.Minute), "legion-bot[bot]", 77)
+	_, last := r.publishStatus(sha, "ci/purge", "success", 3, at.Add(2*time.Minute), "legion-bot[bot]", 77)
+	r.exec(rejectCIPurgeMarkSQL)
+	var out, errOut bytes.Buffer
+	code := runSubcommand(t.Context(), []string{"ci-purge", "--seq", strconv.FormatUint(last+1, 10), "--token-file", unauthenticatedToken(t)},
+		envGetter(r.env), &out, &errOut)
+	if code != 1 || !strings.Contains(errOut.String(), "not marked as purged") {
+		t.Fatalf("ci-purge with its mark refused: code %d, stdout %q, stderr %q; want 1 and the mark's failure", code, &out, &errOut)
+	}
+	unmarked := []purgeGapRow{{first: int64(first), last: int64(last), closed: true}}
+	if rows := purgeGapRows(t, r.db.Pool); !slices.Equal(rows, unmarked) {
+		t.Fatalf("after the purge whose mark failed, ci_event_gaps holds %+v, want %+v", rows, unmarked)
+	}
+	r.exec(`drop trigger reject_ci_purge_mark on ci_event_gaps`)
+	r.startIntakeUntilStopped()
+	r.deliverStatus(sha, "ci/purge", "success", 4, at.Add(3*time.Minute), "legion-bot[bot]", 77)
+	want := []purgeGapRow{{first: int64(first), last: int64(last), closed: true, marked: true, counted: true}}
+	if rows := purgeGapRows(t, r.db.Pool); !slices.Equal(rows, want) {
+		t.Fatalf("once the intake read past the purged copies %d..%d, ci_event_gaps holds %+v, want ci-purge's row alone, marked and counted once: %+v",
+			first, last, rows, want)
+	}
+}
+
+// A rerun of ci-purge after a run whose purge succeeded and whose mark failed finds no copy left to
+// plan. Its purge removes every copy below the cutoff, so it marks the first run's row.
+func TestARerunOfCIPurgeMarksTheRowThatARunWithAFailedMarkLeft(t *testing.T) {
+	db := storetest.Open(t)
+	_, url := startPurgeCopies(t, false)
+	if _, err := db.Pool.Exec(context.Background(), rejectCIPurgeMarkSQL); err != nil {
+		t.Fatal(err)
+	}
+	env := envGetter(map[string]string{"DATABASE_URL": db.Pool.Config().ConnString(), "NATS_URLS": url, "XDG_CONFIG_HOME": t.TempDir()})
+	token := unauthenticatedToken(t)
+	purge := func() (int, string) {
+		var out bytes.Buffer
+		code := runSubcommand(context.Background(), []string{"ci-purge", "--seq", "3", "--token-file", token}, env, &out, &out)
+		return code, out.String()
+	}
+	if code, output := purge(); code != 1 || !strings.Contains(output, "not marked as purged") {
+		t.Fatalf("the first run, its mark refused: code %d, %s; want 1 and the mark's failure", code, output)
+	}
+	if _, err := db.Pool.Exec(context.Background(), `drop trigger reject_ci_purge_mark on ci_event_gaps`); err != nil {
+		t.Fatal(err)
+	}
+	if code, output := purge(); code != 0 {
+		t.Fatalf("the rerun: code %d, %s; want 0", code, output)
+	}
+	want := []purgeGapRow{{first: 1, last: 2, closed: true, marked: true}}
+	if rows := purgeGapRows(t, db.Pool); !slices.Equal(rows, want) {
+		t.Fatalf("after a rerun of the purge whose mark failed, ci_event_gaps holds %+v, want the first run's row alone, marked: %+v", rows, want)
+	}
+}
+
+// Two runs of ci-purge that plan the same range write one row for it. Each run's purge is refused
+// here, so the copies stay and the second run plans what the first planned.
+func TestASecondCIPurgeRunWritesNoSecondRowForItsRange(t *testing.T) {
+	db := storetest.Open(t)
+	_, url := startPurgeCopies(t, true)
+	env := envGetter(map[string]string{"DATABASE_URL": db.Pool.Config().ConnString(), "NATS_URLS": url, "XDG_CONFIG_HOME": t.TempDir()})
+	token := unauthenticatedToken(t)
+	for run := 1; run <= 2; run++ {
+		var out bytes.Buffer
+		if code := runSubcommand(context.Background(), []string{"ci-purge", "--seq", "3", "--token-file", token}, env, &out, &out); code != 1 ||
+			!strings.Contains(out.String(), "purge failed") {
+			t.Fatalf("run %d, its purge refused: code %d, %s; want 1 and the purge's failure", run, code, &out)
+		}
+	}
+	want := []purgeGapRow{{first: 1, last: 2, closed: true}}
+	if rows := purgeGapRows(t, db.Pool); !slices.Equal(rows, want) {
+		t.Fatalf("after two runs that planned 1..2, ci_event_gaps holds %+v, want one row: %+v", rows, want)
+	}
+}
+
+// The intake records a lost range while ci-purge waits between its inspection and its write. The
+// test's transaction stands in for the intake's watch: it locks the intake's position row, as the
+// watch does, and also holds ci_event_gaps against writes, so that a command that takes no lock
+// still waits until the range is recorded. ci-purge then writes no second row for the range: it
+// reads the stream again under the intake's lock, finds the planned copies gone, and stops.
+func TestCIPurgeWritesNoRowForARangeTheIntakeRecordedAfterItsInspection(t *testing.T) {
+	ctx := testnats.Context(t)
+	db := storetest.Open(t)
+	js, url := startPurgeCopies(t, false)
+	info, err := js.StreamInfo(purgeCopyStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch := bus.StreamEpoch(info.Created)
+	if _, err := db.Pool.Exec(ctx, `insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
+		values ($1, 0, $2, 0, now(), now())`, bus.DispatchCICopiesPosition, epoch); err != nil {
+		t.Fatal(err)
+	}
+	intake, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = intake.Rollback(context.Background()) }()
+	if _, err := intake.Exec(ctx, `select 1 from ci_event_positions where durable = $1 and worker = 0 for update`, bus.DispatchCICopiesPosition); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := intake.Exec(ctx, `lock table ci_event_gaps in share row exclusive mode`); err != nil {
+		t.Fatal(err)
+	}
+	env := envGetter(map[string]string{"DATABASE_URL": db.Pool.Config().ConnString(), "NATS_URLS": url, "XDG_CONFIG_HOME": t.TempDir()})
+	token := unauthenticatedToken(t)
+	type result struct {
+		code           int
+		stdout, stderr string
+	}
+	done := make(chan result, 1)
+	go func() {
+		var out, errOut bytes.Buffer
+		code := runSubcommand(ctx, []string{"ci-purge", "--seq", "3", "--token-file", token}, env, &out, &errOut)
+		done <- result{code, out.String(), errOut.String()}
+	}()
+	testwait.Until(t, "ci-purge to wait on the intake's locks after its inspection", func() (string, bool) {
+		var waiting int
+		err := db.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting)
+		return fmt.Sprintf("sessions waiting on a lock: %d, err=%v", waiting, err), err == nil && waiting > 0
+	})
+	if err := js.PurgeStream(purgeCopyStream, &nats.StreamPurgeRequest{Sequence: 3}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := intake.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to) values ($1, 1, 2, now(), now())`, epoch); err != nil {
+		t.Fatal(err)
+	}
+	if err := intake.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	want := []purgeGapRow{{first: 1, last: 2}}
+	if rows := purgeGapRows(t, db.Pool); !slices.Equal(rows, want) {
+		t.Fatalf("ci-purge (code %d, stdout %q, stderr %q) left ci_event_gaps holding %+v, want the intake's row alone: %+v", got.code, got.stdout, got.stderr, rows, want)
+	}
+	if got.code != 1 || !strings.Contains(got.stderr, "left the stream after inspection") {
+		t.Fatalf("ci-purge: code %d, stdout %q, stderr %q; want 1, naming the copies that left the stream after inspection", got.code, got.stdout, got.stderr)
 	}
 }

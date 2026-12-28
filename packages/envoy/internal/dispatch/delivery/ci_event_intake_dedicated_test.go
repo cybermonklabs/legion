@@ -380,6 +380,63 @@ func TestAClosedMarkerRowHoldsNoLaterLossOfItsSequence(t *testing.T) {
 	}
 }
 
+// A consumer re-creation after a purge writes an open marker row at the next sequence while that
+// copy is still stored. If the copy then leaves the stream unread, its loss is new: the purge's row
+// and the open marker together hold the whole lost prefix, but the marker only said the copy might
+// be redelivered, so the watch counts the sequence once and moves the gap's end.
+func TestAnOpenMarkerBesideAPurgeHoldsNoLaterLossOfItsSequence(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, ackFloor: 10, firstSeq: 11, lastSeq: 15, now: now}
+	watch := func(at time.Time) []ciGap {
+		t.Helper()
+		reading.now = at
+		_, counted, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+			return reading, nil
+		}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return counted
+	}
+	if counted := watch(now); len(counted) != 0 {
+		t.Fatalf("the first bind counted %+v, want nothing", counted)
+	}
+	reading.quiet = false
+	if err := recordCIFetch(ctx, pool, bus.DispatchCICopiesPosition, 101, 13, now, now); err != nil {
+		t.Fatal(err)
+	}
+	purgedAt := now.Add(time.Minute)
+	if _, err := pool.Exec(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, operator_purge)
+		values (101, 11, 13, $1, $2, $2, true)`, now, purgedAt); err != nil {
+		t.Fatal(err)
+	}
+	reading.firstSeq = 14
+	if counted := watch(now.Add(2 * time.Minute)); len(counted) != 1 || counted[0].reason != ciGapRecordedOutside ||
+		counted[0].firstSeq != 11 || counted[0].lastSeq != 13 {
+		t.Fatalf("the watch after the purge of 11..13 counted %+v, want the purge's row once", counted)
+	}
+	reading.consumerCreated = 202
+	if counted := watch(now.Add(3 * time.Minute)); len(counted) != 1 || counted[0].reason != ciGapConsumerRecreated ||
+		counted[0].firstSeq != 14 || counted[0].lastSeq != 14 {
+		t.Fatalf("the watch after dispatch-ci was re-created counted %+v, want a consumer_recreated marker at 14 once", counted)
+	}
+	lostAt := now.Add(time.Hour)
+	reading.firstSeq = 15
+	if counted := watch(lostAt); len(counted) != 1 || counted[0].reason != ciGapRetentionPrefix ||
+		counted[0].firstSeq != 14 || counted[0].lastSeq != 14 {
+		t.Fatalf("the watch after sequence 14 left the stream unread, with the purge's row 11..13 and the open marker at 14, counted %+v, want the loss of 14 once", counted)
+	}
+	var last time.Time
+	if err := pool.QueryRow(ctx, `select max(gap_to) from ci_event_gaps`).Scan(&last); err != nil || !last.Equal(lostAt) {
+		t.Fatalf("the newest gap ends at %v (err=%v), want the loss's watch at %v", last, err, lostAt)
+	}
+	if counted := watch(lostAt.Add(time.Minute)); len(counted) != 0 {
+		t.Fatalf("a later watch of the same prefix counted %+v, want nothing", counted)
+	}
+}
+
 func TestOnlyTheCopyLaneRecordsCIGaps(t *testing.T) {
 	t.Parallel()
 	for _, lane := range []struct {
