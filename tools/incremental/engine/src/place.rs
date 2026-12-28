@@ -77,6 +77,11 @@ impl Places {
         &self.0[ROOT]
     }
 
+    /// Whether no place is named beside the root.
+    pub fn only_root(&self) -> bool {
+        self.0.len() == 1
+    }
+
     /// Takes the places that a plug-in names, by their paths from the root.
     pub fn name(&mut self, named: BTreeMap<String, String>) -> Result<()> {
         for (name, path) in named {

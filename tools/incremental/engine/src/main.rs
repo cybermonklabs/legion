@@ -5,6 +5,7 @@ use incremental::engine::Engine;
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
 use incremental::message::{Answer, Observer, Question, Why};
 use incremental::plugin::{Plugin, Program};
+use incremental::sets::{self, Left, Settings};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
 use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
@@ -18,7 +19,8 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
+usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [--fact <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
+       incremental-engine run --if-unchanged --maker <name>=<version> --store <dir> [--root <dir>] [--fact <name>=<text>]... [<watch>] [-- <plug-in>...]
        incremental-engine status --store <dir> [--root <dir>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n> | --elsewhere <dir>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
@@ -26,7 +28,8 @@ usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <
        incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
        incremental-engine collect --store <dir> [--days <n>] [--drop-refused]
 
-run       settles the units, or all where none is given, and what they need
+run       settles the units, or all where none is given, and what they need. A run of all in which every unit has a
+          result keeps what they rested on, for a run without the plug-in; where it cannot, it says why on stderr
 status    says of each unit whether it holds now, and why not, and runs nothing
 check     asks the plug-in all that the kept answers spare it, and prints each answer that is another one now;
           then runs so many units again that hold, and prints each that gives something else.
@@ -40,6 +43,12 @@ host      answers the lines of a host that holds the order itself
 withdraw  forbids one record, or switches all reuse off or on
 collect   removes records that nobody used for 30 days or that were replaced 16 times, and outputs that no record names
 
+--if-unchanged  starts no plug-in. Where all that a run of all with this version of this plug-in rested on is the same,
+          and so are the options, it keeps each unit, puts back what is missing of their outputs, and prints the lines
+          of that run. Else it prints nothing, says why on stderr, and ends with 3. The command of the plug-in counts
+          where it is given; nothing starts it
+--fact    something that the client knows and the engine does not, such as the version of a tool. It counts as a fact
+
 <watch> is [--watch] [--give <variable>]... [--accept <what>]...
 --watch   the engine sees what each unit uses. Without it, a unit has a record only if the plug-in vouches for it
 --give    a variable that the plug-in gets, beside PATH. It then gets no other. A watched plug-in never gets one that is not
@@ -47,7 +56,7 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
 --accept  something that the engine may miss or not compare, by its kind or the start of its text, such as \"host: cpus\"
 
 Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
-2: the engine could not do its work, or not all of it, which it says.";
+2: the engine could not do its work, or not all of it, which it says. 3: with --if-unchanged, nothing held.";
 
 #[derive(Clone, Default)]
 struct Options {
@@ -66,6 +75,8 @@ struct Options {
     is_watched: bool,
     beside: usize,
     watch: Watch,
+    if_unchanged: bool,
+    facts: BTreeMap<String, String>,
 }
 
 fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
@@ -88,6 +99,11 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
                 options.days = text(value()?)?.parse().map_err(|_| Error::new("--days needs a number"))?;
             }
             Some("--drop-refused") => options.drop_refused = true,
+            Some("--if-unchanged") => options.if_unchanged = true,
+            Some("--fact") => {
+                let (name, text) = pair(text(value()?)?)?;
+                options.facts.insert(name, text);
+            }
             Some("--watch") => options.is_watched = true,
             Some("--beside") => {
                 options.beside = text(value()?)?.parse().map_err(|_| Error::new("--beside needs a number"))?;
@@ -132,10 +148,61 @@ fn open(options: &Options) -> Result<(World, Store)> {
     Ok((world.starting(options.given(), options.plugin.clone()), store))
 }
 
+/// The options of a run that count as facts for a run without the plug-in.
+fn settings(options: &Options) -> Settings {
+    let mut settings: Settings =
+        options.facts.iter().map(|(name, text)| (format!("fact {name}"), text.clone())).collect();
+    if options.is_watched {
+        settings.insert("watch".to_owned(), String::new());
+    }
+    for (name, all) in [("give", &options.watch.given), ("accept", &options.watch.accepted)] {
+        if !all.is_empty() {
+            settings.insert(name.to_owned(), all.join("\n"));
+        }
+    }
+    settings
+}
+
+/// Keeps each unit without the plug-in, where all that the last runs of all rested on is the same. Gives 3 where that is
+/// not so.
+fn if_unchanged(options: &Options) -> Result<u8> {
+    if !options.units.is_empty() {
+        return Err(Error::new("--if-unchanged is for all units, and takes none by name"));
+    }
+    if options.maker.plugin.is_empty() {
+        return Err(Error::new("--if-unchanged needs --maker <name>=<version>: no plug-in starts that could say it"));
+    }
+    let dir = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?;
+    let mut store = Store::open_without_records(dir)?;
+    let root =
+        options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
+    let world = World::new(root).accepting(options.watch.accepted.clone());
+    let world = world.starting(options.given(), options.plugin.clone());
+    let _lock = world.lock()?;
+    put_back(&world, &store)?;
+    match sets::unchanged(&world, &mut store, &options.maker, &settings(options))? {
+        Ok(done) => {
+            report(&done.ends);
+            report_lines(&done.lines);
+            Ok(0)
+        }
+        Err(why) => {
+            eprintln!("incremental: no fact set holds: {}", because(&why));
+            Ok(3)
+        }
+    }
+}
+
 /// The same, with the project for this engine alone, and as it was before a check that was killed.
 fn enter(options: &Options) -> Result<(World, Store, File)> {
     let (world, store) = open(options)?;
     let lock = world.lock()?;
+    put_back(&world, &store)?;
+    Ok((world, store, lock))
+}
+
+/// Puts the files of the project back that a check changed and that it could not put back, because it was killed.
+fn put_back(world: &World, store: &Store) -> Result<()> {
     for (path, was) in store.put_back(world.root())? {
         let (path, was) = (path.display(), was.display());
         eprintln!(
@@ -145,7 +212,7 @@ fn enter(options: &Options) -> Result<(World, Store, File)> {
             "    What it was before the check is in {was}. Remove the directory of that file when you are done with it"
         );
     }
-    Ok((world, store, lock))
+    Ok(())
 }
 
 impl Options {
@@ -168,14 +235,39 @@ fn start(options: &Options, world: &World, store: &mut Store) -> Result<Program>
 fn run(options: &Options) -> Result<bool> {
     let (world, mut store, _lock) = enter(options)?;
     let mut plugin = start(options, &world, &mut store)?;
+    let named = &options.maker;
+    if !named.plugin.is_empty() && (named.plugin.as_str(), named.version.as_str()) != (plugin.name(), plugin.version())
+    {
+        let (name, version) = (plugin.name(), plugin.version());
+        eprintln!("the plug-in is {name} {version}, and --maker says {} {}", named.plugin, named.version);
+    }
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
     let ends = drive(&mut engine, &options.units, options.jobs)?;
+    let left = if options.units.is_empty() { Some(engine.left(&ends, settings(options))?) } else { None };
     tell_clocks(&engine);
     note_counts(&engine);
-    drop(engine);
+    let lines = engine.lines();
+    let mut store = engine.into_store();
     plugin.end()?;
     report(&ends);
+    report_lines(&lines);
+    // Only a run that ended well keeps a set.
+    if let Some(left) = left {
+        if let Left::Reasons(reasons) = &left {
+            let count = reasons.len();
+            eprintln!("no fact set is kept for a run without the plug-in, for {count} reasons:");
+            reasons.iter().for_each(|why| eprintln!("    {why}"));
+        }
+        store.keep_left(left)?;
+    }
     Ok(ends.values().all(End::is_good))
+}
+
+/// For each unit that makes others, the text that the plug-in gave beside them.
+fn report_lines(lines: &[(String, String)]) {
+    for (unit, text) in lines {
+        println!("units     {unit}: {text}");
+    }
 }
 
 /// Notes what the layers did for the line of `INCREMENTAL_PROFILE`.
@@ -200,6 +292,7 @@ fn say_status(options: &Options) -> Result<()> {
             Now::Waits(need) => println!("waits     {unit}: it needs {need}"),
         }
     }
+    note_counts(&engine);
     drop(engine);
     plugin.end()
 }
@@ -440,21 +533,21 @@ fn main() -> ExitCode {
     let mut given = std::env::args_os().skip(1);
     let command = given.next();
     let done = options(given).and_then(|options| match command.as_deref().and_then(|command| command.to_str()) {
-        Some("run") => run(&options),
-        Some("status") => say_status(&options).map(|()| true),
-        Some("check") => check(&options),
-        Some("show") => show(&options).map(|()| true),
-        Some("host") => serve(&options).map(|()| true),
-        Some("withdraw") => withdraw(&options).map(|()| true),
-        Some("collect") => collect(&options).map(|()| true),
+        Some("run") if options.if_unchanged => if_unchanged(&options),
+        Some("run") => run(&options).map(|good| u8::from(!good)),
+        Some("status") => say_status(&options).map(|()| 0),
+        Some("check") => check(&options).map(|good| u8::from(!good)),
+        Some("show") => show(&options).map(|()| 0),
+        Some("host") => serve(&options).map(|()| 0),
+        Some("withdraw") => withdraw(&options).map(|()| 0),
+        Some("collect") => collect(&options).map(|()| 0),
         _ => Err(Error::new(USAGE)),
     });
     if profile::is_on() {
         eprintln!("{}", profile::line(began));
     }
     match done {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
+        Ok(code) => ExitCode::from(code),
         Err(error) => {
             eprintln!("incremental: {error}");
             ExitCode::from(2)

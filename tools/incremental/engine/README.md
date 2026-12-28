@@ -305,7 +305,20 @@ It works on Linux with an x86-64 processor.
 `incremental-engine run` looks at each path once while no unit runs, and that look serves each later decision of the run until the run itself can change a file: a unit starts, or the engine puts an output back in its place.
 An edit that somebody makes after the look counts in the next run: this run may keep a unit on what it saw, and the next run runs it.
 A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
-`status`, `check` and `host` look anew for each decision.
+`status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
+`host` looks anew for each decision: the host runs the units itself.
+
+## A run without your program
+
+A run of all units in which each has a result keeps what they rested on: each question that the engine answers itself, with the answer then.
+An answer of your program counts through what it says that it rests on, where it says `"complete": true`.
+Where one answer does not, the run says on standard error which answer of which unit that is, and keeps nothing for this.
+
+`incremental-engine run --if-unchanged --maker <name>=<version> --store … --root …` starts no program.
+Where each of these facts has the same answer as in one of the last 5 runs of all units with that version of your program, and so are the options, it keeps each unit, puts back an output that is missing or has other bytes, and prints the lines of that run.
+An option that changes what the work does, and that the engine does not know, goes in as `--fact <name>=<text>`.
+Where nothing holds, it prints nothing, says why on standard error, and ends with 3: then run your program as always.
+A withdrawal since then holds nothing.
 
 ## If something else holds the order
 
@@ -317,12 +330,13 @@ Without a plug-in, the host has to see to it that its own known questions have t
 ## What is in the store
 
 The store is a directory.
-`records`, `layers` and `stamps` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
+`records`, `layers`, `stamps` and `sets` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
 `objects` holds outputs under the SHA-256 of their content.
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
 `incremental-engine withdraw` writes them.
 `stamps` keeps the digest of each file for as long as its time, size and inode stay the same.
-`layers` and `stamps` only save time, and can be deleted at any moment.
+`layers`, `stamps` and `sets` only save time, and can be deleted at any moment.
+`sets` keeps, for each version of a plug-in, what the last 5 runs of all units rested on.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
 One engine at most works in a project directory at a time; another one ends with an error.
 Several can share a store.

@@ -45,10 +45,12 @@ pub struct World {
     looks: RefCell<Option<Looks>>,
     /// Whether looks may be kept at all: only where the engine starts every unit itself, and so knows when one may write.
     shares: Cell<bool>,
-    /// Each path that was looked at while looks are shared, and how many looks were at one of them once more.
+    /// Each path that was looked at, and how many looks were at one of them once more.
     looked: RefCell<(HashSet<(PathBuf, bool)>, usize)>,
     /// Where set, a kept look from before this time is not used, but taken anew ([`World::anew_since`]).
     fresh: Cell<Option<SystemTime>>,
+    /// Whether a stamp was taken that was not among those remembered.
+    learned: Cell<bool>,
 }
 
 /// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
@@ -254,12 +256,24 @@ impl World {
             shares: Cell::new(false),
             looked: RefCell::default(),
             fresh: Cell::new(None),
+            learned: Cell::new(false),
         }
     }
 
     /// Lets [`World::begin_looks`] keep looks: the engine starts every unit itself, so it knows when one may write.
     pub fn share_looks(&self) {
         self.shares.set(true);
+    }
+
+    /// Whether [`World::share_looks`] was called and not ended.
+    pub fn shares_looks(&self) -> bool {
+        self.shares.get()
+    }
+
+    /// Ends [`World::share_looks`] and drops the looks that are kept: whoever goes on with this world can change files.
+    pub fn stop_sharing_looks(&self) {
+        self.shares.set(false);
+        self.moved();
     }
 
     /// Keeps each look from the moment `at` on, if [`World::share_looks`] allows it, and gives `at`. All that is decided with
@@ -278,12 +292,12 @@ impl World {
         self.looks.borrow().as_ref().map(|looks| looks.at)
     }
 
-    /// How many looks, while looks are shared, were at a path that had been looked at before in this process.
+    /// How many looks were at a path that had been looked at before in this process.
     pub fn looked_again(&self) -> usize {
         self.looked.borrow().1
     }
 
-    /// How many paths, while looks are shared, were looked at, each counted once.
+    /// How many paths were looked at, each counted once.
     pub fn paths_looked_at(&self) -> usize {
         self.looked.borrow().0.len()
     }
@@ -311,11 +325,9 @@ impl World {
             }
             is_kept = true;
         }
-        if self.shares.get() {
-            let (once, again) = &mut *self.looked.borrow_mut();
-            if !once.insert((path.to_owned(), follow)) {
-                *again += 1;
-            }
+        let (once, again) = &mut *self.looked.borrow_mut();
+        if !once.insert((path.to_owned(), follow)) {
+            *again += 1;
         }
         let at = SystemTime::now();
         let found = if follow { fs::metadata(path) } else { fs::symlink_metadata(path) };
@@ -378,6 +390,11 @@ impl World {
         self
     }
 
+    /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
+    pub fn given(&self) -> Option<&[String]> {
+        self.given.as_deref()
+    }
+
     /// Keeps other engines out of this directory for as long as the lock lives. They would write the same outputs.
     pub fn lock(&self) -> Result<File> {
         let root = File::open(self.root()).on(self.root().display())?;
@@ -398,6 +415,11 @@ impl World {
     /// What this one saw, with what it took.
     pub fn seen(&self) -> Ref<'_, Stamps> {
         self.seen.borrow()
+    }
+
+    /// Whether this one took a stamp that it did not remember.
+    pub fn learned(&self) -> bool {
+        self.learned.get()
     }
 
     /// Where the path of a question is.
@@ -582,6 +604,7 @@ impl World {
         // within a tick of it can change again and keep its stamp.
         if stamp == Stamp::of(&fs::metadata(path)?) && !stamp.since(looked - TICK) && !is_made_up() {
             self.seen.borrow_mut().insert(path.to_owned(), (stamp, content.clone()));
+            self.learned.set(true);
         }
         Ok(content)
     }

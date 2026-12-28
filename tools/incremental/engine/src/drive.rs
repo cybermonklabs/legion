@@ -82,6 +82,11 @@ pub enum Now {
 /// What is so of these units now, or of all where `wanted` is empty. Nothing is run and nothing is put back, so a unit
 /// behind one that has to run only waits: whether that one's outputs come out equal is not known.
 pub fn status(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, Now>> {
+    // Nothing runs here, so a look serves each decision until it returns.
+    engine.with_shared_looks(|engine| statuses(engine, wanted))
+}
+
+fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, Now>> {
     let mut now: BTreeMap<String, Now> = BTreeMap::new();
     let mut plan = Plan::default();
     list(engine, &mut plan, None, wanted)?;
@@ -131,6 +136,8 @@ pub struct Rerun {
 /// unit gives another result for the same answers, or its record misses something. That record is withdrawn, with each that
 /// says the same.
 pub fn rerun(engine: &mut Engine, wanted: &[String], count: usize, jobs: usize) -> Result<(usize, Vec<Rerun>)> {
+    // This starts every unit itself, so the engine knows when one may write.
+    engine.share_looks();
     let holds = status(engine, wanted)?.into_iter().filter(|(_, now)| matches!(now, Now::Holds(_)));
     let holds: Vec<String> = holds.map(|(unit, _)| unit).collect();
     let step = holds.len().div_ceil(count.max(1)).max(1);
