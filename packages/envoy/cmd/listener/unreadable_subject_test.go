@@ -133,6 +133,38 @@ func TestATakeoverPassDoesNotFinishWhenItCannotReadTheEndOfThePreviousSubject(t 
 	r.requireNotFinishedOnTheMiss(t, stored)
 }
 
+// TestASweepRunsNoPassOfARecordThatNamesAWildcardAsTheFormerHolder holds a sweep to records that
+// name one session: a pass of any other reads the mail of every session from the middle of the log.
+func TestASweepRunsNoPassOfARecordThatNamesAWildcardAsTheFormerHolder(t *testing.T) {
+	t.Parallel()
+	r := newUnreadableTakeover(t, "wildcard-holder")
+	ctx, client := testwait.Context(t), r.harness.client
+	wild := bus.TakeoverRecord{Role: r.role, Previous: "*", ClaimedAt: time.Now().UnixMilli(), Next: r.first}
+	if err := client.WriteTakeoverRecord(ctx, bus.TakeoverSubject(r.role, "*", id.New()), wild); err != nil {
+		t.Fatalf("write a takeover record of *: %v", err)
+	}
+	if err := client.WriteHandoverRecord(ctx, bus.HandoverSubject(r.role, "*", "ses_wildcard_successor"), wild); err != nil {
+		t.Fatalf("write a handover record of *: %v", err)
+	}
+	subject := bus.TakeoverSubject(r.role, r.previous, id.New())
+	if err := client.WriteTakeoverRecord(ctx, subject, bus.TakeoverRecord{Role: r.role, Previous: r.previous, ClaimedAt: wild.ClaimedAt, Next: r.first}); err != nil {
+		t.Fatalf("write the takeover record of %s: %v", r.previous, err)
+	}
+	before := len(r.reads.Reads())
+	sweepOnce(ctx, r.harness.config)
+	for _, read := range r.reads.Reads()[before:] {
+		if strings.HasPrefix(read.Subject, contracts.AgentTopicPrefix) && strings.ContainsAny(read.Subject, "*>") {
+			t.Errorf("the sweep read the mail of every session: %+v", read)
+		}
+	}
+	if copies := copiesOf(storedEnvelopes(t, client, bus.KeptRoleSubject(r.role)), r.eventID); copies != 1 {
+		t.Errorf("role %s's kept lane holds %d copies of message %s, want the one of %s's record", r.role, copies, r.eventID, r.previous)
+	}
+	if stored := r.record(t); stored.Subject != subject || stored.Record.Next <= r.first {
+		t.Errorf("the role's record is %+v, want that of %s, moved past message %d", stored, r.previous, r.first)
+	}
+}
+
 func TestAFloorMissedTakeoverRecordDoesNotFinishOnAFirstMessageItCannotRead(t *testing.T) {
 	t.Parallel()
 	r := newUnreadableTakeover(t, "unread-since")

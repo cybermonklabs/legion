@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -219,9 +218,7 @@ func TestAReaperCountsAMessageBehindOneStoredSinceTheRoundBegan(t *testing.T) {
 			clock := clocktest.New(time.UnixMilli(stored.Time.UnixMilli() - 1))
 			var logs logtest.Buffer
 			registry := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
-			if err := registry.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
-				t.Fatalf("register %s: %v", sessionID, err)
-			}
+			registerInSession(t, registry, sessionID)
 			clock.Advance(3 * time.Minute)
 			var once sync.Once
 			var late error
@@ -281,9 +278,7 @@ func TestAReaperMarksACountThatLeavesMailOutAsBounded(t *testing.T) {
 			clock := clocktest.New(time.UnixMilli(lastOld.UnixMilli() + 1))
 			var logs logtest.Buffer
 			registry := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
-			if err := registry.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
-				t.Fatalf("register %s: %v", sessionID, err)
-			}
+			registerInSession(t, registry, sessionID)
 			clock.Advance(3 * time.Minute)
 			before := len(reads.Reads())
 			if reaped := reapPass(t, registry, SessionReaper{Client: client}); reaped != 1 {
@@ -324,9 +319,7 @@ func TestAReaperCountsNothingAsCompleteOnlyOnAStreamItRead(t *testing.T) {
 			clock := clocktest.New(time.Now())
 			var logs logtest.Buffer
 			registry := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
-			if err := registry.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
-				t.Fatalf("register %s: %v", sessionID, err)
-			}
+			registerInSession(t, registry, sessionID)
 			clock.Advance(3 * time.Minute)
 			refuse.Store(row.refused)
 			if reaped := reapPass(t, registry, SessionReaper{Client: client}); reaped != 1 {
@@ -335,6 +328,36 @@ func TestAReaperCountsNothingAsCompleteOnlyOnAStreamItRead(t *testing.T) {
 			requireStoredCount(t, &logs, sessionID, 0, row.refused)
 		})
 	}
+}
+
+// TestAReapersUnreadCountIsCompleteOnlyOnAStreamThatHoldsNoMessage holds the two counts that read no
+// message: a stream that was emptied has none for the session, even once the round's time is spent,
+// and a record with no last-seen time leaves open what the stream holds for it.
+func TestAReapersUnreadCountIsCompleteOnlyOnAStreamThatHoldsNoMessage(t *testing.T) {
+	t.Parallel()
+	client := setupNATS(t)
+	const sessionID = "ses_count_unread"
+	ctx := testwait.Context(t)
+	if _, err := client.JS().Publish(contracts.LegacyAgentSubject(sessionID), []byte("{}"), natsgo.Context(ctx)); err != nil {
+		t.Fatalf("store a message for %s: %v", sessionID, err)
+	}
+	now := time.Now()
+	reaper := SessionReaper{Client: client, clock: clocktest.New(now)}
+	requireCount := func(what string, lastSeen int64, readsEnd time.Time, messages uint64, bounded bool) {
+		t.Helper()
+		stream, read := reaper.streamState(ctx)
+		if !read || stream.LastSeq != 1 || stream.Msgs != messages {
+			t.Fatalf("UNKNOWN: the stream's state is %+v, %t; want %d messages up to sequence 1", stream, read, messages)
+		}
+		if count, got := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream, readsEnd); count != 0 || got != bounded {
+			t.Errorf("%s: the count is %d with bounded=%t, want 0 with bounded=%t", what, count, got, bounded)
+		}
+	}
+	requireCount("a record with no last-seen time", 0, now.Add(time.Minute), 1, true)
+	if err := client.JS().PurgeStream(bus.Stream, natsgo.Context(ctx)); err != nil {
+		t.Fatalf("empty the stream: %v", err)
+	}
+	requireCount("an emptied stream, with the round's time spent", now.Add(-time.Hour).UnixMilli(), now.Add(-time.Second), 0, false)
 }
 
 // TestAReaperCountsFromTheRecordItJudged holds a round whose copy of a record is older than the one
@@ -355,14 +378,8 @@ func TestAReaperCountsFromTheRecordItJudged(t *testing.T) {
 	clock := clocktest.New(time.UnixMilli(between.UnixMilli() - 1))
 	var logs logtest.Buffer
 	registry := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
-	if err := registry.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
-		t.Fatalf("register %s: %v", sessionID, err)
-	}
-	registry.StopWatch()
-	registry.mu.Lock()
-	_, epoch := registry.watcher.Handle()
-	registry.cache.BeginRead(kvwatch.Read{Epoch: epoch + 1})
-	registry.mu.Unlock()
+	registerInSession(t, registry, sessionID)
+	leaveNoRevisions(registry)
 	entries, err := client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
 		t.Fatalf("open the session bucket: %v", err)
@@ -396,6 +413,13 @@ func ownForm(t *testing.T) func(subject string, err error) string {
 			t.Fatalf("a per-session form: %v", err)
 		}
 		return subject
+	}
+}
+
+func registerInSession(t *testing.T, registry *SessionRegistry, sessionID string) {
+	t.Helper()
+	if err := registry.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
 	}
 }
 
@@ -437,9 +461,7 @@ func TestAReapersProjectReadNamesItsKnownSession(t *testing.T) {
 				subject, query = "notifications.dispatch.agent.PRIV.ses_reaper_project", "notifications.dispatch.agent.*.ses_reaper_project"
 			}
 			lastSeen := now.Now().UnixMilli()
-			if err := registry.Put(sessionID, SessionEntry{Port: 1, MachineID: "m1", SelfSubscribed: true}); err != nil {
-				t.Fatalf("register %s: %v", sessionID, err)
-			}
+			registerInSession(t, registry, sessionID)
 			ctx := testwait.Context(t)
 			ack, err := client.JS().Publish(subject, []byte(`{"stored":true}`), natsgo.Context(ctx))
 			if err != nil {
@@ -566,7 +588,7 @@ func TestAReapersProjectReadNamesItsKnownSession(t *testing.T) {
 
 			reads.Heal()
 			stream, _ := reaper.streamState(ctx)
-			count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream.LastSeq, reaper.clock.Now().Add(reapStoredReadBudget))
+			count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream, reaper.clock.Now().Add(reapStoredReadBudget))
 			if count != 1 || bounded {
 				t.Errorf("the healed stored-message walk = %d, bounded=%t; want the one project message and a complete count", count, bounded)
 			}

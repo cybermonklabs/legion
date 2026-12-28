@@ -317,7 +317,7 @@ func TestAHandoverWithNoFloorKeepsCopiesStoredBetweenItsListAndItsRead(t *testin
 	}
 }
 
-func TestTheOwnSubjectScanReadsFreshTailsAfterItsPassBound(t *testing.T) {
+func TestTheOwnSubjectScanReturnsMailStoredWhileItsPassBoundIsRead(t *testing.T) {
 	t.Parallel()
 	const session = "ses_scan_bound"
 	ctx := testwait.Context(t)

@@ -92,7 +92,7 @@ func TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince(t *te
 	}
 	ctx := testwait.Context(t)
 	for _, candidate := range candidates {
-		deleted, err := r.deleteGone(ctx, candidate, nil)
+		_, deleted, err := r.deleteGone(ctx, candidate, nil)
 		if err != nil {
 			t.Fatalf("delete %s: %v", candidate.sessionID, err)
 		}
@@ -532,7 +532,7 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 			requireNoReaperWarning(t, &logs, reaperAgeWarning)
 			if tc.fromDeadline > 0 {
 				relay.Arm(0)
-				count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream.LastSeq, deadline)
+				count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream, deadline)
 				if count != 0 || !bounded {
 					t.Fatalf("stored count started after the budget expired = (%d, %t), want (0, true)", count, bounded)
 				}
@@ -570,7 +570,7 @@ func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 	ctx := testwait.Context(t)
 
 	unfenced := goneCandidate{sessionID: "ses_back", lastSeen: candidates[0].lastSeen}
-	switch deleted, err := r.deleteGone(ctx, unfenced, nil); {
+	switch _, deleted, err := r.deleteGone(ctx, unfenced, nil); {
 	case err != nil:
 		t.Fatalf("delete ses_back with no judged revision: %v", err)
 	case deleted:
@@ -585,7 +585,7 @@ func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 	}
 
 	missing := goneCandidate{sessionID: "ses_never_stored", lastSeen: candidates[0].lastSeen}
-	switch deleted, err := r.deleteGone(ctx, missing, nil); {
+	switch _, deleted, err := r.deleteGone(ctx, missing, nil); {
 	case err != nil:
 		t.Fatalf("delete a key the bucket does not hold: %v", err)
 	case deleted:

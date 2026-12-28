@@ -2092,6 +2092,7 @@ messages remain at or after the record's saved sequence, the pass marks it finis
 reading the claim. Otherwise it checks the claim and reads through that bound, without asking
 for a message after it. The role forward fence ensures forwards that resolved the previous
 holder before the claim have already stored if they are eligible for copying.
+A record whose former holder is a wildcard, which no claim writes, gets no pass (`bus.Client.TakeoverRecords`).
 A pass reads a former holder's forms by their full names, so it first needs the subjects that hold a message, each list with the stream's last sequence from the same answer (`bus.Client.StoredSubjects`).
 A scheduled sweep that has an unfinished record lists them once for all its passes, with one `STREAM.INFO` for each of the four forms' lanes (`listFormMail`).
 A record's last pass, a pass that a claim starts and a pass of a sweep whose list failed list the one former holder's forms, with one `STREAM.INFO` for each form (`listSessionMail`).

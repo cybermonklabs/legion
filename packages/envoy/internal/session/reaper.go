@@ -86,9 +86,7 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 	readsEnd := reaper.clock.Now().Add(reapStoredReadBudget)
 	reaped := 0
 	for _, candidate := range candidates {
-		judged := candidate
-		deleted, err := r.deleteGone(ctx, candidate, func(record goneCandidate) error {
-			judged = record
+		judged, deleted, err := r.deleteGone(ctx, candidate, func(judged goneCandidate) error {
 			return reaper.Known.recordLastHeartbeat(ctx, judged.sessionID, judged.lastSeen, reaper.KnownWrites)
 		})
 		if err != nil {
@@ -105,7 +103,7 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 		reaper.deleteConsumer(ctx, candidate.sessionID)
 		stored, bounded := 0, true
 		if read {
-			stored, bounded = reaper.storedAfterLastSeen(ctx, judged.sessionID, judged.lastSeen, stream.LastSeq, readsEnd)
+			stored, bounded = reaper.storedAfterLastSeen(ctx, judged.sessionID, judged.lastSeen, stream, readsEnd)
 		}
 		reaper.Reaped.Inc()
 		reaper.StoredAfterLastSeen.Add(int64(stored))
@@ -138,21 +136,21 @@ func (r *SessionRegistry) goneCandidates(now time.Time) []goneCandidate {
 	return candidates
 }
 
-func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidate, beforeDelete func(judged goneCandidate) error) (bool, error) {
+func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidate, beforeDelete func(judged goneCandidate) error) (judged goneCandidate, deleted bool, err error) {
 	r.mu.RLock()
 	kv, epoch := r.watcher.Handle()
 	r.mu.RUnlock()
-	judged := candidate
+	judged = candidate
 	if judged.revision == 0 {
 		revision, lastSeen, err := r.judgeGone(ctx, kv, candidate.sessionID)
 		if err != nil || revision == 0 {
-			return false, err
+			return judged, false, err
 		}
 		judged.revision, judged.lastSeen = revision, lastSeen
 	}
 	if beforeDelete != nil {
 		if err := beforeDelete(judged); err != nil {
-			return false, err
+			return judged, false, err
 		}
 	}
 	revision := judged.revision
@@ -164,18 +162,18 @@ func (r *SessionRegistry) deleteGone(ctx context.Context, candidate goneCandidat
 		return struct{}{}, kv.DeleteWithin(ctx, candidate.sessionID, jetstream.LastRevision(revision))
 	})
 	if !answered {
-		return false, fmt.Errorf("delete session %s's record at revision %d: %w", candidate.sessionID, revision, err)
+		return judged, false, fmt.Errorf("delete session %s's record at revision %d: %w", candidate.sessionID, revision, err)
 	}
 	if bus.IsCASConflict(err) {
-		return false, nil
+		return judged, false, nil
 	}
 	if err != nil {
-		return false, err
+		return judged, false, err
 	}
 	r.mu.Lock()
 	r.cache.Evict(r.watcher, epoch, candidate.sessionID, revision+1)
 	r.unlockAndNotify()
-	return true, nil
+	return judged, true, nil
 }
 
 func (r *SessionRegistry) judgeGone(ctx context.Context, kv bus.KeyValue, sessionID string) (revision uint64, lastSeen int64, err error) {
@@ -221,13 +219,16 @@ func (reaper SessionReaper) streamState(ctx context.Context) (state nats.StreamS
 	return info.State, true
 }
 
-func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, last uint64, readsEnd time.Time) (count int, bounded bool) {
-	if last == 0 || lastSeen <= 0 {
+func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, stream nats.StreamState, readsEnd time.Time) (count int, bounded bool) {
+	if stream.Msgs == 0 {
 		return 0, false
+	}
+	if lastSeen <= 0 {
+		return 0, true
 	}
 	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, sessionID)
 	for _, own := range bus.SessionOwnSubjects(sessionID) {
-		walk := &storedWalk{reaper: reaper, after: time.UnixMilli(lastSeen), last: last, readsEnd: readsEnd}
+		walk := &storedWalk{reaper: reaper, after: time.UnixMilli(lastSeen), last: stream.LastSeq, readsEnd: readsEnd}
 		complete := walk.countOwn(ctx, own)
 		count += walk.counted
 		bounded = bounded || walk.leftOut
