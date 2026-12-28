@@ -901,12 +901,18 @@ func openEveryPool(t *testing.T, pool *Pool) {
 		"rooms":        func() error { _, err := pool.Rooms(); return err },
 		"room-appends": func() error { _, err := pool.RoomAppends(); return err },
 		"health":       func() error { _, err := pool.healthPool(); return err },
-		"leases":       func() error { _, err := pool.Leases(); return err },
-		"outbox":       func() error { _, err := pool.Outbox(); return err },
-		"relay":        pool.OpenRelay,
-		"compaction":   func() error { _, err := pool.Compaction(); return err },
-		"horizon":      func() error { _, err := pool.Horizon(); return err },
-		"text-trees":   func() error { _, err := pool.TextTrees(); return err },
+		"leases": func() error {
+			leases, err := pool.Leases()
+			if err == nil {
+				_, err = leases.pool.Pool()
+			}
+			return err
+		},
+		"outbox":     func() error { _, err := pool.Outbox(); return err },
+		"relay":      pool.OpenRelay,
+		"compaction": func() error { _, err := pool.Compaction(); return err },
+		"horizon":    func() error { _, err := pool.Horizon(); return err },
+		"text-trees": func() error { _, err := pool.TextTrees(); return err },
 		"github-graphql-bulk": func() error {
 			_, err := pool.githubGraphQLPool(true)
 			return err
@@ -948,7 +954,7 @@ func pooledByName(t *testing.T, pool *Pool, name string) *pgxpool.Pool {
 	case "leases":
 		var leases *LeaseCallers
 		if leases, err = pool.Leases(); err == nil {
-			opened = leases.pool.pool
+			opened, err = leases.pool.Pool()
 		}
 	default:
 		t.Fatalf("the test acquires from no pool named %q", name)
