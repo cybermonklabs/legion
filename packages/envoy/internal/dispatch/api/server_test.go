@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -75,6 +76,17 @@ import (
 
 const apiTestParallelism = 8
 
+type refusalPanics struct{ store.Conn }
+
+func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
+	if err := c.Conn.CheckContext(ctx, method); err != nil {
+		panic(err)
+	}
+	return nil
+}
+
+func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
+
 // TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
@@ -83,24 +95,23 @@ const apiTestParallelism = 8
 // the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. Before the tests start it sets every route policy's Report to recordRoutePolicyViolation
-// (routePolicyReport). Once the tests end it removes the counted test binary that the walks of the
-// list of terms share if they built it under go test (removeCountedWalkBuild); under Bazel the
-// tests run the binary their target declares and leave it in place. DISPATCH_API_ISSUE_LIST_CORPORA
-// names the issue-list corpora made before the tests (eagerIssueListCorpora), whose seeds then
-// spend the target's time and not a case's. It then fails the binary if any request of a test wrote
-// a refusal code its route does not declare, listing each one (leftRoutePolicyViolations): a
-// handler a server recovers, as an httptest.Server does, still fails the run. It also holds the
-// body of each /api/v2 refusal a registered route answers (a status of 400 or more, or an
-// application/problem+json answer) to the schema the committed /api/v2 document declares for its
-// operation at that status (heldV2Answers, holdV2Answers): a request only keeps its body, and once
-// the tests end each distinct body is checked once, so no case's time pays for the check. It prints
-// how many bodies it held and how long the checks took, and fails the binary on a body that holds
-// to none, naming its operation, its status and its code (takeHeldV2Refusals).
+// (routePolicyReport). DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the
+// tests (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's. It then
+// fails the binary if any request of a test wrote a refusal code its route does not declare,
+// listing each one (leftRoutePolicyViolations): a handler a server recovers, as an httptest.Server
+// does, still fails the run. It also holds the body of each /api/v2 refusal a registered route
+// answers (a status of 400 or more, or an application/problem+json answer) to the schema the
+// committed /api/v2 document declares for its operation at that status (heldV2Answers,
+// holdV2Answers): a request only keeps its body, and once the tests end each distinct body is
+// checked once, so no case's time pays for the check. It prints how many bodies it held and how
+// long the checks took, and fails the binary on a body that holds to none, naming its operation,
+// its status and its code (takeHeldV2Refusals).
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	storetest.SetDefaultDecorators(asof.Decorate, panicOnARefusalAtACut)
 	if err := sendDefaultLoggerToFile(); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
@@ -113,7 +124,6 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
-	removeCountedWalkBuild()
 	if violations := leftRoutePolicyViolations(); len(violations) > 0 {
 		fmt.Fprint(os.Stderr, formatRoutePolicyViolations(violations))
 		code = max(code, 1)
