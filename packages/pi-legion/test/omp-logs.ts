@@ -1,9 +1,3 @@
-import { caseHookTimeout } from "../../../bazel/bun/case-hook";
-
-const caseHookBudget1 = caseHookTimeout({
-  "//packages/pi-legion:bun_test_replay": 300000,
-});
-
 import { afterAll } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +8,7 @@ const ownedNames = ["OMP_PROFILE", "PI_PROFILE", "PI_CODING_AGENT_DIR", "XDG_STA
 const restore = captureEnvironment(ownedNames);
 const state = mkdtempSync(path.join(tmpdir(), "pi-legion-omp-state-"));
 const removeState = () => rmSync(state, { recursive: true, force: true });
-afterAll(removeState, caseHookBudget1);
+afterAll(removeState);
 mkdirSync(path.join(state, "omp"));
 for (const name of ownedNames) delete process.env[name];
 process.env.XDG_STATE_HOME = state;

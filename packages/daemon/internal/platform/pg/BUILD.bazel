@@ -76,7 +76,6 @@ go_test(
         "-test.skip",
         anchored(_GATE_WALK),
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/platform/pg/pg_test.tsv",
     embed = [":pg"],
     services = ["postgres"],
     deps = [

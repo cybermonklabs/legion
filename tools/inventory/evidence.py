@@ -76,7 +76,7 @@ RUN_UNDER = {"//bazel/sh:test_path", "//bazel/sh:test_path_ci"}
 # `-test.skip`, and rules_go passes the two-dash forms through as well; Bazel's `--test_filter`
 # sets `TESTBRIDGE_TEST_ONLY`, which `bazel/go/wrapper.sh` and the generated test main read, and
 # which a `--test_env` or an `--action_env` can set on its own; the Bun runner of this repository
-# takes `-t` and `--test-name-pattern` (`bazel/casecap/bun_timeouts.py`, `VALUE_FLAGS`).
+# takes `-t` and `--test-name-pattern`.
 BY_NAME = ("-test.run", "--test.run", "-test.skip", "--test.skip", "--test_filter",
            "-t", "--test-name-pattern", "TESTBRIDGE_TEST_ONLY")
 
@@ -153,8 +153,7 @@ def read_go_report(path):
 
 
 def bun_case_id(parts):
-    """The case identity bazel/casecap/check.go writes: the JSON array compacted, keeping
-    non-ASCII runes as themselves."""
+    """A Bun case's file, enclosing suite names and test name as a compact JSON array."""
     return json.dumps(parts, separators=(",", ":"), ensure_ascii=False)
 
 

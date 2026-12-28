@@ -4,11 +4,14 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 _MODULES = [
     "build",
+    "bun_sources",
     "cli",
     "compare",
     "evidence",
+    "go_census",
     "outcomes",
     "plan",
+    "routes",
 ]
 
 # build_test runs the pinned TypeScript syntax tree reader and cli_test runs git, so each is a
@@ -26,26 +29,18 @@ _TEST_MODULES = [
 
 _SOURCES = [module + ".py" for module in _MODULES]
 
-_CASECAP = [
-    "//bazel:bazel_patterns.py",
-    "//bazel:ratchet_moves.py",
-    "//bazel/casecap:bun_timeouts.py",
-    "//bazel/casecap:go_census.py",
-    "//bazel/casecap:graph.py",
-    "//bazel/casecap:stale.py",
-]
-
-_DATA = _SOURCES + _CASECAP + [
+_DATA = _SOURCES + [
     "collect.test.sh",
     "losses.py",
     "testrun.py",
-    "//bazel/casecap/census",
+    "//bazel:bazel_patterns.py",
+    "//tools/inventory/go-census:census",
     "//packages/envoy/scripts:reads_inventory",
     "//tools/inventory/cases:census_testdata",
 ]
 
 _ENV = {
-    "LEGION_INVENTORY_CENSUS": "$(rootpath //bazel/casecap/census)",
+    "LEGION_INVENTORY_CENSUS": "$(rootpath //tools/inventory/go-census:census)",
     "PYTHONPATH": "../bazel",
 }
 
@@ -99,10 +94,10 @@ tool_harness_test(
     ],
     data = _DATA + [
         "build_test.py",
+        "bun-sources.cjs",
         "//bazel/bun:typescript",
-        "//bazel/casecap:bun-timeout-ast.cjs",
     ],
-    env = _ENV | {"BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "$(rlocationpath //bazel/bun:typescript)"},
+    env = _ENV | {"INVENTORY_TYPESCRIPT_RUNFILE": "$(rlocationpath //bazel/bun:typescript)"},
     tools = ["node"],
 )
 
@@ -113,10 +108,9 @@ tool_harness_test(
     data = [
         "collect.sh",
         "executables.sh",
+        "routes.py",
         "unreported-cases.tsv",
         "//bazel:bazel_patterns.py",
-        "//bazel:ratchet_moves.py",
-        "//bazel/casecap:graph.py",
         "//bazel/sh:test-lib.sh",
     ],
     tools = ["git"],

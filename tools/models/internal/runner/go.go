@@ -255,7 +255,6 @@ func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test 
 			return row, nil
 		}
 		delete(env, "LEGION_MODELS_GO_EXEC")
-		delete(env, "LEGION_GO_CASE_ADAPTER")
 		row.Cases = filepath.Join(s.work, m.ID+"."+test.Name+".xml")
 		env["XML_OUTPUT_FILE"] = row.Cases
 		argv = append(argv, filepath.Join(root, runner))
@@ -294,7 +293,6 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	mod := filepath.Join(tree, test.Module)
 	pkg := selection.GoPackage(test.Package)
 	env := s.goEnv(m, tree, exe, depth)
-	runner := env["LEGION_MODELS_GO_EXEC"]
 	delete(env, "LEGION_MODELS_GO_EXEC")
 	if err := s.linkLeanBuild(ctx, m, exe, tree, mod, env); err != nil {
 		if interrupted := interruptErr(ctx); interrupted != nil {
@@ -340,14 +338,6 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		}
 	}
 	argv := goTestCommand(test, "-json", "-run", pattern)
-	if runner != "" && fuzz == "" && row.Fault == "" {
-		root := env["TEST_SRCDIR"]
-		if !filepath.IsAbs(root) {
-			row.Verdict = noResult("Go case wrapper has no absolute Bazel runfiles root")
-			return row, nil
-		}
-		argv = append(argv, "-exec", strconv.Quote(filepath.Join(root, runner)))
-	}
 	if fuzz == "" && test.Parallel > 0 {
 		argv = append(argv, "-parallel", strconv.Itoa(test.Parallel))
 	}

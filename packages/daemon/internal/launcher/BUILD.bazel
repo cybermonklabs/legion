@@ -156,7 +156,6 @@ go_test(
         "workspaceread_answer_test.go",
         "workspaceread_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
     data = glob(["testdata/**"]) + [
         ":postgres_locale",
         "//packages/daemon:docker/legion-testpg",  # keep

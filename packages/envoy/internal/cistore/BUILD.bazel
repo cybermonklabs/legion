@@ -147,7 +147,6 @@ go_test(
     name = "cistore_memory_test",
     size = "medium",  # keep
     srcs = ["heap_bound_test.go"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/cistore/cistore_memory_test.tsv",
     deadline = 300,  # keep
     embed = [":cistore"],
     tagged = "memory",

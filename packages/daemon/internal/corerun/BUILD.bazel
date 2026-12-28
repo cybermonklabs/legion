@@ -35,7 +35,6 @@ go_test(
         "settle_test.go",
         "tally_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/corerun/corerun_test.tsv",
     services = ["postgres"],
     tags = ["x86_64"],  # keep
     deps = [

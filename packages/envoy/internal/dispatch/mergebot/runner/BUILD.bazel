@@ -26,7 +26,6 @@ go_test(
     name = "expression_test",
     size = "small",
     srcs = ["expression_test.go"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/runner/expression_test.tsv",
     embed = [":runner"],
 )
 
@@ -34,7 +33,6 @@ go_test(
 go_test(
     name = "compare_test",
     srcs = ["compare_test.go"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/runner/compare_test.tsv",
     data = glob(["testdata/**"]) + ["//:.github/workflows/ci.yaml"],
     embed = [":runner"],
 )
@@ -51,7 +49,6 @@ exports_files(
 go_test(
     name = "runner_test",
     srcs = ["events_test.go"],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/mergebot/runner/runner_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":runner"],
 )

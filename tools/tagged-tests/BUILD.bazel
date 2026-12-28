@@ -4,7 +4,6 @@ go_test(
     name = "tagged-tests_test",
     size = "small",
     srcs = ["tagged_test.go"],
-    case_caps = "//bazel/casecap/fragments:tools/tagged-tests/tagged-tests_test.tsv",
     embed = [":tagged-tests_lib"],
 )
 

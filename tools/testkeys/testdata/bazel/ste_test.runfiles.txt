@@ -28,7 +28,5 @@ source	file	@@//packages/envoy/internal/dispatch/specform/ste:nofences_test.go	p
 source	file	@@//packages/envoy/internal/dispatch/specform/ste:parity_test.go	packages/envoy/internal/dispatch/specform/ste/parity_test.go	
 source	file	@@//packages/envoy/internal/dispatch/specform/ste:ste.go	packages/envoy/internal/dispatch/specform/ste/ste.go	
 source	file	@@//packages/envoy/internal/dispatch/specform/ste:ste_test.go	packages/envoy/internal/dispatch/specform/ste/ste_test.go	
-made	file	@@//bazel/casecap:check	bazel-out/k8-fastbuild/bin/bazel/casecap/check_/check	
-source	file	@@//bazel/casecap/fragments:packages/envoy/internal/dispatch/specform/ste/ste_test.tsv	bazel/casecap/fragments/packages/envoy/internal/dispatch/specform/ste/ste_test.tsv	
 source	file	@@//bazel/go:wrapper.sh	bazel/go/wrapper.sh	
 made	file	@@//packages/envoy/internal/dispatch/specform/ste:ste_test	bazel-out/k8-fastbuild/bin/packages/envoy/internal/dispatch/specform/ste/ste_test	

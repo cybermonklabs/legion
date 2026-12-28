@@ -179,7 +179,6 @@ go_test(
         "-test.skip",
         anchored(PART_TESTS),
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_test.tsv",
     data = _DAEMON_TEST_DATA,  # keep
     deadline = 120,  # keep
     embed = [":daemon"],

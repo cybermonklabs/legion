@@ -134,7 +134,6 @@ go_test(
         "work_test.go",
         "workspace_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/workspace/workspace_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/contracts:daemon_api_fixtures",  # keep
         "//packages/daemon:docker/git",  # keep

@@ -1132,7 +1132,6 @@ go_test(
         "-test.skip",
         anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + EVENT_STORE + _DISPATCH_STORE + _DISPATCH_ROLE_ROUTE),
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
     deadline = 270,  # keep
     embed = [":listener_lib"],
@@ -1258,7 +1257,6 @@ go_tagged_test(
         "-test.skip",
         anchored(_NATSLIVE_PROJECT_LOSS),
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
     data = [":listener_test_" + name for name in _NATSLIVE_DEFS],
     deadline = 120,
     env = {"ENVOY_TEST_BINARIES": _NATSLIVE_BINARIES},
@@ -1287,7 +1285,6 @@ go_tagged_test(
     name = "listener_serverchange_test",
     size = "medium",
     of = "listener_test",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_serverchange_test.tsv",
     deadline = 150,
     services = [],
     tag = "serverchange",
@@ -1297,7 +1294,6 @@ go_tagged_test(
 # keep
 listener_test_parts(
     name = "listener_group1_test",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group1_test.tsv",
     cases = GROUPS[0],
     parts = 8,
 )
@@ -1318,14 +1314,12 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[2]),
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group3_test.tsv",
     shared = True,
 )
 
 # keep
 listener_test_parts(
     name = "listener_group4_test",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_group4_test.tsv",
     cases = GROUPS[3],
     parts = 6,
 )

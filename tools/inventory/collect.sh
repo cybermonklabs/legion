@@ -111,7 +111,7 @@ import sys
 import zipfile
 
 from bazel_patterns import RuleGraph, path_of
-from casecap.graph import env_of, route
+from inventory.routes import env_of, route
 
 MAKE_VARIABLE = re.compile(r"\$\((rootpath|rlocationpath) (//[^\s)]+|:[^\s)]+)\)")
 GO_RUNNERS = ("go", "go+bun")
@@ -222,12 +222,12 @@ def bun(plan_path, destination):
     rows = {}
     if files:
         try:
-            from casecap.bun_timeouts import parse_sources, timeout_compiler
+            from inventory.bun_sources import parse_sources, typescript_compiler
             sources = {}
             for path in files:
                 with open(path) as handle:
                     sources[path] = [path, handle.read()]
-            rows = parse_sources(sources, timeout_compiler())
+            rows = parse_sources(sources, typescript_compiler())
         except Exception as error:
             problems.append(f"the Bun rows of {', '.join(files)} could not be read: {type(error).__name__}: {error}")
             rows = {}
@@ -430,7 +430,7 @@ read_plan invocation "$bep" "$out/testlogs/INVOCATION" || true
 requests=$out/requests.jsonl
 : > "$requests"
 binaries=$scratch/binaries
-census_label=//bazel/casecap/census:census
+census_label=//tools/inventory/go-census:census
 cases_label=//tools/inventory/cases:cases
 printf '%s\t\n%s\t\n' "$census_label" "$cases_label" > "$binaries"
 read_plan jobs "$plan" "$rules_file" "$scratch/jobs" "$requests" "$binaries" \

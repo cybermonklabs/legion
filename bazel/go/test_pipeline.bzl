@@ -8,24 +8,8 @@ load("//bazel/tools:defs.bzl", "image_attributes", "merge_data", "race_memory_at
 _SERVICE_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
 _TAGGED_TESTS = "//tools/tagged-tests"
 _GO_WRAPPER = "//bazel/go:wrapper.sh"
-_CASE_CHECKER = "//bazel/casecap:check"
-_CASE_ENV = ["LEGION_CASE_CAPS", "LEGION_CASE_CAP_TARGET", "LEGION_CASE_CAP_CHECK"]
 
-def go_case_cap(name, env, data, case_caps, mixed = False):
-    """Declare the checker and target-local cap for a public Go action."""
-    prefix = "LEGION_GO_RIG_CASE_" if mixed else "LEGION_CASE_"
-    return struct(
-        env = env | {
-            prefix + "CAPS": "$(rlocationpath %s)" % case_caps if case_caps else "default",
-            prefix + "CAP_TARGET": "//%s:%s" % (native.package_name(), name),
-            prefix + "CAP_CHECK": "$(rlocationpath %s)" % _CASE_CHECKER,
-        },
-        data = merge_data(data, [_CASE_CHECKER] + ([case_caps] if case_caps else [])),
-    )
-
-def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None, case_caps = None):
-    """Run each public leg through wrapper.sh; every shard declares the binary's one case cap fragment."""
-    tags = list(tags) if "go-case-cap" in tags else list(tags) + ["go-case-cap"]
+def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, shards, tools, images, services, cacheable, public, target_compatible_with, race_memory_limit_kb = None):
     names = [name] + ["%s_shard_%d" % (name, n) for n in range(2, (shards or 1) + 1)]
     for index, public_name in enumerate(names):
         runner_args = []
@@ -41,17 +25,16 @@ def public_tests(name, inner, inner_args, data, tags, deadline, check, tagged, s
         src = _GO_WRAPPER
         run_data = merge_data([":" + inner], merge_data(runner_data, data))
         args = runner_args + ["$(rootpath :%s)" % inner] + inner_args
-        declared = go_case_cap(public_name, public.get("env") or {}, run_data, case_caps)
+        run_attrs = public
         if shards:
-            declared.env["LEGION_GO_TARGET_ARG_COUNT"] = str(len(inner_args))
-        run_attrs = dict(public, env = declared.env, env_inherit = [key for key in public.get("env_inherit") or [] if key not in _CASE_ENV])
+            run_attrs = dict(public, env = (public.get("env") or {}) | {"LEGION_GO_TARGET_ARG_COUNT": str(len(inner_args))})
         if services:
-            _service_go_test(public_name, inner, src, args, declared.data, tags, tools, cacheable, deadline, services, images, run_attrs, target_compatible_with, race_memory_limit_kb)
+            _service_go_test(public_name, inner, src, args, run_data, tags, tools, cacheable, deadline, services, images, run_attrs, target_compatible_with, race_memory_limit_kb)
             continue
         run = dict(
             name = public_name,
             deadline = deadline,
-            data = declared.data,
+            data = run_data,
             args = args,
             tags = tags,
             cacheable = cacheable,

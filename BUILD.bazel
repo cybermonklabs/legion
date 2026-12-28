@@ -81,9 +81,6 @@ tool_harness_test(
     ],
 )
 
-# The public-only private-name scan over every file of //:tree, in parts. The case-cap files
-# (bazel/casecap/fragments and bazel/test-case-exceptions.tsv) are left out: bazel/casecap/graph.py
-# lets no test but their owner read them, and they hold only test labels, case names and seconds.
 # keep
 private_name_tests(
     name = "check_private_names",

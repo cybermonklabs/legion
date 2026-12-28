@@ -548,7 +548,6 @@ go_test(
         "-test.skip",
         anchored(CONTAINERS),
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_test.tsv",
     data = [
         "REFERENCE.md",
         "//packages/contracts:fixtures/daemon-api/state-events.json",
@@ -592,29 +591,6 @@ filegroup(
     ],
 )
 
-_PART_CASE_CAPS = {
-    "telemetry_containers_%s_test" % part: "//bazel/casecap/fragments:packages/envoy/internal/dispatch/telemetry/telemetry_containers_%s_test.tsv" % part
-    for part in [
-        "1",
-        "2",
-        "3",
-        "4",
-        "5",
-        "7",
-        "49",
-        "acceptance_edges",
-        "issue_prs",
-        "no_loss_controls",
-        "no_loss",
-        "one_record",
-        "project_deploys",
-        "timeline_refresh",
-        "timeline_volume",
-        "two_replicas",
-        "versions_blockers",
-    ]
-}
-
 _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
 
 # keep
@@ -628,7 +604,6 @@ _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
             "-test.run",
             anchored(cases),
         ],
-        case_caps = _PART_CASE_CAPS.get(name),
         data = ["testdata/github-use/views-before-the-aggregate.sql"] + glob(["schema/*.up.sql"]) if github_use_volume else ["REFERENCE.md"] + (glob(["schema/*.up.sql"]) if name in [
             "telemetry_containers_1_test",
             "telemetry_containers_3_test",
@@ -681,7 +656,6 @@ _CONTAINER_BINARY = "telemetry_containers_acceptance_edges_test"
             "-test.run",
             anchored(cases),
         ],
-        case_caps = _PART_CASE_CAPS.get(name),
         data = ["REFERENCE.md"],
         deadline = 480 if name == "telemetry_containers_no_loss_controls_test" else 840,
         services = [

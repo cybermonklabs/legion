@@ -51,15 +51,15 @@ git -C "$origin" checkout -q -b proposal
 printf 'proposed source\n' > "$origin/proposed.txt"
 helperless_head=$(commit 'the proposed source')
 printf 'echo "the proposed helper ran"\n' > "$origin/bazel/check-inventory.sh"
-printf 'proposed module\n' > "$origin/bazel/size_ratchet.py"
+printf 'proposed module\n' > "$origin/bazel/slow_tests.py"
 head=$(commit 'the proposed inventory helper')
 
 git -C "$origin" checkout -q main
 printf '2.0.0\n' > "$origin/.bazelversion"
 cat > "$origin/bazel/check-inventory.sh" <<'SH'
-echo "the trusted helper ran with the $(cat bazel/size_ratchet.py) on the $(cat proposed.txt)"
+echo "the trusted helper ran with the $(cat bazel/slow_tests.py) on the $(cat proposed.txt)"
 SH
-printf 'trusted module\n' > "$origin/bazel/size_ratchet.py"
+printf 'trusted module\n' > "$origin/bazel/slow_tests.py"
 mkdir "$origin/source"
 printf 'top-level source\n' > "$origin/source/proposed.txt"
 source_base=$(commit 'the inventory helper and a top-level source')

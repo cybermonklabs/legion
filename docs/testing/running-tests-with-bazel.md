@@ -99,41 +99,22 @@ Give it an explicit Bazel label to test the invocation without running the whole
 
 [Declare test-owned PostgreSQL, NATS and SeaweedFS services](bazel-test-services.md).
 
-## Case time caps
+## Slow tests
 
-Each Bazel Go and Bun test case has a 60-second ceiling unless its public target and case are listed in [`bazel/test-case-exceptions.tsv`](../../bazel/test-case-exceptions.tsv).
-Bun enforces any lower native timeout while the case runs; the checker applies the case ceiling to the completed report.
-These are safety bounds, not speed targets.
+`bazel/slow_tests.py cases` reads Bazel's Go and Bun `test.xml` files.
+A case over 60 seconds fails unless its target and case are listed in [`bazel/slow-tests.tsv`](../../bazel/slow-tests.tsv).
+A Go case uses its top-level test name, and a Bun case uses the suite and test names joined with ` > `.
+Add a row only when moving an existing allowance.
+Remove the source and give the destination a `moved from <label> <case>` note.
 
-The check names the public target, case, measured seconds, cap and its source.
-A missing or incomplete runner report fails instead of appearing as a fast test.
-If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
-Existing exceptions can only tighten.
-For a rename or move, remove the old row and use `from` to name `[old_public_target, old_runner, old_case_id]` in the new row, without increasing the cap.
+The inventory rejects increases in target size, timeout, deadline and CI's `--test_timeout` against the comparison base.
+New targets must fit the 60-second budget.
+Bun's explicit `--timeout` is capped five seconds before the earlier of Bazel's limit and the wrapper deadline.
+Without an explicit `--timeout`, Bun uses its own default.
 
-A Go identity is `["TestExample"]` for a top-level test; normal fuzz seeds and runnable examples also count.
-Work done by a Go subtest counts toward its parent.
-After the top-level test function returns, the check excludes waits for a `-test.parallel` slot when it can tell that no subtest is running.
-For a Dispatch test process slot, the check subtracts the measured time in which every running test of the case was waiting in `slotwait.ForSlot` (`//packages/envoy/testwait/slotwait`, visible only to the Dispatch command's tests and the case-cap fixture), and names that wait with the seconds left.
-A parent outside `slotwait.ForSlot` counts as waiting only after a parallel subtest that the converter can identify as its child starts.
-The check can still charge some queue time when Go's reported duration does not show which part was process waiting and which part was work.
-Work the test starts in other goroutines or processes can continue during either kind of wait without being counted.
-The clock can overcount overlapping work in nested tests when it cannot determine when cleanup ran.
-A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit.
-The whole-target limit still bounds `TestMain`, independent suite hooks and service startup.
-Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.
+## Find a Go case's shard
 
-The check does not prevent Go tests from writing forged runner frames to standard output.
-Bun's static timeout check does not see unimported global test registrations; their runtime case cap still applies.
-A plain shell test that invokes a Go fixture binary directly has only its whole-target time limit.
-
-`bazel/test-inventory.sh` compares the list with the trusted change base and with the targets' declarations.
-When lowering or removing an exception, update the public test's `case_caps` fragment at `bazel/casecap/fragments/<package>/<target>.tsv` at the same time.
-If its last row is gone, remove the fragment and the declaration.
-The central list is not a test input, and one case-cap edit does not change unrelated tests' declared inputs.
-A test split into public shards or parts named `<target>_shard_<n>` keeps one set of rows and one fragment under `<target>`, which every shard declares: a case keeps its cap in whichever shard runs it, and a row is stale only when no shard of `<target>` has the case.
-The exception's `from` field records where its cap came from, not where the case runs now.
-For a target configured with `shards`, ask its checker for the case's exact name using the same Bazel configuration as the test:
+Ask a target's partition check for the case's exact name under the same Bazel configuration:
 
 ```sh
 bazel test --test_output=all --test_arg=--case=TestEveryGitHubCallerCountsUnderItsOwnKind \

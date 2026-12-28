@@ -6,7 +6,6 @@ go_test(
         "carry_test.go",
         "gosplit_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:tools/moves/gosplit/gosplit_test.tsv",
     data = glob(["testdata/**"]),
     embedsrcs = [
         "common.go",

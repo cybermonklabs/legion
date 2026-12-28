@@ -30,18 +30,16 @@ def rule(name, kind, *, srcs=(), data=(), args=(), tags=(), env=None, race=None,
 
 
 WRAPPER = "//bazel/go:wrapper.sh"
-CHECK = "//bazel/casecap:check"
 
 
 def graph():
     return RuleGraph([
         rule("//p:api_inner", "go_test", srcs=["//p:a_test.go"], tags=["ci-inner"],
              race="on", gotags=["integration"]),
-        rule("//p:api_test", "sh_test", srcs=[WRAPPER], data=["//p:api_inner", CHECK],
-             args=["$(rlocationpath //p:api_inner)", "--shard", "0", "48", "-test.skip=^(A|B)$"],
-             tags=["go-case-cap"], env={}),
-        rule("//p:manual_test", "sh_test", srcs=[WRAPPER], data=["//p:api_inner", CHECK],
-             args=["$(rlocationpath //p:api_inner)"], tags=["manual", "go-case-cap"], env={}),
+        rule("//p:api_test", "sh_test", srcs=[WRAPPER], data=["//p:api_inner"],
+             args=["$(rlocationpath //p:api_inner)", "--shard", "0", "48", "-test.skip=^(A|B)$"], env={}),
+        rule("//p:manual_test", "sh_test", srcs=[WRAPPER], data=["//p:api_inner"],
+             args=["$(rlocationpath //p:api_inner)"], tags=["manual"], env={}),
         rule("//p:shell_test", "sh_test", srcs=["//p:run.sh"], tags=[]),
     ])
 
@@ -96,7 +94,7 @@ class PlanTests(unittest.TestCase):
             document = plan.plan(RuleGraph([
                 rule("//p:api_inner", "go_test", srcs=["//p:a_test.go"], tags=["ci-inner"]),
                 rule("//p:model_test", "sh_test", srcs=["//p:run.sh"], data=["//p:api_inner", WRAPPER],
-                     tags=["go-case-cap"], env={"MODELS_GO_TEST_BINARY": declared}),
+                     env={"MODELS_GO_TEST_BINARY": declared}),
             ]), [])
             return plan.complete(document), by_label(document)["//p:model_test"]
         binary = '"binary": "$(rlocationpath :api_inner)"'
@@ -145,7 +143,7 @@ class BunCommandTests(unittest.TestCase):
                  args=[self.BUN, "--directory", "packages/contracts", "--junit", "--",
                        "bun", "run", "test"],
                  data=["//packages/contracts:src/x.test.ts", "//packages/contracts:src/x.ts"],
-                 tags=["bun-case-cap", "bun-runner"]),
+                 tags=["bun-runner"]),
         ])
 
     def test_the_manifest_expands_the_command_and_picks_the_files(self):
@@ -180,7 +178,7 @@ class BunCommandTests(unittest.TestCase):
         tracked = ["p/a.test.ts", "p/b.test.ts", "p/b.fixture.ts", "p/q/BUILD.bazel",
                    "p/q/c.test.ts", "p/live.ts"]
         graph = RuleGraph([rule(
-            "//c:bun_test", "sh_test", tags=["bun-case-cap", "bun-runner"],
+            "//c:bun_test", "sh_test", tags=["bun-runner"],
             data=[f"//p:{path.removeprefix('p/')}" for path in given or tracked],
             args=[self.BUN, "--directory", directory, "--junit", "--", "bun", "test", *words])])
         return by_label(plan.plan(graph, tracked))["//c:bun_test"]["bun"]["files"]
@@ -200,7 +198,7 @@ class BunCommandTests(unittest.TestCase):
     def filtered(self, *more, script="bun test"):
         """The Bun section of a target whose command ends in these words."""
         graph = RuleGraph([rule(
-            "//c:bun_test", "sh_test", tags=["bun-case-cap", "bun-runner"],
+            "//c:bun_test", "sh_test", tags=["bun-runner"],
             data=["//packages/contracts:src/x.test.ts"],
             args=[self.BUN, "--directory", "packages/contracts", "--junit", "--",
                   "bun", "run", "test", *more])])
@@ -317,15 +315,13 @@ class RigBesideBunTests(unittest.TestCase):
     runner's, and reading it as a Go target left the whole repository's inventory UNKNOWN."""
 
     def graph(self):
-        """The shape that matters: both case-cap tags, the Bun runner's own command, and no Go
-        test binary in srcs or data. The real target reaches its runner through a service rule,
-        which decides nothing here."""
+        """The Bun runner writes JUnit, and its data holds a wrapper with no Go test binary."""
         return RuleGraph([
             rule("//l:bun_test", "sh_test",
                  args=["$(rlocationpath @bun//:bun)", "--directory", "packages/pi-legion",
                        "--junit", "--", "bun", "run", "test:main"],
                  data=["//bazel/go:wrapper.sh", "//packages/pi-legion:src/x.test.ts"],
-                 tags=["bun-case-cap", "go-case-cap", "bun-runner"]),
+                 tags=["bun-runner"]),
         ])
 
     def test_a_rig_with_no_go_test_binary_is_a_bun_target(self):

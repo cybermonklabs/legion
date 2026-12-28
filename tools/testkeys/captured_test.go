@@ -27,20 +27,6 @@ const (
 	marginTest  = "//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_other_test"
 )
 
-// checkerSettings are what every public Go test puts into its keys of the program that checks its cases.
-var checkerSettings = []string{
-	`built //bazel/casecap:check embed ["//bazel/casecap:check_lib"]`,
-	`built //bazel/casecap:check is a go_binary`,
-	`built //bazel/casecap:check_lib embedsrcs`,
-	`built //bazel/casecap:check_lib importpath "github.com/sjawhar/legion/bazel/casecap"`,
-	`built //bazel/casecap:check_lib is a go_library`,
-	`built //bazel/casecap:check_lib srcs ["//bazel/casecap:check.go"]`,
-	`built //bazel/casecap:check_lib_control_enabled flag_values ["//bazel/control:library=//bazel/casecap:check_lib"]`,
-	`built //bazel/casecap:check_lib_control_enabled is a config_setting`,
-	`built //bazel/control:library build_setting_default`,
-	`built //bazel/control:library is a string_flag`,
-}
-
 type node = map[string]any
 
 // captured is what Bazel wrote for a target, as capture.sh cut it. No test writes a graph or an event
@@ -458,9 +444,7 @@ func (v *bazelView) listed() *golist.Binary {
 
 // Bazel's own words on real targets give every package its files and leave nothing open.
 func TestTheBuildOfThisRepositorysOwnTargetsIsRead(t *testing.T) {
-	env := func(target string) string {
-		return ` env ["GO_TEST_RUN_FROM_BAZEL=1" "LEGION_CASE_CAPS=default" "LEGION_CASE_CAP_TARGET=` + target + `" "LEGION_CASE_CAP_CHECK=$(rlocationpath //bazel/casecap:check)"]`
-	}
+	const env = ` env ["GO_TEST_RUN_FROM_BAZEL=1"]`
 	for _, c := range []struct {
 		target             string
 		race               bool
@@ -475,14 +459,14 @@ func TestTheBuildOfThisRepositorysOwnTargetsIsRead(t *testing.T) {
 			"github.com/sjawhar/envoy/clock":             "packages/envoy/clock/deadline.go",
 			"github.com/sjawhar/envoy/testwait":          "packages/envoy/testwait/watch.go",
 			"github.com/sjawhar/envoy/internal/testwait": "packages/envoy/internal/testwait/arm.go",
-		}, settings: []string{` args ["$(rootpath :clock_test_inner)" "-test.paniconexit0"]`, env(clockTest), ` env_inherit`, ` is a sh_test`, ` size "small"`,
-			` srcs ["//bazel/go:wrapper.sh"]`, ` tags ["go-case-cap"]`, `_inner args ["-test.paniconexit0"]`, `_inner env`, `_inner tags ["ci-inner"]`}},
+		}, settings: []string{` args ["$(rootpath :clock_test_inner)" "-test.paniconexit0"]`, env, ` env_inherit`, ` is a sh_test`, ` size "small"`,
+			` srcs ["//bazel/go:wrapper.sh"]`, ` tags`, `_inner args ["-test.paniconexit0"]`, `_inner env`, `_inner tags ["ci-inner"]`}},
 		{target: oidcTest, race: true, shards: 3, own: 15, third: 12, has: map[string]string{
 			ownPackage:                               "packages/envoy/internal/oidc/verifier.go",
 			"github.com/sjawhar/envoy/internal/fold": "packages/envoy/internal/fold/fold.go",
 			"github.com/go-jose/go-jose/v4":          "jws.go",
-		}, settings: []string{` args ["60" "$(rootpath //bazel/go:wrapper.sh)" "$(rootpath :oidc_test_inner)" "-test.paniconexit0"]`, env(oidcTest), ` env_inherit`,
-			` is a sh_test`, ` shard_count 3`, ` size "small"`, ` srcs ["//bazel/sh:deadline.sh"]`, ` tags ["deadline:60" "go-case-cap"]`, ` timeout "short"`,
+		}, settings: []string{` args ["60" "$(rootpath //bazel/go:wrapper.sh)" "$(rootpath :oidc_test_inner)" "-test.paniconexit0"]`, env, ` env_inherit`,
+			` is a sh_test`, ` shard_count 3`, ` size "small"`, ` srcs ["//bazel/sh:deadline.sh"]`, ` tags ["deadline:60"]`, ` timeout "short"`,
 			`_inner args ["-test.paniconexit0"]`, `_inner env`, `_inner tags ["ci-inner"]`}},
 	} {
 		t.Run(c.target, func(t *testing.T) {
@@ -516,8 +500,7 @@ func TestTheBuildOfThisRepositorysOwnTargetsIsRead(t *testing.T) {
 			}
 			_, name, _ := strings.Cut(c.target, ":")
 			dir := strings.TrimSuffix(strings.TrimPrefix(c.target, "//"), ":"+name) + "/" + name
-			want := append(slices.Clone(checkerSettings), "made bazel/casecap/check_/check by @@//bazel/casecap:check",
-				"made "+dir+" by @@"+c.target, "made "+dir+"_inner_/"+name+"_inner by @@"+c.target+"_inner")
+			want := []string{"made " + dir + " by @@" + c.target, "made " + dir + "_inner_/" + name + "_inner by @@" + c.target + "_inner"}
 			for _, line := range c.settings {
 				want = append(want, "rule "+c.target+line)
 			}

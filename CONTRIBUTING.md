@@ -11,7 +11,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `ci` is the required check for `main`.
 
 - On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
-  Explicit timeouts already in the budget ledger still apply.
   GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
   The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.
   The base that GitHub stores for the pull request can be days older, so the job does not take its helpers from there.
@@ -37,23 +36,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Lint and format checks use Bazel test targets.
   `//:gazelle_test` reads the whole tree to check that its Go build files are current.
 
-- New runnable Bazel tests must be `small` with an effective timeout of `short`, no deadline above 60 seconds, and at most one shard.
-  The inventory check compares `bazel/test-size-exceptions.tsv` and the rule graph with their counterparts at the comparison base.
-  An unchanged violation at the comparison base is a warning; an added or increased violation fails.
-  Remove or lower exceptions as tests get smaller.
-  An unchanged row for a removed target or a Go case that no longer runs warns instead of failing.
-  A new Bazel target or Go case cannot inherit a budget from a stale row of the same name.
-  When moving an exception, name the removed base row in the fifth column, `from`.
-  Only one replacement may use that row.
-  The replacement stays within the row's limits and the budget its runnable test had at the base.
-  It refuses increases to the CI limits in `.bazelrc` and to each CI Bazel test command's effective limits.
-  Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
-  Test deadlines must fit those limits.
-  If committed checker files change, the comparison base's checker runs on both committed trees concurrently.
-  Before the candidate's checker starts, the comparison saves new findings from the base checker.
-  A new finding from either checker fails the check.
-  Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
-  Run `bazel/test-inventory.sh` without a base to check the current tree without comparing exceptions.
+- `bazel/slow_tests.py` checks the durations in Go and Bun test reports.
+  A case over 60 seconds fails unless `bazel/slow-tests.tsv` names it.
+  Add a row only when moving an existing allowance and remove its source in the same change.
+  The inventory rejects increases to a target's size, timeout or deadline, or to CI's `--test_timeout`, against the comparison base.
+  A new runnable test must be `small` with a `short` timeout and a deadline of at most 60 seconds.
+  Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to check the inventory against that commit.
+  If committed checker files change, the base checker runs on both committed trees and new findings fail the check.
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.

@@ -1,8 +1,7 @@
 """The inventory command: plan, build, observe and compare.
 
 Run from the repository root (`python3 tools/inventory/cli.py ...`); the Bazel directory and the
-`tools` package root are placed on the import path from this file's own location, so the casecap
-mapping and the sibling modules resolve without a wrapper.
+`tools` package root are placed on the import path from this file's own location.
 """
 
 import argparse
@@ -16,9 +15,8 @@ for _directory in (str(_HERE.parents[2] / "bazel"), str(_HERE.parents[1])):
     if _directory not in sys.path:
         sys.path.insert(0, _directory)
 
-from casecap import bun_timeouts  # noqa: E402
 from bazel_patterns import RuleGraph  # noqa: E402
-from inventory import build, compare, evidence, plan  # noqa: E402
+from inventory import build, bun_sources, compare, evidence, plan  # noqa: E402
 
 
 def write_json(path, document):
@@ -39,7 +37,7 @@ def _directory(value):
 def _tracked():
     """The tracked files of the tree, and what this command could not read of them."""
     try:
-        return bun_timeouts.tracked_files(), []
+        return bun_sources.tracked_files(), []
     except (OSError, subprocess.SubprocessError) as error:
         return set(), [f"the tracked files could not be listed: {error}"]
 

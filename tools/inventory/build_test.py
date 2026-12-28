@@ -75,8 +75,7 @@ STATIC_CASE_NAME = "digests every length as node:crypto's SHA-256 does"
 COMPUTED_CASE_NAMES = ("HTTP Stop no-answer response: cause is not text",
                        "HTTP Stop no-answer response: no responder")
 
-# `casecap.bun_timeouts.parse_sources` wrote these rows; `BunRowsContractTests` holds them to it.
-# The text the parser reads for each. It is no copy to keep: the files of these names may change.
+# BunRowsContractTests checks the inventory's parser against these sources and names.
 CONTRACTS_SOURCES = {
     COMPUTED_SOURCE: """import { expect, test } from "bun:test";
 
@@ -99,57 +98,8 @@ test("digests every length as node:crypto's SHA-256 does", () => {
 """,
 }
 CONTRACTS_BUN_ROWS = {
-    COMPUTED_SOURCE: {
-        "calls": [
-            {
-                "computed": True,
-                "id": [
-                    COMPUTED_SOURCE,
-                    "`HTTP Stop no-answer response: ${name}`"
-                ],
-                "key": "[\"`HTTP Stop no-answer response: ${name}`\",1]",
-                "kind": "row",
-                "line": 7,
-                "literal": None,
-                "map": None,
-                "preloadMode": None,
-                "raw": None,
-                "resolved": None,
-                "table": False
-            }
-        ],
-        "computedNames": True,
-        "problems": [],
-        "staticRows": []
-    },
-    STATIC_SOURCE: {
-        "calls": [
-            {
-                "computed": False,
-                "id": [
-                    STATIC_SOURCE,
-                    "digests every length as node:crypto's SHA-256 does"
-                ],
-                "key": "[\"digests every length as node:crypto's SHA-256 does\",1]",
-                "kind": "row",
-                "line": 5,
-                "literal": None,
-                "map": None,
-                "preloadMode": None,
-                "raw": None,
-                "resolved": None,
-                "table": False
-            }
-        ],
-        "computedNames": False,
-        "problems": [],
-        "staticRows": [
-            [
-                STATIC_SOURCE,
-                "digests every length as node:crypto's SHA-256 does"
-            ]
-        ]
-    }
+    COMPUTED_SOURCE: {"computedNames": True, "staticRows": []},
+    STATIC_SOURCE: {"computedNames": False, "staticRows": [[STATIC_SOURCE, STATIC_CASE_NAME]]},
 }
 
 BINARY = "//p:api_inner"
@@ -174,7 +124,7 @@ def subtest(name, test, file="p/a_test.go", line=1, path=None):
 
 
 def census_answer(label, names, *, filtered=DECLARED, other_shard=()):
-    """One answer in the shape `bazel/casecap/census` writes: the tests the target runs, and each
+    """One answer in the shape `tools/inventory/go-census` writes: the tests the target runs, and each
     other test of its sources with the reason it does not, here a filter for those of `filtered`
     and the shard for those of `other_shard`. `CensusContractTests` holds this shape to the
     producer's own output, so a fixture written here cannot outlive the contract."""
@@ -191,7 +141,7 @@ def run_real_census(root, requests):
     stood in for the producer is the fault this helper exists to prevent."""
     census = os.environ.get("LEGION_INVENTORY_CENSUS")
     command = [census] if census else [
-        "go", "run", "./bazel/casecap/census/main.go"]
+        "go", "run", "./tools/inventory/go-census/main.go"]
     text = "".join(json.dumps(request, sort_keys=True) + "\n" for request in requests)
     result = subprocess.run(command, input=text, capture_output=True, text=True, cwd=root,
                             env={**os.environ, "GOWORK": "off", "GO111MODULE": "off"})
@@ -1371,40 +1321,37 @@ class BunComputedNameTests(unittest.TestCase):
 
 
 class BunRowsContractTests(unittest.TestCase):
-    """`build` reads the rows `casecap.bun_timeouts.parse_sources` writes, and the fixture above
-    is that parser's own answer for the two texts of `CONTRACTS_SOURCES`. This case
-    runs the parser again and holds the fixture to it, since a hand-written shape cannot witness
-    a contract between two components.
+    """The parser enumerates literal names and detects computed names in CONTRACTS_SOURCES.
 
     The parser needs the repository's pinned TypeScript compiler. Bazel declares it a runfile of
-    this test and names it in `BUN_TIMEOUT_TYPESCRIPT_RUNFILE`, as it does for casecap's own
-    test; outside Bazel `BUN_TIMEOUT_TYPESCRIPT` or the checkout's `node_modules` gives it."""
+    this test and names it in `INVENTORY_TYPESCRIPT_RUNFILE`; outside Bazel
+    `INVENTORY_TYPESCRIPT` or the checkout's `node_modules` gives it."""
 
     REPO = Path(__file__).resolve().parents[2]
 
     def compiler(self):
         """The compiler that the environment or the checkout gives. It is never none: a skip for
         want of it once hid a failure of this test until ci ran it."""
-        runfile = os.environ.get("BUN_TIMEOUT_TYPESCRIPT_RUNFILE")
+        runfile = os.environ.get("INVENTORY_TYPESCRIPT_RUNFILE")
         if runfile is not None:
             found = Path(os.environ.get("TEST_SRCDIR", ""), runfile)
-        elif "BUN_TIMEOUT_TYPESCRIPT" in os.environ:
-            found = Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
+        elif "INVENTORY_TYPESCRIPT" in os.environ:
+            found = Path(os.environ["INVENTORY_TYPESCRIPT"])
         else:
             found = self.REPO / "node_modules/typescript/lib/typescript.js"
         if not found.is_file():
             self.fail(f"{found} is no file, and this test needs the pinned TypeScript compiler: run "
-                      "it under Bazel, run `bun install`, or name one in BUN_TIMEOUT_TYPESCRIPT")
+                      "it under Bazel, run `bun install`, or name one in INVENTORY_TYPESCRIPT")
         return found
 
     def test_the_fixture_is_the_answer_the_parser_writes(self):
         sources = {path: [path, text] for path, text in CONTRACTS_SOURCES.items()}
-        from casecap import bun_timeouts
-        self.assertEqual(bun_timeouts.parse_sources(sources, self.compiler()), CONTRACTS_BUN_ROWS)
+        from inventory import bun_sources
+        self.assertEqual(bun_sources.parse_sources(sources, self.compiler()), CONTRACTS_BUN_ROWS)
 
     def test_a_compiler_that_is_not_there_fails_the_case_and_skips_nothing(self):
-        for environment in ({"TEST_SRCDIR": "/none", "BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "ts.js"},
-                            {"BUN_TIMEOUT_TYPESCRIPT": "/none/ts.js"}, {}):
+        for environment in ({"TEST_SRCDIR": "/none", "INVENTORY_TYPESCRIPT_RUNFILE": "ts.js"},
+                            {"INVENTORY_TYPESCRIPT": "/none/ts.js"}, {}):
             with self.subTest(environment=environment), TemporaryDirectory() as temp, \
                     mock.patch.dict(os.environ, environment, clear=True), \
                     mock.patch.object(BunRowsContractTests, "REPO", Path(temp)):

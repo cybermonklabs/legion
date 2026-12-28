@@ -105,8 +105,6 @@ from pathlib import Path
 
 sys.path.insert(0, "bazel")
 from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
-from casecap.graph import check as check_test_cases  # noqa: E402
-from size_ratchet import check as check_test_sizes, check_deadlines  # noqa: E402
 import slow_tests  # noqa: E402
 
 sys.path.insert(0, "bazel/go")
@@ -179,9 +177,6 @@ with open(scratch / "wrappers.jsonl", "w") as wrappers:
 problems = []
 tracked = set(subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout.splitlines())
 
-# One loader owns every package.json this run reads: it opens, reads and shapes each path once,
-# and every consumer (the Bun lock inputs, the Bun timeout ratchet and its workspace exports and
-# manifest commands) takes what it read. No consumer opens a manifest itself.
 manifests = name_list_manifests()
 workspace_manifest_paths = manifests.workspace_manifests("package.json")
 for path in tracked:
@@ -268,45 +263,11 @@ for path in sorted(manifests.rejected - set(workspace_manifest_paths)):
         problems.append(f"Bun manifests: {reason}, so no check reads it, and the other manifests stand")
 if not problems:
     print("every Bun test target that installs holds the lock inputs")
-# The test case ratchet (the Go case-cap check among it) reads no package.json and runs whatever
-# the root manifest says; the root's one UNKNOWN comes only from the Bun lock input check above.
-# The ratchet runs while its lists are in the tree; the change that deletes them leaves the limits
-# to bazel/slow_tests.py below, so that this checker, replayed as the base's, does not judge a tree
-# without its lists.
-result = None
-if all(Path(path).is_file() for path in ("bazel/test-size-exceptions.tsv", "bazel/test-case-exceptions.tsv")):
-    result = check_test_sizes(
-        graph, scratch, check_cases=check_test_cases,
-        base_rules=Path(sys.argv[3]) if sys.argv[3] else None,
-    )
-    problems.extend(result.errors)
-    for warning in result.warnings:
-        print(f"::warning::{warning}")
-else:
-    print("test size ratchet: its lists are not in this tree, so bazel/slow_tests.py alone judges the limits")
-if result is None or root_manifest[0] is None:
-    # The root manifest is the run's one UNKNOWN, already reported; the Bun timeout ratchet reads
-    # it too, so it cannot run, and it adds no second UNKNOWN of its own.
-    pass
-elif any("--junit" in graph.values(name, "args") for name in tests):
-    from casecap.bun_timeouts import check as check_bun_timeouts
-
-    bun_problems = []
-    # The Bun timeout ratchet reads the same manifests; hand it the ones this run already read, so
-    # no package.json is read a second time.
-    check_bun_timeouts(graph, result.base, result.base_graph, bun_problems,
-                       preloaded=manifests.texts(), rejected=manifests.rejected)
-    if bun_problems:
-        problems.append("Bun timeout ratchet: " + "\n".join(bun_problems))
-else:
-    problems.append("test case ratchet: Bun timeout ratchet UNKNOWN: no Bun test target passes --junit, so it read no Bun timeout")
 base = os.environ.get("LEGION_BASE_SHA", "")
 if os.environ.get("GITHUB_ACTIONS") == "true" and not base:
     problems.append("slow tests: comparison UNKNOWN: LEGION_BASE_SHA is required in GitHub Actions")
 try:
-    if result is not None and result.base_graph is not None:
-        base_graph = result.base_graph
-    elif base:
+    if base:
         base_graph = RuleGraph.load(sys.argv[3]) if sys.argv[3] else slow_tests.base_graph_at(base, scratch)
     else:
         base_graph = None
@@ -326,14 +287,6 @@ if go_name_problems:
     problems.extend(f"Go test name lists: {name_list_field(problem)}" for problem in go_name_problems)
 else:
     print("the Go test name lists hold every rule of bazel/go/go_name_lists.py")
-if result is not None and result.caps is not None:
-    deadline_problems = []
-    status = check_deadlines(graph, result.caps, deadline_problems)
-    if status == 2:
-        problems.extend(deadline_problems)
-        report_errors(problems)
-        sys.exit(status)
-    problems.extend(deadline_problems)
 report_errors(problems)
 PY
 

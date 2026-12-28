@@ -91,6 +91,7 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 ## Documentation
 
 - `docs/testing.md`: the rules a test must follow that the code does not show.
+  [Slow tests](docs/testing/running-tests-with-bazel.md#slow-tests) describes the case-time check and how to move an allowance.
 
 - `docs/site/src/content/docs/legion/concepts.md`: admission, the design gate, the merge and the production check.
 

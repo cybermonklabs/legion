@@ -246,9 +246,7 @@ _mutant_transition = transition(
 _TestInvocationInfo = provider(fields = ["args", "env", "services", "tags"])
 
 _GO_WRAPPER = "bazel/go/wrapper.sh"
-_CASE_CAP_TAG = "go-case-cap"
-_CASE_CAP_ENV_PREFIXES = ("LEGION_CASE_CAP", "LEGION_GO_RIG_CASE_CAP")
-_REFUSED_WRAPPER_OPTIONS = ("--tagged", "--check", "--native")
+_REFUSED_WRAPPER_OPTIONS = ("--tagged", "--check")
 
 def _wrapper_args(label, args):
     """args without a leading --shard; fail on a wrapper option a control cannot keep."""
@@ -313,10 +311,10 @@ def _compare(ctx, test, field, declared, actual):
         fail("%s: %s differs from %s (repeat the test's %s)" % (ctx.label, field, test.label, field))
 
 def _placement_tags(tags):
-    return sorted([tag for tag in tags if tag not in ("manual", "nightly-harness-control", _CASE_CAP_TAG) and not tag.startswith("deadline:")])
+    return sorted([tag for tag in tags if tag not in ("manual", "nightly-harness-control") and not tag.startswith("deadline:")])
 
 def _declared_env(env):
-    return {key: value for key, value in env.items() if key != "GO_TEST_RUN_FROM_BAZEL" and not key.startswith(_CASE_CAP_ENV_PREFIXES)}
+    return {key: value for key, value in env.items() if key != "GO_TEST_RUN_FROM_BAZEL"}
 
 def _control_run_impl(ctx):
     test = _one_target(ctx.attr.test)

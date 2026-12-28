@@ -315,11 +315,6 @@ func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T)
 		"patches/a-module.patch":       "a\n",
 		"bazel/tools/checks.bzl":       "load(\"//bazel/deep:deep.bzl\", \"deep\")\n",
 		"bazel/deep/deep.bzl":          "\n",
-		"bazel/casecap/BUILD.bazel":    "\n",
-		"bazel/casecap/check.go":       "package main\n",
-		"bazel/casecap/check_test.go":  "package main\n",
-		"bazel/casecap/graph.py":       "\n",
-		"bazel/casecap/limits.go":      "package main\n",
 		"bazel/unrelated.bzl":          "\n",
 		"lint/lint.bzl":                "\n",
 		"packages/app/BUILD.bazel":     "\n",
@@ -342,8 +337,7 @@ func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	unread := map[string]bool{"bazel/unrelated.bzl": true, "lint/lint.bzl": true, "packages/app/BUILD.bazel": true, "packages/app/fixtures/x.json": true,
-		"bazel/casecap/check_test.go": true, "bazel/casecap/graph.py": true}
+	unread := map[string]bool{"bazel/unrelated.bzl": true, "lint/lint.bzl": true, "packages/app/BUILD.bazel": true, "packages/app/fixtures/x.json": true}
 	for name, body := range files {
 		write(name, body+"# edited\n")
 		after, err := buildInputs(dir)
@@ -354,31 +348,6 @@ func TestEveryFileThatDecidesHowBazelBuildsGoTestsJoinsTheSettings(t *testing.T)
 			t.Errorf("an edit to %s changed the settings: %t", name, changed)
 		}
 		write(name, body)
-	}
-}
-
-// Bazel builds the checker of each test's cases from the files that every key holds, as it writes them.
-func TestTheFilesOfTheCaseCheckerJoinTheSettings(t *testing.T) {
-	c, dir := capture(t, clockTest), t.TempDir()
-	for queue := []string{"//bazel/casecap:check"}; len(queue) > 0; queue = queue[1:] {
-		pkg, _, _ := strings.Cut(strings.TrimPrefix(queue[0], "//"), ":")
-		files := []string{pkg + "/BUILD.bazel"}
-		queue = slices.Concat(queue, c.labels(queue[0], "embed"), c.labels(queue[0], "deps"))
-		for _, label := range append(c.labels(queue[0], "srcs"), c.labels(queue[0], "embedsrcs")...) {
-			files = append(files, strings.Replace(strings.TrimPrefix(label, "//"), ":", "/", 1))
-		}
-		for _, name := range files {
-			file := filepath.Join(dir, filepath.FromSlash(name))
-			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(file, []byte(name), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if inputs, err := buildInputs(dir); err != nil || !slices.ContainsFunc(inputs, func(s string) bool { return strings.HasPrefix(s, "input "+name+" ") }) {
-				t.Errorf("Bazel builds the case checker from %s, and the settings are %q (%v)", name, inputs, err)
-			}
-		}
 	}
 }
 

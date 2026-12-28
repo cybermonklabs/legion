@@ -46,8 +46,8 @@
 #   wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] <inner> [<argument>...]
 set -eu
 
-usage='usage: wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] [--native <adapter runfile>] <inner> [<argument>...]'
-tagged_tests='' tag='' package='' check='' shard='' shards='' native=${LEGION_GO_CASE_ADAPTER:-}
+usage='usage: wrapper.sh [--tagged <tagged-tests> <tag> <package directory>] [--shard <index> <count>] [--check <check>] <inner> [<argument>...]'
+tagged_tests='' tag='' package='' check='' shard='' shards=''
 while [ "$#" -gt 0 ]; do
   case $1 in
     --tagged)
@@ -61,10 +61,6 @@ while [ "$#" -gt 0 ]; do
     --check)
       [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 2; }
       check=$2
-      shift 2 ;;
-    --native)
-      [ "$#" -ge 2 ] || { echo "$usage" >&2; exit 2; }
-      native=$2
       shift 2 ;;
     *) break ;;
   esac
@@ -150,86 +146,39 @@ elif [ -n "$shards" ]; then
   echo "wrapper.sh: shard $shard of $shards: $(wc -l < "$GO_TEST_SHARD_TESTS") of the $(wc -l < "$GO_TEST_DECLARED_TESTS") tests $inner declares" >&2
 fi
 
-if [ -z "$native" ] && [ -n "${LEGION_DEADLINE_END:-}" ]; then
+if [ -n "${LEGION_DEADLINE_END:-}" ]; then
   left=$((LEGION_DEADLINE_END - $(date +%s) - 1))
   export TEST_TIMEOUT=$((left > 0 ? left : 1))
 fi
 
-case_error() { echo "wrapper.sh: case cap: $*" >&2; exit 2; }
-target=${LEGION_CASE_CAP_TARGET:-}
-caps=${LEGION_CASE_CAPS:-}
-checker=${LEGION_CASE_CAP_CHECK:-}
-runfiles=${LEGION_GO_CASE_RUNFILES:-${TEST_SRCDIR:-}}
-outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-}
-[ -n "$target" ] && [ -n "$caps" ] && [ -n "$checker" ] && [ -n "$runfiles" ] && [ -n "$outputs" ] ||
-  case_error "missing declared inputs or output directory"
-checker=$runfiles/$checker
-[ -x "$checker" ] || case_error "$target: missing checker runfile $checker"
-if [ -n "$native" ]; then
-  native=$runfiles/$native
-  [ -x "$native" ] || case_error "$target: missing native adapter runfile $native"
+export GO_TEST_WRAP=1 GO_TEST_WRAP_TESTV=1
+if [ -z "$check" ] && [ -z "$shard_filter" ]; then
+  exec "$inner" "$@"
 fi
-if [ "$caps" != default ]; then
-  caps=$runfiles/$caps
-  [ -f "$caps" ] || case_error "$target: missing caps runfile $caps"
-fi
-
-# Use the public launcher's PID to distinguish concurrent converter reports. The
-# converter opens the report exclusively and writes its XML before returning.
-record=$outputs/casecap/go-$$.jsonl
-[ ! -e "$record" ] || case_error "$target: stale report $record"
-# Catch TERM rather than ignoring it: the converter gets the default disposition.
+outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-${TEST_TMPDIR:?Bazel sets TEST_TMPDIR for a test}}
+mkdir -p "$outputs"
 trap : TERM
-run_inner() {
-  unset LEGION_CASE_CAPS LEGION_CASE_CAP_TARGET LEGION_CASE_CAP_CHECK \
-    LEGION_GO_CASE_RUNFILES LEGION_GO_CASE_ADAPTER
-  if [ -n "$native" ]; then
-    (
-      unset XML_OUTPUT_FILE
-      export LEGION_GO_CASE_RECORD="$record"
-      exec "$native" "$inner" "$@"
-    )
-  else
-    LEGION_GO_CASE_RECORD=$record GO_TEST_WRAP=1 "$inner" "$@"
-  fi
-}
-
-check_case_records() {
-  "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
-  if [ -n "$shard_filter" ]; then
-    IFS= read -r first_record < "$record"
-    if [ "$first_record" = '{"complete":true}' ]; then
-      echo "wrapper.sh: $target: no tests matched filter $shard_filter" >&2
-      return 1
-    fi
-  fi
-}
-
-if [ -z "$check" ]; then
-  run_inner "$@" || exit "$?"
-  if [ -n "$shard_filter" ]; then
-    check_case_records
-    exit $?
-  fi
-  exec "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
-fi
-
 # POSIX pipelines return the logger's status. Read the test's status first so
 # neither a logging error nor the checker can mask a test failure.
-status_file=${TEST_TMPDIR:-$outputs}/.go-case-status-$$
+status_file=${TEST_TMPDIR:-$outputs}/.go-test-status-$$
 log=$outputs/inner.log
 tee_status=0
 (
+  trap : TERM
   status=0
-  run_inner "$@" || status=$?
+  "$inner" "$@" || status=$?
   printf '%s\n' "$status" > "$status_file"
 ) 2>&1 | (trap '' TERM; exec tee "$log") || tee_status=$?
-read -r status < "$status_file" || case_error "$target: could not read Go converter status"
+read -r status < "$status_file" || { echo "wrapper.sh: could not read Go test status" >&2; exit 2; }
 [ "$status" -eq 0 ] || exit "$status"
 [ "$tee_status" -eq 0 ] || exit "$tee_status"
-check_case_records
-# Required-case checks use this to decide whether XML contains passing cases.
-export GO_TEST_WRAP_TESTV=1
+if [ -n "$shard_filter" ] && ! grep -qE "$(printf '^\026?=== RUN[[:space:]]')" "$log"; then
+  echo "wrapper.sh: ${TEST_TARGET:-$inner}: no tests matched filter $shard_filter" >&2
+  exit 1
+fi
+if [ -z "$check" ]; then
+  exit 0
+fi
 check_status=0
 "$check" "$log" "$@" || check_status=$?
 if [ "$check_status" -ne 0 ]; then

@@ -77,7 +77,6 @@ go_test(
         "-test.skip",
         anchored(_READS_REST_ON),
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/graphstore/graphstore_test.tsv",
     data = [
         "//:go_work",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep

@@ -35,7 +35,6 @@ build the same app twice on every change to it.
 """
 
 load("@rules_go//go:def.bzl", "go_test_binary")
-load("//bazel/go:defs.bzl", "go_case_cap")
 load("//bazel/go:services.bzl", "go_program_inherit")
 load("//bazel/sh:defs.bzl", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
@@ -86,7 +85,6 @@ def dispatch_build_test(
         deadline = None,
         data = [],
         declare = {},
-        case_caps = None,
         args = [],
         services = [],
         tags = [],
@@ -108,7 +106,6 @@ def dispatch_build_test(
         run's own events. Exactly one of tag and test.
       deadline: seconds for service startup and the test run.
       data: files the tests read beyond the inner test's own data.
-      case_caps: the Go case cap fragment for this scenario, if any.
       declare: each variable the tests read a file of the target's from, mapped to the file: a
         label, or a pair of a label of a directory and a path in it. The runner exports each as
         its absolute path in the runfiles.
@@ -170,15 +167,12 @@ def dispatch_build_test(
         if "env_inherit" in kwargs:
             kwargs["env_inherit"] = [variable for variable in kwargs["env_inherit"] or [] if variable not in declared.env]
         runner = "//bazel/tools:with-tools.sh"
-    capped = go_case_cap(name, env, files, case_caps)
-    tags = list(tags) + ["go-case-cap"]
-
     service_runner_test(
         name = name,
         runner = runner,
         args = runner_args,
-        data = capped.data,
-        env = capped.env,
+        data = files,
+        env = env,
         tags = tags,
         deadline = deadline,
         services = services,
