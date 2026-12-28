@@ -1,0 +1,28 @@
+kind	source	repo_path	blob	saved_as
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/regenerate.sh		fa8c47b1d8b3da09fd7a8f416ce2bd99ae5481e5	files/regenerate.sh
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/source.json		461caf0c4bb5e1498e2b108a44d48ab6cf0d8711	files/source.json
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/module_dot_bazel_version.patch		e72185a320ed838089eeebe317383250a728355f	files/module_dot_bazel_version.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/second/parallel-input.patch		4c403203aca8f35156c54ea1d51750010064c8e5	files/second/parallel-input.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/second/main.patch		c9d58ece4eaba955b6611381a0665fa142247ac6	files/second/main.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/second/case-base.patch		7d3d97f5165b49e3c29d37e759a284fba8167a7b	files/second/case-base.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/run-b/generated.patch		d739de9fe7e1327244ceae4634ffb48a70e0abbc	files/run-b/generated.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/run-b/parallel-input.patch		4c403203aca8f35156c54ea1d51750010064c8e5	files/run-b/parallel-input.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/run-b/main.patch		c9d58ece4eaba955b6611381a0665fa142247ac6	files/run-b/main.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/run-b/case-base.patch		7d3d97f5165b49e3c29d37e759a284fba8167a7b	files/run-b/case-base.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/first/parallel-input.patch		4c403203aca8f35156c54ea1d51750010064c8e5	files/first/parallel-input.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/first/main.patch		c9d58ece4eaba955b6611381a0665fa142247ac6	files/first/main.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/first/case-base.patch		7d3d97f5165b49e3c29d37e759a284fba8167a7b	files/first/case-base.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/check/approved.patch		8118d1dd19b6dedc4e0a1ebd467ff285742de199	files/check/approved.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/check/historical-main.patch		c9d58ece4eaba955b6611381a0665fa142247ac6	files/check/historical-main.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/check/main.patch		c9d58ece4eaba955b6611381a0665fa142247ac6	files/check/main.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/check/reapplied.patch		d739de9fe7e1327244ceae4634ffb48a70e0abbc	files/check/reapplied.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/check/reexec.patch		c9d58ece4eaba955b6611381a0665fa142247ac6	files/check/reexec.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/run-a/generated.patch		d739de9fe7e1327244ceae4634ffb48a70e0abbc	files/run-a/generated.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/run-a/parallel-input.patch		4c403203aca8f35156c54ea1d51750010064c8e5	files/run-a/parallel-input.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/run-a/main.patch		c9d58ece4eaba955b6611381a0665fa142247ac6	files/run-a/main.patch
+authored text file	/work/.tmp/parallel-clock.HqVWQ9UD/run-a/case-base.patch		7d3d97f5165b49e3c29d37e759a284fba8167a7b	files/run-a/case-base.patch
+uncovered rules_go file in nested checkout (index,work)	/work/.tmp/parallel-clock.HqVWQ9UD/check/rules_go:MODULE.bazel	MODULE.bazel	9847863b7cb46c7f9995520ace539133b62004ff	rules_go-uncovered/9847863b7cb4/MODULE.bazel
+uncovered rules_go file (same blob as above)	/work/.tmp/parallel-clock.HqVWQ9UD/first/rules_go:MODULE.bazel	MODULE.bazel	9847863b7cb46c7f9995520ace539133b62004ff	rules_go-uncovered/9847863b7cb4/MODULE.bazel
+uncovered rules_go file (same blob as above)	/work/.tmp/parallel-clock.HqVWQ9UD/run-a/rules_go:MODULE.bazel	MODULE.bazel	9847863b7cb46c7f9995520ace539133b62004ff	rules_go-uncovered/9847863b7cb4/MODULE.bazel
+uncovered rules_go file (same blob as above)	/work/.tmp/parallel-clock.HqVWQ9UD/run-b/rules_go:MODULE.bazel	MODULE.bazel	9847863b7cb46c7f9995520ace539133b62004ff	rules_go-uncovered/9847863b7cb4/MODULE.bazel
+uncovered rules_go file (same blob as above)	/work/.tmp/parallel-clock.HqVWQ9UD/second/rules_go:MODULE.bazel	MODULE.bazel	9847863b7cb46c7f9995520ace539133b62004ff	rules_go-uncovered/9847863b7cb4/MODULE.bazel
