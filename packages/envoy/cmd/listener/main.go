@@ -795,6 +795,7 @@ func listenerStreamOptions(cfg config.Service) []bus.ConnectOption {
 		bus.WithStreamMessageTTL(cfg.NotificationsAllowMsgTTL),
 		bus.WithInterestRetention(cfg.InterestRetention),
 		bus.WithKeptBuckets(bus.ListenerBuckets()...),
+		bus.WithKeptSearchesInTurn(),
 		bus.WithCopiedBucketNoGrantBackoff(listenerCopiedBucketNoGrantBackoff),
 		bus.WithSilentCutDetection(),
 		bus.WithConsumerNames(cfg.ConsumerNames),

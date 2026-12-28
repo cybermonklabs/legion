@@ -628,3 +628,102 @@ func TestOneStaleNewestMessageEndsNoSearch(t *testing.T) {
 		})
 	}
 }
+
+func TestSearchesOfTheKeptMessagesTakeTurnsOnlyWhereTheClientSaysSo(t *testing.T) {
+	t.Parallel()
+	for _, inTurn := range []bool{true, false} {
+		t.Run(fmt.Sprintf("in turn %t", inTurn), func(t *testing.T) {
+			t.Parallel()
+			relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+bus.Stream)
+			options := []bus.ConnectOption{bus.WithClock(clocktest.New(time.Now())), bus.WithKeepInterval(time.Hour), bus.WithStreamSubjectsRefresh(time.Hour)}
+			if inTurn {
+				options = append(options, bus.WithKeptSearchesInTurn())
+			}
+			client, err := bus.ConnectOwningStream([]string{relay.URL()}, options...)
+			if err != nil {
+				t.Fatalf("connect through the relay: %v", err)
+			}
+			t.Cleanup(client.Close)
+			kept := keepBody(t, client, bus.KeptRoleSubject(nextKeptRole), `{"kept":true}`)
+			search := func(ctx context.Context) error {
+				stored, err := client.NextStoredMessage(ctx, bus.KeptTopicPrefix+">", 1)
+				if err == nil && stored.Sequence != kept {
+					return fmt.Errorf("the search found the message at %d, want the one at %d", stored.Sequence, kept)
+				}
+				return err
+			}
+			ctx := testwait.Context(t)
+			held := make(chan struct{})
+			answer := sync.OnceFunc(func() { close(held) })
+			defer answer()
+			relay.HoldNext(held)
+			first := make(chan error, 1)
+			go func() { first <- search(ctx) }()
+			testwait.Until(t, "the first search to reach the relay", func() (int, bool) {
+				sent := relay.Sent()
+				return sent, sent == 1
+			})
+
+			if inTurn {
+				waits, cancel := context.WithTimeout(ctx, time.Second)
+				defer cancel()
+				if err := search(waits); !errors.Is(err, context.DeadlineExceeded) || relay.Sent() != 1 {
+					t.Errorf("with the first search unanswered the second one ended with %v and %d were sent, want it to wait until its context ended, unsent", err, relay.Sent())
+				}
+			} else if err := search(ctx); err != nil || relay.Sent() != 2 {
+				t.Errorf("with the first search unanswered the second one ended with %v and %d were sent, want it answered beside the first", err, relay.Sent())
+			}
+
+			answer()
+			if err := testwait.Receive(t, "the first search to end once it is answered", first); err != nil {
+				t.Fatalf("the first search: %v", err)
+			}
+			if err := search(ctx); err != nil {
+				t.Errorf("the search after both: %v", err)
+			}
+		})
+	}
+}
+
+func TestTheWaitForATurnCountsInNoSearchsOwnLimit(t *testing.T) {
+	t.Parallel()
+	const limit = 3 * time.Second
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+bus.Stream)
+	client, err := bus.ConnectOwningStream([]string{relay.URL()}, bus.WithClock(clocktest.New(time.Now())), bus.WithKeepInterval(time.Hour),
+		bus.WithStreamSubjectsRefresh(time.Hour), bus.WithRequestWait(limit), bus.WithKeptSearchesInTurn())
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	keepBody(t, client, bus.KeptRoleSubject(nextKeptRole), `{"kept":true}`)
+	search := func(ctx context.Context) error {
+		_, err := client.NextStoredMessage(ctx, bus.KeptTopicPrefix+">", 1)
+		return err
+	}
+	ctx := testwait.Context(t)
+	held := make(chan struct{})
+	answer := sync.OnceFunc(func() { close(held) })
+	defer answer()
+	relay.HoldNext(held)
+	first, waiting := make(chan error, 1), make(chan error, 1)
+	go func() { first <- search(ctx) }()
+	testwait.Until(t, "the first search to reach the relay", func() (int, bool) {
+		sent := relay.Sent()
+		return sent, sent == 1
+	})
+
+	go func() { waiting <- search(context.WithoutCancel(ctx)) }()
+	pastTheLimit, cancel := context.WithTimeout(ctx, limit+time.Second)
+	defer cancel()
+	if err := search(pastTheLimit); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("with the first search unanswered a later one ended with %v, want it to wait until its context ended", err)
+	}
+	answer()
+
+	if err := testwait.Receive(t, "the first search to end once it is answered", first); err != nil {
+		t.Fatalf("the first search: %v", err)
+	}
+	if err := testwait.Receive(t, "the search with no deadline to end", waiting); err != nil {
+		t.Errorf("a search with no deadline ended with %v after it waited past its limit of %s for its turn, want it answered: the limit begins with the turn", err, limit)
+	}
+}

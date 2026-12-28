@@ -24,9 +24,14 @@ const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
 
 const storedMessageWait = 10 * time.Second
 
-const (
-	leaderReadTry = time.Second
-	searchReadTry = 5 * time.Second
+type readTry struct {
+	again time.Duration
+	turn  chan struct{}
+}
+
+var (
+	leaderReadTry = readTry{again: time.Second}
+	searchReadTry = readTry{again: 5 * time.Second}
 )
 
 type StoredMessage struct {
@@ -76,11 +81,15 @@ func WithStoredReadOwner(ctx context.Context, kind StoredReadOwnerKind, id strin
 // message lies from seq. A read of the kept lanes whose message can lie far goes through
 // NextKeptMessage.
 func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
+	try := searchReadTry
+	if subject == KeptTopicPrefix+">" {
+		try.turn = c.keptSearch
+	}
 	return c.storedPastMiss(ctx, storedRead{subject: subject, read: "next", from: seq}, func() (StoredMessage, error) {
 		return c.storedMessage(ctx, struct {
 			Seq     uint64 `json:"seq"`
 			NextFor string `json:"next_by_subj"`
-		}{Seq: seq, NextFor: subject}, searchReadTry)
+		}{Seq: seq, NextFor: subject}, try)
 	}, func(end storedEnd) bool { return end.seq != 0 && end.seq >= seq })
 }
 
@@ -522,7 +531,7 @@ func (c *Client) ReadKeptRoleCursorAt(ctx context.Context, role, subject string)
 	return read, nil
 }
 
-func (c *Client) storedMessage(ctx context.Context, request any, again time.Duration) (StoredMessage, error) {
+func (c *Client) storedMessage(ctx context.Context, request any, try readTry) (StoredMessage, error) {
 	type fullMessage struct {
 		Subject  string    `json:"subject"`
 		Sequence uint64    `json:"seq"`
@@ -530,7 +539,7 @@ func (c *Client) storedMessage(ctx context.Context, request any, again time.Dura
 		Data     []byte    `json:"data"`
 		Time     time.Time `json:"time"`
 	}
-	message, err := requestStoredMessage[fullMessage](ctx, c, request, again)
+	message, err := requestStoredMessage[fullMessage](ctx, c, request, try)
 	if err != nil {
 		return StoredMessage{}, err
 	}
@@ -555,12 +564,12 @@ func (c *Client) storedMessage(ctx context.Context, request any, again time.Dura
 	return stored, nil
 }
 
-func requestStoredMessage[T any](ctx context.Context, c *Client, request any, again time.Duration) (*T, error) {
+func requestStoredMessage[T any](ctx context.Context, c *Client, request any, try readTry) (*T, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	reply, err := c.requestRead(ctx, storedMessageAPI, body, again)
+	reply, err := c.requestRead(ctx, storedMessageAPI, body, try)
 	if err != nil {
 		return nil, err
 	}
@@ -580,8 +589,8 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any, ag
 	return response.Message, nil
 }
 
-func (c *Client) requestRead(ctx context.Context, subject string, data []byte, again time.Duration) (*nats.Msg, error) {
-	return c.request(ctx, &nats.Msg{Subject: subject, Data: data}, false, again)
+func (c *Client) requestRead(ctx context.Context, subject string, data []byte, try readTry) (*nats.Msg, error) {
+	return c.request(ctx, &nats.Msg{Subject: subject, Data: data}, false, try)
 }
 
 func (c *Client) requestConfirmed(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
@@ -589,29 +598,45 @@ func (c *Client) requestConfirmed(ctx context.Context, subject string, data []by
 }
 
 func (c *Client) requestConfirmedMsg(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	return c.request(ctx, msg, false, 0)
+	return c.request(ctx, msg, false, readTry{})
 }
 
 func (c *Client) requestGated(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	return c.request(ctx, msg, true, 0)
+	return c.request(ctx, msg, true, readTry{})
 }
 
-func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again time.Duration) (*nats.Msg, error) {
-	if _, ok := ctx.Deadline(); !ok {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
-		defer cancel()
-	}
+func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, try readTry) (*nats.Msg, error) {
+	limited, cancel := c.withinConfirmedWait(ctx)
+	defer func() { cancel() }()
 	for {
-		watch, err := c.watchForSend(ctx)
+		watch, err := c.watchForSend(limited)
 		if err != nil {
 			return nil, err
 		}
-		reply, err := c.requestConfirmedOn(ctx, watch, msg, gated, again)
-		if !sentNothingWhileDown(ctx, err) {
-			return reply, namedHeldOn(ctx, c.lockHeld(ctx), watch.conn, err)
+		if try.turn != nil {
+			select {
+			case try.turn <- struct{}{}:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			cancel()
+			limited, cancel = c.withinConfirmedWait(ctx)
+		}
+		reply, err := c.requestConfirmedOn(limited, watch, msg, gated, try.again)
+		if try.turn != nil {
+			<-try.turn
+		}
+		if !sentNothingWhileDown(limited, err) {
+			return reply, namedHeldOn(limited, c.lockHeld(limited), watch.conn, err)
 		}
 	}
+}
+
+func (c *Client) withinConfirmedWait(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, c.confirmedWait())
 }
 
 func (c *Client) watchForSend(ctx context.Context) (connWatch, error) {

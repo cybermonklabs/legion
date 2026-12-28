@@ -1993,6 +1993,22 @@ message it ended at, past which the drain looks for a later copy while the strea
 Drains read that walk with no lock, so nothing changes it once the sweep has stored it. A sweep that
 read nothing, or whose walk failed, leaves the walk before it in place.
 
+Until a sweep's walk stands, after the listener's start and after each change of the stream's leader,
+each drain searches for itself: one for every claimed or returning role that has copies left and more
+than one message on its lane, beside the sweep's own walk. So the listener sends one of these searches
+at a time (`bus.WithKeptSearchesInTurn`), and a publish waits behind one of them, not behind several. A
+drain waits for the search that is out, then for those that asked before it, and never for the whole of
+a walk. The turn covers one request and its answer. It is not held while a search waits for its
+connection. A wait for the turn ends with the caller's context, and a search whose caller sets no
+deadline, as the sweep's, gets the client's ten seconds from the moment it has its turn. It has a price:
+with n drains searching, each of them and the sweep's walk take up to n + 1 times as long, so the walk
+that ends their searches stands later. A search that no server answers holds the others back until its
+own limit ends.
+
+Dispatch's outbox searches with no turns. The handovers behind one batch's keeps run side by side within
+the same two seconds, and the read of the next expiry notice has two seconds of its own (`probeTimeout`),
+so a wait for each other would use that time up.
+
 A walk is what one leader read on its own disk, and another can hold whole a message that was damaged
 there (`bus.StreamLeader`). So after a drain has read a copy that the walk names, and before it takes
 that copy, it asks who leads the stream, with one `STREAM.INFO` that names no subject. Where another
