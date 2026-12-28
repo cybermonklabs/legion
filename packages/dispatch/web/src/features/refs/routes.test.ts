@@ -979,6 +979,44 @@ test("a comment on a file of an agent's conversation is addressed under the conv
   expect(parseDispatchReference("dispatch://agent/s1/comments/cccccccc")).toBeUndefined();
 });
 
+test("a direct message is addressed under what its thread was sent to: a session's live view or the role's agents", () => {
+  const id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+  const toSession = {
+    item: { id, kind: "message" as const },
+    kind: "agent-item" as const,
+    session: "s1",
+  };
+  const sessionReference = `dispatch://agent/s1/message/${id}`;
+  expect(parseDispatchReference(sessionReference)).toEqual(toSession);
+  expect(buildDispatchReference(toSession)).toBe(sessionReference);
+  expect(buildReferencePath(toSession)).toBe("/agents/s1/live");
+  expect(referenceTargetKind(toSession)).toBe("message");
+  const sessionPart = { ...toSession, block: { id: "b1" } };
+  expect(parseDispatchReference(`${sessionReference}#b-b1`)).toEqual(sessionPart);
+  expect(buildDispatchReference(sessionPart)).toBe(`${sessionReference}#b-b1`);
+
+  const toRole = {
+    item: { id, kind: "message" as const },
+    kind: "role-item" as const,
+    role: "reviewer",
+  };
+  const roleReference = `dispatch://role/reviewer/message/${id}`;
+  expect(parseDispatchReference(roleReference)).toEqual(toRole);
+  expect(buildDispatchReference(toRole)).toBe(roleReference);
+  expect(buildReferencePath(toRole)).toBe("/agents?role=reviewer");
+  expect(referenceTargetKind(toRole)).toBe("message");
+  expect(shortForm(toRole)).toBe("role/reviewer message");
+  const rolePart = { ...toRole, block: { id: "b1" } };
+  expect(parseDispatchReference(`${roleReference}#b-b1`)).toEqual(rolePart);
+  expect(buildDispatchReference(rolePart)).toBe(`${roleReference}#b-b1`);
+  expect(parseDispatchReference("dispatch://role/Reviewer/message/dddddddd")).toBeUndefined();
+  expect(parseDispatchReference("dispatch://role/reviewer/ask/dddddddd")).toBeUndefined();
+  expect(parseDispatchReference("dispatch://role/reviewer")).toEqual({
+    kind: "role",
+    role: "reviewer",
+  });
+});
+
 test("an agent, a role and a person are the three parties a reference names", () => {
   const agent = { kind: "agent-session" as const, session: "ses-1" };
   expect(parseDispatchReference("dispatch://agent/ses-1")).toEqual(agent);

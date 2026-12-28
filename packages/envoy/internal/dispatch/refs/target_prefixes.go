@@ -31,11 +31,11 @@ func ResolvePrefixes(ctx context.Context, q store.Queryer, who *model.Actor, vie
 		scope := id.Scope
 		item := CanStartUUID(id.Prefix) && scope.Version == 0
 		switch {
-		case id.Kind == "ask" && item && scope.owners() <= 1:
+		case id.Kind == "ask" && item && scope.owners() <= 1 && scope.Role == "":
 			asks = append(asks, id)
-		case id.Kind == "comment" && item && scope.owners() <= 1:
+		case id.Kind == "comment" && item && scope.owners() <= 1 && scope.Role == "":
 			comments = append(comments, id)
-		case id.Kind == "message" && item && scope.IssueKey != "" && scope.Document == "":
+		case id.Kind == "message" && item && scope.owners() == 1 && scope.Document == "":
 			messages = append(messages, id)
 		case id.Kind == "artifact" && item && scope.Document == "":
 			documents = append(documents, id)
@@ -123,7 +123,7 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		if err := rows.Scan(append([]any{&ordinal, &id, &issueKey, &project, &slug, &session, &body}, marks.targets()...)...); err != nil {
 			return fmt.Errorf("scan the %ss that %d short ids name: %w", kind, len(ids), err)
 		}
-		candidate, err := itemCandidate(kind, id, issueKey, project, slug, session, body, origins, marks)
+		candidate, err := itemCandidate(kind, id, issueKey, project, slug, session, "", body, origins, marks)
 		if err != nil {
 			return err
 		}
@@ -138,17 +138,27 @@ func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.A
 		return nil
 	}
 	lows, highs, issues := shortIDRanges(ids)
-	args := queryArgs{values: []any{lows, highs, issues}}
-	rows, err := q.Query(ctx, `select p.n, m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body,
+	targets := make([]string, len(ids))
+	for index, id := range ids {
+		switch {
+		case id.Scope.Session != "":
+			targets[index] = "session:" + id.Scope.Session
+		case id.Scope.Role != "":
+			targets[index] = "role:" + id.Scope.Role
+		}
+	}
+	args := queryArgs{values: []any{lows, highs, issues, targets}}
+	rows, err := q.Query(ctx, `select p.n, m.id::text, m.issue_key, m.target, coalesce(i.project_key, ''), m.body,
 		       m.edited_at, m.deleted_at, m.deleted_by
-		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
+		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality as p (low, high, issue_key, target, n)
 		cross join lateral (
-			select m.id, m.issue_key, m.body, `+ItemMessage.postMarkColumns("m")+`
+			select m.id, m.issue_key, m.target, m.body, `+ItemMessage.postMarkColumns("m")+`
 			from messages m
-			where m.id >= p.low::uuid and m.id <= p.high::uuid and m.issue_key = p.issue_key`+
+			where m.id >= p.low::uuid and m.id <= p.high::uuid
+			  and (m.issue_key = p.issue_key or p.issue_key = '' and m.issue_key is null and m.target = p.target)`+
 		args.andVisible(who, "message", `m.id::text`)+args.andReads(reads, func(bound string) string { return access.MessageClause("m", bound) })+`
 			order by m.id limit `+prefixLimit+`
-		) m (id, issue_key, body, edited_at, deleted_at, deleted_by)
+		) m (id, issue_key, target, body, edited_at, deleted_at, deleted_by)
 		left join issues i on i.key = m.issue_key
 		order by p.n, m.id`, args.values...)
 	if err != nil {
@@ -158,12 +168,13 @@ func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.A
 	for rows.Next() {
 		var ordinal int64
 		var id, project, body string
-		var issueKey *string
+		var issueKey, target *string
 		var marks postMarks
-		if err := rows.Scan(append([]any{&ordinal, &id, &issueKey, &project, &body}, marks.targets()...)...); err != nil {
+		if err := rows.Scan(append([]any{&ordinal, &id, &issueKey, &target, &project, &body}, marks.targets()...)...); err != nil {
 			return fmt.Errorf("scan the messages that %d short ids name: %w", len(ids), err)
 		}
-		candidate, err := itemCandidate("message", id, issueKey, project, "", "", body, origins, marks)
+		session, role := DirectOwner(issueKey, target)
+		candidate, err := itemCandidate("message", id, issueKey, project, "", session, role, body, origins, marks)
 		if err != nil {
 			return err
 		}

@@ -59,26 +59,33 @@ export function dispatchChildRef(ownerRef: string, kind: ItemKind, id: string): 
   return `${ownerRef}/${kind}/${id}`;
 }
 
-export interface AgentItemRef {
-  readonly session: string;
-  readonly kind: "ask" | "comment";
-  readonly id: string;
-}
+export type AgentItemRef =
+  | { readonly session: string; readonly kind: "ask" | "comment" | "message"; readonly id: string }
+  | { readonly role: string; readonly kind: "message"; readonly id: string };
 
 const agentItemReferencePattern = new RegExp(
-  `^dispatch://agent/(${SESSION_ID_PATTERN})/(ask|comment)/([^/#]+)$`,
+  `^dispatch://agent/(${SESSION_ID_PATTERN})/(ask|comment|message)/([^/#]+)$`,
   "u"
 );
+const roleMessageReferencePattern = /^dispatch:\/\/role\/([a-z0-9-]+)\/message\/([^/#]+)$/u;
 
 export function parseAgentItemRef(ref: string): AgentItemRef | null {
+  const [, role, roleMessage] = ref.match(roleMessageReferencePattern) ?? [];
+  if (role !== undefined && roleMessage !== undefined) {
+    return { role, kind: "message", id: roleMessage };
+  }
   const [, session, kind, id] = ref.match(agentItemReferencePattern) ?? [];
-  return session === undefined || (kind !== "ask" && kind !== "comment") || id === undefined
+  return session === undefined ||
+    (kind !== "ask" && kind !== "comment" && kind !== "message") ||
+    id === undefined
     ? null
     : { session, kind, id };
 }
 
 export function dispatchAgentItemRef(item: AgentItemRef): string {
-  return `dispatch://agent/${item.session}/${item.kind}/${item.id}`;
+  return "role" in item
+    ? `dispatch://role/${item.role}/message/${item.id}`
+    : `dispatch://agent/${item.session}/${item.kind}/${item.id}`;
 }
 
 export type Owner =

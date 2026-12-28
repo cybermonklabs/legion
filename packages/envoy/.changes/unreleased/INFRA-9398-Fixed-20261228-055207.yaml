@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A direct message, a message on no issue, has a Dispatch address under what its thread was sent
+  to: `dispatch://agent/<session id>/message/<message id>` for one sent to a session, and
+  `dispatch://role/<token>/message/<message id>` for one sent to a role, with its blocks at
+  `#b-<block id>`. A reply takes its root's address. The reference graph, the session answers and a
+  reply's block now give that address, and a short id under the session or the role names the one
+  direct message of that thread target that carries it. `GET /api/v1/references` now reads a
+  direct message or its block, whatever owner the reference spells, only as
+  `GET /api/v1/messages/{id}` reads the thread: to a caller acting for a person, or naming a session
+  in the conversation in `?session=`. Before, it answered a direct message's node with status 200
+  to a caller outside the conversation, through any issue key.
+time: 2026-12-28T05:52:07Z
+custom:
+    Issue: INFRA-9398

@@ -3,7 +3,9 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -179,5 +181,78 @@ func TestAReferenceResolvesAShortIDWithinTheConversationItNames(t *testing.T) {
 	}
 	if status, id := read(conversationSession); status != http.StatusNotFound {
 		t.Errorf("the short id %s under %s answered %d with node %q, want 404", ask[:8], conversationSession, status, id)
+	}
+}
+
+// TestTheReferencesRouteReadsADirectMessageOnlyAsItsConversationReads: GET /api/v1/references
+// answers a direct message, and a block of one, whatever owner its reference spells, only to a
+// caller GET /api/v1/messages/{id} admits - one acting for a person, or one naming a session in the
+// conversation - and refuses every other caller with none of the message's node or text.
+func TestTheReferencesRouteReadsADirectMessageOnlyAsItsConversationReads(t *testing.T) {
+	t.Parallel()
+	handler, database, direct, _, _ := directConversationFrom(t, "alice")
+	const roleDirect = "00000000-0000-4000-8000-000000000543"
+	seedExec(t, database, "a direct message to a role", `
+		insert into messages (id, issue_key, author, body, target)
+		values ($1::uuid, null, '{"kind":"user","id":"alice"}'::jsonb, 'Who reviews the dashboard?', 'role:reviewer')
+	`, roleDirect)
+	scopeless := personalTokenOwnedBy(t, database, "carol")
+	type refusal struct {
+		caller   string
+		response func(path string) *httptest.ResponseRecorder
+		status   int
+		code     string
+	}
+	refusals := []refusal{
+		{"a person token without the person scope, its person not in the conversation", func(path string) *httptest.ResponseRecorder {
+			return agentRequest(t, handler, http.MethodGet, path, nil, scopeless)
+		}, http.StatusBadRequest, "SESSION_REQUIRED"},
+		{"a session outside the conversation", func(path string) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, http.MethodGet, path+"&session=s2", nil)
+		}, http.StatusForbidden, "THREAD_FORBIDDEN"},
+		{"a session the message to the role did not reach", func(path string) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, http.MethodGet, path+"&session=s-reviewer", nil)
+		}, http.StatusForbidden, "THREAD_FORBIDDEN"},
+	}
+	for _, id := range []string{direct.ID, roleDirect} {
+		for _, reference := range []string{"dispatch://TEST-1/message/" + id, "dispatch://TEST-1/message/" + id + "#b-b1"} {
+			path := "/api/v1/references?to=" + url.QueryEscape(reference)
+			for _, refused := range refusals {
+				response := refused.response(path)
+				if response.Code != refused.status || !strings.Contains(response.Body.String(), `"code":"`+refused.code+`"`) ||
+					strings.Contains(response.Body.String(), "dashboard") || strings.Contains(response.Body.String(), `"node"`) {
+					t.Errorf("%s reading %s: status=%d body=%s, want %d %s with none of the message's node or text",
+						refused.caller, reference, response.Code, response.Body.String(), refused.status, refused.code)
+				}
+			}
+		}
+	}
+
+	address := "dispatch://agent/s1/message/" + direct.ID
+	for _, read := range []struct {
+		caller   string
+		response func(path string) *httptest.ResponseRecorder
+	}{
+		{"its session", func(path string) *httptest.ResponseRecorder {
+			return bearerRequest(t, handler, http.MethodGet, path+"&session=s1", nil)
+		}},
+		{"a person", func(path string) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodGet, path, nil, "bob")
+		}},
+	} {
+		for _, reference := range []string{address, address + "#b-b1"} {
+			response := read.response("/api/v1/references?view=node&to=" + url.QueryEscape(reference))
+			if response.Code != http.StatusOK {
+				t.Errorf("%s reading %s: status=%d body=%s, want 200", read.caller, reference, response.Code, response.Body.String())
+				continue
+			}
+			if node := decodeBody[graphReferencesRead](t, response).Node; node.Ref != reference {
+				t.Errorf("%s reading %s: node %+v, want it addressed as %s", read.caller, reference, node.GraphNode, reference)
+			}
+		}
+	}
+	role := dispatchRequest(t, handler, http.MethodGet, "/api/v1/references?view=node&to="+url.QueryEscape("dispatch://role/reviewer/message/"+roleDirect), nil, "bob")
+	if role.Code != http.StatusOK || decodeBody[graphReferencesRead](t, role).Node.Ref != "dispatch://role/reviewer/message/"+roleDirect {
+		t.Errorf("a person reading the message to the role: status=%d body=%s, want 200 addressed under the role", role.Code, role.Body.String())
 	}
 }

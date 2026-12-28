@@ -199,12 +199,13 @@ func CurrentItemBlock(ctx context.Context, q store.Queryer, who model.Actor, kin
 
 // ItemBlockRef is the reference of block blockID of comment, message or ask itemID, the one
 // ReplyBlocks reads for a reply naming it: the item addressed by itemRef's rule, under its issue
-// (issueKey), under the project document that owns it (project, slug), or, for an ask on a file an
-// agent's conversation holds, under that conversation (session). A direct message has no address,
-// and so its blocks have no reference. A write that names a block before its reply row exists,
-// which that read has nothing to join, builds the reference with it.
-func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, session, itemID, blockID string) string {
-	return BlockRef(itemRef(string(kind), issueKey, project, slug, session, itemID), blockID)
+// (issueKey), under the project document that owns it (project, slug), for an ask or a comment on a
+// file an agent's conversation holds or a direct message sent to a conversation, under that
+// conversation (session), or, for a direct message sent to a role, under the role (role). A write
+// that names a block before its reply row exists, which that read has nothing to join, builds the
+// reference with it.
+func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, session, role, itemID, blockID string) string {
+	return BlockRef(itemRef(string(kind), issueKey, project, slug, session, role, itemID), blockID)
 }
 
 // ReplyBlocks reads the block each of the replies replyIDs names in replies_to_block, keyed by
@@ -214,8 +215,8 @@ func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, session, itemI
 // (repliesFrom): a comment's and an ask's replies are comments, a message's are messages. A
 // block belongs to an item in its reply's own thread, so its reference is addressed under the
 // reply's owner (as itemBlockParent addresses the reply's parent); a message is owned by its
-// issue alone, so a message reply needs neither project nor slug, and a direct message's block
-// has no reference. Text is the block's stored excerpt, which a removal keeps, so a removed
+// issue, or by what its thread was sent to (DirectOwner), so a message reply needs neither project
+// nor slug. Text is the block's stored excerpt, which a removal keeps, so a removed
 // block reads the last text it held. A block of a comment or a message carries the post's
 // EditedAt, read from the item row the block belongs to, so a read of the reply alone says its
 // parent was edited. A block of a post its author deleted reads removed with no text, since the
@@ -268,13 +269,13 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 	}
 	kind = tables.kind
 	replies, _ := repliesFrom(kind).tables()
-	owner, joins := `coalesce(a.project_key, ''), coalesce(a.slug, ''), coalesce(a.session_id, '')`, `
+	owner, joins := `coalesce(a.project_key, ''), coalesce(a.slug, ''), coalesce(a.session_id, ''), null::text`, `
 			left join lateral (
 				select a.project_key, a.slug, a.session_id from artifacts a
 				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
 			) a on true`
 	if repliesFrom(kind) == ItemMessage {
-		owner, joins = `'', '', ''`, ``
+		owner, joins = `'', '', '', r.target`, ``
 	}
 	statusBody := "null::text"
 	if kind == ItemComment {
@@ -294,12 +295,16 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 // ScanReplyBlock reads one row of ReplyBlocksStatement(kind): the reply's id and the block it names.
 func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) bool) (string, *model.ReplyBlock, error) {
 	var replyID, itemID, project, slug, session string
-	var issueKey, quote, generatedBody *string
+	var issueKey, target, quote, generatedBody *string
 	var occurrence *int
 	var marks postMarks
 	block := model.ReplyBlock{}
-	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &session, &quote, &occurrence, &generatedBody}, marks.targets()...)...); err != nil {
+	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &session, &target, &quote, &occurrence, &generatedBody}, marks.targets()...)...); err != nil {
 		return "", nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
+	}
+	direct, role := DirectOwner(issueKey, target)
+	if direct != "" {
+		session = direct
 	}
 	var err error
 	if block.DeletedAt, block.DeletedBy, err = marks.deleted(); err != nil {
@@ -314,6 +319,6 @@ func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) b
 		block.Quote, block.Occurrence = quote, occurrence
 	}
 	block.EditedAt = marks.editedAt
-	block.Ref = BlockRef(itemRef(string(kind), issueKey, project, slug, session, itemID), block.BlockID)
+	block.Ref = BlockRef(itemRef(string(kind), issueKey, project, slug, session, role, itemID), block.BlockID)
 	return replyID, &block, nil
 }

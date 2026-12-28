@@ -99,10 +99,14 @@ func (s *server) readReferences(
 		target, _ := refs.TargetOf(ref)
 		query.Kind, query.ID = target.Kind, target.ID
 	}
+	nodeCtx, ok := s.directMessageReadable(w, r, ref)
+	if !ok {
+		return graphReferencesRead{}, false
+	}
 	var node model.GraphNode
 	if ref.Kind == "block" && query.Kind != graphstore.KindLensBlock {
 		if ref.Item != "" {
-			node, err = s.itemBlockReferenceNode(r.Context(), who, query, ref)
+			node, err = s.itemBlockReferenceNode(nodeCtx, who, query, ref)
 		} else {
 			node, err = s.blockReferenceNode(r.Context(), who, query, ref)
 		}
@@ -141,7 +145,6 @@ func (s *server) readReferences(
 			}
 			query.ID = node.ID
 		} else {
-			nodeCtx := r.Context()
 			if query.Direction == "in" {
 				nodeCtx = refs.WithResultNodes(nodeCtx)
 			}
@@ -940,6 +943,25 @@ func parseRequestRef(raw string, origins text.Origins) (text.Ref, error) {
 		return text.Ref{}, errorf(apicode.InvalidReference, "%q names a %s, which the reference graph holds no node for", raw, ref.Kind)
 	}
 	return ref, nil
+}
+
+func (s *server) directMessageReadable(w http.ResponseWriter, r *http.Request, ref text.Ref) (context.Context, bool) {
+	if ref.Kind != "message" && ref.Item != "message" {
+		return r.Context(), true
+	}
+	var direct bool
+	err := s.deps.Store.Pool.QueryRow(r.Context(), `select issue_key is null from messages where id::text = $1`, ref.ID).Scan(&direct)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !direct {
+		return r.Context(), true
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return nil, false
+	}
+	if _, ok := s.readableThreadAs(w, r, ref.ID, strings.TrimSpace(requestSessionSent(r))); !ok {
+		return nil, false
+	}
+	return refs.WithDirectMessageBlocks(r.Context()), true
 }
 
 func parseReferencesQuery(values url.Values, origins text.Origins) (refs.Query, text.Ref, []string, error) {

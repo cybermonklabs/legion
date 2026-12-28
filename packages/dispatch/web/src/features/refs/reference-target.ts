@@ -554,9 +554,11 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
     case "agent-item":
       if (route.item.kind === "ask") {
         void queryClient.prefetchQuery(askReferenceQuery(route.item.id));
-      } else {
+      } else if (route.item.kind === "comment") {
         void queryClient.prefetchQuery(commentReferenceQuery(route.item.id));
       }
+      return;
+    case "role-item":
       return;
     case "artifact": {
       const query = issueSummaryQuery(route.key);

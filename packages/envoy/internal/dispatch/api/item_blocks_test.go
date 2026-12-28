@@ -1001,12 +1001,9 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 	}
 
 	directBlocks := "/api/v1/messages/" + direct.ID + "/blocks"
-	const directLayout = "b1:paragraph:0-23:0:Where is the dashboard?:"
-	human, raw := read("a human reading a direct message", directBlocks, true)
+	directLayout := "b1:paragraph:0-23:0:Where is the dashboard?:dispatch://agent/s1/message/" + direct.ID + "#b-b1"
+	human, _ := read("a human reading a direct message", directBlocks, true)
 	requireRead("a human reading a direct message", human, "message", direct.ID, nil, true, directLayout)
-	if strings.Contains(raw, `"ref"`) {
-		t.Fatalf("a direct message: %s, want no reference anywhere", raw)
-	}
 	inIt, _ := read("its session", directBlocks+"?session=s1", false)
 	requireRead("its session", inIt, "message", direct.ID, nil, true, directLayout)
 	if response := reply("On it."); response.Code != http.StatusCreated {
@@ -1033,18 +1030,21 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 	stillOwed("an owed message", "message_block_state", "message_id", message.ID)
 }
 
-// A direct message has no address, so none of its blocks can be named: the references route
-// never reads one, whatever issue key the reference spells, and so never hands a session its text
-// or the message's, which GET /api/v1/messages/{id}/blocks reads only to a session in the
-// conversation.
-func TestADirectMessagesBlockHasNoAddress(t *testing.T) {
+// A direct message's block is read by the references route only to a session in the
+// conversation, whatever owner the reference spells, as GET /api/v1/messages/{id}/blocks reads
+// it: a session that names none is refused with none of the direct message's text.
+func TestADirectMessagesBlockIsReadOnlyInItsConversation(t *testing.T) {
 	t.Parallel()
 	handler, _, direct, _, _ := directConversationFrom(t, "alice")
-	for _, key := range []string{"TEST-1", "NONE-9"} {
+	for _, key := range []string{"TEST-1", "NONE-9", "agent/s1"} {
 		reference := "dispatch://" + key + "/message/" + direct.ID + "#b-b1"
 		response := bearerRequest(t, handler, http.MethodGet, "/api/v1/references?to="+url.QueryEscape(reference), nil)
 		if response.Code < http.StatusBadRequest || strings.Contains(response.Body.String(), "dashboard") {
 			t.Fatalf("?to=%s: status=%d body=%s, want a refusal that carries none of the direct message's text", reference, response.Code, response.Body.String())
+		}
+		inIt := bearerRequest(t, handler, http.MethodGet, "/api/v1/references?session=s1&to="+url.QueryEscape(reference), nil)
+		if inIt.Code != http.StatusOK || !strings.Contains(inIt.Body.String(), "dispatch://agent/s1/message/"+direct.ID+"#b-b1") {
+			t.Fatalf("?to=%s as s1: status=%d body=%s, want its block under the conversation", reference, inIt.Code, inIt.Body.String())
 		}
 	}
 }

@@ -847,7 +847,7 @@ const RECORDED: readonly Sample[] = [
   },
   {
     parser: "replyBlock",
-    name: "a direct message's block, which has no address",
+    name: "a message's block that carries no reference",
     frame: { block_id: "b2", node: "message/message-1#b2", removed: true, text: "Two." },
   },
   {

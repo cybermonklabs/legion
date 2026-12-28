@@ -214,6 +214,20 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
       "dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/comment/cccccccc-cccc-4ccc-8ccc-cccccccccccc",
     ],
   },
+  {
+    body: "Wrote to it: dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/message/dddddddd-dddd-4ddd-8ddd-dddddddddddd here.",
+    refs: [
+      "dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/message/dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    ],
+  },
+  {
+    body: "Wrote to the role: dispatch://role/reviewer/message/dddddddd-dddd-4ddd-8ddd-dddddddddddd here.",
+    refs: ["dispatch://role/reviewer/message/dddddddd-dddd-4ddd-8ddd-dddddddddddd"],
+  },
+  {
+    body: "Quoted the role's: dispatch://role/reviewer/message/dddddddd-dddd-4ddd-8ddd-dddddddddddd#b-b1 here.",
+    refs: ["dispatch://role/reviewer/message/dddddddd-dddd-4ddd-8ddd-dddddddddddd#b-b1"],
+  },
   { body: "Not an owner: dispatch://agent/a/b/artifact/shot-png here.", refs: [] },
   {
     body: "Pasted: dispatch://agent/pi.worker_2~a:b@host/artifact/shot-png here.",

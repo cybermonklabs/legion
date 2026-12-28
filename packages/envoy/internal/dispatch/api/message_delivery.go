@@ -646,7 +646,8 @@ func (s *server) planMessageReply(
 			return plan, err
 		}
 		plan.parentIndex, plan.block = repair, block
-		plan.replyBlock = block.replyBlock(message.IssueKey, "", "", "")
+		session, role := refs.DirectOwner(message.IssueKey, message.Target)
+		plan.replyBlock = block.replyBlock(message.IssueKey, "", "", session, role)
 	}
 	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, now()`).Scan(&plan.id, &plan.createdAt); err != nil {
 		return plan, err

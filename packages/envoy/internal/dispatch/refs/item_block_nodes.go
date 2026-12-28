@@ -107,13 +107,13 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 			BlockID:        blockID,
 			IssueKey:       issueKey,
 			Project:        project,
-			Ref:            BlockRef(itemRef(string(kind), issueKey, project, slug, session, itemID), blockID),
+			Ref:            BlockRef(itemRef(string(kind), issueKey, project, slug, session, "", itemID), blockID),
 			ChangedVersion: changedRevision,
 			MadeBy:         authors,
 			MadeAt:         madeAt,
 			ChangedBy:      authors,
 			ChangedAt:      &changedAt,
-			Parent:         itemParentNamed(string(kind), issueKey, project, slug, session, itemID, scopes.named(scope)),
+			Parent:         itemParentNamed(string(kind), issueKey, project, slug, session, "", itemID, scopes.named(scope)),
 			ParentVersion:  &changedRevision,
 			EditedAt:       marks.editedAt,
 		}
@@ -128,23 +128,32 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 
 var _ = declareNodeKind("message_block", resolvedKind(loadMessageBlockNodes).withAccess(itemBlockSourceReadable(ItemMessage)))
 
+type directMessageBlocksKey struct{}
+
+// WithDirectMessageBlocks lets a node read on ctx load a block of a direct message, which every
+// other read leaves out: its caller has already applied the conversation's own rule to the
+// reader, as GET /api/v1/messages/{id} does.
+func WithDirectMessageBlocks(ctx context.Context) context.Context {
+	return context.WithValue(ctx, directMessageBlocksKey{}, true)
+}
+
 func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns, seen := visibleStoredKind("message_block", "b.node_id", "$2")
-	args := []any{ids, VisibilityArg(who)}
+	args := []any{ids, VisibilityArg(who), ctx.Value(directMessageBlocksKey{}) == true}
 	readable, err := heldAccess(&args, who, "message_block", "b.node_id", false)
 	if err != nil {
 		return err
 	}
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_at,
-		       m.id::text, m.issue_key, coalesce(i.project_key, ''), m.author, `+storedColumns+`,
+		       m.id::text, m.issue_key, m.target, coalesce(i.project_key, ''), m.author, `+storedColumns+`,
 		       `+ItemMessage.postMarkColumns("m")+`,
 		       `+scopes.column(messageBlockNodeScope)+`
 		from message_blocks b
 		join messages m on m.id = b.message_id
 		left join issues i on i.key = m.issue_key
 		`+storedJoin+`
-		where b.node_id = any($1) and b.position is not null and m.issue_key is not null
+		where b.node_id = any($1) and b.position is not null and (m.issue_key is not null or $3)
 		and `+seen+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load message block nodes: %w", err)
@@ -152,16 +161,17 @@ func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor
 	defer rows.Close()
 	for rows.Next() {
 		var nodeID, blockID, excerpt, messageID, project string
-		var issueKey *string
+		var issueKey, target *string
 		var author []byte
 		var madeAt, changedAt time.Time
 		var stored StoredNode
 		var marks postMarks
 		var scope *string
-		if err := rows.Scan(append(append([]any{&nodeID, &blockID, &excerpt, &madeAt, &changedAt, &messageID, &issueKey, &project, &author,
+		if err := rows.Scan(append(append([]any{&nodeID, &blockID, &excerpt, &madeAt, &changedAt, &messageID, &issueKey, &target, &project, &author,
 			&stored.State, &stored.Visibility}, marks.targets()...), &scope)...); err != nil {
 			return fmt.Errorf("scan message block node: %w", err)
 		}
+		session, role := DirectOwner(issueKey, target)
 		authors, err := storedActor(author)
 		if err != nil {
 			return fmt.Errorf("decode the author of message block %s: %w", nodeID, err)
@@ -172,12 +182,12 @@ func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor
 			BlockID:   blockID,
 			IssueKey:  issueKey,
 			Project:   project,
-			Ref:       BlockRef(itemRef("message", issueKey, project, "", "", messageID), blockID),
+			Ref:       BlockRef(itemRef("message", issueKey, project, "", session, role, messageID), blockID),
 			MadeBy:    authors,
 			MadeAt:    &madeAt,
 			ChangedBy: authors,
 			ChangedAt: &changedAt,
-			Parent:    itemParentNamed("message", issueKey, project, "", "", messageID, scopes.named(scope)),
+			Parent:    itemParentNamed("message", issueKey, project, "", session, role, messageID, scopes.named(scope)),
 			EditedAt:  marks.editedAt,
 		}
 		if node.DeletedAt, node.DeletedBy, err = marks.deleted(); err != nil {
@@ -241,9 +251,9 @@ func messageBlockText(blocks []itemblocks.Block, position int, sum, excerpt stri
 	return excerpt
 }
 
-func itemBlockParent(issueKey *string, project, slug, session, nodeID string, named model.NamedDocument) *model.NodeParent {
+func itemBlockParent(issueKey *string, project, slug, session, role, nodeID string, named model.NamedDocument) *model.NodeParent {
 	kind, itemID, blockID, _ := ParseItemBlockNode(nodeID)
-	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, session, itemID), blockID), NamedDocument: named}
+	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, session, role, itemID), blockID), NamedDocument: named}
 }
 
 type ItemBlockRevision struct {

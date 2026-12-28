@@ -1724,7 +1724,7 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		if err := rows.Scan(append(targets, &version, &scope, &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan ask node: %w", err)
 		}
-		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, session, id)}
+		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, session, "", id)}
 		if err := setMadeAndChanged(&node, author, createdAt, editedBy, editedAt, storedActor); err != nil {
 			return err
 		}
@@ -1780,7 +1780,7 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		if err := rows.Scan(append(targets, &version, &scope, &parentScope, &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan comment node: %w", err)
 		}
-		node := model.GraphNode{Kind: "comment", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("comment", issueKey, project, slug, session, id), EditedAt: editedAt}
+		node := model.GraphNode{Kind: "comment", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("comment", issueKey, project, slug, session, "", id), EditedAt: editedAt}
 		if err := setMadeAndChanged(&node, author, createdAt, author, editedAt, storedActor); err != nil {
 			return err
 		}
@@ -1792,11 +1792,11 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		parentNamed := scopes.named(parentScope)
 		switch parent := document.parent(); {
 		case replyBlock != nil:
-			node.Parent = itemBlockParent(issueKey, project, slug, session, *replyBlock, parentNamed)
+			node.Parent = itemBlockParent(issueKey, project, slug, session, "", *replyBlock, parentNamed)
 		case replyTo != nil:
-			node.Parent = itemParentNamed("comment", issueKey, project, slug, session, *replyTo, parentNamed)
+			node.Parent = itemParentNamed("comment", issueKey, project, slug, session, "", *replyTo, parentNamed)
 		case askID != nil:
-			node.Parent = itemParentNamed("ask", issueKey, project, slug, session, *askID, parentNamed)
+			node.Parent = itemParentNamed("ask", issueKey, project, slug, session, "", *askID, parentNamed)
 		case parent != nil:
 			node.Parent, node.ParentVersion = parent, version
 		default:
@@ -1818,7 +1818,7 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	}
 	rows, err := q.Query(ctx, `
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
-		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block,
+		       m.deleted_at, m.deleted_by, m.in_reply_to::text, m.replies_to_block, m.target,
 		       `+scopes.column(messageNodeScope)+`, `+scopes.column(messageParentScope)+`, `+storedColumns+`
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
@@ -1830,16 +1830,17 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	defer rows.Close()
 	for rows.Next() {
 		var id, project, body string
-		var issueKey, inReplyTo, replyBlock, scope, parentScope *string
+		var issueKey, inReplyTo, replyBlock, target, scope, parentScope *string
 		var author, deletedBy []byte
 		var createdAt time.Time
 		var editedAt, deletedAt *time.Time
 		var stored StoredNode
-		if err := rows.Scan(&id, &issueKey, &project, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &inReplyTo, &replyBlock,
+		if err := rows.Scan(&id, &issueKey, &project, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &inReplyTo, &replyBlock, &target,
 			&scope, &parentScope, &stored.State, &stored.Visibility); err != nil {
 			return fmt.Errorf("scan message node: %w", err)
 		}
-		node := model.GraphNode{Kind: "message", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("message", issueKey, project, "", "", id), EditedAt: editedAt}
+		session, role := DirectOwner(issueKey, target)
+		node := model.GraphNode{Kind: "message", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("message", issueKey, project, "", session, role, id), EditedAt: editedAt}
 		if err := setMadeAndChanged(&node, author, createdAt, author, editedAt, storedActor); err != nil {
 			return err
 		}
@@ -1851,9 +1852,9 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		parentNamed := scopes.named(parentScope)
 		switch {
 		case replyBlock != nil:
-			node.Parent = itemBlockParent(issueKey, project, "", "", *replyBlock, parentNamed)
+			node.Parent = itemBlockParent(issueKey, project, "", session, role, *replyBlock, parentNamed)
 		case inReplyTo != nil:
-			node.Parent = itemParentNamed("message", issueKey, project, "", "", *inReplyTo, parentNamed)
+			node.Parent = itemParentNamed("message", issueKey, project, "", session, role, *inReplyTo, parentNamed)
 		default:
 			node.Parent = issueParent(issueKey)
 		}
@@ -1923,8 +1924,8 @@ func issueParent(key *string) *model.NodeParent {
 	return &model.NodeParent{Kind: "issue", ID: *key, Ref: "dispatch://" + *key, NamedDocument: noParentDocument()}
 }
 
-func itemParentNamed(kind string, issueKey *string, project, slug, session, id string, named model.NamedDocument) *model.NodeParent {
-	return &model.NodeParent{Kind: kind, ID: id, Ref: itemRef(kind, issueKey, project, slug, session, id), NamedDocument: named}
+func itemParentNamed(kind string, issueKey *string, project, slug, session, role, id string, named model.NamedDocument) *model.NodeParent {
+	return &model.NodeParent{Kind: kind, ID: id, Ref: itemRef(kind, issueKey, project, slug, session, role, id), NamedDocument: named}
 }
 
 var (
@@ -2053,21 +2054,42 @@ func ArtifactRef(issueKey *string, project string, session *string, slug, kind s
 
 // itemRef addresses an ask, a comment or a message under its owner, the one rule every address of
 // such an item is built by: under its issue, `dispatch://<KEY>/<kind>/<id>`; under the project
-// document that owns it, `dispatch://<PROJECT>/artifact/<slug>/<kind>/<id>`; or, for an ask or a
-// comment on a file an agent's conversation holds (session, the file's session id), under that
-// conversation, `dispatch://agent/<session id>/<kind>/<id>`, at the owner's level as an issue's
-// item is, the session id as the conversation's own address writes it. A message on no issue, a
-// direct message, has no address: what it is sent to may be a role, not a conversation.
-func itemRef(kind string, issueKey *string, project, slug, session, id string) string {
+// document that owns it, `dispatch://<PROJECT>/artifact/<slug>/<kind>/<id>`; for an ask or a
+// comment on a file an agent's conversation holds (session, the file's session id), or a direct
+// message sent to that conversation (session, read by DirectOwner), under the conversation,
+// `dispatch://agent/<session id>/<kind>/<id>`, at the owner's level as an issue's item is, the
+// session id as the conversation's own address writes it; or, for a direct message sent to a role
+// (role, read by DirectOwner), under the role, `dispatch://role/<token>/message/<id>`.
+func itemRef(kind string, issueKey *string, project, slug, session, role, id string) string {
 	switch {
 	case issueKey != nil:
 		return "dispatch://" + *issueKey + "/" + kind + "/" + id
 	case documentOwned(issueKey, project, slug):
 		return "dispatch://" + project + "/artifact/" + slug + "/" + kind + "/" + id
-	case session != "" && kind != "message":
+	case session != "":
 		return "dispatch://agent/" + session + "/" + kind + "/" + id
+	case role != "" && kind == "message":
+		return "dispatch://role/" + role + "/message/" + id
 	}
 	return ""
+}
+
+// DirectOwner is what a message on no issue, a direct message, is addressed under: the session of
+// a target `session:<id>` or the role of a target `role:<token>`. target is the message's own,
+// which is its thread root's, since a reply in a direct thread is sent to the target of its root
+// (loadMessageReplyParent in package api refuses any other). A message on an issue, or with a
+// target of neither form, has neither.
+func DirectOwner(issueKey, target *string) (session, role string) {
+	if issueKey != nil || target == nil {
+		return "", ""
+	}
+	if id, ok := strings.CutPrefix(*target, "session:"); ok {
+		return id, ""
+	}
+	if token, ok := strings.CutPrefix(*target, "role:"); ok {
+		return "", token
+	}
+	return "", ""
 }
 
 // documentOwned reports whether itemRef addresses an item of no issue under the project document

@@ -38,13 +38,13 @@ type namedBlock struct {
 	occurrence *int
 }
 
-func (block *namedBlock) replyBlock(issueKey *string, project, slug, session string) *model.ReplyBlock {
+func (block *namedBlock) replyBlock(issueKey *string, project, slug, session, role string) *model.ReplyBlock {
 	if block == nil {
 		return nil
 	}
 	return &model.ReplyBlock{
 		Node:       block.node,
-		Ref:        refs.ItemBlockRef(block.kind, issueKey, project, slug, session, block.item, block.id),
+		Ref:        refs.ItemBlockRef(block.kind, issueKey, project, slug, session, role, block.item, block.id),
 		BlockID:    block.id,
 		Text:       block.excerpt,
 		Quote:      block.quote,

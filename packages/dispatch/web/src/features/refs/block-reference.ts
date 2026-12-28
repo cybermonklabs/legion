@@ -35,7 +35,7 @@ export function isDocumentBlock(route: DispatchReferenceRoute | undefined): bool
 export function routeItem(
   route: DispatchReferenceRoute
 ): { kind: BlockItemKind; id: string } | undefined {
-  return route.kind === "document" || route.kind === "agent-item"
+  return route.kind === "document" || route.kind === "agent-item" || route.kind === "role-item"
     ? route.item
     : "id" in route && isBlockItemKind(route.kind)
       ? { id: route.id, kind: route.kind }
@@ -52,8 +52,10 @@ export function withBlock(
     case "spec":
     case "ask":
     case "comment":
-    case "agent-item":
       return { ...route, block };
+    case "agent-item":
+    case "role-item":
+      return route.item.kind === "message" && pin !== undefined ? undefined : { ...route, block };
     case "message":
       return pin === undefined ? { ...route, block } : undefined;
     case "artifact":

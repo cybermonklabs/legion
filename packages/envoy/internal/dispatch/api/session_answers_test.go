@@ -705,8 +705,9 @@ func TestSessionAnswersListsATargetedMessage(t *testing.T) {
 		}
 	}
 	f.issuePlace(t, listed.Items[0], "message")
-	if item := listed.Items[1]; item.Text != "Status, please." || item.Owner != nil || item.Ref != nil || item.Href != "/agents/"+answersSession+"/live" {
-		t.Fatalf("direct message item = %+v, want no owner, no ref and the session's conversation link", item)
+	if item := listed.Items[1]; item.Text != "Status, please." || item.Owner != nil || item.Ref == nil ||
+		*item.Ref != "dispatch://agent/"+answersSession+"/message/"+item.ID || item.Href != "/agents/"+answersSession+"/live" {
+		t.Fatalf("direct message item = %+v, want no owner, its address under the session and the session's conversation link", item)
 	}
 	f.empty(t, answersOther)
 }
@@ -732,8 +733,9 @@ func TestSessionAnswersListsABroadcastCopy(t *testing.T) {
 	if item.ID != copies[answersSession] || item.Relation != model.SessionAnswerRelationSentYouMessage || item.Text != "Stand down and report status." {
 		t.Fatalf("item = %+v, want the session's own copy %s", item, copies[answersSession])
 	}
-	if item.Owner != nil || item.Ref != nil || item.Href != "/agents/"+answersSession+"/live" {
-		t.Fatalf("broadcast copy place = %+v", item)
+	if item.Owner != nil || item.Ref == nil || *item.Ref != "dispatch://agent/"+answersSession+"/message/"+item.ID ||
+		item.Href != "/agents/"+answersSession+"/live" {
+		t.Fatalf("broadcast copy place = %+v, want no owner, its address under the session and the session's conversation link", item)
 	}
 	if other := f.only(t, answersOther); other.ID != copies[answersOther] {
 		t.Fatalf("the other session's item = %+v, want its own copy %s", other, copies[answersOther])

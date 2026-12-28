@@ -117,6 +117,8 @@ func (t Target) Reference() string {
 			written = ref.Project + "/artifact/" + ref.Document + "/" + kind + "/" + ref.ID
 		case ref.Session != "":
 			written = "agent/" + ref.Session + "/" + kind + "/" + ref.ID
+		case ref.Role != "":
+			written = "role/" + ref.Role + "/" + kind + "/" + ref.ID
 		default:
 			written = ref.IssueKey + "/" + kind + "/" + ref.ID
 		}
@@ -152,6 +154,8 @@ func (t Target) Short() string {
 		written = ref.Project + "/" + ref.Document + " " + kind
 	case ref.Session != "":
 		written = "agent/" + shortSessionID(ref.Session) + " " + kind
+	case ref.Role != "":
+		written = "role/" + ref.Role + " " + kind
 	default:
 		written = ref.IssueKey + " " + kind
 	}

@@ -1565,7 +1565,7 @@ func TestAPostEscapesThePartiesThatDispatchsTableReads(t *testing.T) {
 	if err := json.Unmarshal(table, &rows); err != nil {
 		t.Fatal(err)
 	}
-	partyRef := regexp.MustCompile(`^dispatch://(?:role/|person/|agent/[^/]+$)`)
+	partyRef := regexp.MustCompile(`^dispatch://(?:role/[^/]+$|person/|agent/[^/]+$)`)
 	marker := messageSeparator + MessageMarker(7)
 	for i, row := range rows {
 		posted := strings.TrimSuffix(MessagePost{Body: row.Body}.Posted(7), marker)

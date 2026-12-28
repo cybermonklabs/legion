@@ -133,6 +133,23 @@ export async function readCommand(
       ...showImages(pictures),
     };
   }
+  if (ownerArguments.agentItem?.kind === "message") {
+    const item = ownerArguments.agentItem;
+    if (!sessionId) throw new Error("host session id is required to read a direct message");
+    const target = "role" in item ? `role:${item.role}` : `session:${item.session}`;
+    const thread = await client.getMessageThread(item.id, sessionId, cut);
+    if (thread.message.issue_key !== null || thread.message.target !== target) {
+      throw new ToolInputError(input.tool, [
+        `${stringArg(args, "ref")} names message ${item.id} in the direct conversation sent to ${target}, but its thread was sent to ${thread.message.issue_key === null ? (thread.message.target ?? "nobody") : `issue ${thread.message.issue_key}`}`,
+      ]);
+    }
+    const pictures = await picturesOf(datedBodies([thread.message, ...(thread.replies ?? [])]));
+    return {
+      text: messageSummary(thread, pictures.lines, cut?.asOf),
+      details: { message: thread.message.id, target },
+      ...showImages(pictures),
+    };
+  }
   if (ownerArguments.agentItem !== undefined) {
     const item = ownerArguments.agentItem;
     const conversation = `the conversation of session ${item.session}`;

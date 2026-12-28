@@ -435,7 +435,7 @@ func itemRows(viewer string, atCut bool) string {
 	       (select count(distinct ae.answer->>'at') from answer_events ae
 	         where ae.id = x.id and ae.actor->>'kind' = 'user' and ae.actor->>'id' = ae.answer->>'user') > 1 as replaced,
 	       a.id::text as ask_id, a.question as ask_question,
-	       i.key as issue_key, i.title as issue_title, ar.project_key, ar.slug, ar.name, ` + postSession(atCut) + ` as owner_session,
+	       i.key as issue_key, i.title as issue_title, ar.project_key, ar.slug, ar.name, ` + postSession(atCut) + ` as owner_session, null::text as owner_role,
 	       false as mentioned, false as in_comment_thread, false as on_document,
 	       false as replies_to_session,
 	       ` + ownsAsk + ` as owns,
@@ -449,7 +449,7 @@ func itemRows(viewer string, atCut bool) string {
 	union all
 	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
 	       a.id::text, a.question,
-	       i.key, i.title, ar.project_key, ar.slug, ar.name, ` + postSession(atCut) + `,
+	       i.key, i.title, ar.project_key, ar.slug, ar.name, ` + postSession(atCut) + `, null,
 	       x.mentioned,
 	       c.reply_to is not null,
 	       c.artifact_id is not null or c.anchor->>'artifact_id' is not null,
@@ -465,7 +465,9 @@ func itemRows(viewer string, atCut bool) string {
 	union all
 	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
 	       null, null,
-	       i.key, i.title, null, null, null, null,
+	       i.key, i.title, null, null, null,
+	       case when m.issue_key is null then substring(m.target from '^session:(.+)$') end,
+	       case when m.issue_key is null then substring(m.target from '^role:(.+)$') end,
 	       false, false, false,
 	       exists (select 1 from messages p where p.id = m.in_reply_to
 	               and p.author->>'kind' = 'session' and p.author->>'id' = $1),
@@ -545,7 +547,7 @@ func itemRows(viewer string, atCut bool) string {
 	       x.resolution->'actor', x.resolution->>'reason', x.resolution->>'dispatch_words',
 	       null, null, false,
 	       a.id::text, a.question,
-	       i.key, i.title, ar.project_key, ar.slug, ar.name, ` + postSession(atCut) + `,
+	       i.key, i.title, ar.project_key, ar.slug, ar.name, ` + postSession(atCut) + `, null,
 	       false, false, false,
 	       false,
 	       ` + ownsAsk + `,
@@ -718,14 +720,14 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		deletedAt                                          *time.Time
 		body, dispatchWords, askID, askQuestion            *string
 		issueKey, issueTitle, docProject, docSlug, docName *string
-		ownerSession                                       *string
+		ownerSession, ownerRole                            *string
 		mentioned, inCommentThread, onDocument             bool
 		repliesToSession, owns                             bool
 	)
 	if err := row.Scan(
 		&item.Kind, &item.ID, &item.At, &item.EditedAt, &deletedAt, &deletedBy,
 		&author, &body, &dispatchWords, &answer, &rowAnswer, &item.Replaced,
-		&askID, &askQuestion, &issueKey, &issueTitle, &docProject, &docSlug, &docName, &ownerSession,
+		&askID, &askQuestion, &issueKey, &issueTitle, &docProject, &docSlug, &docName, &ownerSession, &ownerRole,
 		&mentioned, &inCommentThread, &onDocument, &repliesToSession, &owns,
 		&item.CommandOutcome, &item.Targeted,
 	); err != nil {
@@ -822,7 +824,7 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 	if askID != nil {
 		item.Ask = &model.SessionAnswerAsk{ID: *askID, Question: *askQuestion}
 	}
-	item.Owner, item.Ref, item.Href = place(item.Kind, item.ID, session, issueKey, issueTitle, docProject, docSlug, docName, ownerSession)
+	item.Owner, item.Ref, item.Href = place(item.Kind, item.ID, session, issueKey, issueTitle, docProject, docSlug, docName, ownerSession, ownerRole)
 	return item, nil
 }
 
@@ -831,9 +833,10 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 // issue, under the project document holding it, or, for a comment, or an answer or a decline of an
 // ask, on a file an agent's conversation holds (ownerSession, the file's session), under that
 // conversation, with no owner and a link to that conversation's live view. A message on no issue is
-// a direct message to the session: it has no owner and no address, and links to the session's
-// conversation.
-func place(kind, id, session string, issueKey, issueTitle, docProject, docSlug, docName, ownerSession *string) (*model.OpenAskOwner, *string, string) {
+// a direct message: it has no owner, it is addressed under the conversation it was sent to
+// (ownerSession) or under the role it was sent to (ownerRole), and it links to the conversation of
+// session, which it was delivered to.
+func place(kind, id, session string, issueKey, issueTitle, docProject, docSlug, docName, ownerSession, ownerRole *string) (*model.OpenAskOwner, *string, string) {
 	var segment string
 	switch kind {
 	// A decline is about an ask, as an answer is, so it lives at that ask's address.
@@ -855,7 +858,15 @@ func place(kind, id, session string, issueKey, issueTitle, docProject, docSlug, 
 			&ref, "/projects/" + *docProject + "/documents/" + *docSlug + "?" + segment + "=" + id
 	case ownerSession != nil && segment != "message":
 		ref := "dispatch://agent/" + *ownerSession + "/" + segment + "/" + id
-		_, _, live := place(kind, id, *ownerSession, nil, nil, nil, nil, nil, nil)
+		_, _, live := place(kind, id, *ownerSession, nil, nil, nil, nil, nil, nil, nil)
+		return nil, &ref, live
+	case ownerSession != nil:
+		ref := "dispatch://agent/" + *ownerSession + "/message/" + id
+		_, _, live := place(kind, id, session, nil, nil, nil, nil, nil, nil, nil)
+		return nil, &ref, live
+	case ownerRole != nil:
+		ref := "dispatch://role/" + *ownerRole + "/message/" + id
+		_, _, live := place(kind, id, session, nil, nil, nil, nil, nil, nil, nil)
 		return nil, &ref, live
 	default:
 		return nil, nil, "/agents/" + url.PathEscape(session) + "/live"

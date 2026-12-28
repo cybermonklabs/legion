@@ -436,13 +436,14 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 
 // sameAnswerRows holds got, what query answered as subject, to want, what mainQuery answered: the
 // same columns, and the same rows in the same order, each column the same bytes the server sent
-// and null only where main's is. The command outcome, targeted and owner_session (the session of
-// the file an ask is on) columns have no counterpart in main's query. row_answer, the ask row's own answer beside answer, is held to main's answer before
+// and null only where main's is. The command outcome, targeted, owner_session (the session of
+// the file an item is on, or of a direct message's target) and owner_role (the role a direct
+// message was sent to) columns have no counterpart in main's query. row_answer, the ask row's own answer beside answer, is held to main's answer before
 // it is removed: query reads answer off the ask's node (R3) where main's read the row's. It fails t
 // through Errorf for each difference, and answers false where no row can be compared.
 func sameAnswerRows(t testing.TB, subject string, got, want answerRows) bool {
 	t.Helper()
-	for _, added := range []string{"command_outcome", "targeted", "owner_session"} {
+	for _, added := range []string{"command_outcome", "targeted", "owner_session", "owner_role"} {
 		index := got.column(added)
 		if index < 0 {
 			t.Errorf("%s answers no %s column", subject, added)

@@ -21,6 +21,9 @@ func TestParseTargetReadsAnHrefAsTheBarDoes(t *testing.T) {
 		"dispatch://agent/session-0123456789abcdef/ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa":         "agent/session:session-… ask",
 		"/agents/s1%3B%C3%A9/artifacts/cover-png?ask=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa":           "agent/session:s1;é… ask",
 		"dispatch://agent/session-0123456789abcdef/ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa#b-b2@v1": "agent/session:session-… ask block v1",
+		"dispatch://agent/s1/message/dddddddd-dddd-4ddd-8ddd-dddddddddddd":                           "agent/session:s1… message",
+		"dispatch://role/reviewer/message/dddddddd-dddd-4ddd-8ddd-dddddddddddd":                      "role/reviewer message",
+		"dispatch://role/reviewer/message/dddddddd-dddd-4ddd-8ddd-dddddddddddd#b-b1":                 "role/reviewer message block",
 	} {
 		target, ok := ParseTarget(href)
 		if got := map[bool]string{true: target.Short()}[ok]; got != want {

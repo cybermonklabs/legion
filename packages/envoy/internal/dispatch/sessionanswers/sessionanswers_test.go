@@ -301,6 +301,76 @@ func TestTheListMarksEveryMessageTheSessionsOwnDeliveryReached(t *testing.T) {
 	}
 }
 
+// A direct message the list holds is addressed under what its thread was sent to, as the graph
+// addresses it: one sent to the session under that session's conversation, one sent to another
+// session that a delivery to this one lists under that other conversation, and one sent to a role,
+// with a person's reply in its thread, which takes its root's target, under the role. Each links
+// to the live view of the session it was delivered to, at a cut as in the present. A message on an
+// issue sent to the session keeps its issue's address.
+func TestTheListAddressesADirectMessageUnderWhatItsThreadWasSentTo(t *testing.T) {
+	t.Parallel()
+	f := newCommandAnswersFixture(t)
+	at := f.now.Add(-time.Hour)
+	toReader, toAsker, toRole := "session:"+answersReader, "session:"+answersAsker, "role:reviewer"
+	f.exec(`insert into projects (key, name, default_assignee) values ('AN', 'Answers', 'alice')`)
+	f.issue("AN-1", 1, "Routed to the reader", &toReader, nil)
+	f.event(issueOwner("AN-1"), "issue.created", alice, map[string]any{"title": "Routed to the reader", "status": "backlog"}, at.Add(-time.Second))
+	delivered := func(m fixtureMessage) *writtenMessage {
+		message := f.message(m)
+		f.messageCreated(message)
+		f.messageDelivery(message, answersReader, "btw", "sent", message.CreatedAt)
+		f.event(message.owner, "message.delivery", message.Author, model.MessageDeliveryEventPayload{
+			MessageID: message.ID, Attempt: 1, Delivery: "btw", SessionID: answersReader, State: "sent",
+		}, message.CreatedAt)
+		return message
+	}
+	direct := delivered(fixtureMessage{author: alice, body: "Are you free?", target: &toReader, at: at})
+	elsewhere := delivered(fixtureMessage{author: alice, body: "For the asker.", target: &toAsker, at: at.Add(time.Second)})
+	roleDirect := delivered(fixtureMessage{author: alice, body: "Review the queue.", target: &toRole, at: at.Add(2 * time.Second)})
+	roleReply := delivered(fixtureMessage{author: alice, body: "Any news on the queue?", target: &toRole, inReplyTo: roleDirect, at: at.Add(3 * time.Second)})
+	onIssue := delivered(fixtureMessage{issue: "AN-1", author: alice, body: "Please resize the pool.", target: &toReader, at: at.Add(4 * time.Second)})
+	f.send()
+
+	live := "/agents/" + answersReader + "/live"
+	want := map[string][2]string{
+		direct.ID:     {"dispatch://agent/" + answersReader + "/message/" + direct.ID, live},
+		elsewhere.ID:  {"dispatch://agent/" + answersAsker + "/message/" + elsewhere.ID, live},
+		roleDirect.ID: {"dispatch://role/reviewer/message/" + roleDirect.ID, live},
+		roleReply.ID:  {"dispatch://role/reviewer/message/" + roleReply.ID, live},
+		onIssue.ID:    {"dispatch://AN-1/message/" + onIssue.ID, ""},
+	}
+	cut := asof.CutAt(at.Add(10 * time.Second))
+	for _, read := range []struct {
+		name  string
+		ctx   context.Context
+		since time.Time
+	}{
+		{"the present", t.Context(), f.now.Add(-72 * time.Hour)},
+		{"a cut", asof.WithCut(t.Context(), cut), cut.Time().Add(-72 * time.Hour)},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			items, err := List(read.ctx, f.database.Pool, *model.ServerViewer, answersReader, read.since, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make(map[string][2]string, len(items))
+			for _, item := range items {
+				place := [2]string{"", item.Href}
+				if item.Ref != nil {
+					place[0] = *item.Ref
+				}
+				if item.ID == onIssue.ID {
+					place[1] = ""
+				}
+				got[item.ID] = place
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("the list places its messages at %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 	t.Parallel()
 	f := newCommandAnswersFixture(t)

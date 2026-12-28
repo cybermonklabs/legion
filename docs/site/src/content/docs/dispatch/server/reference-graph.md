@@ -111,6 +111,14 @@ a session id holding a `/`, `?`, `#` or whitespace names nothing.
 `graph_edges` has no structural edge for such a file (no `attached_to`, since it belongs to no issue):
 it appears in the graph through the mentions that cite it.
 
+A direct message, a message on no issue, is under what its thread was sent to, since each reply in the thread is sent to its root's target:
+`dispatch://agent/<session id>/message/<message id>` for one sent to a session (`session:<id>`), linked to that conversation's live view, and `dispatch://role/<token>/message/<message id>` for one sent to a role (`role:<token>`), linked to the Agents page narrowed to that role, `/agents?role=<token>`, which is the page `dispatch://role/<token>` opens.
+That page shows the message only while a session the message reached still holds the role; `/api/v1/messages/<message id>` is the address that always resolves it.
+Its blocks are `#b-<block id>` under that address, and a short id under the session or the role names the one direct message of that thread target that carries it.
+No dashboard page names a direct message by its id, so no link reads back as one.
+`GET /api/v1/references` reads a direct message or a block of one, whatever owner its reference spells, only as `GET /api/v1/messages/{id}` reads the thread: to a caller acting for a person, or naming a session in the conversation in `?session=`.
+Every other caller is refused with `SESSION_REQUIRED` or `THREAD_FORBIDDEN`, and the refusal carries none of the message's node or text.
+
 Every node the graph reads carries eight facts, whatever its kind:
 `made_by` and `made_at` (who made it and when), `changed_by` and `changed_at` (who last changed its own text or fields and when, its maker while nothing has changed it since), `parent` (`{kind, id, ref?}`, the node it belongs to, `id` that node's own id), `parent_version` (the version of that parent it belongs to:
 for a document's block its changed version, for a comment's block its changed revision;

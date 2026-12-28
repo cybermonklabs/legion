@@ -59,12 +59,13 @@ type Scope struct {
 	IssueKey string
 	Document string
 	Session  string
+	Role     string
 	Version  int
 }
 
 func (s Scope) owners() int {
 	owners := 0
-	for _, owner := range []string{s.IssueKey, s.Document, s.Session} {
+	for _, owner := range []string{s.IssueKey, s.Document, s.Session, s.Role} {
 		if owner != "" {
 			owners++
 		}
@@ -128,7 +129,7 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 
 func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
-	if !ok || scope.Version != 0 || scope.owners() > 1 {
+	if !ok || scope.Version != 0 || scope.owners() > 1 || scope.Role != "" {
 		return nil, nil
 	}
 	kind = registeredKind(kind)
@@ -178,7 +179,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 		if err := rows.Scan(targets...); err != nil {
 			return nil, fmt.Errorf("scan the %s an id prefix names: %w", table, err)
 		}
-		candidate, err := itemCandidate(kind, id, issueKey, project, slug, session, body, viewer.Origins, marks)
+		candidate, err := itemCandidate(kind, id, issueKey, project, slug, session, "", body, viewer.Origins, marks)
 		if err != nil {
 			return nil, err
 		}
@@ -192,7 +193,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 
 func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, scope Scope, prefix string, viewer Viewer) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
-	if !ok || scope.Version != 0 || scope.Document != "" {
+	if !ok || scope.Version != 0 || scope.Document != "" || scope.owners() > 1 {
 		return nil, nil
 	}
 	var args queryArgs
@@ -201,11 +202,16 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 		args.reader(who)
 		documents = `, ` + candidateScopeColumns()["message"]
 	}
-	candidates := `select m.id, m.issue_key, m.body, ` + ItemMessage.postMarkColumns("m") + `
+	candidates := `select m.id, m.issue_key, m.target, m.body, ` + ItemMessage.postMarkColumns("m") + `
 			from messages m
 			where m.id >= ` + args.param(lower) + `::uuid and m.id <= ` + args.param(upper) + `::uuid`
-	if scope.IssueKey != "" {
+	switch {
+	case scope.IssueKey != "":
 		candidates += ` and m.issue_key = ` + args.param(scope.IssueKey)
+	case scope.Session != "":
+		candidates += ` and m.issue_key is null and m.target = ` + args.param("session:"+scope.Session)
+	case scope.Role != "":
+		candidates += ` and m.issue_key is null and m.target = ` + args.param("role:"+scope.Role)
 	}
 	candidates += args.andVisible(who, "message", `m.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
 		return access.MessageClause("m", bound)
@@ -234,7 +240,7 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 		       )`
 	}
 	rows, err := q.Query(ctx, `with recursive candidates as (`+candidates+`)`+threads+`
-		select c.id::text, c.issue_key, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by, `+inConversation+documents+`
+		select c.id::text, c.issue_key, c.target, coalesce(i.project_key, ''), c.body, c.edited_at, c.deleted_at, c.deleted_by, `+inConversation+documents+`
 		from candidates c
 		left join issues i on i.key = c.issue_key
 		order by c.id`, args.values...)
@@ -245,22 +251,23 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 	var found []Candidate
 	for rows.Next() {
 		var id, project, body string
-		var issueKey, named *string
+		var issueKey, target, named *string
 		var marks postMarks
 		var inThread bool
-		targets := append(append([]any{&id, &issueKey, &project, &body}, marks.targets()...), &inThread)
+		targets := append(append([]any{&id, &issueKey, &target, &project, &body}, marks.targets()...), &inThread)
 		if viewer.Documents {
 			targets = append(targets, &named)
 		}
 		if err := rows.Scan(targets...); err != nil {
 			return nil, fmt.Errorf("scan the messages an id prefix names: %w", err)
 		}
-		candidate, err := itemCandidate("message", id, issueKey, project, "", "", body, viewer.Origins, marks)
+		session, role := DirectOwner(issueKey, target)
+		candidate, err := itemCandidate("message", id, issueKey, project, "", session, role, body, viewer.Origins, marks)
 		if err != nil {
 			return nil, err
 		}
 		if issueKey == nil && !viewer.Human && !inThread {
-			candidate.FirstLine, candidate.FirstLineTree = "", nil
+			candidate.Ref, candidate.FirstLine, candidate.FirstLineTree = "", "", nil
 		}
 		if viewer.Documents {
 			candidate.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(named))
@@ -278,11 +285,11 @@ var candidateScopeColumns = sync.OnceValue(func() map[string]string {
 	}
 })
 
-func itemCandidate(kind, id string, issueKey *string, project, slug, session, body string, origins text.Origins, marks postMarks) (Candidate, error) {
+func itemCandidate(kind, id string, issueKey *string, project, slug, session, role, body string, origins text.Origins, marks postMarks) (Candidate, error) {
 	candidate := Candidate{
 		Kind:     kind,
 		ID:       id,
-		Ref:      itemRef(kind, issueKey, project, slug, session, id),
+		Ref:      itemRef(kind, issueKey, project, slug, session, role, id),
 		EditedAt: marks.editedAt,
 	}
 	candidate.FirstLine, candidate.FirstLinePiece = FirstLine(body, origins)

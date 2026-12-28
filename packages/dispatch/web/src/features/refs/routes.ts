@@ -51,7 +51,13 @@ export type AgentArtifactRoute = {
 export type AgentItemRoute = {
   kind: "agent-item";
   session: string;
-  item: DocumentItem;
+  item: { kind: "ask" | "comment" | "message"; id: string };
+  block?: { id: string; pin?: string };
+};
+export type RoleItemRoute = {
+  kind: "role-item";
+  role: string;
+  item: { kind: "message"; id: string };
   block?: { id: string; pin?: string };
 };
 export type ComponentRoute = { kind: "component"; project: string; id: string };
@@ -64,6 +70,7 @@ export type DispatchReferenceRoute =
   | ProjectDocumentRoute
   | AgentArtifactRoute
   | AgentItemRoute
+  | RoleItemRoute
   | ComponentRoute
   | PartyRoute;
 export type PagedReferenceRoute = Exclude<DispatchReferenceRoute, { kind: "person" }>;
@@ -120,9 +127,10 @@ const agentArtifactReferencePattern = new RegExp(
   "u"
 );
 const agentItemReferencePattern = new RegExp(
-  `^(${SESSION_ID_PATTERN})/(ask|comment)/([^/?#\\s]+)$`,
+  `^(${SESSION_ID_PATTERN})/(ask|comment|message)/([^/?#\\s]+)$`,
   "u"
 );
+const roleItemReferencePattern = /^([a-z0-9-]+)\/message\/([^/?#\s]+)$/u;
 const agentArtifactPathPattern = /^\/agents\/([^/]+)\/artifacts\/([^/]+)$/;
 const componentReferencePattern = /^component\/([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)$/;
 const personLoginOnlyPattern = /^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/;
@@ -166,7 +174,11 @@ function agentItemRoute(
   kind: string | undefined,
   id: string | undefined
 ): AgentItemRoute | undefined {
-  if (!isSessionId(session) || (kind !== "ask" && kind !== "comment") || id === undefined) {
+  if (
+    !isSessionId(session) ||
+    (kind !== "ask" && kind !== "comment" && kind !== "message") ||
+    id === undefined
+  ) {
     return undefined;
   }
   return { item: { id, kind }, kind: "agent-item", session };
@@ -249,6 +261,13 @@ export function parseNodeReference(value: string): DispatchReferenceRoute | unde
       : undefined;
   }
   if (key === "role") {
+    const item = target?.match(roleItemReferencePattern);
+    const id = item?.[2] === undefined ? undefined : decodedSegment(item[2]);
+    if (item !== null && item !== undefined) {
+      return id === undefined
+        ? undefined
+        : { item: { id, kind: "message" }, kind: "role-item", role: item[1] ?? "" };
+    }
     return target !== undefined && roleTokenOnlyPattern.test(target)
       ? { kind: "role", role: target }
       : undefined;
@@ -398,6 +417,12 @@ export function buildDispatchReference(route: DispatchReferenceRoute): string {
       }`;
     case "agent-item":
       return `dispatch://agent/${route.session}/${route.item.kind}/${encodeURIComponent(route.item.id)}${
+        route.block === undefined
+          ? ""
+          : `${blockFragment(route.block.id)}${route.block.pin === undefined ? "" : `@v${route.block.pin}`}`
+      }`;
+    case "role-item":
+      return `dispatch://role/${route.role}/message/${encodeURIComponent(route.item.id)}${
         route.block === undefined
           ? ""
           : `${blockFragment(route.block.id)}${route.block.pin === undefined ? "" : `@v${route.block.pin}`}`
@@ -599,6 +624,8 @@ export function shortForm(route: DispatchReferenceRoute): string {
           ? ""
           : ` block${route.block.pin === undefined ? "" : ` v${route.block.pin}`}`
       }`;
+    case "role-item":
+      return `role/${route.role} message${route.block === undefined ? "" : " block"}`;
     case "agent-session":
       return `agent/${shortSessionId(route.session)}`;
     case "role":
@@ -680,6 +707,7 @@ export function buildReferencePath(route: PagedReferenceRoute, specSlug?: string
     case "agent-item":
       return buildAgentLivePath({ left: route.session, right: null });
     case "role":
+    case "role-item":
       return agentsAddress({ roles: [route.role] }) ?? "/agents";
     case "component": {
       const architecture = buildProjectPath({ kind: "architecture", project: route.project });

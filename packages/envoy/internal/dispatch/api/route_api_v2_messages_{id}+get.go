@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"the thread root's own fields at top level with its delivery attempts, and replies, the messages replying to " +
 			"it, oldest first, each with its own attempts. include=blocks adds blocks, the current blocks of the message " +
 			"the id names, in body order, from and " +
-			"to UTF-16 code units into its stored body, ref absent for a direct message's block; a message owed a block " +
+			"to UTF-16 code units into its stored body, ref under the message's address, a direct message's under what it was sent to; a message owed a block " +
 			"index answers indexed false and no blocks. An issue thread is read by any caller. A direct (issue-less) " +
 			"thread is read whole by a credential holding the person scope, since the conversation is that person's own; " +
 			"every other credential names its session in session= and reads only one whose root targets that session or " +

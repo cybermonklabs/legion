@@ -120,10 +120,12 @@ func IsSessionID(value string) bool {
 // the three parties (Kind "session", "role" and "person"), which name a reader rather than a
 // record and are the kinds the graph stores nothing for (refs.TargetOf). Project is set instead of
 // IssueKey for unlinked project-document references and for components, and Session instead of both
-// for what an agent's conversation owns: an artifact (`agent/<session id>/artifact/<slug>`) and an
+// for what an agent's conversation owns: an artifact (`agent/<session id>/artifact/<slug>`), an
 // ask or a comment on one of its files (`agent/<session id>/ask/<id>`,
-// `agent/<session id>/comment/<id>`), whose reference names the conversation alone, as an issue's
-// ask names the issue alone; none of the three is set for the kinds a reference names by their
+// `agent/<session id>/comment/<id>`) and a direct message sent to it
+// (`agent/<session id>/message/<id>`), whose reference names the conversation alone, as an issue's
+// ask names the issue alone. Role is set instead of all three for a direct message sent to a role
+// (`role/<token>/message/<id>`). None of the four is set for the kinds a reference names by their
 // store id alone.
 // Document is the slug of the project document an ask or a comment is written on
 // (`dispatch://<PROJECT>/artifact/<slug>/ask/<id>`, and the dashboard address of the same item),
@@ -139,6 +141,7 @@ type Ref struct {
 	IssueKey string
 	Project  string
 	Session  string
+	Role     string
 	ID       string
 	Document string
 	Block    string
@@ -655,8 +658,10 @@ func DispatchSpans(value string) [][2]int {
 // written, what an agent's conversation owns as parseAgentOwned reads it, an item id decoded as
 // `itemSegment` decodes it, a node of a kind addressed by its store id alone as parseStoreAddress
 // reads it, a `#b-` block of a document, an ask, a comment or a message, or a finding of a lens, as
-// parseBlock reads it, and the three parties, `agent/<session id>`, `role/<token>` and
-// `person/<login>`. An issue's key with nothing after it, a trailing
+// parseBlock reads it, the three parties, `agent/<session id>`, `role/<token>` and
+// `person/<login>`, and a direct message sent to a role, `role/<token>/message/<id>`, addressed
+// under the role as one sent to a session is under its conversation. An issue's key with nothing
+// after it, a trailing
 // slash, or a tab of its page by its page's segment or by its reference's (issueTabPages,
 // issueTabReferences: `plan`, `conversation`, and `log`, the conversation's older name) is the
 // issue. A reference holding a control character names nothing.
@@ -700,10 +705,19 @@ func parseDispatch(value string) (Ref, bool) {
 		return parseAgentOwned(session, rest)
 	}
 	if key == "role" {
-		if !roleTokenPattern.MatchString(tail) {
+		role, rest, owns := strings.Cut(tail, "/")
+		if !roleTokenPattern.MatchString(role) {
 			return Ref{}, false
 		}
-		return Ref{Kind: "role", ID: tail}, true
+		if !owns {
+			return Ref{Kind: "role", ID: role}, true
+		}
+		if segment, ok := strings.CutPrefix(rest, "message/"); ok {
+			if id, ok := itemSegment(segment); ok {
+				return Ref{Kind: "message", Role: role, ID: id}, true
+			}
+		}
+		return Ref{}, false
 	}
 	if key == "person" {
 		if !IsPersonLogin(tail) {
@@ -753,12 +767,6 @@ func (r Ref) IsParty() bool {
 	return r.Kind == "session" || r.Kind == "role" || r.Kind == "person"
 }
 
-// parseAgentOwned reads what an agent's conversation owns, the rest of `agent/<session id>/...`
-// after the session id: a file or an image sent in it, `artifact/<slug>` with an optional `@v`
-// version, or an ask or a comment on one of those files, `ask/<id>` or `comment/<id>`, which is
-// addressed under the conversation as an issue's item is under the issue, its id read as
-// itemSegment reads one. The session alone is the agent itself, a party, which its caller reads.
-// The session is its caller's, which read it out of the reference and held it to IsSessionID.
 func parseAgentOwned(session, rest string) (Ref, bool) {
 	if artifact, ok := strings.CutPrefix(rest, "artifact/"); ok {
 		slug, ok := parseArtifactSlug(artifact)
@@ -768,7 +776,7 @@ func parseAgentOwned(session, rest string) (Ref, bool) {
 		return Ref{Kind: "artifact", Session: session, ID: slug}, true
 	}
 	kind, segment, _ := strings.Cut(rest, "/")
-	if kind == "ask" || kind == "comment" {
+	if kind == "ask" || kind == "comment" || kind == "message" {
 		if id, ok := itemSegment(segment); ok {
 			return Ref{Kind: kind, Session: session, ID: id}, true
 		}
@@ -979,9 +987,11 @@ func CanonicalBlockRef(value string) (Ref, bool) {
 // document, or a part of an ask (`KEY/ask/<id>`, a project document's
 // `PROJECT/artifact/<slug>/ask/<id>`, or an agent conversation's `agent/<session id>/ask/<id>`),
 // optionally pinned to revision N of the ask's parts, or a
-// block of a comment (`KEY/comment/<id>`, or a project document's
-// `PROJECT/artifact/<slug>/comment/<id>`), optionally pinned to revision N of that comment, or of
-// an issue's message (`KEY/message/<id>`), or a finding of a lens (`lens/<uuid>`). A message
+// block of a comment (`KEY/comment/<id>`, a project document's
+// `PROJECT/artifact/<slug>/comment/<id>`, or an agent conversation's
+// `agent/<session id>/comment/<id>`), optionally pinned to revision N of that comment, or of a
+// message (`KEY/message/<id>`, or a direct message's `agent/<session id>/message/<id>` or
+// `role/<token>/message/<id>`), or a finding of a lens (`lens/<uuid>`). A message
 // records no revisions and a lens records no revision of its findings, so a pinned block of either
 // is no reference. The id is read with any valid percent-encoding (EncodeBlockID writes one), so
 // `%40` is an `@` in the id and a raw `@` is only ever the pin. Any other fragment, a raw `@` that

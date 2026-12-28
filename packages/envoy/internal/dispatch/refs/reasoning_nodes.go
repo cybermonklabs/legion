@@ -312,7 +312,7 @@ func (p pinnedParent) parent(nodeID string) (*model.NodeParent, int) {
 	named := p.document.parent()
 	switch {
 	case p.itemProject != nil && p.itemSlug != nil && p.itemSession != nil:
-		named = itemBlockParent(p.itemIssue, *p.itemProject, *p.itemSlug, *p.itemSession, nodeID, model.NamedDocument{})
+		named = itemBlockParent(p.itemIssue, *p.itemProject, *p.itemSlug, *p.itemSession, "", nodeID, model.NamedDocument{})
 	case named == nil:
 		return nil, 0
 	case p.block != nil:

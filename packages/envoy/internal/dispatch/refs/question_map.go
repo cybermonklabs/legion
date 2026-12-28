@@ -463,9 +463,9 @@ func DocumentCopiedFrom(ctx context.Context, q store.Queryer, doc string) (map[s
 // its issue, the project document that owns it, or the agent's conversation that holds its file.
 func AskRef(ref text.Ref) string {
 	if ref.IssueKey != "" {
-		return itemRef("ask", &ref.IssueKey, "", "", "", ref.ID)
+		return itemRef("ask", &ref.IssueKey, "", "", "", "", ref.ID)
 	}
-	return itemRef("ask", nil, ref.Project, ref.Document, ref.Session, ref.ID)
+	return itemRef("ask", nil, ref.Project, ref.Document, ref.Session, "", ref.ID)
 }
 
 func scanCopiedQuestions(rows pgx.Rows, err error) (visible map[string]text.Ref, copyDocs map[string]int64, found int, unbacked bool, scanErr error) {

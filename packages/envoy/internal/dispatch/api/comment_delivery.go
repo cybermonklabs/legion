@@ -782,7 +782,7 @@ func (s *server) planCommentReply(
 		if err != nil {
 			return plan, err
 		}
-		plan.replyBlock = block.replyBlock(issueKey, project, slug, session)
+		plan.replyBlock = block.replyBlock(issueKey, project, slug, session, "")
 	}
 	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, clock_timestamp()`).Scan(&plan.id, &plan.createdAt); err != nil {
 		return plan, err

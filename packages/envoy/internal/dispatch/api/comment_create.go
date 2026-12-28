@@ -703,7 +703,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		comment.ReplyBlock = threadTarget.ReplyBlock.replyBlock(issueKey, project, slug, session)
+		comment.ReplyBlock = threadTarget.ReplyBlock.replyBlock(issueKey, project, slug, session, "")
 	}
 	reads, err := readNewComment(r.Context(), tx, comment)
 	if err != nil {

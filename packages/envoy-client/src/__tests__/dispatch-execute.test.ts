@@ -18744,6 +18744,57 @@ describe("executeDispatchTool", () => {
   );
 
   test.each([
+    ["session:s1", "dispatch://agent/s1", true],
+    ["role:reviewer", "dispatch://role/reviewer", true],
+    ["session:s1", "dispatch://agent/session-other", false],
+    ["role:reviewer", "dispatch://role/tester", false],
+  ])(
+    "dispatch read of a direct message sent to %s, addressed under %s, reaches it: %p",
+    async (target, owner, reaches) => {
+      const messageID = "dddddddd-0000-4000-8000-000000000046";
+      const asked: string[] = [];
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        const requested = new URL(String(url));
+        if (requested.pathname === `/api/v1/messages/${messageID}`) {
+          asked.push(requested.searchParams.get("session") ?? "");
+          return response({
+            message: {
+              id: messageID,
+              issue_key: null,
+              target,
+              author: { kind: "user", id: "sami" },
+              body: "Where is the dashboard?",
+              created_at: "2026-09-09T00:00:00Z",
+            },
+            replies: [],
+          });
+        }
+        throw new Error(`unexpected request: ${requested.pathname}`);
+      };
+      const ref = `${owner}/message/${messageID}`;
+      const read = executeDispatchTool({
+        tool: "dispatch_read",
+        args: { ref },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "s1",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
+      if (!reaches) {
+        await expect(read).rejects.toThrow(`but its thread was sent to ${target}`);
+        return;
+      }
+      const result = await read;
+      expect(result.text).toContain("Where is the dashboard?");
+      expect(result.details).toEqual({ message: messageID, target });
+      expect(asked).toEqual(["s1"]);
+    }
+  );
+
+  test.each([
     ["s1;é", true],
     ["session-other", false],
   ])(

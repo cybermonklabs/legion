@@ -3623,7 +3623,7 @@ type Comment struct {
 }
 
 // ReplyBlock is the block a reply answers: its node id ('<item kind>/<item id>#<block id>') and
-// reference (none for a block of a direct message, which has no address), its id, its stored
+// reference (a direct message's block under what the message was sent to), its id, its stored
 // excerpt (its text as refs.BlockExcerpt cuts it, the last text it held once removed), and
 // whether its item's current revision no longer holds it.
 //

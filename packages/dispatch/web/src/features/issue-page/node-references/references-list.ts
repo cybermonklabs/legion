@@ -209,6 +209,7 @@ function unnamedWords(route: Exclude<DispatchReferenceRoute, PartyRoute>): strin
     case "document":
       return NODE_REFERENCES_WORDS.kinds[route.item?.kind ?? "artifact"];
     case "agent-item":
+    case "role-item":
       return NODE_REFERENCES_WORDS.kinds[route.item.kind];
     case "agent-artifact":
     case "artifact":
