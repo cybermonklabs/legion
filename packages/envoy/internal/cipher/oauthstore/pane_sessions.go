@@ -167,6 +167,9 @@ func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant,
 		return PaneSessionRegistration{}, fmt.Errorf("read the pane's registration: %w", err)
 	}
 	if found && live && generation < row.Generation {
+		if _, err := s.db(ctx).Exec(ctx, `update oauth_pane_sessions set expires_at = expires_at + interval '1 minute' where machine = $1 and session = $2`, machine, session); err != nil {
+			return PaneSessionRegistration{}, err
+		}
 		return row, nil
 	}
 	stored := PaneSessionRegistration{Applied: true}
