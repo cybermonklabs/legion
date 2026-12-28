@@ -254,7 +254,7 @@ function script(
       : conversation?.includes(parentPrompt)
         ? parent
         : undefined;
-    if (turn === undefined) return end("CodeGraph text proof.");
+    if (turn === undefined) return end("Noted.");
     const { recipient } = turn;
     const side = isSelfCheck(request);
     if (!side) turn.requests++;
