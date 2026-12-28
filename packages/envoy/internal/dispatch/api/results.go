@@ -381,7 +381,7 @@ func (s *server) recordResultWithFreshWords(ctx context.Context, request *result
 		message = "the index or saved document version of check %s changed at each of %d attempts, so nothing was recorded: read the check and retry"
 	}
 	refusal := errorf(apicode.CheckContended, message, request.check.BlockID, resolutionAttempts)
-	refusal.retryAfter = checkContendedRetryAfter
+	refusal.RetryAfter = checkContendedRetryAfter
 
 	resolved := false
 	written, err := resolveThenLock(ctx,

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -87,11 +88,11 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
 		       `+inboxsql.AskItemRefExpression+` as ref,
 		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
-		       i.key, i.title, ar.project_key, ar.slug, ar.name, `+inboxsql.AskedOfPersonExpression+` as waiting_on_person,
+		       i.key, i.title, ar.project_key, ar.slug, ar.name, `+askrows.AskedOfPersonExpression+` as waiting_on_person,
 		       count(*) over () as total, i.project_key, `+historyRoot("coalesce(a.issue_key, ar.issue_key)")+`,
 		       `+myAnswerScopeColumns+`
 		from mine m
-		join asks a on a.id = m.ask_id::uuid`+inboxsql.AskedOfPersonJoins+`
+		join asks a on a.id = m.ask_id::uuid`+askrows.AskedOfPersonJoins+`
 		where true `+where+`
 		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
 		limit $2 offset $3

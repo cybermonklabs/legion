@@ -191,14 +191,11 @@ func runSearchTaskOriginCases(t *testing.T) []searchTaskOriginRecord {
 			}
 			record.AuthoredAsk = json.RawMessage(authored)
 			if fixture.Before != "" {
-				restorer, ok := served.deps.Docs.(interface {
-					RestoreDecidedWordings(context.Context) (int, int, error)
-				})
-				if !ok {
-					t.Fatal("test server document service has no wording restoration")
-				}
-				if restored, _, err := restorer.RestoreDecidedWordings(t.Context()); err != nil || restored != 1 {
-					t.Fatalf("restore the fixture's decided wording: restored %d, error %v", restored, err)
+				if _, err := database.Pool.Exec(t.Context(), `
+					update asks k set question = e.payload->'previous'->>'question', options = e.payload->'previous'->'options'
+					from events e where k.id = $1 and e.payload->>'id' = k.id::text and e.type = 'ask.edited'
+				`, id); err != nil {
+					t.Fatalf("restore the fixture's decided wording as an older release did, with no event: %v", err)
 				}
 				awaitBackgroundWrites(t, served)
 				safeHorizon(t, served)

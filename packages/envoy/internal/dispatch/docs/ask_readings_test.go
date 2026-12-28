@@ -1603,26 +1603,10 @@ func answerAsRecorded(t *testing.T, service *Service, artifactID, blockID string
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	answer := model.AskAnswer{User: alice.ID, Selected: selected, At: time.Now().UTC()}
 	joined(t, service, func(ctx context.Context, tx pgx.Tx) error {
-		owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
-		if err != nil {
+		if _, err := settleAsk(ctx, tx, service.events, artifactID, ask.ID, asks.NowAnswered(answer, alice, nil)); err != nil {
 			return err
 		}
-		var held graphstore.Uncaused
-		change := asks.Answered(answer)
-		change.Who, change.At, change.Held = alice, answer.At, &held
-		settled, err := asks.Settle(ctx, tx, ask.ID, change)
-		if err != nil {
-			return err
-		}
-		ask.State, ask.Answer, ask.Resolution = settled.State, settled.Answer, settled.Resolution
-		appended, err := service.events.Append(ctx, tx, documentAskEvent(owner, artifactID, "ask.answered", alice,
-			model.NewAskEventPayload(ask, model.ReferenceChanges{}, artifactID)))
-		if err != nil {
-			return err
-		}
-		if err := graphstore.Caused(ctx, tx, held, appended.ID); err != nil {
-			return err
-		}
+		ask.State, ask.Answer = asks.StateAnswered, &answer
 		return service.KeepAskBlockInStep(ctx, ask, alice)
 	})
 }
@@ -1648,12 +1632,13 @@ func retractAnswered(t *testing.T, service *Service, artifactID, blockID string)
 		var held graphstore.Uncaused
 		change := asks.Recorded(asks.StateResolved, nil, &resolution)
 		change.Who, change.At, change.Held = SettlementActor, resolution.At, &held
-		settled, err := asks.Settle(ctx, tx, ask.ID, change)
+		settled, err := asks.SettleAtOnce(ctx, tx, ask.ID, change)
 		if err != nil {
 			return err
 		}
 		ask.State, ask.Answer, ask.Resolution = settled.State, settled.Answer, settled.Resolution
-		appended, err := service.events.Append(ctx, tx, documentAskEvent(owner, artifactID, "ask.resolved", SettlementActor,
+		ask.BlockArtifact = &model.AskBlockArtifact{ID: artifactID, Slug: owner.Slug, Primary: owner.Primary}
+		appended, err := service.events.Append(ctx, tx, documentOwnerEvent(owner, artifactID, "ask.resolved", SettlementActor,
 			model.NewAskEventPayload(ask, model.ReferenceChanges{}, artifactID)))
 		if err != nil {
 			return err
