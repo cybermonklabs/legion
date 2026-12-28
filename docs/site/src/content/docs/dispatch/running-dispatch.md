@@ -1524,6 +1524,29 @@ Otherwise searches, issue lists, priorities, session names, the Legion board and
 With `priority=` it leaves that issue out.
 A database this version creates has no older rows and needs no fill, whatever the query answers.
 
+After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
+
+```sh
+DATABASE_URL='<your database URL>' envoy-dispatch census --issue-lists
+```
+
+It exits `0` when both tables are right, `1` when a row is not, and `2` when it could not compare them.
+For `issue_resolved` and `priority_members` it prints how many rows are `missing`, `differing` and `unexpected`, and names up to 20 on each side.
+For `priority_members` it also prints `fields_differing`, the rows whose copy of an issue's status, rank or dates is out of date, and `issue_gone`, the rows whose issue does not exist.
+A list answers a row that differs with its old value and reports no error, so this command is what finds one.
+A row whose issue is gone makes the list of its priority (`GET /api/v1/issues?advances=<id>`) answer `500`.
+
+The command changes nothing and takes no lock that holds up a write.
+It reads both tables whole: about half a second at 30,000 issues, and 4 seconds at 163,710, where it also writes about 220 MB of temporary files on the database's disk.
+
+Where the query above answers `0` and the command still names a few issues, write their rows again, and delete the rows whose issue is gone:
+
+```sql
+select issue_resolved_recompute(array['CORE-12'], false);
+select priority_members_recompute(array['CORE-12'], null, false);
+delete from priority_members m where not exists (select from issues i where i.key = m.issue_key);
+```
+
 `migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with
 the step off only logs a warning for that count.
 

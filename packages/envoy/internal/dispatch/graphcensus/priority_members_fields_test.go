@@ -190,7 +190,7 @@ func TestTheCensusNamesARowWhoseFieldsAreNotItsIssues(t *testing.T) {
 	execIssues(t, database, "write the row's status apart from its issue's",
 		`update priority_members set status = 'done' where issue_key = $1`, root)
 
-	report, err := CensusPriorityMembers(context.Background(), database)
+	report, err := CensusPriorityMembers(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("census priority_members: %v", err)
 	}
