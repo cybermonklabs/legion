@@ -310,7 +310,7 @@ func TestAReadListingForgetsARequestOlderThanTheBucketsMaxAge(t *testing.T) {
 
 func TestAReadListingMakesAgainAWatchWhoseConnectionClosed(t *testing.T) {
 	t.Parallel()
-	url := testnats.URL(t)
+	url := serverURL(t)
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openStore(t, conn)
@@ -375,7 +375,7 @@ func TestAReadWatchRepairSurvivesItsListingDeadline(t *testing.T) {
 	defer cleanup()
 	s := openStore(t, conn)
 	want := askRead(t, s, head{"example-org", "example-repo", "71", "5e1d000000000000000000000000000000000071"})
-	proxy := testnats.StartProxy(t, testnats.URL(t))
+	proxy := testnats.StartProxy(t, serverURL(t))
 	relayed := testnats.Connect(t, proxy.URL())
 	t.Cleanup(relayed.Close)
 	fake := clocktest.New(time.Now())
@@ -573,7 +573,7 @@ func TestEndingTheVerifyWatchCancelsItsChildReadRepair(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	openStore(t, conn)
-	proxy := testnats.StartProxy(t, testnats.URL(t))
+	proxy := testnats.StartProxy(t, serverURL(t))
 	relayed := testnats.Connect(t, proxy.URL())
 	t.Cleanup(relayed.Close)
 	firstFailure := errors.New("first read consumer creation failed")
