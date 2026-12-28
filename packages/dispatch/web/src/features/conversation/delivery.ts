@@ -169,6 +169,23 @@ export function queuedParts(session: AgentPart): AgentPart[] {
   return ["Queued: ", session, ` ${queuedWait}`];
 }
 
+export function acceptedParts(session: AgentPart, mode: MessageDeliveryMode): AgentPart[] {
+  return [
+    "Accepted by ",
+    session,
+    ` (${MODE_LABELS[mode]}), not yet confirmed in its conversation`,
+  ];
+}
+
+export const acceptedTurnText =
+  "Accepted as a turn of the live conversation, not yet confirmed in it.";
+
+const runsTwice = "Sending it again may run it twice.";
+
+export const unknownReadText = `Dispatch does not know whether the agent read this message. ${runsTwice}`;
+
+export const closedBeforeSeenText = `The session closed before the agent saw this message. ${runsTwice}`;
+
 export const keptForRoleWait =
   "the role's next session gets it if one takes the role within one hour";
 

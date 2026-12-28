@@ -325,7 +325,9 @@ test("a reply the session took as a user turn says so and links the live view", 
   readReplyAcceptedAsTurn();
 
   const note = await screen.findByTestId("agent-reply-accepted");
-  expect(note.textContent).toBe("Taken as a turn of the live conversation.");
+  expect(note.textContent).toBe(
+    "Accepted as a turn of the live conversation, not yet confirmed in it."
+  );
   const live = screen.getByRole("link", { name: "Live view" });
   expect(live.getAttribute("href")).toBe("/agents/planner/live");
 });

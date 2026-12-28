@@ -382,12 +382,20 @@ export interface SendAgainControl {
 
 const SendAgainContext = createContext<(SendAgainControl & { held: boolean }) | null>(null);
 
-function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNode {
+function SendMark({
+  body,
+  text,
+  turn,
+}: {
+  body: string | undefined;
+  text: string;
+  turn: string;
+}): ReactNode {
   const sendAgain = useContext(SendAgainContext);
   return (
     <div className={`mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`}>
-      <span>Not run</span>
-      {sendAgain === null || body === "" ? null : (
+      <span>{text}</span>
+      {sendAgain === null || body === undefined || body === "" ? null : (
         <RefusableButton
           busy={sendAgain.pending.has(turn) ? "Send again" : undefined}
           held={sendAgain.held}
@@ -429,8 +437,16 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
   const withdrawnBody = useAuiState(
     (state) => readDispatchMarks(state.message.metadata.custom).withdrawnBody
   );
+  const sendStatus = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).sendStatus
+  );
+  const sendAgainBody = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).sendAgainBody
+  );
   const withdrawn =
-    withdrawnBody === undefined ? null : <WithdrawnMark body={withdrawnBody} turn={turn} />;
+    withdrawnBody === undefined ? null : (
+      <SendMark body={withdrawnBody} text="Not run" turn={turn} />
+    );
   return (
     <div
       className={actor === undefined ? "mt-4 flex flex-col items-end gap-1" : "mt-4"}
@@ -454,6 +470,9 @@ function PersonMessage({ turn }: { turn: string }): ReactNode {
         )}
         <CorrectedParts deleted={deleted} />
         {withdrawn}
+        {sendStatus === undefined ? null : (
+          <SendMark body={sendAgainBody} text={sendStatus} turn={turn} />
+        )}
       </div>
       {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
     </div>

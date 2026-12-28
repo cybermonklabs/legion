@@ -57,6 +57,7 @@ import {
 } from "./dispatch-marks";
 import { useFirstScreen } from "./first-screen";
 import { type LivePlace, useLiveViews } from "./live-views";
+import { sendStatusMarks } from "./send-status";
 import { type SendTake, sendTakes } from "./send-takes";
 import { acceptWindowEnd } from "./send-window";
 import { storedMessages } from "./stored-messages";
@@ -262,7 +263,8 @@ function mergeTranscript(
   rows: ReconciledRows,
   sessionId: string,
   viewer: string | undefined,
-  windowClock: number | undefined
+  windowClock: number | undefined,
+  sessionListed: boolean | undefined
 ) {
   const { byMessage, deferred, posted, slots, storedById } = rows;
   const timeline: TranscriptMessage[] = [];
@@ -290,8 +292,14 @@ function mergeTranscript(
 
   function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
     const withdrawn = withdrawnFromSession(source.deliveries, sessionId);
-    const sourceMarks = withdrawn ? { ...marks, withdrawnBody: source.body } : marks;
     const slot = byMessage.get(source.id);
+    const status =
+      withdrawn || message.stream !== undefined
+        ? {}
+        : sendStatusMarks(source, storedById, sessionId, slot !== undefined, sessionListed);
+    const sourceMarks = withdrawn
+      ? { ...marks, withdrawnBody: source.body }
+      : { ...marks, ...status };
     if (slot === undefined) {
       timeline.push({ ...message, metadata: dispatchMetadata(sourceMarks) });
       return;
@@ -531,6 +539,7 @@ export function AgentRuntimeThread({
   sendAgain,
   sendDisabled,
   sessionId,
+  sessionListed,
   stop,
   stored,
   storedPending,
@@ -558,6 +567,7 @@ export function AgentRuntimeThread({
   sendAgain: SendAgainControl;
   sendDisabled: boolean;
   sessionId: string;
+  sessionListed: boolean | undefined;
   stop: StopPresentation;
   stored: readonly AgentConversationRead[] | undefined;
   storedPending: boolean;
@@ -591,9 +601,21 @@ export function AgentRuntimeThread({
         rows,
         sessionId,
         viewer,
-        windowClock
+        windowClock,
+        sessionListed
       ),
-    [rows, sessionId, shellReports, storedRows, stream, takes, turns, viewer, windowClock]
+    [
+      rows,
+      sessionId,
+      sessionListed,
+      shellReports,
+      storedRows,
+      stream,
+      takes,
+      turns,
+      viewer,
+      windowClock,
+    ]
   );
   const { staleAt } = merged;
   useLayoutEffect(() => {

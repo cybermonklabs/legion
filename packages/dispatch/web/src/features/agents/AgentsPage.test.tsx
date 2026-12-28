@@ -1966,7 +1966,7 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    "Delivered to Planner's conversation (Aside)",
+    "Accepted by Planner (Aside), not yet confirmed in its conversation",
     0,
   ],
   [
@@ -1984,7 +1984,7 @@ for (const [name, session, read, headline, retries] of [
         }),
       ],
     },
-    "Delivered to Planner's conversation (Send)",
+    "Accepted by Planner (Send), not yet confirmed in its conversation",
     0,
   ],
   [
@@ -2003,7 +2003,7 @@ for (const [name, session, read, headline, retries] of [
       }),
       replies: [],
     },
-    "Delivered to Planner's conversation (Aside)",
+    "Accepted by Planner (Aside), not yet confirmed in its conversation",
     0,
   ],
   [

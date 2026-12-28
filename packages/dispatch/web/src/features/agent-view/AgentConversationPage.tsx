@@ -539,6 +539,7 @@ export function AgentConversationPage({
           sendAgain={{ pending: sendingAgain, press: onSend }}
           sendDisabled={switchPending}
           sessionId={sessionId}
+          sessionListed={current ? agent !== undefined : undefined}
           stop={{
             control:
               stopTurn === null
