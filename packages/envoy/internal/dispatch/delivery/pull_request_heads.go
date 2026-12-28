@@ -3459,6 +3459,8 @@ type CommitPulls struct {
 	cut error
 }
 
+func headAnswersRead(answers HeadAnswers) HeadAnswers { return answers }
+
 // ReadCommitPulls reads and attributes one commit's pull requests without writing their head
 // rows. messages holds the caller's earlier reads, or is nil.
 func (a *Attributor) ReadCommitPulls(
