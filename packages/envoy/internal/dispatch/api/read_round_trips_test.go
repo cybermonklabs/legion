@@ -277,9 +277,9 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	} {
 		add(name, sql)
 	}
-	add("server.ownerlessRefusal", `select `+model.OwnerlessCommentSQL("c")+` `+ownerReadOfComment)
+	add("server.ownerlessRefusal", `select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1`)
 	add("server.answerMessageIDAsMissing", `
-			select (select `+model.OwnerlessCommentSQL("c")+` `+ownerReadOfComment+`),
+			select (select `+model.OwnerlessCommentSQL("c")+` from public.comments c where c.id = $1),
 			       exists (select 1 from public.messages m where m.id = $1)
 		`)
 	add(clockRead, selectNowQuery)
