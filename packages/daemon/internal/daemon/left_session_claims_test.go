@@ -386,6 +386,10 @@ func (r *leftRig) issue(key string) record.Issue {
 	return *got
 }
 
+// move applies a Dispatch status event as the daemon's task path hands it to the workflow. For a handed-over
+// root that has run, that path first reads the root's Dispatch history since its last recorded event and finds
+// no close it did not see (task_admission.go), and the workflow takes a park or a todo of such a root only with
+// that read (Engine.TaskRootStatusWaitsForHistory).
 func (r *leftRig) move(key, status string) {
 	r.t.Helper()
 	recorded := r.issue(key)
@@ -393,6 +397,8 @@ func (r *leftRig) move(key, status string) {
 		Title: recorded.Title, Rank: recorded.Rank, HandedOver: recorded.HandedOver}
 	if recorded.Parent != nil {
 		fact.Parent = *recorded.Parent
+	} else if recorded.HandedOver && recorded.TaskRootNeedsHistory(fact.Seq) {
+		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: fact.Seq}
 	}
 	r.apply(fmt.Sprintf("move:%s:%s:%d", key, status, fact.Seq), fact)
 }
