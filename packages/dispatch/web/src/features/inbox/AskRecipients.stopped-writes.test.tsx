@@ -159,6 +159,29 @@ test("AskRecipients holds no button of another ask while an unfollow of the ask 
   }
 });
 
+test("AskRecipients closes an open dialog when it draws another ask, so a Confirm reaches only the ask it was read on", async () => {
+  const page = await renderRecipients({
+    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
+  try {
+    for (const [list, press] of [
+      ["Followers", "Unfollow"],
+      ["Via issue subscription", "Unsubscribe"],
+    ] as const) {
+      const rows = await screen.findByRole("list", { name: list });
+      await page.user.click(within(rows).getAllByRole("button", { name: press })[0] as HTMLElement);
+      expect(screen.getByRole("dialog", { name: press })).toBeInTheDocument();
+      page.rerender({ askId: "ask-2", owner: { artifact_id: null, issue_key: "CORE-2" } });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      page.rerender({ askId: "ask-1", owner: { artifact_id: null, issue_key: "CORE-1" } });
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    }
+  } finally {
+    page.unmount();
+    page.queryClient.clear();
+  }
+});
+
 async function retryTheRefusal(queryClient: QueryClient) {
   fireEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
   await tick(1_000);

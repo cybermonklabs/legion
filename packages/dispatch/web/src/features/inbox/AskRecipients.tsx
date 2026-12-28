@@ -166,9 +166,10 @@ export function reachRows({
   };
 }
 
-type Confirming =
-  | { kind: "follower"; sessionId: string }
-  | { kind: "subscriber"; sessionId: string; subscription: OwnerSubscription };
+type Confirming = { askId: string; sessionId: string } & (
+  | { kind: "follower" }
+  | { kind: "subscriber"; subscription: OwnerSubscription }
+);
 
 export function AskRecipients({
   askId,
@@ -209,6 +210,7 @@ export function AskRecipients({
   });
   const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
+  if (confirming !== undefined && confirming.askId !== askId) setConfirming(undefined);
   const text = useAgentText(confirming?.sessionId);
   const [unfollowUnsettled, holdUnfollowThrough] = useReadBound(["ask-thread", askId]);
   const [unsubscribeUnsettled, holdUnsubscribeThrough] = useReadBound([
@@ -287,7 +289,7 @@ export function AskRecipients({
               <button
                 className={sessionRemoveButtonClassName}
                 {...heldPress(unfollowHeld, () =>
-                  setConfirming({ kind: "follower", sessionId: follower.session_id })
+                  setConfirming({ askId, kind: "follower", sessionId: follower.session_id })
                 )}
                 type="button"
               >
@@ -348,6 +350,7 @@ export function AskRecipients({
                     className={sessionRemoveButtonClassName}
                     {...heldPress(unsubscribeHeld, () =>
                       setConfirming({
+                        askId,
                         kind: "subscriber",
                         sessionId: subscriber.session_id,
                         subscription,
