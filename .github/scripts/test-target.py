@@ -147,6 +147,8 @@ def run(args):
         f"--repo_env=LEGION_BASE_SHA={base}", "--repo_env=LEGION_BASE_KIND=pull-request", "--repo_env=REGISTRY_MODE=head",
         f"--repo_env=REGISTRY_BASE_SHA={base}", f"--repo_env=REGISTRY_HEAD_SHA={request['tested_sha']}",
         f"--build_metadata=COMMIT_SHA={request['tested_sha']}", "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion"]
+    if selection == "stored":
+        common.append("--keep_going")
     build = ["bazel", "build", *common, "--jobs=64", f"--target_pattern_file={patterns}", "--build_tag_filters=-manual",
         f"--build_event_json_file={output / 'build.json'}"]
     test = ["bazel", "test", *common, f"--jobs={jobs}", f"--target_pattern_file={patterns}", "--build_tests_only",
@@ -188,7 +190,7 @@ def run(args):
             status = process.wait()
         phases["steps"].append({"name": name, "began": began, "ended": time.time(), "exit": status})
         write_json(output / "phases.json", phases)
-        if status and name == "build":
+        if status and name == "build" and selection != "stored":
             break
     ended.set()
     sampler.join()
