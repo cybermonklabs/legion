@@ -684,9 +684,15 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec) *roleProfileLeg {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l.deployment = strings.TrimRight(fmt.Sprintf("# Deployment instructions (%s)\n\n%s", l.project, text), "\n")
 	l.instructions = config.DeploymentInstructionsCopy(l.dir)
-	writeProofFile(t, l.instructions, l.deployment+"\n")
+	if err := config.WriteDeploymentInstructions(text, l.dir, l.project); err != nil {
+		t.Fatal(err)
+	}
+	deployment, err := os.ReadFile(l.instructions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.deployment = strings.TrimRight(string(deployment), "\n")
 	l.expected = roleProfileComposer(t)
 	for _, role := range roleProfileRoles {
 		if spec.launches != nil && !slices.Contains(spec.launches, role.slug) {

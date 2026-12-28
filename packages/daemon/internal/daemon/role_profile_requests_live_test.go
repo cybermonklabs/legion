@@ -448,21 +448,17 @@ func ompListedSkills(system string) ([]string, bool) {
 	return names, true
 }
 
-const claudeSkillsHeader = "The following skills are available for use with the Skill tool:"
+var claudeReminder = regexp.MustCompile(`(?s)<system-reminder>\n(.*?)\n</system-reminder>`)
 
 var claudeSkillName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)*$`)
 
 func claudeListedSkills(text string) ([]string, bool) {
 	var names []string
-	found, listing := false, false
-	for line := range strings.SplitSeq(text, "\n") {
-		switch {
-		case line == claudeSkillsHeader:
-			found, listing = true, true
-		case !listing:
-		case strings.HasPrefix(line, "</system-reminder>"):
-			listing = false
-		default:
+	for _, reminder := range claudeReminder.FindAllStringSubmatch(text, -1) {
+		if !strings.Contains(reminder[1], "\n- claude-envoy:") {
+			continue
+		}
+		for line := range strings.SplitSeq(reminder[1], "\n") {
 			entry, isEntry := strings.CutPrefix(line, "- ")
 			if !isEntry {
 				continue
@@ -474,7 +470,7 @@ func claudeListedSkills(text string) ([]string, bool) {
 		}
 	}
 	slices.Sort(names)
-	return slices.Compact(names), found
+	return slices.Compact(names), len(names) > 0
 }
 
 func frontmatter(path string) (map[string]any, string, error) {

@@ -397,7 +397,8 @@ func TestControllerStartWritesTheSecretAndTheControllersFilesUnderTheStateDirect
 		t.Errorf("legion launcher mode %o, want executable", got)
 	}
 	instructions, err := os.ReadFile(filepath.Join(c.defaultDir, "deployment-instructions.md"))
-	if err != nil || !strings.HasPrefix(string(instructions), "# Deployment instructions (demo)\n\nAlways be kind.") {
+	_, body, hasHeader := strings.Cut(string(instructions), "\n\n")
+	if err != nil || !hasHeader || strings.TrimSpace(body) != "Always be kind." {
 		t.Errorf("deployment instructions = %q, %v", instructions, err)
 	}
 	cwd, err := os.ReadFile(filepath.Join(c.record, "cwd"))
