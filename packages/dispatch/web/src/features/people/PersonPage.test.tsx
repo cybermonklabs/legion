@@ -1,10 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { act, render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { IssueReferenceSummary, PersonNode, PersonNodes } from "../../api/types";
 import { PERSON_PATH } from "../../app-route-paths";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -279,3 +281,44 @@ for (const whole of [true, false]) {
     }
   });
 }
+
+test("the page stays, under its line, when a later read gets no answer, and goes when Dispatch refuses it", async () => {
+  const listPersonNodes = spyOn(api, "listPersonNodes").mockResolvedValue({
+    limit: 50,
+    offset: 0,
+    person: "alice",
+    rows: [{ ...node, title: "Ask first." }],
+    total: 1,
+  });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/people/alice"]}>
+        <ReferenceNamesProvider>
+          <Routes>
+            <Route element={<PersonPage />} path="/people/:login" />
+          </Routes>
+        </ReferenceNamesProvider>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const readAgain = () => act(() => client.refetchQueries({ queryKey: ["people", "alice"] }));
+  try {
+    await view.findByRole("list", { name: "Person nodes" });
+
+    listPersonNodes.mockRejectedValue(noAnswer());
+    await readAgain();
+    await view.findByText("Could not refresh this page. Showing what was last loaded.");
+    const list = view.getByRole("list", { name: "Person nodes" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+
+    listPersonNodes.mockRejectedValue(refusal());
+    await readAgain();
+    await view.findByText(/^Could not load this page:/);
+    expect(view.queryByRole("list", { name: "Person nodes" })).toBeNull();
+  } finally {
+    view.unmount();
+    client.clear();
+    listPersonNodes.mockRestore();
+  }
+});
