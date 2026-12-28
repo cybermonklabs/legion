@@ -109,7 +109,7 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 	if hook := w.tuning.recordWatchAttached.Load(); hook != nil {
 		(*hook)()
 	}
-	if err := markOpenHeadsOwed(ctx, w.pool); err != nil {
+	if err := markOpenHeads(ctx, w.pool); err != nil {
 		return err
 	}
 	w.tuning.log.Info("dispatch delivery: the CI record watch attached and marked every issue with an open head", "mark_all", w.markAll)
@@ -301,16 +301,9 @@ func (h *heldRecordWatch) start(hold *duty.Hold) {
 		return
 	}
 	h.hold = hold
-	ctx, cancel := context.WithCancel(h.ctx)
+	ctx, cancel := untilLost(h.ctx, hold)
 	h.running.Go(func() {
 		defer cancel()
-		go func() {
-			select {
-			case <-hold.Lost():
-				cancel()
-			case <-ctx.Done():
-			}
-		}()
 		h.watch.run(ctx)
 	})
 }
