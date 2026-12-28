@@ -17,4 +17,5 @@ paths:
   - packages/envoy/internal/dispatch/apptest
   - packages/envoy/internal/dispatch/telemetry/telemetrytest
   - packages/envoy/internal/dispatch/cmd/seed-issue-shape
+  - packages/envoy/internal/unsubscribetest
 ---

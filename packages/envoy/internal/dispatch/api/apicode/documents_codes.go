@@ -119,7 +119,8 @@ var (
 	// EarlierPageRefused refuses a write of document text from an earlier page, one that names its
 	// build and not the document-delete capability (webcaps), to a document whose count of deletes
 	// is above 0 (docs.ErrEarlierPageRefused); the document socket refuses such a page's upgrade
-	// with it as plain text. Nothing is written.
+	// with it as plain text. It also refuses an unsubscribe from a page that names its build and not
+	// the unsubscribe-request capability. Nothing is written.
 	EarlierPageRefused         = both("EARLIER_PAGE_REFUSED", http.StatusConflict)
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
 	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
