@@ -14,8 +14,8 @@ A vet test reads nogo's findings under each requested platform and tag set.
 Its vet twins keep the test's build inputs without its runfiles, race flag or tags;
 Bazel does not link their binaries.
 
-A darwin_arm64 variant's tag sets, and a host variant's where the vet says they are derived, follow
-the module's build constraints: bazel/go/vet_tag_sets.bzl reads them off the tags its packages
+A darwin_arm64 variant's tag sets, and the host sets a vet takes as `derived_host`, follow the
+module's build constraints: bazel/go/vet_tag_sets.bzl reads them off the tags its packages
 declare and the files' own constraints, and `<name>_tag_sets` checks them with
 bazel/go/go_build_tags.py.
 A darwin_arm64 variant analyzes every Go target of the module on a platform with no registered
@@ -269,8 +269,13 @@ def vet_tag_sources(packages):
         if owner == module and not any([_tag_scan_skips_dir(part) for part in package[len(module):].split("/")])
     ]
 
-def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, tags = [], tag_sources = [], tag_set_test_tags = []):
-    """Vets the given package aggregates and checks any derived tag matrix."""
+def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = [], tags = [], tag_sources = [], tag_set_test_tags = []):
+    """Vets the given package aggregates and checks any derived tag matrix.
+
+    The host is vetted under each set of `derived_host` beside those `variants` names for it.
+    """
+    if derived_host:
+        variants = dict(variants, host = variants.get("host", []) + derived_host)
     go_vet_test(
         name = name,
         size = "small",
@@ -282,7 +287,7 @@ def go_vet(name, variants, data = [":vet_inputs_tree"], derived_host = False, ta
     if variants.get("darwin_arm64"):
         derived.append(("darwin", "arm64", variants["darwin_arm64"]))
     if derived_host:
-        derived.append(("linux", "host", variants["host"]))
+        derived.append(("linux", "host", derived_host))
     if not derived:
         return
     if len(derived) > 1:
@@ -357,7 +362,7 @@ def _nogo_findings_impl(ctx):
 nogo_findings = go_rule(
     _nogo_findings_impl,
     attrs = {
-        "srcs": attr.label_list(allow_files = [".go"], doc = "The package's Go files, whatever their build constraints."),
+        "srcs": attr.label_list(allow_files = [".go", ".s"], doc = "The package's files, whatever their build constraints."),
         "importpath": attr.string(mandatory = True),
         "_go_context_data": attr.label(default = "@rules_go//:go_context_data"),
         "_nogo": attr.label(default = "//bazel/go:nogo", cfg = "exec"),
