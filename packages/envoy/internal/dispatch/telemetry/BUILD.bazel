@@ -216,6 +216,9 @@ CONTAINER_PARTS = {
     ],
     "telemetry_containers_github_rate_contract_test": [
         "TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed",
+        "TestOneRecordPart2",
+        "TestOneRecordPart3",
+        "TestOneRecordPart4",
     ],
     "telemetry_containers_github_rate_visibility_test": [
         "TestLegionReaderCountsNoMalformedGithubRateMessageOfAPrivateProject",
