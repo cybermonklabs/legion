@@ -30,7 +30,7 @@ GitHub's REST stand-in, which answers the repository and its branches from that 
 the Dispatch stand-in of the live proofs, with Dispatch's `ask.opened` of a person's question on the task published on the stream the daemon consumes;
 and a model stand-in, which scripts the implementer's acts with its own `bash` tool: a `jj commit` it does not push, a `jj git push` of the issue's branch, and a read of which commits its workspace holds.
 
-The script gives that container a route to the pods' addresses through the kind node.
+The script gives that container a route to the pods' addresses through the kind node and allows the Docker client 30 seconds to finish that command.
 After the image upgrade the daemon reads the repository cache's `/healthz` at its pod's address before it replaces that pod, and a round opens only once the cache is ready.
 
 Before starting the listener, the driver provisions its NATS server through the server's loopback address with this checkout's `fixturebuckets` (`packages/envoy/internal/testnats/cmd/fixturebuckets`).
@@ -75,7 +75,7 @@ Each control runs the driver again on the same cluster with `LEGION_E2E_UPGRADE_
 |`discard-task`|the operator asks a fresh session of the implementer (`retry --fresh-session`) while its pod stands on the first image, so the task comes back with nothing of what it did|`part2-the-task-resumes-in-its-session-with-its-work`|
 |`discard-work`|origin's issue branch is set back to the default branch as soon as the second round takes the pod, so the replacement's workspace does not hold the work|`part2-the-task-resumes-in-its-session-with-its-work`|
 
-It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `awk`, `sha256sum` and `sha512sum`.
+It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `awk`, `sha256sum`, `sha512sum` and `python3`.
 The daemon is on `dispatch_token_broker`: its `runtime.kubernetes.agent_secrets` is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, which `bun` bundles and the cluster serves over https under a CA `openssl` makes, and the `broker-registrations` check fails a run in which the daemon registered no role's session there.
 It installs kind and takes its node image as `shared-clone-kind.sh` does.
 The cluster, the containers, the image it built and the work directory are deleted on any exit, and each run first deletes what an earlier run left in the `legion` namespace.
