@@ -98,11 +98,15 @@ def flush():
         write(head + b",".join(batch) + tail + b"\n")
     batch, size, opened = [], frame, None
 
+# Python reads NaN and Infinity, which JSON lacks; a line that holds one is text, so each batch stays JSON.
+def constant(name):
+    raise ValueError(name)
+
 def add(raw, newline=b"\n"):
     global size, opened
     text = raw.decode("utf-8", "replace")
     try:
-        event = isinstance(json.loads(text), dict)
+        event = isinstance(json.loads(text, parse_constant=constant), dict)
     except Exception:
         # A line that does not parse, as one nested deeper than Python recurses, is text.
         event = False
@@ -217,7 +221,8 @@ daemon_go_run_tests() {
   if [ -z "$daemon_go_stopped" ]; then
     (trap '' TERM INT HUP; exec tee -a -p "$log" <&"$events_r" >&"$batches_w" {events_r}<&- {events_w}>&- {batches_w}>&-) &
     teer=$!
-    "$@" >&"$events_w" 2>>"$err" <&0 {events_r}<&- {events_w}>&- {batches_w}>&- &
+    # env gives COMMAND SIGINT and SIGQUIT at their defaults, which bash ignores in a background job.
+    env --default-signal=INT,QUIT "$@" >&"$events_w" 2>>"$err" <&0 {events_r}<&- {events_w}>&- {batches_w}>&- &
     daemon_go_producer=$!
   fi
   exec {events_r}<&- {events_w}>&- {batches_w}>&-

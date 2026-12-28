@@ -269,13 +269,14 @@ The cluster's log store keeps a batch as a `jsonPayload` whose one field is `dae
 A line that `go test` printed that is not a JSON object is a string in the list.
 A line that does not fit in a batch of 15,000 bytes on its own goes to standard output on its own and unchanged, as each line did before batching.
 The batcher caps its limit at 16,383 bytes, so the container runtime, which splits a log line of 16 KiB or more, never splits a batch.
-A line that the batcher cannot parse, such as one nested deeper than Python's recursion limit, is a string in the list.
+A line that the batcher cannot parse as JSON, such as one nested deeper than Python's recursion limit or one that holds `NaN`, is a string in the list.
 When the batcher cannot start, the Job writes each line of `step-<n>.log` to standard output unchanged, as before batching, and prints one warning.
 When the pod is stopped, the Job sends SIGTERM to `go test`, and from then on writes each line to standard output as soon as it reads it, so a line that reaches `step-<n>.log` reaches standard output too unless the pod is killed in the same instant.
 The Job then waits until `go test` and every process that holds its output have ended, and exits on the signal.
 When the pod is stopped before the runner starts, the Job ends the bootstrap's processes at once and copies `bootstrap.log` to the bucket as it exits.
-The runner and each step start with SIGINT and SIGQUIT at their defaults, so a step can stop a child with SIGINT, as `lib/daemon-go-job-fixtures.py` stops a Bazel build that runs past its timeout.
-To read a pod's events back from the log store in the order the pod wrote them, read the pod's entries oldest first and unpack the batches, where `$project` is the project of the cluster that ran the pod and `$pod` is the pod's name:
+After a stop, the Job ends what is left of the runner's processes, such as a script step, before it copies `bootstrap.log`, so that none of them keeps the log open.
+The runner, each step and `go test` start with SIGINT and SIGQUIT at their defaults, so a step can stop a child with SIGINT, as `lib/daemon-go-job-fixtures.py` stops a Bazel build that runs past its timeout.
+To read a pod's events back from the log store, read the pod's entries in timestamp order, oldest first, and unpack the batches, where `$project` is the project of the cluster that ran the pod and `$pod` is the pod's name:
 
 ```sh
 gcloud logging read --project="$project" --order=asc --format=json \
