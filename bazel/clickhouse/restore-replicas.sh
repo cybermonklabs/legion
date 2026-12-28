@@ -23,6 +23,7 @@ while read -r statement; do
 done <<<"$statements"
 synced=$(LC_ALL=C sort -u <<<"$synced")
 
+began=$(query "${CLICKHOUSE_RESTORED_NATIVE_PORT:?}" "SELECT toString(now64(3, 'UTC'))")
 "$runfiles/${CLICKHOUSE_STATE_TOOL:?}" -restore "$runfiles/${CLICKHOUSE_STATE:?}" -url "http://127.0.0.1:${CLICKHOUSE_RESTORED_HTTP_PORT:?}"
 while read -r table; do
   query "${CLICKHOUSE_RESTORED_NATIVE_PORT:?}" "ALTER TABLE events.\`$table\` MODIFY SETTING fsync_after_insert = 1, fsync_part_directory = 1"
@@ -53,3 +54,22 @@ if [[ ${starts[0]} != "${starts[1]}" ]]; then
   echo "the two replicas start apart" >&2
   exit 1
 fi
+for port in "$CLICKHOUSE_RESTORED_NATIVE_PORT" "$CLICKHOUSE_JOINING_NATIVE_PORT"; do
+  refreshed=$(query "$port" "SELECT DISTINCT extract(create_table_query, 'APPEND TO events.([A-Za-z0-9_]+)') FROM system.tables WHERE database = 'events' AND engine = 'MaterializedView' AND match(create_table_query, 'REFRESH EVERY') ORDER BY 1")
+  rowed=$(query "$port" "SELECT DISTINCT table FROM system.parts WHERE database = 'events' AND active AND rows > 0 AND table != 'legion_schema_versions' ORDER BY table")
+  while read -r table; do
+    if [[ -z $table ]]; then
+      continue
+    fi
+    if ! grep -Fqx -- "$table" <<<"$refreshed"; then
+      echo "the restored store's events.$table holds rows on port $port, and no refresh appends to it:" >&2
+      query "$port" "SELECT * FROM events.\`$table\` LIMIT 5 FORMAT TSV" >&2
+      exit 1
+    fi
+    stray=$(query "$port" "SELECT count() FROM events.\`$table\` WHERE NOT (snapshot_rows = 1 AND toString(project) = '' AND toString(issue_key) = '' AND snapshot_at >= toDateTime64('$began', 3, 'UTC'))")
+    if [[ $stray != 0 ]]; then
+      echo "the restored store's events.$table holds $stray rows on port $port that are not an empty snapshot a refresh wrote after the restore began at $began" >&2
+      exit 1
+    fi
+  done <<<"$rowed"
+done
