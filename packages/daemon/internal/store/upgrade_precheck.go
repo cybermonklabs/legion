@@ -722,9 +722,6 @@ func censusCandidates(ctx context.Context, q UpgradePrecheckReader, project stri
 	return named, nil
 }
 
-// readProjectKeys computes each project's daemon hold key and leader key through pg.ProjectKeysOf,
-// the one source of the keys the daemon takes, so the census reads pg_locks by the keys a daemon of
-// each project holds.
 func readProjectKeys(ctx context.Context, q UpgradePrecheckReader, projects []string) (map[string]pg.ProjectKeys, error) {
 	keys := make(map[string]pg.ProjectKeys, len(projects))
 	for _, project := range projects {

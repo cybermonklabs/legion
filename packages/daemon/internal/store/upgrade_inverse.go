@@ -149,9 +149,6 @@ const (
 	inverseNoWayBackCondition  = "the version carries no way back and the inverse has no step of its own for it"
 )
 
-// planInverse plans the downgrade from the rollback to 6ca8f1c4 (RollbackPlan), so the downgrade
-// and a refused boot's rollback read one list of the versions 6ca8f1c4 holds and one list of those
-// that stand for it.
 func planInverse(ctx context.Context, q UpgradePrecheckReader) (inversePlan, []UpgradeFinding, error) {
 	steps, err := RollbackPlan(ctx, q, RollbackTo6ca8f1c4)
 	if err != nil {
@@ -161,11 +158,6 @@ func planInverse(ctx context.Context, q UpgradePrecheckReader) (inversePlan, []U
 	return plan, unknown, nil
 }
 
-// inversePlanOf turns the rollback's steps into the downgrade's plan. It adds two things the
-// rollback does not: the repair migration is the downgrade's own step, which retireRepair takes
-// back after the restores and which keeps the capture tables as an archive, where the way back in
-// its header would drop them; and a way back runs inside the downgrade's one transaction, with the
-// statements of inverseSupplements after it.
 func inversePlanOf(steps []RollbackStep) (inversePlan, []UpgradeFinding) {
 	var plan inversePlan
 	var unknown []UpgradeFinding
@@ -187,9 +179,6 @@ func inversePlanOf(steps []RollbackStep) (inversePlan, []UpgradeFinding) {
 	return plan, unknown
 }
 
-// inverseSupplements are statements the downgrade runs after a version's way back: the way back of
-// 20261225052556 builds status_write_ids again without the tree fence triggers 6ca8f1c4's schema
-// holds on it.
 var inverseSupplements = map[int64]string{
 	20261225052556: `create or replace trigger status_write_ids_tree_fence after insert or update or delete on status_write_ids
 	for each row execute function legion_tree_fence('issue', 'issue');

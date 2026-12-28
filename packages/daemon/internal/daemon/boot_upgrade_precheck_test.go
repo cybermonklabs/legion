@@ -191,9 +191,6 @@ func claimsShareLockAwaited(t *testing.T, st *store.Store) bool {
 
 const suspensionRemovedBootMigration = 20261225235259
 
-// settleWithNoConversion gives st the repair migration's tables and a native cutover row, as a
-// store that needs no conversion holds, so the boot takes the per-file path: the precheck before
-// the first pending migration, then each guarded version's own transaction.
 func settleWithNoConversion(t *testing.T, st *store.Store) {
 	t.Helper()
 	all, err := migrations.All()
