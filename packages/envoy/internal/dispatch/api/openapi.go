@@ -837,6 +837,9 @@ func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 				codes = append(codes, notFound)
 			}
 		}
+		if ids.Kind == "comment" {
+			codes = append(codes, apicode.ThreadForbidden)
+		}
 	}
 	switch p.Sight {
 	case sightProjectSettings:
