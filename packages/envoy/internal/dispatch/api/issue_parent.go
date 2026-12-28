@@ -417,6 +417,9 @@ func (e openForeignChildrenError) body(code string) foreignChildOpenError {
 	return foreignChildOpenError{Code: code, Error: e.Error(), Issues: e.children}
 }
 
+// refuseOpenForeignChildren refuses the acceptance write of key, to retro or done, while a child of
+// another project is open: a close to done waits for each such child to be done, and a sign-off to
+// retro for each to be done or in icebox. The refusal lists the children the caller may see.
 func refuseOpenForeignChildren(ctx context.Context, tx pgx.Tx, key, project, caller, status string) error {
 	closed := []string{"done"}
 	if status != "done" {
