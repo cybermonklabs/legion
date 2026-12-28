@@ -1,4 +1,4 @@
-package textcheck
+package orbitimports
 
 import (
 	"fmt"
