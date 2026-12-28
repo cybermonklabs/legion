@@ -1,0 +1,293 @@
+diff --git a/packages/dispatch/e2e/ask-card-menu.e2e.ts b/packages/dispatch/e2e/ask-card-menu.e2e.ts
+index 98d150e4aafe7cf4c0598dcd2509c9083777a751..044ffd399a0366cedc28c6d31f690b0d4934e6a3 100644
+--- a/packages/dispatch/e2e/ask-card-menu.e2e.ts
++++ b/packages/dispatch/e2e/ask-card-menu.e2e.ts
+@@ -23,6 +23,7 @@ import {
+   TESTER,
+ } from "./ask-card";
+ import { setModelRules } from "./fake-model-helpers";
++import { frameAndTask } from "./focus";
+ import { drawer, peekTrigger } from "./inbox-drawer";
+ import { inboxRow } from "./inbox-pane";
+ import { expect, type Locator, type Page, test } from "./test";
+@@ -243,15 +244,24 @@ async function paneSeed(
+   return { alice, hand, page, seeded };
+ }
+ 
+-// SLOW(>=2s): a page, and nine keys each read on the options.
+-test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks none", async ({
++// SLOW(>=2s): a page and ten keys read on the options.
++test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks Other", async ({
+   browser,
+ }) => {
+   const labels = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"];
+-  const { alice, hand, page } = await paneSeed(browser, {
++  const { alice, hand, page, seeded } = await paneSeed(browser, {
+     options: labels.map((label) => ({ label })),
+   });
+   try {
++    let answers = 0;
++    page.on("request", (request) => {
++      if (
++        request.method() === "POST" &&
++        new URL(request.url()).pathname === `/api/v1/asks/${seeded.askId}/answer`
++      ) {
++        answers += 1;
++      }
++    });
+     const options = hand.card.locator("[data-ask-option]");
+     await expect(options).toHaveCount(labels.length);
+     for (const [index] of labels.entries()) {
+@@ -260,9 +270,15 @@ test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks
+       await expect(options.nth(index), labels[index]).toBeChecked();
+     }
+     await hand.grab();
+-    await page.keyboard.press("9");
++    await page.keyboard.press("0");
+     await expect(options.nth(labels.length - 1)).toBeChecked();
+     await expect(hand.card.locator("[data-ask-option]:checked")).toHaveCount(1);
++    await page.keyboard.press("9");
++    await expect(hand.card.getByRole("radio", { name: "Other", exact: true })).toBeChecked();
++    await expect(hand.card.locator("[data-ask-answer]")).toBeFocused();
++    await expect(hand.card.locator("[data-ask-option]:checked")).toHaveCount(0);
++    await frameAndTask(page);
++    expect(answers, "option keys do not send an answer").toBe(0);
+   } finally {
+     await alice.close();
+   }
+diff --git a/packages/dispatch/e2e/done.e2e.ts b/packages/dispatch/e2e/done.e2e.ts
+index c9dde87044a2ed6f5f226eddac853ba6fd5bcf22..716236a80f46da17b850e0ef758daeb962422e02 100644
+--- a/packages/dispatch/e2e/done.e2e.ts
++++ b/packages/dispatch/e2e/done.e2e.ts
+@@ -36,7 +36,7 @@ import {
+ import { drawnIds, openField } from "./inbox-view";
+ import { loadedDoneIds, showLoadedRow } from "./inbox-window";
+ import { hasReadingPane, isPhone, SPLIT_WIDTH } from "./reading-pane";
+-import { settledState, settledValue } from "./settled";
++import { setExpanded, settledState, settledValue } from "./settled";
+ import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
+ import { asUser } from "./users";
+ 
+@@ -101,20 +101,36 @@ function doneControl(page: Page): Locator {
+ }
+ 
+ async function pressDone(page: Page, at: string, shows: "done" | "inbox"): Promise<void> {
+-  await showPhoneOptions(page);
+-  const control = doneControl(page);
+-  await expect(control, `${at}: a control in the Inbox's head opens Done`).toBeVisible();
+-  await control.click();
+-  await expect(
+-    control,
+-    `${at}: the Done control is ${shows === "done" ? "pressed while Done" : "not pressed while the Inbox"} shows`
+-  ).toHaveAttribute("aria-pressed", shows === "done" ? "true" : "false");
++  const pressed = shows === "done" ? "true" : "false";
++  if (page.viewportSize()?.width === SPLIT_WIDTH) {
++    const more = page
++      .locator("[data-inbox-head]")
++      .getByRole("button", { exact: true, name: "More" });
++    const control = page.getByRole("menuitemcheckbox", { name: "Done", exact: true });
++    await setExpanded("the Inbox's More", more, "open");
++    await control.click();
++    await setExpanded("the Inbox's More", more, "open");
++    await expect(control, `${at}: the Done command represents the current view`).toHaveAttribute(
++      "aria-checked",
++      pressed
++    );
++    await setExpanded("the Inbox's More", more, "shut");
++  } else {
++    await showPhoneOptions(page);
++    const control = doneControl(page);
++    await expect(control, `${at}: a control in the Inbox's head opens Done`).toBeVisible();
++    await control.click();
++    await expect(control, `${at}: the Done control represents the current view`).toHaveAttribute(
++      "aria-pressed",
++      pressed
++    );
++    await hidePhoneOptions(page);
++  }
+   await expect
+     .poll(() => new URL(page.url()).searchParams.get("show"), {
+       message: `${at}: the address says ${shows === "done" ? "Done (?show=done)" : "the Inbox"}`,
+     })
+     .toBe(shows === "done" ? "done" : null);
+-  await hidePhoneOptions(page);
+ }
+ 
+ async function leaveReadingView(page: Page): Promise<void> {
+@@ -691,7 +707,7 @@ test("done items at 1440x900", async ({ browser }) => {
+ 
+ // SLOW(>=2s): c-done-items at one width; `doneItems` says what it costs.
+ // If this test fails because it is brittle, delete it.
+-test("done items at 1280x900, the reading column's width", async ({ browser }) => {
++test(`done items at ${SPLIT.width}x900, the reading column's width`, async ({ browser }) => {
+   await doneItems(browser, SPLIT);
+ });
+ 
+diff --git a/packages/dispatch/e2e/held-focus.e2e.ts b/packages/dispatch/e2e/held-focus.e2e.ts
+index 80e04ebb02c1d9172133a564e412e48065758adc..85faeb185c22da669463e5eb4d188c0512d0155c 100644
+--- a/packages/dispatch/e2e/held-focus.e2e.ts
++++ b/packages/dispatch/e2e/held-focus.e2e.ts
+@@ -552,6 +552,7 @@ for (const label of ["Ask back instead", "answer box", "Ship option", "Other opt
+       await other.check();
+       await field.fill("Next Tuesday.");
+       control = other;
++      options.key = modEnter;
+       options.busyIn = button(card, "Answering…");
+     } else {
+       await ship.check();
+@@ -562,6 +563,7 @@ for (const label of ["Ask back instead", "answer box", "Ship option", "Other opt
+         options.busyIn = button(card, "Answering…");
+       } else if (label === "Ship option") {
+         control = ship;
++        options.key = modEnter;
+         options.busyIn = button(card, "Answering…");
+       }
+     }
+diff --git a/packages/dispatch/e2e/inbox-pane.ts b/packages/dispatch/e2e/inbox-pane.ts
+index 62d9f247943e7aa23ffd4466a79e58fcc23c78db..668f3321f875e1f9641bfd1bc2302f9b51b9a48b 100644
+--- a/packages/dispatch/e2e/inbox-pane.ts
++++ b/packages/dispatch/e2e/inbox-pane.ts
+@@ -1,6 +1,6 @@
+ import { expect, type Locator, type Page } from "@playwright/test";
+ 
+-import { hasReadingPane, isPhone } from "./reading-pane";
++import { hasReadingPane } from "./reading-pane";
+ import { clickExpandedControl, expandedState, settledState } from "./settled";
+ 
+ export function inboxList(within: Page | Locator): Locator {
+@@ -100,16 +100,20 @@ export async function askCard(page: Page, askId: string): Promise<Locator> {
+ }
+ 
+ export async function headControls(page: Page): Promise<Locator> {
+-  if (!isPhone(page)) return inboxPane(page).locator("header").first();
+-  const more = readingView(page).getByRole("button", { exact: true, name: "More" });
++  const pane = inboxPane(page);
++  const view = page.locator("[data-inbox-reading-row]").filter({ has: pane });
++  const strip = view.locator("[data-inbox-reading-bar]");
++  const inline = pane.locator("header").first();
++  const layout = await settledState("the Inbox reader's header", [
++    ["strip", strip],
++    ["inline", inline],
++  ]);
++  if (layout === "inline") return inline;
++  const more = strip.getByRole("button", { exact: true, name: "More" });
+   if ((await expandedState("the reading view's More", more)) === "shut") {
+-    const strip = readingView(page).locator("[data-inbox-reading-bar]");
+     const place = await settledState("the reading view's strip", [
+-      ["away", readingView(page).locator("[data-inbox-reading-bar][data-inbox-strip-hidden]")],
+-      [
+-        "shown",
+-        readingView(page).locator("[data-inbox-reading-bar]:not([data-inbox-strip-hidden])"),
+-      ],
++      ["away", view.locator("[data-inbox-reading-bar][data-inbox-strip-hidden]")],
++      ["shown", view.locator("[data-inbox-reading-bar]:not([data-inbox-strip-hidden])")],
+     ]);
+     if (place === "away") {
+       await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -8));
+@@ -117,7 +121,7 @@ export async function headControls(page: Page): Promise<Locator> {
+     }
+     await clickExpandedControl("the reading view's More", more, "open");
+   }
+-  return readingView(page).locator("[data-inbox-more-menu] header");
++  return view.locator("[data-inbox-more-menu] header");
+ }
+ 
+ export async function askControls(page: Page, askId: string): Promise<Locator> {
+diff --git a/packages/dispatch/e2e/inbox-range-select.e2e.ts b/packages/dispatch/e2e/inbox-range-select.e2e.ts
+index 11a1fcd2c53ce8b5e13a904b4c553b185ddb6d7f..d7f7ec900521579a664aa8040be2e4a558291957 100644
+--- a/packages/dispatch/e2e/inbox-range-select.e2e.ts
++++ b/packages/dispatch/e2e/inbox-range-select.e2e.ts
+@@ -547,7 +547,11 @@ test("the anchor of a range is the row marked last without the shift key", async
+     await expectCount(page, 3);
+     expect(await markedIds(page)).toEqual(filtered.slice(1, 4));
+     await expect(alerts, "no alert after changing the range with the anchor hidden").toHaveCount(0);
+-    await page.getByRole("button", { name: "Clear filters" }).click();
++    await page
++      .locator("[data-inbox-head]")
++      .getByRole("button", { exact: true, name: "More" })
++      .click();
++    await page.getByRole("menuitem", { name: "Clear filters", exact: true }).click();
+     await expect(rows(page)).toHaveCount(drawn.length);
+     await clear();
+ 
+diff --git a/packages/dispatch/e2e/inbox-reading-pane.e2e.ts b/packages/dispatch/e2e/inbox-reading-pane.e2e.ts
+index 452a3b545cf3033960f0bc70d03845279d1c9106..93bd448c8825871792e00fd77760f6e0608d9c24 100644
+--- a/packages/dispatch/e2e/inbox-reading-pane.e2e.ts
++++ b/packages/dispatch/e2e/inbox-reading-pane.e2e.ts
+@@ -517,7 +517,8 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
+     const reads = logReads(page, inboxRead);
+     await page.goto(INBOX);
+     await selectRow(page, ask.id);
+-    const picker = listTrigger(page, `Priority of ${issue.key}`);
++    const head = await headControls(page);
++    const picker = listTrigger(head, `Priority of ${issue.key}`);
+     await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
+ 
+     await pickFromList(picker, "P1");
+@@ -526,7 +527,8 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
+     await expect.poll(() => held.sent.length).toBe(1);
+     const renamedAt = Date.now();
+     await patchIssue(issue.key, { title: renamed });
+-    await expect(inboxPane(page).getByText(renamed).first()).toBeVisible();
++    await expect(head.getByRole("link", { exact: true, name: `${issue.key} ${renamed}` }))
++      .toBeVisible();
+     held.release();
+     await savesEnded(page, held);
+ 
+diff --git a/packages/dispatch/e2e/layout.e2e.ts b/packages/dispatch/e2e/layout.e2e.ts
+index 9882291ac1c2dea81818c808ab567f2527ff6efc..b9f9b28371c7b9d7ed583f06371379f013c17846 100644
+--- a/packages/dispatch/e2e/layout.e2e.ts
++++ b/packages/dispatch/e2e/layout.e2e.ts
+@@ -1,4 +1,5 @@
+ /** @stack real Navigation and review controls remain reachable at non-default browser font sizes. */
++import { SPLIT_WIDTH } from "./reading-pane";
+ import { type CDPSession, expect, type Locator, type Page, test } from "./test";
+ import { asUser } from "./users";
+ 
+@@ -111,14 +112,25 @@ test("at a 20 px default font the navigation is reachable and the shell draws no
+         await expect(menu, `${at}: the compact bar's Menu`).toBeInViewport({ ratio: 1 });
+         await expect(sidebar, `${at}: the sidebar beside the compact bar`).toBeHidden();
+         await expect(rail, `${at}: the rail beside the compact bar`).toBeHidden();
+-        const bar = await edgesOf(page.locator("header").filter({ has: menu }), "the compact bar");
+-        expect(overlap(bar, await edgesOf(main, "main")), `${at}: the compact bar over main`).toBe(
+-          false
+-        );
+-        expect(
+-          overlap(bar, await edgesOf(firstRow, "the page's first row")),
+-          `${at}: the compact bar over the page's first row`
+-        ).toBe(false);
++        const header = page.locator("header").filter({ has: menu });
++        const bar = await edgesOf(header, "the compact bar");
++        if (width < SPLIT_WIDTH) {
++          await expect(main.locator("[data-inbox-phone-bar]").and(header)).toBeVisible();
++          const content = main.getByRole("region", { name: "Inbox empty state" });
++          await expect(content).toBeVisible();
++          const empty = await edgesOf(content, "the Inbox's empty state");
++          expect(bar.bottom, `${at}: the Inbox starts below its navigation`).toBeLessThanOrEqual(
++            empty.top + 1
++          );
++        } else {
++          expect(overlap(bar, await edgesOf(main, "main")), `${at}: the compact bar over main`).toBe(
++            false
++          );
++          expect(
++            overlap(bar, await edgesOf(firstRow, "the page's first row")),
++            `${at}: the compact bar over the page's first row`
++          ).toBe(false);
++        }
+         await menu.click();
+         const drawer = page.getByRole("dialog", { name: "Navigation" });
+         await expect(
+diff --git a/packages/dispatch/web/src/features/inbox/pane-selection.ts b/packages/dispatch/web/src/features/inbox/pane-selection.ts
+index 8495e498aafa8e98c89932a4d52f4d3d2173a38f..9abe6077b1fa31c514b6bc6557d275eee1dbae6d 100644
+--- a/packages/dispatch/web/src/features/inbox/pane-selection.ts
++++ b/packages/dispatch/web/src/features/inbox/pane-selection.ts
+@@ -22,7 +22,7 @@ type AddressReading = "answered" | "listed" | "unlisted";
+ 
+ const EMPTY_SELECTOR = `[${EMPTY_ATTRIBUTE}]`;
+ 
+-const READING_VIEW_SELECTOR = "[data-inbox-reading-row]";
++const READING_VIEW_SELECTOR = '[data-testid="inbox-reading-view"][data-inbox-reading-row]';
+ 
+ type HandOffTarget = string | null;
+ 
