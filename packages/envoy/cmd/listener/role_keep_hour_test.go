@@ -1980,7 +1980,7 @@ func TestALapsedHolderIsKeptFor(t *testing.T) {
 		frames := startStandIn(t, rig.uri, holder)
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "lane-"+id.New())
 		item.SourceSession = "ses_hour_lane_sender"
-		rig.listeners[1].lane(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+		rig.listeners[1].lane(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 		waitForKeptRoleMessage(t, rig.client(), role, item.EventID)
 		rig.returnTo(holder, role, item.EventID, frames)
 	})
@@ -2265,7 +2265,7 @@ func TestAKeptCopyWakesItsRoleUntilTaken(t *testing.T) {
 		}
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+laned, "lane-"+id.New())
 		item.SourceSession = sender
-		rig.listeners[1].lane(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
+		rig.listeners[1].lane(&natsgo.Msg{Subject: item.Topic, Data: marshalListenerEnvelope(t, item)})
 		waitForKeptRoleMessage(t, rig.client(), laned, item.EventID)
 		stored[laned] = rig.copyOf(laned, item.EventID)
 		stored[outbox] = rig.keep(outbox, outboxCopy(outbox, sender, "a Dispatch event routed to the role"))

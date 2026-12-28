@@ -42,6 +42,13 @@ To rotate the shared agent token without locking agents out, set `DISPATCH_AGENT
 new value followed by the old one, separated by a space, until every agent has moved, then set
 the new value alone.
 
+`DISPATCH_ROLES` is a comma-separated list of distinct roles, with `all` as the default.
+The `api` role serves the dashboard, API and live dashboard socket; `rooms` serves the document socket; and `worker` runs background jobs without application routes.
+Every role serves `/healthz`, `/livez` and `/metrics`.
+The `worker` role runs both the merge window reconcile and the evaluator when `DISPATCH_MERGE_WINDOW_REPOS` names repositories and the GitHub App's private key is configured.
+The `DISPATCH_POOL_SIZE_*` settings are optional, and only for pools the process's roles open.
+[Roles](#roles), under Running more than one copy, says what each role runs and which pools it opens, with each pool's default and floor.
+
 When neither `NATS_URLS` nor `DISPATCH_NATS_DISABLED=1` is set, Dispatch reads the NATS address
 from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the file agents use,
 whatever that file's `envoy.enabled` says, so set one of them explicitly.
@@ -506,10 +513,8 @@ order:
 
 - `migration <version>_<name>` for each migration of the image the database has not recorded.
 - `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
-  `pass document-search-fill`, `pass session-titles-fill`, `pass issue-last-event-fill` and
-  `pass version-counts-fill` (these two while this build's receipt is missing),
-  `pass issue-sessions-fill` (while its progress row remains or its table is missing, with or
-  without a dashboard build), `pass decisions-phase-1` (while this build's receipt is missing),
+  `pass issue-last-event-fill`, `pass version-counts-fill`, `pass task-run-starts-fill` and
+  `pass decisions-phase-1` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -530,7 +535,7 @@ privilege) and the rest of class `53`, such as `53200` (out of memory). Any othe
 error ends a step-on start too. A server with the step off exits on a connection error during
 registration and does not try again.
 
-A server with the step off serves before it builds six optional indexes
+A server with the step off serves before six optional indexes are built, by its own `deferred index migrations` job where its roles include `worker`, or by a `worker` process
 ([Migrations](#migrations)), so until one read finds nothing missing its `/readyz` reads the
 release prerequisites on the server's shared pool, within one second, and answers `503` naming
 what is missing as the list above does (`migration <version>_<name>` for each optional index not
@@ -562,9 +567,11 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
   stops answering is `200` with `files: false`, so an outage of the bucket fails uploads and
   downloads and nothing else.
 - `signin` and `service_tokens` are whether the sign-in issuer and the service-account token issuer
-  have been reached, or `null` when that issuer is not set. Neither decides `ok` or the status.
+  have been reached, or `null` when the issuer is not set or the process has no `api` role.
+  Neither decides `ok` or the status.
 - `github` names each GitHub read the server makes in the background, with how its newest attempt
-  went, or is `null` when no GitHub App is configured. It never decides `ok` or the status.
+  went, or is `null` when no GitHub App is configured or the process has no `worker` role.
+  It never decides `ok` or the status.
   [GitHub reads](#github-reads), below, says what it holds.
 - `commit` is the source commit this server's image was built from, or `null` in a build that was
   not stamped.
@@ -572,9 +579,9 @@ fields below; `/readyz` says why. After that, `/healthz` answers `200` when Post
   build, or `null` before any was found. It is read from the database, so it is reported while NATS
   is down too. It can trail by a few seconds.
 - `schema_version` is the newest database migration applied.
-- `outbox_publisher` is whether this server is the one publishing notifications to NATS now. One
-  server publishes at a time, so a healthy server can say `false`, and it always does when NATS is
-  turned off. It never decides `ok` or the status.
+- `outbox_publisher` is whether this server is the one publishing notifications to NATS now.
+  One server publishes at a time, so a healthy server can say `false`, and it always does when NATS is turned off or the process has no `worker` role.
+  It never decides `ok` or the status.
 
 A check that needs the notification stream asserts both `nats: true` and `missing_streams: []`.
 A check that needs the bucket or sign-in asserts `files: true` or `signin: true` itself.
@@ -612,10 +619,8 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
 - `cause` is the text of the first failure of that attempt, at most 1,024 bytes. A longer text is
   cut, and ends with `… (cut from <n> bytes)`. It is `null` unless the state is `failed`.
 
-`github` never decides `ok` or the status: a server serves everything but these reads while
-GitHub fails. Each server keeps a copy of the record of attempts in memory, reads it again each
-time any server records an attempt, and answers from that copy, so `github` sends the database
-nothing and waits on nothing.
+`github` never decides `ok` or the status: a server serves everything but these reads while GitHub fails.
+Each `worker` process with a GitHub App configured keeps a copy of the record of attempts in memory (`githubreads.Copy`), reads it again each time any server records an attempt, and answers from that copy, so `github` sends the database nothing and waits on nothing.
 
 A cause can name a repository, because a GitHub error carries the address it asked. `/healthz`
 needs no credential, so whoever reaches the server's HTTP port can read the cause. Serve Dispatch
@@ -801,9 +806,9 @@ Both labels take a fixed set of values, though anyone who reaches the route writ
 
 ## GitHub rate reading
 
-Each server with the GitHub App's private key reads the App's rate counters: at start, every 10
-minutes, and in the last minute before each counter reset of any installation. A reading is due 45
-seconds before a reset, or at once when the reading before it ended inside that last minute. Each
+A server with `api` or `worker` and the GitHub App's private key reads the App's rate counters: at
+start, every 10 minutes, and in the last minute before each counter reset of any installation.
+A reading is due 45 seconds before a reset, or at once when the reading before it ended inside that last minute. Each
 reading lists the App's installations, reads first the ones in a counter's last minute, and logs
 one `github_rate_reading` line for each live one to stderr. An installation GitHub lists as
 suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a
@@ -1076,8 +1081,8 @@ Dispatch runs as more than one server against one database, so a new version rol
 taking Dispatch away from everyone. Run the new image's `migrate` step while the old version
 serves, then start the new version with `DISPATCH_MIGRATE_STEP=on`. With the step off, the
 new version does the release work at boot, and its `/readyz` also waits for the optional indexes
-it builds after it starts serving. An optional index's migration that `/readyz` still names after
-the server logged `dispatch: apply deferred index migrations` as an error means its build failed;
+that a process whose roles include `worker` builds after it starts serving. An optional index's migration that `/readyz` still names after
+a `worker` process logged `dispatch: apply deferred index migrations` as an error means its build failed;
 `envoy-dispatch migrate` or a restart builds it. Wait for `/readyz` to return `200` on the new
 processes before sending them traffic or stopping the old version. Three things have to be true
 first; Dispatch checks the first for you.
@@ -1107,11 +1112,11 @@ first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
-Timer loops, including the [HNSW freeze](#hnsw-heap-freezing) and the legacy CI reconcile, record each pass in `duty_passes` under a named session-level advisory lease.
+Timer loops, including the [HNSW freeze](#hnsw-heap-freezing), the legacy CI reconcile and the delivery resume, record each pass in `duty_passes` under a named session-level advisory lease.
 Each loop runs once per period across the servers.
-The lease pool also reserves the legacy CI verify loop's own lease, even when the server is serving the event-fed CI record and runs neither legacy loop.
-Each lease caller reserves a connection by name at boot, and Dispatch refuses to serve unless the reservations match the lease pool's size.
-The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the two callers of the CI intake's hold and the two callers of the keyword fill's hold.
+A server whose roles run the legacy CI loops also reserves the legacy CI verify loop's own lease, even when it is serving the event-fed CI record and runs neither legacy loop.
+Each server reserves a connection by name at boot for each lease caller of its roles, a caller of a loop its configuration leaves idle included, and Dispatch refuses to serve unless the reservations match the callers its roles declare.
+The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the six callers of the CI intake's three holds, the two callers of the push sender's hold and the two callers of the keyword fill's hold.
 
 A second server also costs connections, and Postgres counts them per server.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
@@ -1127,12 +1132,13 @@ The other servers on the same database find each server by the name of that shar
 A separate connection sends the cursors of the server's document sessions and its questions and answers to the other servers about a document.
 It opens the first time the server has one to send.
 A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
+A server opens only the pools and listeners of its roles, at the sizes its pool-size settings give; [Roles](#roles), below, gives each role set's connections at the default sizes.
 The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
-Each Dispatch server process has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
-The HNSW freeze uses one lease reservation and those direct work connections.
+A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
+The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
 Those direct connections remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` process beside them.
 A PostgreSQL instance permits as many Dispatch processes at this ceiling as `ConnectionsPerProcess` fits whole into `max_connections` less `superuser_reserved_connections`: `floor((max_connections - superuser_reserved_connections) / ConnectionsPerProcess)`.
@@ -1142,13 +1148,9 @@ What a reader sees while two servers are serving:
 - Nothing they write is lost, whichever server takes it. Every edit of a document is appended
   under that document's lock, edits made at the same time merge rather than overwrite, and the
   stored history holds all of them.
-- Notifications are published by one server at a time, so a second server does not reorder an
-  issue's notifications. When the publishing server stops, is killed or loses its connection to
-  NATS, the other takes over within ten seconds; the health check's `outbox_publisher` says which
-  server publishes. A publishing server whose NATS goes silent without the connection dropping,
-  while it has nothing to send, is found out only by its next send, which waits five seconds for
-  NATS to answer and then two for a probe of the connection: the other server then takes over
-  within ten seconds of the next notification, not of the moment NATS went silent.
+- Notifications are published by one worker at a time, so a second worker does not reorder an issue's notifications.
+  When the publisher stops, is killed or loses its connection to NATS, another worker takes over within ten seconds; the health check's `outbox_publisher` says which worker publishes.
+  A publishing worker whose NATS goes silent without the connection dropping, while it has nothing to send, is found out only by its next send, which waits five seconds for NATS to answer and then two for a probe of the connection: another worker then takes over within ten seconds of the next notification, not of the moment NATS went silent.
 - Two people on one document see each other's typing, cursors and presence, whichever server each
   one is on. Each server tells the others through Postgres, so this works while the message bus
   is down. A read never returns text older than what is stored. An agent's edit sees what a
@@ -1233,6 +1235,68 @@ not as each one starts: a rollout announces once its last old server has stopped
 servers on the version already announced announces nothing, and rolling back announces the
 earlier version again.
 
+### Roles
+
+`DISPATCH_ROLES` splits a server's work among processes of one build: `api`, `rooms`, `worker`, or a comma-separated list of distinct roles, such as `api,rooms`.
+An unset or empty value, or `all` on its own, selects all three, so a deployment that sets nothing runs every role in every process.
+Names are case-sensitive, and whitespace is not ignored.
+Dispatch refuses to start with any other word, naming it, with a pool size below that pool's floor, or with a size for a pool its roles do not open; `config check` and `migrate` refuse the same settings, naming each.
+On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for each entry, with its roles and pool sizes (`packages/envoy/infra/docs/gcp-dispatch.md`, "Dispatch role Deployments").
+
+| Role | HTTP routes | Jobs, by the names `dispatch: jobs` logs |
+| --- | --- | --- |
+| `api` | The dashboard and its files, `/auth/`, the GitHub proxy, `/api/v1`, `/api/v2` and `GET /ws/live`. | `sign-in discovery`, `service token discovery`, `keyword fill`, `BM25 counts fill`, `GitHub snippet evictions`, `comment list warm-up` and `GitHub rate reading`. |
+| `rooms` | `GET /ws/doc/{room}`. | `schema admission`, the admission of document sockets under the block schema. |
+| `worker` | No application routes. | `outbox publisher`, `embedding queue`, `meaning vectors fill`, `meaning vector index build`, `search items worker`, `file text extractor`, `search word counts walk`, `search index build`, `index retirement`, `merge window journal prune`, `settlement resumption`, `term statistics refresh`, `task progress reconciliation`, `reference excerpt reconciliation`, `compaction sweep`, `display tree fill`, `HNSW freeze`, `edit notices`, `block index reconciliation`, `decision step`, `refs forms reconciliation`, `issue ask repair`, `GitHub rate reading`, `GitHub reads copy`, `webhook redelivery sweep`, `CI reconcile`, `CI verify`, `kept backlink counts`, `merge-state reads`, `merge window reconcile`, `merge window`, `merge bot`, `merge-group cancel`, `architecture import`, `delivery reconcile`, `deploy fan-out`, `push sender`, `delivery intakes`, `Legion state intake`, `search coverage counts`, `suggestion outcome sweep`, `check states settler`, `Legion facts`, `maintenance sweep`, `delivery resume`, `registry prune`, `event store migrations`, `deferred index migrations`, `boot repairs`, `CI intake` and `private projects`. |
+
+Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`, and runs the `listener hub`, `room sync`, `schema installer`, `startup announcer`, `pprof`, `NATS stream presence`, `GitHub call receipts`, `caller shares` and `GitHub rate publisher` jobs.
+Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
+The keyword fill and the BM25 counts fill run in `api` because they pause on the answer latency that their own process's routes record.
+The search word counts' walk does not pause, so it runs in `worker`, on a lease caller of its own.
+The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
+At boot, `dispatch: roles` logs the selected roles, the sizes of their configurable pools, the total `connections`, the declared `lease_callers` and the `process` ID.
+Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
+The legacy CI reconcile and verify count as started in a process that watches the CI serving mode, also while the event-fed CI record serves and neither loop runs.
+
+A process counts each pool and listener once if any of its roles opens it.
+The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
+
+| Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
+| --- | --- | ---: | ---: | --- | --- |
+| Shared | Every role | 51 | 2 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Health | Every role | 1 | — | — | `dispatch-health` |
+| Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
+| Registry | Every role | 1 | — | — | `dispatch-registry` |
+| Event horizon | `api`, `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_EVENT_HORIZON` | `dispatch-horizon` |
+| Rooms | Every role | 4 | 1 | `DISPATCH_POOL_SIZE_ROOMS` | `dispatch-rooms` |
+| Room appends | Every role | 8 | 1 | `DISPATCH_POOL_SIZE_ROOM_APPENDS` | `dispatch-room-appends` |
+| Compaction | Every role | 2 | 1 | `DISPATCH_POOL_SIZE_COMPACTION` | `dispatch-compaction` |
+| Lease | Every role | Declared callers | Declared callers | `DISPATCH_POOL_SIZE_LEASES` | `dispatch-leases` |
+| Outbox | `worker` | 2 | 2 | `DISPATCH_POOL_SIZE_OUTBOX` | `dispatch-outbox` |
+| Delivery relay | `worker` | 4 | — | — | `dispatch-relay` |
+| Display tree fill | `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_TEXT_TREES` | `dispatch-text-trees` |
+| GitHub bulk GraphQL | `worker` | 4 | — | — | `dispatch-github-graphql-bulk` |
+| GitHub targeted GraphQL | `api`, `worker` | 4 | — | — | `dispatch-github-graphql-targeted` |
+| HNSW freeze work connection | `worker` | 1 | — | — | `dispatch-hnsw-freeze`, with no prefix |
+| Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
+| Room-sync sender | Every role | 1 | — | — | `dispatch-sender <process id>`, with no prefix |
+| Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
+| Delivery hub listener | `api` | 1 | — | — | `dispatch-delivery-hub` |
+| Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
+
+The shared pool keeps the `application_name` that `DATABASE_URL` gives.
+Each other pool, and the event relay, delivery hub, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
+The room-sync listener and sender always use `dispatch-listener <process id>` and `dispatch-sender <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
+
+| Role set | Connections at the default sizes | Lease callers |
+| --- | ---: | ---: |
+| `api` or `api,rooms` | 81 | 3 |
+| `rooms` | 70 | 0 |
+| `worker` or `rooms,worker` | 134 | 44 |
+| `api,worker` or `all` | 139 | 47 |
+
+The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and forty-four with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, and two for the push sender's hold and its renewal.
+
 ### Delivery-rank cutover
 
 The release that ranks the issues of every project by one board order across projects reads no
@@ -1287,7 +1351,7 @@ project on `board_rank_alone` and narrows the check ([Migrations](#migrations)).
 Dispatch freezes HNSW-indexed heaps before wraparound autovacuum is due, with index cleanup disabled.
 The HNSW freeze (`packages/envoy/internal/dispatch/hnswfreeze`) runs independently of NATS and the embedder.
 
-Its fixed hourly ticker starts at boot, under the normal `hnsw-freeze` duty lease.
+Its fixed hourly ticker starts at boot in a process with `worker`, under the normal `hnsw-freeze` duty lease.
 Each pass rediscovers every distinct heap with an HNSW index from `pg_index`, the index's `pg_class` row and `pg_am`, in every schema: each table, partition or materialized view, never a partitioned parent or a temporary table.
 A partitioned parent holds no rows and has no frozen transaction ID of its own, and VACUUM skips another session's temporary table.
 It freezes only heaps with a transaction-ID age strictly greater than `autovacuum_freeze_max_age - 50000000`.
@@ -1387,12 +1451,11 @@ files and configuration that its servers will use:
    again and applies pending migrations. It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
-   release passes in this order: the `document_search` fill, the `session_titles` fill, the
-   `issue_last_event` fill, the `artifact_version_counts` fill, the `issue_sessions` fill, the
-   decisions step's first phase, the
-   parent status repair (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the
-   project owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
-   outside the anchor artifact index, zero included. After the release passes, it builds the
+   release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
+   the readable task-run starts fill, the decisions step's first phase, the parent status repair
+   (with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`), the project owners pass, and the
+   dashboard assets' publication and pruning. It logs how many asks are outside the anchor
+   artifact index, zero included. After the release passes, it builds the
    search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
    leaves them to the new servers, which build them in the background once they are ready; a
    failed build is logged and does not fail `migrate`. A failed migration, pass, count,
@@ -1403,12 +1466,12 @@ files and configuration that its servers will use:
    `text_trees` partition ensure at boot: where `migrate`'s ensure failed, the first store at its
    version makes a missing partition whenever that store comes, which for a row-writing background
    loop can be before the server is ready, and the display tree fill, which it starts once it is
-   ready, repairs a pending one. Once its readiness gate opens it runs the parent status repair
-   again, beside the boot repairs, so it reopens a listed issue that a server of the earlier list
-   closed over an open one before that run; one closed after it waits for the next start or
-   `migrate` run.
-   It waits for every prerequisite, the finished `issue_sessions` fill included even when its web
-   dist has no `index.html`, before it builds the application or starts the Legion facts
+   ready, repairs a pending one. Once its readiness gate opens, a server whose roles include `worker`
+   runs the parent status repair again, beside the boot repairs, so it reopens a listed issue that a
+   server of the earlier list closed over an open one before that run; one closed after it, such as
+   by an `api` server that stops after the workers rolled, waits for the next start of a server
+   whose roles include `worker` or the next `migrate` run.
+   It waits for every prerequisite before it builds the application or starts the Legion facts
    consumer. To check the database prerequisites without starting a server, run
    `envoy-dispatch migrate wait` with the same image and configuration. It reads the
    prerequisites every two seconds without running them, exits 0 once they are complete, and
@@ -1421,7 +1484,7 @@ Each attempt waits for a lock up to the [default migration lock timeout](/legion
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
-With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and builds them after it starts serving.
+With the step off or unset, a server starts serving before six optional indexes are built, for unread threads, dismissed threads, the Legion facts tree walk, the build announcer's unpublished announcements and heartbeats, and the task progress loop's stamps by rule, and a process whose roles include `worker` builds them after it starts serving (the job `deferred index migrations`).
 `envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.
 A step-off server's `/readyz` names each one's migration until it is built.
 While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
@@ -1429,11 +1492,35 @@ A failed build in a step-off server leaves its migration pending and does not pr
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
 Before rolling back to a release that builds them at startup, wait until all their migration versions are recorded.
 
+This version reads what ten one-time fills of earlier releases wrote as complete, and runs none of them.
+Before you upgrade an existing database, run this query on it.
+If it does not answer `0`, keep the database on `legion-envoy-v51.1.1`, or a later release that still runs the fills, until it does.
+A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
+A failed query, including one whose fill tables do not exist yet, does not confirm completion.
+If this version already runs on a database that an earlier release created, and the query answers above `0`, run a release that still runs the fills until it answers `0`, then return to this version.
+Restoring a backup taken before the fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking.
+
+```sql
+select (select count(*) from session_titles_backfill)
+     + (select count(*) from issue_sessions_fill)
+     + case when exists (select from document_search_backfill where done) then 0 else 1 end
+     + case when exists (select from embeddings_project_key_backfill where done) then 0 else 1 end
+     + case when exists (select from search_items_fill where done) then 0 else 1 end
+     + case when exists (select from issue_resolved_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_fields_fill where done) then 0 else 1 end
+     + case when exists (select from priority_members_order_fill where done) then 0 else 1 end
+     + case when exists (select from search_coverage_filled) then 0 else 1 end as unfinished;
+```
+
+Otherwise searches, issue lists, priorities, session names, the Legion board and Legion facts leave out or misreport the rows a fill had not reached.
+A database this version creates has no older rows and needs no fill, whatever the query answers.
+
+`migrate` also fails when it cannot count the asks outside `asks_anchor_artifact_id`; a start with
+the step off only logs a warning for that count.
+
 What the release passes leave, and how each one fails:
 
-- The `document_search` fill takes about 35 seconds on a production-shaped database, and a later
-  run reads its one progress row and stops. `migrate` also fails when it cannot count the asks
-  outside `asks_anchor_artifact_id`; a start with the step off only logs a warning for that count.
 - The `issue_last_event` fill writes the row of each issue whose events were stored before the
   table's triggers; `changed_after=` would miss such an issue without its row. It reads the event
   log once, 20,000 events at a time, and locks at most 100 issues at a time, only to write their
@@ -1445,9 +1532,10 @@ What the release passes leave, and how each one fails:
   the fill changes no answer. No table can say when the fill is done, because a document made
   later with no version also has no stored count, so the pass records a receipt in
   `release_pass_receipts` for this build, as the decisions step's first phase does.
-- The `issue_sessions` fill commits batches of up to 5,000 events, keeps its cursor in
-  `issue_sessions_fill` and deletes that row after its last batch. The Legion facts consumer and
-  the Legion board read the table, so neither starts before the fill ends.
+- The readable task-run starts fill records, for each plan task in a stored document version,
+  the first version of its current run in `artifact_version_forms.task_run_starts`.
+  It defers unreadable versions and records a `task-run-starts-fill` receipt in
+  `release_pass_receipts` for this build, including when nothing was owed.
 - The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
   and this build: the stamped commit, or the executable's hash in a build that was not stamped.
   It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
@@ -1517,7 +1605,7 @@ that run.
 Dispatch repairs rows it already holds in release passes or leased background jobs rather than
 in a migration.
 
-Every server starts four background repairs, and a step-on server a fifth; none of them holds up serving. With the step on, the
+Every server whose roles include `worker` starts four background repairs, and a step-on one a fifth; none of them holds up serving. With the step on, the
 server registers before it starts background work, and the decisions loop and the leased repairs
 wait until its gate opens; with the step off, they start once the listener is bound and the
 server is registered. Three run in order on one lease-pool connection, each under a lease of its
@@ -1557,7 +1645,8 @@ server that takes over after another dies starts from what is left.
   the earlier list closed over an open one after `migrate` repaired them and before this run, as
   the release pass does
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one
-  closed after this run waits for the next start or `migrate` run.
+  closed after this run waits for the next start of a server whose roles include `worker` or the
+  next `migrate` run.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll

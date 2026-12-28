@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type keptPublishAnswer struct {
@@ -418,6 +419,7 @@ func TestABandMessageToAnUnheldRoleIsKeptAndReachesItsNextHolderAsTheNotice(t *t
 		t.Fatalf("read the forward at stream sequence %d: %v", frame.seq, err)
 	}
 	overhead := len(frame.msg.Data) - len(text)
+	stored.Header.Del(native.HeaderOriginSubject)
 	forwardRoom := maxPayload - bus.MessageBytes(&natsgo.Msg{Header: stored.Header})
 	frameRoom := maxPayload - (bus.MessageBytes(frame.msg) - len(frame.msg.Data))
 	answer(fits, frame, fitsHolder)
@@ -1201,7 +1203,7 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	}
 
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-under-claim-1")
-	if !keepRoleLaneMessage(cfg, role, item, roleKeptUnclaimed, "") {
+	if !keepRoleLaneMessage(cfg, role, item, item.Topic, roleKeptUnclaimed, "") {
 		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 	}
 	forwarded := testwait.Receive(t, "the copy kept for "+holder+", which held the role already, to reach it", forwards)

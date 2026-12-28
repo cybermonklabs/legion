@@ -62,6 +62,11 @@ func newHandoffRig(t *testing.T, liveWindow time.Duration) *handoffRig {
 		t.Fatalf("connect the bus: %v", err)
 	}
 	t.Cleanup(client.Close)
+	return newHandoffRigWithClient(t, liveWindow, client)
+}
+
+func newHandoffRigWithClient(t *testing.T, liveWindow time.Duration, client *bus.Client) *handoffRig {
+	t.Helper()
 	bustest.Fixture(client.Conn)
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
@@ -646,11 +651,16 @@ func handoffRegistryOptions(t testing.TB) []legionagents.Option {
 }
 
 func untilGiveUp(t testing.TB) time.Duration {
+	t.Helper()
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return time.Duration(1 << 60)
 	}
-	return end.Sub(testwait.Now())
+	left := end.Sub(testwait.Now())
+	if left <= 0 {
+		t.Fatalf("the test's give-up (%s) has already passed: no request wait left", end.Format(time.RFC3339Nano))
+	}
+	return left
 }
 
 func answeredRequests(t testing.TB) bus.ConnectOption {

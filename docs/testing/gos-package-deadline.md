@@ -46,7 +46,7 @@ A test checks that something did not happen after a barrier on the project's run
 The rig records the stream sequence of each publish's acknowledgement (`rig.publishEnvelope`), and quiet wants the durable's ack floor there, or, with a hand-back parked, its delivery there (`rigState.received`):
 nats-server acknowledges a publish before it signals the stream's consumers of the message, and a consumer counts the message as pending only at that signal, so between the two the durable's counts say nothing is pending or waiting for an ack.
 `rig.judgedOrWaiting` waits for the same thing, the durable's delivery there, before it counts each message the durable has not acknowledged on the project's runner or parked, and `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` reads INFRA's share of the window only once the durable has delivered there (`rig.storedSeq`).
-`TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted`, `TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted` and `TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages` hold that signal (`stream.signal`) and check that quiet, judgedOrWaiting and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` each answer false; `packages/envoy/scripts/forced-order.sh` runs them on the nats-server the module links, as the target `//packages/envoy/scripts:forced_order_linked_test`.
+`TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted`, `TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted` and `TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages` hold that signal (`stream.signal`) and check that quiet, judgedOrWaiting and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` each answer false; `packages/envoy/scripts/forced-order.sh` runs them on the nats-server the module links, as the target `//packages/envoy/scripts:forced_order_dispatch_test`.
 `rig.runUntil` waits for a condition, and each time the rig is quiet and the condition does not hold, it moves the clock forward to the earliest deadline armed on it, within the budget of moves the test gives it.
 The move only goes forward (`clocktest.Fake.Advance`):
 the hand-back it fires is redelivered while the move still runs, and a reading the intake makes meanwhile moves the clock on by the test's jump, which a move that ends at its own target (`clocktest.Fake.SetWhen`, as `Set`) would take back.
@@ -140,7 +140,8 @@ Set `owner` to the login or team responsible for the run.
 ```
 
 `packages/daemon/internal/daemon` is the daemon's slow, Postgres-backed package.
-CI runs its tests under the race detector, the plugin-pack and step-models parts apart: `daemon_test` sets `race = "on"` and `shards`, so `daemon_test` and `daemon_test_shard_2` to `daemon_test_shard_<N>` each run the tests whose place in the binary's list falls to that shard, and the test job of their class runs each.
+CI runs its tests under the race detector, the plugin-pack and step-models parts apart:
+`daemon_test` sets `race = "on"` and `shards`, so `daemon_test` and `daemon_test_shard_2` to `daemon_test_shard_<N>` each run the tests whose place in the binary's list falls to that shard, and the test job of their class runs each.
 `//packages/daemon:go_vet_e2e` still compiles it without the detector.
 A test you add, rename or delete lands in a shard with no edit of any list; `daemon_test_shards_test` holds every test the binary lists to exactly one shard.
 By default, `<target>_shards_test` writes one `shard-partition-check: deal <shard> <test>` line per listed test to `test.log`, with shard numbers starting at 1.
@@ -148,7 +149,8 @@ By default, `<target>_shards_test` writes one `shard-partition-check: deal <shar
 Each shard has its own PostgreSQL and NATS servers.
 `daemon_project_move_test` runs the serial cross-cluster move on its own with that same binary.
 On a busy machine it takes longer still (908 s under `-race` on a shared devbox), so a command that runs the whole package, alone or in a pattern that includes it, passes `-timeout 30m`.
-Outside Bazel its NATS tests have no `nats_jetstream_pool` service to give them servers (`internal/testnats`), so such a command also names a running nats-server with JetStream, 2.15.3 or later, in both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; without them each of those tests fails naming the services and the variables:
+Outside Bazel its NATS tests have no `nats_jetstream_pool` service to give them servers (`internal/testnats`), so such a command also names a running nats-server with JetStream, 2.15.3 or later, in both `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`;
+without them each of those tests fails naming the services and the variables:
 
 ```sh
 cd packages/daemon

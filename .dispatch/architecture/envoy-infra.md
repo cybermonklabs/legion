@@ -1,6 +1,6 @@
 ---
 title: Envoy infrastructure
 parent: envoy
-depends_on: {clock: build, contracts: build, dispatch-app: runtime, dispatch-auth: runtime, dispatch-delivery: build, dispatch-embedqueue: runtime, dispatch-events: runtime, dispatch-github: runtime, dispatch-identity: runtime, dispatch-legion: build, dispatch-platform: runtime, dispatch-push: runtime, dispatch-store: runtime, dispatch-telemetry: build, envoy: build, envoy-listener: build, release-engineering: runtime, weborigin: build}
+depends_on: {clock: build, contracts: build, dispatch-app: runtime, dispatch-auth: runtime, dispatch-delivery: build, dispatch-embedqueue: runtime, dispatch-events: runtime, dispatch-github: runtime, dispatch-identity: runtime, dispatch-legion: build, dispatch-lib: build, dispatch-platform: runtime, dispatch-push: runtime, dispatch-store: runtime, dispatch-telemetry: build, envoy: build, envoy-listener: build, release-engineering: runtime, weborigin: build}
 paths: [packages/envoy/infra]
 ---
