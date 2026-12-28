@@ -73,12 +73,13 @@ import {
   missingCount,
   missingRows,
   olderBuildCopies,
-  openedOffline,
   openKeptEditsFromInbox,
   REMOVED_TEXT,
   removeDocumentRow,
   removedDocument,
   rowName,
+  rowsNotStored,
+  rowsOnALostHistory,
   rowsStay,
   type SavedEditDocument,
   type StoredEditRow,
@@ -104,7 +105,6 @@ import {
   watchWrites,
   watchWritesUnder,
 } from "./keyed-writes";
-import { forgetKilledProcess, liveProcesses } from "./killed-process";
 import {
   connect,
   isLiveSocketUrl,
@@ -112,7 +112,7 @@ import {
   watchLiveSocketHandshakes,
   watchLiveSockets,
 } from "./live-socket-watch";
-import { killProcess, restoreProcesses, startProcess, stopProcess } from "./process-control";
+import { restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket, RefusedUpgradeRecord } from "./round-robin-proxy";
@@ -2087,81 +2087,45 @@ test(`saved edits (hidden project): a page of ${builds.b} keeps its saved edits 
   }
 });
 
-// SLOW(>=2s): another browser's edit that Dispatch A relays and loses when it is killed, a page of
+// SLOW(>=2s): a page of A parks two rows, a page of B restores and prunes beside them on each server.
 // If this test fails because it is brittle, delete it.
-test(`saved edits (c-pages, the root's test): neither the restore nor the read-only prune of a page of ${builds.b} deletes an edit a page of ${builds.a} typed on another browser's edit that failed to store, and a page of ${builds.a} shows it after a reload`, async ({
+test(`saved edits (c-pages, the root's test): neither the restore nor the read-only prune of a page of ${builds.b} deletes the edits a page of ${builds.a} parked because no store holds the history they were typed on, and a page of ${builds.a} shows them after a reload`, async ({
   browser,
 }) => {
   requireReleasePrecondition(noOlderSavedEdits);
   const [document] = await savedEditDocuments("Saved edits through a rollout", ["Rollout notes"]);
   if (document === undefined) throw new Error("one document");
   const issue = document.path.split("/")[2] ?? "";
-  const elsewhere = " Typed in another browser.";
-  const typed = " Typed on it.";
+  const typed = ["Typed on a lost history. ", "Typed right after it."];
   const stored = " Typed and stored.";
   const context = await splitContext(browser, "a", "a");
   try {
-    const other = await splitContext(browser, "a", "a");
     const storedUpdates = () =>
       sql(`select count(*) from doc_updates where artifact_id = '${document.id}'`);
-    let heldFrom = "";
-    let gate = undefined as StoreGate | undefined;
-    let rows: StoredEditRow[];
-    try {
-      const otherPage = await other.newPage();
-      const otherTransport = await documentTransport(otherPage);
-      await otherPage.goto(document.path);
-      await expect(documentEditor(otherPage)).toHaveAttribute("contenteditable", "true");
-      await expect(connectedDot(otherPage)).toHaveText("connected");
-      const ours = await openedOffline(context, document, async (page) => {
-        gate = await holdDocumentLock(document.id, Date.now() + 60_000);
-        heldFrom = await storedUpdates();
-        await typeAtEnd(otherPage, elsewhere);
-        await expect(documentEditor(page)).toContainText(elsewhere.trim());
-      });
-      rows = await ours.type(typed);
-      await ours.page.close();
-      otherTransport.hold();
-      const liveAtKill = await liveProcesses();
-      await killProcess("a");
-      await other.close();
-      const waiting = await sql(
-        `select count(pg_terminate_backend(l.pid)) from pg_locks l
-         cross join (select hashtext('${document.id}')::bigint as key) k
-         where l.locktype = 'advisory' and not l.granted and l.objsubid = 1
-           and l.classid::bigint = (k.key >> 32) & 4294967295
-           and l.objid::bigint = k.key & 4294967295`
-      );
-      expect(
-        Number(waiting),
-        "A's sessions waiting on the document's lock at the kill"
-      ).toBeGreaterThan(0);
-      await gate?.close();
-      await forgetKilledProcess(liveAtKill, await sql("select now()"));
-    } finally {
-      await gate?.close();
-      await other.close();
-    }
-    expect(
-      await storedUpdates(),
-      "the document's stored updates, after A was killed holding the other browser's edit"
-    ).toBe(heldFrom);
-
+    const lost = rowsOnALostHistory(document.id, typed);
+    const expectNotStored = async (when: string) => {
+      expect(await rowsNotStored(document.id, lost), `doc_updates, ${when}`).toEqual(lost);
+      const { markdown } = await getArtifactText(document.id, { process: "a" });
+      for (const text of typed) {
+        expect(markdown, `the document, ${when}`).not.toContain(text.trim());
+      }
+    };
+    await expectNotStored("before the rows typed on a lost history were saved");
     const ours = await context.newPage();
+    await ours.goto("/favicon.svg");
+    await seedRows(ours, lost);
     await ours.goto(document.path);
     await expect(documentEditor(ours)).toContainText(savedEditText);
-    const names = new Set(rows.map(rowName));
-    const parkedRows = async () =>
-      (await storedRows(ours, document.id)).filter(
-        (row) => names.has(rowName(row)) && row.parked === true
-      );
+    const keyOf = ({ artifactId, clientId, seq }: StoredEditRow) => [artifactId, clientId, seq];
+    const parkedRows = async (page: Page) =>
+      (await storedRows(page, document.id)).filter((row) => row.parked === true);
     await expect
-      .poll(async () => (await parkedRows()).length, {
-        message: `the rows ${builds.a}'s page typed on the lost edit, kept and marked parked`,
+      .poll(async () => (await parkedRows(ours)).map(rowName), {
+        message: `the rows typed on a lost history, kept and marked parked by ${builds.a}'s page`,
       })
-      .toBeGreaterThanOrEqual(typed.length);
-    const parked = await parkedRows();
+      .toEqual(lost.map(rowName));
     await ours.close();
+    const storedBefore = await storedUpdates();
 
     const storedTab = await typedOffline(context, document, stored);
     await storedTab.page.close();
@@ -2175,13 +2139,10 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
       .poll(async () => Number(await storedUpdates()), {
         message: "the document's stored updates, after a page of A restored the stored tab's rows",
       })
-      .toBeGreaterThan(Number(heldFrom));
-    expect(
-      (await getArtifactText(document.id, { process: "a" })).markdown,
-      "the document, after the pages of A parked the rows typed on the lost edit"
-    ).not.toContain(typed.trim());
+      .toBeGreaterThan(Number(storedBefore));
+    await expectNotStored(`after a page of ${builds.a} parked them`);
 
-    const restoredCopies = olderBuildCopies(document.id, parked, controlClients[0]);
+    const restoredCopies = olderBuildCopies(document.id, lost, controlClients[0]);
     const prunedCopies = olderBuildCopies(document.id, storedTab.rows, controlClients[1]);
     let seeding = restoring;
     let older = restoring;
@@ -2207,9 +2168,13 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
       await rowsStay(
         older,
         document.id,
-        parked,
+        lost,
         `the rows ${builds.a}'s page parked, after ${against} restored the document`
       );
+      expect(
+        (await parkedRows(older)).map(keyOf),
+        `the parked rows, in the key of ${builds.a}, after ${against} restored`
+      ).toEqual(lost.map(keyOf));
 
       await expect
         .poll(() => [...new Set(admissions)], {
@@ -2236,9 +2201,13 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
       await rowsStay(
         older,
         document.id,
-        parked,
+        lost,
         `the rows ${builds.a}'s page parked, after ${against} was admitted read-only`
       );
+      expect(
+        (await parkedRows(older)).map(keyOf),
+        `the parked rows, in the key of ${builds.a}, after ${against} pruned`
+      ).toEqual(lost.map(keyOf));
       seeding = older;
     }
 
@@ -2247,7 +2216,7 @@ test(`saved edits (c-pages, the root's test): neither the restore nor the read-o
     await expect(
       panel.getByRole("heading", { name: "Saved edits that no longer fit this document" })
     ).toBeVisible();
-    await expect(keptEditEntry(panel, typed)).toBeVisible();
+    await expect(keptEditEntry(panel, typed.join(""))).toBeVisible();
   } finally {
     await context.close();
   }
@@ -3563,7 +3532,9 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
   let typist: { stop(): Promise<Typed> } | undefined;
   try {
     await page.clock.install();
-    const transport = staleReconnect ? await documentTransport(page) : undefined;
+    const transport = staleReconnect
+      ? await documentTransport(page, { deleteCountZeroFor: document.id })
+      : undefined;
     const textRead = new RegExp(`/api/v[12]/artifacts/${document.id}/text(?:\\?|$)`, "u");
     const textReads: { at: number; status: number }[] = [];
     if (staleReconnect) {
@@ -3691,6 +3662,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       textReads: textReads.filter(({ at }) => at >= deletedAt),
     };
     const restoredAt = await meet(() => restoreDocument({ process: "a" }, document.id), "restore");
+    if (staleReconnect) await setHandshake("passthrough");
     await transport?.release();
     const staleSockets = async () =>
       (await documentSockets()).filter(
@@ -3699,17 +3671,32 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
           openedAt >= restoredAt &&
           (new URL(path, baseUrl).searchParams.get("delete_count") ?? "0") === "0"
       );
+    const staleUpgradeRefusals = async () =>
+      (await refusedUpgrades()).filter(
+        ({ at, path, upstream }) =>
+          upstream === "a" &&
+          at >= restoredAt &&
+          path.startsWith(`/ws/doc/${document.id}?`) &&
+          new URL(path, baseUrl).searchParams.get("delete_count") === "0"
+      );
     if (staleReconnect) {
       await expect
         .poll(
           async () => {
-            if ((await staleSockets()).length > 0) return true;
-            await page.clock.fastForward(RECONNECT_SPREAD_MS);
-            return false;
+            const refusals = (await staleUpgradeRefusals()).map(
+              ({ status, body }) => `${status} ${body.split(":")[0]}`
+            );
+            if (!refusals.includes("409 EARLIER_PAGE_REFUSED")) {
+              await page.clock.fastForward(RECONNECT_SPREAD_MS);
+            }
+            return refusals;
           },
-          { message: "Dispatch A sees a count-0 socket after the restore", timeout: 12_000 }
+          {
+            message: "Dispatch A refuses the count-0 upgrade after the restore",
+            timeout: 12_000,
+          }
         )
-        .toBe(true);
+        .toContain("409 EARLIER_PAGE_REFUSED");
     } else {
       await expect
         .poll(() => textReads.some(({ at, status }) => at >= restoredAt && status === 200), {
@@ -3752,6 +3739,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
         closed,
         path,
       })),
+      staleUpgradeRefusalsAfterRestore: await staleUpgradeRefusals(),
       storedRun,
       typedAfterTheDeleteAndSaved: Math.max(0, keptRun - beforeDelete),
       textReadsAfterRestore: textReads.filter(({ at }) => at >= restoredAt),
