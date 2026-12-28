@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `envoy-dispatch census --store` no longer prints the password of a mistyped `DATABASE_URL`. It named
+  the driver's error, which quotes the URL. Each one-off command that connects through the same helper
+  now refuses such a URL without quoting it.
+time: 2026-12-28T19:35:00Z
+custom:
+  Issue: INFRA-7548

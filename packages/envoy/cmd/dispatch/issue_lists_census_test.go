@@ -46,7 +46,32 @@ func TestTheIssueListsCensusNamesTheRowsEachTableMissesOrMisstates(t *testing.T)
 		}
 		require(fault.name, 1, fault.resolved, fault.members, fault.fields)
 		execV1(t, database, "delete the row without an issue", `delete from priority_members m where not exists (select from issues i where i.key = m.issue_key)`)
-		execV1(t, database, "write the issue's rows again", `select public.issue_resolved_recompute(array[$1::text]), public.priority_members_recompute(array[$1::text])`, child)
+		execV1(t, database, "write the issue's rows again", `select issue_resolved_recompute(array[$1::text], false), priority_members_recompute(array[$1::text], null, false)`, child)
 		require(fault.name+", then written again", 0, clean, clean, noneGone)
+	}
+}
+
+func TestTheCensusPrintsNoPartOfTheDatabasePassword(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct{ dsn, want string }{
+		"a space after password=": {"host=127.0.0.1 port=1 user=dispatch dbname=dispatch password= zqtail0123 sslmode=requir",
+			"connect to Postgres: DATABASE_URL cannot be parsed as a Postgres DSN"},
+		"an @ in the password": {"postgres://dispatch:madeuphead" + "@" + "zqtail0123" + "@" + "127.0.0.1:1/dispatch",
+			`DATABASE_URL cannot be read: it holds an "@" after its user name and password`},
+	} {
+		for _, form := range []string{"--issue-lists", "--store"} {
+			t.Run(form+" "+name, func(t *testing.T) {
+				var out, errOut strings.Builder
+				code := census(t.Context(), []string{form}, row.dsn, &out, &errOut)
+				if code != 2 || !strings.HasPrefix(errOut.String(), "census: "+row.want) {
+					t.Errorf("the census exits %d saying %q, want 2 and %q", code, errOut.String(), row.want)
+				}
+				for _, part := range []string{"madeuphead", "zqtail"} {
+					if printed := out.String() + errOut.String(); strings.Contains(printed, part) {
+						t.Errorf("the census prints %q of the password: %s", part, printed)
+					}
+				}
+			})
+		}
 	}
 }

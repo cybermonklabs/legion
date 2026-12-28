@@ -36,6 +36,13 @@ func TestTheStorePrintsNoPartOfTheDatabasePassword(t *testing.T) {
 			}
 			return err
 		},
+		"Connect": func(ctx context.Context, dsn string) error {
+			conn, err := Connect(ctx, dsn, "a planted password")
+			if err == nil {
+				_ = conn.Close(ctx)
+			}
+			return err
+		},
 		"CheckVersions": func(ctx context.Context, dsn string) error {
 			_, err := CheckVersions(ctx, dsn)
 			return err
