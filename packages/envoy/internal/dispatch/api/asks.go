@@ -1075,7 +1075,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 		ask, err = scanAskRowRead(row, &scope)
 		return err
 	})
-	applyFields := queueAskCountsAndParts(ctx, &first, who, ids)
+	applyFields := queueOneAskCountsAndParts(ctx, &first, who, id)
 	var thread singleAskThreadRows
 	queueSingleAskThread(ctx, &first, id, &thread)
 	applyCut := queueSingleAskAtTheCut(ctx, &first, ids, trees)
