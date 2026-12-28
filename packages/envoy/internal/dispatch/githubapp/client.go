@@ -1305,6 +1305,7 @@ func (c *Client) cutOffGraphQLLimit(status int, header http.Header, body []byte)
 	case status/100 != 2 || evidence.kind == githubrate.NoLimit:
 		return nil, false
 	}
+	if limited, kind := classifyLimitAt(status, header, body, c.limitNow()); limited != nil { return limited, kind == githubrate.SecondaryLimit }
 	return evidence.pacingLimit(status, header, body, c.limitNow())
 }
 
