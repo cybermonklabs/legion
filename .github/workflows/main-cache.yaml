@@ -688,8 +688,15 @@ jobs:
               for retry in (True, False):
                   cache = http.client.HTTPConnection('127.0.0.1', 9093, timeout=30)
                   try:
-                      cache.request('GET', f'/cas/{digest}')
-                      with cache.getresponse() as response:
+                      try:
+                          cache.request('GET', f'/cas/{digest}')
+                          response = cache.getresponse()
+                      except TimeoutError as error:
+                          if not retry:
+                              error.add_note(f'Bazel cache timed out fetching {report.relative_to(dest)} ({digest})')
+                              raise
+                          continue
+                      with response:
                           if response.status != 200:
                               print(f'::warning::Test report {report.name} unavailable: HTTP {response.status}')
                               return False
@@ -701,10 +708,6 @@ jobs:
                           raise ValueError(f'Bazel cache returned the wrong bytes for {report.name}')
                       partial.replace(report)
                       return True
-                  except TimeoutError as error:
-                      if not retry:
-                          error.add_note(f'Bazel cache timed out fetching {report.relative_to(dest)} ({digest})')
-                          raise
                   finally:
                       cache.close()
                       partial.unlink(missing_ok=True)

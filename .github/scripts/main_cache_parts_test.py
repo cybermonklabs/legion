@@ -189,6 +189,14 @@ class CachedReportsTest(unittest.TestCase):
         self.assertFalse(self.report.exists())
         self.assertFalse(self.index.exists())
 
+    def test_a_local_report_publish_timeout_keeps_collection_failed(self):
+        with patch.object(Path, "replace", side_effect=TimeoutError("could not publish the local report")):
+            with self.assertRaisesRegex(TimeoutError, "could not publish the local report"):
+                self.collect([(200, self.report_bytes), (404, b"not found")])
+        self.assertFalse(self.report.exists())
+        self.assertFalse(self.report.with_suffix(".part").exists())
+        self.assertFalse(self.index.exists())
+
 
 class MainCacheWorkflowTest(unittest.TestCase):
     """Run the steps that carry the selection from select to the parts, with a stand-in for Bazel."""
