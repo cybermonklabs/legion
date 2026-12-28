@@ -35,6 +35,7 @@ go_test(
     srcs = [
         "graph_digest_test.go",
         "launcher_conforacle_linux_test.go",
+        "load_conforacle_linux_test.go",
         "layout_test.go",
         "prepare_conf_test.go",
         "prepare_conforacle_linux_test.go",
@@ -97,5 +98,113 @@ go_tagged_test(
     },
     tag = "conforacle",
     tags = ["requires-userns"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+go_tagged_test(
+    name = "conforacle_load_0",
+    size = "small",
+    of = "natslayout_test",
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/infra/core:testdata/authorization-callout.golden",
+        "//packages/envoy/infra/core:testdata/authorization-callout-before-timeout.golden",
+        "//packages/envoy/infra/core:testdata/authorization-callout-private.golden",
+        "//packages/envoy/infra/core:testdata/authorization-callout-private-before-timeout.golden",
+        "//packages/envoy/infra/core:testdata/authorization-containment.golden",
+        "//packages/envoy/infra/core:testdata/authorization-first-hold.golden",
+        "//packages/envoy/infra/core:testdata/authorization-first-hold-private.golden",
+        "//packages/envoy/infra/core:testdata/authorization-no-callout-before-timeout.golden",
+        "//packages/envoy/natslayout/conforacletest",
+        "@bubblewrap//:bwrap",
+    ],
+    deadline = 60,
+    env = {
+        "CONFORACLE_LOAD": "0",
+        "LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)",
+        "LEGION_TEST_CONFORACLE": "$(rlocationpath //packages/envoy/natslayout/conforacletest)",
+    },
+    tag = "conforacle",
+    tags = ["requires-userns", "exclusive"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+go_tagged_test(
+    name = "conforacle_load_1",
+    size = "small",
+    of = "natslayout_test",
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/infra/core:testdata/authorization-callout.golden",
+        "//packages/envoy/infra/core:testdata/authorization-callout-before-timeout.golden",
+        "//packages/envoy/infra/core:testdata/authorization-callout-private.golden",
+        "//packages/envoy/infra/core:testdata/authorization-callout-private-before-timeout.golden",
+        "//packages/envoy/infra/core:testdata/authorization-containment.golden",
+        "//packages/envoy/infra/core:testdata/authorization-first-hold.golden",
+        "//packages/envoy/infra/core:testdata/authorization-first-hold-private.golden",
+        "//packages/envoy/infra/core:testdata/authorization-no-callout-before-timeout.golden",
+        "//packages/envoy/natslayout/conforacletest",
+        "@bubblewrap//:bwrap",
+    ],
+    deadline = 60,
+    env = {
+        "CONFORACLE_LOAD": "4",
+        "LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)",
+        "LEGION_TEST_CONFORACLE": "$(rlocationpath //packages/envoy/natslayout/conforacletest)",
+    },
+    tag = "conforacle",
+    tags = ["requires-userns", "exclusive"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+go_tagged_test(
+    name = "conforacle_load_2",
+    size = "small",
+    of = "natslayout_test",
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/infra/core:testdata/authorization-callout.golden",
+        "//packages/envoy/infra/core:testdata/authorization-callout-before-timeout.golden",
+        "//packages/envoy/infra/core:testdata/authorization-callout-private.golden",
+        "//packages/envoy/infra/core:testdata/authorization-callout-private-before-timeout.golden",
+        "//packages/envoy/infra/core:testdata/authorization-containment.golden",
+        "//packages/envoy/infra/core:testdata/authorization-first-hold.golden",
+        "//packages/envoy/infra/core:testdata/authorization-first-hold-private.golden",
+        "//packages/envoy/infra/core:testdata/authorization-no-callout-before-timeout.golden",
+        "//packages/envoy/natslayout/conforacletest",
+        "@bubblewrap//:bwrap",
+    ],
+    deadline = 60,
+    env = {
+        "CONFORACLE_LOAD": "8",
+        "LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)",
+        "LEGION_TEST_CONFORACLE": "$(rlocationpath //packages/envoy/natslayout/conforacletest)",
+    },
+    tag = "conforacle",
+    tags = ["requires-userns", "exclusive"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+go_tagged_test(
+    name = "conforacle_load_3",
+    size = "small",
+    of = "natslayout_test",
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/infra/core:testdata/authorization-callout.golden",
+        "//packages/envoy/infra/core:testdata/authorization-callout-before-timeout.golden",
+        "//packages/envoy/infra/core:testdata/authorization-callout-private.golden",
+        "//packages/envoy/infra/core:testdata/authorization-callout-private-before-timeout.golden",
+        "//packages/envoy/infra/core:testdata/authorization-containment.golden",
+        "//packages/envoy/infra/core:testdata/authorization-first-hold.golden",
+        "//packages/envoy/infra/core:testdata/authorization-first-hold-private.golden",
+        "//packages/envoy/infra/core:testdata/authorization-no-callout-before-timeout.golden",
+        "//packages/envoy/natslayout/conforacletest",
+        "@bubblewrap//:bwrap",
+    ],
+    deadline = 60,
+    env = {
+        "CONFORACLE_LOAD": "16",
+        "LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)",
+        "LEGION_TEST_CONFORACLE": "$(rlocationpath //packages/envoy/natslayout/conforacletest)",
+    },
+    tag = "conforacle",
+    tags = ["requires-userns", "exclusive"],
     target_compatible_with = ["@platforms//os:linux"],
 )
