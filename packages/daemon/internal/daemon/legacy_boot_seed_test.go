@@ -75,6 +75,8 @@ type legacyStepRun struct {
 	PullRequest *record.RunPullRequest
 	StartCommit string
 	EndCommit   string
+	Session     string
+	Model       string
 }
 
 func putLegacyStepRun(ctx context.Context, tx pgx.Tx, version record.PlanVersion, branch string, run legacyStepRun) error {
@@ -96,6 +98,9 @@ func putLegacyStepRun(ctx context.Context, tx pgx.Tx, version record.PlanVersion
 		Generation: version.Generation, StartedAt: &run.StartedAt}
 	if run.StartCommit != "" {
 		kept.StartCommit = &run.StartCommit
+	}
+	if run.Session != "" {
+		kept.Session, kept.Model = &run.Session, &run.Model
 	}
 	var repo *string
 	var number *int
