@@ -2837,7 +2837,7 @@ func (d *listenerDeps) registerSession(
 	move *registrationMove,
 	logger *logging.Logger,
 ) (registeredSession, *deliveryRefusal, error) {
-	gap := false
+	gap, wasStopped := false, false
 	var deliveryWarnings []string
 	filtered := false
 	answered := false
@@ -2907,12 +2907,13 @@ func (d *listenerDeps) registerSession(
 		if registered.delivery.answer != nil && *registered.delivery.answer.Gap {
 			gap = true
 		}
+		wasStopped = wasStopped || registered.delivery.wasStopped
 		deliveryWarnings = append(deliveryWarnings, registered.delivery.warnings...)
 		if answeredPass {
 			if registered.delivery.answer != nil {
 				registered.delivery.answer.Gap = &gap
 			}
-			registered.delivery.warnings = deliveryWarnings
+			registered.delivery.warnings, registered.delivery.wasStopped = deliveryWarnings, wasStopped
 			registered.leftOut = leftOut
 			answered = true
 			return registered, nil, nil
@@ -3369,7 +3370,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			KeyPrincipal: keyPrincipal, KeyPrincipalThumbprint: keyPrincipalThumbprint, ProofHash: proofHash,
 			Scope: session.NewKnownScope(principal, projects),
 		}
-		record.Expiry = d.consumers.registeredExpiry(registered.delivery)
+		record.Expiry = d.consumers.registeredExpiry(body, registered.delivery)
 		stored, landed := answerRegistration(w, r, d, budgetEnds, admission, record, answer, registered.delivery.streamFirst, proof, &body, notice, move, logger)
 		accepted = stored
 		if landed && rekey != "" {

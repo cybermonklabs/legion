@@ -290,10 +290,12 @@ type SessionConsumerStart struct {
 	PriorDelivered uint64
 	PriorCreated   time.Time
 	PriorSent      uint64
+	Position       SessionPosition
 }
 
 func (start SessionConsumerStart) withPrior(info *jetstream.ConsumerInfo) SessionConsumerStart {
 	start.PriorDelivered, start.PriorCreated, start.PriorSent = info.Delivered.Stream, info.Created, info.Delivered.Consumer
+	start.Position = sessionPositionOf(info)
 	return start
 }
 
@@ -564,7 +566,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		if err != nil {
 			return keepFailed(err)
 		}
-		info.Delivered, info.NumAckPending, info.NumWaiting = requeued.Delivered, requeued.NumAckPending, requeued.NumWaiting
+		info.Delivered, info.NumAckPending, info.NumWaiting, info.TimeStamp = requeued.Delivered, requeued.NumAckPending, requeued.NumWaiting, requeued.TimeStamp
 		if info.NumWaiting > 0 {
 			return SessionConsumerStart{}, recreateWaitingRequest, nil, nil
 		}

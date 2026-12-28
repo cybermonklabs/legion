@@ -335,6 +335,7 @@ go_test(
         "stored_denial_test.go",
         "stored_forward_test.go",
         "stored_header_block_test.go",
+        "stored_read_gate_test.go",
         "stored_test.go",
         "stored_unreadable_count_test.go",
         "stored_unreadable_test.go",
