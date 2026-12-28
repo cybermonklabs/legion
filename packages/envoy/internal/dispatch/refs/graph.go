@@ -1533,7 +1533,7 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 	}
 	storedJoin, storedColumns := storedNode("artifact", "a.ref_key")
 	args := []any{addressed, VisibilityArg(who)}
-	readable, err := heldAccess(&args, who, "artifact", column, byRefKey)
+	readable, err := heldAccess(&args, who, "artifact", "a.ref_key", true)
 	if err != nil {
 		return err
 	}
