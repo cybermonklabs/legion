@@ -1345,6 +1345,8 @@ func (d keptRoleDrop) summary() string {
 	switch {
 	case d.reason == deadLetterKeyConflict:
 		return "its key is already in use for another role"
+	case d.reason == deadLetterTooLarge && d.forwarded:
+		return "it is too large for the message bus, and an earlier forward attempt may have reached a holder"
 	case d.reason == deadLetterTooLarge:
 		return "it is too large for the message bus"
 	case d.reason == deadLetterDeliveryMode && d.unreadable:

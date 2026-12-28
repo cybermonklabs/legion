@@ -251,6 +251,21 @@ func wakeProducers() []wakeProducer {
 			},
 		},
 		{
+			site: "unplaceable_delivery.go reportNoRecordWake: the durable's agent wake for a copy on Dispatch's form",
+			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
+				target := "ses_wake_row_form_" + id.New()
+				rig.agentOf(t, target, project)
+				item := listenerTestEnvelope(contracts.AgentSubject("INFRA", target), "wake-row-form-"+target)
+				item.Source = "dispatch"
+				ack, err := rig.harness.client.JS().Publish(formSubject(t, "INFRA", target), marshalListenerEnvelope(t, item))
+				if err != nil {
+					t.Fatalf("store a copy on Dispatch's form for %s: %v", target, err)
+				}
+				handFollowedMessage(t, rig.harness.client, durableTestHandler(t, rig.cfg()), ack.Sequence)
+				return wakeRaised{kind: wakeKindAgent, name: target, key: agentWakeKeyOf(target, bus.MsgIDKey(item))}
+			},
+		},
+		{
 			site: "followed_wake.go reportFollowedWakes: a message on a topic a stopped session follows",
 			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
 				follower := "ses_wake_row_follower_" + id.New()

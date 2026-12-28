@@ -448,9 +448,9 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 				StoredAfterLastSeen: met.NewCounter("stored", "test"),
 				clock:               fake,
 			}
-			stream := reaper.streamState(testwait.Context(t))
-			if stream.LastSeq != 2 {
-				t.Fatalf("stream state = %+v, want LastSeq 2", stream)
+			stream, read := reaper.streamState(testwait.Context(t))
+			if !read || stream.LastSeq != 2 {
+				t.Fatalf("stream state = %+v, %t; want LastSeq 2", stream, read)
 			}
 			deadline := start.Add(wantStoredReadBudget)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -487,11 +487,11 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 				reaped <- r.ReapSessions(ctx, reaper)
 			}()
 
-			awaitHeld("the relay to hold the legacy subject's seek read")
+			awaitHeld("the relay to hold the read of the legacy subject's newest message")
 			releaseSecond := holdNext()
 			releaseFirst()
 
-			awaitHeld("the relay to hold the legacy subject's count read")
+			awaitHeld("the relay to hold the read of the legacy subject from when the session was last seen")
 			fake.AwaitArmed(t, "the earlier stored read's budget deadline", 1)
 			fake.Advance(wantStoredReadBudget / 2)
 			releaseThird := holdNext()
@@ -532,7 +532,7 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 			requireNoReaperWarning(t, &logs, reaperAgeWarning)
 			if tc.fromDeadline > 0 {
 				relay.Arm(0)
-				count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream, deadline)
+				count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream.LastSeq, deadline)
 				if count != 0 || !bounded {
 					t.Fatalf("stored count started after the budget expired = (%d, %t), want (0, true)", count, bounded)
 				}
@@ -594,8 +594,8 @@ func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 }
 
 // The count reaches the messages stored after the last registration however many the stream holds
-// on that subject from before it: the walk steps over those in doubling strides rather than
-// reading them one by one. A walk that read forward from the stream's first sequence would spend
+// on that subject from before it: the walk starts at the time of that registration. A walk that read
+// forward from the stream's first sequence would spend
 // the whole read cap on messages from before the registration and report nothing stored for a
 // session that had messages waiting - the worst case being the busiest session, which is the one
 // an operator most wants the number for.
