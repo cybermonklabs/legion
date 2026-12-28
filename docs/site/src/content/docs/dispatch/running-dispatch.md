@@ -742,12 +742,12 @@ at the latest: the mention then ends `failed`. The cause of a long wait is the e
 failed publish, which logs `dispatch outbox: publish event` at ERROR at each attempt and counts in
 `envoy_dispatch_outbox_publish_failures_total`.
 
-A start that finds copies of comments still owed by a build that wrote no delivery intents logs one
-ERROR with two counts. `fallback_copies` counts the copies of a mention that such a build held back,
-which are never sent. `comment_events` counts the unpublished events of new comments that go out as
-ordinary copies, so a session that already has the mention can see the comment twice. The start
-goes on. Nothing settles a held copy any more, so each start logs the ERROR again until this
-statement gives those copies up:
+A server process with the role `worker` looks at its start for copies of comments that a build
+without delivery intents still owes. Where it finds any, it logs one ERROR with two counts and goes
+on. `fallback_copies` counts the copies of a mention that such a build held back, which are never
+sent. `comment_events` counts the unpublished events of new comments that go out as ordinary copies,
+so a session that already has the mention can see the comment twice. Nothing settles a held copy any
+more, so each such start logs the ERROR again until this statement gives those copies up:
 
 ```sql
 update comment_fallback_copies set settled_at = now() where settled_at is null;

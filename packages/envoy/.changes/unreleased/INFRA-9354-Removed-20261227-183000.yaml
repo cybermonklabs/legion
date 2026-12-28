@@ -9,9 +9,9 @@ body: |-
   So a session that already has the mention can see that comment twice, and a session does not see it
   whose mention failed and that has left the thread, or that only a document names on a claimed
   issue. A mention that such a build left open for more than 72 hours stays `pending`, where that build
-  marked it `failed`. The server counts both kinds of copies at its start and logs one ERROR with
-  `fallback_copies` and `comment_events` where it finds any. To see them before the update, run this
-  query. An empty answer means the stack owes nothing:
+  marked it `failed`. A server process with the role `worker` counts both kinds of copies at its start
+  and logs one ERROR with `fallback_copies` and `comment_events` where it finds any. To see them before
+  the update, run this query. An empty answer means the stack owes nothing:
 
   ```sql
   select 'unsettled fallback copy' as owed, f.event_id, f.comment_id::text, f.target, f.created_at, f.next_attempt_at, f.attempt_count from comment_fallback_copies f where f.settled_at is null
