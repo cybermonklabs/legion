@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -74,23 +73,6 @@ func legionCIDeliveries(t *testing.T) []ciCopyDelivery {
 		rows = append(rows, ciCopyDelivery{name: "legion " + row.name, event: row.event, body: body, copy: "copied"})
 	}
 	return rows
-}
-
-// projectedCopy is what the listener stores of a CI delivery of event whose body is body.
-func projectedCopy(t *testing.T, event string, body []byte) string {
-	t.Helper()
-	fields, err := githubbody.ProjectCICopy(event, body)
-	if err != nil {
-		t.Fatalf("project the %s copy: %v", event, err)
-	}
-	return fields
-}
-
-// oversizeCopy is body with a leading member named member, of n bytes, which the listener reads
-// past: of a member a body names twice, the last counts, and a copy keeps both. GitHub sends no
-// body whose copy outgrows the broker, since a copy holds only the bounded fields Dispatch reads.
-func oversizeCopy(body []byte, member string, n int) []byte {
-	return append([]byte(`{"`+member+`":"`+strings.Repeat("x", n)+`",`), body[1:]...)
 }
 
 // TestTheStoredCICopyHoldsTheFieldsDispatchReads stores a delivery of each CI event GitHub's lane
