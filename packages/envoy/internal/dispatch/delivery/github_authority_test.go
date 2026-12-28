@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"testing"
 
+	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -38,14 +39,14 @@ func authorityApplicationState(t *testing.T, ctx context.Context, pool *store.Po
 	if err := pool.QueryRow(ctx, `select generation,
 		(select count(*) from applied_deliveries where effect = 'github_authority'),
 		(select count(*) from events where type = $1)
-		from github_repository_generations where repository = 'acme/widgets'`, model.GitHubRepositoryInvalidatedEvent).Scan(&generation, &effects, &notices); err != nil {
+		from github_repository_generations where repository = 'acme/widgets'`, wireevents.GitHubRepositoryInvalidatedEvent).Scan(&generation, &effects, &notices); err != nil {
 		t.Fatal(err)
 	}
 	return
 }
 
 type invalidatedEvent struct {
-	payload model.GitHubRepositoryInvalidatedEventPayload
+	payload wireevents.GitHubRepositoryInvalidatedEventPayload
 	actor   model.Actor
 	notify  bool
 	seq     int
@@ -54,7 +55,7 @@ type invalidatedEvent struct {
 func invalidatedEvents(t *testing.T, ctx context.Context, pool *store.Pool) []invalidatedEvent {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select payload, actor, notify, seq from events where type = $1 order by id`,
-		model.GitHubRepositoryInvalidatedEvent)
+		wireevents.GitHubRepositoryInvalidatedEvent)
 	if err != nil {
 		t.Fatal(err)
 	}
