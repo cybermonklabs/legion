@@ -6,22 +6,26 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -37,7 +41,9 @@ const (
 type restoredStart struct {
 	database *store.Store
 	nats     string
+	admin    string
 	roles    string
+	env      map[string]string
 }
 
 func newRestoredStart(t *testing.T, keys ...string) restoredStart {
@@ -50,9 +56,13 @@ func newRestoredStart(t *testing.T, keys ...string) restoredStart {
 	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('ONE', 'One', $1)`, privateStartOwner); err != nil {
 		t.Fatalf("seed the project: %v", err)
 	}
-	_, natsURL := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
-	_, js := streamCheckBus(t, natsURL)
+	grant := natsgrant.Dispatch("example-dispatch")
+	server := testnats.StartGrantedAnonymously(t, testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: append(grant.Publish, natsgrant.PrivateProjectsWrite()...), Deny: grant.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+	})
+	bustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{})
+	_, js := streamCheckBus(t, server.AdminURL)
 	if err := bustest.ProvisionPrivateProjects(js, 1); err != nil {
 		t.Fatalf("provision the private-projects bucket: %v", err)
 	}
@@ -65,7 +75,7 @@ func newRestoredStart(t *testing.T, keys ...string) restoredStart {
 			t.Fatalf("put the key of %s: %v", key, err)
 		}
 	}
-	return restoredStart{database: database, nats: natsURL, roles: roles.All.String()}
+	return restoredStart{database: database, nats: server.URL(), admin: server.AdminURL, roles: roles.All.String()}
 }
 
 type firstRequest struct {
@@ -75,9 +85,9 @@ type firstRequest struct {
 
 func (s restoredStart) start(t *testing.T, natsURL string) (process *dispatchProcess, first firstRequest) {
 	t.Helper()
-	process = startDispatchProcessWith(t, databaseURLOf(t, s.database), dispatchOptions{
-		NATSURL: natsURL, SkipProvision: true, Env: map[string]string{"DISPATCH_ADMINS": privateStartAdmin, "DISPATCH_ROLES": s.roles},
-	})
+	env := map[string]string{"DISPATCH_ADMINS": privateStartAdmin, "DISPATCH_ROLES": s.roles}
+	maps.Copy(env, s.env)
+	process = startDispatchProcessWith(t, databaseURLOf(t, s.database), dispatchOptions{NATSURL: natsURL, SkipProvision: true, Env: env})
 	first = firstRequest{answered: make(chan httpAnswer, 1), failed: make(chan error, 1)}
 	go func() {
 		answer, err := process.trySend(http.MethodGet, "/api/v2/projects/ONE/access", "", asUser(privateStartMember))
@@ -134,6 +144,17 @@ func (p *dispatchProcess) waited(t *testing.T, line string) time.Duration {
 	return 0
 }
 
+func (s restoredStart) awaitRegistered(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "Dispatch to register", func() bool {
+		var registered int
+		if err := s.database.Pool.QueryRow(t.Context(), `select count(*) from server_processes`).Scan(&registered); err != nil {
+			t.Fatalf("read the registry: %v", err)
+		}
+		return registered == 1
+	})
+}
+
 func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 	t.Parallel()
 	t.Run("a project made private since the backup", func(t *testing.T) {
@@ -160,13 +181,7 @@ func TestAStartComparesThePrivateProjectsFirst(t *testing.T) {
 		restored := newRestoredStart(t, "ONE")
 		relay := holdConnectionNamed(t, restored.nats, "dispatch-private-projects")
 		process, first := restored.start(t, relay.url)
-		testwait.Eventually(t, "Dispatch to register, the last step of its start before the wait", func() bool {
-			var registered int
-			if err := restored.database.Pool.QueryRow(t.Context(), `select count(*) from server_processes`).Scan(&registered); err != nil {
-				t.Fatalf("read the registry: %v", err)
-			}
-			return registered == 1
-		})
+		restored.awaitRegistered(t)
 		select {
 		case <-time.After(2 * time.Second):
 		case early := <-first.answered:
@@ -224,7 +239,7 @@ func TestAStartThatCannotCompareThePrivateProjectsServes(t *testing.T) {
 	t.Run("NATS has no list", func(t *testing.T) {
 		t.Parallel()
 		restored := newRestoredStart(t)
-		_, js := streamCheckBus(t, restored.nats)
+		_, js := streamCheckBus(t, restored.admin)
 		if err := js.DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
 			t.Fatalf("delete the bucket: %v", err)
 		}
@@ -247,6 +262,91 @@ func TestAStartThatCannotCompareThePrivateProjectsServes(t *testing.T) {
 		first.require(t, process, http.StatusOK)
 		if waited := process.waited(t, notComparedLine); waited < limit || waited > limit+time.Second {
 			t.Errorf("Dispatch waited %s for a silent NATS, want %s", waited, limit)
+		}
+	})
+}
+
+func TestAStartStoppedDuringTheComparisonServesNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name        string
+		migrateStep bool
+		serving     string
+	}{
+		{"without the migrate step", false, "dispatch: listening"},
+		{"with it", true, "dispatch: readiness gate opened"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			restored := newRestoredStart(t, "ONE")
+			if row.migrateStep {
+				restored.env = stepEnvironment(t, restored.database)
+				releaseResult(t, restored.env, 0, "", "migrate")
+			}
+			relay := holdConnectionNamed(t, restored.nats, "dispatch-private-projects")
+			process, first := restored.start(t, relay.url)
+			testwait.Receive(t, "the list's connection to come up", relay.reached)
+			restored.awaitRegistered(t)
+			time.Sleep(500 * time.Millisecond)
+			if err := process.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
+				t.Fatalf("stop Dispatch: %v", err)
+			}
+			<-process.Exited
+			for _, line := range []string{comparedLine, notComparedLine} {
+				if lines := process.logLines(line); len(lines) != 0 {
+					t.Fatalf("control: the stop came after the wait:\n%s", strings.Join(lines, "\n"))
+				}
+			}
+			if lines := process.logLines(row.serving); len(lines) != 0 {
+				t.Errorf("Dispatch served without the comparison and without its line:\n%s", strings.Join(lines, "\n"))
+			}
+			select {
+			case answer := <-first.answered:
+				if answer.status == http.StatusOK {
+					t.Errorf("a full member reads %s", answer.body)
+				}
+			case <-first.failed:
+			}
+		})
+	}
+}
+
+func TestAStopAfterTheComparisonServesNothing(t *testing.T) {
+	t.Parallel()
+	t.Run("without the migrate step", func(t *testing.T) {
+		t.Parallel()
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		waiting, err := net.Dial("tcp", listener.Addr().String())
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		t.Cleanup(func() { _ = waiting.Close() })
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		server := &http.Server{Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("Dispatch served a request") })}
+		t.Cleanup(func() { _ = server.Close() })
+		_, _ = io.WriteString(waiting, "GET / HTTP/1.1\r\nHost: dispatch\r\n\r\n")
+		startServing(ctx, cancel, server, listener)
+		turnedAway := make(chan error, 1)
+		go func() {
+			_, err := waiting.Read(make([]byte, 1))
+			turnedAway <- err
+		}()
+		if err := testwait.Receive(t, "the client that waits at the port to be turned away", turnedAway); err == nil {
+			t.Error("Dispatch answered the client")
+		}
+	})
+	t.Run("with it", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		gate := newReadinessGate(http.NotFoundHandler())
+		gate.poll(ctx, nil, readiness.Build{})
+		if gate.openAfterRegistration(ctx, http.NotFoundHandler()) || gate.served.Load() != nil {
+			t.Error("the readiness gate opened")
 		}
 	})
 }
