@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/suggestions.go
++++ b/packages/envoy/internal/dispatch/api/suggestions.go
+@@ -243,6 +243,7 @@
+ func (e *relatedEmbedding) end() {
+ 	if e != nil {
+ 		e.stop()
++		<-e.done
+ 	}
+ }
+ 

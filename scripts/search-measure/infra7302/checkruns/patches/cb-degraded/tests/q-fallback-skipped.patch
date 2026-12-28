@@ -1,0 +1,8 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
+@@ -345,3 +345,4 @@
+ 		if pass.outcome == meaningFilteredTimedOut {
+-			slice.path = meaningFilteredFallback
++			q.causes = append(q.causes, searchCauseFilterBudget)
++			continue
+ 		}
