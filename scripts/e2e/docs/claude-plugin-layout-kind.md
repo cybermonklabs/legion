@@ -11,8 +11,11 @@ bash scripts/e2e/claude-plugin-layout-kind.sh
 
 Before running the script, make the checkout commit's worker image available.
 If it is absent, run `gh workflow run release.yaml --repo cybermonklabs/legion --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
-The script resolves that image by digest through `kind_sandbox_worker_image`; it accepts no head-image override.
-It also loads exactly `ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632`.
+The script resolves that image by digest through `kind_sandbox_worker_image`.
+When the checkout changes only tests, `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT=<commit>` names an ancestor whose published image the head boot uses instead.
+The script refuses that commit unless the checkout, its uncommitted and untracked files included, differs from it only in `*_test.go` files and under `scripts/e2e`.
+Nothing from those paths goes into the worker image, so that image holds the checkout's own code.
+The script also loads exactly `ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632`.
 No tag or registry search chooses the older image.
 
 Before either daemon boot, image inspection saves each image's labels, version, contract, Claude Code pin and lockfile, and claude-envoy listing.
@@ -119,7 +122,7 @@ The script prints that directory and retains it on success and failure.
 
 | Path | Contents |
 | --- | --- |
-| `run.json`, `head.txt` | Proof mode, checkout SHA, both image references, workflow run and attempt, and timeout settings |
+| `run.json`, `head.txt` | Proof mode, checkout SHA, the commit whose image the head boot uses, both image references, workflow run and attempt, and timeout settings |
 | `images/{older,head}/` | Labels, version, contract, Claude Code pin and lockfile, plugin listing, and CRI `id`/`repoDigests`; the older directory also holds its actual Legion manifest and `hooks.json` |
 | `boot-{older,head}.json` | Boot time, configured image, daemon contract, daemon stall-timer values and default steps |
 | `daemon.log`, `listener.log`, `nats.log`, `proof.log`, `transcript.log` | Daemon, service, driver and script output |

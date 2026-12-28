@@ -68,14 +68,23 @@ done
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar needs --zstd"
 kind_sandbox_install_kind "$work"
 head=$(git -C "$root" rev-parse HEAD)
-image=$(kind_sandbox_worker_image "$head") || fail "No worker image for $head. Run gh workflow run release.yaml --ref main -f source_commit=$head and wait for its test image publisher."
+image_commit=$head
+if [ -n "${CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT:-}" ]; then
+  image_commit=$(git -C "$root" rev-parse --verify --quiet "$CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT^{commit}") ||
+    fail "CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT=$CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT names no commit"
+  git -C "$root" merge-base --is-ancestor "$image_commit" "$head" || fail "image commit $image_commit is not an ancestor of $head"
+  differs=$(git -C "$root" diff --name-only "$image_commit" -- . ':(exclude)*_test.go' ':(exclude)scripts/e2e') || fail "compare the checkout with $image_commit"
+  untracked=$(git -C "$root" ls-files --others --exclude-standard -- . ':(exclude)*_test.go' ':(exclude)scripts/e2e') || fail "list the checkout's untracked files"
+  [ -z "$differs$untracked" ] || fail "the checkout differs from image commit $image_commit outside *_test.go and scripts/e2e: $differs $untracked"
+fi
+image=$(kind_sandbox_worker_image "$image_commit") || fail "No worker image for $image_commit. Run gh workflow run release.yaml --ref main -f source_commit=$image_commit and wait for its test image publisher."
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail "the head image is not pinned by digest: $image"
 [ "$image" != "$old_image" ] || fail "the head and older images must differ"
 printf '%s\n' "$head" >"$evidence/head.txt"
-jq -n --arg head "$head" --arg older "$old_image" --arg current "$image" \
+jq -n --arg head "$head" --arg commit "$image_commit" --arg older "$old_image" --arg current "$image" \
   --arg run "${GITHUB_RUN_ID:-}" --arg attempt "${GITHUB_RUN_ATTEMPT:-}" \
-  '{mode:"proof",head:$head,olderImage:$older,headImage:$current,runID:$run,runAttempt:$attempt,driverMinutes:90,scriptMinutes:140,hostedJobMinutes:150}' >"$evidence/run.json"
-note "proof checkout $head; older image $old_image; head image $image"
+  '{mode:"proof",head:$head,imageCommit:$commit,olderImage:$older,headImage:$current,runID:$run,runAttempt:$attempt,driverMinutes:90,scriptMinutes:140,hostedJobMinutes:150}' >"$evidence/run.json"
+note "proof checkout $head; older image $old_image; head image $image of commit $image_commit"
 pass
 
 begin inspect-images
@@ -106,7 +115,7 @@ docker run --rm --entrypoint /bin/sh "$old_image" -ceu '
 ' || fail "the pinned older image must hold the legacy manifest and hooks and no legion/roles"
 docker run --rm --entrypoint /bin/cat "$old_image" /opt/legion/claude-envoy/legion/.claude-plugin/plugin.json >"$evidence/images/older/legion-plugin.json" || fail "read the legacy manifest"
 docker run --rm --entrypoint /bin/cat "$old_image" /opt/legion/claude-envoy/legion/hooks/hooks.json >"$evidence/images/older/hooks.json" || fail "read the legacy hooks"
-[[ $(cat "$evidence/images/head/version.txt") == *"$head"* ]] || fail "the resolved head image does not name checkout $head"
+[[ $(cat "$evidence/images/head/version.txt") == *"$image_commit"* ]] || fail "the resolved head image does not name commit $image_commit"
 note "saved labels, contracts, pins, layouts and the older image's actual manifest and hooks before boot"
 pass
 
