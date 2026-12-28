@@ -38,6 +38,7 @@ type call struct {
 	since  time.Time // when it first went
 	paused bool      // the last word of the service on it is a time to wait
 	anew   bool      // a read that brings what the host put off from an earlier run
+	stale  bool      // a read whose page counts no more, though every other answer to it does
 	tries  int       // since the last answer
 	at     time.Time // when it goes next
 	open   uint64    // the try that an answer counts for, or 0
@@ -112,12 +113,15 @@ func (h *holder) send(c *call, now time.Time) {
 	})
 }
 
-// replaced gives c up where another call has to go in its place now that it has had no answer: the
-// role has one call open that asks who holds it, and one that reads its mail.
+// replaced gives c up, now that it has had no answer, where nobody waits for it any more or another call
+// has to go in its place. Until then it stays the one call of the role that asks who holds it, or that
+// reads its mail.
 func (h *holder) replaced(c *call) bool {
 	switch {
-	case c == h.reading && h.anewAsked && !c.anew:
+	case c == h.reading && c.stale:
 		h.reading = nil
+	case c.why == afterLoss && h.lossBy.IsZero():
+		h.asking = nil
 	case c.verb != native.RoleCallVerbClaim:
 		return false
 	case !h.wanted || h.forbidden:
@@ -281,7 +285,7 @@ func (h *holder) newRead(now time.Time) *call {
 	h.readWanted, h.fromStart = false, false
 	clear(h.doneSince)
 	var page native.RoleCatchupAnswer
-	return &call{
+	c := &call{
 		verb: native.RoleCallVerbCatchup, key: native.RoleCallVerbCatchup, anew: anew,
 		body: func() ([]byte, error) {
 			return native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{HeldRole: h.named(), After: after})
@@ -290,15 +294,17 @@ func (h *holder) newRead(now time.Time) *call {
 			v, page, err = afterCatchup(raw, after)
 			return v, err
 		},
-		react: func(v verdict) {
-			h.reading = nil
-			if v.do == take {
-				h.page(page, after, anew)
-				return
-			}
-			h.react(v)
-		},
 	}
+	c.react = func(v verdict) {
+		h.reading = nil
+		switch {
+		case v.do != take:
+			h.react(v)
+		case !c.stale:
+			h.page(page, after, anew)
+		}
+	}
+	return c
 }
 
 // newEnd is the receipt of e, or its refusal where reason is set.

@@ -459,5 +459,10 @@ func (l *link) call(verb string, body []byte) (Pending, error) {
 	if err != nil {
 		return nil, err
 	}
+	l.s.mu.Lock()
+	defer l.s.mu.Unlock()
+	if l.s.saidEnd {
+		return nil, errEnded
+	}
 	return l.conn.Send(subject, nats.Header{HeaderRoleAuthority: {l.rights.Authority}}, body)
 }

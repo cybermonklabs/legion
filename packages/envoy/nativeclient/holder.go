@@ -80,7 +80,7 @@ type holder struct {
 	newer      map[string]bool
 	savedGap   time.Time
 
-	told     Word
+	told     WordKind // the last word on who holds the role, since the host last asked or let it go
 	ending   bool
 	lastCall lastCall
 	still    stillness
@@ -167,10 +167,6 @@ func (h *holder) step() (next time.Time) {
 	now := h.now()
 	h.takeAnswers(now)
 	if !h.lossBy.IsZero() && !now.Before(h.lossBy) {
-		if h.asking != nil && h.asking.why == afterLoss {
-			h.asking.stop()
-			h.asking = nil
-		}
 		h.askLoss, h.lossBy = false, time.Time{}
 		h.tell(Word{Kind: WordLost})
 	}
@@ -320,7 +316,7 @@ func (h *holder) knowsHolder() {
 
 func (h *holder) hold(epoch uint64, now time.Time) {
 	h.knowsHolder()
-	h.previous, h.pends, h.forbidden = "", 0, false
+	h.previous, h.pends, h.forbidden, h.claimDue = "", 0, false, false
 	if h.held && h.epoch == epoch && !h.leaseless {
 		h.tell(Word{Kind: WordHeld})
 		return
@@ -352,6 +348,13 @@ func (h *holder) suspend() {
 	}
 	h.row.stop()
 	h.stopReading()
+}
+
+// ignorePage lets an open read bring no page any more.
+func (h *holder) ignorePage() {
+	if h.reading != nil {
+		h.reading.stale = true
+	}
 }
 
 func (h *holder) stopReading() {
@@ -453,6 +456,7 @@ func (h *holder) takeAnswers(now time.Time) {
 	}
 	if anew && !h.anewAsked && h.held && !h.leaseless {
 		h.anewAsked, h.readWanted, h.fromStart = true, true, true
+		h.ignorePage()
 	}
 }
 
@@ -510,22 +514,18 @@ func (h *holder) page(a native.RoleCatchupAnswer, after uint64, anew bool) {
 
 // tell gives the host a word once.
 func (h *holder) tell(w Word) {
-	same := h.told.Kind == w.Kind && sameHolder(h.told.Holder, w.Holder)
-	h.told = w
-	if !same {
-		w.Role = h.role
-		h.row.say(w)
+	if h.told == w.Kind {
+		return
 	}
-}
-
-func sameHolder(a, b *native.RoleLeaseHolder) bool {
-	return a == nil && b == nil || a != nil && b != nil && a.Session == b.Session && a.ClientInstanceID == b.ClientInstanceID
+	h.told = w.Kind
+	w.Role = h.role
+	h.row.say(w)
 }
 
 // The host asks for the role.
 func (h *holder) claimed(byForce bool) {
 	now := h.now()
-	h.wanted, h.told, h.pends = true, Word{}, 0
+	h.wanted, h.told, h.pends = true, "", 0
 	if h.releasing != 0 && (h.asking == nil || h.asking.verb != native.RoleCallVerbRelease) {
 		h.releasing = 0
 		if h.held && !h.leaseless {
@@ -544,14 +544,15 @@ func (h *holder) claimed(byForce bool) {
 
 // The host gives the role up.
 func (h *holder) released(mode string) {
-	h.wanted, h.told, h.claimDue, h.checkOwn = false, Word{}, false, false
+	h.wanted, h.told, h.claimDue, h.checkOwn = false, "", false, false
 	h.knowsHolder()
 	switch {
 	case h.held && h.leaseless:
 		h.drop()
 	case h.held:
 		h.row.stop()
-		h.stopReading()
+		h.ignorePage()
+		h.readWanted, h.fromStart = false, false
 		h.release(h.epoch, mode, h.now().Add(h.s.times.End))
 	}
 }
@@ -571,6 +572,8 @@ func (h *holder) beat() {
 	now := h.now()
 	switch {
 	case !h.online:
+	case h.asking != nil && h.asking.verb != native.RoleCallVerbRelease:
+		// Its answer says the same.
 	case h.held && !h.leaseless && h.wanted && !h.rightsAt.IsZero() && now.Before(h.rightsAt.Add(h.s.times.ClaimLate)):
 		h.claimSoon(now, atHeartbeat)
 	case h.held || !h.claimSent.IsZero() && now.Before(h.claimSent.Add(h.s.times.ClaimLate)):
