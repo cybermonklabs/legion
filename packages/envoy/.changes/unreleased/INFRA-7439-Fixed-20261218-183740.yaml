@@ -46,8 +46,9 @@ body: |-
   differ in type and in text, so nothing stands for the paragraph. `backfill-anchor-blocks` pins
   a row only to the block that holds its own mark. A background pass under the lease
   `anchor-artifact-spelling-fill` rewrites each anchor whose document id is spelled in a legacy
-  form into its canonical spelling, so a serving process opens one more connection: 138, and the
-  Pulumi component's `dispatchConnectionsPerPod` is 138.
+  form into its canonical spelling, so a process whose roles include worker opens one more
+  connection: a process running all roles opens 140, and the Pulumi component's
+  `dispatchConnectionsPerPod` is 140.
   Cross-build identity and replay tests can run in parallel; upload and corpus measurements
   keep their serial execution with explicit lint reasons.
   A document's anchor refresh takes each owner's event lock once per write batch, retaining the
