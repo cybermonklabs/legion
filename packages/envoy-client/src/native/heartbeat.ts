@@ -28,9 +28,7 @@ export interface Heartbeat {
   readonly ending: "no" | "yes" | "done";
   readonly beats: number;
   readonly open: Sent | undefined;
-  /** The presences without an answer, which the service can still write. */
   readonly presences: readonly Sent[];
-  /** The first `end` that went out after all of them, or the first of all while there are some. */
   readonly endsFrom: number;
   readonly nextAt: number;
   readonly againAt: number | undefined;
@@ -189,7 +187,6 @@ function taken(
   }
 }
 
-/** Once no presence can follow it any more, `end` goes again. */
 function settled(state: Heartbeat, presences: readonly Sent[], now: number): Heartbeat {
   const isEndDue = state.ending === "yes" && state.presences.length > 0 && presences.length === 0;
   return {
@@ -199,7 +196,6 @@ function settled(state: Heartbeat, presences: readonly Sent[], now: number): Hea
   };
 }
 
-/** Whether an answer to `beat` still says something. */
 export function isAwaited(state: Heartbeat, beat: number): boolean {
   if (state.ending === "done") return false;
   if (state.ending === "yes" && beat >= state.endsFrom) return true;

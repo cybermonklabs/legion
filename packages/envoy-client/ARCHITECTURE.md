@@ -89,6 +89,7 @@ A lint rule in `biome.json` holds that.
 
 - Before a role goes, each message that the host is done with has had its receipt or refusal under the epoch that goes, also where a late claim has just brought that epoch.
   Else the service gives the message to the next holder again.
+  A release waits for nothing else: neither a `read` without an answer nor a pause that was named for another call holds it back.
 
 - What the host asked for stays asked until a claim that went for it has a definite answer.
   Neither the answer to an older claim, nor the word `lost`, nor new rights end it: a claim by force can already have put the holder out, and then nobody would have the role.

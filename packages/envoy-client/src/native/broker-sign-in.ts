@@ -55,8 +55,6 @@ export function brokerSignIn(options: BrokerSignInOptions): () => Promise<Signed
   };
 }
 
-/** `broker` for one connection, whose rights are those of the token that opened it. The connection
- * presents the newest token each time it comes back, and that one can have other rights. */
 function presenting(broker: SessionNatsCredential) {
   let rights = rightsOf(broker);
   let isOpen = false;

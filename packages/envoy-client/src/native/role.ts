@@ -317,7 +317,6 @@ class Step {
     });
   }
 
-  /** Nobody was silent while the session had no rights. */
   #comesBack(): void {
     const { barred, leaseWait } = this.#role;
     if (!barred) return;
@@ -564,8 +563,6 @@ class Step {
     this.#set({ leaseWait: this.#send(this.#leaseRequest(call), before) });
   }
 
-  /** When `call` may go although the wait of the call before it is not over: a release passes the
-   * pause that another call was given, and another call than the open one passes its repeats. */
   #passesAt(call: LeaseCall | undefined, open: LeaseCall | undefined): number {
     const { up, lease, leaseWait, releaseRest } = this.#role;
     if (call === undefined || leaseWait === undefined || !up) return Infinity;

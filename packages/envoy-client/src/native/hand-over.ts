@@ -294,7 +294,6 @@ export function takeAnswer(
   return { state: { ...answered, row, endings: [...state.endings, end] }, end };
 }
 
-/** The host's call threw: a "not now" whose error is news while no other one waits. */
 export function takeFailure(
   state: HandOver,
   call: number,

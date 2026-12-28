@@ -34,10 +34,6 @@ const PLAIN_PLACE: EnvoyTmuxPlace = {
 
 export type FittedPresence = { readonly presence: EnvoyPresence } | { readonly unfit: string };
 
-/** Reads the host's presence so that what only describes the session does not cost it its presence:
- * a title is made to fit, and a tmux place that does not fit is left out. Another field that does
- * not fit is named, since a directory that is cut names another one. The log gets one line for
- * each text that does not fit, with the field and its length and never the text. */
 export function fittingPresence(
   read: () => EnvoyPresence,
   log: (level: "warn" | "error", text: string) => void
