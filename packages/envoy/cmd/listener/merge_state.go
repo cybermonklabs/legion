@@ -18,6 +18,10 @@ type mergeStateSubscribers struct {
 	registry atomic.Pointer[store.Registry]
 	renames  ghrename.Renames
 	aliases  map[[2]string][2]string
+	// folded maps each pull request a live row's topic names, after the alias map and without
+	// letter case (foldedPullRequest), to the rows' sessions. Subscriptions, which the listener's
+	// scan calls first, rebuilds it from the one registry listing a scan makes.
+	folded atomic.Pointer[map[mergestate.PullRequest][]string]
 }
 
 func (s *mergeStateSubscribers) set(registry *store.Registry) {
@@ -31,6 +35,7 @@ func (s *mergeStateSubscribers) set(registry *store.Registry) {
 			[2]string{contracts.SanitizeSubjectSegment(strings.ToLower(currentOwner)), contracts.SanitizeSubjectSegment(strings.ToLower(currentRepo))}
 	}
 	s.registry.Store(registry)
+	s.folded.Store(nil)
 }
 
 func (s *mergeStateSubscribers) Sessions(p mergestate.PullRequest) []string {
@@ -62,24 +67,14 @@ func (s *mergeStateSubscribers) Sessions(p mergestate.PullRequest) []string {
 	// The subject index and NamesPullRequest keep a topic's own spelling, but GitHub matches names
 	// without letter case: a session subscribed to cybermonklabs/legion#6058, or to a former name in
 	// another case than the configured rename, subscribes to GitHub's CyberMonkLabs/Legion#6058 too.
-	// A registry that cannot list keeps the index's answer.
-	if interests, err := registry.List(); err == nil {
-		for _, interest := range interests {
-			if interest.Stopped {
-				continue
-			}
-			if slices.ContainsFunc(interest.Topics, func(topic string) bool {
-				named, ok := mergestate.NamesPullRequest(topic)
-				if !ok || named.Number != want.Number {
-					return false
-				}
-				if current, ok := s.current(named.Owner, named.Repo); ok {
-					named.Owner, named.Repo = current[0], current[1]
-				}
-				return strings.EqualFold(named.Owner, want.Owner) && strings.EqualFold(named.Repo, want.Repo)
-			}) {
-				sessions = append(sessions, interest.SessionID)
-			}
+	// The folded index names the candidates; the cached row confirms each one is live and still
+	// names the pull request, so a row that stopped or changed since the index was built is not one.
+	for _, session := range s.foldedIndex(registry)[foldedPullRequest(want)] {
+		if row, ok := registry.Cached(session); ok && !row.Stopped && slices.ContainsFunc(row.Topics, func(topic string) bool {
+			named, ok := s.namedCurrent(topic)
+			return ok && foldedPullRequest(named) == foldedPullRequest(want)
+		}) {
+			sessions = append(sessions, session)
 		}
 	}
 	slices.Sort(sessions)
@@ -97,6 +92,57 @@ func (s *mergeStateSubscribers) current(owner, repo string) ([2]string, bool) {
 	return [2]string{}, false
 }
 
+// namedCurrent is the pull request topic names, under the current name where a rename configures
+// the topic's repository as a former name.
+func (s *mergeStateSubscribers) namedCurrent(topic string) (mergestate.PullRequest, bool) {
+	p, ok := mergestate.NamesPullRequest(topic)
+	if !ok {
+		return mergestate.PullRequest{}, false
+	}
+	if current, ok := s.current(p.Owner, p.Repo); ok {
+		p.Owner, p.Repo = current[0], current[1]
+	}
+	return p, true
+}
+
+// foldedPullRequest is p's owner, repository and number without letter case: the key of the folded
+// index.
+func foldedPullRequest(p mergestate.PullRequest) mergestate.PullRequest {
+	return mergestate.PullRequest{Owner: strings.ToLower(p.Owner), Repo: strings.ToLower(p.Repo), Number: p.Number}
+}
+
+// foldedIndex is the folded index Subscriptions last built, or one built now from a registry
+// listing when no scan has built one since the registry was set. A registry that cannot list
+// gives no index, and Sessions keeps the subject index's answer.
+func (s *mergeStateSubscribers) foldedIndex(registry *store.Registry) map[mergestate.PullRequest][]string {
+	if index := s.folded.Load(); index != nil {
+		return *index
+	}
+	interests, err := registry.List()
+	if err != nil {
+		return nil
+	}
+	return s.indexRows(interests)
+}
+
+// indexRows builds and keeps the folded index of the live rows' merge-state topics: one pass over
+// the rows and their topics.
+func (s *mergeStateSubscribers) indexRows(interests []store.Interest) map[mergestate.PullRequest][]string {
+	index := map[mergestate.PullRequest][]string{}
+	for _, interest := range interests {
+		if interest.Stopped {
+			continue
+		}
+		for _, topic := range interest.Topics {
+			if p, ok := s.namedCurrent(topic); ok && !slices.Contains(index[foldedPullRequest(p)], interest.SessionID) {
+				index[foldedPullRequest(p)] = append(index[foldedPullRequest(p)], interest.SessionID)
+			}
+		}
+	}
+	s.folded.Store(&index)
+	return index
+}
+
 func (s *mergeStateSubscribers) Subscriptions() ([]mergestate.Subscription, error) {
 	registry := s.registry.Load()
 	if registry == nil {
@@ -106,6 +152,7 @@ func (s *mergeStateSubscribers) Subscriptions() ([]mergestate.Subscription, erro
 	if err != nil {
 		return nil, err
 	}
+	s.indexRows(interests)
 	index := map[mergestate.PullRequest]int{}
 	var out []mergestate.Subscription
 	for _, interest := range interests {
@@ -113,12 +160,9 @@ func (s *mergeStateSubscribers) Subscriptions() ([]mergestate.Subscription, erro
 			continue
 		}
 		for _, topic := range interest.Topics {
-			p, ok := mergestate.NamesPullRequest(topic)
+			p, ok := s.namedCurrent(topic)
 			if !ok {
 				continue
-			}
-			if current, ok := s.current(p.Owner, p.Repo); ok {
-				p.Owner, p.Repo = current[0], current[1]
 			}
 			p.TopicOnly = true
 			k, seen := index[p]

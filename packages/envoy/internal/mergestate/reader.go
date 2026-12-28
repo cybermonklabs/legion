@@ -229,6 +229,7 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 	if err == nil {
 		for _, canonical := range canonicals {
 			canonical.TopicOnly = false
+			canonical = Canonical(canonical, nil)
 			listed := scope.seen[Key(canonical)]
 			var written Record
 			var served bool

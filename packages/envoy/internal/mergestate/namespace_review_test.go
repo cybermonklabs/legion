@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -37,33 +36,13 @@ func TestReviewDistinctCanonicalRepositoriesDoNotOverwrite(t *testing.T) {
 	}
 }
 
-// foldedSubscribers subscribes sessions to a lowercase topic, and matches a pull request without
-// letter case, as the listener's subscriber registry does for a former name (alias target).
-type foldedSubscribers struct {
-	subject  PullRequest
-	sessions []string
-}
-
-func (s foldedSubscribers) Sessions(p PullRequest) []string {
-	if strings.EqualFold(p.Owner, s.subject.Owner) && strings.EqualFold(p.Repo, s.subject.Repo) && p.Number == s.subject.Number {
-		return s.sessions
-	}
-	return nil
-}
-
-func (s foldedSubscribers) Subscriptions() ([]Subscription, error) {
-	subject := s.subject
-	subject.TopicOnly = true
-	return []Subscription{{PullRequest: subject, Sessions: s.sessions}}, nil
-}
-
-// A topic resolves to a canonical repository that GitHub spells in mixed case, and the record of
-// that pull request waits for a pull request event. A listener's first scan and a new session each
-// end the wait (Record.wake), also when the subscription's topic differs from the record's
-// subject only in letter case.
+// A session subscribes to a pull request in the mixed case GitHub spells, and the pull request's
+// record, which merge state keeps under its canonical lower-case key (Canonical), waits for a pull
+// request event. A listener's first scan and a new session each end the wait (Record.wake), also
+// though the subscription's topic differs from the record's subject in letter case.
 func TestReviewScanWakesAMixedCaseCanonicalRecord(t *testing.T) {
-	subject := PullRequest{Owner: "acme", Repo: "site", Number: "1"}
-	canonical := PullRequest{Owner: "Acme", Repo: "Site", Number: "1"}
+	subject := PullRequest{Owner: "Acme", Repo: "Site", Number: "1"}
+	canonical := PullRequest{Owner: "acme", Repo: "site", Number: "1"}
 	now := time.Unix(100, 0)
 	park := func(t *testing.T, b Bucket) {
 		t.Helper()

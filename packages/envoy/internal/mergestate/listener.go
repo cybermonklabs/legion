@@ -189,6 +189,7 @@ func (l *Listener) installed(ctx context.Context, trigger installedTrigger) erro
 }
 
 func (l *Listener) headPushed(p PullRequest, base string) error {
+	p = l.canonical(p)
 	interested := len(l.Subscribers.Sessions(p)) > 0
 	now := l.now()
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
@@ -207,6 +208,7 @@ func (l *Listener) headPushed(p PullRequest, base string) error {
 }
 
 func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
+	p = l.canonical(p)
 	interested := len(l.Subscribers.Sessions(p)) > 0
 	now := l.now()
 	_, _, err := update(l.Bucket, p, interested, func(r *Record) error {
@@ -228,7 +230,8 @@ func (l *Listener) closePushed(p PullRequest, base string, merged bool) error {
 }
 
 func (l *Listener) basePushed(ctx context.Context, owner, repo, branch string) error {
-	recs, err := records(ctx, l.Bucket, RepositoryKeys(owner, repo), l.log())
+	repository := l.canonical(PullRequest{Owner: owner, Repo: repo})
+	recs, err := records(ctx, l.Bucket, RepositoryKeys(repository.Owner, repository.Repo), l.log())
 	if err != nil {
 		return err
 	}
