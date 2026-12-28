@@ -4,9 +4,7 @@ Shared HTTP transport, tool contract, inbound delivery renderer, and consumer de
 hosts. pi-envoy and claude-envoy consume these modules rather than maintaining host-specific
 envelope parsers.
 
-This package has no release of its own, so nothing renders its changelog entries: each stays
-readable as the fragment file that holds it, under `.changes/unreleased/`. `CHANGELOG.md` is the
-history before that and stops where the fragments begin.
+This package has no release of its own, so it takes no changelog entries. `CHANGELOG.md` is history.
 
 ## Session answers
 
@@ -64,11 +62,19 @@ For the whole local suite, run `bun run test`.
 In Bazel, `//packages/envoy-client:bun_test_dispatch_io` covers the raw Dispatch
 API over HTTP and the subprocess cases of `dispatch-bin.test.ts`,
 `dispatch-delivery-rank.test.ts` and `dispatch-next-issue.test.ts`.
-Other targets start `bin/dispatch.ts` too: `:bun_test_dispatch_proxy`
+`:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
+config subprocess file under its own 60-second limit, so neither file's process starts
+count against the other's deadline or against `:bun_test_dispatch_io`'s.
+These three targets start the declared `dispatch_cli_bundle` (`test/dispatch-entry.ts`),
+which Bazel builds once from `bin/dispatch.ts`, with the same Bun executable in each child.
+One case of `dispatch-delivery-rank.test.ts` starts the source entry, as
+`bun packages/envoy-client/bin/dispatch.ts` runs from a checkout. Apart from that case,
+no child transpiles the client's sources again.
+Other targets start `bin/dispatch.ts`: `:bun_test_dispatch_proxy`
 (`dispatch-job-result.test.ts`), `:bun_test_dispatch_subcommands`
 (`results-reading-one-line.test.ts`), the three `entry_` parts of
-`:bun_test_dispatch_cli`, the targets of `dispatch-proxy-process.test.ts`, the two
-config targets below, and 15 stack lanes: the three `:bun_test_ci_report*` targets,
+`:bun_test_dispatch_cli`, the targets of `dispatch-proxy-process.test.ts`, and
+15 stack lanes: the three `:bun_test_ci_report*` targets,
 the three `:bun_test_ci_results*` targets, `:bun_test_ci_result_refusal_log`, and the
 eight lanes whose test runs the CLI through `test/dispatch-cli-live.ts`
 (`comment_mention`, `design_gate_advice`, `followers`, `issue_blocker`,
@@ -77,11 +83,6 @@ eight lanes whose test runs the CLI through `test/dispatch-cli-live.ts`
 `_RUNTIME_READS` names each test file and test helper in this package that starts
 it under Bazel. Targets in other packages take the CLI through the public
 `:dispatch_cli` filegroup.
-`:bun_test_dispatch_config_cli` and `:bun_test_dispatch_config_shapes` each run one
-config subprocess file under its own 60-second limit, so neither file's process starts
-count against the other's deadline or against `:bun_test_dispatch_io`'s.
-The config-shapes target runs the declared `dispatch_cli_bundle` with the same Bun
-executable in each child; config CLI and binary tests still run the source entry.
 `:bun_test_dispatch_subcommands` runs focused command cases such as artifact uploads
 and historical reads.
 `:bun_test_device_login` runs the device sign-in and cross-process credential refresh tests.
@@ -639,8 +640,8 @@ listener of an earlier release sends no `keptUntil`. 404 is nothing kept, thrown
 `EnvoyApiError`, and the sender's own fallback must run. A sender that
 keeps a queue of its own passes `keep: false` to get the 404. Network failures, timeouts (5 s an
 attempt, the answer's body included), a 408 and 5xx responses retry once after a uniform random
-wait of 125–250 ms, under the same idempotency key; a 4xx whose body does not arrive is still a
-refusal. A send any attempt of
+wait of half to all of `retryDelayMs` (125–250 ms by default), under the same idempotency key;
+a 4xx whose body does not arrive is still a refusal. A send any attempt of
 which got no answer, an unreadable 2xx, a 5xx or a 408 throws `EnvoySendUnconfirmedError`, even
 when a later attempt was refused: the message may or may not have arrived. The listener writes no
 408, so one is a hop's timeout, and a hop can send one after it forwarded the whole request (an
@@ -842,8 +843,9 @@ independent request still goes when a queued short retry is dropped. It checks a
 request's fence and drops it unsent with the fence's error when the fence has ended. A host whose
 send waits, or sends again inside one registration, checks its fence again at each send. The
 registration in flight holds the lane until it ends, however long the host's send takes; the
-transport bounds each listener call in it (`LISTENER_CALL_ATTEMPTS` ×
-`LISTENER_CALL_TIMEOUT_MS` + `LISTENER_CALL_RETRY_DELAY_MS`, 10.25 s). Within one visit a state-only
+transport bounds each listener call in it (by default `LISTENER_CALL_ATTEMPTS` ×
+`LISTENER_CALL_TIMEOUT_MS` + `LISTENER_CALL_RETRY_DELAY_MS`, 10.25 s; the client's `timeoutMs`,
+`retry` and `retryDelayMs` change it). Within one visit a state-only
 request waits for at most the registration in flight, and an own-input request for that one and
 each own-input request ahead of it; a host's chain adds its preceding steps. A state-only rider
 whose carrying visit ends waits again for a registration of the new visit. Each registration hands
