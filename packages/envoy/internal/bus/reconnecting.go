@@ -49,7 +49,11 @@ func reconnectingOn(conn *nats.Conn, err error) error {
 }
 
 func unsentRefusal(err error) bool {
-	return errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, ErrNoServerVersion)
+	return refusedWhileReconnecting(err) || errors.Is(err, ErrNoServerVersion)
+}
+
+func refusedWhileReconnecting(err error) bool {
+	return errors.Is(err, nats.ErrReconnectBufExceeded) || errors.Is(err, nats.ErrConnectionReconnecting)
 }
 
 func refusedBeforeSending(err error) bool {
@@ -58,8 +62,16 @@ func refusedBeforeSending(err error) bool {
 }
 
 func serverAnsweredRequest(err error) bool {
+	return apiAnswered(err) || errors.Is(err, ErrPublishDenied)
+}
+
+func serverAnswered(err error) bool {
+	return !unanswered(err) && apiAnswered(err)
+}
+
+func apiAnswered(err error) bool {
 	var apiErr *nats.APIError
-	return errors.As(err, &apiErr) || errors.Is(err, ErrPublishDenied)
+	return errors.As(err, &apiErr)
 }
 
 type namedRequests struct {
@@ -353,12 +365,8 @@ func (j namedRequests) CreateKeyValue(cfg *nats.KeyValueConfig) (nats.KeyValue, 
 }
 
 func keyValueOnVersion(conn *nats.Conn, call func() (nats.KeyValue, error)) (nats.KeyValue, error) {
-	version, err := ServerVersion(conn)
-	if err != nil {
+	if err := keyValueServer(conn); err != nil {
 		return nil, err
-	}
-	if !natsServerMinVersion(version, 2, 6, 2) {
-		return nil, errKeyValueServerTooOld
 	}
 	kv, err := call()
 	return kv, noServerVersionRefusal(err)

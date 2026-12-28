@@ -596,11 +596,19 @@ func TestARefusedStreamNamesTheSettingsItCarried(t *testing.T) {
 		deploy  bool
 		options []ConnectOption
 		want    string
+		code    nats.ErrorCode
+		unnamed string
 	}{
-		{"a create at three copies", false, []ConnectOption{WithReplicas(3)}, ReplicasEnvVar + "=3: "},
-		{"a create with a byte limit the server cannot reserve", false, []ConnectOption{WithStreamMaxBytes(tooLarge)}, fmt.Sprintf("%s=%d: ", StreamMaxBytesEnvVar, tooLarge)},
-		{"a create with both, whose byte limit one server judges first (10047)", false, []ConnectOption{WithReplicas(3), WithStreamMaxBytes(tooLarge)}, fmt.Sprintf("%s=%d: ", StreamMaxBytesEnvVar, tooLarge)},
-		{"an update to a byte limit the server cannot reserve", true, []ConnectOption{WithStreamMaxBytes(tooLarge)}, fmt.Sprintf("%s=%d: ", StreamMaxBytesEnvVar, tooLarge)},
+		{name: "a create at three copies", options: []ConnectOption{WithReplicas(3)}, want: ReplicasEnvVar + "=3: "},
+		{name: "a create with a byte limit the server cannot reserve", options: []ConnectOption{WithStreamMaxBytes(tooLarge)}, want: fmt.Sprintf("%s=%d: ", StreamMaxBytesEnvVar, tooLarge)},
+		{
+			name:    "a create with both, whose byte limit one server judges first (10047)",
+			options: []ConnectOption{WithReplicas(3), WithStreamMaxBytes(tooLarge)},
+			want:    fmt.Sprintf("%s=%d: ", StreamMaxBytesEnvVar, tooLarge),
+			code:    jsStorageResourcesExceeded,
+			unnamed: ReplicasEnvVar,
+		},
+		{name: "an update to a byte limit the server cannot reserve", deploy: true, options: []ConnectOption{WithStreamMaxBytes(tooLarge)}, want: fmt.Sprintf("%s=%d: ", StreamMaxBytesEnvVar, tooLarge)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, uri := testnats.StartConfig(t, boundedStoreConfig, []string{"-js"}, true)
@@ -619,6 +627,12 @@ func TestARefusedStreamNamesTheSettingsItCarried(t *testing.T) {
 			var apiErr *nats.APIError
 			if !strings.HasPrefix(err.Error(), row.want) || !errors.As(err, &apiErr) {
 				t.Fatalf("start error = %q, want the server's error after %q", err, row.want)
+			}
+			if row.code != 0 && apiErr.ErrorCode != row.code {
+				t.Fatalf("start error = %q under code %d, want the server's code %d", err, apiErr.ErrorCode, row.code)
+			}
+			if row.unnamed != "" && strings.Contains(err.Error(), row.unnamed) {
+				t.Fatalf("start error = %q, want it not to name %s: the server judged only the byte limit", err, row.unnamed)
 			}
 		})
 	}
@@ -755,6 +769,20 @@ func TestARefusedUpdateNamesTheConsumerCapAndTheServerThatTakesItOnlyForTheServe
 			unnamed:  []string{"max_consumers", streamMaxConsumersFloor},
 		},
 		{
+			name:     "the cap refusal's words from something that is no API answer name no setting",
+			refusal:  errors.New("nats: " + maxConsumersRefusal),
+			deployed: uncapped,
+			request:  capped,
+			unnamed:  []string{"max_consumers", streamMaxConsumersFloor},
+		},
+		{
+			name:     "the cap refusal's words in an answer under another code name no setting",
+			refusal:  answer(500, nats.JSErrCodeInsufficientResourcesErr, maxConsumersRefusal),
+			deployed: uncapped,
+			request:  capped,
+			unnamed:  []string{"max_consumers", streamMaxConsumersFloor},
+		},
+		{
 			name:     "a refusal of an update that changes no cap is returned as it is",
 			refusal:  serversRefusal,
 			deployed: capped,
@@ -815,6 +843,20 @@ func TestARefusedUpdateNamesTheConsumerCapAndTheServerThatTakesItOnlyForTheServe
 			unnamed:  []string{ReplicasEnvVar},
 		},
 		{name: "a placement refused for an offline peer (10005) names no setting", refusal: answer(500, 10005, "no suitable peers for placement, peer offline"), deployed: oneCopy, request: both, unnamed: neither},
+		{
+			name:     "a placement whose unmatched tags hold the words insufficient storage (10005) names no setting",
+			refusal:  answer(500, 10005, "no suitable peers for placement, tags not matched ['insufficient storage']"),
+			deployed: oneCopy,
+			request:  both,
+			unnamed:  neither,
+		},
+		{
+			name:     "a placement whose excluded tags hold the words insufficient storage (10005) names no setting",
+			refusal:  answer(500, 10005, "no suitable peers for placement, tags excluded ['insufficient storage']"),
+			deployed: oneCopy,
+			request:  both,
+			unnamed:  neither,
+		},
 		{name: "a replicas refusal (10061) names the replica count it refused", refusal: answer(500, 10061, "Replicas configuration can not be updated"), deployed: oneCopy, request: raised, names: []string{namedReplicas}},
 		{name: "a byte limit refusal (10122) names the byte limit it refused", refusal: answer(400, 10122, "stream max bytes exceeds account limit max stream bytes"), deployed: oneCopy, request: bytesOnly, names: []string{namedBytes}},
 		{name: "a memory refusal (10028) names the byte limit it refused", refusal: answer(500, 10028, "insufficient memory resources available"), deployed: oneCopy, request: bytesOnly, names: []string{namedBytes}},
@@ -845,31 +887,6 @@ func TestARefusedUpdateNamesTheConsumerCapAndTheServerThatTakesItOnlyForTheServe
 			}
 			if len(row.names) == 0 && named != row.refusal {
 				t.Errorf("the refused update reads %q, want the server's error itself", named)
-			}
-		})
-	}
-}
-
-func TestTheConsumerCapRefusalIsReadByTheServersOwnWordsAndNoOthers(t *testing.T) {
-	t.Parallel()
-	serversRefusal := &nats.APIError{Code: 500, ErrorCode: nats.JSStreamInvalidConfig, Description: maxConsumersRefusal}
-	for _, row := range []struct {
-		name    string
-		err     error
-		refused bool
-	}{
-		{"no error at all", nil, false},
-		{"the server's refusal as nats.go hands it over", serversRefusal, true},
-		{"the same refusal wrapped on its way out", fmt.Errorf("reconcile %s: %w", Stream, serversRefusal), true},
-		{"the same words from something that is no API answer", errors.New("nats: " + maxConsumersRefusal), false},
-		{"the same words in an answer under another code", &nats.APIError{Code: 500, ErrorCode: nats.JSErrCodeInsufficientResourcesErr, Description: maxConsumersRefusal}, false},
-		{"another field refused under the same invalid-configuration code", &nats.APIError{Code: 500, ErrorCode: nats.JSStreamInvalidConfig, Description: "stream configuration update can not change storage type"}, false},
-		{"a refusal that is nothing to do with the configuration", &nats.APIError{Code: 503, ErrorCode: nats.JSErrCodeInsufficientResourcesErr, Description: "insufficient resources"}, false},
-		{"a request that went unanswered", nats.ErrTimeout, false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if refused := maxConsumersRefused(row.err); refused != row.refused {
-				t.Fatalf("maxConsumersRefused(%v) = %t, want %t", row.err, refused, row.refused)
 			}
 		})
 	}

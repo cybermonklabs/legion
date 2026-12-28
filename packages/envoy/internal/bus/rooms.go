@@ -267,7 +267,10 @@ func (r *Rooms) prepareSend(conn *nats.Conn, subject, reply string, data []byte)
 	if err := checkRoomSubjectSize(len(subject) + len(reply)); err != nil {
 		return nil, err
 	}
-	if conn == nil || !conn.IsConnected() {
+	switch {
+	case conn != nil && conn.IsClosed():
+		return nil, roomSendError(conn, nats.ErrConnectionClosed, len(data))
+	case conn == nil || !conn.IsConnected():
 		return nil, Reconnecting(nats.ErrConnectionReconnecting)
 	}
 	if int64(len(data)) > conn.MaxPayload()-roomOverhead {

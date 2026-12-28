@@ -69,17 +69,23 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 				unread.Store(true)
 			}
 		}
-		send := func() (streamCreateOutcome, error) {
+		send := func() (bucketCreateAnswer, error) {
+			var answer bucketCreateAnswer
+			var err error
 			if mode == createOnly {
-				answer, err := addBucketStream(ctx, conn, js, config, mode)
-				note(answer.sent, err)
-				return answer.outcome, err
+				answer, err = addBucketStream(ctx, conn, js, config, mode)
+			} else {
+				answer, err = createBucketStream(ctx, conn, js, config)
 			}
-			sent, err := createBucket(ctx, conn, js, config)
-			note(sent, err)
-			return streamCreateUnconfirmed, err
+			note(answer.sent, err)
+			return answer, err
 		}
-		outcome, err = sentAgain(ctx, logger, create, send)
+		var answer bucketCreateAnswer
+		answer, err = sentAgain(ctx, logger, create, send)
+		outcome = answer.outcome
+		if mode != createOnly && errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
+			err = updateInUseBucketStream(ctx, logger, js, answer.stream, err)
+		}
 		switch {
 		case errors.Is(err, nats.ErrStreamNameAlreadyInUse) && mode == createOnly:
 			err = namedRequest(create, fmt.Errorf("%w: the create found the stream in use, though the lookup found no bucket: %w", ErrBucketExists, err))
@@ -95,8 +101,10 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			kv, err = awaitBucketApplied(ctx, logger, config.Bucket, BucketMissing, lookUpBucket)
 		case unanswered(err) || ctx.Err() != nil || errors.Is(err, ErrNoServerVersion):
 			err = namedRequest(create, err)
-		default:
+		case answer.sent:
 			err = namedRequest(create, refusedSettings(err, nil, &nats.StreamConfig{Replicas: config.Replicas}))
+		default:
+			err = namedRequest(create, err)
 		}
 		if err != nil && unread.Load() {
 			err = fmt.Errorf("%w: %w", err, ErrStreamCreateSent)
@@ -137,14 +145,6 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	}
 	handle.createConfirmed = outcome == streamCreateConfirmed
 	return handle, nil
-}
-
-func createBucket(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (bool, error) {
-	sent, err := createBucketStream(ctx, conn, js, config)
-	if errors.Is(err, ErrNoServerVersion) || errors.Is(err, errKeyValueServerTooOld) {
-		return sent, namedOn(ctx, conn, err)
-	}
-	return sent, err
 }
 
 func awaitBucketApplied[T any](ctx context.Context, logger *slog.Logger, bucket string, missing func(error) bool, read func() (T, error)) (T, error) {

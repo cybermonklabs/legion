@@ -46,10 +46,11 @@ func beforeHeldStateRead(conn *nats.Conn) {
 
 var answeredStateReadBegins atomic.Pointer[func(conn *nats.Conn, err error)]
 
-// BeforeAnsweredStateReadForTest sets begins to run, on the caller's goroutine, each time a request's
-// error err has come back on conn and the bus is about to judge it by conn's state (namedOn), so a
-// test can select its call by conn and err and hold conn reconnecting between the server's answer
-// and that read. restore puts back the hook it replaced.
+// BeforeAnsweredStateReadForTest sets begins to run, on the caller's goroutine, each time namedOn
+// takes a request's error err that came back on conn and is not a refusal before sending, before it
+// judges whether the server answered err and then reads conn's state, so a test can select its call
+// by conn and err and hold conn reconnecting between the server's answer and that read. restore puts
+// back the hook it replaced.
 func BeforeAnsweredStateReadForTest(begins func(conn *nats.Conn, err error)) (restore func()) {
 	previous := answeredStateReadBegins.Swap(&begins)
 	return func() { answeredStateReadBegins.Store(previous) }

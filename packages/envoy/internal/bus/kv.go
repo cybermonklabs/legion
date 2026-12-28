@@ -644,13 +644,7 @@ func endedOnly(err, ended error) bool {
 
 func RequestOnConnection[T any](ctx context.Context, client *Client, request func(context.Context) (T, error)) (T, error) {
 	for {
-		if client.Connection() != nil {
-			if err := client.connForRequest(ctx); err != nil {
-				var zero T
-				return zero, closedIfStopped(err)
-			}
-		}
-		value, err := RequestOnConnectionWithoutWait(ctx, client, request)
+		value, err := requestOnConnectionOnce(ctx, client, request)
 		if !sentNothingWhileDown(ctx, err) || client.Connection() == nil {
 			return value, err
 		}

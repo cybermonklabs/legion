@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"regexp"
 	"strings"
@@ -13,28 +14,35 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
-func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (bool, error) {
+func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (bucketCreateAnswer, error) {
 	answer, err := addBucketStream(ctx, conn, js, config, openOrCreate)
-	stream := answer.stream
-	if errors.Is(err, nats.ErrStreamNameAlreadyInUse) && ctx.Err() == nil {
-		if info, _ := js.StreamInfo(stream.Name); info != nil && ctx.Err() == nil {
-			info.Config.Discard = stream.Discard
-			info.Config.AllowDirect = stream.AllowDirect
-			if reflect.DeepEqual(&info.Config, stream) {
-				_, err = js.UpdateStream(stream)
-			}
-		}
+	if errors.Is(err, ErrNoServerVersion) || errors.Is(err, errKeyValueServerTooOld) {
+		return answer, namedOn(ctx, conn, err)
 	}
-	return answer.sent, err
+	return answer, err
+}
+
+func updateInUseBucketStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, stream *nats.StreamConfig, inUse error) error {
+	if ctx.Err() != nil {
+		return inUse
+	}
+	info, _ := js.StreamInfo(stream.Name)
+	if info == nil || ctx.Err() != nil {
+		return inUse
+	}
+	info.Config.Discard = stream.Discard
+	info.Config.AllowDirect = stream.AllowDirect
+	if !reflect.DeepEqual(&info.Config, stream) {
+		return inUse
+	}
+	update := stream.Name + " STREAM.UPDATE"
+	_, err := sentAgain(ctx, logger, update, func() (*nats.StreamInfo, error) { return js.UpdateStream(stream) })
+	return namedRequest(update, err)
 }
 
 func addBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig, mode bucketOpen) (bucketCreateAnswer, error) {
-	version, err := ServerVersion(conn)
-	if err != nil {
+	if err := keyValueServer(conn); err != nil {
 		return bucketCreateAnswer{}, err
-	}
-	if !natsServerMinVersion(version, 2, 6, 2) {
-		return bucketCreateAnswer{}, errKeyValueServerTooOld
 	}
 	if config == nil {
 		return bucketCreateAnswer{}, nats.ErrKeyValueConfigRequired
@@ -48,7 +56,7 @@ func addBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamCont
 	if _, err := js.AccountInfo(); err != nil {
 		return bucketCreateAnswer{}, err
 	}
-	version, err = ServerVersion(conn)
+	version, err := ServerVersion(conn)
 	if err != nil {
 		return bucketCreateAnswer{}, err
 	}
@@ -132,6 +140,9 @@ var ErrNoServerVersion = errors.New("the connection reports no server version, a
 var ErrStreamCreateSent = errors.New("a STREAM.CREATE of this create was sent, and may have landed")
 
 func ServerVersion(conn *nats.Conn) (string, error) {
+	if conn.IsClosed() {
+		return "", nats.ErrConnectionClosed
+	}
 	if version := conn.ConnectedServerVersion(); version != "" {
 		return version, nil
 	}
@@ -139,6 +150,17 @@ func ServerVersion(conn *nats.Conn) (string, error) {
 }
 
 var errKeyValueServerTooOld = errors.New("nats: key-value requires at least server version 2.6.2")
+
+func keyValueServer(conn *nats.Conn) error {
+	version, err := ServerVersion(conn)
+	if err != nil {
+		return err
+	}
+	if !natsServerMinVersion(version, 2, 6, 2) {
+		return errKeyValueServerTooOld
+	}
+	return nil
+}
 
 var natsBucketName = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 

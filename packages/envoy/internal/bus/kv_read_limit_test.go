@@ -397,12 +397,15 @@ func firstReadBehind(t *testing.T, first error) string {
 	t.Helper()
 	logs := captureLogs()
 	reads := &answeringStreamInfo{answer: first}
-	if err := awaitStreamLeader(withReadLimit(testwait.Context(t)), logs.logger, reads, afterOpen, "KV_envoy_first_read"); err != nil {
+	if err := awaitStreamLeader(startReads(testwait.Context(t), clocktest.New(time.Now())), logs.logger, reads, afterOpen, "KV_envoy_first_read"); err != nil {
 		t.Fatalf("the leader wait whose first read answered %v = %v, want nil once the second read found the leader", first, err)
 	}
-	waiting := logs.recordsWithMsg(t, "envoy nats stream has no leader yet, waiting")
+	if stated := logs.recordsWithMsg(t, "envoy nats stream has no leader yet, waiting"); len(stated) != 0 {
+		t.Fatalf("the leader wait whose first read answered %v logged %v, want no line saying the stream has no leader: no read showed that", first, stated)
+	}
+	waiting := logs.recordsWithMsg(t, "envoy nats stream not read yet, waiting")
 	if len(waiting) != 1 {
-		t.Fatalf("the leader wait logged %v, want one line saying why it waits", waiting)
+		t.Fatalf("the leader wait logged %v, want one line saying it waits for a read of the stream", waiting)
 	}
 	behind, _ := waiting[0]["behind"].(string)
 	return behind
@@ -424,7 +427,7 @@ func TestALeaderWaitsReadThatTimedOutWhileNATSReconnectedDrewNoAnswer(t *testing
 
 func TestALimitedReadNATSRefusedBeforeItLeftKeepsTheLimit(t *testing.T) {
 	t.Parallel()
-	limit := &readLimit{first: firstReadLimit, limit: 2 * firstReadLimit, clock: clock.Real()}
+	limit := &readLimit{first: firstReadLimit, limit: 2 * firstReadLimit, clock: clocktest.New(time.Now())}
 	_, _, answered, err := limitedRead(testwait.Context(t), limit, func() (struct{}, error) {
 		return struct{}{}, reconnectingSend{refusal: nats.ErrReconnectBufExceeded}
 	})
@@ -435,7 +438,7 @@ func TestALimitedReadNATSRefusedBeforeItLeftKeepsTheLimit(t *testing.T) {
 
 func TestALimitedReadThatTimedOutWhileNATSReconnectedRaisesTheLimit(t *testing.T) {
 	t.Parallel()
-	limit := &readLimit{first: firstReadLimit, limit: firstReadLimit, clock: clock.Real()}
+	limit := &readLimit{first: firstReadLimit, limit: firstReadLimit, clock: clocktest.New(time.Now())}
 	_, _, answered, err := limitedRead(testwait.Context(t), limit, func() (struct{}, error) {
 		return struct{}{}, reconnectingSend{refusal: nats.ErrTimeout}
 	})
@@ -479,6 +482,27 @@ func TestAStartsStreamWaitWhoseReadsDrewNoAnswerSaysSoAndNamesNoStateItDidNotRea
 	}
 }
 
+func TestALeaderWaitEndingWithAReadInFlightGivesTheLastAnsweredReadAndSaysTheNextDidNotAnswer(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	fake := clocktest.New(start)
+	began := make(chan time.Time, 8)
+	reads := &scriptedReads{script: []string{"leaderless", "lost"}, clock: fake, began: began, done: t.Context().Done()}
+	guard := start.Add(firstReadLimit / 2)
+	ctx, cancel := hangGuard(startReads(t.Context(), fake), guard.Sub(start))
+	defer cancel()
+	waited := runCall(func() (struct{}, error) {
+		return struct{}{}, awaitStreamLeader(ctx, slog.New(slog.DiscardHandler), reads, afterCreate, "KV_envoy_read_in_flight")
+	})
+	testwait.Receive(t, "the first read to begin", began)
+	testwait.Receive(t, "the second read to begin once the first found no leader", began)
+	endsOnlyAt(t, fake, guard, "the wait's guard", waited.done)
+	err := waited.err
+	if text := fmt.Sprint(err); err == nil || !strings.Contains(text, "the stream has no leader yet") || !strings.Contains(text, "the next read did not answer") || strings.Contains(text, "when the wait ended") {
+		t.Fatalf("a leader wait that ended with its second read in flight, after a first read found no leader, = %v, want it to give what that first read saw and say the next read did not answer, not to give that as the stream's state when the wait ended", err)
+	}
+}
+
 func TestAnApplyWaitWhoseLastReadDrewNoAnswerDoesNotSayTheMemberHadNotApplied(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(testwait.Context(t))
@@ -493,5 +517,23 @@ func TestAnApplyWaitWhoseLastReadDrewNoAnswerDoesNotSayTheMemberHadNotApplied(t 
 	})
 	if !errors.Is(err, nats.ErrStreamNotFound) || !errors.Is(err, nats.ErrTimeout) || strings.Contains(err.Error(), "had not applied") {
 		t.Fatalf("an apply wait whose read after a miss drew no answer = %v, want the miss and the unanswered read, without saying the member had not applied the bucket", err)
+	}
+}
+
+func TestAnApplyWaitWhoseLastReadWasAnsweredAsItEndedGivesThatAnswer(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	answer := &nats.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}
+	var reads atomic.Int32
+	_, err := awaitApplied(ctx, slog.New(slog.DiscardHandler), "the bucket", "envoy nats kv bucket not applied yet, waiting", slog.String("bucket", "envoy_answered_end"), BucketMissing, func() (struct{}, error) {
+		if reads.Add(1) == 1 {
+			return struct{}{}, nats.ErrStreamNotFound
+		}
+		cancel()
+		return struct{}{}, answer
+	})
+	if !errors.Is(err, answer) || strings.Contains(err.Error(), "did not answer") {
+		t.Fatalf("an apply wait whose read after a miss was answered %v as the wait ended = %v, want that answer, without saying the read did not answer", answer, err)
 	}
 }

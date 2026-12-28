@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -89,6 +90,30 @@ func TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds(t *testing.T) 
 	}
 	if sent, _ := js.counts(); len(sent) < 2 {
 		t.Fatalf("updateStream sent %d updates, want the update sent again while the server leaves it unanswered", len(sent))
+	}
+}
+
+func TestAnUpdateWhoseWaitEndsBeforeItIsSentAgainKeepsTheLastRefusal(t *testing.T) {
+	t.Parallel()
+	refusal := reconnectingSend{refusal: nats.ErrReconnectBufExceeded}
+	js := &scriptedUpdateJetStream{config: nats.StreamConfig{Name: Stream, Replicas: 1}, answers: []error{refusal}}
+	ctx, cancel := context.WithCancel(countedReads(t.Context()))
+	defer cancel()
+	var changes atomic.Int32
+	endBeforeTheSecond := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
+		if changes.Add(1) == 2 {
+			cancel()
+		}
+		return raisedToThree(current)
+	}
+
+	_, err := updateStream(ctx, slog.Default(), js, &nats.StreamInfo{Config: js.config}, endBeforeTheSecond, func(again *nats.StreamInfo) bool { return again.Config.Replicas >= 3 })
+
+	if !errors.Is(err, nats.ErrReconnectBufExceeded) || !errors.Is(err, ErrReconnecting) || !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "drew no answer") {
+		t.Fatalf("an update whose wait ended after nats.go refused it and before it was sent again = %v, want nats.go's refusal and the wait's end, without saying the update drew no answer: it was not sent again", err)
+	}
+	if sent, _ := js.counts(); len(sent) != 1 {
+		t.Fatalf("updateStream sent %d updates, want 1: the wait ended before the second", len(sent))
 	}
 }
 

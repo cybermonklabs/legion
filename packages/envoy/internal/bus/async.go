@@ -19,13 +19,16 @@ import (
 const publishAcknowledgementTimeout = 5 * time.Second
 
 // ErrUnavailable is wrapped by the outcome of a window's send that NATS did not take because of
-// the connection rather than the envelope: the client pinned no connection within the send's wait
-// (the error says so), the window's read of its connection's state drew no answer within the
-// window, as when nats.go holds the connection's lock behind a local backlog (the error says so
-// and also matches ErrReconnecting), the window's connection had been lost or had reconnected since
-// its first send (so the window sent nothing), or the connection was lost or reconnected after the
-// envelope was sent and before NATS answered it, so whether it landed is unknown. Only the last two
-// read "NATS is unreachable". NATS giving no answer on a connection that stayed current is
+// the connection rather than the envelope. Three cases say what happened: the client pinned no
+// connection within the send's wait; the window's read of its connection's state drew no answer
+// within the window, as when nats.go holds the connection's lock behind a local backlog (this one
+// also matches ErrReconnecting); and nats.go held the send in its full backlog of async publishes,
+// so nothing was sent. A send nats.go refused while the connection reconnects reads "NATS is
+// reconnecting" and also matches ErrReconnecting. The rest read "NATS is unreachable": nats.go
+// refused the send on a closed or draining connection, the window's connection had been lost or
+// had reconnected since its first send (so the window sent nothing), or the connection was lost or
+// reconnected after the envelope was sent and before NATS answered it, so whether it landed is
+// unknown. NATS giving no answer on a connection that stayed current is
 // ErrNotAcknowledged instead. Sending it again is safe: a JetStream publish and a Request under a
 // MsgId are stored once by the stream, and the receiver of a Request drops a repeat by its dedupe
 // key.
@@ -669,9 +672,12 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 }
 
 func (w *window) unsent(err error, msg *nats.Msg) error {
-	if !w.current() || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrConnectionDraining) ||
-		errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrReconnectBufExceeded) ||
-		errors.Is(err, nats.ErrTooManyStalledMsgs) {
+	current := w.current()
+	switch {
+	case current && errors.Is(err, nats.ErrTooManyStalledMsgs):
+		return unavailableSend{seen: "nats.go's backlog of async publishes was full, so nothing was sent", cause: err}
+	case !current || errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrConnectionDraining) ||
+		errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrReconnectBufExceeded):
 		return Reconnecting(fmt.Errorf("bus: %w: %w", ErrUnavailable, err))
 	}
 	return w.client.refused(err, msg)

@@ -1471,26 +1471,35 @@ type streamUpdate struct {
 func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
 	result := streamUpdate{from: info}
+	var refusal error
 	for overlaps := 0; ; {
 		update, write := change(result.from)
 		if !write {
 			result.declined = true
 			return result, nil
 		}
+		if refusal != nil && ctx.Err() != nil {
+			return result, fmt.Errorf("%w, and the wait ended before it was sent again: %w", refusal, context.Cause(ctx))
+		}
 		result.sent = update
 		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return js.UpdateStream(&update) })
 		switch {
+		case !answered && refusal != nil:
+			return result, fmt.Errorf("%w, and the wait ended before an update sent again was answered: %w", refusal, context.Cause(ctx))
 		case !answered:
 			return result, fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx))
 		case refusedBeforeSending(err) && LockHeld(ctx):
 			return result, err
 		case refusedBeforeSending(err):
-			logger.Warn("envoy nats stream request refused while NATS reconnects; sending it again once connected",
-				slog.String("request", name+" STREAM.UPDATE"))
+			refusal = err
+			logger.Warn(refusedWhileReconnectingWarning, slog.String("request", name+" STREAM.UPDATE"))
 		case overlapRefused(err):
+			refusal = nil
 			overlaps++
 		case !unanswered(err):
 			return result, err
+		default:
+			refusal = nil
 		}
 		limit := readLimitOf(ctx)
 		awaitReconnect(ctx, limit.clock, err)
@@ -1520,11 +1529,6 @@ func overlapRefused(err error) bool {
 }
 
 const maxConsumersRefusal = "stream configuration update can not change MaxConsumers"
-
-func maxConsumersRefused(err error) bool {
-	answer := writeAnswer(err)
-	return answer != nil && answer.ErrorCode == nats.JSStreamInvalidConfig && strings.Contains(answer.Description, maxConsumersRefusal)
-}
 
 func unanswered(err error) bool {
 	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRequestLostWithConnection)
@@ -1582,10 +1586,12 @@ func judgedBy(answer *nats.APIError) judgedSettings {
 	case jsStreamMaxStreamBytesExceeded, jsStorageResourcesExceeded, jsMemoryResourcesExceeded:
 		return judgesMaxBytes
 	case jsClusterNoPeers:
+		reasons, _, _ := strings.Cut(answer.Description, ", tags not matched [")
+		reasons, _, _ = strings.Cut(reasons, ", tags excluded [")
 		switch {
 		case answer.Description == placementPeersShort:
 			return judgesReplicas
-		case strings.HasPrefix(answer.Description, placementPeersShort) && strings.Contains(answer.Description, "insufficient storage"):
+		case strings.HasPrefix(reasons, placementPeersShort) && strings.Contains(reasons, "insufficient storage"):
 			return judgesMaxBytes
 		}
 	case nats.JSStreamInvalidConfig:

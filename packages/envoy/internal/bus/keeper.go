@@ -140,7 +140,7 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 					readBefore = c.bucketRefusalDeadline(read)
 					return readBucketStream(WithLockHeld(ctx), c.log(), c, js, bucket)
 				})
-				if !Reconnected(ctx, err) && !c.reconnectedAfterRefusal(ctx, err) {
+				if !Reconnected(ctx, err) && !c.connectedAgainAfterReconnecting(ctx, err) {
 					break
 				}
 			}
@@ -194,7 +194,7 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 	}
 }
 
-func (c *Client) reconnectedAfterRefusal(ctx context.Context, err error) bool {
+func (c *Client) connectedAgainAfterReconnecting(ctx context.Context, err error) bool {
 	return errors.Is(err, ErrReconnecting) && ctx.Err() == nil && c.ensureConnWithContext(ctx) == nil
 }
 
@@ -208,11 +208,6 @@ func answeredRequests(bucket string, info *nats.StreamInfo, from int, err error)
 		answered[1] = bucketRequestKey{bucket, bucketStreamUpdate}
 	}
 	return answered
-}
-
-func serverAnswered(err error) bool {
-	var apiErr *nats.APIError
-	return !unanswered(err) && errors.As(err, &apiErr)
 }
 
 func grantRefused(err error) bool {

@@ -117,8 +117,8 @@ func TestAWindowsFirstPinThatFindsNoConnectionWithinItsWaitSaysSo(t *testing.T) 
 	}
 	hold.HoldReconnectUntilEnded(t, client.Connection())
 	err := client.WindowUntil(nil).(*window).pin(100 * time.Millisecond)
-	if !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "no connection was pinned") || strings.Contains(err.Error(), ErrUnavailable.Error()) {
-		t.Fatalf("a first send that found no connection within its wait answered %v, want ErrUnavailable saying no connection was pinned, not %q", err, ErrUnavailable)
+	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "no connection was pinned") || strings.Contains(err.Error(), ErrUnavailable.Error()) {
+		t.Fatalf("a first send that found no connection within its wait answered %v, want ErrUnavailable holding the wait's end and saying no connection was pinned, not %q", err, ErrUnavailable)
 	}
 }
 
@@ -136,6 +136,18 @@ func TestAWindowsSendWhoseConnectionStateDrawsNoAnswerSaysSo(t *testing.T) {
 	}
 	if text := err.Error(); !strings.Contains(text, "no answer") || strings.Contains(text, ErrUnavailable.Error()) || strings.Contains(text, ErrReconnecting.Error()) {
 		t.Fatalf("a send whose read of the connection's state drew no answer reads %q, want it to say the state read drew no answer, not %q or %q", text, ErrUnavailable, ErrReconnecting)
+	}
+}
+
+func TestAWindowsSendNATSGoHeldInItsFullBacklogSaysSo(t *testing.T) {
+	t.Parallel()
+	w := sharedServerClient(t).WindowUntil(nil).(*window)
+	err := w.unsent(nats.ErrTooManyStalledMsgs, &nats.Msg{Subject: "envoy.backlog"})
+	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, nats.ErrTooManyStalledMsgs) {
+		t.Fatalf("a send nats.go held in its full backlog of async publishes = %v, want ErrUnavailable holding nats.go's %v", err, nats.ErrTooManyStalledMsgs)
+	}
+	if text := err.Error(); !strings.Contains(text, "backlog") || strings.Contains(text, ErrUnavailable.Error()) {
+		t.Fatalf("a send nats.go held in its full backlog of async publishes reads %q, want it to say the backlog was full, not %q: nothing was sent", text, ErrUnavailable)
 	}
 }
 
