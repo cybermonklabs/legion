@@ -6,7 +6,6 @@
 ["TestACopyTokenIsAStatussStateAndAnotherEventsAction"]	300
 ["TestADeliveryWhoseBodyNamesNoRepositoryTakesItFromItsSubject"]	300
 ["TestAKindsFirstHandlerReplaysItsParkedMessagesOnceInStreamOrder"]	300
-["TestALapsedClaimsSearchBehindALongSubjectLeavesThePassToItsReads"]	300
 ["TestAMarkerEnvelopeStoresTheRunBodyOmitted"]	300
 ["TestAMarkerRowKeepsTheMarkersPositionUntilARunIsRead"]	300
 ["TestAMarkerWithCheckRunSummaryRemainsBodyOmitted"]	300
