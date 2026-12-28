@@ -21,14 +21,16 @@
 // the page: each load records `firstContentMs` and `readAheadStartMs`, the first read the page sent
 // for another window than the address's (waiting for it at most 10 s after first content).
 // Interaction: a press on the first collapsed row of the page (on the Overview a check-in row's
-// disclosure: a done issue's further merged pull requests or an earlier summary; on the Experiment
-// page a role; on the Timeline a group) to the first frame that shows the row open with its
-// content (on the Timeline, the rows under the group, which the page reads from the server;
-// `stateMs` is the frame that first shows the row as open); and a change of the window: `ms` to
-// the first frame with the new window's data (the address names the window, no pending status is
-// on the page, and the page shows content), and `pendingMs` to the first frame where the control
-// shows the new window and the page shows either its pending status (`pendingShown`) or the new
-// data. A change between windows read ahead sends no read.
+// disclosure, or for an experiment, which has no check-in rows, the list of hosts whose records
+// end early; on the Experiment page a role; on the Timeline a group) to the first frame that shows
+// the row open with its content (on the Timeline, the rows under the group, which the page reads
+// from the server; `stateMs` is the frame that first shows the row as open); and a change of the
+// window: `ms` to the first frame with the new window's data (the address names the window, no
+// pending status is on the page, and the page shows content), and `pendingMs` to the first frame
+// where the control shows the new window and the page shows either its pending status
+// (`pendingShown`) or the new data. A change between windows read ahead sends no read. The change
+// comes once the page's reads have all answered, as a reader's would after reading the page;
+// `quietAfterMs` says how long after first content that was.
 // The bounds: 2,000 ms for first content, 300 ms for an interaction (a press or a change of window).
 //
 // Three controls run with the samples:
@@ -150,22 +152,38 @@ function pageScript(page: PageName, control?: "delay" | "window") {
   const loadedHours = hoursOf(location.href);
   let readAhead;
   window.__speedReadAhead = new Promise((done) => { readAhead = done; });
+  // The page's /api/ reads still on their way, and when the last of them answered: a window change
+  // waits until the page is quiet, so that it comes after the read ahead, as a reader's would.
+  window.__speedApiOpen = 0;
+  window.__speedApiAnswered = 0;
   const fetch = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const url = new URL(String(input instanceof Request ? input.url : input), location.href);
-    if (url.pathname.startsWith("/api/")) {
-      const hours = url.searchParams.get("hours");
-      if (hours !== null && hours !== hoursOf(location.href) && window.__speedReadAheadAt === undefined) {
-        window.__speedReadAheadAt = performance.now();
-        readAhead(window.__speedReadAheadAt);
-      }
+    if (!url.pathname.startsWith("/api/")) return fetch(input, init);
+    const hours = url.searchParams.get("hours");
+    if (hours !== null && hours !== hoursOf(location.href) && window.__speedReadAheadAt === undefined) {
+      window.__speedReadAheadAt = performance.now();
+      readAhead(window.__speedReadAheadAt);
+    }
+    window.__speedApiOpen += 1;
+    const settled = () => {
+      window.__speedApiOpen -= 1;
+      window.__speedApiAnswered = performance.now();
+    };
+    try {
       if (apiDelayMs > 0) await sleep(apiDelayMs);
       if (holdWindows && hours !== null && hours !== loadedHours) {
         while (hoursOf(location.href) !== hours) await sleep(5);
         await sleep(${windowHoldMs});
       }
+      const answer = await fetch(input, init);
+      // The read has answered once its body is in; the page reads its own copy meanwhile.
+      answer.clone().arrayBuffer().catch(() => {}).finally(settled);
+      return answer;
+    } catch (error) {
+      settled();
+      throw error;
     }
-    return fetch(input, init);
   };
   const visible = (element) => {
     const box = element.getBoundingClientRect();
@@ -366,15 +384,24 @@ async function firstContent(cdp: Cdp, tab: Tab) {
   };
 }
 
-// The collapsed rows a press opens on each page: on the Overview a disclosure that is a check-in
-// row's own child (`li.overview-item` in web/src/surfaces/overview/checkin.tsx: a done issue's
-// "Show N more" or an earlier summary, whichever is first on the page), on the Experiment page the
-// roles, and on the Timeline the groups. The selectors leave out every other disclosure, such as
-// the coverage notice or the Experiment page's merged pull requests.
-const pressRows: Record<PageName, string> = {
-  overview: "main li.overview-item > details:not([open]) > summary",
-  experiment: 'main section[aria-labelledby="experiment-roles"] li > details:not([open]) > summary',
-  timeline: '[data-testid="timeline-result"] button[aria-label^="Expand"]',
+// The collapsed rows a press opens on each page, in order of preference: the press opens the first
+// visible match of the first selector that has one. On the Overview a check-in row's own
+// disclosure (`li.overview-item` in web/src/surfaces/overview/checkin.tsx: an earlier summary,
+// then a done issue's "Show N more"); an experiment has no issue records, so its Overview has no
+// check-in rows, and there the press opens the list of hosts whose agent records end early
+// (`LaggingHosts`, a row for each host). On the Experiment page the roles, and on the Timeline the
+// groups. The selectors leave out every other disclosure, such as the coverage notice or the
+// Experiment page's merged pull requests.
+const pressRows: Record<PageName, readonly string[]> = {
+  overview: [
+    'main section[aria-label="Earlier summaries"] li.overview-item > details:not([open]) > summary',
+    "main li.overview-item > details:not([open]) > summary",
+    "main .overview-lagging > details:not([open]) > summary",
+  ],
+  experiment: [
+    'main section[aria-labelledby="experiment-roles"] li > details:not([open]) > summary',
+  ],
+  timeline: ['[data-testid="timeline-result"] button[aria-label^="Expand"]'],
 };
 
 // A press on the first collapsed row of the page, to the first frame that shows the open row's
@@ -384,9 +411,10 @@ const pressRows: Record<PageName, string> = {
 async function press(cdp: Cdp, tab: Tab, page: PageName, size: (typeof sizes)[number]) {
   const target =
     page === "timeline"
-      ? `document.querySelector(${JSON.stringify(pressRows.timeline)})`
-      : `[...document.querySelectorAll(${JSON.stringify(pressRows[page])})].find((s) => {
-          const b = s.getBoundingClientRect(); return b.width > 0 && b.height > 0; })`;
+      ? `document.querySelector(${JSON.stringify(pressRows.timeline[0])})`
+      : `${JSON.stringify(pressRows[page])}.map((selector) => [...document.querySelectorAll(selector)]
+          .find((s) => { const b = s.getBoundingClientRect(); return b.width > 0 && b.height > 0; }))
+          .find(Boolean)`;
   const box = await evaluate<{ x: number; y: number } | null>(
     cdp,
     tab,
@@ -454,6 +482,23 @@ async function press(cdp: Cdp, tab: Tab, page: PageName, size: (typeof sizes)[nu
     ms: result.ms === null ? Number.POSITIVE_INFINITY : Math.round(result.ms),
     stateMs: result.stateMs === null ? null : Math.round(result.stateMs),
     clicked: result.clicked,
+  };
+}
+
+// Waits until the page has no /api/ read on its way and none answered in the last `quietMs`, at
+// most `pageWaitMs`: a reader picks a window after the page has shown its data, by which time the
+// page's read ahead has answered unless it is slow. `quietAfterMs` is how long that took from the
+// first content; null when the page was still reading at the end of the wait.
+async function settle(cdp: Cdp, tab: Tab, firstContentMs: number | null | undefined) {
+  const quietMs = 250;
+  const at = await evaluate<number | null>(
+    cdp,
+    tab,
+    `window.__speedFrame(() => window.__speedApiOpen === 0 &&
+      performance.now() - window.__speedApiAnswered > ${quietMs}, ${pageWaitMs}).then(({ ms }) => ms)`
+  );
+  return {
+    quietAfterMs: at === null || firstContentMs == null ? null : Math.round(at - firstContentMs),
   };
 }
 
@@ -596,9 +641,11 @@ async function measureCell(
   try {
     // The window control needs one load before it changes the window.
     const phases = control === "window" ? (["cold"] as const) : (["cold", "warm", "warm"] as const);
+    let lastContentMs: number | null | undefined;
     for (const phase of phases) {
       await navigate(cdp, tab, phase === "cold" ? pageUrl(page, hours) : null);
       const paint = await firstContent(cdp, tab);
+      lastContentMs = paint.firstContentMs;
       record({
         kind: "load",
         ...where,
@@ -628,10 +675,13 @@ async function measureCell(
       );
     }
     if (control !== "delay") {
+      // The window control holds the read ahead until the change, so its page is never quiet.
+      const quiet = control ? {} : await settle(cdp, tab, lastContentMs);
       record({
         kind: "window",
         ...where,
         phase: control ? "cold" : "warm",
+        ...quiet,
         ...(await changeWindow(cdp, tab, hours)),
         bound: interactionBoundMs,
       });

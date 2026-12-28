@@ -40,6 +40,11 @@ export interface Sample {
    */
   pendingMs?: number;
   pendingShown?: boolean;
+  /**
+   * A window change: how long after the page's first content its reads had all answered (the
+   * read ahead among them), which the change waited for; null when they had not within the wait.
+   */
+  quietAfterMs?: number | null;
 }
 
 export interface Run {
@@ -144,6 +149,12 @@ export function speedVerdict(results: readonly Sample[], run: Run) {
     ),
     windowMaxMs: quantile(
       changes.map((r) => r.ms),
+      1
+    ),
+    // How long after first content the page's reads, the read ahead among them, had answered: a
+    // reader who picks the other window before then can see its pending status.
+    windowReadAheadReadyMaxMs: quantile(
+      changes.map((r) => r.quietAfterMs ?? Number.POSITIVE_INFINITY),
       1
     ),
     restart: run.restart ? "before each cell" : "none: cold loads are new browser contexts only",
