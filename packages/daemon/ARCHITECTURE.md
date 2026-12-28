@@ -68,6 +68,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - A standing claim hold of the upgrade repair (`claim_holds`) gates every start of its claim, whatever asks for it, until its authorized resume consumes the hold (`legion claims resume --claim`, or the controller's resume of a controller's hold).
 - A claim that `claims stop` released (`claims.stopped_start_row` above zero) launches nothing automatically while its last handed start is at or below that stop row; a start queued after the stop, an operator's or controller's retry, or a fresh session lets it run again (`supervise/stopfence.go`).
+  Only the upgrade's conversion writes that row (`store/upgrade_restore.go`); while it fences the claim, the claim views of the state and the operator's claim routes serve it as `convertedStopRow` (`api.ConvertedStopRowOf`), `legion claims list` prints it in its last column, and plain `legion state` names the claim on its `claims a converted claims stop holds` line.
 
 - Tasks that reuse an agent wait for that agent to be free.
   An independent task with an available agent may start while another task is running.

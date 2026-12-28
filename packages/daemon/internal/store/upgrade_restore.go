@@ -147,9 +147,6 @@ func restorePersonHolds(ctx context.Context, tx *pg.MigrationTx, c *upgradeConve
 	return nil
 }
 
-// personHoldCapturedSeq is the Dispatch sequence a restored person hold is captured at: the newer of
-// the issue fact the daemon applied and the issue's last Dispatch sequence, read in the conversion's
-// transaction. A release at or below it releases nothing.
 func personHoldCapturedSeq(issue string) string {
 	return `greatest(coalesce((select d.applied_seq from dispatch_issues d where d.key = ` + issue + `), 0),
 					coalesce((select i.last_dispatch_seq from issues i where i.key = ` + issue + `), 0))`

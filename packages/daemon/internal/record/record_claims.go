@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -104,6 +105,7 @@ type RoleClaim struct {
 	CompletedPhase          supervise.PhaseCompletion
 	WorkRevision            supervise.WorkRevision
 	LastStartRow            int64
+	StoppedStartRow         int64
 	UpdateRound             string
 	Step                    supervise.StepRecord
 	ActivityAt              time.Time
@@ -126,6 +128,27 @@ func (c RoleClaim) RunsNothing() bool { return supervise.RunsNothingState(c.Stat
 
 func (c RoleClaim) GivenEntryOf(role claim.Role) int64 {
 	return supervise.GivenEntryOf(c.Role, c.GivenEntry, c.RoleEntries, role)
+}
+
+// StopFenced answers whether a stop released the claim's session and no start has been handed to it since
+// (supervise.Claim.StopFenced).
+func (c RoleClaim) StopFenced() bool {
+	return supervise.Claim{LastStartRow: c.LastStartRow, StoppedStartRow: c.StoppedStartRow}.StopFenced()
+}
+
+// StopFencedTx reads the start rows of the claim that holds token and answers whether its stop fences it
+// (supervise.Claim.StopFenced). A token no claim holds is not fenced.
+func StopFencedTx(ctx context.Context, tx pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
+	var held supervise.Claim
+	err := tx.QueryRow(ctx, `select last_start_row, stopped_start_row from claims where token = $1`, string(token)).
+		Scan(&held.LastStartRow, &held.StoppedStartRow)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return supervise.Claim{}, false, nil
+	}
+	if err != nil {
+		return supervise.Claim{}, false, fmt.Errorf("read whether a stop fences claim %s: %w", token, err)
+	}
+	return held, held.StopFenced(), nil
 }
 
 func (c *RoleClaim) ProjectReleased() bool {

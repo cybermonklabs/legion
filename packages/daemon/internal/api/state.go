@@ -720,6 +720,7 @@ type ClaimView struct {
 	RegistrationDeadline *time.Time             `json:"registrationDeadline,omitempty"`
 	LaunchFailures       *int                   `json:"launchFailures,omitempty"`
 	LaunchFailureLimit   int                    `json:"launchFailureLimit,omitempty"`
+	ConvertedStopRow     int64                  `json:"convertedStopRow,omitempty"`
 }
 
 type ClaimFailureView struct {
@@ -739,6 +740,17 @@ func FailureViewOf(c supervise.Claim) *ClaimFailureView {
 		At:       instant(c.FailedAt),
 		Attempts: BudgetsViewOf(c.Budgets),
 	}
+}
+
+// ConvertedStopRowOf is the outbox row of the `legion claims stop` the upgrade repair's conversion
+// carried onto the claim (supervise.Claim.StoppedStartRow, which only store.restoreStopMarks writes
+// above zero), while that stop still fences the claim (supervise.Claim.StopFenced), and 0 otherwise:
+// a fenced claim reads queued like any other, and this row is what says a stop holds it, and which.
+func ConvertedStopRowOf(c supervise.Claim) int64 {
+	if !c.StopFenced() {
+		return 0
+	}
+	return c.StoppedStartRow
 }
 
 type PendingTaskView struct {
@@ -786,6 +798,7 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		Failure:            FailureViewOf(c),
 		PendingCause:       c.PendingCause,
 		LeakCheckCause:     c.LeakCheckCause,
+		ConvertedStopRow:   ConvertedStopRowOf(c),
 	}
 }
 

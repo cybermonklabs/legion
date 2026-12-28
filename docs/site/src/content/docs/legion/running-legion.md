@@ -2248,6 +2248,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   merge waits: 2; the oldest head, WIDGETS-11 #38, head 9c1f0be, GitHub said blocked, read 2026-10-03T10:40:11Z
   open update rounds: none
   agents in a tool call: 1 — WIDGETS-12 tester "bash toolu_01F3 since 2026-10-03T10:41:07Z"
+  claims a converted claims stop holds: none
   pending Dispatch status writes: none
   held lifecycle rows: none
   webhook App missing: none
@@ -2479,10 +2480,21 @@ Closing the terminal leaves the project without one, and the daemon logs
   column of this surface or any other: the daemon keeps their length and a fingerprint alone,
   because a shell command routinely holds a credential. The project controller's claim is on no
   issue and so on no part of this line; `legion claims list` prints each claim's open call in the
-  same shape, in its last column, the controller's included.
+  same shape, in its tenth column, the controller's included.
   A shell command Oh My Pi backgrounded (a plain one still running after about a minute, or at
   once when a message is steered into the turn) is an ended call here while its process runs on:
   `none` says no agent is parked in a call, not that nothing runs on its machine.
+
+  The `claims a converted claims stop holds` line names each claim that a `legion claims stop`
+  the upgrade's conversion carried still fences: how many, and each by issue, role, token and the
+  outbox row of that stop (`none` when no claim is fenced so). Such a claim reads `queued` and
+  launches nothing, and a `legion claims deliver` to it is refused `409` naming the same row,
+  until a start queued after the stop, a task taken after it, or a retry starts it. The same row
+  is `convertedStopRow` on the claim's view in `legion state --json` and in `legion claims list
+  --json`, and the last column of `legion claims list`
+  (`"stopped at outbox row <row> by a claims stop the conversion carried"`, `-` for any other
+  claim). The project controller's claim is on no issue, so on no part of this line; the listing
+  shows its row. A native `legion claims stop` writes no such row.
 
   The `webhook App missing` lines name each served repository Dispatch's GitHub App is not known
   to be installed on, one line each with why (`webhook App missing on <repo>: <reason>`), or say

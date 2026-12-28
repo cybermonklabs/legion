@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  Daemon API contract entry 20261228011314 (`converted-stop-row`) records `convertedStopRow` on
+  every claim view of `GET /legion/v1/state` and of `GET /legion/v1/issues/{key}/record`, and on
+  the operator's claim routes: the outbox row of the `legion claims stop` that the upgrade's
+  conversion carried onto the claim (`claims.stopped_start_row`), served while that stop still
+  fences the claim (no start handed to it since) and absent otherwise. Before it, such a claim
+  read `queued` with nothing beside it while every launch and deliver was refused. `legion claims
+  list` prints that stop in a new last column, and plain `legion state` names each claim it holds
+  on the line `claims a converted claims stop holds`. A caller below the entry is served every
+  claim view without the key; no existing key changes meaning.
+time: 2026-12-28T01:35:16Z
+custom:
+  Issue: INFRA-3570

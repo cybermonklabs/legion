@@ -3398,6 +3398,9 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(held.issue.GenerationOf("start", held.role), held.issue.Phase, c.State) {
 			continue
 		}
+		if c := run.Claim; c != nil && c.StopFenced() {
+			continue
+		}
 		reached, err := a.architectReached(ctx, tx, held.issue, entry, run)
 		if err != nil {
 			return nil, err
