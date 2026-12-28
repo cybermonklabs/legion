@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 var (
@@ -45,8 +44,7 @@ func newNativeChildRig(t *testing.T) *nativeChildRig {
 func newNativeRunningChild(t *testing.T) *nativeChildRig {
 	t.Helper()
 	rig := newNativeChildRig(t)
-	rig.written("release", childAt("todo", 2))
-	rig.drain()
+	rig.deliver(2, nativeChildMove(2, doorRootArchitect, "todo", ""), "todo", 2)
 	if got := readIssue(t, rig.pool, doorChild); got == nil || !record.InWorkflow(*got) {
 		t.Fatalf("premise: the released child stands %+v, want it in the workflow", got)
 	}

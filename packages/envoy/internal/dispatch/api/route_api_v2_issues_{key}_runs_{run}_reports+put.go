@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"Send the original GitHub repository_id and pull_id together so Dispatch can confirm the pull before its attribution arrives. " +
 			"If Dispatch cannot confirm the original identity, retry the same submission. " +
 			"A planner, implementer, tester or reviewer must send its handoff in body as one JSON object written as text; other roles send no body. " +
-			"Fields shown as Markdown, including text entries in proof, obey the body limits and cannot contain an ask block. " +
+			"Fields shown as Markdown, including summary and text entries in proof, obey the body limits and cannot contain an ask block. " +
 			"Dispatch writes an accepted receipt, any handoff, and one workflow.report.accepted event together. " +
 			"A closed task or retired task launch can submit authenticated historical evidence. A retired step launch cannot submit a fresh report. " +
 			"An identical submission returns its original accepted or historical reply, including after the Idempotency-Key expires. " +
