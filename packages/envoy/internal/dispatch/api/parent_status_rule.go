@@ -613,7 +613,7 @@ func reopenAboveComment(before model.Issue, cause string) string {
 func (s *server) prepareReopenAboveComments(ctx context.Context, tx pgx.Tx, above *reopenAbove) error {
 	for index := range above.moves {
 		move := &above.moves[index]
-		comment, err := s.prepareIssueComment(ctx, tx, move.before.Key, parentStatusRuleActor, reopenAboveComment(move.before, above.cause))
+		comment, err := s.prepareIssueComment(ctx, tx, issueOwner(move.before.Key), parentStatusRuleActor, reopenAboveComment(move.before, above.cause))
 		if err != nil {
 			return err
 		}
@@ -680,7 +680,7 @@ func (s *server) queueReopenAboveEvents(
 		if move.comment != nil {
 			commented, stored, err = s.queuePreparedIssueComment(ctx, tx, ledger, move.comment)
 		} else {
-			commented, stored, err = s.queueIssueComment(ctx, tx, ledger, key, parentStatusRuleActor, reopenAboveComment(move.before, above.cause))
+			commented, stored, err = s.queueIssueComment(ctx, tx, ledger, issueOwner(key), parentStatusRuleActor, reopenAboveComment(move.before, above.cause))
 		}
 		if err != nil {
 			return nil, nil, nil, err

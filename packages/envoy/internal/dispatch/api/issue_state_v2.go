@@ -571,7 +571,7 @@ func (run *issueStateRun) apply(
 	}
 	if body := adapter.namedComment(); body != "" {
 		var err error
-		planned.summary, err = s.prepareIssueComment(documentCtx, tx, run.key, parentStatusRuleActor, body)
+		planned.summary, err = s.prepareIssueComment(documentCtx, tx, issueOwner(run.key), parentStatusRuleActor, body)
 		if err != nil {
 			return statusChangeAnswer{}, err
 		}

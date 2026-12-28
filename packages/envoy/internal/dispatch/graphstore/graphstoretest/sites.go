@@ -300,10 +300,8 @@ func StoreWriteCallSites() map[string]string {
 		"docs/ask_blocks.go#planRemovalRetractions":          "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 		"graphcensus/backfill_asks.go#writeAskBatch":         "graphcensus#TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows",
 		"graphcensus/backfill_asks.go#writeAskFollowerBatch": "graphcensus#TestTheAskBatchesTakeEveryOwnerRowBeforeTheirRows",
-		// The publisher's record of a batch, which splices the store's arms into its statement, and
-		// its record of a fallback pass, which splices in what each published copy delivered.
-		"outbox/mentions.go#recordFallbackCopies": "outbox#TestAFallbackCopyThePassPublishedIsADelivery",
-		"outbox/publisher.go#recordBatch":         "outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
+		// The publisher's record of a batch, which splices the store's arms into its statement.
+		"outbox/publisher.go#recordBatch": "outbox#TestRecordBatchTakesAPrefixOfTheStoreLockOrder",
 		// The block index: its nodes inside the revision fence, queued on the write phase of the
 		// writer that runs it (BlockIndexing.Queue), with the typed-node pass's own nodes and their
 		// authors' (refs.PlanBlocks' typed facts), whose tuples and cause wait for the event that

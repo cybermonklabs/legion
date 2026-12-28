@@ -881,7 +881,7 @@ func (s *server) prepareIssueWrite(
 	}
 	var preparedComment *preparedIssueComment
 	if call.comment != nil {
-		preparedComment, err = s.prepareIssueComment(ctx, tx, key, call.comment.author, commentBody)
+		preparedComment, err = s.prepareIssueComment(ctx, tx, issueOwner(key), call.comment.author, commentBody)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
