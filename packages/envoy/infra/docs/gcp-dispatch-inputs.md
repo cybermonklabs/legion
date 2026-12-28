@@ -179,8 +179,8 @@ that reads the variable then takes the replies to its outbox's sends under Dispa
 prefix, `_INBOX_envoy.dispatch.<hostname>`, which no session's grant reaches. Before you turn it on,
 let the hub grant that prefix: the brokers behind `natsAudience`, or the program that renders the
 hub's static user for `dispatchMachineId`, must run a release whose `natsgrant.Dispatch` holds it.
-Without the grant, the hub refuses the subscription, no new Dispatch pod becomes ready, and the
-outbox sends nothing. False leaves the variable unset: such an image starts, takes those replies
+Without the grant, the hub refuses the subscription, no new Dispatch pod that runs `worker`, as each
+does without `roles`, becomes ready, and its outbox sends nothing. False leaves the variable unset: such an image starts, takes those replies
 under `_INBOX.`, and sends one event at a time. An image that does not read the variable ignores it.
 Each change of the input replaces the app's pods once. `clusterOnly` refuses it, since that mode
 runs no Dispatch.
