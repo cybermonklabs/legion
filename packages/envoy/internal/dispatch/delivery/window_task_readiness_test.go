@@ -320,6 +320,102 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 	}
 }
 
+func TestABasePushMarksEveryOpenPullRequestOnThatBase(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, _ := newReadinessTestReconcile(t)
+	seedWindowRepository(t, ctx, r.pool)
+	const repository, issue = "acme/widgets", "LINK-1"
+	if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{repository}); err != nil {
+		t.Fatal(err)
+	}
+	seedLinkIssues(t, ctx, r.pool, 1)
+	pulls := []struct {
+		number                              int
+		task, digit, branch, base, newState string
+	}{
+		{7, "first", "a", "main", "base", "UNKNOWN"},
+		{8, "second", "b", "main", "base", "UNKNOWN"},
+		{9, "release", "c", "release/1.0", "release-tip", "YES"},
+	}
+	var tasks []workflowstore.PlanTask
+	for _, pull := range pulls {
+		tasks = append(tasks, workflowstore.PlanTask{ID: pull.task, Role: "implementer"})
+		seedReadHead(t, ctx, r.pool, repository, pull.number, "open", issue)
+		head := strings.Repeat(pull.digit, 40)
+		if _, err := r.pool.Exec(ctx, `update pull_request_heads
+			set base_ref = $3, head_sha = $4, verified_repository_head_sha = $4,
+			    verified_head_repository = repo, verified_repository_event_at = now(), event_at = now()
+			where repo = $1 and number = $2`, repository, pull.number, pull.branch, head); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	generation, source := int64(1), workflowstore.PlanSourceDefault
+	plan, _, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
+		ID: "f515dcaf-6e70-4b49-91f8-fd014db0bdea", Issue: issue, Generation: &generation, Source: &source, Tasks: tasks,
+	}, model.Actor{Kind: "system", ID: "test"}, windowTestStart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := workflowstore.SyncTaskPlan(ctx, tx, issue, nil, &plan, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, pull := range pulls {
+		if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+			values ($1, $2, $3, $4)`, repository, pull.number, issue, "default/"+pull.task); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := recordWindowTaskBase(ctx, tx, repository, pull.branch, pull.base, windowTestStart); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
+			select repo, number, head_sha, jsonb_build_object('head', head_sha, 'base_ref', base_ref, 'base', $3::text,
+				'conflict', 'MERGEABLE', 'review', 'NONE', 'open_review_requests', 0,
+				'rules', jsonb_build_object('ref', base_ref, 'reviews', '{}'::jsonb, 'checks', '{"read":true}'::jsonb))
+			from pull_request_heads where repo = $1 and number = $2
+			on conflict (repo, number) do update set github_readiness = excluded.github_readiness`,
+			repository, pull.number, pull.base); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check := func(afterPush bool) {
+		t.Helper()
+		snapshot, err := workflowstore.ReadTaskWorkflow(ctx, r.pool, issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pull := range pulls {
+			want := "YES"
+			if afterPush {
+				want = pull.newState
+			}
+			p := snapshot.Pull(repository, pull.number)
+			if p == nil || p.State != "open" || p.Head != strings.Repeat(pull.digit, 40) || p.GitHubReadiness == nil {
+				t.Fatalf("after push: %t, pull #%d = %+v, want the verified open pull", afterPush, pull.number, p)
+			}
+			if got := p.GitHubReadiness.State; got != want {
+				t.Errorf("after push: %t, pull #%d readiness = %s, want %s", afterPush, pull.number, got, want)
+			}
+		}
+	}
+	check(false)
+	in := &Intake{pool: r.pool, github: r.github, attributor: NewAttributor(),
+		windowRepos: []string{repository}, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	push := windowBodyEnvelope(t, "task-base-push", "push.branch.main", "push", windowPushBody("base", "base-2", "unrelated.txt"))
+	if _, err := in.route(ctx, nil, push); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+}
+
 func TestCurrentHeadApprovalsIgnoreEarlierHeads(t *testing.T) {
 	const earlier = `{"databaseId":51,"state":"APPROVED","submittedAt":"2026-12-10T12:00:00Z","author":{"login":"alice"},"commit":{"oid":"h1"}}`
 	const current = `{"databaseId":52,"state":"APPROVED","submittedAt":"2026-12-10T12:01:00Z","author":{"login":"bob"},"commit":{"oid":"h2"}}`
