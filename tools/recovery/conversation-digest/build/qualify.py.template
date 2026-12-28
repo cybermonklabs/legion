@@ -1,0 +1,103 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+
+work = Path(__file__).resolve().parent
+saved = Path('/path/to/recovery/<LOCAL_INPUT_01>')
+launch = '/path/to/recovery/<LOCAL_INPUT_02>'
+manager = '<BUILD_CLUSTER_CONTEXT>'
+kube = '/path/to/recovery/<LOCAL_INPUT_03>'
+env = {key: value for key, value in os.environ.items() if key not in {
+    'GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'UV_PROJECT_ENVIRONMENT',
+    'DOCKER_CONFIG', 'KUBECONFIG', 'PYTHONPATH', 'VIRTUAL_ENV',
+}}
+env.update(TMPDIR=str(Path(kube).parent), KUBECONFIG=kube)
+
+source = json.loads((work / 'source.json').read_text())
+old = dict(line.split() for line in (work.parent / 'candidate.source').read_text().splitlines()[:4])
+assert source['before'] == old['tree'] and source['reconstruction_base'] == old['base']
+assert source['reader_patch'] == hashlib.sha256((work / 'reader-tests.patch').read_bytes()).hexdigest()
+receipt = work / 'submitted-inputs.json'
+assert not receipt.exists(), 'Recover the existing result before attempting another job'
+with tarfile.open(work / 'reader-input.tar.gz', mode='x:gz') as tar:
+    for name in ('source.json', 'reader-tests.patch', 'wrong-spec-key.patch', 'broad-spec-prefix.patch',
+                 'missing-ask-refresh.patch', 'missing-thread-refresh.patch', 'unfiltered-gate.patch'):
+        tar.add(work / name, arcname=name)
+digest = hashlib.sha256((work / 'reader-input.tar.gz').read_bytes()).hexdigest()
+obj = f'legion/infra-9221/{work.name}/reader-input-{digest[:14]}.tar.gz'
+uri = f'gs://<BUILD_BUCKET>/<OBJECT>'
+subprocess.run(['gcloud', 'storage', 'cp', '--if-generation-match=0', str(work / 'reader-input.tar.gz'), uri], env=env, check=True)
+generation = subprocess.check_output(['gcloud', 'storage', 'objects', 'describe', uri, '--format=value(generation)'], env=env, text=True).strip()
+assert generation.isdigit(), generation
+pinned = f'reader-input.tar.gz={obj}#{generation}@{digest}'
+prior = json.loads((work.parent / 'inputs.json').read_text())
+assert prior[0].endswith('@' + old['patch'])
+receipt.write_text(json.dumps([prior[0], pinned], indent=2) + '\n')
+
+worker = r'''
+result=/work/task58-proof
+mkdir -p "$result/digest-readers"
+cp "$RT_INPUTS/reader-input.tar.gz" "$result/digest-readers/reader-input.tar.gz"
+test "$(git rev-parse HEAD)" = "$BASE"
+printf '%s  %s\n' "$OLD_PATCH" "$RT_INPUTS/candidate.patch" | sha256sum -c -
+git apply --index "$RT_INPUTS/candidate.patch"
+test "$(git write-tree)" = "$BEFORE"
+tar -xf "$RT_INPUTS/reader-input.tar.gz" -C "$result/digest-readers"
+printf '%s  %s\n' "$NEW_PATCH" "$result/digest-readers/reader-tests.patch" | sha256sum -c -
+git apply --index "$result/digest-readers/reader-tests.patch"
+test "$(git write-tree)" = "$TREE"
+git diff --name-only "$BEFORE" "$TREE" | tee "$result/digest-readers/production-delta.txt"
+test "$(cat "$result/digest-readers/production-delta.txt")" = packages/dispatch/web/src/__tests__/event-feed.test.ts
+printf '%s\n' "$TREE" > "$result/tested-tree.txt"
+/work/bin/rt-npm-cache bun install --ignore-scripts --frozen-lockfile
+cd packages/dispatch
+bun run build:contracts
+case_file=web/src/__tests__/event-feed.test.ts
+matching='a digest refreshes the open Spec and Inbox readers with a matching gate'
+unrelated='a digest refreshes the open Spec and Inbox readers with an unrelated gate'
+refresh=packages/dispatch/web/src/api/event-refresh.ts
+control() {
+  local name="$1" test_name="$2" witness="$3"
+  git -C ../.. apply "$result/digest-readers/$name.patch"
+  local code=0 log="$result/digest-readers/$name.log"
+  bun run test:web "$case_file" -t "$test_name" > "$log" 2>&1 || code=$?
+  git -C ../.. apply --reverse "$result/digest-readers/$name.patch"
+  git -C ../.. diff --exit-code -- "$refresh"
+  cat "$log"
+  test "$code" -ne 0
+  grep -Fq "(fail) $test_name" "$log"
+  grep -Fq '1 fail' "$log"
+  grep -Fq "$witness" "$log"
+  printf 'DIGEST-FAULT %s caught at assertion\n' "$name"
+}
+control wrong-spec-key "$matching" 'Keep twelve rows.'
+control broad-spec-prefix "$matching" 'CORE-9'
+control missing-ask-refresh "$matching" 'stale'
+control missing-thread-refresh "$matching" 'stale'
+control unfiltered-gate "$unrelated" 'stale'
+bun run test:web "$case_file" web/src/api/inbox-approval-refresh.test.ts web/src/api/event-compatibility.test.ts web/src/features/activity/ActivityLine.test.tsx web/src/features/issue/event-description.test.ts web/src/features/issue-page/ConversationAuthoring.test.tsx 2>&1 | tee "$result/digest-readers/web.log"
+bun run typecheck 2>&1 | tee "$result/digest-readers/typecheck.log"
+cd ../..
+DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" go -C packages/envoy test -count=1 -v -timeout=8m ./internal/dispatch/api -run '^Test(ADigestChangingWriteAppendsArtifactDigest|AnApprovalBindsTheSnapshotThePersonReviewed|DigestIgnoresAFormerParentsReview|DigestIsKnownToTheEventReader)$' 2>&1 | tee "$result/digest-readers/server.log"
+test "$(git write-tree)" = "$TREE"
+'''
+script = (f"BASE={old['base']}\nBEFORE={source['before']}\nTREE={source['tree']}\nOLD_PATCH={old['patch']}\nNEW_PATCH={source['reader_patch']}\n"
+          + (saved / 'restore-w11.sh').read_text() + worker)
+args = ['bash', launch, '--ref', '710e9549fe167dffc22a7cd1a9e511a89e06555e', '--owner', '<OPERATOR>',
+        '--project', 'infra-9221', '--class', 'build-nosandbox', '--namespace', 'builds', '--mem', '16Gi',
+        '--artifacts', '/work/task58-proof', '--browser', '--title', 'Conversation task 58 Spec and Inbox digest reader checks',
+        '--input', 'integrated.patch=<INTEGRATED_PATCH_INPUT>',
+        '--input', prior[0], '--input', pinned, '--sh', script]
+subprocess.run([*args, '--dry-run', '--out', str(work / 'reader-dry.log')], env=env, check=True)
+manifest = work / 'reader-dry.job.json'
+job = json.loads(manifest.read_text())
+for labels in (job['metadata']['labels'], job['spec']['template']['metadata']['labels']):
+    assert labels.get('owner') == '<OPERATOR>' and labels.get('preview.internal.example/omp-session'), labels
+admitted = subprocess.check_output(['kubectl', '--context', manager, '-n', 'builds', 'create', '--dry-run=server',
+                                    '-f', str(manifest), '-o', 'jsonpath={.spec.managedBy}'], env=env, text=True)
+assert admitted == 'kueue.x-k8s.io/multikueue', admitted
+print(f'Server admission: {admitted}, tree {source["tree"]}', flush=True)
+os.execvpe(args[0], [*args, '--out', str(work / 'reader.log')], env)

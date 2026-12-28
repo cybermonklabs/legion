@@ -1,0 +1,102 @@
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+import tarfile
+
+root = Path(__file__).resolve().parent
+source = json.loads((root / 'source.json').read_text())
+archive, generation, sha = sys.argv[1:]
+path = Path(archive)
+with path.open('rb') as stream:
+    assert hashlib.file_digest(stream, 'sha256').hexdigest() == sha
+assert generation.isdigit()
+
+def entries(path):
+    with tarfile.open(path, 'r:gz') as bundle:
+        names = bundle.getnames()
+        assert len(names) > 1 and len(names) == len(set(names))
+        yield bundle, names
+
+def get(bundle, names, suffix):
+    match, = (name for name in names if name == suffix or name.endswith('/' + suffix))
+    stream = bundle.extractfile(match)
+    assert stream is not None
+    return stream.read()
+
+def check_tree(path, expected):
+    for bundle, names in entries(path):
+        observed = get(bundle, names, 'tested-tree.txt').decode().strip()
+        assert observed == expected, f'expected tree {expected}, got {observed}'
+
+try:
+    check_tree(root.parent / 'candidate-web.tar.gz', source['tree'])
+except AssertionError as error:
+    assert str(error).endswith(source['before']), error
+    print(f'Wrong-tree archive rejected: {error}')
+else:
+    raise AssertionError('Previous web bundle incorrectly qualified the new reader test tree')
+check_tree(path, source['tree'])
+
+expected_api = {
+    'TestADigestChangingWriteAppendsArtifactDigest',
+    'TestAnApprovalBindsTheSnapshotThePersonReviewed',
+    'TestDigestIgnoresAFormerParentsReview',
+    'TestDigestIsKnownToTheEventReader',
+}
+controls = {
+    'wrong-spec-key': ('toMatchObject', '-   "revision": "second",', '+   "revision": "first",'),
+    'broad-spec-prefix': ('toEqual', '+   "CORE-9",'),
+    'missing-ask-refresh': ('toEqual', '-     "stale",', '+     "approved",'),
+    'missing-thread-refresh': ('toEqual', '-     "stale",', '+     "approved",'),
+    'unfiltered-gate': ('toEqual', '-     "approved",', '+     "stale",'),
+}
+gate_matrices = {
+    # Each tuple gives the first column for ask, Inbox replies, and dismissed replies.
+    'missing-ask-refresh': [('stale', 'stale', 'stale'), ('approved', 'stale', 'stale')],
+    'missing-thread-refresh': [('stale', 'stale', 'stale'), ('stale', 'approved', 'approved')],
+    'unfiltered-gate': [('approved', 'approved', 'approved'), ('stale', 'stale', 'stale')],
+}
+
+def verify_gates(control, log):
+    block, = re.findall(r'^  \[\n((?:[ +\-].*\n)+?)^  \]$', log, re.M)
+    for sign, states in zip(('+', '-'), gate_matrices[control], strict=True):
+        kept = ''.join(line[1:] for line in block.splitlines(keepends=True) if line[0] != sign)
+        matrix = json.loads(re.sub(r',(\s*])', r'\1', '[' + kept + ']'))
+        assert matrix == [[state, 'approved'] for state in states], f'wrong rows for {control}'
+
+for bundle, names in entries(path):
+    def read(name):
+        return get(bundle, names, 'digest-readers/' + name)
+
+    assert json.loads(read('source.json')) == source
+    assert read('reader-input.tar.gz') == (root / 'reader-input.tar.gz').read_bytes()
+    assert hashlib.sha256(read('reader-tests.patch')).hexdigest() == source['reader_patch']
+    assert read('production-delta.txt').decode().splitlines() == [source['test_path']]
+    try:
+        verify_gates('missing-thread-refresh', read('missing-ask-refresh.log').decode())
+    except AssertionError as error:
+        assert str(error) == 'wrong rows for missing-thread-refresh', error
+        print('Swapped Inbox fault logs rejected')
+    else:
+        raise AssertionError('Missing ask and missing thread were accepted interchangeably')
+    for control, witnesses in controls.items():
+        log = read(f'{control}.log').decode()
+        assert len(re.findall(r'^\(fail\) a digest refreshes the open Spec and Inbox readers', log, re.M)) == 1, control
+        assert all(witness in log for witness in witnesses), control
+        assert 'TypeError' not in log and re.search(r'^\s*1 fail$', log, re.M), control
+        if control in gate_matrices:
+            verify_gates(control, log)
+    web = read('web.log').decode()
+    assert re.search(r'^\s*332 pass$', web, re.M) and re.search(r'^\s*0 fail$', web, re.M)
+    assert len(re.findall(r'^\(pass\) a digest refreshes the open Spec and Inbox readers', web, re.M)) == 2
+    types = read('typecheck.log').decode()
+    assert 'tsc -b --clean' in types and 'error TS' not in types
+    server = read('server.log').decode()
+    actual_api = set(re.findall(r'^--- PASS: (\S+)', server, re.M))
+    assert expected_api == actual_api, actual_api
+    assert '\nPASS\n' in server and re.search(r'^ok\s+github.com/<OPERATOR>/envoy/internal/dispatch/api', server, re.M)
+
+print(json.dumps({'tree': source['tree'], 'generation': generation, 'sha256': sha, 'faults': list(controls),
+                  'web_passes': 332, 'selected_api': sorted(expected_api), 'prior_109_browser_result_eligible_for_reuse': True}, indent=2))

@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -1430,7 +1430,6 @@
+       { queryKey: ["decisions", key] },
+       { queryKey: ["issue", key, "coverage"] },
+       { queryKey: ["issue", key, "results"] },
+-      inboxRowsOf(key, gateMayUse(artifactId))
+     );
+     return targets;
+   }

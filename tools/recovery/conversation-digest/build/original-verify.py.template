@@ -1,0 +1,85 @@
+import collections
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+import tarfile
+
+work = Path(__file__).resolve().parent
+previous = Path('/path/to/recovery/<LOCAL_INPUT_04>')
+archive, generation, expected_sha = sys.argv[1:]
+new = Path(archive)
+assert generation.isdigit() and hashlib.sha256(new.read_bytes()).hexdigest() == expected_sha
+expected = dict(row.split() for row in (work / 'candidate.source').read_text().splitlines()[:4])
+
+class Receipt:
+    def __init__(self, path):
+        self.tar = tarfile.open(path)
+
+    def read(self, path):
+        return self.tar.extractfile(f'task58-proof/{path}').read()
+
+    def text(self, path):
+        return self.read(path).decode()
+
+    def browser(self):
+        report = json.loads(self.read('browser.json'))
+        assert not report['errors'], report['errors']
+        rows = {}
+        for suite in report['suites']:
+            for spec in suite['specs']:
+                for test in spec['tests']:
+                    attempts = test['results']
+                    key = (test['projectName'], spec['title'])
+                    assert key not in rows and len(attempts) == 1, (key, attempts)
+                    rows[key] = (attempts[0]['status'], attempts[0]['retry'])
+        assert len(rows) == report['stats']['expected'] == 109, report['stats']
+        return rows
+
+    def api(self):
+        text = self.text('api.log')
+        rows = re.findall(r'^--- (PASS|FAIL|SKIP): (\w+)', text, re.M)
+        assert len(rows) == 53 and len({name for _, name in rows}) == 53, rows
+        return dict((name, state) for state, name in rows)
+
+    def matches_source(self, manifest):
+        assert self.text('source.txt').splitlines() == [manifest['base'], manifest['patch'], manifest['tree']]
+        assert self.text('tested-tree.txt').strip() == manifest['tree']
+        assert hashlib.sha256(self.read('source.patch')).hexdigest() == manifest['patch']
+
+baseline = Receipt(previous)
+backend = Receipt(work / 'candidate-api.tar.gz')
+assert hashlib.sha256((work / 'candidate-api.tar.gz').read_bytes()).hexdigest() == (
+    '43c95418f3fafa4093bb98668d27f526a0d24d01c885e8be7efa980ca2d30a11'
+)
+current = Receipt(new)
+assert len(re.findall(r'error TS\d+', baseline.text('typecheck.log'))) == 5
+try:
+    baseline.matches_source(expected)
+except AssertionError:
+    print('Wrong-tree receipt rejected')
+else:
+    raise AssertionError('Baseline receipt incorrectly qualified the final tree')
+current.matches_source(expected)
+assert current.read('source.patch') == (work / 'candidate.patch').read_bytes()
+assert current.read('consumers.patch') == (work / 'consumers.patch').read_bytes()
+backend.matches_source(expected)
+assert backend.read('source.patch') == current.read('source.patch')
+assert backend.read('schema.diff') == b''
+assert 'Spread syntax requires' in backend.text('digest-control.log')
+assert current.read('digest-branch-control.patch') == (work / 'digest-branch-control.patch').read_bytes()
+assert not re.search(r'error TS\d+', current.text('typecheck.log')) and 'tsgo' in current.text('typecheck.log')
+assert '1 fail' in current.text('digest-control.log') and 'Received: false' in current.text('digest-control.log')
+assert '(pass) a changed settled spec refreshes its approval and outline' in current.text('digest-readers.log')
+assert re.search(r'\b0 fail\b', current.text('digest-readers.log'))
+assert re.search(r'\b5 pass\b', current.text('history.log')) and re.search(r'\b0 fail\b', current.text('history.log'))
+assert 'built in' in current.text('web-build.log')
+assert 'built in' in current.text('production-web-build.log')
+assert current.browser() == baseline.browser() and set(current.browser().values()) == {('passed', 0)}
+assert backend.api() == baseline.api() and set(backend.api().values()) == {'PASS'}
+print(json.dumps({'tree': expected['tree'], 'archive_generation': generation, 'archive_sha256': expected_sha,
+                  'browser': dict(collections.Counter(profile for profile, _ in current.browser())),
+                  'api': len(backend.api()),
+                  'digest_tests': re.findall(r'\b\d+ pass\b', current.text('digest-readers.log')),
+                  'components': 5}, indent=2))

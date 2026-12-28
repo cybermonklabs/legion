@@ -1,0 +1,80 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+
+work = Path(__file__).resolve().parent
+saved = Path('/path/to/recovery/<LOCAL_INPUT_01>')
+launch = '/path/to/recovery/<LOCAL_INPUT_02>'
+manager = '<BUILD_CLUSTER_CONTEXT>'
+kube = '/path/to/recovery/<LOCAL_INPUT_03>'
+env = {key: value for key, value in os.environ.items() if key not in {
+    'GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'UV_PROJECT_ENVIRONMENT',
+    'DOCKER_CONFIG', 'KUBECONFIG', 'PYTHONPATH', 'VIRTUAL_ENV',
+}}
+env.update(TMPDIR=str(Path(kube).parent), KUBECONFIG=kube)
+
+def pin(name):
+    path = work / name
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    obj = f'legion/infra-9221/{work.name}/{path.stem}-{digest[:14]}.patch'
+    uri = f'gs://<BUILD_BUCKET>/<OBJECT>'
+    subprocess.run(['gcloud', 'storage', 'cp', '--if-generation-match=0', str(path), uri], env=env, check=True)
+    gen = subprocess.check_output(['gcloud', 'storage', 'objects', 'describe', uri,
+                                   '--format=value(generation)'], env=env, text=True).strip()
+    assert gen.isdigit(), gen
+    return f'{name}={obj}#{gen}@{digest}'
+
+source = dict(line.split() for line in (work / 'candidate.source').read_text().splitlines()[:4])
+assert hashlib.sha256((work / 'candidate.patch').read_bytes()).hexdigest() == source['patch']
+assert source['tree'] == '3f2bb4c899cd591913ae3d6f34b2430e00413b7b'
+assert source['parent'] == '368971f26f176cef5ddb871d030b3e34de688328'
+receipt = work / 'inputs.json'
+assert not receipt.exists(), 'Check the existing run before reusing this input'
+pins = [pin('candidate.patch'), pin('consumers.patch')]
+receipt.write_text(json.dumps(pins, indent=2) + '\n')
+control = '''
+cp "$RT_INPUTS/consumers.patch" "$result/consumers.patch"
+cp "$RT_INPUTS/candidate.patch" "$result/candidate.patch"
+pushd ../..
+refresh_file=packages/dispatch/web/src/api/event-refresh.ts
+git apply --reverse --include="$refresh_file" "$RT_INPUTS/consumers.patch"
+popd
+if bun run test:web web/src/__tests__/event-feed.test.ts -t 'a changed settled spec refreshes its approval and outline' > "$result/digest-control.log" 2>&1; then
+  cat "$result/digest-control.log"
+  echo 'The digest-cache control did not fail'
+  exit 1
+fi
+cat "$result/digest-control.log"
+grep -q '1 fail' "$result/digest-control.log"
+grep -q 'Received: false' "$result/digest-control.log"
+pushd ../..
+git apply --include="$refresh_file" "$RT_INPUTS/consumers.patch"
+git diff --exit-code -- "$refresh_file"
+popd
+bun run test:web web/src/__tests__/event-feed.test.ts web/src/api/event-compatibility.test.ts web/src/features/activity/ActivityLine.test.tsx web/src/features/issue/event-description.test.ts 2>&1 | tee "$result/digest-readers.log" || status=1
+'''
+qualifier = (saved / 'return55-ifvztm59' / 'idle.sh').read_text()
+qualifier = qualifier.replace('$RT_INPUTS/source.patch', '$RT_INPUTS/candidate.patch')
+qualifier = qualifier.replace('bun run build:contracts\n', 'bun run build:contracts\n' + control)
+qualifier = qualifier.replace('bun run build:web:test || status=1', 'bun run build:web:test 2>&1 | tee "$result/web-build.log" || status=1')
+script = (f"BASE={source['base']}\nTREE={source['tree']}\nSHA={source['patch']}\n"
+          + (saved / 'restore-w11.sh').read_text() + qualifier)
+args = ['bash', launch, '--ref', '710e9549fe167dffc22a7cd1a9e511a89e06555e',
+        '--owner', '<OPERATOR>', '--project', 'infra-9221', '--class', 'build-nosandbox',
+        '--namespace', 'builds', '--mem', '16Gi', '--artifacts', '/work/task58-proof',
+        '--browser', '--title', 'Conversation task 58 digest consumer qualification',
+        '--input', 'integrated.patch=<INTEGRATED_PATCH_INPUT>',
+        '--input', pins[0], '--input', pins[1], '--sh', script]
+subprocess.run([*args, '--dry-run', '--out', str(work / 'candidate-dry.log')], env=env, check=True)
+manifest = work / 'candidate-dry.job.json'
+job = json.loads(manifest.read_text())
+for labels in (job['metadata']['labels'], job['spec']['template']['metadata']['labels']):
+    assert labels.get('owner') == '<OPERATOR>' and labels.get('preview.internal.example/omp-session'), labels
+admitted = subprocess.check_output(['kubectl', '--context', manager, '-n', 'builds', 'create',
+                                    '--dry-run=server', '-f', str(manifest),
+                                    '-o', 'jsonpath={.spec.managedBy}'], env=env, text=True)
+assert admitted == 'kueue.x-k8s.io/multikueue', admitted
+print(f'Server admission: {admitted}', flush=True)
+os.execvpe(args[0], [*args, '--out', str(work / 'candidate.log')], env)

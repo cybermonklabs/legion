@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -1426,7 +1426,7 @@
+     targets.push(
+       { queryKey: ["artifact", artifactId] },
+       { queryKey: ["artifacts", key] },
+-      { queryKey: issueTreeQueryKey(key) },
++      { queryKey: ["issue-tree"] },
+       { queryKey: ["decisions", key] },
+       { queryKey: ["issue", key, "coverage"] },
+       { queryKey: ["issue", key, "results"] },

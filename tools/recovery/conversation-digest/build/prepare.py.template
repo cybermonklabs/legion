@@ -1,0 +1,68 @@
+import difflib
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+work = Path(__file__).resolve().parent
+older = dict(line.split() for line in (work.parent / 'candidate.source').read_text().splitlines()[:4])
+checkout = '/path/to/recovery/<LOCAL_INPUT_05>'
+old_tree = '3f2bb4c899cd591913ae3d6f34b2430e00413b7b'
+assert older['tree'] == old_tree
+assert not (work / 'source.json').exists(), 'Preserve the original receipt'
+index = work / 'index'
+shutil.copyfile(subprocess.check_output(['git', '-C', checkout, 'rev-parse', '--path-format=absolute', '--git-path', 'index'], text=True).strip(), index)
+env = dict(os.environ, GIT_NO_LAZY_FETCH='1', GIT_INDEX_FILE=str(index),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES='/path/to/recovery/<LOCAL_INPUT_06>:/path/to/recovery/<LOCAL_INPUT_07>')
+
+def git(*args):
+    return subprocess.check_output(['git', '-C', checkout, *args], env=env)
+
+assert git('write-tree').decode().strip() == old_tree
+case = 'packages/dispatch/web/src/__tests__/event-feed.test.ts'
+assert git('diff', '--name-only').decode().splitlines() == [case]
+assert git('add', '--', case) == b''
+new_tree = git('write-tree').decode().strip()
+assert new_tree != old_tree and git('diff', '--name-only', old_tree, new_tree).decode().splitlines() == [case]
+git('diff', '--check', old_tree, new_tree)
+patch = git('diff', '--binary', '--full-index', old_tree, new_tree)
+(work / 'reader-tests.patch').write_bytes(patch)
+
+refresh = 'packages/dispatch/web/src/api/event-refresh.ts'
+original = git('show', f'{new_tree}:{refresh}').decode()
+locator = '  if (event.type === "artifact.digest") {\n    const artifactId = event.payload.artifact_id;\n'
+assert original.count(locator) == 1
+pre, _, tail = original.partition(locator)
+branch, boundary, rest = tail.partition('  if (event.type === "artifact.created" || event.type === "artifact.version") {')
+assert boundary and branch.endswith('    return targets;\n  }\n')
+
+
+def change(text, old, new):
+    assert text.count(old) == 1, old
+    return text.replace(old, new)
+
+
+def write_patch(name, mutated):
+    assert mutated != original
+    patch = ''.join(difflib.unified_diff(original.splitlines(keepends=True), mutated.splitlines(keepends=True), 'a/' + refresh, 'b/' + refresh))
+    assert patch
+    (work / (name + '.patch')).write_text(patch)
+
+outline = '      { queryKey: issueTreeQueryKey(key) },\n'
+inbox = '      inboxRowsOf(key, gateMayUse(artifactId))\n'
+thread_condition = '  } else if (event.type === "artifact.version" || event.type === "artifact.digest") {\n'
+thread_target = '    targets.push(inboxThreadRowsOf(key, gateMayUse(event.payload.artifact_id)));\n'
+write_patch('wrong-spec-key', pre + locator + change(branch, outline, '      { queryKey: [...issueTreeQueryKey(key), "spec", viewer] },\n') + boundary + rest)
+write_patch('broad-spec-prefix', pre + locator + change(branch, outline, '      { queryKey: ["issue-tree"] },\n') + boundary + rest)
+write_patch('missing-ask-refresh', pre + locator + change(branch, inbox, '') + boundary + rest)
+write_patch('missing-thread-refresh', change(pre, thread_condition, '  } else if (event.type === "artifact.version") {\n') + locator + branch + boundary + rest)
+wide = change(pre, thread_target, '    targets.push(inboxThreadRowsOf(key, event.type === "artifact.digest" ? undefined : gateMayUse(event.payload.artifact_id)));\n')
+write_patch('unfiltered-gate', wide + locator + change(branch, inbox, '      inboxRowsOf(key)\n') + boundary + rest)
+
+source = {'before': old_tree, 'tree': new_tree, 'test_path': case, 'reader_patch': hashlib.sha256(patch).hexdigest(),
+          'reconstruction_base': older['base'], 'writer': '0932d8f1e143a002f7089d7a96a4e3e401f4bbf7',
+          'production_delta_empty': True}
+(work / 'source.json').write_text(json.dumps(source, indent=2) + '\n')
+print(json.dumps(source, indent=2))

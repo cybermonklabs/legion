@@ -1,0 +1,60 @@
+import hashlib
+import json
+from pathlib import Path
+import re
+import sys
+import tarfile
+
+root = Path(__file__).resolve().parent
+source = json.loads((root / 'source.json').read_text())
+archive, generation, sha, driver_sha = sys.argv[1:]
+with Path(archive).open('rb') as stream:
+    assert hashlib.file_digest(stream, 'sha256').hexdigest() == sha
+assert generation.isdigit()
+
+def verify(path):
+    with tarfile.open(path, 'r:gz') as package:
+        names = package.getnames()
+
+        def read(path):
+            member, = (name for name in names if name == path or name.endswith('/' + path))
+            with package.extractfile(member) as stream:
+                return stream.read()
+
+        assert read('tested-tree.txt').decode().strip() == source['tree']
+        log = read('live-digest/browser.log').decode()
+        rows = re.findall(r'^LIVE DIGEST WITNESS (\{.*\})$', log, re.M)
+        assert len(rows) == 1, 'Missing passing signed witness'
+        report = json.loads(read('live-digest/browser.json'))
+        assert report['stats']['expected'] == 1 and report['stats']['unexpected'] == 0
+        assert report['stats']['skipped'] == 0 and report['stats']['flaky'] == 0
+        assert hashlib.sha256(read('live-digest/live-digest-reader.e2e.ts')).hexdigest() == driver_sha
+        assert 'mark refused before guard installation on CORE-1' in log
+        assert f'registered and announced {source["tree"]}' in log
+        evidence = json.loads(rows[0])
+        assert evidence['tree'] == source['tree'] and evidence['target'] != evidence['control']
+        event = evidence['digest']
+        assert event['type'] == 'artifact.digest' and event['issue_key'] == evidence['target']
+        assert event['payload']['content_sha256'] == evidence['after']['digest'] != evidence['before']['digest']
+        assert evidence['after']['revision'] > evidence['before']['revision']
+        assert any(item['type'] == 'issue.updated' for item in evidence['heldEvents'])
+        assert evidence['oldAuthoredRevision'] and evidence['newAuthoredRevision']
+        assert evidence['newAuthoredRevision'] != evidence['oldAuthoredRevision']
+        assert evidence['requirement']['id'] and evidence['requirement']['state'] == 'settled'
+        assert evidence['requirement']['parent']['id'] and evidence['requirement']['parent']['kind'] == 'ask'
+        before, after = evidence['beforeCounts'], evidence['afterCounts']
+        assert len(before) == len(after) == 5 and all(count > 0 for count in before)
+        assert all(after[i] > before[i] for i in (0, 2, 3, 4)) and before[1] == after[1]
+        assert {gate['name'] for gate in evidence['gates']} == {'ask', 'inbox reply', 'dismissed reply'}
+        assert all(gate['row'] and gate['state'] == 'stale' for gate in evidence['gates'])
+        return evidence
+
+try:
+    verify(root / 'live-<PRIOR_SIGNED_RUN>.tar.gz')
+except AssertionError as error:
+    assert str(error) == 'Missing passing signed witness', error
+    print('Earlier marked-only run refused as a digest-reader proof')
+else:
+    raise AssertionError('A browser failure incorrectly qualified full digest evidence')
+print(json.dumps({'generation': generation, 'archive_sha256': sha, 'driver_sha256': driver_sha,
+                  'witness': verify(archive)}, indent=2))

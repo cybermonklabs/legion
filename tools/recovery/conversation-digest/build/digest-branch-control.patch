@@ -1,0 +1,24 @@
+diff --git a/packages/dispatch/web/src/api/event-refresh.ts b/packages/dispatch/web/src/api/event-refresh.ts
+index fc2525223184fd7ca27466d4b677bfec8301076c..19c6c7a0baaa29a7c0ccc18b9cef6e6ff4b0807e 100644
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -1420,6 +1421,19 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
+   if (event.type === "role.undelivered") {
+     return targets;
+   }
++  if (event.type === "artifact.digest") {
++    const artifactId = event.payload.artifact_id;
++    targets.push(
++      { queryKey: ["artifact", artifactId] },
++      { queryKey: ["artifacts", key] },
++      { queryKey: issueTreeQueryKey(key) },
++      { queryKey: ["decisions", key] },
++      { queryKey: ["issue", key, "coverage"] },
++      { queryKey: ["issue", key, "results"] },
++      inboxRowsOf(key, gateMayUse(artifactId))
++    );
++    return targets;
++  }
+   if (event.type === "artifact.created" || event.type === "artifact.version") {
+     targets.push(
+       { queryKey: ["artifacts", key] },

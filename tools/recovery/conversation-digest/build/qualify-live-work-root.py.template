@@ -1,0 +1,88 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+
+work = Path(__file__).resolve().parent
+saved = Path('/path/to/recovery/<LOCAL_INPUT_01>')
+launch = '/path/to/recovery/<LOCAL_INPUT_02>'
+manager = '<BUILD_CLUSTER_CONTEXT>'
+kube = '/path/to/recovery/<LOCAL_INPUT_03>'
+env = {key: value for key, value in os.environ.items() if key not in {
+    'GIT_DIR', 'GIT_INDEX_FILE', 'GIT_WORK_TREE', 'UV_PROJECT_ENVIRONMENT',
+    'DOCKER_CONFIG', 'KUBECONFIG', 'PYTHONPATH', 'VIRTUAL_ENV',
+}}
+env.update(TMPDIR=str(Path(kube).parent), KUBECONFIG=kube)
+source = json.loads((work / 'source.json').read_text())
+old = dict(line.split() for line in (work.parent / 'candidate.source').read_text().splitlines()[:4])
+inputs = json.loads((work / 'submitted-inputs.json').read_text())
+assert source['before'] == old['tree'] and source['reconstruction_base'] == old['base']
+assert source['reader_patch'] == hashlib.sha256((work / 'reader-tests.patch').read_bytes()).hexdigest()
+assert inputs[0].endswith('@' + old['patch'])
+assert inputs[1].endswith('@' + hashlib.sha256((work / 'reader-input.tar.gz').read_bytes()).hexdigest())
+name = 'live-digest-reader.e2e.ts'
+digest = hashlib.sha256((work / name).read_bytes()).hexdigest()
+receipt = work / f'live-{digest[:12]}-inputs.json'
+assert not receipt.exists(), 'Recover the existing result before attempting another job'
+obj = f'legion/infra-9221/{work.name}/driver-{digest[:14]}/{name}'
+uri = f'gs://<BUILD_BUCKET>/<OBJECT>'
+subprocess.run(['gcloud', 'storage', 'cp', '--if-generation-match=0', str(work / name), uri], env=env, check=True)
+generation = subprocess.check_output(['gcloud', 'storage', 'objects', 'describe', uri, '--format=value(generation)'], env=env, text=True).strip()
+assert generation.isdigit(), generation
+inputs.append(f'{name}={obj}#{generation}@{digest}')
+receipt.write_text(json.dumps(inputs, indent=2) + '\n')
+
+worker = r'''
+result=/work/task58-proof
+mkdir -p "$result/live-digest"
+cp "$RT_INPUTS/live-digest-reader.e2e.ts" "$result/live-digest/"
+test "$(git rev-parse HEAD)" = "$BASE"
+printf '%s  %s\n' "$OLD_PATCH" "$RT_INPUTS/candidate.patch" | sha256sum -c -
+git apply --index "$RT_INPUTS/candidate.patch"
+test "$(git write-tree)" = "$BEFORE"
+tar -xf "$RT_INPUTS/reader-input.tar.gz" -C "$result/live-digest"
+printf '%s  %s\n' "$NEW_PATCH" "$result/live-digest/reader-tests.patch" | sha256sum -c -
+git apply --index "$result/live-digest/reader-tests.patch"
+test "$(git write-tree)" = "$TREE"
+printf '%s\n' "$TREE" > "$result/tested-tree.txt"
+python3 - "$result/live-digest/spec-guard.sql" <<'PY'
+from pathlib import Path
+import re
+import sys
+source = Path('packages/envoy/internal/dispatch/api/spec_mark_test.go').read_text()
+fixture, = re.findall(r'^const specGuardFixture = `\n([^`]+)`$', source, flags=re.M)
+assert 'spec_query_guard_epoch' in fixture and 'spec_guard_graph_nodes_delete' in fixture
+Path(sys.argv[1]).write_text(fixture)
+PY
+printf '%s  %s\n' "$DRIVER" "$result/live-digest/live-digest-reader.e2e.ts" | sha256sum -c -
+test ! -e packages/dispatch/e2e/live-digest-reader.e2e.ts
+cp "$result/live-digest/live-digest-reader.e2e.ts" packages/dispatch/e2e/
+/work/bin/rt-npm-cache bun install --ignore-scripts --frozen-lockfile
+go -C packages/envoy build -ldflags "-X main.buildCommit=$TREE" -o /work/dispatch-digest ./cmd/dispatch
+cd packages/dispatch
+bun run build:contracts
+bun run build:web:test
+unset PLAYWRIGHT_BASE_URL DISPATCH_E2E_SERVER_URL DISPATCH_E2E_DATABASE_URL
+DATABASE_URL="$LEGION_TEST_PG_DSN" DISPATCH_E2E_SERVER_BIN=/work/dispatch-digest DIGEST_TREE="$TREE" DIGEST_SPEC_GUARD="$result/live-digest/spec-guard.sql" PLAYWRIGHT_JSON_OUTPUT_FILE="$result/live-digest/browser.json" bunx --no-install playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 --reporter=line,json --output="$result/live-digest/browser" e2e/live-digest-reader.e2e.ts 2>&1 | tee "$result/live-digest/browser.log"
+grep -Fq 'LIVE DIGEST WITNESS {' "$result/live-digest/browser.log"
+test "$(git write-tree)" = "$TREE"
+'''
+script = (f"BASE={old['base']}\nBEFORE={source['before']}\nTREE={source['tree']}\nOLD_PATCH={old['patch']}\nNEW_PATCH={source['reader_patch']}\nDRIVER={digest}\n"
+          + (saved / 'restore-w11.sh').read_text() + worker)
+args = ['bash', launch, '--ref', '710e9549fe167dffc22a7cd1a9e511a89e06555e', '--owner', '<OPERATOR>',
+        '--project', 'infra-9221', '--class', 'build-nosandbox', '--namespace', 'builds', '--mem', '16Gi',
+        '--artifacts', '/work/task58-proof', '--browser', '--title', 'Conversation task 58 real Spec and Inbox digest response',
+        '--input', 'integrated.patch=<INTEGRATED_PATCH_INPUT>',
+        '--input', inputs[0], '--input', inputs[1], '--input', inputs[2], '--sh', script]
+prefix = work / f'live-{digest[:12]}'
+subprocess.run([*args, '--dry-run', '--out', f'{prefix}-dry.log'], env=env, check=True)
+manifest = f'{prefix}-dry.job.json'
+job = json.loads(Path(manifest).read_text())
+for labels in (job['metadata']['labels'], job['spec']['template']['metadata']['labels']):
+    assert labels.get('owner') == '<OPERATOR>' and labels.get('preview.internal.example/omp-session'), labels
+admitted = subprocess.check_output(['kubectl', '--context', manager, '-n', 'builds', 'create', '--dry-run=server',
+                                    '-f', manifest, '-o', 'jsonpath={.spec.managedBy}'], env=env, text=True)
+assert admitted == 'kueue.x-k8s.io/multikueue', admitted
+print(f'Server admission: {admitted}, tree {source["tree"]}, driver {digest}', flush=True)
+os.execvpe(args[0], [*args, '--out', f'{prefix}.log'], env)

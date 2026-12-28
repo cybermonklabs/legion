@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -1371,7 +1371,7 @@
+   const approvalGateMoved = movesApprovalGate(event);
+   if (movesInboxThreads(event, viewer)) {
+     targets.push({ queryKey: myRepliesKey });
+-  } else if (event.type === "artifact.version" || event.type === "artifact.digest") {
++  } else if (event.type === "artifact.version") {
+     targets.push(inboxThreadRowsOf(key, gateMayUse(event.payload.artifact_id)));
+   } else if (approvalGateMoved) {
+     targets.push(inboxThreadRowsOf(key));

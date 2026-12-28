@@ -1,0 +1,20 @@
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -1372,7 +1372,7 @@
+   if (movesInboxThreads(event, viewer)) {
+     targets.push({ queryKey: myRepliesKey });
+   } else if (event.type === "artifact.version" || event.type === "artifact.digest") {
+-    targets.push(inboxThreadRowsOf(key, gateMayUse(event.payload.artifact_id)));
++    targets.push(inboxThreadRowsOf(key, event.type === "artifact.digest" ? undefined : gateMayUse(event.payload.artifact_id)));
+   } else if (approvalGateMoved) {
+     targets.push(inboxThreadRowsOf(key));
+   }
+@@ -1430,7 +1430,7 @@
+       { queryKey: ["decisions", key] },
+       { queryKey: ["issue", key, "coverage"] },
+       { queryKey: ["issue", key, "results"] },
+-      inboxRowsOf(key, gateMayUse(artifactId))
++      inboxRowsOf(key)
+     );
+     return targets;
+   }
