@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -25,6 +26,8 @@ const (
 	wholeKeyControl  = "1 whole key: must pass"
 	builtKeyControl  = "2 key built in the statement: must be LOST"
 	fencedKeyControl = "3 key built first, offset 0: must pass"
+	lostIssueControl = "6 coalesce: must be LOST"
+	keptIssueControl = "9 plain key: must pass"
 	closedControl    = "15 a direct read of a table of the server: must be CLOSED"
 	functionControl  = "16 the same table through a function of the owner: must pass"
 )
@@ -39,7 +42,7 @@ func controlStatements(t *testing.T) map[string]string {
 	for _, control := range read {
 		controls[control.at] = control.sql
 	}
-	for _, at := range []string{wholeKeyControl, builtKeyControl, fencedKeyControl, closedControl} {
+	for _, at := range []string{wholeKeyControl, builtKeyControl, fencedKeyControl, lostIssueControl, keptIssueControl, closedControl} {
 		if controls[at] == "" {
 			t.Fatalf("the controls hold no statement %q", at)
 		}
@@ -166,6 +169,73 @@ func TestTheIndexCheckAnswersEachControlAsItIsNamed(t *testing.T) {
 	}
 	if answers["LOST"] != 7 || answers["SKIPPED"] != 1 || answers["CLOSED"] != 1 || answers[""] != 6 || report.skips() != 1 {
 		t.Errorf("the controls name the answers %v and the check skipped %d, want 7 LOST, 1 SKIPPED, 1 CLOSED and 6 that pass", answers, report.skips())
+	}
+}
+
+func TestTheIndexCheckAnswersTheSameOnSeveralDatabasesAsOnOne(t *testing.T) {
+	t.Parallel()
+	ready(t)
+	ctx := testwait.Context(t)
+	end, bounded := testdb.ConnectEnd(t)
+	controls, err := indexControls()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statements []requestStatement
+	for index, control := range controls {
+		statements = append(statements, requestStatement{sql: control.sql, place: fmt.Sprintf("control %d", index)})
+	}
+	statements = append(statements,
+		requestStatement{sql: "select public.dispatch_session_visible($1, $2::jsonb)", place: "a function that runs as its owner", args: []any{"no-such-session", `{"open":true}`}, kept: true},
+		requestStatement{sql: "select nothing from no_such_table", place: "no plan"},
+	)
+	judged := func(clones int) (texts []string) {
+		t.Helper()
+		report, err := judgeRequestStatements(ctx, statements, nil, end, bounded, ownerFunctionProofs, clones)
+		if err != nil {
+			t.Fatalf("judge on %d databases: %v", clones, err)
+		}
+		for _, fault := range report.faults {
+			texts = append(texts, fault.String())
+		}
+		for _, deferred := range report.deferred {
+			texts = append(texts, fmt.Sprint(deferred.function, deferred.table, deferred.reason, len(deferred.sent)))
+		}
+		for _, skipped := range report.skipped {
+			texts = append(texts, skipped.String())
+		}
+		return append(append(texts, report.oneRow.lines()...), report.unseen...)
+	}
+
+	one := judged(1)
+	if lost := slices.DeleteFunc(slices.Clone(one), func(text string) bool { return !strings.Contains(text, "lost index: issues is searched without key") }); len(lost) == 0 {
+		t.Fatalf("one database answered %q, want the lost lookups of issues among them, which the comparison needs", one)
+	}
+	if several := judged(3); !slices.Equal(several, one) {
+		t.Errorf("three databases answered\n%s\nwant the answer of one\n%s", strings.Join(several, "\n"), strings.Join(one, "\n"))
+	}
+	if _, err := judgeRequestStatements(ctx, statements, []string{"insert into no_such_table values (1)"}, end, bounded, nil, 3); err == nil || !strings.Contains(err.Error(), "store the test's rows") {
+		t.Errorf("three databases that cannot take the test's rows answered %v, want that reason", err)
+	}
+}
+
+func TestTheIndexCheckFindsACallInEverySpellingOfItsName(t *testing.T) {
+	t.Parallel()
+	catalog := checkCatalog{bodies: map[string]catalogBody{"probe_name": {Name: "probe_name"}, "probe_view": {Name: "probe_view", View: true}}}
+	for _, tc := range []struct {
+		sql  string
+		want []string
+	}{
+		{"select probe_name(1)", []string{"probe_name"}},
+		{"select PUBLIC.Probe_Name(1) from probe_view", []string{"probe_name"}},
+		{`select public."probe_name"(1)`, []string{"probe_name"}},
+		{`select U&"probe\005fname"(1)`, []string{"probe_name"}},
+		{"select probe_names, 'probe_name' from probe_view", nil},
+		{"select probe_names from probe_view", nil},
+	} {
+		if got, err := catalog.calledIn(tc.sql); err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s calls %q, %v, want %q", tc.sql, got, err, tc.want)
+		}
 	}
 }
 
@@ -966,13 +1036,13 @@ const (
 
 func TestAProcessEndsWithOneWhereARequestLosesAnIndexAndEveryTestPasses(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "graph_tuples")
+	requirePolicyOn(t, Open(t).Pool, "issues")
 	for _, child := range []struct {
 		control string
 		exits   int
 	}{
-		{builtKeyControl, 1},
-		{wholeKeyControl, 0},
+		{lostIssueControl, 1},
+		{keptIssueControl, 0},
 	} {
 		t.Run(child.control, func(t *testing.T) {
 			t.Parallel()
@@ -999,7 +1069,7 @@ func TestAProcessEndsWithOneWhereARequestLosesAnIndexAndEveryTestPasses(t *testi
 					silent += line
 				}
 			}
-			for _, want := range []string{"graph_tuples", "from_id", "store.SendRequestStatementForTest (testhooks.go:"} {
+			for _, want := range []string{"lost index: issues is searched without key", "store.SendRequestStatementForTest (testhooks.go:"} {
 				if strings.Contains(named, want) != (child.exits == 1) {
 					t.Errorf("the child named the faults %q, want %q there only where the key is lost", named, want)
 				}

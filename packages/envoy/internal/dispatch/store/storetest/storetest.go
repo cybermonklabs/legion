@@ -216,16 +216,41 @@ func migrateWithThisTree(databaseURL string) error {
 	end, bounded := testwait.MainGiveUpAt()
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
 		lockTimeout, statementTimeout := templateBounds(end, bounded)
+		began := time.Now()
+		step := func(name string) {
+			fmt.Fprintf(os.Stderr, "\nTEMPLATE %-22s %7.0f ms\n", name, float64(time.Since(began).Microseconds())/1000)
+			began = time.Now()
+		}
 		c := templateClock(end, bounded)
 		if err := migrateTemplate(ctx, database, c, lockTimeout, statementTimeout); err != nil {
 			return err
 		}
+		step("migrations and steps")
+		rows, err := database.Pool.Query(ctx, `
+			select version, coalesce(extract(epoch from applied_at - lag(applied_at) over (order by applied_at, version)) * 1000, 0)::float8, count(*) over ()
+			from schema_migrations order by 2 desc limit 40`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var version, count int64
+			var took float64
+			if err := rows.Scan(&version, &took, &count); err != nil {
+				return err
+			}
+			fmt.Fprintf(os.Stderr, "\nMIGRATION %d %7.0f ms before it was recorded, of %d\n", version, took, count)
+		}
+		rows.Close()
+		began = time.Now()
 		if _, err := database.BuildSearchIndexesOn(ctx, c, lockTimeout, statementTimeout); err != nil {
 			return fmt.Errorf("build the search indexes on the template: %w", err)
 		}
+		step("search indexes")
 		if _, err := database.RetireIndexesOn(ctx, c, lockTimeout, statementTimeout); err != nil {
 			return fmt.Errorf("retire the retired indexes on the template: %w", err)
 		}
+		step("retired indexes")
+		defer func() { step("display tree partition") }()
 		return partitionTemplate(ctx, database, c, end)
 	})
 }
