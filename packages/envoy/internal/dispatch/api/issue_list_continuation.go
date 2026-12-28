@@ -455,11 +455,12 @@ func (header issueContinuationHeader) refusal(r *http.Request, token continuatio
 		return apicode.PageTokenCaller, pageTokenCallerMessage, true
 	case !viewer.All && slices.ContainsFunc(header.projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) }):
 		return apicode.PageTokenExpired, pageTokenLostMessage, true
-	case !header.expiresAt.Equal(token.Expires) || *header.route != r.Pattern || *header.path != r.PathValue("key") ||
-		token.Place == 0 || int64(token.Place) >= int64(*header.total):
+	case !header.expiresAt.Equal(token.Expires) || *header.route != r.Pattern || *header.path != r.PathValue("key"):
 		return apicode.PageTokenInvalid, pageTokenInvalidMessage, true
 	case *header.filters != continuation.FilterDigest(v2QueryValues(r)):
 		return apicode.PageTokenFilters, pageTokenFiltersMessage, true
+	case token.Place == 0 || int64(token.Place) >= int64(*header.total):
+		return apicode.PageTokenInvalid, pageTokenInvalidMessage, true
 	}
 	return
 }

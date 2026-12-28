@@ -1549,7 +1549,14 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 		requireRefusal(t, 13, "issues token on project route from another caller", owner, paPath+"?limit=40&page_token="+issuesTok, http.StatusBadRequest, apicode.PageTokenCaller)
 
 		for _, route := range routes {
-			tok := firstPage(t, member, route.path, "status=done&status=todo&limit=5").token.Encode()
+			list := firstPage(t, member, route.path, "status=done&status=todo&limit=5")
+			tok := list.token.Encode()
+			for _, place := range []uint32{uint32(list.total), uint32(list.total) + 1} {
+				past := list.token
+				past.Place = place
+				requireRefusal(t, 14, fmt.Sprintf("another filter at place %d of %d on %s", place, list.total, route.name), member,
+					route.path+"?status=done&status=backlog&limit=5&page_token="+past.Encode(), http.StatusBadRequest, apicode.PageTokenFilters)
+			}
 			for _, q := range []string{"status=done&status=backlog", "status=done&status=todo&moved=true", "status=todo&status=done", "status=done&status=todo&sort=rank"} {
 				requireRefusal(t, 14, q+" on "+route.name, member, route.path+"?"+q+"&limit=5&page_token="+tok, http.StatusBadRequest, apicode.PageTokenFilters)
 			}

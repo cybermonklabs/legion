@@ -2293,7 +2293,8 @@ func TestTheNextLinkStandsBesideAnotherLinkValue(t *testing.T) {
 // 16 and 18 run last, as row 15 takes Member off PB's access list. Row 13 also sends another
 // owner's token at a place at and past its list's total and on another route, each 400
 // PAGE_TOKEN_CALLER, since a row's owner is compared before its other fields. Row 14 also sends a
-// sort the first page did not.
+// sort the first page did not, and another filter at a place outside the list, which is 400
+// PAGE_TOKEN_FILTERS too, since the filters are compared before the place.
 func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2520,7 +2521,14 @@ func TestTheIssueListContinuationRefusesInTheSpecsOrder(t *testing.T) {
 
 	t.Run("row 14: another filter set", func(t *testing.T) {
 		for _, route := range routes {
-			token := firstPage(t, member, route.path, "status=done&status=todo&limit=5").token.Encode()
+			list := firstPage(t, member, route.path, "status=done&status=todo&limit=5")
+			token := list.token.Encode()
+			for _, place := range []uint32{0, uint32(list.total), uint32(list.total) + 1} {
+				at := list.token
+				at.Place = place
+				refused(t, 14, fmt.Sprintf("another filter value at place %d of %d on %s", place, list.total, route.name), member,
+					route.path+"?status=done&status=backlog&limit=5&page_token="+at.Encode(), http.StatusBadRequest, apicode.PageTokenFilters)
+			}
 			for _, query := range []struct{ label, query string }{
 				{"another filter value", "status=done&status=backlog"},
 				{"moved alone added", "status=done&status=todo&moved=true"},

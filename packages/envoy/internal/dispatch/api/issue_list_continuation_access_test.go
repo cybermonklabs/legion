@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -27,7 +28,8 @@ import (
 // that names no project, wherever its place lies and whatever its filters: at the next place, at the
 // list's last, at its end, past its end, and with a filter changed. So no answer tells a list from
 // another, nor its length. The person signed in then reads that same list to its end, and goes on
-// with each list that the token began, since it sees all that the token saw.
+// with each list that the token began, since it sees all that the token saw. The token reads on a
+// parent= list while that issue's project is public, and is refused alike once it turns private.
 func TestALaterPageNeedsEveryProjectItsFirstPagesReaderSaw(t *testing.T) {
 	t.Parallel()
 	roster := &fakeRoster{}
@@ -63,6 +65,28 @@ func TestALaterPageNeedsEveryProjectItsFirstPagesReaderSaw(t *testing.T) {
 	}
 	publicPath := "/api/v2/projects/" + corpus.PublicProject + "/issues"
 	var answer string
+	requireRefusedAtEveryPlace := func(t *testing.T, next string, token continuation.Token, total int) {
+		t.Helper()
+		at := func(place int) string {
+			return withToken(t, next, token, continuation.Token{ID: token.ID, Place: uint32(place), Expires: token.Expires})
+		}
+		for _, page := range []struct{ what, target string }{
+			{"the next page", next},
+			{"the last page", at(total - 1)},
+			{"a page at the list's end", at(total)},
+			{"a page past the list's end", at(total + 1000)},
+			{"the next page with a filter changed", targetWith(t, next, "status", "done")},
+		} {
+			later := narrower(t, page.target)
+			requireListRefusal(t, page.what+" as the narrower token", later, http.StatusGone, apicode.PageTokenExpired)
+			if answer == "" {
+				answer = later.Body.String()
+			}
+			if later.Body.String() != answer || strings.Contains(answer, corpus.PrivateProject) {
+				t.Errorf("%s answers %s, want what every refused page answers, %s, without %s", page.what, later.Body.String(), answer, corpus.PrivateProject)
+			}
+		}
+	}
 	for _, route := range []string{"/api/v2/issues", publicPath} {
 		for _, query := range []string{
 			"limit=250",
@@ -86,26 +110,7 @@ func TestALaterPageNeedsEveryProjectItsFirstPagesReaderSaw(t *testing.T) {
 					readPage(t, signedIn, ownNext)
 				}
 				next, token := nextTargetOf(t, resp)
-				at := func(place int) string {
-					return withToken(t, next, token, continuation.Token{ID: token.ID, Place: uint32(place), Expires: token.Expires})
-				}
-
-				for _, page := range []struct{ what, target string }{
-					{"the next page", next},
-					{"the last page", at(total - 1)},
-					{"a page at the list's end", at(total)},
-					{"a page past the list's end", at(total + 1000)},
-					{"the next page with a filter changed", targetWith(t, next, "status", "done")},
-				} {
-					later := narrower(t, page.target)
-					requireListRefusal(t, page.what+" as the narrower token", later, http.StatusGone, apicode.PageTokenExpired)
-					if answer == "" {
-						answer = later.Body.String()
-					}
-					if later.Body.String() != answer || strings.Contains(answer, corpus.PrivateProject) {
-						t.Errorf("%s answers %s, want what every refused page answers, %s, without %s", page.what, later.Body.String(), answer, corpus.PrivateProject)
-					}
-				}
+				requireRefusedAtEveryPlace(t, next, token, total)
 
 				read := pageKeys(page)
 				for hasNextLink(resp) {
@@ -115,6 +120,81 @@ func TestALaterPageNeedsEveryProjectItsFirstPagesReaderSaw(t *testing.T) {
 				}
 				if kept := readStoredContinuation(t, database, token.ID).keptKeys(); !slices.Equal(read, kept) {
 					t.Errorf("the person signed in reads %v of the list the token was refused, want the whole kept list %v", read, kept)
+				}
+			})
+		}
+	}
+
+	for _, route := range []string{"/api/v2/issues", publicPath} {
+		t.Run("the filter's project turns private after the first page of "+route, func(t *testing.T) {
+			seedExec(t, database, "make the private project public", `update projects set visibility = 'public' where key = $1`, corpus.PrivateProject)
+			resp, page := readPage(t, signedIn, route+"?parent="+corpus.HiddenMiddle+"&limit=1&continuation=true")
+			next, token := nextTargetOf(t, resp)
+			readPage(t, narrower, next)
+			seedExec(t, database, "make it private again", `update projects set visibility = 'private' where key = $1`, corpus.PrivateProject)
+			requireRefusedAtEveryPlace(t, next, token, *page.Total)
+			readPage(t, signedIn, next)
+		})
+	}
+}
+
+// TestALaterPageWithoutItsListsFilterTellsNoLength reads each list whose filter needs the person
+// scope (pinned=true, unread=true) as a person signed in, and then sends its page_token without the
+// filter by a token of the same person that sees the same projects and lacks the scope. The token is
+// refused the filter itself with 403, and without it every place answers one and the same 400
+// PAGE_TOKEN_FILTERS, inside the list, at its end and past its end: an answer that changed at the
+// end would let the token find how many issues its person pinned or has not read. The person signed
+// in then reads the list to its end.
+func TestALaterPageWithoutItsListsFilterTellsNoLength(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	corpus := newContinuationCorpus(t, database)
+	handler := newContinuationRig(t, database, newFakeListenerServer(t, &fakeRoster{})).handler
+	minted := dispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
+		"name": "a reader without the person scope", "scopes": []string{},
+		"projects": []string{corpus.PublicProject, corpus.PrivateProject},
+	}, corpus.Member)
+	if minted.Code != http.StatusCreated {
+		t.Fatalf("mint %s's token without the person scope: status=%d body=%s", corpus.Member, minted.Code, minted.Body.String())
+	}
+	signedIn := signedInAs(handler, corpus.Member)
+	unscoped := bearing(handler, decodeBody[agentTokenResponse](t, minted).Token, "192.0.2.31:40000", "continuation-test/unscoped-token")
+
+	for _, path := range []string{"/api/v2/issues", "/api/v2/projects/" + corpus.PublicProject + "/issues"} {
+		for _, filter := range []string{"pinned=true", "unread=true"} {
+			t.Run(path+"?"+filter, func(t *testing.T) {
+				requireListRefusal(t, "control: the token's own read with "+filter, unscoped(t, path+"?"+filter), http.StatusForbidden, apicode.OAuthScopeRequired)
+				resp := signedIn(t, path+"?limit=250&"+filter+"&continuation=true")
+				if resp.Code != http.StatusOK {
+					t.Fatalf("the first page: status=%d body=%s", resp.Code, resp.Body.String())
+				}
+				page := decodeV2IssueListPage(t, resp)
+				total := *page.Total
+				next, token := nextTargetOf(t, resp)
+				requireListRefusal(t, "control: the token's later page with "+filter, unscoped(t, next), http.StatusForbidden, apicode.OAuthScopeRequired)
+				var answer string
+				for _, place := range []int{0, 1, total, total + 1} {
+					at := continuation.Token{ID: token.ID, Place: uint32(place), Expires: token.Expires}
+					later := unscoped(t, path+"?limit=250&page_token="+at.Encode())
+					requireListRefusal(t, fmt.Sprintf("place %d of %d without %s", place, total, filter), later, http.StatusBadRequest, apicode.PageTokenFilters)
+					if answer == "" {
+						answer = later.Body.String()
+					}
+					if later.Body.String() != answer {
+						t.Errorf("place %d of %d answers %s, want what place 0 answers, %s", place, total, later.Body.String(), answer)
+					}
+				}
+				read := pageKeys(page)
+				for hasNextLink(resp) {
+					target, _ := nextTargetOf(t, resp)
+					resp = signedIn(t, target)
+					if resp.Code != http.StatusOK {
+						t.Fatalf("GET %s: status=%d body=%s", target, resp.Code, resp.Body.String())
+					}
+					read = append(read, pageKeys(decodeV2IssueListPage(t, resp))...)
+				}
+				if kept := readStoredContinuation(t, database, token.ID).keptKeys(); !slices.Equal(read, kept) {
+					t.Errorf("the person signed in reads %d keys of the list the token was refused, want the %d kept ones in their order", len(read), len(kept))
 				}
 			})
 		}
