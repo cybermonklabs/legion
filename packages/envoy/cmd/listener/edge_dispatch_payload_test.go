@@ -305,6 +305,10 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 		{"a BTW in the session's own conversation", own, sent(t, apiEvent("", "message.created", message("", "fyi", target)),
 			map[string]any{"attempt": 2, "mode": "btw"}, "m-1:btw", ""), framePasses()},
 		{"a reply in the session's own conversation", own, conversation(reply), framePasses()},
+		{"a reply in the session's own conversation whose target it inherited", own, conversation(func(payload *model.MessageEventPayload) {
+			reply(payload)
+			payload.InheritedTarget = true
+		}), framePasses()},
 		{"a broadcast's copy to the session", own, conversation(func(payload *model.MessageEventPayload) {
 			id := broadcastID
 			payload.BroadcastID = &id

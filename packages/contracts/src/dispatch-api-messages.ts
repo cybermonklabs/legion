@@ -65,6 +65,7 @@ export const messageEventPayloadFields = /* @__PURE__ */ lazySchema(
     deleted_by: messageFields.deleted_by.optional(),
     reply_body: z.string().optional(),
     thread_target: z.string().optional(),
+    inherited_target: z.boolean().optional(),
     ...referenceChangesFields,
     ...threadLoginsFields,
     ...carriedBodyFields,

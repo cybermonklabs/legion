@@ -219,6 +219,24 @@ test("message rows and written events accept deliveries with or without withdraw
   ).toBe(false);
 });
 
+test("a written reply in a session's own thread says when it inherited the thread's target", () => {
+  const reply = {
+    id: "22222222-2222-4222-8222-222222222222",
+    issue_key: null,
+    author: { kind: "user", id: "alice" },
+    target: "session:ses_one",
+    in_reply_to: "11111111-1111-4111-8111-111111111111",
+    thread_target: "session:ses_one",
+    inherited_target: true,
+    deliveries: [],
+    created_at: "2026-12-01T00:00:00Z",
+  };
+  expect(WrittenMessageEventPayloadSchema.parse(reply).inherited_target).toBe(true);
+  expect(
+    WrittenMessageEventPayloadSchema.safeParse({ ...reply, inherited_target: "true" }).success
+  ).toBe(false);
+});
+
 test("a retired document's superseded approval accepts a carried version, null and older events", () => {
   const superseded = {
     review_id: "review-1",

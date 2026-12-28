@@ -1,0 +1,4 @@
+kind: Added
+body: The written message event payload schema accepts `inherited_target`, which Dispatch writes on a reply that keeps its thread's target.
+custom:
+  Issue: INFRA-9487
