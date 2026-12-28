@@ -8,7 +8,7 @@ import type { MarkPlacement } from "./useMarginItems";
 
 const CARD_GAP = 8;
 
-function regionOrigin(region: HTMLElement): number {
+export function regionOrigin(region: HTMLElement): number {
   let scrolled = 0;
   const root = region.ownerDocument.documentElement;
   for (let node = region.parentElement; node !== null && node !== root; node = node.parentElement) {
