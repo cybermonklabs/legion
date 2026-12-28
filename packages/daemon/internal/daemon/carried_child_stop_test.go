@@ -278,12 +278,12 @@ func carriedChildStops(t *testing.T, rootKey, childKey string, handOver bool, ca
 	}
 	launchTask("the task workflow's launch once the old tree's rows suspended the implementer")
 	launches, stops, calls := implementerCalls()
-	if len(launches) != 2 || dispatchTasks.confirmations != 1 {
-		t.Fatalf("Dispatch confirmed %d launches and the runtime launched the implementer at calls %v of %+v; want the rig's first spawn and exactly one launch Dispatch confirmed",
-			dispatchTasks.confirmations, launches, calls)
+	if len(launches) != 2 {
+		t.Fatalf("the runtime launched the implementer at calls %v of %+v; want the rig's first spawn and exactly one launch by its task workflow",
+			launches, calls)
 	}
-	if launched := calls[launches[1]]; launched.Spec.Tree != childKey {
-		t.Fatalf("the task workflow launched the implementer as %+v; want it in its new tree %s", launched, childKey)
+	if launched := calls[launches[1]]; launched.Method != "Resume" || launched.Spec.Tree != childKey || launched.Spec.ResumeSessionFile != "/tmp/implementer.jsonl" {
+		t.Fatalf("the task workflow launched the implementer as %+v; want its session resumed in its new tree %s", launched, childKey)
 	}
 	if !slices.ContainsFunc(stops, func(i int) bool { return i > launches[0] && i < launches[1] }) {
 		t.Fatalf("the runtime stopped the implementer's processes at calls %v and launched it in tree %s at call %d of %+v; want its process of tree %s stopped before that launch",
