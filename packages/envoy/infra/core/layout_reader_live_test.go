@@ -256,8 +256,7 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				require.True(t, succeeded(t, requireAPIAnswer(t, side.Conn, purge, nil)), "the store side's %s", purge)
 				require.Zero(t, streamMsgs(t, streams[a.Name]), "the store side's %s left a message", purge)
 				require.True(t, succeeded(t, requireAPIAnswer(t, side.Conn, del, nil)), "the store side's %s", del)
-				_, err = streams[a.Name].Info(ctx)
-				require.ErrorIs(t, err, jetstream.ErrStreamNotFound, "the store side's %s left %s", del, stream)
+				requireStreamGone(t, streams[a.Name])
 			})
 		})
 	}
