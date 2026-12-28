@@ -400,8 +400,8 @@
 // X-RateLimit-Remaining 0, else secondary for any Retry-After, else the limit the body's
 // documented message names, else unclassified, which a reader counts as unknown. A successful
 // reply or an existing hold is not a refusal.
-// Each refusal also writes a github_quota_refusal record without request or response contents,
-// at the moment its headers arrived.
+// Each refusal also writes a github_quota_refusal record, and a 401 or a non-rate 403 a
+// github_quota_non_rate_refusal record of its kind, without contents, when its headers arrived.
 // github_quota_inspection_gap records response identity and time when the body the rule needed is
 // not GitHub's envelope decoded whole: cut off, past the inspection limit, in an encoding the
 // reader does not read, empty, or not a JSON object with a message or named errors (403, 429) or

@@ -30,8 +30,14 @@ body: |-
   `github_quota_inspection_gap` for each 403 or 429 of a call of its own to GitHub and of each App
   operation it relays, at the moment GitHub's headers arrived, from the status and headers when the
   body was cut off or passed the relay limit, and names the App of a metadata read's listing and of
-  a scope token's check. `broker_mint_attempts_total` names the App (`app`) of a GitHub App mint,
-  and serves that App's `rate_limited` attempts at 0 from its first mint. The airlock's call line
+  a scope token's check. A refusal of no rate, a 401 or a 403 of one of the non-rate messages,
+  writes `github_quota_non_rate_refusal` instead, with its `kind` (`unauthorized`, `permission`,
+  `saml_enforcement`, `ip_allow_list` or `suspended_installation`), status, credential, App,
+  request id and arrival moment, in Dispatch and the broker alike, a scope token's check's 401 and
+  the App relay's 401 of a token it signs again among them; it is never `github_quota_refusal`, so
+  no count of rate refusals counts it. `broker_mint_attempts_total` names the App (`app`) of a
+  GitHub App mint, and serves that App's `rate_limited` attempts at 0 from its first mint. The
+  airlock's call line
   `airlock proxy: a call to a bound host` names `class` by the same rule for a call to GitHub's
   API, to `uploads.github.com` and to `github.com` but for git's smart HTTP, `inspection_gap` where
   the body was not read whole, and `class="git_transport"` for a 429 of git's smart HTTP on

@@ -2,6 +2,7 @@ package githubrate
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
@@ -11,36 +12,59 @@ import (
 	"sync"
 )
 
+// The kinds of a refusal of no rate, which QuotaNonRateRefusalMsg names: GitHub refused the call,
+// and for something other than a rate limit.
+const (
+	// NonRatePermission is a 403 whose credential lacks the permission: "Resource not accessible by
+	// integration" or "by personal access token", or "Must have admin rights".
+	NonRatePermission = "permission"
+	// NonRateSAMLEnforcement is a 403 of an organization's SAML enforcement: "Resource protected by
+	// organization SAML enforcement".
+	NonRateSAMLEnforcement = "saml_enforcement"
+	// NonRateIPAllowList is a 403 of an organization's IP allow list: "Although you appear to have
+	// the correct authorization credentials".
+	NonRateIPAllowList = "ip_allow_list"
+	// NonRateSuspendedInstallation is a 403 of a suspended installation: "This installation has
+	// been suspended".
+	NonRateSuspendedInstallation = "suspended_installation"
+	// NonRateUnauthorized is any 401: GitHub does not take the credential.
+	NonRateUnauthorized = "unauthorized"
+)
+
 var (
 	primaryRefusalPrefixes = [...]string{"API rate limit exceeded", "API rate limit already exceeded"}
-	// permissionMessages are the messages of GitHub's 403s that refuse access, not a rate:
-	// a token without the permission (docs.github.com/rest/using-the-rest-api/troubleshooting-the-rest-api#resource-not-accessible),
+	// nonRateMessages are the messages of GitHub's 403s that refuse access, not a rate, each with
+	// its kind: a token without the permission
+	// (docs.github.com/rest/using-the-rest-api/troubleshooting-the-rest-api#resource-not-accessible),
 	// an organization's SAML enforcement, an organization's IP allow list and a suspended installation.
-	permissionMessages = [...]string{
-		"Resource not accessible by integration",
-		"Resource not accessible by personal access token",
-		"Must have admin rights",
-		"Resource protected by organization SAML enforcement",
-		"Although you appear to have the correct authorization credentials",
-		"This installation has been suspended",
+	nonRateMessages = [...]struct{ prefix, kind string }{
+		{"Resource not accessible by integration", NonRatePermission},
+		{"Resource not accessible by personal access token", NonRatePermission},
+		{"Must have admin rights", NonRatePermission},
+		{"Resource protected by organization SAML enforcement", NonRateSAMLEnforcement},
+		{"Although you appear to have the correct authorization credentials", NonRateIPAllowList},
+		{"This installation has been suspended", NonRateSuspendedInstallation},
 	}
 )
 
+// ruleBody is what the rule read of a body: whether it read GitHub's envelope whole (read), the
+// highest rate limit its messages name (said), and the kind of the first non-rate message among
+// them (nonRate), empty for none.
 type ruleBody struct {
-	read       bool
-	said       LimitKind
-	permission bool
+	read    bool
+	said    LimitKind
+	nonRate string
 }
 
 func (b *ruleBody) note(errorType, message string) {
-	said, permission := ruleMessage(message)
+	said, nonRate := ruleMessage(message)
 	if said == NoLimit && errorType == GraphQLRateLimitedType {
 		said = UnclassifiedLimit
 	}
 	if saidRank(said) > saidRank(b.said) {
 		b.said = said
 	}
-	b.permission = b.permission || permission
+	b.nonRate = cmp.Or(b.nonRate, nonRate)
 }
 
 func saidRank(kind LimitKind) int {
@@ -56,21 +80,21 @@ func saidRank(kind LimitKind) int {
 	}
 }
 
-func ruleMessage(message string) (said LimitKind, permission bool) {
+func ruleMessage(message string) (said LimitKind, nonRate string) {
 	if isSecondaryRefusalMessage(message) {
-		return SecondaryLimit, false
+		return SecondaryLimit, ""
 	}
 	for _, prefix := range primaryRefusalPrefixes {
 		if hasRefusalPrefix(message, prefix) {
-			return PrimaryLimit, false
+			return PrimaryLimit, ""
 		}
 	}
-	for _, prefix := range permissionMessages {
-		if hasRefusalPrefix(message, prefix) {
-			return NoLimit, true
+	for _, known := range nonRateMessages {
+		if hasRefusalPrefix(message, known.prefix) {
+			return NoLimit, known.kind
 		}
 	}
-	return NoLimit, false
+	return NoLimit, ""
 }
 
 func ruleHeaders(header http.Header) LimitKind {
@@ -87,7 +111,7 @@ func ruleKind(status int, header http.Header, body ruleBody) LimitKind {
 	switch status {
 	case http.StatusTooManyRequests:
 	case http.StatusForbidden:
-		if body.read && body.permission && body.said == NoLimit {
+		if body.read && body.nonRate != "" && body.said == NoLimit {
 			return NoLimit
 		}
 	case http.StatusOK:
@@ -185,14 +209,28 @@ func readGraphQLRule(reader io.Reader, compressed bool) (ruleBody, bool) {
 	return read, true
 }
 
-func readRefusal(response *http.Response, graphQL bool, finish func(quotaBodyResult)) {
+// ruleReading is the rule's reading of one answer: its rate kind and whether the body the rule
+// needed was read whole (quotaBodyResult), and the kind of a refusal of no rate (nonRate):
+// NonRateUnauthorized for a 401, the kind of the non-rate message of a 403 that is no rate
+// refusal, and empty for any other answer.
+type ruleReading struct {
+	quotaBodyResult
+	nonRate string
+}
+
+func readRefusal(response *http.Response, graphQL bool, finish func(ruleReading)) {
 	status, header := response.StatusCode, response.Header
 	query := status == http.StatusOK && graphQL
-	if !isRefusalStatus(status) && !query {
-		finish(quotaBodyResult{NoLimit, true})
+	if status == http.StatusUnauthorized {
+		// A 401 refuses the credential whatever its body says, so the body is not read.
+		finish(ruleReading{quotaBodyResult{NoLimit, true}, NonRateUnauthorized})
 		return
 	}
-	unread := quotaBodyResult{ruleKind(status, header, ruleBody{}), false}
+	if !isRefusalStatus(status) && !query {
+		finish(ruleReading{quotaBodyResult: quotaBodyResult{NoLimit, true}})
+		return
+	}
+	unread := ruleReading{quotaBodyResult: quotaBodyResult{ruleKind(status, header, ruleBody{}), false}}
 	if response.Body == nil || response.Body == http.NoBody {
 		finish(unread)
 		return
@@ -202,6 +240,9 @@ func readRefusal(response *http.Response, graphQL bool, finish func(quotaBodyRes
 		finish(unread)
 		return
 	}
+	// nonRate is set by parse before it returns its result, and read by done once that result is
+	// handed on, which observeQuotaBody does only after parse has returned.
+	var nonRate string
 	parse := func(reader io.Reader) quotaBodyResult {
 		var read ruleBody
 		var inspected bool
@@ -210,18 +251,23 @@ func readRefusal(response *http.Response, graphQL bool, finish func(quotaBodyRes
 		} else {
 			read, inspected = decodeRuleBody(reader, compressed)
 		}
-		return quotaBodyResult{ruleKind(status, header, read), inspected}
+		kind := ruleKind(status, header, read)
+		if kind == NoLimit && status == http.StatusForbidden {
+			nonRate = read.nonRate
+		}
+		return quotaBodyResult{kind, inspected}
 	}
+	done := func(result quotaBodyResult) { finish(ruleReading{result, nonRate}) }
 	if buffered, ok := response.Body.(quotaBodySnapshotter); ok {
 		body, complete := buffered.QuotaBodySnapshot()
 		if !complete {
 			finish(unread)
 			return
 		}
-		finish(parse(bytes.NewReader(body)))
+		done(parse(bytes.NewReader(body)))
 		return
 	}
-	observeQuotaBody(response, parse, finish)
+	observeQuotaBody(response, parse, done)
 }
 
 // AnswerReading is the refusal rule's reading of one of GitHub's answers (ReadAnswer).
@@ -230,12 +276,12 @@ type AnswerReading struct {
 	status int
 	header http.Header
 	done   bool
-	result quotaBodyResult
+	result ruleReading
 }
 
 // ReadAnswer reads GitHub's answer to one call by the refusal rule as its body passes, unchanged,
 // to whoever reads the body it returns. The rule: a 429 is always a refusal; a 403 is one unless
-// its body's message is one of GitHub's non-rate messages (permissionMessages: a missing
+// its body's message is one of GitHub's non-rate messages (nonRateMessages: a missing
 // permission, SAML enforcement, an IP allow list, a suspended installation), whatever its headers
 // say; a GraphQL query's 200 (graphQL) is one when
 // the errors of its body name a rate limit, by type RATE_LIMITED or by a documented rate message.
@@ -245,8 +291,9 @@ type AnswerReading struct {
 // abuse detection mechanism" secondary), else unclassified. The body is read to the inspection
 // limit (64 KiB of a 403's or a 429's body; for a query's 200, the bound the quota observer's
 // GraphQL reader keeps); a body that is cut off, passes that limit or has an encoding the reader
-// does not read is left to the headers, and the reading names that gap. Any other answer's body is
-// returned as it was, and its reading names neither.
+// does not read is left to the headers, and the reading names that gap. A 401, and a 403 of a
+// non-rate message, refuse for no rate: the reading names no class and no gap. Any other answer's
+// body is returned as it was, and its reading names neither.
 func ReadAnswer(status int, header http.Header, body io.ReadCloser, graphQL bool) (io.ReadCloser, *AnswerReading) {
 	reading := &AnswerReading{status: status, header: header}
 	response := &http.Response{StatusCode: status, Header: header, Body: body}
@@ -254,7 +301,7 @@ func ReadAnswer(status int, header http.Header, body io.ReadCloser, graphQL bool
 	return response.Body, reading
 }
 
-func (r *AnswerReading) finish(result quotaBodyResult) {
+func (r *AnswerReading) finish(result ruleReading) {
 	r.mu.Lock()
 	r.done, r.result = true, result
 	r.mu.Unlock()

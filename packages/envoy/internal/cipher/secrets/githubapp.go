@@ -748,9 +748,10 @@ func installationBudget(id int64) string {
 
 // TokenLive asks GitHub whether an installation token still works, one GET
 // /installation/repositories?per_page=1 with it: true for GitHub's 200, false for its 401. Any
-// other answer is an error, and a 403 or a 429 writes its github_quota_refusal line under the
-// installation installationID names and the App app names, each where the caller knows it (0 and
-// "" where it does not).
+// other answer is an error. A 401 writes its github_quota_non_rate_refusal line, and a 403 or a
+// 429 its github_quota_refusal line (or, for a 403 of a non-rate message, its
+// github_quota_non_rate_refusal line), under the installation installationID names and the App app
+// names, each where the caller knows it (0 and "" where it does not).
 func (m GitHubApp) TokenLive(ctx context.Context, token string, installationID int64, app string) (bool, error) {
 	request, err := githubRequest(ctx, http.MethodGet, m.base()+"/installation/repositories?per_page=1", token, nil)
 	if err != nil {
@@ -761,13 +762,17 @@ func (m GitHubApp) TokenLive(ctx context.Context, token string, installationID i
 		return false, fmt.Errorf("ask GitHub whether an installation token works: %w", err)
 	}
 	defer answer.Body.Close()
-	switch answer.StatusCode {
-	case http.StatusOK, http.StatusUnauthorized:
-		_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, mintResponseLimit))
-		return answer.StatusCode == http.StatusOK, nil
-	}
-	// The refusal counts in the hour its headers arrived in, read before its body.
+	// A refusal counts in the hour its headers arrived in, read before its body.
 	arrived := m.now()
+	switch answer.StatusCode {
+	case http.StatusOK:
+		_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, mintResponseLimit))
+		return true, nil
+	case http.StatusUnauthorized:
+		_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, mintResponseLimit))
+		githubrate.LogRefusal(m.logger(), installationBudget(installationID), app, request.URL.Path, answer.StatusCode, answer.Header, nil, true, arrived)
+		return false, nil
+	}
 	body, readErr := io.ReadAll(io.LimitReader(answer.Body, mintResponseLimit+1))
 	whole := readErr == nil && len(body) <= mintResponseLimit
 	githubrate.LogRefusal(m.logger(), installationBudget(installationID), app, request.URL.Path, answer.StatusCode, answer.Header, body, whole, arrived)

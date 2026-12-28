@@ -23,6 +23,11 @@ const (
 
 	QuotaRefusalMsg       = "github_quota_refusal"
 	QuotaInspectionGapMsg = "github_quota_inspection_gap"
+	// QuotaNonRateRefusalMsg is written once for each answer GitHub refused for something other
+	// than a rate limit (a 401, a 403 of a non-rate message), naming its kind (NonRatePermission
+	// and the rest), so a census of refusals by credential shows it. It is a message of its own,
+	// never QuotaRefusalMsg, so no reader of rate refusals counts it.
+	QuotaNonRateRefusalMsg = "github_quota_non_rate_refusal"
 	// QuotaSeenMsg is written once per source and clock hour, at the first answer the observer
 	// sees from that source in that hour, so a reader can tell a credential's hour with no
 	// refusal from an hour this process never saw it.
@@ -47,7 +52,10 @@ type QuotaResponse struct {
 	Used, Remaining, Limit int
 	Reset                  time.Time
 	Kind                   LimitKind
-	RequestID              string
+	// NonRate is the kind of a refusal of no rate (NonRatePermission and the rest), empty for an
+	// answer that is no such refusal.
+	NonRate   string
+	RequestID string
 }
 
 type QuotaWindow struct {
@@ -210,7 +218,7 @@ func snapshotBody(head []byte, complete bool) io.ReadCloser {
 
 // ObserveResponse observes one of GitHub's answers to a REST call under installation: the
 // window its rate headers report, and a 403's or a 429's refusal by the refusal rule
-// (ReadAnswer).
+// (ReadAnswer), or a 401's or a non-rate 403's refusal of no rate.
 func (q *QuotaObserver) ObserveResponse(installation, path string, response *http.Response) {
 	if response == nil || response.StatusCode == http.StatusNotModified {
 		return
@@ -220,15 +228,21 @@ func (q *QuotaObserver) ObserveResponse(installation, path string, response *htt
 	if installationWindow(answer.Installation) && !answer.Reset.IsZero() {
 		q.storeWindow(answer.QuotaSource, Bucket{Used: answer.Used, Limit: answer.Limit, Reset: answer.Reset}, answer.Remaining, answer.At)
 	}
-	if isRefusalStatus(answer.Status) {
+	if isRuleRefusalStatus(answer.Status) {
 		readRefusal(response, false, q.recorder(answer, response.Header))
 	}
 }
 
-func (q *QuotaObserver) recorder(answer QuotaResponse, header http.Header) func(quotaBodyResult) {
-	return func(result quotaBodyResult) {
-		answer.Kind = result.kind
-		if result.kind != NoLimit {
+// isRuleRefusalStatus is whether the refusal rule reads an answer of status as a refusal it may
+// write: a 403's or a 429's for a rate (isRefusalStatus), and a 401's for no rate.
+func isRuleRefusalStatus(status int) bool {
+	return isRefusalStatus(status) || status == http.StatusUnauthorized
+}
+
+func (q *QuotaObserver) recorder(answer QuotaResponse, header http.Header) func(ruleReading) {
+	return func(result ruleReading) {
+		answer.Kind, answer.NonRate = result.kind, result.nonRate
+		if result.kind != NoLimit || result.nonRate != "" {
 			answer.RequestID = quotaRequestID(header)
 		}
 		q.recordObservation(answer, result.inspected)
@@ -521,7 +535,7 @@ func (q *QuotaObserver) observeCounterRefusal(request *http.Request, response *h
 	q.know(source, at)
 	answer := QuotaResponse{QuotaSource: source, At: at, Status: response.StatusCode}
 	switch {
-	case isRefusalStatus(response.StatusCode):
+	case isRuleRefusalStatus(response.StatusCode):
 		readRefusal(response, isGraphQL, q.recorder(answer, response.Header))
 	case response.StatusCode == http.StatusOK && isGraphQL:
 		capture, _ := request.Context().Value(graphQLReceiptKey{}).(*graphQLReceipt)
@@ -557,23 +571,23 @@ func (q *QuotaObserver) recordObservation(answer QuotaResponse, inspected bool) 
 	logObservation(q.log, answer, inspected)
 }
 
-// LogRefusal writes the lines the quota observer writes for an answer GitHub gave with a 403 or a
-// 429, in a process that keeps no observer, such as the secrets broker for its own calls and the
-// App operations it relays: QuotaRefusalMsg for a refusal by the refusal rule (ReadAnswer), of
-// class primary, secondary or unclassified, and QuotaInspectionGapMsg for a body it could not
-// read whole. installation is as ObserveResponse takes it, app is the App the credential belongs
+// LogRefusal writes the lines the quota observer writes for an answer GitHub gave with a 401, a 403
+// or a 429, in a process that keeps no observer, such as the secrets broker for its own calls and
+// the App operations it relays: QuotaRefusalMsg for a refusal by the refusal rule (ReadAnswer), of
+// class primary, secondary or unclassified, QuotaNonRateRefusalMsg for a refusal of no rate (a
+// 401, a 403 of a non-rate message), and QuotaInspectionGapMsg for a body it could not read whole. installation is as ObserveResponse takes it, app is the App the credential belongs
 // to (empty where the caller cannot name it), and body holds the body's first bytes, all of them
 // when complete: an answer whose body is not complete is read from its headers alone.
 func LogRefusal(log *slog.Logger, installation, app, path string, status int, header http.Header, body []byte, complete bool, at time.Time) {
-	if !isRefusalStatus(status) {
+	if !isRuleRefusalStatus(status) {
 		return
 	}
 	response := &http.Response{StatusCode: status, Header: header, Body: snapshotBody(body, complete)}
 	answer := quotaResponseHeaders(installation, path, response, at)
 	answer.App = app
-	readRefusal(response, false, func(result quotaBodyResult) {
-		answer.Kind = result.kind
-		if result.kind != NoLimit {
+	readRefusal(response, false, func(result ruleReading) {
+		answer.Kind, answer.NonRate = result.kind, result.nonRate
+		if result.kind != NoLimit || result.nonRate != "" {
 			answer.RequestID = quotaRequestID(header)
 		}
 		logObservation(log, answer, result.inspected)
@@ -591,6 +605,16 @@ func logObservation(log *slog.Logger, answer QuotaResponse, inspected bool) {
 			attrs = append(attrs, slog.String("request_id", answer.RequestID))
 		}
 		log.LogAttrs(context.Background(), slog.LevelWarn, QuotaRefusalMsg, attrs...)
+	}
+	if answer.NonRate != "" {
+		attrs := make([]slog.Attr, 0, 7)
+		attrs = append(attrs, slog.String("resource", answer.Resource), slog.String("kind", answer.NonRate),
+			slog.Int("status", answer.Status), slog.Int64("observed_timestamp_seconds", answer.At.Unix()))
+		attrs = credentialAttrs(attrs, answer.QuotaSource)
+		if answer.RequestID != "" {
+			attrs = append(attrs, slog.String("request_id", answer.RequestID))
+		}
+		log.LogAttrs(context.Background(), slog.LevelWarn, QuotaNonRateRefusalMsg, attrs...)
 	}
 	if !inspected {
 		attrs := credentialAttrs(make([]slog.Attr, 0, 5), answer.QuotaSource)
