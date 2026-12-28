@@ -2395,11 +2395,11 @@ Git's potentially credential-bearing diagnostic. A whole checkout whose refs mat
 fetches no objects, but still needs the remote ref read. A shallow checkout is fetched with
 `--unshallow` even when all its refs are present.
 
-`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback,
-rank-first and earlier-page commits, and the floor release's (`FLOOR_COMMIT`), which every fetched
-pin must descend from. The earlier-page commit (`EARLIER_PAGE_COMMIT`) is `legion-envoy-v44.1.0`,
-the last release whose page does not name the document-delete capability. The browser targets that
-need such a page default to it and honor `TWO_BUILDS_PREVIOUS` (`packages/dispatch/e2e/README.md`).
+`dispatch-build-pins.txt` holds the release commits and `FLOOR_COMMIT`, which every fetched
+pin must descend from. The browser comparisons use the previous release, v44.1.0
+(`EARLIER_PAGE_COMMIT`), v40.2.0 (`BEFORE_KEPT_EDITS_COMMIT`), and v35.150.1
+(`BEFORE_COMMENT_BODY_COMMIT`). The ordinary and earlier-page targets honor
+`TWO_BUILDS_PREVIOUS`. See `packages/dispatch/e2e/README.md` for the target assignments.
 `dispatch-build-prepare.sh` and the `@dispatch_build_pins` repository read the same file.
 
 The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
@@ -2411,7 +2411,8 @@ the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses
 files in another output base when the pin, floor, tools and fetch rule match. The release targets
 include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
 `:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
-`:dispatch_rollback_floor_release`, `:dispatch_earlier_page_release` and `:dispatch_base_release`.
+`:dispatch_rollback_floor_release`, `:dispatch_earlier_page_release`, `:dispatch_before_kept_edits_release`,
+`:dispatch_before_comment_body_release`, and `:dispatch_base_release`.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build`
 (`packages/envoy/cmd/dispatch/server_variants.bzl`) links release N+1, this tree's server with shipped

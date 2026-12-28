@@ -1331,12 +1331,17 @@ _RELEASE_WEB_PHASES = [
     ("3_roll_to_a", "--grep", _RELEASE_WEB_ROLL_TO_A),
 ]
 
+_CROSS_BUILD_DASHBOARD_ONLY = "cross-build\\.multiprocess\\.e2e\\.ts a document holding newer content shows that state and no replace drop zone"
+
+_CROSS_BUILD_DASHBOARD_PHASE = "dashboard_newer_content"
+
 _MULTIPROCESS_PHASES = [
     (
         "dashboard_%d" % shard,
         [
             "dashboard",
             "--shard=%d/%d" % (shard, _MULTIPROCESS_DASHBOARD_SHARDS),
+            shell.quote(_CROSS_BUILD_DASHBOARD_ONLY),
         ],
         _MULTIPROCESS_DASHBOARD_SPECS + ["e2e/multiprocess-shard-weights.json"],
         [],
@@ -1346,6 +1351,15 @@ _MULTIPROCESS_PHASES = [
         _MULTIPROCESS_DASHBOARD_SHARDS + 1,
     )
 ] + [
+    (
+        _CROSS_BUILD_DASHBOARD_PHASE,
+        [
+            "dashboard-case",
+            shell.quote(_CROSS_BUILD_DASHBOARD_ONLY),
+        ],
+        ["e2e/cross-build.multiprocess.e2e.ts"],
+        [],
+    ),
     (
         "define_recovery",
         ["define-recovery"],
@@ -1541,11 +1555,11 @@ e2e_import_closure(
 
 _CROSS_BUILD_ROLLBACK = "a rollback:|safe delete: (pages|rollback|unknown event type)\\b"
 
-_CROSS_BUILD_SAVED_EDITS = "saved edits \\((c-pages[),]|(rollback|c-text-404|hidden project|login)\\))|residual R-[12]:"
+_CROSS_BUILD_SAVED_EDITS = "saved edits \\(c-pages,|residual R-[12]:"
+
+_CROSS_BUILD_SAVED_EDIT_RECOVERY = "saved edits \\((c-pages|rollback|c-text-404|hidden project|login)\\):"
 
 _CROSS_BUILD_OLD_COMMENTS = "a comment edit \\([a-d]\\):"
-
-_CROSS_BUILD_DASHBOARD_ONLY = "a document holding newer content shows that state and no replace drop zone"
 
 _CROSS_BUILD_EARLIER_FLAGS = "(?:returning tab|deleted on return|count 0):"
 
@@ -1571,6 +1585,7 @@ _CROSS_BUILD_MOVED = [
     )
     for suffix, pattern, build in [
         ("_compatibility", _CROSS_BUILD_SAVED_EDITS, "before_kept_edits"),
+        ("_saved_edit_recovery", _CROSS_BUILD_SAVED_EDIT_RECOVERY, "before_kept_edits"),
         ("_before_comment_body", _CROSS_BUILD_OLD_COMMENTS, "before_comment_body"),
         ("_safe_delete", _CROSS_BUILD_SAFE_DELETE, "previous"),
         ("_returning_tab", _CROSS_BUILD_RETURNING_TAB, "previous"),
@@ -1669,6 +1684,7 @@ bun_script_test(
             for suffix, flag, pattern, _ in _CROSS_BUILD_PHASES
         ]),
         "DISPATCH_E2E_DASHBOARD_ONLY": _CROSS_BUILD_DASHBOARD_ONLY,
+        "DISPATCH_E2E_DASHBOARD_TARGET": "e2e_multiprocess_" + _CROSS_BUILD_DASHBOARD_PHASE,
     },
     overlay = ":e2e_cross_build_closure",
     tags = [

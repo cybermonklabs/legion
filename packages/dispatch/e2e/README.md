@@ -595,10 +595,11 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 | Target | Rows |
 | --- | --- |
 | `e2e_cross_build_previous` | Rollback, lazy loads, current comment editing, references, and the unknown event type |
-| `e2e_cross_build_previous_compatibility` | Saved edits through rollout and rollback, with v40.2.0 |
+| `e2e_cross_build_previous_compatibility` | Preservation across pages and residual rows, with v40.2.0 |
+| `e2e_cross_build_previous_saved_edit_recovery` | Removed and hidden documents, rollback, and login isolation, with v40.2.0 |
 | `e2e_cross_build_previous_before_comment_body` | Comment edits (a)–(d), with v35.150.1 |
 | `e2e_cross_build_previous_earlier_input` | An earlier page typing through a delete and restore |
-| `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
+| `e2e_cross_build_previous_stale_reconnect` | The earlier page's reconnect after restore and a separate explicit count-zero upgrade |
 | `e2e_cross_build_previous_returning_tab` | Returning after restore, returning while deleted, and writing at count 0 |
 | `e2e_cross_build_previous_safe_delete` | The current page and callers without a page build |
 | `e2e_cross_build_previous_reload` | Kept writes and the retired tab |
@@ -613,9 +614,9 @@ earlier-input, stale-reconnect and returning-tab targets use `EARLIER_PAGE_COMMI
 selects the release for the ordinary and earlier-page targets. The saved-edit and historical
 comment targets keep their own pins.
 
-The newer-content case runs in the same-build dashboard selection.
-`//packages/dispatch:e2e_cross_build_roster` checks that each release case has one
-release target and that the dashboard selection includes the newer-content case.
+`//packages/dispatch:e2e_multiprocess_dashboard_newer_content` runs the newer-content case with
+both servers from this tree. The regular dashboard shards exclude that case.
+`//packages/dispatch:e2e_cross_build_roster` checks that each of the 35 cases has one target.
 
 To supply B yourself outside Bazel:
 
