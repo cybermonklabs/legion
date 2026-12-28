@@ -26,7 +26,6 @@
     "extensions/legion-stall-watchdog-quiet-omp.test.ts": 34776,
     "extensions/legion-stall-watchdog-steering-omp.test.ts": 39332,
     "extensions/legion.test.ts": 13349,
-    "scripts/forward-count/forward-count.test.ts": 4226,
     "scripts/prepack.test.ts": 693,
     "scripts/skill-scenarios/case-world.test.ts": 7697,
     "scripts/skill-scenarios/controller-p0-world-check.test.ts": 1858,
