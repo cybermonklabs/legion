@@ -3,7 +3,11 @@ import { constants, type Stats } from "node:fs"
 import { type FileHandle, lstat, open, readdir, stat, unlink } from "node:fs/promises"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { AGENT_STREAM_LIMITS, AGENT_STREAM_REPLAY_TIMEOUT_MS } from "@legion/contracts"
+import {
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_REPLAY_WAIT_MS,
+  type AgentStreamToolResultView,
+} from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { AgentStreamHistoryRead } from "@legion/pi-shared/agent-stream"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
@@ -14,20 +18,24 @@ import {
   type ClaudeRowIdentity,
   type ClaudeRowSender,
   type ClaudeStreamMessage,
+  claudeCallPart,
   claudeResponseStreamId,
   claudeRowStreamId,
   claudeStepStreamId,
-  partOf,
   type StreamInput,
   writtenCardText,
 } from "./agent-stream-claude"
 import { claudeEchoedCommandLine, claudeMidTurnMessage } from "./claude-rows"
 import { findClaudeTranscript, isNativeClaudeSessionId, readClaudeProject } from "./claude-session"
+import type { ClaudeNoticeChildren } from "./claude-task-notifications"
+import { claudeResultView } from "./claude-tool-kinds"
 import {
   claudeResponseRow,
   claudeTimelineRow,
+  type KeptPlace,
   readClaudeTranscriptEvent,
   responseBlockShows,
+  SLOTS_PER_MS,
   type TimelineChain,
   timelineStep,
 } from "./claude-transcript-events"
@@ -52,6 +60,7 @@ interface TranscriptOptions {
   readonly appendMessages: ClaudeAgentStream["appendMessages"]
   readonly canShowNativeAppend: ClaudeAgentStream["canShowNativeAppend"]
   readonly tagFor?: (uuid: string) => string | undefined
+  readonly children?: ClaudeNoticeChildren
   readonly warn: (text: string) => void
   readonly clock?: TranscriptClock
 }
@@ -66,7 +75,7 @@ export interface ClaudeTranscriptRead extends TranscriptRead {
 export interface ClaudeTranscript {
   read(): Promise<ClaudeTranscriptRead | undefined>
   noteRow(identity: ClaudeRowIdentity): void
-  placeOf(uuid: string): number | undefined
+  placeOf(uuid: string): KeptPlace | undefined
   readIdentities(): Promise<void>
 }
 
@@ -271,7 +280,7 @@ async function refreshIndex<Row>(
 }
 
 const REREAD_PAUSE_MS = 10
-export const CHANGE_WAIT_MS = (AGENT_STREAM_REPLAY_TIMEOUT_MS * 3) / 4
+export const CHANGE_WAIT_MS = AGENT_STREAM_REPLAY_WAIT_MS
 
 interface ChangeWait {
   expired(): boolean
@@ -642,7 +651,13 @@ function activeRows(native: JsonlIndex<NativeRow>): NativeRow[] {
 
 interface TimelinePlaces {
   readonly places: ReadonlyMap<string, number>
-  readonly chains: readonly (readonly [start: number, chain: TimelineChain])[]
+  readonly chains: readonly (readonly [start: number, chain: TimelineChain, top: number])[]
+}
+
+function keptPlace(identity: ClaudeRowIdentity | undefined): KeptPlace | undefined {
+  return identity?.place === undefined
+    ? undefined
+    : { at: identity.place, slot: identity.slot === true }
 }
 
 function timelinePlaces(
@@ -650,14 +665,18 @@ function timelinePlaces(
   identityOf: (uuid: string) => ClaudeRowIdentity | undefined,
 ): TimelinePlaces {
   const places = new Map<string, number>()
-  const chains: (readonly [start: number, chain: TimelineChain])[] = []
+  const chains: (readonly [start: number, chain: TimelineChain, top: number])[] = []
   let chain: TimelineChain = { lastSlot: undefined, placed: undefined }
+  let top = Number.NEGATIVE_INFINITY
   for (const row of native.rows.values()) {
-    const kept = identityOf(row.uuid)?.place
+    const kept = keptPlace(identityOf(row.uuid))
     const step = timelineStep(chain, kept, row.takesPlace, row.time)
     chain = step.chain
-    if (kept !== undefined || row.takesPlace) places.set(row.uuid, step.place)
-    chains.push([row.start, chain])
+    if (kept !== undefined || row.takesPlace) {
+      places.set(row.uuid, step.place)
+      top = Math.max(top, step.place)
+    }
+    chains.push([row.start, chain, top])
   }
   return { chains, places }
 }
@@ -750,7 +769,7 @@ function transcriptMessages(
     const claimed = append?.claimable === true && identityOf(row.uuid)?.card === true
     const delivered = claimed && tagOf(row.uuid) !== undefined
     const cardOrigin = claimed && !delivered ? append?.cardOrigin : undefined
-    if (row.eventOrigin !== undefined && !delivered) {
+    if (row.eventOrigin !== undefined && !delivered && cardOrigin === undefined) {
       if (
         append !== undefined &&
         !options.canShowNativeAppend(row.uuid, append.door, identityOf(row.uuid)?.visible)
@@ -872,7 +891,7 @@ async function assistantParts(
           content.push({ thinking: CLAUDE_THINKING_HIDDEN, type: "thinking" })
         }
       } else if (block.type === "tool_use" && typeof block["id"] === "string") {
-        content.push(partOf(block))
+        content.push(claudeCallPart(block, row.time))
       }
     }
   }
@@ -884,7 +903,13 @@ function indexedBodies(
   options: TranscriptOptions,
   tagOf: (uuid: string) => string | undefined,
 ) {
-  let lastAppend: { readonly row: NativeRow; readonly event: AppendEvent } | undefined
+  let lastAppend:
+    | {
+        readonly row: NativeRow
+        readonly event: AppendEvent
+        readonly record: unknown
+      }
+    | undefined
   return async (message: NativeMessage): Promise<StreamInput> => {
     if (message.role === "assistant") {
       const { group, role, streamId, timestamp } = message
@@ -908,12 +933,18 @@ function indexedBodies(
         return {
           role: "event",
           id: message.id,
+          eventKind: "compaction",
           origin: message.origin,
           timestamp,
           ...(content === undefined ? {} : { content }),
         }
       }
-      const event = readClaudeTranscriptEvent(await readRow(file, row), message.id, timestamp)
+      const event = readClaudeTranscriptEvent(
+        await readRow(file, row),
+        message.id,
+        timestamp,
+        options.children,
+      )
       if (event === undefined) throw new Error("an indexed event no longer produces a message")
       return event
     }
@@ -925,9 +956,15 @@ function indexedBodies(
       if (data["uuid"] !== row.uuid || input === undefined) {
         throw new Error("an indexed append could not be read")
       }
-      lastAppend = { event: input.event, row }
+      const results = input.event.message.content.filter((block) => block.type === "tool_result")
+      lastAppend = {
+        event: input.event,
+        record: results.length === 1 ? data["toolUseResult"] : undefined,
+        row,
+      }
     }
     let { event } = lastAppend
+    let resultView: AgentStreamToolResultView | undefined
     if (message.role === "toolResult") {
       const block = event.message.content[message.index]
       if (block === undefined || block["tool_use_id"] !== message.toolCallId) {
@@ -939,6 +976,7 @@ function indexedBodies(
         message: { ...event.message, content: [block] },
         origin: { kind: "tool", ...(tool === undefined ? {} : { tool }) },
       }
+      resultView = claudeResultView(tool, lastAppend.record)
     }
     const claimedCard =
       message.role !== "toolResult" && message.card === true
@@ -952,7 +990,7 @@ function indexedBodies(
       tagOf(row.uuid),
       message.role === "toolResult" ? undefined : message.sender,
     )) {
-      return body
+      return resultView === undefined || body.role !== "toolResult" ? body : { ...body, resultView }
     }
     throw new Error("an indexed append no longer produces a message")
   }
@@ -968,16 +1006,18 @@ function readSender(value: unknown): ClaudeRowSender | undefined {
 }
 
 function describeIdentity(data: JsonObject): readonly [string, ClaudeRowIdentity] | undefined {
-  const { at, card, dispatchMessageId, place, stepId, uuid, visible } = data
+  const { at, card, dispatchMessageId, place, slot, stepId, uuid, visible } = data
   if (typeof uuid !== "string" || typeof at !== "number" || !Number.isFinite(at)) return undefined
   const sender = readSender(data["sender"])
+  const kept = typeof place === "number" && Number.isFinite(place) ? place : undefined
   return [
     uuid,
     {
       at,
       ...(card === true && { card }),
       ...(typeof dispatchMessageId === "string" && { dispatchMessageId }),
-      ...(typeof place === "number" && Number.isFinite(place) && { place }),
+      ...(kept !== undefined && { place: kept }),
+      ...(kept !== undefined && slot === true && { slot }),
       ...(sender !== undefined && { sender }),
       ...(typeof stepId === "string" && { stepId }),
       uuid,
@@ -1175,11 +1215,14 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
         return at === undefined ? undefined : { at }
       },
       liveFrom: (through) => {
-        let before: TimelineChain | undefined
-        for (const [start, chain] of chains) if (start < through) before = chain
+        let before: readonly [chain: TimelineChain, top: number] | undefined
+        for (const [start, chain, top] of chains) if (start < through) before = [chain, top]
         return before === undefined
           ? Number.NEGATIVE_INFINITY
-          : timelineStep(before, undefined, false, undefined).place
+          : Math.max(
+              timelineStep(before[0], undefined, false, undefined).place,
+              before[1] + 1 / SLOTS_PER_MS,
+            )
       },
       messages,
       responseKeys: () => {
@@ -1221,7 +1264,7 @@ export function createClaudeTranscript(options: TranscriptOptions): ClaudeTransc
       if (writing === undefined) void flush()
     },
     placeOf(uuid) {
-      return identityIn(uuid, identitiesInFlight, identities)?.place
+      return keptPlace(identityIn(uuid, identitiesInFlight, identities))
     },
     readIdentities() {
       return refreshIdentities(changeWait(clock)).catch(warnRead)

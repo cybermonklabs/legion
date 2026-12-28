@@ -1,4 +1,3 @@
-import { comparableLines } from "@legion/contracts"
 import type {
   DeliveryReplyArgs,
   DispatchDelivery,
@@ -20,6 +19,7 @@ import {
   isUserTurnCandidate,
   type UserTurnAcceptFrame,
 } from "@legion/pi-shared/accept-user-turn"
+import { rememberBounded } from "@legion/pi-shared/bounded-set"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
   type AcceptedUserTurn,
@@ -35,8 +35,6 @@ import {
 } from "../hooks/mod-protocol"
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
-import { rememberBounded } from "./bounded-set"
-import { claudeMidTurnMessage } from "./claude-rows"
 import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
@@ -187,7 +185,6 @@ export function answerBtw(
 }
 
 interface AwaitedRow {
-  readonly body: string
   readonly messageId: string
   readonly end: PromiseWithResolvers<PersonWriteEnd>
 }
@@ -321,15 +318,6 @@ function notKept(error: unknown): string {
   return `could not keep a Dispatch message that waits for the running turn; if the session ends before it reads the message, it comes again as a card — ${messageFor(error)}`
 }
 
-function rowText(content: readonly ModContentBlock[]): string {
-  const pieces: string[] = []
-  for (const block of content) {
-    const text = block["text"]
-    if (block.type === "text" && typeof text === "string") pieces.push(text)
-  }
-  return pieces.join("\n")
-}
-
 export function claudeContentBlocks(content: string | readonly ContentBlock[]): ModContentBlock[] {
   if (typeof content === "string") return [{ type: "text", text: content }]
   return content.map((block) =>
@@ -358,22 +346,22 @@ export function createModUserTurnRouter<Effort>(
   const inPane = options.inbox !== undefined
   const waitingMs = options.commandWaitingMs ?? COMMAND_WAITING_MS
   const shownPictures = new Set<string>()
-  const awaited: AwaitedRow[] = []
   const answered = new Set<string>()
   const lost = lostAnswers((notice, sessionId) => options.tell?.(notice, sessionId))
+  const awaited: AwaitedRow[] = []
 
-  const expectRow = (body: string, messageId: string): AwaitedRow => {
-    const row = { body, messageId, end: Promise.withResolvers<PersonWriteEnd>() }
+  const expectRow = (messageId: string): AwaitedRow => {
+    const row = { messageId, end: Promise.withResolvers<PersonWriteEnd>() }
     awaited.push(row)
     while (awaited.length > AWAITED_ROWS_MAX) awaited.shift()?.end.resolve("taken")
     return row
   }
 
-  const endRow = (index: number, end: PersonWriteEnd): AwaitedRow | undefined => {
-    if (index < 0) return undefined
+  const endRow = (messageId: string, end: PersonWriteEnd): void => {
+    const index = awaited.findIndex((row) => row.messageId === messageId)
+    if (index < 0) return
     const [row] = awaited.splice(index, 1)
     row?.end.resolve(end)
-    return row
   }
 
   const forgetRow = (row: AwaitedRow): void => {
@@ -474,14 +462,14 @@ export function createModUserTurnRouter<Effort>(
     const write = async (): Promise<PersonWriteOutcome> => {
       startHandoff()
       const blocks = claudeContentBlocks(pictures.content)
-      const expected = expectRow(turn.body, turn.messageId)
-      let waits = false
+      let settlement: Promise<PersonWriteEnd> | undefined
       if (!inPane) {
+        const expected = expectRow(turn.messageId)
         let row: string | undefined
         try {
           row = await mod.deliver({
             waits: () => {
-              waits = true
+              settlement = expected.end.promise
               if (!awaited.includes(expected)) return
               const key = handledAttemptKey(delivery.id, delivery.attempt)
               void writes.track(
@@ -522,6 +510,7 @@ export function createModUserTurnRouter<Effort>(
           }
           return "refused"
         }
+        if (settlement === undefined) forgetRow(expected)
         if (row !== undefined) record(row, turn.messageId)
       } else {
         const outcome = await options.inbox({
@@ -530,14 +519,11 @@ export function createModUserTurnRouter<Effort>(
           messageId: turn.messageId,
           ...(blocks.length > 1 ? { blocks } : {}),
         })
-        if (outcome !== "taken") {
-          forgetRow(expected)
-          return outcome
-        }
+        if (outcome !== "taken") return outcome
         void writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId })
       }
       for (const address of pictures.shown) shownPictures.add(address)
-      return waits ? { settlement: expected.end.promise } : "taken"
+      return settlement === undefined ? "taken" : { settlement }
     }
     return guardWrite === undefined ? write() : guardWrite(write)
   }
@@ -699,28 +685,17 @@ export function createModUserTurnRouter<Effort>(
     },
     idle: writes.idle,
     observe(event) {
-      const awaitedAt = (id: string): number =>
-        awaited.findIndex(({ messageId }) => messageId === id)
       if (event.kind === "turn-complete") {
         for (const id of event.stop?.withdrawn ?? []) {
-          endRow(awaitedAt(id), "withdrawn")
+          endRow(id, "withdrawn")
           endWait(id)
         }
       }
       if (event.kind !== "append") return
       if (event.dispatchMessageId !== undefined) {
         record(event.uuid, event.dispatchMessageId)
-        endRow(awaitedAt(event.dispatchMessageId), "taken")
-        return
+        endRow(event.dispatchMessageId, "taken")
       }
-      if (awaited.length === 0 || (!inPane && event.origin.kind === "composer")) return
-      const { message } = event
-      if (message.type !== "user" && message.role !== "user") return
-      const text = rowText(message.content)
-      const said = comparableLines(claudeMidTurnMessage(text) ?? text).join("\n")
-      const index = awaited.findIndex((row) => comparableLines(row.body).join("\n") === said)
-      const row = endRow(index, "taken")
-      if (row !== undefined) record(event.uuid, row.messageId)
     },
   }
 }

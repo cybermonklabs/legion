@@ -1,4 +1,5 @@
 import type { AgentStreamResponder } from "./agent-stream";
+import type { AgentStreamStateFrameName } from "./agent-stream-tools";
 import type {
   DeliveryMeasuresResponse,
   DeliveryPipelineResponse,
@@ -63,6 +64,7 @@ export interface EventsLiveView {
 export interface AgentLiveView {
   readonly kind: "agent";
   readonly session_id: string;
+  readonly frames?: readonly AgentStreamStateFrameName[];
 }
 export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView;
 

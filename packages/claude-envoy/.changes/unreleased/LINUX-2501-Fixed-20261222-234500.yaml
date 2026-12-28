@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  A Claude Code task notification that a viewer's restore of the transcript draws before the
+  session's own records have read the row that links the subagent it is about now goes out again
+  naming that subagent once they read it, where it stayed unnamed for that viewer and every later
+  replay. A `SendMessage` read before the session's records gave the end of the background
+  subagent's run before takes its next run once they give that end, where that end is dated
+  before the message, as it does when read after it: the subagent's card and page show that run's
+  rows and the call's result goes out in progress, then completed. A background subagent the live
+  view let go of past its cap before it found the session's transcript keeps the page of its own
+  rows, where that page opened nothing.
+time: 2026-12-22T23:45:00Z
+custom:
+  Issue: LINUX-2501

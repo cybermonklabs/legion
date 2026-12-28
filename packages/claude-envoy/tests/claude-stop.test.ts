@@ -379,12 +379,12 @@ test("the person's messages waiting in claude-envoy's own queue when the stop ca
     expect(await first).toBe("withdrawn")
     expect(rig.replies).toEqual([])
 
-    for (const [index, id] of [
-      [2, "event-5"],
-      [3, "event-6"],
+    for (const [index, sequence] of [
+      [2, 5],
+      [3, 6],
     ] as const) {
-      const request = await waitSettled(`${id}'s delivery at the bridge`, rig.next(index))
-      expect(request.line.id).toBe(id)
+      const request = await waitSettled(`delivery ${sequence} at the bridge`, rig.next(index))
+      expect(request.line.content).toContain(`envelope text ${sequence}`)
       expect(request.line.message).toBeUndefined()
       request.answer({ ok: true })
     }
@@ -688,6 +688,7 @@ function terminalStop(
     readonly sessionId?: () => string
     readonly signal?: AbortSignal
     readonly cancel?: (token: string) => Promise<ModWithdrawal | undefined>
+    readonly readState?: () => Promise<void>
   } = {},
 ) {
   const watchers = new Set<(event: ModStopEvent) => void>()
@@ -701,7 +702,10 @@ function terminalStop(
   let state = { interactive: input.interactive ?? true, idle: false, turnId: TURN, unread: [] }
   const mod: ModStopSession = {
     connected: () => input.connected ?? true,
-    stopState: async () => state,
+    stopState: async () => {
+      await input.readState?.()
+      return state
+    },
     armStop: async (args) => {
       arms.push(args)
       if (args.turnId !== state.turnId) return false
@@ -866,6 +870,22 @@ test("a tmux stop joins another press, sends one Esc, and waits for the exact ab
   terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [messageId(10)] } })
   expect(await stop).toEqual({ outcome: "stopped", withdrawn: [messageId(10)] })
   expect(terminal.logs[0]).toContain('"path":"tmux"')
+})
+
+// If this test fails because it is brittle, delete it.
+test("a tmux stop arms the mod without waiting for an answer about the state it already watches", async () => {
+  const reading = Promise.withResolvers<void>()
+  const terminal = terminalStop({ readState: () => reading.promise })
+  const stop = terminal.stop.stopTurn(TURN)
+  try {
+    const { token } = await waitSettled("the mod arming before the state read answers", terminal.armed)
+    await waitSettled("the Stop pressing Escape", terminal.keyed)
+    expect(terminal.keys).toEqual(["Escape"])
+    terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [] } })
+    expect(await stop).toEqual({ outcome: "stopped", withdrawn: [] })
+  } finally {
+    reading.resolve()
+  }
 })
 
 // If this test fails because it is brittle, delete it.

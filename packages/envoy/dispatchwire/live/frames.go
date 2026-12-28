@@ -50,7 +50,8 @@ type DeliveryLiveRevChanges struct {
 // events view, by its kind alone; or an agent view, which names the session it watches.
 type LiveView struct {
 	DeliveryLiveView
-	SessionID *string `json:"session_id,omitempty"`
+	SessionID *string         `json:"session_id,omitempty"`
+	Frames    json.RawMessage `json:"frames,omitempty"`
 }
 
 // LiveSubscribe starts the subscription Sub names, following View, in place of any the socket

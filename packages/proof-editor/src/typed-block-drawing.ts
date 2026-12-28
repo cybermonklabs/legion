@@ -1,9 +1,12 @@
+import type { BlockSchema } from "@legion/contracts";
 import {
   MarkType,
   NodeType,
   type Node as ProseMirrorNode,
   type Schema,
 } from "@milkdown/prose/model";
+
+import { standsIn } from "./typed-block-content.js";
 
 export type MdastNode = {
   type: string;
@@ -22,6 +25,7 @@ type TypedBlockDecision = {
   schema: Schema;
   source: string;
   accepts(node: MdastNode): boolean;
+  placement: BlockSchema | undefined;
 };
 
 type ParseRule = { parseMarkdown?: { match(node: MdastNode): boolean } };
@@ -44,12 +48,9 @@ function defaultAttrs(type: NodeType): Record<string, unknown> {
 }
 
 function placeholders(schema: Schema, children: MdastNode[]): ProseMirrorNode[] | undefined {
-  const targets = [...Object.values(schema.nodes), ...Object.values(schema.marks)];
   const nodes: ProseMirrorNode[] = [];
   for (const child of children) {
-    const target = targets.find((candidate) =>
-      (candidate.spec as ParseRule).parseMarkdown?.match(child)
-    );
+    const target = parseTarget(schema, child);
     if (target instanceof MarkType) {
       const inner = placeholders(schema, child.children ?? []);
       if (inner === undefined) return undefined;
@@ -60,6 +61,12 @@ function placeholders(schema: Schema, children: MdastNode[]): ProseMirrorNode[] 
     nodes.push(target.create(defaultAttrs(target)));
   }
   return nodes;
+}
+
+function parseTarget(schema: Schema, node: MdastNode): NodeType | MarkType | undefined {
+  return [...Object.values(schema.nodes), ...Object.values(schema.marks)].find((candidate) =>
+    (candidate.spec as ParseRule).parseMarkdown?.match(node)
+  );
 }
 
 function fitsContentRule(schema: Schema, name: string, children: MdastNode[]): boolean {
@@ -135,29 +142,55 @@ function drawDirective(node: MdastNode, children: MdastNode[], source: string): 
 }
 
 function decideDirective(node: MdastNode, decision: TypedBlockDecision): MdastNode[] {
-  const children = decideTypedBlocks(node.children ?? [], decision);
+  const children = decideTypedBlocks(node.children ?? [], decision, node.name);
   if (decision.accepts(node) && fitsContentRule(decision.schema, node.name ?? "", children)) {
     return [{ ...node, children }];
   }
   return drawDirective(node, children, decision.source);
 }
 
-function decideTypedBlocks(nodes: MdastNode[], decision: TypedBlockDecision): MdastNode[] {
+function decideTypedBlocks(
+  nodes: MdastNode[],
+  decision: TypedBlockDecision,
+  holder: string | undefined
+): MdastNode[] {
   return nodes.flatMap((node) => {
-    if (node.type === "containerDirective") return decideDirective(node, decision);
+    if (node.type === "containerDirective") {
+      return placedIn(decideDirective(node, decision), holder, decision);
+    }
     if (node.children === undefined) return [node];
-    return [{ ...node, children: decideTypedBlocks(node.children, decision) }];
+    const through = parseTarget(decision.schema, node) instanceof MarkType ? holder : undefined;
+    return [{ ...node, children: decideTypedBlocks(node.children, decision, through) }];
   });
 }
 
-export function remarkDecideTypedBlocks(schema: Schema, accepts: (node: MdastNode) => boolean) {
+function placedIn(
+  nodes: MdastNode[],
+  holder: string | undefined,
+  decision: TypedBlockDecision
+): MdastNode[] {
+  const { placement } = decision;
+  if (placement === undefined) return nodes;
+  return nodes.flatMap((node) => {
+    if (node.type !== "containerDirective" || standsIn(placement, node.name ?? "", holder)) {
+      return [node];
+    }
+    return placedIn(drawDirective(node, node.children ?? [], decision.source), holder, decision);
+  });
+}
+
+export function remarkDecideTypedBlocks(
+  schema: Schema,
+  accepts: (node: MdastNode) => boolean,
+  { placement }: { readonly placement?: BlockSchema } = {}
+) {
   return (tree: MdastNode, file: { toString(): string }): void => {
     if (tree.children !== undefined) {
-      tree.children = decideTypedBlocks(tree.children, {
-        schema,
-        source: markdownSource(file),
-        accepts,
-      });
+      tree.children = decideTypedBlocks(
+        tree.children,
+        { accepts, placement, schema, source: markdownSource(file) },
+        undefined
+      );
     }
   };
 }

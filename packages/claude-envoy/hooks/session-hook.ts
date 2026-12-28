@@ -48,6 +48,7 @@ import {
 import { z } from "zod"
 import { version as packageVersion } from "../package.json" with { type: "json" }
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
+import { codexInboxDirectory, startContext } from "../src/codex/codex-inbox"
 import { procStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { recordChosenTitle } from "../src/session-state"
 import { shorterInterval } from "../src/shorter-interval"
@@ -86,9 +87,11 @@ const OpenAsksInput = z.object({
   session_title: z.string().optional(),
 })
 const DispatchFirstInput = z.object({
+  session_id: z.string().optional(),
   hook_event_name: z.enum(["SessionStart", "SubagentStart"]),
   session_id: z.string().optional(),
   cwd: z.string().optional(),
+  transcript_path: z.string().nullable().optional(),
 })
 const AnswersInput = DispatchFirstInput.extend({ session_id: z.string().min(1) })
 
@@ -266,16 +269,34 @@ async function dispatchFirst(raw: unknown): Promise<void> {
   if (pluginRoot === undefined) {
     throw new Error("CLAUDE_PLUGIN_ROOT is unset; Claude Code sets it for every plugin hook")
   }
+  const context = readDispatchFirstContext(dispatchFirstSkillFile(join(pluginRoot, "skills")))
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
         hookEventName: input.hook_event_name,
-        additionalContext: readDispatchFirstContext(
-          dispatchFirstSkillFile(join(pluginRoot, "skills")),
+        additionalContext: await hostContext(
+          input.session_id,
+          input.transcript_path ?? undefined,
+          context,
         ),
       },
     }),
   )
+}
+
+async function hostContext(
+  sessionId: string | undefined,
+  rollout: string | undefined,
+  text: string,
+): Promise<string> {
+  const pluginData = pluginDataDirectory(process.env, "codex")
+  if (HOST !== "codex" || pluginData === undefined || sessionId === undefined) return text
+  try {
+    return await startContext(codexInboxDirectory(pluginData, sessionId), text, rollout)
+  } catch (error) {
+    warnOnStderr(`this session's start context was not recorded — ${messageFor(error)}`)
+    return text
+  }
 }
 
 function warnOnStderr(text: string): void {
@@ -511,7 +532,11 @@ async function answers(text: string): Promise<never> {
         JSON.stringify({
           hookSpecificOutput: {
             hookEventName: input.hook_event_name,
-            additionalContext: message,
+            additionalContext: await hostContext(
+              input.session_id,
+              input.transcript_path ?? undefined,
+              message,
+            ),
           },
         }),
       )

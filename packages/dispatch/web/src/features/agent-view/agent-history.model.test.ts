@@ -8,19 +8,13 @@ import {
 
 import * as reducer from "./agent-history";
 import { applyFrame, EMPTY_CONVERSATION } from "./conversation";
+import * as pages from "./history-pages";
 
-const {
-  acceptHistoryPage,
-  acceptHistoryReplay,
-  anchorPendingGap,
-  beginHistoryPage,
-  EMPTY_HISTORY,
-  finishHistoryProbe,
-  pauseHistory,
-  rejectHistoryPage,
-} = reducer;
+const { acceptHistoryReplay, anchorPendingGap, EMPTY_HISTORY, finishHistoryProbe, pauseHistory } =
+  reducer;
+const { acceptHistoryPage, beginHistoryPage, rejectHistoryPage } = pages;
 
-type HistoryPageRead = reducer.HistoryPageRead;
+type HistoryPageRead = pages.HistoryPageRead;
 type HistoryPress = reducer.HistoryPress;
 type Transcript = Parameters<typeof acceptHistoryReplay>[0];
 type Turn = Extract<AgentStreamFrame, { kind: "message" }>;
@@ -396,9 +390,9 @@ function controls({
     }
   }
   const top =
-    reducer.historyTopControl === undefined
+    pages.historyTopControl === undefined
       ? legacyTop()
-      : reducer.historyTopControl(history, conversation.messages.length > 0);
+      : pages.historyTopControl(history, conversation.messages.length > 0);
   const gaps = history.gaps.map((gap) => ({
     id: gap.newer.id,
     ...(gap.kind !== "gap"
@@ -414,14 +408,14 @@ function controls({
 }
 
 const topReadDue = (history: Transcript["history"]): HistoryPageRead | undefined =>
-  reducer.dueTopRead?.(history);
+  pages.dueTopRead?.(history);
 
 function replayNeeded(
   begun: Transcript["history"],
   read: HistoryPageRead,
   earlier: string | undefined
 ): boolean {
-  const { pageNeedsReplay } = reducer;
+  const { pageNeedsReplay } = pages;
   if (pageNeedsReplay === undefined) return false;
   if (pageNeedsReplay.length >= 3) return pageNeedsReplay(begun, read, earlier);
   const reviewed = pageNeedsReplay as unknown as (

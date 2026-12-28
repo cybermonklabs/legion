@@ -96,11 +96,11 @@ type agentStreamReplay struct {
 }
 
 func (s *server) replayAgentStream(
-	ctx context.Context, source agentstream.Source, sessionID string,
+	ctx context.Context, source agentstream.Source, sessionID string, stateFrames []string,
 ) agentStreamReplay {
 	replayCtx, cancel := s.clock().WithTimeout(ctx, agentStreamReplayTimeout)
 	defer cancel()
-	replay, err := source.Replay(replayCtx, sessionID)
+	replay, err := source.Replay(replayCtx, sessionID, stateFrames)
 	switch {
 	case errors.Is(err, agentstream.ErrNoResponder):
 		return agentStreamReplay{state: replayNoResponder}

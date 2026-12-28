@@ -225,9 +225,11 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       session === host.sessionId()
     const send = async (): Promise<ClaudeStopOutcome> => {
       if (!mod.connected()) throw new Error("this session has no reachable Claude Code mod")
-      const state = await mod.stopState(remaining())
-      if (!state.interactive) throw new Error("the Claude Code session is not interactive")
-      if (state.turnId !== turn || ended) return { outcome: "nothing" }
+      // The arm is the fence: the mod refuses a token for a turn it is not running, so the state
+      // this session already watches decides whether to try, and no call waits for the mod's poll
+      // before the arm does.
+      if (!interactive) throw new Error("the Claude Code session is not interactive")
+      if (current?.running !== true || current.turn !== turn || ended) return { outcome: "nothing" }
       const waiting = (await marked.ids?.()) ?? []
       const sent = await pane.key(
         "Escape",

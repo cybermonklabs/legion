@@ -79,20 +79,19 @@ function isAcceptedDispatchMessage(
   )
 }
 
-async function postToolUse(text: string): Promise<void> {
+async function deliverHookContext(text: string): Promise<void> {
   const input: unknown = JSON.parse(text)
   if (typeof input !== "object" || input === null || !("session_id" in input)) return
   const sessionId = input.session_id
+  const prompt = "hook_event_name" in input && input.hook_event_name === "UserPromptSubmit"
   const pluginData = pluginDataDirectory(process.env, "codex")
   if (typeof sessionId !== "string" || sessionId === "" || !pluginData) return
   if ("agent_id" in input && typeof input.agent_id === "string" && input.agent_id !== "") return
-  if (
-    !("transcript_path" in input) ||
-    rolloutThreadId(input.transcript_path) !== sessionId.toLowerCase()
-  )
-    return
+  if (!("transcript_path" in input) || typeof input.transcript_path !== "string") return
+  const rollout = input.transcript_path
+  if (rolloutThreadId(rollout) !== sessionId.toLowerCase()) return
   const turnId = "turn_id" in input && typeof input.turn_id === "string" ? input.turn_id : undefined
-  const parent = await managedParent(sessionId)
+  const parent = prompt ? undefined : await managedParent(sessionId)
   const inbox = codexInboxDirectory(pluginData, sessionId)
   const reservation = crypto.randomUUID()
   const taken = await takeInbox(
@@ -100,7 +99,7 @@ async function postToolUse(text: string): Promise<void> {
     "hook",
     HOOK_CONTEXT_MAX_BYTES,
     parent === undefined
-      ? undefined
+      ? prompt
       : async (name, item) => {
           if (!isAcceptedDispatchMessage(item, sessionId)) return
           if (!turnId) return false
@@ -112,6 +111,7 @@ async function postToolUse(text: string): Promise<void> {
           if (!reserved) return false
           return () => releaseCodexHookTake(parent, inbox, name, reservation)
         },
+    rollout,
   )
   if (taken.length === 0) return
   const requeue = async (): Promise<void> => {
@@ -132,7 +132,7 @@ async function postToolUse(text: string): Promise<void> {
   const context = JSON.stringify({
     hookSpecificOutput: {
       additionalContext,
-      hookEventName: "PostToolUse",
+      hookEventName: prompt ? "UserPromptSubmit" : "PostToolUse",
     },
   })
   let updateMark: string | undefined
@@ -185,7 +185,7 @@ async function postToolUse(text: string): Promise<void> {
 }
 
 try {
-  await postToolUse(await Bun.stdin.text())
+  await deliverHookContext(await Bun.stdin.text())
 } catch (error) {
   process.stderr.write(
     `envoy: codex-tool-hook: ${error instanceof Error ? error.message : String(error)}\n`,

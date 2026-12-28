@@ -1,4 +1,3 @@
-import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { messageFor } from "@legion/envoy-client/errors"
 import { recordTakenMessage } from "../taken-messages"
@@ -6,11 +5,16 @@ import {
   type CodexCommand,
   type CodexQueueAdmission,
   type CodexRelayBinding,
-  fitArgument,
   queueCodexRelayDelivery,
   queueMessage,
 } from "./codex-cli"
-import { type CodexInboxItem, codexInboxDirectory, recordQueued } from "./codex-inbox"
+import {
+  type CodexInboxItem,
+  codexInboxDirectory,
+  recordLegacyQueued,
+  recordQueued,
+} from "./codex-inbox"
+import { codexSpillDirectory, fitArgument } from "./codex-spill"
 import type { CodexTranscriptEvent } from "./codex-transcript"
 
 export interface CodexTakes {
@@ -32,36 +36,45 @@ export interface CodexTakes {
 export function codexTakes(stateDirectory: string, warn: (text: string) => void): CodexTakes {
   return {
     async queue(command, thread, item, transcriptPath, relay) {
-      const argument = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
-      recordQueued(
-        codexInboxDirectory(stateDirectory, thread),
-        argument,
-        item,
-        undefined,
-        relay?.admission?.clientId,
-      )
+      const argument = fitArgument(item.content, codexSpillDirectory(stateDirectory))
+      const inbox = codexInboxDirectory(stateDirectory, thread)
+      const remote = command.env["LEGION_CODEX_QUEUE_REMOTE"]
       if (item.take !== undefined && transcriptPath === null) {
         warn("the Codex queue has no transcript path; no take can be recorded")
       }
-      try {
-        if (relay === undefined) await queueMessage(command, thread, argument)
-        else {
-          const remote = command.env["LEGION_CODEX_QUEUE_REMOTE"]
-          if (remote === undefined) throw new Error("The Codex relay has no private queue")
-          await queueCodexRelayDelivery(
-            remote,
-            command.codexHome,
-            thread,
-            argument,
-            relay.deliveryKey,
-            relay.signal,
-            relay.prepared,
-            relay.admission,
-          )
+      if (relay === undefined && remote !== undefined) {
+        recordLegacyQueued(inbox, argument, item)
+        try {
+          await queueMessage(command, thread, argument)
+        } finally {
+          await pastMillisecond(Date.now())
         }
-      } finally {
-        await pastMillisecond(Date.now())
+        return
       }
+      const clientId = relay?.admission?.clientId ?? Bun.randomUUIDv7()
+      recordQueued(
+        inbox,
+        clientId,
+        argument,
+        item,
+        relay?.admission === undefined ? "transcript" : "managed",
+      )
+      if (relay === undefined) {
+        await queueMessage(command, thread, argument, clientId)
+        return
+      }
+      if (remote === undefined) throw new Error("The Codex relay has no private queue")
+      await queueCodexRelayDelivery(
+        remote,
+        command.codexHome,
+        thread,
+        argument,
+        relay.deliveryKey,
+        relay.signal,
+        relay.prepared,
+        relay.admission,
+        clientId,
+      )
     },
     observe(event) {
       if ((event.kind !== "user" && event.kind !== "event") || event.take === undefined) return

@@ -109,6 +109,7 @@ import {
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
+import { rememberBounded } from "@legion/pi-shared/bounded-set"
 import {
   handledAttemptKey,
   isTargetedPost,
@@ -131,7 +132,6 @@ import { name as packageName, version as packageVersion } from "../package.json"
   type: "json",
 }
 import { type AgentStreamRunner, startAgentStream } from "./agent-stream-runner"
-import { rememberBounded } from "./bounded-set"
 import {
   admittingMoves,
   channelReopener,
@@ -158,6 +158,7 @@ import {
 } from "./claude-session"
 import { claudeTimelineRow } from "./claude-transcript-events"
 import { bridgeSupportsStop, type ClaudeStopHost, createClaudeStop } from "./claude-stop"
+import { processStartedAt } from "./codex/codex-process-reads"
 import { inboundOffChannelSession, serveEnvoyOff } from "./envoy-off"
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "./inbound-outage-lines"
 import { channelConnectionName, installedPluginVersion } from "./installed-build"
@@ -3860,7 +3861,8 @@ export async function runEnvoyChannelServer(): Promise<void> {
   const claudeRuntimeId = claudeSessionId({
     CLAUDE_CODE_SESSION_ID: process.env["CLAUDE_CODE_SESSION_ID"],
   })
-  const paneCards = inbox === undefined ? undefined : trackPaneCards(inbox, claudeRuntimeId)
+  const claudeStarted = processStartedAt(process.ppid)
+  const paneCards = inbox === undefined ? undefined : trackPaneCards(inbox)
 
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
@@ -3900,10 +3902,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
             inbox === undefined
               ? undefined
               : async (text, carried) => {
-                  await inbox.notification({
-                    content: text,
-                    ...(carried === undefined ? {} : { carried }),
-                  })
+                  await inbox.reminder(text, carried)
                 },
           publish: client.publish,
           env: process.env,
@@ -3993,8 +3992,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     stopNatsKeeper()
     phaseHook?.stop()
     void modLink?.close().catch(() => undefined)
-    if (agentStream === undefined) paneCards?.move(undefined)
-    else agentStream.stop()
+    agentStream?.stop()
     if (session === undefined) {
       stopped.resolve()
       return
@@ -4062,6 +4060,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
 
   let connection: ChannelConnection | undefined
   try {
+    inbox?.watchInputs(booting.signal)
     const { inbound } = envoy
     if ("off" in inbound) {
       if (pane !== undefined) {
@@ -4165,8 +4164,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
             ? {}
             : { reportOutagesTo: dialled.reportOutagesTo }),
           adopted: (previous, next) => {
-            if (agentStream === undefined) paneCards?.move(next)
-            else agentStream.sessionAdopted(previous, next)
+            agentStream?.sessionAdopted(previous, next)
           },
           reopen,
           startSignal: booting.signal,
@@ -4196,12 +4194,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
           transcript: {
             configDir: receiptConfigDir,
             sessionId: claudeRuntimeId,
+            ...(claudeStarted === undefined ? {} : { processStarted: claudeStarted }),
           },
-          observe: (event, paneCard) => {
+          observe: (event) => {
             claude.observe(event)
-            if (!paneCard || (event.kind === "append" && event.dispatchMessageId !== undefined)) {
-              live.observe(event)
-            }
+            live.observe(event)
           },
           appendedRow: (row) => claude.appendedRow(row),
           runsCommandRow: (row) => claude.runsCommandRow(row),

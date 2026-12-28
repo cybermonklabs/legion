@@ -1,0 +1,25 @@
+{
+  "old-clients-step2-no-failed-reply-notice": {
+    "patch": "old-clients-step2-no-failed-reply-notice.patch",
+    "verdict": "invalid proof",
+    "exit": 2,
+    "cases": {
+      "Oh My Pi continuation / failed-reply notice": [
+        "live: 0 matching rendered rows, expected one",
+        "reload replay: 0 matching rendered rows, expected one"
+      ],
+      "Oh My Pi continuation / settled conversation": [
+        "the live observation did not settle while failed-reply notice failed",
+        "the reload observation did not settle while failed-reply notice failed"
+      ],
+      "Oh My Pi, Load earlier turns / failed-reply notice": [
+        "opening replay and its pages: 0 matching rendered rows, expected one",
+        "reload replay and its pages: 0 matching rendered rows, expected one"
+      ],
+      "Oh My Pi, Load earlier turns / settled conversation": [
+        "the live observation did not settle while failed-reply notice failed",
+        "the reload observation did not settle while failed-reply notice failed"
+      ]
+    }
+  }
+}

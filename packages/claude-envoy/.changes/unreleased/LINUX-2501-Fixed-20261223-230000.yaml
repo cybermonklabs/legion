@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A Claude Code `TaskList` or `TaskGet` result, which reads the to-do list and changes nothing, now
+  draws the list as it stood when the call read it, from the session's own task records, with no
+  change, live and after a reload: before its row is read, the list as the records hold it then.
+  It drew the call's status where an update's change words go, which read as a change. A task
+  update Claude Code refused (`success: false`) draws, once its row is read, the list as it stood
+  with no change, where it drew the call's status.
+time: 2026-12-23T23:00:00Z
+custom:
+    Issue: LINUX-2501

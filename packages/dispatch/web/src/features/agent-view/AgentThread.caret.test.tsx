@@ -66,10 +66,16 @@ function ThreadHarness({
         held={false}
         initialPlace={null}
         modes={["steer"]}
+        messages={[]}
         notice={notice}
+        onOpenSubagents={() => {}}
         onPickMode={() => {}}
         onPlace={() => {}}
+        openedSubagents={[]}
         ownSendCount={0}
+        pills={false}
+        sessionName="session-1"
+        wide={false}
         placeholder="Message the session…"
         replayCount={0}
         resetKey="session-1"

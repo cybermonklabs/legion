@@ -33,6 +33,11 @@ import {
   type TranscriptRow,
   text,
 } from "./live-conversation-runtime";
+import { paneEarlierTurns, terminalEarlierTurns } from "./live-conversation-scenarios";
+
+export function withoutReceipts(reports: Report[]): Report[] {
+  return reports.map(({ nativeAttachment: _receipt, ...report }) => report);
+}
 
 export type NativeAttachmentInventoryEntry = {
   kind: string;
@@ -222,6 +227,11 @@ export async function nativeAttachmentScenarios(
     row.sessionId === runtime.id && row.isSidechain !== true && row.agentId === undefined;
   await idle(runtime, signal);
   await view.open(runtime.id);
+  const startupCases = [
+    snapshot,
+    ...(profile === "plan" ? [planStartup] : normalStartup),
+    assistantControl(nativeStartupReply),
+  ];
   const cases = await checkPhase({
     baseline,
     journal,
@@ -229,17 +239,14 @@ export async function nativeAttachmentScenarios(
     scope: (rows) => rows.filter(inSession),
     phase: `Claude Code native startup (${profile})`,
     mode: "replay",
-    cases: [
-      snapshot,
-      ...(profile === "plan" ? [planStartup] : normalStartup),
-      assistantControl(nativeStartupReply),
-    ],
+    cases: startupCases,
   });
 
   const phase = `Claude Code native attachments (${profile})`;
   const floor = (await journal.read()).length;
   view.clearCapture();
   const turns = profile === "plan" ? planNativeTurns : normalNativeTurns;
+  const failed = new Map<string, string>();
   for (const turn of turns) {
     try {
       await idle(runtime, signal);
@@ -247,6 +254,7 @@ export async function nativeAttachmentScenarios(
     } catch (error) {
       signal.throwIfAborted();
       const failure = error instanceof Error ? error.message.split("\n", 1)[0] : "runtime stopped";
+      failed.set(turn, failure || "runtime stopped");
       cases.push({
         phase,
         kind: "native fixture input",
@@ -258,15 +266,17 @@ export async function nativeAttachmentScenarios(
     }
   }
   const events = profile === "plan" ? [todo] : normalAttachments;
+  const attachmentCases = [...turns.map((turn) => assistantControl(nativeReply(turn))), ...events];
+  const inPhase = (row: TranscriptRow) => row.line > floor && inSession(row);
   cases.push(
     ...(await checkPhase({
       baseline,
       journal,
       view,
-      scope: (rows) => rows.filter((row) => row.line > floor && inSession(row)),
+      scope: (rows) => rows.filter(inPhase),
       phase,
       mode: "frame",
-      cases: [...turns.map((turn) => assistantControl(nativeReply(turn))), ...events],
+      cases: attachmentCases,
     }))
   );
   const exactIds = cases.flatMap((check) => check.nativeAttachment?.wireId ?? []);
@@ -279,7 +289,30 @@ export async function nativeAttachmentScenarios(
       failures: ["Attachment cases did not select distinct append UUIDs"],
     });
   }
-
+  const ceiling = (await journal.read()).length;
+  cases.push(
+    ...withoutReceipts(
+      await paneEarlierTurns({
+        view,
+        runtime,
+        journal,
+        phase: `Claude Code native (${profile})`,
+        phases: [
+          {
+            cases: startupCases,
+            failed: new Map(),
+            scope: (rows) => rows.filter((row) => row.line <= floor && inSession(row)),
+          },
+          {
+            cases: attachmentCases,
+            failed,
+            scope: (rows) => rows.filter((row) => row.line <= ceiling && inPhase(row)),
+          },
+        ],
+        baseline,
+      })
+    )
+  );
   return { cases, nativeInventory: await inventory(journal, runtime.id) };
 }
 
@@ -318,29 +351,51 @@ export async function nativeResourceScenario(
   try {
     await view.open(terminal.id);
     await terminal.submit(nativeResourcePrompt);
+    const scope = (rows: TranscriptRow[]) =>
+      rows.filter((row) => row.sessionId === terminal.id && row.isSidechain !== true);
+    const phase = "Claude Code native terminal resource";
+    const resourceCases = [
+      nativeAttachment("type a native resource reference in the terminal", {
+        kind: "mcp_resource",
+        role: "system",
+        first: nativeResourceMarker,
+      }),
+      nativeAttachment("admit the locally configured terminal memory index", {
+        kind: "instructions",
+        role: "user",
+        first: nativeInstructionsMarker,
+        withholdsMetadata: true,
+      }),
+      assistantControl(nativeResourceReply),
+    ];
     const cases = await checkPhase({
       baseline,
       journal: terminal.journal,
       view,
-      scope: (rows) =>
-        rows.filter((row) => row.sessionId === terminal.id && row.isSidechain !== true),
-      phase: "Claude Code native terminal resource",
+      scope,
+      phase,
       mode: "frame",
-      cases: [
-        nativeAttachment("type a native resource reference in the terminal", {
-          kind: "mcp_resource",
-          role: "system",
-          first: nativeResourceMarker,
-        }),
-        nativeAttachment("admit the locally configured terminal memory index", {
-          kind: "instructions",
-          role: "user",
-          first: nativeInstructionsMarker,
-          withholdsMetadata: true,
-        }),
-        assistantControl(nativeResourceReply),
-      ],
+      cases: resourceCases,
     });
+    const ceiling = (await terminal.journal.read()).length;
+    cases.push(
+      ...withoutReceipts(
+        await terminalEarlierTurns({
+          view,
+          terminal,
+          scope,
+          phase,
+          phases: [
+            {
+              cases: resourceCases,
+              failed: new Map(),
+              scope: (rows) => scope(rows).filter((row) => row.line <= ceiling),
+            },
+          ],
+          baseline,
+        })
+      )
+    );
     return { cases, nativeInventory: await inventory(terminal.journal, terminal.id) };
   } finally {
     await terminal.stop();

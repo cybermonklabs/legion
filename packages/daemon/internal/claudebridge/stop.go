@@ -181,30 +181,16 @@ func (b *bridge) withdrawForStop(aborted bool) []string {
 	return ids
 }
 
-func (b *bridge) addWatch(w *turnWatch) {
-	if b.watches == nil {
-		b.watches = make(map[*turnWatch]struct{})
-	}
-	b.watches[w] = struct{}{}
-	w.updates <- b.turn
+func (b *bridge) openTurnWatch(w *inboxWatch) {
+	w.updates <- turnState{ID: w.id, Running: b.turn != "", Turn: b.turn}
+	b.turnWatches.add(w)
 	b.log.Print("turn watch subscribed")
 }
 
-func (b *bridge) removeWatch(w *turnWatch) {
-	if _, exists := b.watches[w]; exists {
-		delete(b.watches, w)
-		b.log.Printf("turn watch %s closed", w.id)
-	}
-}
-
 func (b *bridge) publishTurn() {
-	for w := range b.watches {
-		select {
-		case w.updates <- b.turn:
-		default:
+	for w := range b.turnWatches {
+		if !b.turnWatches.offer(w, turnState{ID: w.id, Running: b.turn != "", Turn: b.turn}) {
 			b.log.Print("closing a turn watch that stopped reading")
-			delete(b.watches, w)
-			close(w.dropped)
 		}
 	}
 }

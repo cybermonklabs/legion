@@ -268,8 +268,13 @@ test("the row of a message that entered a turn is stamped as this plugin's write
       text: "<system-reminder>\nThe user sent a new message while you were working:\nNot that file.\n</system-reminder>",
     },
   ]
-  expect(writer.claimRow(entered)).toEqual({ wrote: "message", dispatchMessageId: "m1" })
-  expect(writer.claimRow(entered)).toBeUndefined()
+  const origin = { asUser: true, kind: "plugin", name: "claude-envoy" } as const
+  expect(writer.claimRow(entered, origin)).toEqual({
+    wrote: "message",
+    dispatchMessageId: "m1",
+    person: true,
+  })
+  expect(writer.claimRow(entered, origin)).toBeUndefined()
 })
 
 test("a prompt that is dropped while its turn goes on becomes a row of that turn, unless a Stop is on its way", async () => {

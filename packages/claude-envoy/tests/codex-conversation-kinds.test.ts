@@ -1,10 +1,20 @@
 import { beforeAll, describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { dirname, isAbsolute, join, relative, sep } from "node:path"
 import {
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
   type AgentStreamFrame,
+  type AgentStreamHistoryPage,
   type AgentStreamReplay,
   agentStreamControlSubject,
   agentStreamFramesSubject,
@@ -17,19 +27,26 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
+import { createCodexDelivery } from "../src/codex/codex-delivery"
 import {
   type CodexDeliveries,
   type CodexInboxItem,
+  codexInboxDirectory,
+  HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
   inboxDeliveries,
   NO_DELIVERIES,
   putInbox,
+  recordFollowing,
   recordQueued,
+  startContext,
   takeInbox,
 } from "../src/codex/codex-inbox"
+import { codexSpillDirectory, fitArgument, spilledEnding } from "../src/codex/codex-spill"
+import { historyRequest, replayRequest } from "./agent-stream-harness"
 import { FakeNats } from "./channel-session-harness"
 import { producer, startCodexAgentStream, transcriptReader } from "./codex-kinds-host"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const SESSION = "codex-conversation-kinds"
 const FIXTURES = join(import.meta.dir, "fixtures", "codex")
@@ -38,6 +55,9 @@ const ROLLOUT = join(FIXTURES, "rollout-kinds.jsonl")
 const rolloutBytes = readFileSync(ROLLOUT)
 const lines = rolloutBytes.toString("utf8").trimEnd().split("\n")
 const rollout = lines.map((raw) => JSON.parse(raw))
+const CHILD = join(FIXTURES, "rollout-kinds-child.jsonl")
+const CHILD_THREAD = "01a28853-bd72-7e81-abef-00f93d2243c0"
+const childLines = readFileSync(CHILD, "utf8").trimEnd().split("\n")
 
 type RowFrame = Extract<AgentStreamFrame, { kind: "message" | "tool-result" }>
 interface ExpectedRow {
@@ -51,7 +71,28 @@ interface ExpectedRow {
   readonly output?: string
   readonly reasoning?: string
   readonly item?: number
+  readonly eventKind?: "compaction"
+  readonly fields?: Readonly<Record<string, unknown>>
+  readonly result?: Readonly<Record<string, unknown>>
 }
+
+const pinnedAt = (seconds: string): number => Date.parse(`2026-11-13T23:59:${seconds}Z`)
+const recordedOutput = (id: string): string =>
+  rollout.find((line) => line.payload.id === id)?.payload.output
+const PINNED_PROMPT =
+  "Write a to-do list of three items with your plan tool: read a.txt, count its letters, report. Mark each item as you go. Then start one subagent with your subagent tool and ask it to print the date with a shell command; wait for it. Reply DONE."
+const GOAL = "To-do: 1. read a.txt; 2. count its letters; 3. report the result."
+const SUBAGENT_TASK =
+  "Run a shell command to print the current date, then report the command output briefly. Do not edit files."
+const NESTED_COMMAND = "printf 'tool-%s-0.171.0' 42"
+const QUESTION = "How should I report the letter count?"
+const PICTURE = "/work/new-project/dot.png"
+
+const HOOK_SENDERS_NOT_RECORDED =
+  "senders not recorded: a hook, a person, another session, Dispatch or a notice"
+
+const DEVELOPER_SENDERS_NOT_RECORDED =
+  "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
 
 const expected: Record<string, readonly ExpectedRow[]> = {
   "msg_01a1d759-e45d-7e00-b915-a27f84684ee4": [
@@ -60,9 +101,10 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     { id: "msg_01a1d759-e45d-7e00-b915-a27f84684ee4:2", origin: "Codex instructions", item: 2 },
   ],
   "msg_01a1d759-e45d-7e00-b915-a2868e26c863": [{ origin: "Codex environment" }],
-  "msg_01a1d759-e4cc-7ae2-a401-0be28b98a243": [{ origin: "Codex hook" }],
+  "msg_01a1d759-e4cc-7ae2-a401-0be28b98a243": [{ origin: HOOK_SENDERS_NOT_RECORDED }],
+  "session-start": [{ origin: "Codex hook" }],
   "01a1d759-e543-7e92-aa9f-558cabe49b7b": [{ role: "user", text: "2" }],
-  "msg_01a1d759-e548-7ce2-a13e-af962b7523f8": [{ origin: "Codex hook" }],
+  "msg_01a1d759-e548-7ce2-a13e-af962b7523f8": [{ origin: HOOK_SENDERS_NOT_RECORDED }],
   "response_item:msg_18": [{ role: "assistant", text: "ECHO: 2" }],
   "idle-envoy": [
     {
@@ -145,7 +187,9 @@ const expected: Record<string, readonly ExpectedRow[]> = {
       text: "<realtime_delegation>\n  <input>Answer the delegated realtime question about [local path].</input>\n  <transcript_delta>user: What changed in [local path]?</transcript_delta>\n</realtime_delegation>",
     },
   ],
-  "compacted#65": [{ id: "codex-line-65", origin: "Codex compaction", text: "" }],
+  "compacted#65": [
+    { id: "codex-line-65", origin: "Codex compaction", text: "", eventKind: "compaction" },
+  ],
   "inter-agent-fragment": [
     {
       origin: "Codex agent message from /root/explorer",
@@ -176,7 +220,19 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     },
   ],
   "idle-dispatch": [{ role: "user", text: "Idle Dispatch words", dispatch: "dispatch-idle" }],
-  fc_20: [{ role: "assistant", tool: "exec_command", call: "call_20" }],
+  fc_20: [
+    {
+      role: "assistant",
+      tool: "exec_command",
+      call: "call_20",
+      fields: {
+        kind: "execute",
+        title: "echo step",
+        status: "in_progress",
+        view: { kind: "execute", command: "echo step" },
+      },
+    },
+  ],
   "inbox-wrapper": [
     {
       id: "inbox-wrapper:0",
@@ -194,15 +250,49 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     {
       tool: "exec_command",
       call: "call_20",
-      output:
-        "Chunk ID: 26f548\nWall time: 0.0000 seconds\nProcess exited with code 0\nOriginal token count: 2\nOutput:\nstep\n",
+      output: "step\n",
+      result: { status: "completed", view: { kind: "execute", exitCode: 0 } },
     },
   ],
-  custom: [{ role: "assistant", tool: "apply_patch", call: "custom-call" }],
-  "custom-output": [{ tool: "apply_patch", call: "custom-call", output: "No files changed." }],
-  "local-shell": [{ role: "assistant", tool: "local_shell", call: "shell-call" }],
+  custom: [
+    { role: "assistant", tool: "apply_patch", call: "custom-call", fields: { kind: "edit" } },
+  ],
+  "custom-output": [
+    {
+      tool: "apply_patch",
+      call: "custom-call",
+      output: `No files changed.\n${PICTURE_PLACEHOLDER}`,
+      result: {
+        images: [{ bytes: 13, cursor: expect.any(String), mimeType: "image/png" }],
+        status: "completed",
+      },
+    },
+  ],
+  "local-shell": [
+    {
+      role: "assistant",
+      tool: "local_shell",
+      call: "shell-call",
+      fields: {
+        kind: "execute",
+        title: "printf shell",
+        view: { kind: "execute", command: "printf shell", cwd: "/work/new-project" },
+      },
+    },
+  ],
   "shell-output": [{ tool: "local_shell", call: "shell-call", output: "shell" }],
-  "tool-search": [{ role: "assistant", tool: "tool_search", call: "search-call" }],
+  "tool-search": [
+    {
+      role: "assistant",
+      tool: "tool_search",
+      call: "search-call",
+      fields: {
+        kind: "search",
+        title: "find the project tool",
+        view: { kind: "search", query: "find the project tool" },
+      },
+    },
+  ],
   "tool-search-output": [
     {
       tool: "tool_search",
@@ -212,11 +302,21 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     },
   ],
   "web-search": [
-    { role: "assistant", tool: "web_search", call: "web-search" },
+    {
+      role: "assistant",
+      tool: "web_search",
+      call: "web-search",
+      fields: { kind: "fetch", title: "Codex rollout format" },
+    },
     { tool: "web_search", call: "web-search", output: "completed" },
   ],
   "image-generation": [
-    { role: "assistant", tool: "image_generation", call: "image-generation" },
+    {
+      role: "assistant",
+      tool: "image_generation",
+      call: "image-generation",
+      fields: { kind: "other", title: "A tiny blue square" },
+    },
     { tool: "image_generation", call: "image-generation", output: PICTURE_PLACEHOLDER },
   ],
   "reasoning-summary": [{ role: "assistant", reasoning: "Check the result before replying." }],
@@ -225,10 +325,11 @@ const expected: Record<string, readonly ExpectedRow[]> = {
       id: "codex-line-95",
       origin: "Codex compaction",
       text: "Compacted the work in [local path] and [local path].",
+      eventKind: "compaction",
     },
   ],
-  compaction: [{ origin: "Codex compaction", text: "" }],
-  "context-compaction": [{ origin: "Codex compaction", text: "" }],
+  compaction: [{ origin: "Codex compaction", text: "", eventKind: "compaction" }],
+  "context-compaction": [{ origin: "Codex compaction", text: "", eventKind: "compaction" }],
   configuration_update: [{ origin: "Codex configuration update", text: "Reasoning effort: high" }],
   final: [{ role: "assistant", text: "Finished the three turns." }],
   "user-bundle": [
@@ -263,6 +364,272 @@ const expected: Record<string, readonly ExpectedRow[]> = {
     },
     { role: "user", text: "Transcribe this FLAC recording." },
   ],
+  "01a28853-92c9-7170-a813-77e4ccba9404": [{ role: "user", text: PINNED_PROMPT }],
+  fc_0eac7406cc65c6c4016b24f29c588c87d290af681cce8c422d: [
+    {
+      role: "assistant",
+      tool: "create_goal",
+      call: "call_O9p2Fs7LAdkQJbcr910vxDcx",
+      fields: { kind: "other", title: GOAL, status: "in_progress", startedAt: pinnedAt("22.100") },
+    },
+  ],
+  "fco_01a28853-b46d-7db3-ad65-c775b256e0b0": [
+    {
+      tool: "create_goal",
+      call: "call_O9p2Fs7LAdkQJbcr910vxDcx",
+      output: recordedOutput("fco_01a28853-b46d-7db3-ad65-c775b256e0b0"),
+      result: { status: "completed", endedAt: pinnedAt("22.116") },
+    },
+  ],
+  "fco_01a28853-b463-7010-8651-6be8fe1bbeea": [{ origin: "Codex goal", text: GOAL }],
+  fc_0eac7406cc65c6c4016b24f29eebfc87d29ad06e466c7678fe: [
+    {
+      role: "assistant",
+      tool: "exec_command",
+      call: "call_MEgyvPMz2OEj88wOPk6Pnqrk",
+      fields: {
+        kind: "execute",
+        title: "sed -n '1,200p' a.txt",
+        status: "in_progress",
+        startedAt: pinnedAt("22.200"),
+        view: { kind: "execute", command: "sed -n '1,200p' a.txt", cwd: "/work/new-project" },
+      },
+    },
+  ],
+  fc_0eac7406cc65c6c4016b24f29eec0c87d2aa9fc3cae28774cf: [
+    {
+      role: "assistant",
+      tool: "spawn_agent",
+      call: "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+      fields: {
+        kind: "subagent",
+        title: SUBAGENT_TASK,
+        status: "in_progress",
+        view: { kind: "subagent", tasks: [{ title: SUBAGENT_TASK }] },
+      },
+    },
+  ],
+  "fco_01a28853-bd6e-7d03-80de-33fea0fa3ed7": [
+    {
+      tool: "exec_command",
+      call: "call_MEgyvPMz2OEj88wOPk6Pnqrk",
+      output: "alpha\n",
+      result: {
+        status: "completed",
+        endedAt: 1_794_614_362_265,
+        view: { kind: "execute", exitCode: 0 },
+      },
+    },
+  ],
+  "fco_01a28853-bd86-7ed2-a40d-9928223e9f12": [
+    {
+      tool: "spawn_agent",
+      call: "call_Fsi0vkvz0zBfMdMpaR9MIKK0",
+      output: recordedOutput("fco_01a28853-bd86-7ed2-a40d-9928223e9f12"),
+      result: { status: "in_progress", view: { kind: "subagent", children: [CHILD_THREAD] } },
+    },
+  ],
+  fc_0eac7406cc65c6c4016b24f2a1629c87d2bb21cdf9b7193ae0: [
+    {
+      role: "assistant",
+      tool: "wait_agent",
+      call: "call_kQHISmugl0v6Uvu2ZjvgX2CJ",
+      fields: { kind: "subagent", status: "in_progress", title: "wait_agent" },
+    },
+  ],
+  "fco_01a28853-c7b5-79f0-99f3-81dab5648455": [
+    {
+      tool: "wait_agent",
+      call: "call_kQHISmugl0v6Uvu2ZjvgX2CJ",
+      output: recordedOutput("fco_01a28853-c7b5-79f0-99f3-81dab5648455"),
+      result: { status: "completed", endedAt: 1_794_614_364_950 },
+    },
+  ],
+  fc_09817813a7b9076c016b24f235884487d0a98243d4b7cd43a2: [
+    {
+      role: "assistant",
+      tool: "close_agent",
+      call: "call_wOOUdPCjcrHhG19jX5dhrGCA",
+      fields: { kind: "subagent", status: "in_progress", title: CHILD_THREAD },
+    },
+  ],
+  "fco_01a28852-225e-7090-bff6-4a32757378ba": [
+    {
+      tool: "close_agent",
+      call: "call_wOOUdPCjcrHhG19jX5dhrGCA",
+      output: recordedOutput("fco_01a28852-225e-7090-bff6-4a32757378ba"),
+      result: { status: "completed", endedAt: 1_794_614_365_008 },
+    },
+  ],
+  ctc_02e116ec3b49f5cb016b160f8e778c87d2b55c1f8df931e278: [
+    {
+      role: "assistant",
+      tool: "exec",
+      call: "call_9a620f207cae455ca01459dc29b0215c",
+      fields: { kind: "other", status: "in_progress", title: "exec" },
+    },
+  ],
+  "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034": [
+    {
+      id: "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+      role: "assistant",
+      tool: "exec_command",
+      call: "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+      fields: {
+        kind: "execute",
+        title: NESTED_COMMAND,
+        status: "completed",
+        startedAt: 1_794_614_365_173,
+        view: { kind: "execute", command: NESTED_COMMAND, cwd: "/work" },
+      },
+    },
+    {
+      tool: "exec_command",
+      call: "exec-9cb3bd19-bdef-4ff5-b0f0-8eb123bf1034",
+      output: "tool-42-0.171.0",
+      result: {
+        status: "completed",
+        endedAt: 1_794_614_365_173,
+        view: { kind: "execute", exitCode: 0 },
+      },
+    },
+  ],
+  "ctco_01a24e2c-c59b-7843-b4a1-01c3384070a3": [
+    {
+      tool: "exec",
+      call: "call_9a620f207cae455ca01459dc29b0215c",
+      output:
+        'Script completed\nWall time 0.1 seconds\nOutput:\n\n{"chunk_id":"061626","wall_time_seconds":0.000021742,"exit_code":0,"original_token_count":4,"output":"tool-42-0.171.0"}',
+      result: { status: "completed", endedAt: pinnedAt("25.181") },
+    },
+  ],
+  fc_pinned_ask: [
+    {
+      role: "assistant",
+      tool: "request_user_input",
+      call: "call_pinned_ask",
+      fields: {
+        kind: "question",
+        title: QUESTION,
+        view: {
+          kind: "question",
+          question: { question: QUESTION, choices: ["One line (Recommended)", "Table"] },
+        },
+      },
+    },
+  ],
+  fco_pinned_ask: [
+    {
+      tool: "request_user_input",
+      call: "call_pinned_ask",
+      output: recordedOutput("fco_pinned_ask"),
+      result: { status: "completed" },
+    },
+  ],
+  fc_pinned_view: [
+    {
+      role: "assistant",
+      tool: "view_image",
+      call: "call_pinned_view",
+      fields: { kind: "read", title: PICTURE, view: { kind: "read", path: PICTURE } },
+    },
+  ],
+  fco_pinned_view: [
+    {
+      tool: "view_image",
+      call: "call_pinned_view",
+      output: PICTURE_PLACEHOLDER,
+      result: {
+        status: "completed",
+        endedAt: 1_794_614_365_410,
+        images: [{ bytes: 70, cursor: expect.any(String), mimeType: "image/png" }],
+      },
+    },
+  ],
+  ctc_02795eeaf0b47d42016b2510de582c87d0954c8ad8d4e2df0e: [
+    {
+      role: "assistant",
+      tool: "apply_patch",
+      call: "call_DAtCPmQujRArVuK5DtfyGDxA",
+      fields: {
+        kind: "edit",
+        status: "in_progress",
+        title: "a.txt",
+        view: { kind: "edit", path: "a.txt" },
+      },
+    },
+  ],
+  "ctco_01a288c9-e587-7c50-9040-103e5bb19f2c": [
+    {
+      tool: "apply_patch",
+      call: "call_DAtCPmQujRArVuK5DtfyGDxA",
+      output: recordedOutput("ctco_01a288c9-e587-7c50-9040-103e5bb19f2c"),
+      result: {
+        endedAt: 1_794_614_365_437,
+        status: "completed",
+        view: {
+          diff: {
+            files: [
+              {
+                hunks: [
+                  {
+                    lines: [
+                      { kind: "removed", text: "alpha" },
+                      { kind: "added", text: "beta" },
+                    ],
+                    newStart: 1,
+                    oldStart: 1,
+                  },
+                ],
+                path: "/work/new-project/a.txt",
+              },
+            ],
+          },
+          kind: "edit",
+        },
+      },
+    },
+  ],
+  msg_pinned_done: [{ role: "assistant", text: "DONE" }],
+  "msg_01a2895a-97e1-71f1-a7a1-9da9781523ce": [
+    {
+      origin: "A person's Codex goal",
+      text: 'User set the goal: "Count the letters of a.txt"\nUser set goal status: "active".',
+    },
+  ],
+  "at_01a24e2c-9594-7013-a50a-6b05cc69879e": [
+    {
+      origin: "Codex tools",
+      text: "Added tools: exec, wait, request_user_input, request_user_input_async, send_message_to_user_async, sleep, followup_task, interrupt_agent, list_agents, send_message, spawn_agent, wait_agent.",
+    },
+  ],
+  "msg_01a2895a-9b79-7303-b57a-cd71fce346f5": [
+    { origin: "Codex model", text: "The current model is gpt-5.6-terra." },
+  ],
+  "msg_01a2895a-9e36-7be3-893f-66c487b0a36f": [
+    { origin: "Codex instructions changed", text: "The current model is gpt-5.6-luna." },
+  ],
+  "msg_01a2895a-9988-7e03-bf0e-d586466b2586": [
+    {
+      origin: "A person's Codex goal",
+      text: "User set the goal: [objective omitted; exceeds the evidence limit].",
+    },
+  ],
+  "msg_01a2895a-9abd-7800-a8ec-fc9769d5a506": [
+    { origin: "A person's Codex goal", text: "User cleared the goal." },
+  ],
+  "compaction-summary": [
+    {
+      origin: "Codex compaction",
+      eventKind: "compaction",
+      text: "Summary of the work so far: a.txt was read and its letters counted; the report is next.",
+    },
+  ],
+  "world-state-0171": [0, 1, 2, 3, 4, 5].map((item) => ({
+    id: `world-state-0171:${item}`,
+    origin: "Codex instructions",
+    item,
+  })),
 }
 
 const cases = rollout.map((line, index) => {
@@ -313,14 +680,18 @@ async function viewer(now = 1_794_614_360_000) {
 async function rowsFor(
   input: readonly object[],
   deliveries: CodexDeliveries = NO_DELIVERIES,
+  now?: number,
 ): Promise<RowFrame[]> {
-  const host = await viewer()
+  const host = await viewer(now)
   try {
     await host.watch()
     const read = transcriptReader(deliveries)
-    for (const line of input)
-      for (const event of read(JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line })))
-        host.stream.event(event)
+    let start = 0
+    for (const line of input) {
+      const raw = JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line })
+      for (const event of read(raw, start)) host.stream.event(event)
+      start += Buffer.byteLength(raw) + 1
+    }
     return rowFrames(host.frames())
   } finally {
     host.stream.stop()
@@ -328,11 +699,19 @@ async function rowsFor(
   }
 }
 
-const inboxes = temporaryDirectories("codex-kinds-inbox")
+const states = temporaryDirectories("codex-kinds-inbox")
+
+function rolloutOf(directory: string): string {
+  return join(directory, "rollout.jsonl")
+}
 
 async function hookContext(directory: string, items: readonly CodexInboxItem[]): Promise<string> {
   for (const item of items) await putInbox(directory, item)
-  return inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
+  return inboxContext(
+    (await takeInbox(directory, "hook", undefined, false, rolloutOf(directory))).map(
+      ({ item }) => item,
+    ),
+  )
 }
 
 function queueClientId(ms: number): string {
@@ -343,12 +722,17 @@ function queueClientId(ms: number): string {
 const QUEUED_AT = 1_794_614_400_000
 
 function queuedMessage(directory: string, id: string, words: string, item: CodexInboxItem): object {
-  recordQueued(directory, words, item, QUEUED_AT)
-  return userMessage(id, words, queueClientId(QUEUED_AT + 40))
+  const clientId = queueClientId(QUEUED_AT + 40)
+  recordQueued(directory, clientId, words, item)
+  return userMessage(id, words, clientId)
 }
 
-const kindsInbox = temporaryDirectory("codex-kinds-rollout-inbox")
+const kindsState = temporaryDirectory("codex-kinds-rollout-inbox")
+const kindsInbox = codexInboxDirectory(kindsState, SESSION)
 beforeAll(async () => {
+  const start = rollout.find((line) => line.payload.id === "session-start")?.payload.content[0]
+  if ((await startContext(kindsInbox, start?.text ?? "", rolloutOf(kindsInbox))) !== start?.text)
+    throw new Error("the SessionStart context is not the rollout's")
   const wrapper = rollout.find((line) => line.payload.id === "inbox-wrapper")?.payload.content[0]
   const context = await hookContext(kindsInbox, [
     {
@@ -365,13 +749,15 @@ beforeAll(async () => {
   if (context !== wrapper?.text) throw new Error("the hook context is not the rollout's")
   const envoy =
     "envoy:\n  from: peer-session\n  message: Idle Envoy words\n  note: sender note\n  body_note: body note"
-  recordQueued(kindsInbox, envoy, { content: envoy, eventId: "event-idle" }, 1_794_614_355_900)
-  recordQueued(
-    kindsInbox,
-    "Idle Dispatch words",
-    { content: "Idle Dispatch words", dispatchMessageId: "dispatch-idle", eventId: "event-send" },
-    1_794_614_358_500,
-  )
+  recordQueued(kindsInbox, "01a1d759-e820-7d5e-9a41-6c0e3b2f8a17", envoy, {
+    content: envoy,
+    eventId: "event-idle",
+  })
+  recordQueued(kindsInbox, "01a1d759-f248-7b21-8c3d-4e5f60718293", "Idle Dispatch words", {
+    content: "Idle Dispatch words",
+    dispatchMessageId: "dispatch-idle",
+    eventId: "event-send",
+  })
 }, 150_000)
 
 const FRAME_EVIDENCE = "CODEX_KIND_FRAME_EVIDENCE"
@@ -420,9 +806,75 @@ function writeEvidence(
   )
 }
 
+function minted<T>(frames: T): T {
+  return JSON.parse(
+    JSON.stringify(frames, (key, value) =>
+      (key === "cursor" || key === "transcript") && typeof value === "string" ? "minted" : value,
+    ),
+  )
+}
+
+const SPAWN_CALL = "call_Fsi0vkvz0zBfMdMpaR9MIKK0"
+
+const LATER_TURN = rollout.findIndex(
+  (line, index) =>
+    index > rollout.findIndex((entry) => entry.payload.call_id === SPAWN_CALL) &&
+    line.payload.type === "task_started",
+)
+
+interface SpawnRecord {
+  readonly receiver_thread_ids: readonly string[]
+  readonly receiver_agents?: readonly {
+    readonly thread_id: string
+    readonly agent_nickname?: string
+  }[]
+  readonly prompt: string
+}
+
+function spawnedEntries(spawn: SpawnRecord, state: "running" | "completed"): object[] {
+  return spawn.receiver_thread_ids.map((id) => ({
+    agent: spawn.receiver_agents?.find((agent) => agent.thread_id === id)?.agent_nickname,
+    id,
+    state,
+    title: spawn.prompt,
+    transcript: "minted",
+  }))
+}
+
+test("each result lists as started only the children its call's spawn record names, running when its output came, then completed", () => {
+  const spawns = new Map<string, SpawnRecord>()
+  for (const line of rollout) {
+    const item = line.payload.type === "item_completed" ? line.payload.item : undefined
+    if (item?.type === "CollabAgentToolCall" && item.tool === "spawn_agent")
+      spawns.set(item.id, item)
+  }
+  expect([...spawns.keys()]).toEqual([SPAWN_CALL])
+  const drawn = new Map<string, unknown[]>()
+  for (const frame of minted(live)) {
+    if (frame.kind !== "tool-result") continue
+    const view = frame.result.view
+    const lists = drawn.get(frame.result.toolCallId) ?? []
+    lists.push(view?.kind === "subagent" ? view.started : undefined)
+    drawn.set(frame.result.toolCallId, lists)
+  }
+  const expected = [...drawn].map(([call, lists]) => {
+    const spawn = spawns.get(call)
+    return [
+      call,
+      spawn === undefined
+        ? lists.map(() => undefined)
+        : [spawnedEntries(spawn, "running"), spawnedEntries(spawn, "completed")],
+    ]
+  })
+  expect(Object.fromEntries(drawn)).toEqual(Object.fromEntries(expected))
+})
+
 let live: AgentStreamFrame[]
+let beforeLaterTurn: AgentStreamFrame[]
 let perLine: RowFrame[][]
 let restarted: AgentStreamReplay
+let restartedState: AgentStreamReplay
+let childPage: AgentStreamHistoryPage | undefined
 beforeAll(async () => {
   const evidence = evidenceFile()
   const host = await viewer()
@@ -430,17 +882,35 @@ beforeAll(async () => {
   try {
     await host.watch()
     perLine = lines.map((): RowFrame[] => [])
-    const read = transcriptReader(inboxDeliveries(kindsInbox))
-    const reread = transcriptReader(inboxDeliveries(kindsInbox))
+    const read = transcriptReader(inboxDeliveries(kindsState, SESSION))
+    const reread = transcriptReader(inboxDeliveries(kindsState, SESSION))
+    const childRead = transcriptReader(NO_DELIVERIES)
+    const childReread = transcriptReader(NO_DELIVERIES)
+    const childAt = childLines.map((raw) => Date.parse(JSON.parse(raw).timestamp))
+    let child = 0
+    const feedChild = (before: number): void => {
+      for (; child < childLines.length && (childAt[child] ?? 0) < before; child += 1) {
+        const raw = childLines[child] ?? ""
+        for (const event of childRead(raw)) host.stream.childEvent?.(CHILD_THREAD, CHILD, event)
+        for (const event of childReread(raw)) {
+          restart.stream.childEvent?.(CHILD_THREAD, CHILD, event)
+        }
+      }
+    }
+    let start = 0
     for (const [index, raw] of lines.entries()) {
+      feedChild(Date.parse(rollout[index].timestamp))
+      if (index === LATER_TURN) beforeLaterTurn = host.frames()
       const before = host.nats.published.length
-      for (const event of read(raw)) host.stream.event(event)
-      for (const event of reread(raw)) restart.stream.event(event)
+      for (const event of read(raw, start)) host.stream.event(event)
+      for (const event of reread(raw, start)) restart.stream.event(event)
+      start += Buffer.byteLength(raw) + 1
       for (const frame of rowFrames(host.frames(before))) {
         const line = frame.kind === "message" ? (lineOfRow.get(frame.message.id) ?? index) : index
         perLine[line]?.push(frame)
       }
     }
+    feedChild(Number.POSITIVE_INFINITY)
     live = host.frames()
     await restart.watch()
     restart.nats.emit(
@@ -454,8 +924,21 @@ beforeAll(async () => {
     const reply = restart.nats.published.find((entry) => entry.subject === "_INBOX.kinds")
     if (reply === undefined) throw new Error("the replay had no reply")
     restarted = JSON.parse(new TextDecoder().decode(reply.data))
-    if (process.env["UPDATE_CODEX_FRAMES"] === "1")
-      writeFileSync(FRAMES, `${JSON.stringify(live, null, 2)}\n`)
+    const ask = async (body: object, inbox: string): Promise<string> => {
+      restart.nats.emit(agentStreamControlSubject(SESSION), JSON.stringify(body), inbox)
+      return await until(`the answer on ${inbox}`, () => restart.nats.repliesOn(inbox)[0])
+    }
+    restartedState = JSON.parse(
+      await ask({ ...replayRequest, frames: ["subagents"] }, "_INBOX.kinds-state"),
+    )
+    const transcript = restarted.frames.flatMap((frame) =>
+      frame.kind === "tool-result" && frame.result.view?.kind === "subagent"
+        ? (frame.result.view.started ?? [])
+        : [],
+    )[0]?.transcript
+    if (transcript !== undefined) {
+      childPage = JSON.parse(await ask(historyRequest(transcript), "_INBOX.kinds-child"))
+    }
     if (evidence !== undefined) writeEvidence(evidence, live, restarted)
   } finally {
     host.stream.stop()
@@ -476,7 +959,7 @@ describe("the Codex conversation while a viewer watches", () => {
         if (row.output !== undefined) {
           expect(frame).toMatchObject({
             kind: "tool-result",
-            result: { toolName: row.tool, toolCallId: row.call, output: row.output },
+            result: { toolName: row.tool, toolCallId: row.call, output: row.output, ...row.result },
           })
           continue
         }
@@ -487,11 +970,13 @@ describe("the Codex conversation while a viewer watches", () => {
         expect(message.dispatchMessageId).toBe(row.dispatch)
         if (id !== "configuration_update")
           expect(message.id).toBe(`${row.origin ? "e:" : ""}${row.id ?? id}`)
-        if (row.origin !== undefined)
+        if (row.origin !== undefined) {
           expect(message.parts[0]).toEqual({
             type: "text",
             text: `${row.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
           })
+          expect(message.eventKind).toBe(row.eventKind)
+        }
         if (row.text !== undefined) {
           const parts = row.origin === undefined ? message.parts : message.parts.slice(1)
           expect(parts).toEqual(row.text === "" ? [] : [{ type: "text", text: row.text }])
@@ -512,6 +997,7 @@ describe("the Codex conversation while a viewer watches", () => {
               type: "tool-call",
               toolName: row.tool,
               toolCallId: row.call,
+              ...row.fields,
             }),
           ])
         if (row.reasoning !== undefined)
@@ -557,12 +1043,16 @@ describe("the Codex conversation while a viewer watches", () => {
 })
 
 test("reloading the plugin replays the same messages, ids, order and senders, the idle Send's Dispatch tag among them", () => {
-  const rows = rowFrames(live)
+  const key = (frame: RowFrame): string =>
+    frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`
+  const shown = new Map<string, RowFrame>()
+  for (const frame of rowFrames(live)) shown.set(key(frame), frame)
+  const rows = [...shown.values()]
   const replay = rowFrames(restarted.frames)
   expect(replay).toHaveLength(rows.length)
   const messages = (frames: readonly RowFrame[]): unknown[] =>
     frames.map((frame) => (frame.kind === "message" ? frame.message : frame.result))
-  expect(messages(replay)).toEqual(messages(rows))
+  expect(minted(messages(replay))).toEqual(minted(messages(rows)))
   for (const [id, dispatchMessageId] of [
     ["idle-dispatch", "dispatch-idle"],
     ["inbox-wrapper:0", "dispatch-hook"],
@@ -574,11 +1064,430 @@ test("reloading the plugin replays the same messages, ids, order and senders, th
 })
 
 // If this test fails because it is brittle, delete it.
-test("publishes the committed browser frames without writing a fixture during a normal run", () => {
+test("publishes the committed browser frames", () => {
+  expect(minted(live)).toEqual(JSON.parse(readFileSync(FRAMES, "utf8")))
+})
+
+type SubagentsFrame = Extract<AgentStreamFrame, { kind: "subagents" }>
+
+test("lists the spawned subagent linked to its spawn call, pending, then running, then completed, with its own calls, until the session's next turn starts", () => {
+  const lists = beforeLaterTurn
+    .filter((frame): frame is SubagentsFrame => frame.kind === "subagents")
+    .map((frame) => frame.subagents)
+  const states = lists.map((list) => list.map((entry) => entry.state).join())
+  expect(states.filter((state, index) => state !== states[index - 1])).toEqual([
+    "pending",
+    "running",
+    "completed",
+  ])
+  expect(subagentLists(live).at(-1)).toEqual([])
+  expect(subagentLists(restartedState.frames)).toEqual([[]])
+  const spawned = rowFrames(live).findLast(
+    (frame) => frame.kind === "tool-result" && frame.result.toolCallId === SPAWN_CALL,
+  )
+  expect(minted(spawned?.kind === "tool-result" ? spawned.result.view : undefined)).toEqual({
+    children: [CHILD_THREAD],
+    kind: "subagent",
+    started: [
+      {
+        agent: "Aquinas",
+        id: CHILD_THREAD,
+        state: "completed",
+        title: SUBAGENT_TASK,
+        transcript: "minted",
+      },
+    ],
+  })
+  expect(minted(lists.at(-1))).toEqual([
+    {
+      activity: "`date` output:",
+      agent: "Aquinas",
+      endedAt: pinnedAt("24.893"),
+      id: CHILD_THREAD,
+      startedAt: pinnedAt("22.287"),
+      state: "completed",
+      title: SUBAGENT_TASK,
+      toolCallId: SPAWN_CALL,
+      toolCount: 1,
+      transcript: "minted",
+    },
+  ])
+})
+
+test("a replay after a restart carries the subagents only to a viewer that names their frame, as the live view last showed them", () => {
+  expect(restarted.frames.some((frame) => frame.kind === "subagents")).toBe(false)
+  const last = live.findLast((frame): frame is SubagentsFrame => frame.kind === "subagents")
+  const state = restartedState.frames.find(
+    (frame): frame is SubagentsFrame => frame.kind === "subagents",
+  )
+  expect(minted(state?.subagents)).toEqual(minted(last?.subagents))
+})
+
+test("pages the subagent's own rows, read from its rollout, through the cursor its spawn call's result carries", () => {
+  const rows = rowFrames(childPage?.frames ?? [])
   expect(
-    live,
-    "UPDATE_CODEX_FRAMES=1 bun test tests/codex-conversation-kinds.test.ts rewrites fixtures/codex/conversation-kinds.frames.json",
-  ).toEqual(JSON.parse(readFileSync(FRAMES, "utf8")))
+    rows.map((frame) =>
+      frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`,
+    ),
+  ).toEqual([
+    "01a28853-bd90-7c21-b09c-099bd1cbeb9e",
+    "fc_067d557cc854685d016b24f2a02fc887d1a8df3d5eb615e34d",
+    "t:call_BxV0vFyWvCVfcALdOMM87UiS",
+    "msg_067d557cc854685d016b24f2a16afc87d1b2daf1c98c5cbdc6",
+  ])
+  expect(rows[1]).toMatchObject({
+    message: {
+      parts: [
+        {
+          kind: "execute",
+          title: "date",
+          toolName: "exec_command",
+          type: "tool-call",
+          view: { command: "date", cwd: "/work/new-project", kind: "execute" },
+        },
+      ],
+    },
+  })
+  expect(rows[2]).toMatchObject({
+    result: {
+      output: "Fri Dec 18 08:45:20 UTC 2026\n",
+      status: "completed",
+      view: { exitCode: 0, kind: "execute" },
+    },
+  })
+  expect(childPage?.earlier).toBeUndefined()
+})
+
+test("reads a subagent's state from its own rollout and later records, never from its spawn call's record: one that record says completed reads pending, then running while its own turn runs", async () => {
+  const host = await viewer()
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    const spawn = {
+      payload: {
+        item: {
+          agents_states: { [CHILD_THREAD]: { completed: "Already done." } },
+          id: "call_spawn",
+          prompt: "Print the date.",
+          receiver_agents: [{ agent_nickname: "Aquinas", thread_id: CHILD_THREAD }],
+          receiver_thread_ids: [CHILD_THREAD],
+          status: "completed",
+          tool: "spawn_agent",
+          type: "CollabAgentToolCall",
+        },
+        type: "item_completed",
+      },
+      timestamp: "2026-11-14T00:00:00.000Z",
+      type: "event_msg",
+    }
+    const listed = (): unknown =>
+      host.frames().findLast((frame): frame is SubagentsFrame => frame.kind === "subagents")
+        ?.subagents
+    for (const event of read(JSON.stringify(spawn))) host.stream.event(event)
+    expect(listed()).toEqual([
+      {
+        agent: "Aquinas",
+        id: CHILD_THREAD,
+        state: "pending",
+        title: "Print the date.",
+        toolCallId: "call_spawn",
+      },
+    ])
+    for (const raw of childLines.slice(0, 2)) {
+      for (const event of read(raw)) host.stream.childEvent?.(CHILD_THREAD, CHILD, event)
+    }
+    expect(minted(listed())).toEqual([
+      {
+        agent: "Aquinas",
+        id: CHILD_THREAD,
+        startedAt: pinnedAt("22.287"),
+        state: "running",
+        title: "Print the date.",
+        toolCallId: "call_spawn",
+        toolCount: 0,
+        transcript: "minted",
+      },
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+const GOAL_ROLLOUT = join(FIXTURES, "rollout-0.171.0-goal.jsonl")
+const GOAL_WORDS = "T2501-GOAL: keep each answer to one sentence."
+
+test("shows each goal objective Codex 0.171.0 writes at a turn's head in its place, with its words under Codex goal, live and after a reload", async () => {
+  const goalLines = readFileSync(GOAL_ROLLOUT, "utf8").trimEnd().split("\n")
+  const host = await viewer()
+  const restart = await viewer(1_800_000_000_000)
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    const reread = transcriptReader(NO_DELIVERIES)
+    for (const raw of goalLines) {
+      for (const event of read(raw)) host.stream.event(event)
+      for (const event of reread(raw)) restart.stream.event(event)
+    }
+    await restart.watch()
+    restart.nats.emit(
+      agentStreamControlSubject(SESSION),
+      JSON.stringify(replayRequest),
+      "_INBOX.goal",
+    )
+    const replay: AgentStreamReplay = JSON.parse(
+      await until("the goal rollout's replay", () => restart.nats.repliesOn("_INBOX.goal")[0]),
+    )
+    const goal = [
+      { text: `Codex goal${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`, type: "text" },
+      { text: GOAL_WORDS, type: "text" },
+    ]
+    for (const frames of [rowFrames(host.frames()), rowFrames(replay.frames)]) {
+      const rows = shownRows(frames)
+      expect(rows.map((row) => row.id)).toEqual([
+        "e:fco_01a2881e-381a-7f43-87c1-82d577c98f7d",
+        "e:msg_01a2881e-3833-7272-ab67-1258df392826",
+        "01a2881e-3d12-7930-9b67-cb1fa2cbe862",
+        "msg_0f3c1db0c482232d016b24e4ee5b6487d0b6b6dc8e6154b325",
+        "e:fco_01a2881e-44a5-73b2-84f8-845d0e38c267",
+      ])
+      expect(rows[0]?.parts).toEqual(goal)
+      expect(rows[4]?.parts).toEqual(goal)
+    }
+  } finally {
+    host.stream.stop()
+    restart.stream.stop()
+    await host.nats.close()
+    await restart.nats.close()
+  }
+})
+
+const functionCall = (id: string, name: string, args: object): object => ({
+  type: "response_item",
+  payload: {
+    arguments: JSON.stringify(args),
+    call_id: `call_${id}`,
+    id: `fc_${id}`,
+    name,
+    type: "function_call",
+  },
+})
+
+const turnEnds = [
+  ["turn_aborted", { reason: "interrupted", turn_id: "turn-stopped", type: "turn_aborted" }],
+  ["task_complete", { turn_id: "turn-stopped", type: "task_complete" }],
+] as const
+test.each(turnEnds)(
+  "draws a call whose turn ended with no result again at its %s, in its place, as incomplete",
+  async (_record, payload) => {
+    const frames = await rowsFor([
+      turnStarted("turn-stopped"),
+      functionCall("stopped", "exec_command", { cmd: "sleep 60" }),
+      { type: "event_msg", payload },
+    ])
+    const drawn = frames.flatMap((frame) =>
+      frame.kind === "message" && frame.message.id === "fc_stopped" ? [frame.message] : [],
+    )
+    expect(drawn.map((message) => message.parts)).toEqual([
+      [expect.objectContaining({ kind: "execute", status: "in_progress", title: "sleep 60" })],
+      [expect.objectContaining({ kind: "execute", status: "incomplete", title: "sleep 60" })],
+    ])
+    expect(drawn[1]?.at).toBe(drawn[0]?.at)
+  },
+)
+
+test("keeps a call running across a user-shaped row its turn takes before the call's result", async () => {
+  const frames = await rowsFor([
+    turnStarted("turn-busy"),
+    functionCall("busy", "exec_command", { cmd: "make test" }),
+    userMessage("envoy-mid-turn", ENVOY_CARD),
+  ])
+  expect(shownRows(frames).map((row) => row.id)).toEqual(["fc_busy", "envoy-mid-turn"])
+  expect(callStatuses(frames, "fc_busy")).toEqual(["in_progress"])
+})
+
+const paginatedRollout = {
+  type: "session_meta",
+  payload: { cwd: "/work/new-project", history_mode: "paginated" },
+}
+
+const RUNNING_OUTPUT =
+  "Chunk ID: 7c1e2a\nWall time: 10.0012 seconds\nProcess running with session ID 7\nOriginal token count: 4\nOutput:\nrunning 12 tests\n"
+
+const REFUSED_OUTPUT = "TTY execution is disabled by config; omit `tty` or set it to false."
+
+const EXITED_OUTPUT =
+  "Chunk ID: 3b9d41\nWall time: 1.2034 seconds\nProcess exited with code 2\nOriginal token count: 2\nOutput:\n1 failed\n"
+
+const commandBeforeRecord = (output: string, record: boolean): object[] => [
+  functionCall("late", "exec_command", { cmd: "make test" }),
+  {
+    type: "response_item",
+    payload: {
+      call_id: "call_late",
+      id: "fco_late",
+      output,
+      type: "function_call_output",
+    },
+  },
+  ...(record
+    ? [
+        {
+          type: "event_msg",
+          payload: {
+            completed_at_ms: 1_794_614_405_000,
+            item: {
+              aggregated_output: "1 failed\n",
+              command: ["/bin/bash", "-lc", "make test"],
+              cwd: "file:///work/new-project",
+              exit_code: 2,
+              id: "call_late",
+              status: "failed",
+              type: "CommandExecution",
+            },
+            started_at_ms: 1_794_614_400_000,
+            type: "item_completed",
+          },
+        },
+      ]
+    : []),
+]
+
+const runningCommand = (record: boolean): object[] => commandBeforeRecord(RUNNING_OUTPUT, record)
+
+const resultsOf = (frames: readonly RowFrame[]) =>
+  frames.flatMap((frame) => (frame.kind === "tool-result" ? [frame.result] : []))
+
+test("draws a command's result as running until the record Codex completed after its output, then again with the command's own output, its exit code and its failure", async () => {
+  const results = resultsOf(await rowsFor([paginatedRollout, ...runningCommand(true)]))
+  expect(results).toHaveLength(2)
+  expect(results[0]).toMatchObject({
+    isError: false,
+    output: RUNNING_OUTPUT,
+    status: "in_progress",
+  })
+  expect(results[0]?.endedAt).toBeUndefined()
+  expect(results[1]).toMatchObject({
+    at: results[0]?.at,
+    endedAt: 1_794_614_405_000,
+    isError: true,
+    output: "1 failed\n",
+    status: "failed",
+    view: { exitCode: 2, kind: "execute" },
+  })
+})
+
+test("draws a command whose output says its process exited before Codex completed its record as final, then again with the record's output, exit code and failure", async () => {
+  const results = resultsOf(
+    await rowsFor([paginatedRollout, ...commandBeforeRecord(EXITED_OUTPUT, true)]),
+  )
+  expect(results).toHaveLength(2)
+  expect(results[0]).toMatchObject({ output: EXITED_OUTPUT, status: "completed" })
+  expect(results[0]?.view).toBeUndefined()
+  expect(results[1]).toMatchObject({
+    at: results[0]?.at,
+    endedAt: 1_794_614_405_000,
+    isError: true,
+    output: "1 failed\n",
+    status: "failed",
+    view: { exitCode: 2, kind: "execute" },
+  })
+})
+
+const callStatuses = (frames: readonly RowFrame[], id: string) =>
+  frames.flatMap((frame) =>
+    frame.kind === "message" && frame.message.id === id
+      ? frame.message.parts.flatMap((part) => (part.type === "tool-call" ? [part.status] : []))
+      : [],
+  )
+
+test("keeps a command that runs on past its turn's end running, and draws no call of it incomplete", async () => {
+  const frames = await rowsFor([
+    paginatedRollout,
+    turnStarted("turn-running"),
+    ...runningCommand(false),
+    { type: "event_msg", payload: { turn_id: "turn-running", type: "task_complete" } },
+  ])
+  expect(resultsOf(frames).map((result) => result.status)).toEqual(["in_progress"])
+  expect(callStatuses(frames, "fc_late")).toEqual(["in_progress"])
+})
+
+test("draws a command's output in a rollout that keeps no command's record as its final result", async () => {
+  const results = resultsOf(await rowsFor(runningCommand(false)))
+  expect(results.map((result) => result.status)).toEqual(["completed"])
+})
+
+test("draws a command an earlier process ran, whose record never came, as incomplete", async () => {
+  const results = resultsOf(
+    await rowsFor([paginatedRollout, ...runningCommand(false)], NO_DELIVERIES, 1_800_000_000_000),
+  )
+  expect(results.map((result) => result.status)).toEqual(["incomplete"])
+})
+
+test("shows an output whose call no row of the session names under Codex tool output, with its words", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        call_id: "call_never_made",
+        id: "fco_orphan",
+        output: "Orphan words.",
+        type: "function_call_output",
+      },
+    },
+  ])
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:fco_orphan",
+      parts: [
+        { text: `Codex tool output${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`, type: "text" },
+        { text: "Orphan words.", type: "text" },
+      ],
+    },
+  ])
+})
+
+const patchCall = (id: string, patch: string): object => ({
+  type: "response_item",
+  payload: {
+    call_id: `call_${id}`,
+    id: `ctc_${id}`,
+    input: patch,
+    name: "apply_patch",
+    type: "custom_tool_call",
+  },
+})
+
+test("shows the lines of a patch that only adds a file from its arguments, from the new file's first line", async () => {
+  const frames = await rowsFor([
+    patchCall("add", "*** Begin Patch\n*** Add File: notes.md\n+# Notes\n+first\n*** End Patch"),
+  ])
+  expect(frames[0]?.kind === "message" && frames[0].message.parts).toEqual([
+    expect.objectContaining({
+      kind: "edit",
+      view: {
+        diff: {
+          files: [
+            {
+              hunks: [
+                {
+                  lines: [
+                    { kind: "added", text: "# Notes" },
+                    { kind: "added", text: "first" },
+                  ],
+                  newStart: 1,
+                  oldStart: 0,
+                },
+              ],
+              path: "notes.md",
+            },
+          ],
+        },
+        kind: "edit",
+        path: "notes.md",
+      },
+    }),
+  ])
 })
 
 const legacyContexts = [
@@ -859,21 +1768,23 @@ test("shows each item of one user context message that bundles AGENTS.md and the
 })
 
 test("tags a hook Send's own row and not a later identical terminal message", async () => {
-  const inbox = inboxes()
+  const state = states()
+  const inbox = codexInboxDirectory(state, SESSION)
   const wrapper = await hookContext(inbox, [{ content: "repeat", dispatchMessageId: "hook-send" }])
   const frames = await rowsFor(
     [
       developerContext("wrapper", "hooks.additional_context", wrapper),
       userMessage("terminal-repeat", "repeat", TYPED_CLIENT_ID),
     ],
-    inboxDeliveries(inbox),
+    inboxDeliveries(state, SESSION),
   )
   const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
   expect(messages.map((message) => message.dispatchMessageId)).toEqual(["hook-send", undefined])
 })
 
 test("keeps hiding every local path the session has had once a newer turn changes them, without changing cards or terminal words", async () => {
-  const inbox = inboxes()
+  const state = states()
+  const inbox = codexInboxDirectory(state, SESSION)
   const card = "envoy:\n  message: From /home/second"
   const frames = await rowsFor(
     [
@@ -903,16 +1814,17 @@ test("keeps hiding every local path the session has had once a newer turn change
       queuedMessage(inbox, "card", card, { content: card, eventId: "card-event" }),
       userMessage("person", "From /home/second"),
     ],
-    inboxDeliveries(inbox),
+    inboxDeliveries(state, SESSION),
   )
   const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+  const developer = `${DEVELOPER_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`
   expect(messages.map((message) => message.parts)).toEqual([
     [
-      { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+      { type: "text", text: developer },
       { type: "text", text: "From [local path]" },
     ],
     [
-      { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+      { type: "text", text: developer },
       { type: "text", text: "[local path] [local path] [local path]" },
     ],
     [
@@ -920,6 +1832,94 @@ test("keeps hiding every local path the session has had once a newer turn change
       { type: "text", text: "From /home/second" },
     ],
     [{ type: "text", text: "From /home/second" }],
+  ])
+})
+
+const KINDLESS_ROLLOUT = readFileSync(join(FIXTURES, "rollout-0.149.0-kindless.jsonl"), "utf8")
+  .trimEnd()
+  .split("\n")
+  .map((raw) => JSON.parse(raw))
+
+test("shows each developer item of a recorded Codex 0.149.0 rollout, tagged instructions and a hook's context alike, whole under the senders not recorded", async () => {
+  const content = (id: string): readonly { text: string }[] =>
+    KINDLESS_ROLLOUT.find((line) => line.payload.id === id)?.payload.content ?? []
+  const instructions = content("msg_01a28946-1fd8-7670-9cb8-75d887ba445b")
+  const environment = content("msg_01a28946-1fd8-7670-9cb8-75e2be432a5a")
+  const hook = content("msg_01a28946-2004-7bc0-880e-12df546764e5")
+  expect(instructions.map((item) => item.text.slice(0, item.text.indexOf("\n")))).toEqual([
+    "<skills_instructions>",
+    "<permissions instructions>",
+  ])
+  expect(hook.map((item) => item.text)).toEqual(["PROBE CONTEXT FROM A SESSIONSTART HOOK"])
+  const words = (item: { text: string } | undefined) => ({
+    type: "text",
+    text: (item?.text ?? "")
+      .replaceAll("/work/old-codex", "[local path]")
+      .replaceAll("`/tmp`", "`[local path]`"),
+  })
+  const heading = {
+    type: "text",
+    text: `${DEVELOPER_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+  }
+
+  expect(shownRows(await rowsFor(KINDLESS_ROLLOUT))).toEqual([
+    {
+      id: "e:msg_01a28946-1fd8-7670-9cb8-75d887ba445b:0",
+      parts: [heading, words(instructions[0])],
+    },
+    {
+      id: "e:msg_01a28946-1fd8-7670-9cb8-75d887ba445b:1",
+      parts: [heading, words(instructions[1])],
+    },
+    {
+      id: "e:msg_01a28946-1fd8-7670-9cb8-75e2be432a5a",
+      parts: [
+        { type: "text", text: `Codex environment${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        words(environment[0]),
+      ],
+    },
+    { id: "e:msg_01a28946-2004-7bc0-880e-12df546764e5", parts: [heading, words(hook[0])] },
+    {
+      id: "01a28946-200a-7971-a08c-4da4dec609ce",
+      parts: [{ type: "text", text: "Reply with one word." }],
+    },
+  ])
+})
+
+test("shows a kindless developer item that opens with Codex's model tag whole under the senders not recorded, never as Codex's", async () => {
+  const id = "msg_01a28946-2004-7bc0-880e-12df546764e5"
+  const text =
+    "<model_instructions>\nThe current model is gpt-5.5.\nA HOOK'S OWN WORDS AFTER THE TAG\n</model_instructions>"
+  const rollout = KINDLESS_ROLLOUT.map((line) =>
+    line.payload?.id === id
+      ? { ...line, payload: { ...line.payload, content: [{ type: "input_text", text }] } }
+      : line,
+  )
+  const rows = shownRows(await rowsFor(rollout))
+  expect(rows.find((row) => row.id === `e:${id}`)).toEqual({
+    id: `e:${id}`,
+    parts: [
+      {
+        type: "text",
+        text: `${DEVELOPER_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+      },
+      { type: "text", text },
+    ],
+  })
+})
+
+test("shows the plugin's SessionStart words that no record names whole under the hook senders not recorded", async () => {
+  const line = rollout.find((entry) => entry.payload.id === "session-start")
+  const text = line?.payload.content[0]?.text
+  if (typeof text !== "string") throw new Error("the rollout holds no SessionStart context")
+  expect(shownRows(await rowsFor([line]))).toEqual([
+    {
+      id: "e:session-start",
+      parts: [
+        { type: "text", text: `${HOOK_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text },
+      ],
+    },
   ])
 })
 
@@ -1419,10 +2419,11 @@ test.each(cardEndings)(
   async (_label, words, ending) => {
     expect(words.startsWith("envoy:\n")).toBe(true)
     expect(words.endsWith(ending)).toBe(true)
-    const inbox = inboxes()
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
     const frames = await rowsFor(
       [queuedMessage(inbox, "whole-card", words, { content: words, eventId: "edit-event" })],
-      inboxDeliveries(inbox),
+      inboxDeliveries(state, SESSION),
     )
     expect(shownRows(frames)).toEqual([
       {
@@ -1440,19 +2441,29 @@ test.each(cardEndings)(
 const typedCards = [
   ["typed at the terminal", TYPED_CLIENT_ID, "this"],
   ["with no client id", undefined, "this"],
-  ["with a client id made after the run ended", queueClientId(QUEUED_AT + 30_001), "this"],
+  [
+    "queued by hand while the plugin follows the session",
+    queueClientId(QUEUED_AT + 30_001),
+    "this",
+  ],
   ["queued for another session", queueClientId(QUEUED_AT + 40), "other"],
 ] as const
 test.each(typedCards)(
   "shows a whole Envoy card block a person sent %s as their own row, with all of its words",
   async (_label, clientId, inboxOf) => {
     const words = editCard(DIFF, false)
-    const session = inboxes()
-    const other = inboxes()
-    recordQueued(inboxOf === "this" ? session : other, words, { content: words }, QUEUED_AT)
+    const session = states()
+    const other = states()
+    recordQueued(
+      codexInboxDirectory(inboxOf === "this" ? session : other, SESSION),
+      queueClientId(QUEUED_AT + 40),
+      words,
+      { content: words },
+    )
+    recordFollowing(codexInboxDirectory(session, SESSION), "this process", QUEUED_AT)
     const frames = await rowsFor(
       [userMessage("typed-card", words, clientId)],
-      inboxDeliveries(session),
+      inboxDeliveries(session, SESSION, () => true),
     )
     expect(shownRows(frames)).toEqual([
       { id: "typed-card", parts: [{ type: "text", text: words }] },
@@ -1461,15 +2472,30 @@ test.each(typedCards)(
   150_000,
 )
 
-async function hookRows(
-  items: readonly CodexInboxItem[],
-  delivering: string = inboxes(),
-  reading: string = delivering,
-) {
-  const context = await hookContext(delivering, items)
+test("shows a whole Envoy card block queued while no record of following covers it under the label, with all of its words", async () => {
+  const words = editCard(DIFF, false)
+  const frames = await rowsFor(
+    [userMessage("queued-card", words, queueClientId(QUEUED_AT + 30_001))],
+    inboxDeliveries(states(), SESSION),
+  )
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:queued-card",
+      parts: [
+        {
+          type: "text",
+          text: `sender not recorded: a person, another session, Dispatch or a notice${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+        },
+        { type: "text", text: words },
+      ],
+    },
+  ])
+})
+
+async function contextRows(context: string, deliveries: CodexDeliveries) {
   const frames = await rowsFor(
     [developerContext("wrapper", "hooks.additional_context", context)],
-    inboxDeliveries(reading),
+    deliveries,
   )
   return frames.flatMap((frame) =>
     frame.kind === "message"
@@ -1481,6 +2507,17 @@ async function hookRows(
           },
         ]
       : [],
+  )
+}
+
+async function hookRows(
+  items: readonly CodexInboxItem[],
+  delivering: string = states(),
+  reading: string = delivering,
+) {
+  return contextRows(
+    await hookContext(codexInboxDirectory(delivering, SESSION), items),
+    inboxDeliveries(reading, SESSION),
   )
 }
 
@@ -1536,6 +2573,200 @@ test("shows two Sends one hook context delivered as two rows, though the first q
   ])
 })
 
+const MAIN_COMMIT = "b29a7d9a77a56035638243b50edeec6829a8f2cc"
+const MAIN_CONTEXT = join(FIXTURES, "main-hook-context")
+const BOTH_SESSION = "01a1d759-0000-7000-8000-0000000c0de5"
+const BOTH_PEER = "01a1d759-1111-7000-8000-00000000a6e7"
+const BOTH_MESSAGE = "01a1d759-2222-7000-8000-00000000d15c"
+const BOTH_WORDS = "Hold the merge until the release notes are in."
+
+function cardRow(id: string) {
+  return {
+    dispatchMessageId: undefined,
+    id,
+    parts: [
+      {
+        type: "text" as const,
+        text: `Envoy message from ${BOTH_PEER} (Reviewer)${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+      },
+      { type: "text" as const, text: "Build 41 is green; merge it when you are ready." },
+    ],
+  }
+}
+
+const BOTH_ROWS = [
+  cardRow("e:wrapper:0"),
+  {
+    dispatchMessageId: BOTH_MESSAGE,
+    id: "wrapper:1",
+    parts: [{ type: "text" as const, text: BOTH_WORDS }],
+  },
+]
+
+test(`shows one hook context of main's plugin that carried an agent's card and a person's Dispatch message as each message under its own sender, named by the taken files main's own code at ${MAIN_COMMIT} wrote`, async () => {
+  const state = states()
+  const inbox = codexInboxDirectory(state, SESSION)
+  mkdirSync(inbox, { recursive: true })
+  cpSync(join(MAIN_CONTEXT, "taken"), join(inbox, "taken"), { recursive: true })
+  expect(
+    await contextRows(
+      readFileSync(join(MAIN_CONTEXT, "context.txt"), "utf8"),
+      inboxDeliveries(state, SESSION),
+    ),
+  ).toEqual(BOTH_ROWS)
+})
+
+const AGENT_CARD: CodexInboxItem = {
+  content: renderInbound(
+    JSON.stringify({
+      dedupe_key: `agent.${BOTH_SESSION}.evt-agent-card`,
+      event_id: "evt-agent-card",
+      issued_at: 1_794_614_400_000,
+      payload: "Build 41 is green; merge it when you are ready.",
+      payload_summary: "Build 41 is green; merge it when you are ready.",
+      sender: { session_id: BOTH_PEER, title: "Reviewer" },
+      source: "agent",
+      source_event_id: "src-agent-card",
+      source_session: BOTH_PEER,
+      topic: `notifications.agent.${BOTH_SESSION}`,
+      trace_id: "trace-agent-card",
+    }),
+    BOTH_SESSION,
+  ).content,
+  eventId: "evt-agent-card",
+}
+
+async function headContext(): Promise<{
+  readonly context: string
+  readonly inbox: string
+  readonly deliveries: CodexDeliveries
+}> {
+  const pluginData = states()
+  const inbox = codexInboxDirectory(pluginData, BOTH_SESSION)
+  const delivery = createCodexDelivery({
+    sessionId: () => BOTH_SESSION,
+    inboxDirectory: (sessionId) => codexInboxDirectory(pluginData, sessionId),
+    queue: () => Promise.reject(new Error("the turn runs on, so nothing is queued")),
+    warn: () => undefined,
+    pollMs: 20,
+  })
+  try {
+    delivery.turnStarted()
+    const waiting = (count: number): Promise<boolean> =>
+      until(`${count} lines waiting`, () =>
+        existsSync(join(inbox, "waiting")) && readdirSync(join(inbox, "waiting")).length === count
+          ? true
+          : undefined,
+      )
+    const writes = [delivery.deliver(AGENT_CARD)]
+    await waiting(1)
+    writes.push(
+      delivery.deliver({
+        content: BOTH_WORDS,
+        dispatchMessageId: BOTH_MESSAGE,
+        eventId: "evt-person-message",
+        take: { messageId: BOTH_MESSAGE, sessionId: BOTH_SESSION },
+      }),
+    )
+    await waiting(2)
+    const hook = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "..", "hooks", "codex-tool-hook.ts")],
+      {
+        env: { ...NO_TRANSPILER_CACHE, PATH: process.env["PATH"] ?? "", PLUGIN_DATA: pluginData },
+        stdin: new TextEncoder().encode(
+          JSON.stringify({
+            hook_event_name: "PostToolUse",
+            session_id: BOTH_SESSION,
+            transcript_path: rolloutOf(inbox),
+          }),
+        ),
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    const [printed, errors, exited] = await Promise.all([
+      new Response(hook.stdout).text(),
+      new Response(hook.stderr).text(),
+      hook.exited,
+    ])
+    if (exited !== 0 || errors !== "") throw new Error(`the hook failed: ${errors}`)
+    await Promise.all(writes)
+    return {
+      context: JSON.parse(printed).hookSpecificOutput.additionalContext,
+      deliveries: inboxDeliveries(pluginData, BOTH_SESSION),
+      inbox,
+    }
+  } finally {
+    await delivery.stop()
+  }
+}
+
+test("shows one hook context of this plugin that carried an agent's card and a person's Dispatch message as each message under its own sender, named by the hook's record alone", async () => {
+  const { context, deliveries, inbox } = await headContext()
+  rmSync(join(inbox, "taken"), { recursive: true })
+  expect(await contextRows(context, deliveries)).toEqual(BOTH_ROWS)
+})
+
+test("shows one hook context that carried an agent's card and a person's Dispatch message whole, under the label of no recorded sender, once every record of it is removed", async () => {
+  const { context, deliveries, inbox } = await headContext()
+  rmSync(join(inbox, "taken"), { recursive: true })
+  rmSync(join(inbox, "contexts"), { recursive: true })
+  const main = readFileSync(join(MAIN_CONTEXT, "context.txt"), "utf8")
+  for (const [words, reading] of [
+    [context, deliveries],
+    [main, inboxDeliveries(states(), SESSION)],
+  ] as const) {
+    expect(await contextRows(words, reading)).toEqual([
+      {
+        dispatchMessageId: undefined,
+        id: "e:wrapper",
+        parts: [
+          {
+            type: "text",
+            text: `senders not recorded: a hook, a person, another session, Dispatch or a notice${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+          },
+          { type: "text", text: words },
+        ],
+      },
+    ])
+  }
+})
+
+test("shows one hook context that carried the last rest line of a SessionStart context and an agent's card as the rest under the plugin's hook and the card under its sender", async () => {
+  const state = states()
+  const inbox = codexInboxDirectory(state, SESSION)
+  const rollout = rolloutOf(inbox)
+  const text = Array.from({ length: 4_000 }, (_, index) => `- ask ${index}`).join("\n")
+  expect(Buffer.byteLength(text)).toBeGreaterThan(HOOK_CONTEXT_MAX_BYTES)
+  await startContext(inbox, text, rollout)
+  const waiting = (): string[] => readdirSync(join(inbox, "waiting"))
+  expect(waiting().length).toBeGreaterThan(1)
+  while (waiting().length > 1)
+    await takeInbox(inbox, "hook", HOOK_CONTEXT_MAX_BYTES, false, rollout)
+  await putInbox(inbox, AGENT_CARD)
+  const taken = (await takeInbox(inbox, "hook", HOOK_CONTEXT_MAX_BYTES, false, rollout)).map(
+    ({ item }) => item,
+  )
+  const [rest, card] = taken
+  expect(taken).toHaveLength(2)
+  if (rest === undefined) throw new Error("the hook took no rest line")
+  expect(rest.start).toBe(true)
+  expect(text.endsWith(rest.content)).toBe(true)
+  expect(card).toEqual(AGENT_CARD)
+  rmSync(join(inbox, "taken"), { recursive: true })
+  expect(await contextRows(inboxContext(taken), inboxDeliveries(state, SESSION))).toEqual([
+    {
+      dispatchMessageId: undefined,
+      id: "e:wrapper:0",
+      parts: [
+        { type: "text" as const, text: `Codex hook${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text" as const, text: rest.content },
+      ],
+    },
+    cardRow("e:wrapper:1"),
+  ])
+})
+
 test("shows an Envoy message the hook delivered that reads as no card under Envoy, apart from the Send before it", async () => {
   const block = 'envoy:\n  message: "unterminated'
   expect(
@@ -1556,14 +2787,14 @@ test("shows an Envoy message the hook delivered that reads as no card under Envo
   ])
 })
 
-test("shows a hook context this session's inbox kept no record of as one row of the hook's, with no tag", async () => {
+test("shows a hook context this session's inbox kept no record of as one row under the label, with no tag", async () => {
   const items = [{ content: "Mine.", dispatchMessageId: "other-session-send" }]
-  expect(await hookRows(items, inboxes(), inboxes())).toEqual([
+  expect(await hookRows(items, states(), states())).toEqual([
     {
       dispatchMessageId: undefined,
       id: "e:wrapper",
       parts: [
-        { type: "text", text: `Codex hook${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: `${HOOK_SENDERS_NOT_RECORDED}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
         { type: "text", text: inboxContext(items) },
       ],
     },
@@ -1595,10 +2826,11 @@ test.each(cutCards)(
     const card = `${opening}${words}`
     const queued = fitArgument(card, join(spill, "long-messages"))
     const start = queued.slice(0, queued.lastIndexOf("\n\n"))
-    const inbox = inboxes()
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
     const frames = await rowsFor(
       [queuedMessage(inbox, "cut-card", queued, { content: card, eventId: "cut-event" })],
-      inboxDeliveries(inbox),
+      inboxDeliveries(state, SESSION),
     )
     expect(JSON.stringify(frames)).not.toContain(spill)
     expect(shownRows(frames)).toEqual([
@@ -1622,7 +2854,7 @@ test("shows a person's message of a cut card's start and its last line as their 
   const pasted = fitArgument(card, join(spill, "pasted-cut"))
   const frames = await rowsFor(
     [userMessage("pasted-cut", pasted, TYPED_CLIENT_ID)],
-    inboxDeliveries(inboxes()),
+    inboxDeliveries(states(), SESSION),
   )
   expect(shownRows(frames)).toEqual([{ id: "pasted-cut", parts: [{ type: "text", text: pasted }] }])
 })
@@ -1646,10 +2878,11 @@ test.each(longMessages)(
     const directory = join(spill, name)
     const queued = fitArgument(words, directory)
     const [file] = readdirSync(directory)
-    const inbox = inboxes()
+    const state = states()
+    const inbox = codexInboxDirectory(state, SESSION)
     const frames = await rowsFor(
       [queuedMessage(inbox, name, queued, { content: words, dispatchMessageId: `send-${name}` })],
-      inboxDeliveries(inbox),
+      inboxDeliveries(state, SESSION),
     )
     expect(JSON.stringify(frames)).not.toContain(spill)
     expect(
@@ -1680,12 +2913,12 @@ const PERMISSIONS = [
 ].join("\n")
 
 const permissionsKinds = [
-  ["with its kind", ["permissions.instructions"]],
-  ["by its tag on a rollout with no kinds", undefined],
+  ["with its kind", "Codex instructions", ["permissions.instructions"]],
+  ["by its tag on a rollout with no kinds", DEVELOPER_SENDERS_NOT_RECORDED, undefined],
 ] as const
 test.each(permissionsKinds)(
-  "hides the writable roots and the denied paths of a permissions item found %s",
-  async (_label, kinds) => {
+  "hides the writable roots and the denied paths of a permissions item found %s, under %s",
+  async (_label, origin, kinds) => {
     const frames = await rowsFor([
       {
         type: "response_item",
@@ -1705,10 +2938,1487 @@ test.each(permissionsKinds)(
       .replace("`/home/ada/work`", "`[local path]`")
       .replace("`/home/ada/.ssh`", "`[local path]`")
     expect(hidden).toContain("- glob `**/*.pem`")
-    expect(shownRows(frames).map((row) => [row.id, row.parts[1]])).toEqual([
-      ["e:permissions", { type: "text", text: hidden }],
-      ["e:later", { type: "text", text: "Never open [local path]/id_ed25519." }],
+    expect(shownRows(frames)).toEqual([
+      {
+        id: "e:permissions",
+        parts: [
+          { type: "text", text: `${origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+          { type: "text", text: hidden },
+        ],
+      },
+      {
+        id: "e:later",
+        parts: [
+          { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+          { type: "text", text: "Never open [local path]/id_ed25519." },
+        ],
+      },
     ])
   },
-  150_000,
 )
+
+const fixtureLines = (...path: string[]): string[] =>
+  readFileSync(join(FIXTURES, ...path), "utf8")
+    .trimEnd()
+    .split("\n")
+
+const subagentLists = (frames: readonly AgentStreamFrame[]) =>
+  frames.flatMap((frame) => (frame.kind === "subagents" ? [frame.subagents] : []))
+
+const stateRuns = (lists: readonly (readonly { state: string }[])[]): string[] =>
+  lists
+    .map((list) => list.map((entry) => entry.state).join())
+    .filter((state, index, states) => state !== states[index - 1])
+
+const lastCalls = (frames: readonly RowFrame[]) =>
+  new Map(
+    frames.flatMap((frame) =>
+      frame.kind === "message"
+        ? frame.message.parts.flatMap((part) =>
+            part.type === "tool-call" ? [[part.toolName, part] as const] : [],
+          )
+        : [],
+    ),
+  )
+
+async function hostFor(
+  parent: readonly string[],
+  linkedAt: number,
+  child: string,
+  thread: string,
+  now?: number,
+) {
+  const host = await viewer(now)
+  await host.watch()
+  const read = transcriptReader(NO_DELIVERIES)
+  const childRead = transcriptReader(NO_DELIVERIES)
+  const childLines = readFileSync(child, "utf8").trimEnd().split("\n")
+  const time = (raw: string | undefined): number =>
+    raw === undefined ? Number.POSITIVE_INFINITY : Date.parse(JSON.parse(raw).timestamp)
+  let next = 0
+  for (const [index, raw] of parent.entries()) {
+    for (const event of read(raw)) host.stream.event(event)
+    if (index < linkedAt) continue
+    for (
+      ;
+      next < childLines.length && time(childLines[next]) < time(parent[index + 1]);
+      next += 1
+    ) {
+      for (const event of childRead(childLines[next] ?? "")) {
+        host.stream.childEvent?.(thread, child, event)
+      }
+    }
+  }
+  return host
+}
+
+async function childPageOf(
+  nats: FakeNats,
+  transcript: string | undefined,
+  inbox: string,
+): Promise<AgentStreamHistoryPage> {
+  if (transcript === undefined) throw new Error("the subagent has no page of its own")
+  nats.emit(agentStreamControlSubject(SESSION), JSON.stringify(historyRequest(transcript)), inbox)
+  return JSON.parse(await until(`the answer on ${inbox}`, () => nats.repliesOn(inbox)[0]))
+}
+
+const V2_TERMINAL = fixtureLines("rollout-0.171.0-tui.jsonl")
+const V2_SESSION = fixtureLines("rollout-0.171.0-v2.jsonl")
+const V2_CHILD = join(FIXTURES, "rollout-0.171.0-v2-child.jsonl")
+const V2_THREAD = "01a28bb0-c55a-7052-ba14-ee169ee51f1f"
+const V2_SPAWN = "call_6dsVbCnsZAk9199AjqNiT0ho"
+
+test("follows a recorded multi-agent V2 subagent from its activity records: started links it to its spawn call, its own turn runs and ends it, and no record draws a row", async () => {
+  const host = await hostFor(V2_SESSION, 12, V2_CHILD, V2_THREAD)
+  try {
+    const frames = rowFrames(host.frames())
+    const calls = lastCalls(frames)
+    expect(calls.get("wait_agent")).toMatchObject({ kind: "subagent" })
+    const spawned = resultsOf(frames).filter((result) => result.toolCallId === V2_SPAWN)
+    expect(spawned.map((result) => result.status)).toEqual(["in_progress", "completed"])
+    expect(spawned.at(-1)).toMatchObject({ view: { kind: "subagent", children: [V2_THREAD] } })
+    expect(spawned.map((result) => result.endedAt)).toEqual([
+      undefined,
+      Date.parse("2026-12-19T00:25:56.624Z"),
+    ])
+    const ids = frames.map((frame) =>
+      frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`,
+    )
+    expect(ids.filter((id) => id.includes("subagent-completed"))).toEqual([])
+    const lists = subagentLists(host.frames())
+    expect(minted(lists.at(-1))).toEqual([
+      {
+        activity: "2",
+        agent: "Mill",
+        endedAt: Date.parse("2026-12-19T00:25:56.624Z"),
+        id: V2_THREAD,
+        startedAt: Date.parse("2026-12-19T00:25:47.629Z"),
+        state: "completed",
+        title: "/root/line_counter",
+        toolCallId: V2_SPAWN,
+        toolCount: 1,
+        transcript: "minted",
+      },
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+const LEGACY_V2_STARTED = {
+  timestamp: "2026-12-19T00:25:47.626Z",
+  type: "event_msg",
+  payload: {
+    type: "sub_agent_activity",
+    model: "gpt-5.5",
+    reasoning_effort: "medium",
+    event_id: V2_SPAWN,
+    occurred_at_ms: 1797639947626,
+    agent_thread_id: V2_THREAD,
+    agent_path: "/root/line_counter",
+    kind: "started",
+  },
+}
+
+function legacyLine(index: number): string {
+  const { ordinal: _ordinal, ...line } = JSON.parse(V2_SESSION[index] ?? "{}")
+  return JSON.stringify(line)
+}
+
+test("follows a V2 subagent a legacy rollout records: its sub_agent_activity started links it to its spawn call, its completed record ends it, and neither draws a row", async () => {
+  const host = await viewer()
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    for (const raw of [
+      JSON.stringify({
+        type: "session_meta",
+        payload: { cwd: "/work/proj", history_mode: "legacy" },
+      }),
+      legacyLine(11),
+      JSON.stringify(LEGACY_V2_STARTED),
+      legacyLine(14),
+      legacyLine(19),
+    ]) {
+      for (const event of read(raw)) host.stream.event(event)
+    }
+    const frames = rowFrames(host.frames())
+    expect(
+      new Set(
+        frames.map((frame) =>
+          frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`,
+        ),
+      ),
+    ).toEqual(new Set([JSON.parse(legacyLine(11)).payload.id, `t:${V2_SPAWN}`]))
+    const spawned = resultsOf(frames).filter((result) => result.toolCallId === V2_SPAWN)
+    expect(spawned.map((result) => result.status)).toEqual(["in_progress", "completed"])
+    expect(spawned.at(-1)).toMatchObject({ view: { kind: "subagent", children: [V2_THREAD] } })
+    const lists = subagentLists(host.frames())
+    expect(stateRuns(lists)).toEqual(["pending", "completed"])
+    expect(lists.at(-1)).toEqual([
+      {
+        endedAt: Date.parse("2026-12-19T00:25:56.626Z"),
+        id: V2_THREAD,
+        state: "completed",
+        title: "/root/line_counter",
+        toolCallId: V2_SPAWN,
+      },
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+test("names a recorded V2 spawn and its subagent by their task's name, place and nickname, never by the encrypted task", async () => {
+  const host = await hostFor(V2_SESSION, 12, V2_CHILD, V2_THREAD)
+  try {
+    const spawn = lastCalls(rowFrames(host.frames())).get("spawn_agent")
+    expect(spawn).toMatchObject({
+      kind: "subagent",
+      title: "line_counter",
+      view: { kind: "subagent", tasks: [{ title: "line_counter" }] },
+    })
+    expect(JSON.stringify([spawn?.title, spawn?.view])).not.toContain("gAAAA")
+    const lists = subagentLists(host.frames())
+    expect(lists.length).toBeGreaterThan(0)
+    expect(JSON.stringify(lists)).not.toContain("gAAAA")
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+test("reads a recorded forked V2 subagent from its own history: no copied turn or its end runs or ends it, and its page holds only its own rows", async () => {
+  const host = await hostFor(V2_SESSION, 12, V2_CHILD, V2_THREAD)
+  try {
+    const lists = subagentLists(host.frames())
+    expect(stateRuns(lists)).toEqual(["pending", "running", "completed"])
+    const page = await childPageOf(host.nats, lists.at(-1)?.[0]?.transcript, "_INBOX.v2-child")
+    expect(
+      rowFrames(page.frames).map((frame) =>
+        frame.kind === "message" ? frame.message.id : `t:${frame.result.toolCallId}`,
+      ),
+    ).toEqual([
+      "e:msg_01a28bb0-c572-7a41-9ee4-56c8b2e957dc:0",
+      "e:msg_01a28bb0-c572-7a41-9ee4-56c8b2e957dc:1",
+      "e:amsg_01a28bb0-c578-7463-b95e-4519a561e86a",
+      "fc_0045fba7a34038f0016b25cf0d69e087d18c1080075b75ff92",
+      "t:call_pM4Gg5OIIEaRni54oYBo38Mj",
+      "msg_0045fba7a34038f0016b25cf0f0f8487d191d11a5cbaf17983",
+    ])
+    expect(JSON.stringify(page)).not.toContain("gAAAA")
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+const activityModel = (kind: string) =>
+  kind === "started"
+    ? { model: "gpt-5.5", reasoning_effort: "medium" }
+    : { model: null, reasoning_effort: null }
+
+const v2Activities = [
+  [
+    "a paginated rollout's records",
+    (id: string, kind: string): object => ({
+      type: "event_msg",
+      payload: {
+        item: {
+          ...activityModel(kind),
+          agent_path: "/root/worker",
+          agent_thread_id: V2_THREAD,
+          id,
+          kind,
+          type: "SubAgentActivity",
+        },
+        type: "item_completed",
+      },
+    }),
+  ],
+  [
+    "a legacy rollout's events",
+    (id: string, kind: string): object => ({
+      type: "event_msg",
+      payload: {
+        ...activityModel(kind),
+        agent_path: "/root/worker",
+        agent_thread_id: V2_THREAD,
+        event_id: id,
+        kind,
+        occurred_at_ms: Date.parse("2026-11-14T00:00:00Z"),
+        type: "sub_agent_activity",
+      },
+    }),
+  ],
+] as const
+
+test.each(v2Activities)(
+  "titles the V2 tools a recording did not call by what they hold in the clear, and ends a subagent they interrupt, from %s",
+  async (_label, activity) => {
+    const host = await viewer()
+    try {
+      await host.watch()
+      const read = transcriptReader(NO_DELIVERIES)
+      const v2Call = (id: string, name: string, args: object): object => ({
+        type: "response_item",
+        payload: {
+          arguments: JSON.stringify(args),
+          call_id: `call_${id}`,
+          id: `fc_${id}`,
+          name,
+          namespace: "collaboration",
+          type: "function_call",
+        },
+      })
+      for (const line of [
+        v2Call("spawn", "spawn_agent", { message: SEALED_MESSAGE, task_name: "worker" }),
+        activity("call_spawn", "started"),
+        v2Call("followup", "followup_task", { message: SEALED_MESSAGE, target: "/root/worker" }),
+        activity("call_followup", "interacted"),
+        v2Call("message", "send_message", { message: SEALED_MESSAGE, target: "/root/worker" }),
+        v2Call("interrupt", "interrupt_agent", { target: "/root/worker" }),
+        activity("call_interrupt", "interrupted"),
+        v2Call("list", "list_agents", {}),
+      ]) {
+        for (const event of read(JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line }))) {
+          host.stream.event(event)
+        }
+      }
+      const calls = lastCalls(rowFrames(host.frames()))
+      expect(calls.get("followup_task")).toMatchObject({ kind: "subagent", title: "/root/worker" })
+      expect(calls.get("send_message")).toMatchObject({ kind: "subagent", title: "/root/worker" })
+      expect(calls.get("interrupt_agent")).toMatchObject({
+        kind: "subagent",
+        title: "/root/worker",
+      })
+      expect(calls.get("list_agents")).toMatchObject({ kind: "subagent" })
+      expect(
+        JSON.stringify([...calls.values()].map((call) => [call.title, call.view])),
+      ).not.toContain("gAAAA")
+      expect(subagentLists(host.frames()).at(-1)).toEqual([
+        expect.objectContaining({ state: "incomplete", title: "/root/worker" }),
+      ])
+    } finally {
+      host.stream.stop()
+      await host.nats.close()
+    }
+  },
+)
+
+const SEALED_MESSAGE = "gAAAAABrJc8LoCXMFlMs12PKQRf2CCI-_OPmHUqphwc0KcFOecnWSAW6ORdmk5_1lP7dXAA="
+
+const messageForms = [
+  [
+    "V2's send_message holds ciphertext",
+    "send_message",
+    "collaboration",
+    undefined,
+    SEALED_MESSAGE,
+    "/root/worker",
+  ],
+  [
+    "V2's send_message holds words its record does not say are plain",
+    "send_message",
+    "collaboration",
+    undefined,
+    "Check the logs.",
+    "/root/worker",
+  ],
+  [
+    "V2's send_message holds words shaped as a token that its record says are plain",
+    "send_message",
+    "collaboration",
+    [],
+    "gAAAAAhello",
+    "gAAAAAhello",
+  ],
+  [
+    "V1's send_input holds a token's look",
+    "send_input",
+    undefined,
+    undefined,
+    SEALED_MESSAGE,
+    SEALED_MESSAGE,
+  ],
+] as const
+test.each(messageForms)(
+  "titles a call whose message %s by what Codex's record of the call says it encrypted",
+  async (_label, name, namespace, sealed, message, title) => {
+    const frames = await rowsFor([
+      {
+        type: "response_item",
+        payload: {
+          arguments: JSON.stringify({ message, target: "/root/worker" }),
+          call_id: "call_said",
+          id: "fc_said",
+          name,
+          ...(namespace !== undefined && { namespace }),
+          ...(sealed !== undefined && { encrypted_function_args: sealed }),
+          type: "function_call",
+        },
+      },
+    ])
+    expect(lastCalls(frames).get(name)).toMatchObject({ kind: "subagent", title })
+  },
+)
+
+test("draws a V2 followup_task call whose message is plain as a call titled by its task that asks for no task", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        arguments: JSON.stringify({ message: "Count the words too.", target: "/root/worker" }),
+        call_id: "call_followup",
+        encrypted_function_args: [],
+        id: "fc_followup",
+        name: "followup_task",
+        namespace: "collaboration",
+        type: "function_call",
+      },
+    },
+  ])
+  const call = lastCalls(frames).get("followup_task")
+  expect(call).toMatchObject({ kind: "subagent", title: "Count the words too." })
+  expect(call?.view).toBeUndefined()
+})
+
+test("shows a recorded 0.171.0 model.base_instructions item as the instructions changing, with none of its words", async () => {
+  const frames = await rowsFor(V2_TERMINAL.slice(3, 4).map((raw) => JSON.parse(raw)))
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:msg_01a24e2c-9594-7013-a50a-6b199885f912",
+      parts: [
+        { text: `Codex instructions changed${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`, type: "text" },
+      ],
+    },
+  ])
+})
+
+test("shows the 0.171.0 developer item of recommended plugins under Codex instructions, with its words", async () => {
+  const recommended =
+    "<recommended_plugins>\nHere is a list of plugins that are available but not installed.\n\n- GitHub (github@openai-curated)\n- Linear (linear@openai-curated)\n</recommended_plugins>"
+  const line = JSON.parse(V2_TERMINAL[4] ?? "{}")
+  line.payload.content.push({ text: recommended, type: "input_text" })
+  line.payload.internal_chat_message_metadata_passthrough.content_item_kinds.push(
+    "plugins.recommendations",
+  )
+  expect(shownRows(await rowsFor([line])).at(-1)).toEqual({
+    id: `e:${line.payload.id}:4`,
+    parts: [
+      { text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`, type: "text" },
+      { text: recommended, type: "text" },
+    ],
+  })
+})
+
+const TASK_TURN = fixtureLines("rollout-0.171.0-tasks.jsonl")
+const TASK_ROLLOUT = fixtureLines("rollout-0.171.0-tasks-child.jsonl")
+const TASK_THREAD = "01a28a83-b04b-7210-9c04-b4432377099b"
+
+test("draws a task a recorded session started with create_thread as a subagent, linked to the call by the thread its record names and run by its own rollout, and wait_threads as a subagent call that lists no task, since it started none", async () => {
+  const host = await hostFor(
+    TASK_TURN,
+    3,
+    join(FIXTURES, "rollout-0.171.0-tasks-child.jsonl"),
+    TASK_THREAD,
+  )
+  try {
+    const frames = rowFrames(host.frames())
+    const calls = lastCalls(frames)
+    expect(calls.get("create_thread")).toMatchObject({
+      kind: "subagent",
+      title: "Count notes lines",
+      view: {
+        kind: "subagent",
+        tasks: [
+          {
+            title:
+              "Count the lines of notes.txt in the working directory and report only the number.",
+          },
+        ],
+      },
+    })
+    expect(calls.get("wait_threads")).toMatchObject({
+      kind: "subagent",
+      title: "codex_tui.wait_threads",
+    })
+    const created = resultsOf(frames).filter(
+      (result) => result.toolCallId === "call_esNz9FCBRj24ZQCPCtarxDJ6",
+    )
+    expect(created.map((result) => result.status)).toEqual(["in_progress", "completed"])
+    expect(created.at(-1)).toMatchObject({ view: { kind: "subagent", children: [TASK_THREAD] } })
+    const waited = resultsOf(frames).find(
+      (result) => result.toolCallId === "call_E1tl5qTnxWRjX339o3372eI9",
+    )
+    expect(waited).toMatchObject({ status: "completed" })
+    expect(waited?.view).toBeUndefined()
+    const lists = subagentLists(host.frames())
+    expect(stateRuns(lists)).toEqual(["pending", "running", "completed"])
+    expect(minted(lists.at(-1))).toEqual([
+      {
+        activity: "2",
+        endedAt: Date.parse(JSON.parse(TASK_ROLLOUT.at(-1) ?? "{}").timestamp),
+        id: TASK_THREAD,
+        startedAt: Date.parse(JSON.parse(TASK_ROLLOUT[1] ?? "{}").timestamp),
+        state: "completed",
+        title: "Count notes lines",
+        toolCallId: "call_esNz9FCBRj24ZQCPCtarxDJ6",
+        toolCount: 1,
+        transcript: "minted",
+      },
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+const childRollouts = temporaryDirectories("codex-kinds-child-rollout")
+
+function writeChildRollout(lines: readonly (string | object)[]): string {
+  const file = join(childRollouts(), "rollout.jsonl")
+  const text = lines.map((line) => (typeof line === "string" ? line : JSON.stringify(line)))
+  writeFileSync(file, `${text.join("\n")}\n`)
+  return file
+}
+
+const TASK_COMMAND = "call_DVvzE6m1YqnS7V6FYHkVhghW"
+
+function taskCommandRollout(output: string, tty = false): object[] {
+  const [call, , outputLine] = TASK_ROLLOUT.slice(3, 6).map((raw) => JSON.parse(raw))
+  const args = { ...JSON.parse(call.payload.arguments), ...(tty && { tty: true }) }
+  return [
+    ...TASK_ROLLOUT.slice(0, 3).map((raw) => JSON.parse(raw)),
+    { ...call, payload: { ...call.payload, arguments: JSON.stringify(args) } },
+    { ...outputLine, payload: { ...outputLine.payload, output } },
+  ]
+}
+
+function taskCommandRecord(at: string): object {
+  const line = JSON.parse(TASK_ROLLOUT[4] ?? "{}")
+  return { ...line, timestamp: at, payload: { ...line.payload, completed_at_ms: Date.parse(at) } }
+}
+
+async function taskCommandStatus(
+  nats: FakeNats,
+  frames: readonly AgentStreamFrame[],
+  inbox: string,
+): Promise<string | undefined> {
+  const [entry] = subagentLists(frames).at(-1) ?? []
+  const page = await childPageOf(nats, entry?.transcript, inbox)
+  return resultsOf(rowFrames(page.frames)).find((result) => result.toolCallId === TASK_COMMAND)
+    ?.status
+}
+
+test("reads a command Codex refused before it started as final in the session's rows and a subagent's rows", async () => {
+  const parent = await rowsFor([
+    paginatedRollout,
+    functionCall("refused", "exec_command", { cmd: "wc -l < notes.txt", tty: true }),
+    {
+      type: "response_item",
+      payload: {
+        call_id: "call_refused",
+        id: "fco_refused",
+        output: REFUSED_OUTPUT,
+        type: "function_call_output",
+      },
+    },
+  ])
+  expect(resultsOf(parent).map((result) => result.status)).toEqual(["completed"])
+  const child = writeChildRollout(taskCommandRollout(REFUSED_OUTPUT, true))
+  const host = await hostFor(TASK_TURN.slice(0, 5), 3, child, TASK_THREAD)
+  try {
+    expect(await taskCommandStatus(host.nats, host.frames(), "_INBOX.refused")).toBe("completed")
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+test("reads a task's command whose output says its process runs on as running in the task's rows until its record, and as incomplete where an earlier process ran it", async () => {
+  const lines = taskCommandRollout(RUNNING_OUTPUT)
+  const child = writeChildRollout(lines)
+  const host = await hostFor(TASK_TURN.slice(0, 5), 3, child, TASK_THREAD)
+  const later = await hostFor(TASK_TURN.slice(0, 5), 3, child, TASK_THREAD, 1_800_000_000_000)
+  try {
+    expect(await taskCommandStatus(host.nats, host.frames(), "_INBOX.running")).toBe("in_progress")
+    expect(await taskCommandStatus(later.nats, later.frames(), "_INBOX.earlier")).toBe("incomplete")
+    const record = taskCommandRecord("2026-12-18T18:57:12.000Z")
+    const recorded = writeChildRollout([...lines, record])
+    for (const event of transcriptReader(NO_DELIVERIES)(JSON.stringify(record))) {
+      host.stream.childEvent?.(TASK_THREAD, recorded, event)
+    }
+    expect(await taskCommandStatus(host.nats, host.frames(), "_INBOX.recorded")).toBe("completed")
+  } finally {
+    for (const each of [host, later]) {
+      each.stream.stop()
+      await each.nats.close()
+    }
+  }
+})
+
+test("reads a task's command whose record came before an output that says its process runs on as its record ended it, in the task's rows", async () => {
+  const [call, record, output] = TASK_ROLLOUT.slice(3, 6).map((raw) => JSON.parse(raw))
+  const child = writeChildRollout([
+    ...TASK_ROLLOUT.slice(0, 3),
+    call,
+    record,
+    { ...output, payload: { ...output.payload, output: RUNNING_OUTPUT } },
+  ])
+  const host = await hostFor(TASK_TURN.slice(0, 5), 3, child, TASK_THREAD)
+  try {
+    expect(await taskCommandStatus(host.nats, host.frames(), "_INBOX.recorded-first")).toBe(
+      "completed",
+    )
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+const MODEL_ERROR = {
+  message: "Selected model is at capacity. Please try a different model.",
+  codex_error_info: "server_overloaded",
+}
+
+function failedTurn(raw: string | undefined): object {
+  const line = JSON.parse(raw ?? "{}")
+  return {
+    ...line,
+    payload: { ...line.payload, error: MODEL_ERROR, last_agent_message: null },
+  }
+}
+
+test("reads a task a create_thread started, and a V2 subagent, whose turn failed on a model error as failed, with no words of its end", async () => {
+  const task = writeChildRollout([...TASK_ROLLOUT.slice(0, 6), failedTurn(TASK_ROLLOUT.at(-1))])
+  const v2 = writeChildRollout([
+    ...fixtureLines("rollout-0.171.0-v2-child.jsonl").slice(0, -1),
+    failedTurn(fixtureLines("rollout-0.171.0-v2-child.jsonl").at(-1)),
+  ])
+  const hosts = [
+    await hostFor(TASK_TURN.slice(0, 5), 3, task, TASK_THREAD),
+    await hostFor(V2_SESSION.slice(0, 19), 12, v2, V2_THREAD),
+  ]
+  try {
+    for (const host of hosts) {
+      expect(subagentLists(host.frames()).at(-1)).toEqual([
+        expect.not.objectContaining({ outcome: expect.anything() }),
+      ])
+      expect(subagentLists(host.frames()).at(-1)).toEqual([
+        expect.objectContaining({ state: "failed" }),
+      ])
+    }
+  } finally {
+    for (const host of hosts) {
+      host.stream.stop()
+      await host.nats.close()
+    }
+  }
+})
+
+function taskToolLines(
+  tool: string,
+  callId: string,
+  args: object,
+  answer: string,
+  refused = false,
+): object[] {
+  return [
+    {
+      type: "response_item",
+      payload: {
+        arguments: JSON.stringify(args),
+        call_id: callId,
+        id: `fc_${callId}`,
+        name: tool,
+        namespace: "mcp__codex_tui",
+        type: "function_call",
+      },
+    },
+    {
+      type: "event_msg",
+      payload: {
+        item: {
+          arguments: args,
+          id: callId,
+          result: { content: [{ text: answer, type: "text" }], isError: refused },
+          server: "codex_tui",
+          status: "completed",
+          tool,
+          type: "McpToolCall",
+        },
+        type: "item_completed",
+      },
+    },
+    {
+      type: "response_item",
+      payload: {
+        call_id: callId,
+        id: `fco_${callId}`,
+        output: [
+          { text: "Wall time: 0.2931 seconds\nOutput:", type: "input_text" },
+          { text: answer, type: "input_text" },
+        ],
+        type: "function_call_output",
+      },
+    },
+  ]
+}
+
+test("draws a task tool's fork_thread call as a subagent call titled by its tool's name, linked to the fork its answer names, and one that forked nothing as such a call alone", async () => {
+  const fork = "01a28a83-f0f0-7210-9c04-b4432377099b"
+  const answer = JSON.stringify({
+    environment: { type: "same-directory" },
+    sourceThreadId: TASK_THREAD,
+    threadId: fork,
+    continuation: "The fork contains completed history only.",
+  })
+  const host = await viewer()
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    for (const line of taskToolLines("fork_thread", "call_fork", { threadId: TASK_THREAD }, answer))
+      for (const event of read(JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line })))
+        host.stream.event(event)
+    const frames = rowFrames(host.frames())
+    expect(lastCalls(frames).get("fork_thread")).toMatchObject({
+      kind: "subagent",
+      title: "codex_tui.fork_thread",
+    })
+    expect(resultsOf(frames).find((result) => result.toolCallId === "call_fork")).toMatchObject({
+      status: "in_progress",
+      view: { kind: "subagent", children: [fork] },
+    })
+    expect(subagentLists(host.frames()).at(-1)).toEqual([
+      expect.objectContaining({ id: fork, state: "pending", title: fork, toolCallId: "call_fork" }),
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+  const refused = await rowsFor(
+    taskToolLines("fork_thread", "call_fork_refused", {}, "thread not found", true),
+  )
+  expect(lastCalls(refused).get("fork_thread")).toMatchObject({
+    kind: "subagent",
+    title: "codex_tui.fork_thread",
+  })
+  const result = resultsOf(refused).find((each) => each.toolCallId === "call_fork_refused")
+  expect(result).toMatchObject({ status: "failed" })
+  expect(result?.view).toBeUndefined()
+})
+
+test("draws a create_thread call that failed, or whose turn ended with no result, as a call titled by its tool's name that asks for no task", async () => {
+  const args = { prompt: "Count the words of notes.txt.", title: "Count words" }
+  const failed = await rowsFor(
+    taskToolLines(
+      "create_thread",
+      "call_create_refused",
+      args,
+      "prompt exceeded the maximum context budget",
+      true,
+    ),
+  )
+  const interrupted = await rowsFor([
+    turnStarted("turn-create"),
+    taskToolLines("create_thread", "call_create_stopped", args, "")[0] ?? {},
+    {
+      type: "event_msg",
+      payload: { reason: "interrupted", turn_id: "turn-create", type: "turn_aborted" },
+    },
+  ])
+  for (const [frames, status] of [
+    [failed, "failed"],
+    [interrupted, "incomplete"],
+  ] as const) {
+    const call = lastCalls(frames).get("create_thread")
+    expect(call).toMatchObject({ kind: "subagent", status, title: "codex_tui.create_thread" })
+    expect(call?.view).toBeUndefined()
+  }
+  expect(
+    resultsOf(failed).find((result) => result.toolCallId === "call_create_refused")?.view,
+  ).toBeUndefined()
+})
+
+test("draws a task tool's send_message_to_thread call on a task this session started as a call titled by its tool's name that asks for no task and lists none", async () => {
+  const prompt = "Now count the words of notes.txt too.\nReport only the number."
+  const host = await viewer()
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    for (const raw of TASK_TURN.slice(2, 5)) for (const event of read(raw)) host.stream.event(event)
+    for (const line of taskToolLines(
+      "send_message_to_thread",
+      "call_send",
+      { prompt, threadId: TASK_THREAD },
+      JSON.stringify({ threadId: TASK_THREAD }),
+    ))
+      for (const event of read(JSON.stringify({ timestamp: "2026-12-18T18:57:10.000Z", ...line })))
+        host.stream.event(event)
+    const frames = rowFrames(host.frames())
+    const call = lastCalls(frames).get("send_message_to_thread")
+    expect(call).toMatchObject({ kind: "subagent", title: "codex_tui.send_message_to_thread" })
+    expect(call?.view).toBeUndefined()
+    const result = resultsOf(frames).find((each) => each.toolCallId === "call_send")
+    expect(result).toMatchObject({ status: "completed" })
+    expect(result?.view).toBeUndefined()
+    expect(subagentLists(host.frames()).at(-1)).toEqual([
+      expect.objectContaining({
+        id: TASK_THREAD,
+        title: "Count notes lines",
+        toolCallId: "call_esNz9FCBRj24ZQCPCtarxDJ6",
+      }),
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+test("draws a send_message_to_thread and a wait_threads call on a task this session did not start with no task of its own, live, after a reload and after a restart", async () => {
+  const other = "01a28a83-0000-7000-8000-0000000000b3"
+  const lines = [
+    ...TASK_TURN.slice(2, 5),
+    ...[
+      ...taskToolLines(
+        "send_message_to_thread",
+        "call_send_other",
+        { prompt: "Count the words too.", threadId: other },
+        JSON.stringify({ threadId: other }),
+      ),
+      ...taskToolLines(
+        "wait_threads",
+        "call_wait_other",
+        { targets: [{ threadId: other }], timeoutMs: 30_000 },
+        JSON.stringify({ timedOut: false, wake: { reason: "turnCompleted", threadId: other } }),
+      ),
+    ].map((line) => JSON.stringify({ timestamp: "2026-12-18T18:57:10.000Z", ...line })),
+  ]
+  const host = await viewer()
+  const restart = await viewer(1_800_000_000_000)
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    const reread = transcriptReader(NO_DELIVERIES)
+    for (const raw of lines) {
+      for (const event of read(raw)) host.stream.event(event)
+      for (const event of reread(raw)) restart.stream.event(event)
+    }
+    await restart.watch()
+    const replays: AgentStreamReplay[] = []
+    for (const [each, inbox] of [
+      [host, "_INBOX.other-reload"],
+      [restart, "_INBOX.other-restart"],
+    ] as const) {
+      each.nats.emit(agentStreamControlSubject(SESSION), JSON.stringify(replayRequest), inbox)
+      replays.push(
+        JSON.parse(await until(`the replay on ${inbox}`, () => each.nats.repliesOn(inbox)[0])),
+      )
+    }
+    expect(subagentLists(host.frames()).at(-1)).toEqual([
+      expect.objectContaining({ id: TASK_THREAD }),
+    ])
+    for (const frames of [host.frames(), ...replays.map((replay) => replay.frames)]) {
+      const rows = rowFrames(frames)
+      for (const [tool, call] of [
+        ["send_message_to_thread", "call_send_other"],
+        ["wait_threads", "call_wait_other"],
+      ] as const) {
+        expect(lastCalls(rows).get(tool)?.view).toBeUndefined()
+        const result = resultsOf(rows).findLast((each) => each.toolCallId === call)
+        expect(result).toMatchObject({ status: "completed" })
+        expect(result?.view).toBeUndefined()
+      }
+    }
+  } finally {
+    host.stream.stop()
+    restart.stream.stop()
+    await host.nats.close()
+    await restart.nats.close()
+  }
+})
+
+test("draws a task tool's create_thread call that Codex completed as a client's tool as a subagent call, linked to the task its answer names", async () => {
+  const task = "01a28a90-0000-7000-8000-00000000d1a1"
+  const args = {
+    prompt: "Count the lines of notes.txt in the working directory and report only the number.",
+    title: "Count notes lines",
+  }
+  const answer = JSON.stringify({ threadId: task })
+  const lines = [
+    {
+      timestamp: "2026-12-18T18:56:55.860Z",
+      ordinal: 98,
+      type: "response_item",
+      payload: {
+        type: "function_call",
+        status: "completed",
+        id: "fc_client_create",
+        name: "create_thread",
+        namespace: "codex_tui",
+        arguments: JSON.stringify(args),
+        call_id: "call_client_create",
+      },
+    },
+    {
+      timestamp: "2026-12-18T18:56:56.155Z",
+      ordinal: 100,
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        thread_id: "01a28a83-2088-7aa3-9073-f515d79aab41",
+        turn_id: "01a28a83-9f68-7130-998a-1a5d5a5ab3ce",
+        item: {
+          type: "DynamicToolCall",
+          id: "call_client_create",
+          namespace: "codex_tui",
+          tool: "create_thread",
+          arguments: args,
+          status: "completed",
+          content_items: [{ type: "inputText", text: answer }],
+          success: true,
+          duration: { secs: 0, nanos: 290194067 },
+        },
+        started_at_ms: 1797620215865,
+        completed_at_ms: 1797620216155,
+      },
+    },
+    {
+      timestamp: "2026-12-18T18:56:56.229Z",
+      ordinal: 101,
+      type: "response_item",
+      payload: {
+        type: "function_call_output",
+        id: "fco_client_create",
+        call_id: "call_client_create",
+        output: answer,
+      },
+    },
+  ]
+  const host = await viewer()
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    for (const line of lines)
+      for (const event of read(JSON.stringify(line))) host.stream.event(event)
+    const frames = rowFrames(host.frames())
+    expect(lastCalls(frames).get("create_thread")).toMatchObject({
+      kind: "subagent",
+      title: "Count notes lines",
+      view: { kind: "subagent", tasks: [{ title: args.prompt }] },
+    })
+    expect(
+      resultsOf(frames).find((result) => result.toolCallId === "call_client_create"),
+    ).toMatchObject({ status: "in_progress", view: { kind: "subagent", children: [task] } })
+    expect(subagentLists(host.frames()).at(-1)).toEqual([
+      expect.objectContaining({
+        id: task,
+        state: "pending",
+        title: "Count notes lines",
+        toolCallId: "call_client_create",
+      }),
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+test("draws an update_plan call, where a session turns the tool on, as the session's to-do list and its call as a plan update, and keeps a list with an open entry through the next turn", async () => {
+  const host = await viewer()
+  try {
+    await host.watch()
+    const plan = [
+      { status: "in_progress", step: "Read the notes" },
+      { status: "pending", step: "Run the checks" },
+      { status: "pending", step: "Write the summary" },
+    ]
+    const read = transcriptReader(NO_DELIVERIES)
+    const line = functionCall("plan", "update_plan", { explanation: "Start with the notes.", plan })
+    for (const event of read(JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line }))) {
+      host.stream.event(event)
+    }
+    const entries = plan.map(({ status, step }) => ({ content: step, status }))
+    expect(host.frames().filter((frame) => frame.kind === "plan")).toEqual([
+      expect.objectContaining({ plan: { entries }, toolCallId: "call_plan" }),
+    ])
+    expect(lastCalls(rowFrames(host.frames())).get("update_plan")).toMatchObject({
+      kind: "plan",
+      title: "Start with the notes.",
+      view: { kind: "plan", plan: { entries } },
+    })
+    for (const event of read(
+      JSON.stringify({
+        payload: { turn_id: "turn-next", type: "task_started" },
+        timestamp: "2026-11-14T00:00:10Z",
+        type: "event_msg",
+      }),
+    )) {
+      host.stream.event(event)
+    }
+    expect(
+      host
+        .frames()
+        .filter((frame) => frame.kind === "plan")
+        .at(-1),
+    ).toMatchObject({
+      plan: { entries },
+    })
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+const nestedRecord = (item: object): object => ({
+  type: "event_msg",
+  payload: { type: "item_completed", item },
+})
+
+test("shows a code-mode script's nested MCP, client tool, web search, sleep and picture calls, each with its kind and title", async () => {
+  const frames = await rowsFor([
+    nestedRecord({
+      arguments: { args: ["search", "notes"] },
+      id: "nested-mcp",
+      result: { content: [{ text: "No results.", type: "text" }], isError: false },
+      server: "envoy",
+      status: "completed",
+      tool: "dispatch",
+      type: "McpToolCall",
+    }),
+    nestedRecord({
+      arguments: { prompt: "Count the words of notes.txt.", title: "Count words" },
+      content_items: [
+        { text: '{"threadId":"01a28a90-0000-7000-8000-000000000001"}', type: "inputText" },
+      ],
+      id: "nested-dynamic",
+      namespace: "codex_tui",
+      status: "completed",
+      success: true,
+      tool: "create_thread",
+      type: "DynamicToolCall",
+    }),
+    nestedRecord({
+      action: { type: "openPage", url: "https://example.com/docs" },
+      id: "nested-page",
+      kind: "web.search",
+      query: "codex docs",
+      type: "Extension",
+    }),
+    nestedRecord({ durationMs: 1_000, id: "nested-sleep", kind: "clock.sleep", type: "Extension" }),
+    nestedRecord({
+      id: "nested-picture",
+      kind: "image_gen.generation",
+      revisedPrompt: "A red circle.",
+      status: "completed",
+      type: "Extension",
+    }),
+  ])
+  const calls = new Map(
+    frames.flatMap((frame) =>
+      frame.kind === "message"
+        ? frame.message.parts.flatMap((part) =>
+            part.type === "tool-call" ? [[frame.message.id, part] as const] : [],
+          )
+        : [],
+    ),
+  )
+  expect(calls.get("nested-mcp")).toMatchObject({
+    kind: "other",
+    status: "completed",
+    title: "envoy.dispatch",
+    toolName: "dispatch",
+  })
+  expect(calls.get("nested-dynamic")).toMatchObject({
+    kind: "subagent",
+    title: "Count words",
+    toolName: "create_thread",
+  })
+  expect(calls.get("nested-page")).toMatchObject({
+    kind: "fetch",
+    title: "codex docs",
+    view: { kind: "fetch", url: "https://example.com/docs" },
+  })
+  expect(calls.get("nested-sleep")).toMatchObject({ kind: "other", toolName: "sleep" })
+  expect(calls.get("nested-picture")).toMatchObject({
+    kind: "other",
+    title: "A red circle.",
+    toolName: "image_generation",
+  })
+  expect(resultsOf(frames).find((result) => result.toolCallId === "nested-mcp")).toMatchObject({
+    output: "No results.",
+    status: "completed",
+  })
+})
+
+test("shows a code-mode script's nested file change and picture view at their records' places, titled by the files it changed and by the picture's path", async () => {
+  const change = "exec-3f0c7a52-9d1e-4b8a-a6f2-51c0de4b7e11"
+  const view = "exec-8a41d0b6-2c57-4e3f-9b18-7d6e2f0a9c34"
+  const frames = await rowsFor([
+    functionCall("before", "exec_command", { cmd: "ls" }),
+    nestedRecord({
+      type: "FileChange",
+      id: change,
+      changes: {
+        "/work/new-project/a.txt": {
+          type: "update",
+          unified_diff: "@@ -1 +1 @@\n-alpha\n+beta\n",
+          move_path: null,
+        },
+      },
+      status: "completed",
+      stdout: "Success. Updated the following files:\nM a.txt\n",
+      stderr: "",
+    }),
+    nestedRecord({ type: "ImageView", id: view, path: `file://${PICTURE}` }),
+    functionCall("after", "exec_command", { cmd: "ls" }),
+  ])
+  const rows = frames.map((frame) =>
+    frame.kind === "message"
+      ? { call: frame.message.parts[0], id: frame.message.id }
+      : { id: `result of ${frame.result.toolCallId}` },
+  )
+  expect(rows.map((row) => row.id)).toEqual([
+    "fc_before",
+    change,
+    `result of ${change}`,
+    view,
+    `result of ${view}`,
+    "fc_after",
+  ])
+  expect(rows[1]?.call).toMatchObject({
+    kind: "edit",
+    status: "completed",
+    title: "/work/new-project/a.txt",
+    toolName: "apply_patch",
+    view: { kind: "edit", path: "/work/new-project/a.txt" },
+  })
+  expect(rows[3]?.call).toMatchObject({
+    kind: "read",
+    status: "completed",
+    title: PICTURE,
+    toolName: "view_image",
+    view: { kind: "read", path: PICTURE },
+  })
+})
+
+const GENERATED_PICTURE =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+
+const hostedRecord = (item: object): object => ({
+  type: "event_msg",
+  payload: {
+    type: "item_completed",
+    thread_id: "01a1d759-d095-7453-9f17-07e18e58c9be",
+    turn_id: "turn-hosted",
+    item,
+    started_at_ms: 1_794_614_400_000,
+    completed_at_ms: 1_794_614_400_000,
+  },
+})
+
+const hostedCalls = [
+  [
+    "a hosted picture",
+    {
+      type: "ImageGeneration",
+      id: "ig_hosted",
+      status: "completed",
+      revised_prompt: "A blue square on white.",
+      result: GENERATED_PICTURE,
+    },
+    {
+      type: "image_generation_call",
+      id: "ig_hosted",
+      status: "completed",
+      revised_prompt: "A blue square on white.",
+      result: GENERATED_PICTURE,
+    },
+    { title: "A blue square on white.", toolName: "image_generation" },
+    PICTURE_PLACEHOLDER,
+  ],
+  [
+    "a hosted web search",
+    {
+      type: "WebSearch",
+      id: "ws_hosted",
+      query: "codex rollout format",
+      action: { type: "search", query: "codex rollout format" },
+    },
+    {
+      type: "web_search_call",
+      id: "ws_hosted",
+      status: "completed",
+      action: { type: "search", query: "codex rollout format" },
+    },
+    { kind: "fetch", title: "codex rollout format", toolName: "web_search" },
+    "completed",
+  ],
+] as const
+test.each(hostedCalls)(
+  "draws %s, whose record a paginated rollout writes before the call, as the one call titled by its words, with no empty result before its own",
+  async (_label, record, call, fields, output) => {
+    const frames = await rowsFor([
+      paginatedRollout,
+      hostedRecord(record),
+      { type: "response_item", payload: call },
+    ])
+    const calls = frames.flatMap((frame) =>
+      frame.kind === "message"
+        ? frame.message.parts.filter((part) => part.type === "tool-call")
+        : [],
+    )
+    expect(calls).toEqual([expect.objectContaining(fields)])
+    expect(resultsOf(frames).map((result) => [result.output, result.status])).toEqual([
+      [output, "completed"],
+    ])
+    expect(JSON.stringify(frames)).not.toContain(GENERATED_PICTURE)
+  },
+)
+
+test("writes the placeholder line of each picture a result lists in the picture's place, beside a line of the tool's own that reads the same", async () => {
+  const results = resultsOf(
+    await rowsFor([
+      functionCall("chart", "render_chart", { data: "sales.csv" }),
+      {
+        type: "response_item",
+        payload: {
+          call_id: "call_chart",
+          id: "fco_chart",
+          output: [
+            { type: "input_text", text: "Chart:" },
+            { type: "input_image", image_url: `data:image/png;base64,${GENERATED_PICTURE}` },
+            { type: "input_text", text: PICTURE_PLACEHOLDER },
+          ],
+          type: "function_call_output",
+        },
+      },
+    ]),
+  )
+  expect(results).toHaveLength(1)
+  expect(results[0]?.images).toEqual([
+    { bytes: 70, cursor: expect.any(String), mimeType: "image/png" },
+  ])
+  expect(results[0]?.output).toBe(["Chart:", PICTURE_PLACEHOLDER, PICTURE_PLACEHOLDER].join("\n"))
+})
+
+test("titles an MCP server's tool call by its server and its tool, whatever its tool is called", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        arguments: JSON.stringify({ cmd: "echo not a shell" }),
+        call_id: "call_mcp",
+        id: "fc_mcp",
+        name: "exec_command",
+        namespace: "mcp__envoy",
+        type: "function_call",
+      },
+    },
+  ])
+  expect(lastCalls(frames).get("exec_command")).toMatchObject({
+    kind: "other",
+    title: "envoy.exec_command",
+  })
+})
+
+test("shows an output with no call under Codex tool output whatever name its client chose", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        id: "fco_hook",
+        name: "hook",
+        output: "Hook words.",
+        type: "function_call_output",
+      },
+    },
+  ])
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:fco_hook",
+      parts: [
+        { text: `Codex tool output${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`, type: "text" },
+        { text: "Hook words.", type: "text" },
+      ],
+    },
+  ])
+})
+
+const spawnRecord = (at: number): object => ({
+  timestamp: new Date(at).toISOString(),
+  type: "event_msg",
+  payload: {
+    completed_at_ms: at,
+    item: {
+      id: "call_spawn",
+      prompt: "Print the date.",
+      receiver_thread_ids: [CHILD_THREAD],
+      status: "completed",
+      tool: "spawn_agent",
+      type: "CollabAgentToolCall",
+    },
+    type: "item_completed",
+  },
+})
+
+const childTurn = (at: number, type: "task_started" | "task_complete"): string =>
+  JSON.stringify({
+    timestamp: new Date(at).toISOString(),
+    type: "event_msg",
+    payload: { turn_id: "child-turn", type },
+  })
+
+test("keeps a subagent's state from a record newer than one read after it", async () => {
+  const host = await viewer()
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    const T = 1_794_614_400_000
+    for (const event of read(JSON.stringify(spawnRecord(T)))) host.stream.event(event)
+    for (const raw of [childTurn(T + 100, "task_started"), childTurn(T + 300, "task_complete")]) {
+      for (const event of read(raw)) host.stream.childEvent?.(CHILD_THREAD, CHILD, event)
+    }
+    const olderWait = {
+      timestamp: new Date(T + 400).toISOString(),
+      type: "event_msg",
+      payload: {
+        completed_at_ms: T + 200,
+        item: {
+          agents_states: { [CHILD_THREAD]: "running" },
+          id: "call_wait",
+          receiver_thread_ids: [CHILD_THREAD],
+          status: "completed",
+          tool: "wait",
+          type: "CollabAgentToolCall",
+        },
+        type: "item_completed",
+      },
+    }
+    for (const event of read(JSON.stringify(olderWait))) host.stream.event(event)
+    expect(
+      subagentLists(host.frames())
+        .at(-1)
+        ?.map((entry) => entry.state),
+    ).toEqual(["completed"])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+test("reads a subagent no record of which was written since this process began to follow the session, and that no record ended, as incomplete", async () => {
+  const T = 1_794_614_400_000
+  const host = await viewer(T + 1_000)
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    for (const event of read(JSON.stringify(spawnRecord(T)))) host.stream.event(event)
+    for (const event of read(childTurn(T + 100, "task_started"))) {
+      host.stream.childEvent?.(CHILD_THREAD, CHILD, event)
+    }
+    expect(
+      subagentLists(host.frames())
+        .at(-1)
+        ?.map((entry) => entry.state),
+    ).toEqual(["incomplete"])
+    for (const event of read(childTurn(T + 2_000, "task_started"))) {
+      host.stream.childEvent?.(CHILD_THREAD, CHILD, event)
+    }
+    expect(
+      subagentLists(host.frames())
+        .at(-1)
+        ?.map((entry) => entry.state),
+    ).toEqual(["running"])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+})
+
+const childRows = [
+  [
+    "a call",
+    (at: number): string =>
+      JSON.stringify({
+        timestamp: new Date(at).toISOString(),
+        type: "response_item",
+        payload: {
+          arguments: JSON.stringify({ cmd: "date" }),
+          call_id: "call_child_date",
+          id: "fc_child_date",
+          name: "exec_command",
+          type: "function_call",
+        },
+      }),
+  ],
+  [
+    "its words",
+    (at: number): string =>
+      JSON.stringify({
+        timestamp: new Date(at).toISOString(),
+        type: "response_item",
+        payload: {
+          content: [{ text: "Still counting.", type: "output_text" }],
+          id: "msg_child_words",
+          role: "assistant",
+          type: "message",
+        },
+      }),
+  ],
+] as const
+
+test.each(childRows)(
+  "reads a subagent whose turn began before this process followed the session as running once its own rollout writes %s since",
+  async (_label, row) => {
+    const T = 1_794_614_400_000
+    const host = await viewer(T + 1_000)
+    try {
+      await host.watch()
+      const read = transcriptReader(NO_DELIVERIES)
+      for (const event of read(JSON.stringify(spawnRecord(T)))) host.stream.event(event)
+      for (const raw of [childTurn(T + 100, "task_started"), row(T + 2_000)]) {
+        for (const event of read(raw)) host.stream.childEvent?.(CHILD_THREAD, CHILD, event)
+      }
+      expect(stateRuns(subagentLists(host.frames()))).toEqual(["incomplete", "running"])
+    } finally {
+      host.stream.stop()
+      await host.nats.close()
+    }
+  },
+)
+
+test("draws a subagent call whose record says it was interrupted as incomplete", async () => {
+  const frames = await rowsFor([
+    functionCall("close", "close_agent", { target: CHILD_THREAD }),
+    nestedRecord({
+      id: "call_close",
+      receiver_thread_ids: [CHILD_THREAD],
+      status: "interrupted",
+      tool: "close_agent",
+      type: "CollabAgentToolCall",
+    }),
+    {
+      type: "response_item",
+      payload: {
+        call_id: "call_close",
+        id: "fco_close",
+        output: "{}",
+        type: "function_call_output",
+      },
+    },
+  ])
+  expect(resultsOf(frames).map((result) => result.status)).toEqual(["incomplete"])
+})
+
+test("shows a line under a client id the plugin's record keeps for other words under the label, untagged", async () => {
+  const state = states()
+  const inbox = codexInboxDirectory(state, SESSION)
+  const clientId = queueClientId(QUEUED_AT + 40)
+  recordQueued(inbox, clientId, "The plugin's words", {
+    content: "The plugin's words",
+    dispatchMessageId: "send-reused",
+  })
+  recordFollowing(inbox, "this process", QUEUED_AT)
+  const frames = await rowsFor(
+    [userMessage("reused", "Other words", clientId)],
+    inboxDeliveries(state, SESSION, () => true),
+  )
+  expect(
+    frames.map((frame) => frame.kind === "message" && frame.message.dispatchMessageId),
+  ).toEqual([undefined])
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:reused",
+      parts: [
+        {
+          text: `sender not recorded: a person, another session, Dispatch or a notice${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`,
+          type: "text",
+        },
+        { text: "Other words", type: "text" },
+      ],
+    },
+  ])
+})
+
+test("hides the file a queued line no record names says holds its text only where the plugin's spilled file holds it", async () => {
+  const state = states()
+  const words = `Please read:\n${"The deploy failed at step four.\n".repeat(4_000)}`
+  const queued = fitArgument(words, codexSpillDirectory(state))
+  const start = queued.slice(0, queued.lastIndexOf("\n\n"))
+  const line = userMessage("spilled", queued, queueClientId(QUEUED_AT + 30_001))
+  const hidden = await rowsFor([line], inboxDeliveries(state, SESSION))
+  expect(JSON.stringify(hidden)).not.toContain(state)
+  expect(shownRows(hidden)[0]?.parts[1]).toEqual({
+    text: `${start}${spilledEnding(Buffer.byteLength(words), "[local path]")}`,
+    type: "text",
+  })
+  for (const name of readdirSync(codexSpillDirectory(state))) {
+    writeFileSync(join(codexSpillDirectory(state), name), "Other text.")
+  }
+  const shown = await rowsFor([line], inboxDeliveries(state, SESSION))
+  expect(shownRows(shown)[0]?.parts[1]).toEqual({ text: queued, type: "text" })
+})

@@ -1,6 +1,6 @@
 # lib/loopback-dsn.py
 
-Prints what libpq reads from a PostgreSQL DSN, rewrites that DSN to name a run's own database, or refuses the DSN in one line.
+Prints what libpq reads from a PostgreSQL DSN, rewrites that DSN to name a run's own database, as a connection string or a `postgres://` URL, or refuses the DSN in one line.
 Python 3.9 or later, the standard library, and libpq itself, which it loads with `ctypes`.
 Every proof that creates, resets or drops something on the server its caller's DSN names reads that DSN with it before it starts anything, through [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s helpers.
 The call sites are grouped by how they pass the DSN:
@@ -25,6 +25,7 @@ The call sites are grouped by how they pass the DSN:
 - With the variable's name, through `run_database_url_env` alone, in the step that names the run's own database:
   [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh).
   [`stage1-skeleton.sh`](../stage1-skeleton.md#stage1-skeletonsh) does the same, then calls `host_and_keywords` and `connection_string` to give the daemon its wrong-password and proxied connections to that database.
+  `envoy-session-delivery.sh --pi-sql-session` also names a second database there, Oh My Pi's sessions database, through `run_database_postgres_url_env`, the same read in its URL form.
 
 - The skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`, uses both forms through the copy [`lib/rig.sh`](./rig.md#librigsh) sources.
   Its `services_up` reads a batch's `SKILL_SCENARIOS_POSTGRES_URL` with `require_loopback_env`.
@@ -53,7 +54,8 @@ Find callers by searching for the four guard function names above.
 [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh), [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) and [`dispatch-compose-credential.sh`](../dispatch-compose-credential.md#dispatch-compose-credentialsh) create and drop their database with `psql_env`, which takes the variable name in the same way too.
 Stage 1 also uses `psql_env` to create and drop its database.
 `envoy-session-delivery.sh` and `dispatch-session-settings.sh` pass the rebuilt connection string to Dispatch from a subshell.
-They turn xtrace off before that subshell expands the string, so `bash -x` traces no part of the DSN.
+`envoy-session-delivery.sh --pi-sql-session` uses `psql_env` to create and drop its second database and writes its `postgres://` URL to Oh My Pi's DSN file from a subshell.
+The subshells turn xtrace off before expanding the connection string or URL so `bash -x` traces no part of the DSN.
 This guard is the first of two checks for the whole-daemon proofs: it reads the caller's DSN with libpq in the shell, and the test binary each proof runs reads every DSN it builds from that one back with pgx inside itself (`DatabaseURL`, `packages/daemon/internal/testpg/testdb/testdb.go`).
 libpq and pgx can interpret a URI differently, so a pgx pin change must exercise URI userinfo, query overrides and the three accepted loopback hosts through both clients.
 `packages/envoy/go.mod` and `packages/daemon/go.mod` define the pinned pgx version.
@@ -89,10 +91,18 @@ libpq reads the rebuilt string back before the helper prints it: libpq must read
 Every value reaches that string as libpq decoded it, so this mode also refuses a value that holds a character that does not print: a newline in a password is a line break in a string the caller writes into a file, and a byte that is no UTF-8 text is a surrogate (`U+DCFF` for the byte `0xFF`) that no file carries back to psql.
 A refusal names the failed field or rule, never a value from the DSN.
 
+`loopback-dsn.py NAME WHAT --url DATABASE` prints the same connection as a `postgres://` URL.
+Oh My Pi reads the URL from the file named by `OMP_SESSION_SQL_DSN_FILE` and passes it to Bun's SQL client.
+`envoy-session-delivery.sh --pi-sql-session` reaches this mode through `run_database_postgres_url_env`.
+This mode accepts only `host`, `port`, `user`, `password`, `dbname` and `sslmode`, and requires a numeric port when present.
+It percent-encodes the user name, password, database name and SSL mode.
+A password with no user name goes after an empty user name and its colon, before the `@`.
+libpq reads the URL back before the helper prints it, as it reads back the `--dbname` string.
+
 The common refusals are a character that does not print in the DSN (`str.isprintable()` is false for C0 controls, DEL, C1 controls, bidirectional format characters and surrogates), a host, `hostaddr` or `service` holding such a character after decoding, a DSN libpq cannot parse, no host, more than one host, a nonempty `hostaddr`, any `service` key, or a host outside the three loopback names.
 An empty `service` value is refused too: service-file lookup must not change the connection target.
 libpq decodes parameter names before this check, so percent-encoded names follow the same policy.
-`--dbname` also refuses a nonprinting value in any keyword because it writes every value back.
+Both rewrite modes also refuse a nonprinting value in any keyword because they write the values back.
 Each value is decoded with `errors="surrogateescape"`, which round-trips every byte, so host mode takes the DSNs libpq takes, whatever bytes a password holds.
 Every refusal is one line and prints no host, address, service, password or passphrase value.
 
@@ -100,7 +110,8 @@ Every refusal is one line and prints no host, address, service, password or pass
 The compose credential proof and `dev-stack.sh` opt in because they pass URLs through `pg-url.sh` to `psql`; `nats-callout-sessions.sh` opts in because it hands its URL to `dev-stack.sh`.
 That splitter moves only recognized password forms into `PGPASSWORD`; a libpq-accepted spelling such as the raw query key `password ` remains in psql's URL argument.
 It does not remove an SSL client key's passphrase from the arguments.
-Default calls to `host_and_keywords(dsn, what)` and `rewritten(dsn, what, database)`, and `--dbname` without the option, still preserve valid `sslpassword` values for direct-libpq consumers.
+Default calls to `host_and_keywords(dsn, what)` and `rewritten(dsn, what, database)`, and `--dbname` without the option, preserve valid `sslpassword` values for direct-libpq consumers.
+`--url` refuses `sslpassword` because its supported keywords exclude it.
 
 With `LOOPBACK_LIBPQ` absent, if `ctypes.util.find_library("pq")` finds no libpq, every DSN is refused and the refusal names libpq.
 There is no second, weaker parser to fall back on.
@@ -159,10 +170,18 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
   [`leading-mark-reads.sh`](../leading-mark-reads.md#leading-mark-readssh) calls it once for each of its parts, each of which runs on a database of its own.
   The skill-scenario rig's `services_up` also calls it, for the placeholder database it checks a batch's URL against.
 
+- `run_database_postgres_url_env VAR NAME DATABASE WHAT`
+
+  is `run_database_url_env`, but assigns VAR the connection as a `postgres://` URL, the `--url` mode of [`lib/loopback-dsn.py`](#libloopback-dsnpy), for a client that takes no keyword/value string: Bun's SQL client, which Oh My Pi opens its SQL session storage with.
+  It refuses what `run_database_url_env` refuses, and a DSN the URL cannot carry.
+  [`envoy-session-delivery.sh --pi-sql-session`](../envoy-session-delivery.md#envoy-session-deliverysh) calls it in its setup step for its second database, Oh My Pi's sessions database, and writes the URL into Oh My Pi's DSN file.
+
 - `psql_env NAME ARG…`
 
-  runs `psql` on the DSN the variable NAME holds, a `postgres://` or `postgresql://` URL and not the connection string `run_database_url` assigns, with ARG… after it, and returns `psql`'s status; the DSN is read inside the function rather than passed by its caller, as `require_loopback_env` reads it.
+  runs `psql` on the `postgres://` or `postgresql://` URL in NAME, followed by ARG…, and returns `psql`'s status.
+  Like `require_loopback_env`, it reads the DSN from the named variable inside the helper.
   [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) create and drop their run's database through it.
+  `envoy-session-delivery.sh --pi-sql-session` uses it to create, read and drop its second database.
   [`leading-mark-reads.sh`](../leading-mark-reads.md#leading-mark-readssh) creates and drops each part's database through it.
   [`dispatch-record-events/run.sh`](../dispatch-record-events.md#dispatch-record-eventsrunsh) creates and drops its run's database through it.
   [`dispatch-compose-credential.sh`](../dispatch-compose-credential.md#dispatch-compose-credentialsh) creates and drops its compose Dispatch database through it.
@@ -177,6 +196,6 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
   A Legion pod's test server is one such case: every database made from its `template1` holds `vector`, and its login may not create it again.
   Its callers include [`verification-results.sh`](../verification-results.md#verification-resultssh), [`typed-block-parity.sh`](../typed-block-parity.md#typed-block-paritysh), [`answers-cursor.sh`](../answers-cursor.md#answers-cursorsh), [`check-states-publish.sh`](../check-states-publish.md#check-states-publishsh), [`architecture-kinds.sh`](../architecture-kinds.md#architecture-kindssh) and [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh)'s `two_builds_reset_database`.
 
-`require_loopback_dsn` and `run_database_url` share one call to `lib/loopback-dsn.py`, which takes the DSN from the environment of a command substitution's own subshell, so no process list holds the password.
+`require_loopback_dsn`, `run_database_url` and `run_database_postgres_url_env` share one call to `lib/loopback-dsn.py`, which takes the DSN from the environment of a command substitution's own subshell, so no process list holds the password.
 Every helper here turns the shell's xtrace off for itself (`local -`), so a run under `bash -x` traces no DSN and no connection string from inside one.
-A caller whose DSN is the value of NAME itself passes NAME alone, to `require_loopback_env`, `run_database_url_env` or `psql_env`; a caller that keeps the DSN or a connection string in a variable of its own traces it wherever it expands that variable with xtrace on, which is why [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) start Dispatch on theirs from a subshell that turns xtrace off first.
+A caller whose DSN is the value of NAME itself passes NAME alone, to `require_loopback_env`, `run_database_url_env`, `run_database_postgres_url_env` or `psql_env`; a caller that keeps the DSN or a connection string in a variable of its own traces it wherever it expands that variable with xtrace on, which is why [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) start Dispatch on theirs from a subshell that turns xtrace off first, and `envoy-session-delivery.sh --pi-sql-session` writes the URL of its second database, Oh My Pi's sessions database, into Oh My Pi's DSN file from such a subshell too.

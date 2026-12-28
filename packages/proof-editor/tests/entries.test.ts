@@ -34,7 +34,24 @@ const REQUIRED_ENTRIES = [
   "./indexed-db",
   "./editing-session",
   "./unload-fallback",
+  "./typed-block-attributes",
+  "./typed-block-content",
+  "./dispatch-spans",
 ];
+
+const EDITOR_STACK =
+  /node_modules\/(?:@milkdown\/|prosemirror-|yjs\/|y-prosemirror\/|y-protocols\/|@hocuspocus\/)|proof-sdk-upstream/;
+
+async function moduleGraph(specifier: string): Promise<Bun.BuildMetafile["inputs"]> {
+  const result = await Bun.build({
+    entrypoints: [fileURLToPath(import.meta.resolve(specifier))],
+    metafile: true,
+    target: "browser",
+  });
+  if (result.metafile === undefined)
+    throw new Error(`Bun.build wrote no metafile for ${specifier}`);
+  return result.metafile.inputs;
+}
 
 async function withEditorTrap<T>(
   window: Window,
@@ -136,6 +153,14 @@ test("headless entry (./headless) parses markdown with no DOM global", async () 
   expect(doc.child(1).attrs.blockId).toBe("block-2");
   expect(proof.serializeMarkdown(doc)).toBe("# Plan\n\nShip **it** today.\n");
 });
+
+for (const entry of ["typed-block-attributes", "typed-block-content", "dispatch-spans"]) {
+  test(`${entry} entry runtime module graph holds no editor stack module`, async () => {
+    const inputs = await moduleGraph(`@legion/proof-editor/${entry}`);
+    expect(Object.keys(inputs).length).toBeGreaterThanOrEqual(1);
+    expect(Object.keys(inputs).filter((path) => EDITOR_STACK.test(path))).toEqual([]);
+  });
+}
 
 test("display entry draws a Go display tree (a-marked-snippet) with server marks and change decorations without constructing an editor", async () => {
   const trees = JSON.parse(
