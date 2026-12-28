@@ -83,6 +83,12 @@
 -- neither server_process_fence_protocols, which has no foreign key, nor the function locks an
 -- existing table. So the migration takes no lock on server_processes, which Dispatch reads on every
 -- page; the trigger's own migration takes it SHARE ROW EXCLUSIVE under a 500 ms lock_timeout.
+-- This migration runs under the same bound: while its lock request waits for a writer already in
+-- flight, every later writer of projects queues behind it, a new issue among them, which takes its
+-- number there. The bound keeps that queue to half a second; then the runner rolls the attempt back
+-- and applies the migration again.
+set local lock_timeout = '500ms';
+
 create table public.legion_fences (
   project_key text primary key references public.projects(key),
   epoch bigint not null check (epoch >= 1),

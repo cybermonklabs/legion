@@ -54,7 +54,12 @@
 -- until the commit, so a write of either waits for the migration's short transaction while a read
 -- does not. That is the order a role-holder write of a serving build takes them (its delete and
 -- insert, then its event's update of issues), so the two cannot deadlock. Nothing existing is read
--- or rewritten.
+-- or rewritten. Each wait runs under a 500 ms lock_timeout: while a lock request waits for a writer
+-- already in flight, every later writer of its table queues behind it, and each event of an issue
+-- writes the issue's row of issues. The bound keeps that queue to half a second; then the runner
+-- rolls the attempt back, which gives up issue_role_holders too, and applies the migration again.
+set local lock_timeout = '500ms';
+
 lock table public.issue_role_holders in share row exclusive mode;
 
 create table public.issue_role_holder_revisions (

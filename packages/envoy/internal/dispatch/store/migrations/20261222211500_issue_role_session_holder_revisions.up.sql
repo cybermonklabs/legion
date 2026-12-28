@@ -19,7 +19,11 @@
 -- Locks: the migration takes issue_role_session_holders SHARE ROW EXCLUSIVE, the lock each CREATE
 -- TRIGGER takes, before the first one, and no other table. It takes one lock, so no order of a
 -- serving role-holder write's locks can deadlock with it: the write waits for the migration's
--- short transaction, or the migration for the write's. A read does not wait.
+-- short transaction, or the migration for the write's. A read does not wait. The migration waits
+-- under a 500 ms lock_timeout, so the writes that queue behind its request wait half a second at
+-- most; then the runner rolls the attempt back and applies the migration again.
+set local lock_timeout = '500ms';
+
 lock table public.issue_role_session_holders in share row exclusive mode;
 
 create trigger issue_role_session_holders_revise_insert after insert on public.issue_role_session_holders
