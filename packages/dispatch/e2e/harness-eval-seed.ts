@@ -1,7 +1,9 @@
+import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { goOutput } from "@legion/test-fixtures/go-command";
 
 import { harnessVariables } from "./harness-ports";
@@ -20,7 +22,8 @@ interface SeedSession {
 
 export async function seedEval(
   environment: NodeJS.ProcessEnv,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  binary?: string
 ): Promise<void> {
   const databaseURL = environment.DATABASE_URL;
   const envoyPort = environment[harnessVariables.fakeEnvoy];
@@ -34,25 +37,19 @@ export async function seedEval(
   try {
     const fixture = join(dir, "sessions.json");
     try {
-      const stdout = await goOutput(
-        [
-          "run",
-          "./cmd/going-eval",
-          "seed",
-          "--database-url",
-          databaseURL,
-          "--envoy-fixture-out",
-          fixture,
-        ],
-        {
-          cwd: envoyPackage,
-          env: environment,
-          signal: AbortSignal.any([
-            ...(signal === undefined ? [] : [signal]),
-            AbortSignal.timeout(seedMs),
-          ]),
-        }
-      );
+      const args = ["seed", "--database-url", databaseURL, "--envoy-fixture-out", fixture];
+      const options = {
+        cwd: envoyPackage,
+        env: environment,
+        signal: AbortSignal.any([
+          ...(signal === undefined ? [] : [signal]),
+          AbortSignal.timeout(seedMs),
+        ]),
+      };
+      const stdout =
+        binary === undefined
+          ? await goOutput(["run", "./cmd/going-eval", ...args], options)
+          : (await promisify(execFile)(binary, args, options)).stdout;
       process.stderr.write(stdout);
     } catch (error) {
       // goOutput's error carries go's stderr as `stderr`, which says why the seed refused; its

@@ -1,3 +1,4 @@
+import { seedEval } from "../harness-eval-seed";
 import { type Harness, startHarness } from "../harness-start";
 import { databaseUrlRefusal } from "../local-instance-support";
 
@@ -20,8 +21,14 @@ try {
     signal: stop.signal,
   });
   Object.assign(process.env, harness.env);
-  const { resetDatabase } = await import("../reset");
-  await resetDatabase();
+  const evalBinary = process.env.PREVIEW_CANARY_EVAL_BIN;
+  if (evalBinary !== undefined) {
+    await seedEval(process.env, stop.signal, evalBinary);
+    console.log("PREVIEW-EVAL-SEEDED");
+  } else {
+    const { resetDatabase } = await import("../reset");
+    await resetDatabase();
+  }
   console.log(`PREVIEW-DISPATCH ${JSON.stringify(harness.env)}`);
   await Promise.race([harness.firstExit(), stopped.promise]);
 } catch (error) {

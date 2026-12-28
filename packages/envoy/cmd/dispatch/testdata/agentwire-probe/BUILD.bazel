@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_binary")
+
+# gazelle:ignore
+
+# Only the disposable S7a image producer builds and installs this output at /opt/s7a/agentwire-probe.
+go_binary(
+    name = "agentwire-probe",
+    testonly = True,
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/dispatch/testdata/agentwire-probe",
+    out = "s7a/agentwire-probe",
+    pure = "on",
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+    deps = ["//packages/envoy/going/agentwire"],
+)
