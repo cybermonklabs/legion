@@ -86,7 +86,8 @@ export function goSpawnSync(args: readonly string[], command: GoCommandSync): Go
     );
     const stdout = run.stdout.toString();
     const stderr = existsSync(kept) ? readFileSync(kept, "utf8") : "";
-    if (run.signalCode) return { exitCode: null, signalCode: run.signalCode, stdout, stderr };
+    if (run.signalCode)
+      return { exitCode: null, signalCode: String(run.signalCode), stdout, stderr };
     const killedBy = run.exitCode - 128;
     const signal = Object.entries(constants.signals).find(
       ([, n]) => killedBy > 0 && n === killedBy
