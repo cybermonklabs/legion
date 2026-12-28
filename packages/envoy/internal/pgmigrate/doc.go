@@ -292,15 +292,11 @@
 // in sorted name order and normally includes their descendants. A table touched only by
 // standalone ALTER TABLE ONLY … ENABLE ROW LEVEL SECURITY gets a parent-only first lock.
 // The runner takes each lock under [FirstLockTimeout], then restores [LockTimeout].
-// [FirstLockTables] covers the tables that CREATE INDEX, ALTER TABLE, DROP TABLE, TRUNCATE,
-// CREATE or DROP TRIGGER, LOCK and REFERENCES name, the tables of dropped or altered indexes,
-// and the tables referenced by foreign keys of a dropped table; other DDL, such as CREATE POLICY
-// or COMMENT ON TABLE, takes no first lock.
+// [FirstLockTables] covers DDL targets (including REFERENCES), the tables of dropped or altered
+// indexes, and the tables referenced by foreign keys of a dropped table.
 // It skips new tables, tables for which the login lacks all of UPDATE, DELETE and TRUNCATE,
 // and tables that a CASCADE reaches only through an inbound foreign key. DML alone takes no
-// first lock. ALTER INDEX can wait on a vacuum of its table, so each ALTER INDEX that names an
-// index gets the first lock on that index's table; ALTER INDEX ALL IN TABLESPACE, which names
-// none, gets no first lock.
+// first lock. ALTER INDEX can wait on a vacuum of its table, so all its forms get the first lock.
 //
 // The first lock conflicts with vacuum, ANALYZE (including Dispatch's graphcensus backfill),
 // index builds and some DDL, not plain reads or writes. If [FirstLockTimeout] exceeds
@@ -313,9 +309,8 @@
 //
 // [RetryLockTimeouts] tries again only on a lock timeout. [Locking.ForRun] shares one
 // [LockTimeoutRetryBudget] across the run's steps. Dispatch's creation of the extension
-// pg_textsearch, after the run's step on its version table and before its migrations, has a
-// budget of its own: a boot goes on without the extension, so a creation that waits spends none
-// of the retries that a migration needs. Each
+// pg_textsearch, before those steps, has a budget of its own: a boot goes on without the
+// extension, so a creation that waits spends none of the retries that a migration needs. Each
 // timed-out attempt, including its diagnosis, and each pause spends its elapsed time; a
 // successful attempt spends none. Dispatch rolls back or closes the attempt's connection and
 // releases the advisory key before diagnosis and the pause, so queued work can run. The pause
@@ -329,8 +324,7 @@
 // ACCESS EXCLUSIVE on a relation, or waiting for any lock while it holds ACCESS EXCLUSIVE
 // on a committed relation ([cancelWaitQuery]). A relation created by the attempt is
 // not visible to the watch and does not count. Other waits retain their own bounds,
-// including a concurrent build's waits for older snapshots and a concurrent drop's waits
-// before its last ACCESS EXCLUSIVE, on the index, which the cut cancels as it cancels any.
+// including a concurrent build's waits for older snapshots and a concurrent drop's waits.
 // The watch never cancels another session. It cancels only a wait that began before the
 // later of the start of the last reading the watch answered with a row and its connection's
 // backend start: the watch sends one reading at a time, each after both, and the runner
@@ -364,8 +358,7 @@
 // and waits that hold no readers can outlast the attempt's cut.
 //
 // The broker applies each contiguous transactional batch once: retrying a batch would roll back
-// its earlier migrations too. It diagnoses a batch's lock timeout after pgx.BeginTxFunc rolls it
-// back.
+// its earlier migrations too. It diagnoses a batch's lock timeout after BeginFunc rolls it back.
 // It retries a marked concurrent build or drop when pgmigrate reports a lock timeout; a failed
 // separate version record leaves the statement to be retried at the next start.
 // During retry diagnoses and pauses, the broker keeps its acquired connection and mixed-run
@@ -373,9 +366,8 @@
 // the run's budget, it returns the last lock timeout and the start fails before any batch begins.
 // [Locking.BeforeStep] gives each transactional batch its own cut as it begins.
 //
-// [Pin] sets transaction-local statement_timeout to [MigrationStatementTimeout], and
-// [Locking.Pin] to the Locking's StatementTimeout where it sets one, bounding each statement,
-// not the whole migration or boot. A migration can override
+// [Pin] sets transaction-local statement_timeout to [MigrationStatementTimeout],
+// bounding each statement, not the whole migration or boot. A migration can override
 // it with SET LOCAL statement_timeout, or declare its own bound on a line of its own before its
 // first statement (-- pgmigrate:statement-timeout <Go duration>, [Migration.StatementTimeout]),
 // which [Locking.Exec] sets for the migration's statements alone. [PinSession] leaves the
@@ -390,15 +382,10 @@
 // https://cybermonklabs.github.io/legion/dispatch/reference/limits/;
 // lock.go owns the other bounds, including [MigrationStatementTimeout].
 //
-// An exhausted retry of a migration that gates readiness fails the run that applies it: a server's
-// boot with Dispatch's migrate step off, `envoy-dispatch migrate` (exit 1) with it on, and the
-// broker's start. A deferred index build that a step-off boot applies as it starts serving logs its
-// failure (dispatch: deferred index migration failed) and the server keeps serving, and the
-// extension's creation goes on without the extension, as above. [LockTimeoutError] reports the
-// migration, the diagnostic bound and, when observed, the lock, the holders and their diagnoses.
-// Its pg_stat_activity query can miss a prepared transaction whose locks carry no PID. Let the
-// holder finish or end it, then start that run again: with the migrate step on, that is the migrate
-// step, since a server's boot then applies no migration and waits at readiness.
+// An exhausted retry fails the boot. [LockTimeoutError] reports the migration, the diagnostic
+// bound and, when observed, the lock, the holders and their diagnoses. Its pg_stat_activity query
+// can miss a prepared transaction whose locks carry no PID. Let the holder finish or end it,
+// then start the server again.
 //
 // # Text settings, name resolution and session cleanup
 //

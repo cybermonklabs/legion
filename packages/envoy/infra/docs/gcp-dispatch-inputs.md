@@ -582,7 +582,7 @@ With both unset the app pod renders as it did before they existed.
 
 ### Connection budget
 
-`connectionBudget`, unset by default, renders `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on each Deployment's `envoy-dispatch` container ("Connection budget" in `packages/envoy/cmd/dispatch/doc.go`) and checks at preview that every Dispatch process fits the database instance.
+`connectionBudget`, unset by default, renders `DISPATCH_CONNECTION_BUDGET` and `DISPATCH_CONNECTION_PROCESSES` on each Deployment's `envoy-dispatch` container ("Connection budget" in `packages/envoy/cmd/dispatch/doc.go`) and checks at preview that Dispatch fits the database instance.
 Its fields:
 
 - `maxConnections`, at least 1: the instance's `max_connections`.

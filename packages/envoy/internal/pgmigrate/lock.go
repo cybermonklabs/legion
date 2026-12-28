@@ -53,9 +53,8 @@ const FirstLockTimeout = 2 * time.Second
 // declares, then Locking.StatementTimeout, else IndexBuildStatementTimeout), a build until it ends
 // (indexBuildSettings). Where that is longer than what is left of the app container's startup probe of 30 minutes
 // (dispatchAppStartupPeriodSeconds × dispatchAppStartupFailures in
-// packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first: its stop
-// ends the boot's context, and pgx sends a cancel when the statement's read breaks (pgconn's
-// asyncClose), so the build or drop is cancelled unless the process exits first.
+// packages/envoy/infra/gcp/dispatch_kube.go), the probe may end the container first, and the
+// backend runs the statement on: pgx closes the connection and sends no cancel.
 const IndexBuildLockTimeout = 5 * time.Minute
 
 // MigrationStatementTimeout bounds each statement of a transactional migration a runner applies,
@@ -508,10 +507,9 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // but a runner takes that lock.
 //
 // A migration that declares its own statement bound (Migration.StatementTimeout) runs its
-// statements under that bound instead of l's StatementTimeout, or MigrationStatementTimeout where
-// l sets none. Exec sets it transaction-local after its first Pin and first lock, around the
-// migration's statements alone. Its second Pin restores l's bound for the runner's statements
-// after them. All these settings
+// statements under that bound instead of MigrationStatementTimeout. Exec sets it transaction-local
+// after its first Pin and first lock, around the migration's statements alone. Its second Pin
+// restores MigrationStatementTimeout for the runner's statements after them. All these settings
 // end with tx, leaving the connection's session bound unchanged. A statement that outlasts the
 // bound in force fails the migration with Postgres's SQLSTATE 57014, prefixed with the migration's
 // file name.

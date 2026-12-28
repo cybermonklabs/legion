@@ -424,17 +424,12 @@
 // The server multiplies the processes by store.ConnectionsFor, the connection demand of this
 // process's roles (DISPATCH_ROLES) at its configured pool sizes: every pool those roles open plus
 // their listener and fixed connections, store.HNSWFreezeConnections and
-// store.HealthRetirementConnections (healthRetirementAllowance) among them (see the
-// [Operating limits] reference for their values). store.ConnectionsPerProcess is that demand
-// for `all` at the default sizes. It refuses to
+// store.HealthRetirementConnections among them (see the [Operating limits] reference for their
+// values). store.ConnectionsPerProcess is that demand for `all` at the default sizes. It refuses to
 // start when the product is above the budget, and names the budget, the processes, the connections
 // of one process, the product and how to fix it. It checks the configured worst case, not the
 // connections open now, because the worst case is what reaches the database's max_connections
-// while a release rolls. One connection is not in it: while a process applies a migration, other
-// than a deferred index build, the migration's lock watch dials a connection of its own outside
-// every pool (store.ConnectionsPerProcess, pgmigrate's Locking.watchExec), so a budget set by hand
-// leaves one more connection for each process that migrates at a time; under gcp:Dispatch the
-// operator declares it in connectionBudget.otherProcesses (kind migration-lock-watch).
+// while a release rolls.
 //
 // At or below the budget it starts and logs one INFO line, msg="dispatch: connection budget", with
 // budget, processes, connections_per_process and connections (the product). The two settings are
@@ -461,11 +456,8 @@
 //
 // The boot that applies the migration keeps serving on the connections it opened before, with no
 // bound, until pgx closes them at the end of their lifetime. To undo the default, run the .down.sql
-// beside the migration by hand, as the same role in the same database, and run an image from
-// before the migration: the .down.sql also deletes the migration's version row, so the next boot
-// with the migrate step off, or the next migrate run, of a release that carries the migration
-// applies it again. A rollback of the image alone leaves the setting. A copy of a database keeps
-// none of its role settings, so storetest
+// beside the migration by hand, as the same role in the same database. A rollback of the image
+// alone leaves the setting. A copy of a database keeps none of its role settings, so storetest
 // gives each database it makes the same default, and each test that takes its store there runs
 // under it.
 //
@@ -626,31 +618,6 @@
 // holder may rightly hold the lock past the default: a block-index pass over a large document holds
 // its owner's lock for tens of seconds.
 //
-// On the cached batch path, pgx prepares every new statement before running the part that holds it. Parse
-// analysis can wait for a table lock through a relation reference, a composite type's descriptor
-// or function resolution. store.SendBatch and store.WriteBatch.Send therefore end a part after a
-// lift when the part began without a lift and the following lock's SQL is not known to be
-// relation-free.
-// A part that begins lifted needs no further lift end, even if a restore runs inside it: all its
-// prepares already ran under the initial lift. Argument-size ends still apply and preserve the
-// lift for the next part. Recognized advisory-only waits need no extra part. A statement after
-// a restore runs under the restored bound even where its prepare ran under a lift.
-//
-// Recognition proves a closed scalar expression or a complete reviewed owner-lock template.
-// The three owner-lock modes pin the reviewed five-argument signature. Other production lock
-// statements retain their search-path resolution and take the conservative preparation split,
-// including pull-request heads and the write-phase owner-lock retake. The store README's
-// "Lock-wait preparation" section defines the boundary.
-// The timeout-setting statements also qualify their catalog functions and operators.
-//
-// A session-level lock's wait sends the lift and the lock in one unprepared extended-protocol
-// batch on a connection that holds no transaction. It executes the lift before parsing the lock.
-// One Sync keeps the lift in force through their implicit transaction, including cold preparation,
-// then restores the session's bound. Arguments remain bound parameters. The helper accepts the
-// reviewed room, decision-step and GraphQL-slot inputs; unknown SQL and query rewriters refuse
-// before sending and leave the session usable. The store README's "Lock-wait preparation"
-// section defines this execution boundary separately from safe preparation.
-//
 // Each connection that a Dispatch pool or store.ConnConfig opens records its session's default
 // statement_timeout once, in dispatch.default_statement_timeout, when it connects. The lift compares
 // current_setting('statement_timeout') with that recorded value in the same statement, without
@@ -772,10 +739,9 @@
 //
 // Tests hold each rule. TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack and its kind
 // read each bound inside its statement's transaction. TestTheOwnerLocksWaitPastTheRolesDefault and
-// its kind hold each lock wait past a role default of 200 ms. TestALockWaitsPrepareRunsUnderItsLift
-// holds that a lock wait's prepare, which a table lock can hold up, waits under its lift.
-// TestALockWaitKeepsATransactionsOwnBound and TestTheInboxsLockWaitsKeepItsOwnBound hold that a
-// transaction's own bound still ends its lock waits.
+// its kind hold each lock wait past a role default of 200 ms. TestALockWaitKeepsATransactionsOwnBound
+// and TestTheInboxsLockWaitsKeepItsOwnBound hold that a transaction's own bound still ends its lock
+// waits.
 //
 // The code-rule analyzer lockwaits (internal/lint/lockwaits), which //packages/envoy:code_rules_vet
 // runs, holds the server's source to this section. A statement that it reads as taking a lock that
