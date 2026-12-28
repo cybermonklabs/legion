@@ -6,7 +6,7 @@ body: |-
   can miss items, as in every other index build. Before, PostgreSQL's built-in text search answered
   until every index was built.
   Where the database does not hold `pg_textsearch`, a document whose name and body together come near
-  PostgreSQL's limit of 1 MiB for a search vector ranks by its body alone. Before, its name counted
+  PostgreSQL's limit of 1 MiB for a search vector is scored by its body alone. Before, its name counted
   whenever PostgreSQL could join it to the body.
 time: 2026-12-27T20:35:00Z
 custom:

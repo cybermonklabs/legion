@@ -71,12 +71,7 @@ func TestAnIssuesFieldsStandApartFromItsPassageAndTheBudget(t *testing.T) {
 	if want := contracts.GoingRequestRuneMax / contracts.GoingHitRuneMax; len(sizes) != 15 || sizes[want-1] != contracts.GoingHitRuneMax || sizes[want] != 0 {
 		t.Errorf("the seed's sizes are %v, want the first %d passages whole and none after: fields spend no budget", sizes, want)
 	}
-	var asked string
-	for _, message := range model.Requests()[0].Messages {
-		if message.Role == "user" {
-			asked += message.Content
-		}
-	}
+	asked := userText(model.Requests()[0])
 	for i := range 15 {
 		if !strings.Contains(asked, fmt.Sprintf("pull requests: #%d (merged)\n", 9000+i)) {
 			t.Errorf("the call does not carry the fields of SEED-%d, though each issue's fields stand apart from the budget", i+1)
@@ -108,12 +103,7 @@ func TestTheSeedNamesFifteenHitsByReference(t *testing.T) {
 	if len(requests) != 1 {
 		t.Fatalf("the model served %d calls, want 1", len(requests))
 	}
-	var asked string
-	for _, message := range requests[0].Messages {
-		if message.Role == "user" {
-			asked += message.Content
-		}
-	}
+	asked := userText(requests[0])
 	if got := strings.Count(asked, "\n--- item\n"); got != 15 {
 		t.Fatalf("the call was given %d items, want the seed's first 15:\n%s", got, asked)
 	}
@@ -180,12 +170,7 @@ func TestTheIssueTheQuestionNamesJoinsTheSeed(t *testing.T) {
 			if len(search.asked) != 1 || len(search.asked[0]) != 1 || search.asked[0][0] != "DEMO-6" {
 				t.Fatalf("the run asked for the named issues %v, want [[DEMO-6]]: DEMO-3 is among the first 15 hits", search.asked)
 			}
-			var asked string
-			for _, message := range model.Requests()[0].Messages {
-				if message.Role == "user" {
-					asked += message.Content
-				}
-			}
+			asked := userText(model.Requests()[0])
 			if got := strings.Count(asked, "\n--- item\n"); got != 15 {
 				t.Fatalf("the call was given %d items, want 15", got)
 			}
@@ -197,6 +182,16 @@ func TestTheIssueTheQuestionNamesJoinsTheSeed(t *testing.T) {
 			}
 		})
 	}
+}
+
+func userText(request goingtest.ReceivedRequest) string {
+	var text strings.Builder
+	for _, message := range request.Messages {
+		if message.Role == "user" {
+			text.WriteString(message.Content)
+		}
+	}
+	return text.String()
 }
 
 func lastNumber(key string) int {
@@ -216,44 +211,27 @@ func TestTheModelIsToldThatASearchWasIncomplete(t *testing.T) {
 			t.Fatalf("Run: %v", err)
 		}
 		stream.ended(t)
-		var asked string
-		for _, message := range model.Requests()[0].Messages {
-			if message.Role == "user" {
-				asked += message.Content
-			}
-		}
-		asked, guided := strings.CutSuffix(asked, going.BlockNoneGuide)
-		if !guided {
-			t.Fatalf("the model is given %q, want it to end with the block guide", asked)
-		}
-		return asked
+		return userText(model.Requests()[0])
 	}
+	const asked = "question: " + words
 	for _, row := range []struct {
 		name  string
 		reads func() *reads
+		want  func(complete string) string
 	}{
-		{"with items", testReads},
-		{"with no item", func() *reads { return &reads{} }},
+		{"with items", testReads, func(complete string) string {
+			return asked + "\n\n" + going.IncompleteSearch + strings.TrimPrefix(complete, asked)
+		}},
+		{"with no item", func() *reads { return &reads{} }, func(string) string {
+			return asked + "\n\n" + going.IncompleteSearchFoundNone + "\n" + going.BlockNoneGuide
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			complete := given(t, row.reads())
 			search := row.reads()
 			search.incomplete = true
-			incomplete := given(t, search)
-			asked := "question: " + words
-			found, foundOK := strings.CutPrefix(complete, asked)
-			told, toldOK := strings.CutPrefix(incomplete, asked)
-			if !foundOK || !toldOK || told == found {
-				t.Fatalf("an incomplete search gives the model %q, and a complete one %q; want a note after the question", incomplete, complete)
-			}
-			note, placed := strings.CutSuffix(told, found)
-			if len(search.hits) == 0 {
-				_, listed, _ := strings.Cut(found, ":\n")
-				note, placed = told, !strings.Contains(told, strings.TrimSpace(listed))
-			}
-			if !placed || strings.TrimSpace(note) == "" {
-				t.Errorf("an incomplete search with %d items gives the model:\n%s\nwant the note before all that a complete search gives, and in its place where no item was found", len(search.hits), incomplete)
+			if got, want := given(t, search), row.want(given(t, row.reads())); got != want {
+				t.Errorf("an incomplete search gives the model:\n%s\nwant:\n%s", got, want)
 			}
 		})
 	}

@@ -462,7 +462,7 @@ That read matches an item that holds any word of the question and meets the phra
 It orders the matches by how many of the question's words the item holds, then by `ts_rank`, then the newest first, then by id.
 An issue or a document whose name holds every word of the question also takes a place in the title list, in the same order.
 A document's stored vector holds its body alone, so the read joins its name to it at a title's weight.
-PostgreSQL refuses a vector over 1 MiB, so a document ranks by its body alone once a cheap upper bound of the joined vector's size reaches that limit (`searchBuiltinNameFits`), which can leave out the name of a document that is only near it.
+PostgreSQL refuses a vector over 1 MiB, so a document's score uses its body alone once a cheap upper bound of the joined vector's size reaches that limit (`searchBuiltinNameFits`), which can leave out the name of a document that is only near it.
 The bound is the size of both vectors less 3 bytes a word: PostgreSQL's limit leaves out the 4 bytes of each word's entry, and one of them stays in the bound for the byte of padding that the join can add to a word.
 The access rule stands inside the read, before its limit, for every kind, and a status comment ranks on the text its reader may see, so a row the reader may not read moves nothing in the answer.
 The read has no cap on the rows it ranks: one that passes the statement's bound answers `503 SEARCH_TIMEOUT`, as any search does.
@@ -478,10 +478,10 @@ A database that ranks with the built-in text search moves to BM25 by itself once
 2. Restart the server, then restart every process of Dispatch.
    The boot creates the extension.
    Where its login may not, the boot logs `CREATE EXTENSION pg_textsearch`, which an administrator runs in Dispatch's database before one more restart of every process.
-   Where the search table is too large for the boot to build its indexes, only a process whose roles include `worker`, and whose boot found the extension or created it, builds the BM25 indexes.
+   An index that no boot or migrate run built is built only by a process whose roles include `worker`, and whose boot found the extension or created it.
 
 3. The boot logs `dispatch: keyword search ranks with BM25`, and Dispatch builds the BM25 indexes.
-   Until every search index is built, an answer carries `degraded: indexes_building`, unless its meaning half already marked it, and can miss the items of a kind whose index is missing, as in every other index build.
+   Until every search index is built, an answer to a question that holds a word to search by carries `degraded: indexes_building`, unless its meaning half already marked it, and can miss the items of a kind whose index is missing, as in every other index build.
    Once every process from before the restart has stopped, search with `keywords_only` for a word that an item holds, not a stop word such as `the`, and wait until the answer carries no `degraded`.
 
 With `pg_textsearch` below 1.7.0, a database that moved with items in it needs one repack of `search_items` once its indexes are built, and Dispatch logs that at ERROR with each index it built.
