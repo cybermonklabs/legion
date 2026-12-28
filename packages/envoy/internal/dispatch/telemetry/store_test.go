@@ -116,7 +116,7 @@ func reaches(store *telemetrytest.Store, lane string) bool {
 
 var oneRecordParts = [4]map[string][]string{
 	{
-		"ci-job":                  {"ci_jobs", "ci_markers"},
+		"ci-job":                  {"ci_jobs"},
 		"ci-run":                  {"ci_runs"},
 		"github-delivery":         {"github_deliveries"},
 		"github-merge-state-copy": {"github_deliveries"},
@@ -132,9 +132,8 @@ var oneRecordParts = [4]map[string][]string{
 		"dispatch-record": {"dispatch_records"},
 	},
 	{
-		"design-gate":   {"legion_state_events"},
+		"design-gate":   {"legion_state_events", "legion_worker_events"},
 		"worker-events": {"legion_worker_events"},
-		"worker-lane":   {"legion_worker_events"},
 	},
 }
 
