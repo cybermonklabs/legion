@@ -556,9 +556,10 @@ starts a NATS server of its own (the `nats` service), and the tmux place target 
 Each starts from `omp_test_cache`, which Bazel builds once for them all: that Oh My Pi's unpacked
 natives and its parse of the plugin's sources, which a first start would otherwise make inside the
 test's time.
-The long-session target declares `cpu:3` and the others `cpu:2`: a run of it uses about 60-66
-CPU-seconds, most of them Oh My Pi resuming the 52,606-step transcript, in 23-29 s on a 4-CPU
-runner. The tag reserves those CPUs when Bazel runs the test on its own machine; it limits nothing.
+The long-session target declares `cpu:3` and the others `cpu:2`. A run of it used about 60-66
+CPU-seconds on a 16-CPU machine, most of them Oh My Pi resuming the 52,606-step transcript, and
+takes 23-29 s on an idle 4-CPU hosted runner. The tag reserves those CPUs when Bazel runs the test
+on its own machine; it limits nothing.
 Oh My Pi stores the parsed files in the order its parses end, so the build sorts them: two builds of
 the same sources on processors of one kind (with or without AVX2) give the same bytes, and Bazel can
 reuse the tests' results. The build starts Oh My Pi twice, to unpack its natives and to load the
