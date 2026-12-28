@@ -10,7 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -455,7 +457,12 @@ func requireEnvoyRefilling(t *testing.T, response *httptest.ResponseRecorder, re
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status=%d body=%s, want 503 ENVOY_REFILLING", response.Code, response.Body.String())
 	}
-	if got := decodeBody[map[string]string](t, response); !reflect.DeepEqual(got, want) {
+	if response.Header().Get("Content-Type") == apirefusal.ProblemContentType {
+		problem := decodeBody[dispatchwire.Problem](t, response)
+		if got := map[string]string{"code": problem.Code, "error": problem.Detail}; problem.Status != http.StatusServiceUnavailable || problem.Error != problem.Detail || !reflect.DeepEqual(got, want) {
+			t.Fatalf("problem = %s, want status 503, %v, and its error equal to its detail", response.Body, want)
+		}
+	} else if got := decodeBody[map[string]string](t, response); !reflect.DeepEqual(got, want) {
 		t.Fatalf("body = %v, want %v", got, want)
 	}
 	if got := response.Header().Get("Retry-After"); got != retryAfter {
