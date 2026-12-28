@@ -303,6 +303,37 @@ func TestStaleFailureLeavesTheNewerReadAtTheNextPass(t *testing.T) {
 	}
 }
 
+// TestTopicSubscribedAfterItsRepositoryWasAddedListsWithATokenMintedAfterTheSubscription: a topic a
+// session subscribes to after its repository was added to the installation, whose `added` event
+// found no record to wake, is listed with a token minted after the subscription, so it resolves
+// within a minute and does not wait a day on the token the process cached before the addition.
+func TestTopicSubscribedAfterItsRepositoryWasAddedListsWithATokenMintedAfterTheSubscription(t *testing.T) {
+	ctx := context.Background()
+	subject := PullRequest{Owner: "acme", Repo: "newrepo", Number: "3", TopicOnly: true}
+	listener, bucket, _ := newTestListener(staticSubscribers{})
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
+	acme := &acmeInstallation{installed: []string{"site"}, visible: []string{"site"}}
+	reader := catalogReader(bucket, acme, listener.Now, acme)
+	acme.add("newrepo")
+	if err := listener.Observe(ctx, "installation_repositories", addedBody("acme", "newrepo")); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := readRecord(t, bucket, subject); found {
+		t.Fatal("UNKNOWN: the added event wrote the topic's record before any session subscribed")
+	}
+	listener.Subscribers = namespaceSubscribers{subject: subject}
+	passesFor(t, listener, reader, &now, time.Minute)
+	record, found := readRecord(t, bucket, subject)
+	if !found || acme.listings == 0 {
+		t.Fatalf("UNKNOWN: a minute after the subscription the topic's record exists %t and the installation was listed %d times; want a record and a listing", found, acme.listings)
+	}
+	if !record.Resolved || acme.freshListings != 1 {
+		t.Fatalf("a minute after a subscription to a topic whose repository was added before it: resolved %t, listings %d, with a token minted after the subscription %d; want resolved by 1 such listing",
+			record.Resolved, acme.listings, acme.freshListings)
+	}
+}
+
 // TestFirstScanDuringAWaitingReadOwesAnotherRead: a listener's first scan that ends the wait of a
 // record holding a standing conflict while the record's timed read is in flight owes the record one
 // more read, so that read's answer cannot put the record back to waiting for a day.
