@@ -35,6 +35,7 @@ test("a write whose session switches after an attempt that may have landed ends 
     writeRetry: {
       pausesMs: [10, 10],
       withinMs: 5_000,
+      queueFullWithinMs: 5_000,
       silenceMs: 5_000,
       inFlightPauseMs: 10,
       inFlightWithinMs: 5_000,
