@@ -183,6 +183,7 @@ import { fetchFailed, LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
+import { type Ask, firstWholeAnswer } from "./second-ask";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
 const DISPATCH_URL_SETTING = "the configured Dispatch URL";
@@ -772,6 +773,12 @@ interface EncodedBody {
   readonly type: string;
 }
 
+interface ReadRepeat {
+  spent: boolean;
+}
+
+const ON_A_NEW_CONNECTION = { keepalive: false } as const;
+
 interface SentRequest {
   readonly answer: Response;
   readonly presented: Readonly<Record<string, string>>;
@@ -967,6 +974,10 @@ interface WriteAttempt {
 }
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
+
+function canHoldBody(status: number): boolean {
+  return status >= 200 && status <= 599 && !NULL_BODY_STATUSES.has(status);
+}
 
 async function writeAnswer(response: Response, echoed: boolean): Promise<WriteAnswer> {
   if (NULL_BODY_STATUSES.has(response.status)) {
@@ -1239,6 +1250,15 @@ function tunnelRefusal(error: unknown): AirlockTunnelRefusedError | undefined {
     : new AirlockTunnelRefusedError(Number(said[1]), said[2]?.trim() ?? "", proxyCode, {
         cause: error,
       });
+}
+
+function connectionBroke(error: unknown): boolean {
+  if (error instanceof DispatchUnreachableError) return !error.reachedNothing;
+  return fetchFailed(error) && !(error instanceof AirlockTunnelRefusedError);
+}
+
+function asksForAnotherTry(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
 }
 
 export class AirlockRefusedError extends Error {
@@ -2417,8 +2437,18 @@ export class DispatchClient {
       undefined,
       read.asOf
     );
+    const repeat: ReadRepeat = { spent: false };
     return this.#noRoute(async () => {
-      const { answer: response } = await this.#send(method, url, writes, undefined, "*/*");
+      const { answer: response } = await this.#send(
+        method,
+        url,
+        writes,
+        undefined,
+        "*/*",
+        undefined,
+        undefined,
+        repeat
+      );
       return this.#answerAtCut(url, response, read, async () => {
         if (!response.ok) return this.#response<never>(method, url, response, writes);
         return {
@@ -3027,6 +3057,7 @@ export class DispatchClient {
     const url = this.#url(path, query, read.asOf);
     const encoded: EncodedBody | undefined =
       body === undefined ? undefined : { content: JSON.stringify(body), type: "application/json" };
+    const repeat: ReadRepeat | undefined = writes ? undefined : { spent: false };
     return this.#noRoute(async () => {
       const { answer: response } = await this.#send(
         method,
@@ -3035,7 +3066,8 @@ export class DispatchClient {
         encoded,
         undefined,
         signal,
-        headers
+        headers,
+        repeat
       );
       return this.#answerAtCut(url, response, read, () =>
         this.#response<T>(method, url, response, writes)
@@ -3219,7 +3251,8 @@ export class DispatchClient {
       encoded,
       undefined,
       undefined,
-      writes ? { Prefer: WRITE_RECIPIENTS_PREFERENCE } : undefined
+      writes ? { Prefer: WRITE_RECIPIENTS_PREFERENCE } : undefined,
+      writes ? undefined : { spent: false }
     );
     if (!response.ok) {
       return {
@@ -3288,18 +3321,19 @@ export class DispatchClient {
     body?: EncodedBody,
     accept = "application/json",
     signal?: AbortSignal,
-    headers?: Readonly<Record<string, string>>
+    headers?: Readonly<Record<string, string>>,
+    repeat?: ReadRepeat
   ): Promise<SentRequest> {
     const earlierPresentations: Readonly<Record<string, string>>[] = [];
     let toldStale = false;
     let current: SentRequest;
     for (let attempt = 1; ; attempt++) {
-      let sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes);
+      let sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes, repeat);
       if (!toldStale && this.#credential.stale !== undefined && (await tokenNotLive(sent.answer))) {
         toldStale = true;
         this.#credential.stale(undefined, sent.presented);
         earlierPresentations.push(sent.presented);
-        sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes);
+        sent = await this.#sendOnce(method, url, body, accept, signal, headers, writes, repeat);
       }
       const { answer } = sent;
       const refusal = await refusalToWaitOut(method, answer);
@@ -3369,9 +3403,18 @@ export class DispatchClient {
     accept: string,
     signal: AbortSignal | undefined,
     headers: Readonly<Record<string, string>> | undefined,
-    writes: boolean
+    writes: boolean,
+    repeat?: ReadRepeat
   ): Promise<Pick<SentRequest, "answer" | "presented">> {
     const limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
+    const requested = {
+      Accept: accept,
+      ...(body === undefined ? {} : { "Content-Type": body.type }),
+      ...headers,
+    };
+    if (repeat !== undefined) {
+      return this.#readAnswer(method, url, body, requested, limit, repeat);
+    }
     const presented = await this.#credential.headers(
       method,
       url,
@@ -3379,11 +3422,6 @@ export class DispatchClient {
       this.#credentialSignal(limit)
     );
     this.#sent.note(presented);
-    const requested = {
-      Accept: accept,
-      ...(body === undefined ? {} : { "Content-Type": body.type }),
-      ...headers,
-    };
     const request = (): string =>
       `${method} ${requestForText(this.#baseUrl, url, DISPATCH_URL_SETTING)}`;
     let answer: Response;
@@ -3413,9 +3451,7 @@ export class DispatchClient {
       );
     }
     const { status, statusText, headers: answerHeaders } = answer;
-    if (!writes || NULL_BODY_STATUSES.has(status) || status < 200 || status > 599) {
-      return { answer, presented };
-    }
+    if (!writes || !canHoldBody(status)) return { answer, presented };
     let bytes: ArrayBuffer;
     try {
       bytes = await answer.arrayBuffer();
@@ -3434,6 +3470,57 @@ export class DispatchClient {
       answer: new Response(bytes, { status, statusText, headers: answerHeaders }),
       presented,
     };
+  }
+
+  #readAnswer(
+    method: string,
+    url: string,
+    body: EncodedBody | undefined,
+    requested: Readonly<Record<string, string>>,
+    limit: AbortSignal,
+    repeat: ReadRepeat
+  ): Promise<Pick<SentRequest, "answer" | "presented">> {
+    let sent = false;
+    const ask = async ({ signal, second, moved }: Ask) => {
+      const bound = AbortSignal.any([limit, signal]);
+      const presented = await this.#credential.headers(
+        method,
+        url,
+        undefined,
+        this.#credentialSignal(bound)
+      );
+      this.#sent.note(presented);
+      sent = true;
+      moved();
+      const answer = await this.#fetch(url, {
+        method,
+        headers: requestHeaders(requested, presented, this.#userAgent),
+        signal: bound,
+        ...(body === undefined ? {} : { body: body.content }),
+        ...(second ? ON_A_NEW_CONNECTION : {}),
+      });
+      moved();
+      const { status, statusText, headers, body: stream } = answer;
+      if (stream === null || !canHoldBody(status)) return { answer, presented };
+      const chunks: Uint8Array[] = [];
+      for await (const chunk of stream) {
+        moved();
+        chunks.push(chunk);
+      }
+      const whole = new Response(Buffer.concat(chunks), { status, statusText, headers });
+      return { answer: whole, presented };
+    };
+    return firstWholeAnswer({
+      ask,
+      armSilence: this.writeRetry.armSilence ?? armTimer,
+      broke: (error) => sent && !limit.aborted && connectionBroke(error),
+      final: ({ answer }) => !asksForAnotherTry(answer.status),
+      takeSecond: () => {
+        const left = !repeat.spent;
+        repeat.spent = true;
+        return left;
+      },
+    });
   }
 
   async #sendWrite(

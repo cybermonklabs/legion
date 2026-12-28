@@ -1,4 +1,5 @@
-import { describe, expect, setSystemTime, test } from "bun:test";
+import { describe, expect, onTestFinished, setSystemTime, test } from "bun:test";
+import { type AddressInfo, createServer, type Socket } from "node:net";
 import {
   type ArchitectureSource,
   CHECK_STATES_UNSETTLED,
@@ -12,13 +13,15 @@ import {
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { settled } from "@legion/test-fixtures/wait";
+import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
+import { settled, until } from "@legion/test-fixtures/wait";
 import { version as envoyClientVersion } from "../../package.json" with { type: "json" };
 import { hang, type KeyedLayerOptions, keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import {
   CREDENTIAL_ECHOED,
+  DISPATCH_TOOL_DEADLINE_MS,
   DISPATCH_WRITE_RETRY,
   DispatchClient,
   DispatchCredentialEchoError,
@@ -26,6 +29,7 @@ import {
   DispatchGatewayError,
   DispatchNoRouteError,
   DispatchServiceError,
+  DispatchUnreachableError,
   type DispatchWriteRetry,
   DispatchWriteUnsettledError,
   type SearchOptions,
@@ -3496,5 +3500,319 @@ describe("write recipients negotiation", () => {
         'return=representation; include="dispatch-recipients"'
       );
     }
+  });
+});
+
+interface SilentAsk {
+  readonly socket: Socket;
+  readonly credential: string;
+  closed: boolean;
+}
+
+async function heldDispatch(options: { readonly credential?: RequestCredential } = {}) {
+  const asks: SilentAsk[] = [];
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    let head = "";
+    socket.on("error", () => {});
+    socket.on("close", () => {
+      sockets.delete(socket);
+      for (const ask of asks) if (ask.socket === socket) ask.closed = true;
+    });
+    socket.on("data", (data) => {
+      head += data.toString("latin1");
+      const end = head.indexOf("\r\n\r\n");
+      const length = Number(/^content-length: (.*)\r$/im.exec(head)?.[1] ?? 0);
+      if (end === -1 || head.length < end + 4 + length) return;
+      const credential = /^authorization: (.*)\r$/im.exec(head)?.[1] ?? "";
+      head = "";
+      asks.push({ socket, credential, closed: false });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  const timers: { readonly ms: number; readonly fire: () => void; disarmed: boolean }[] = [];
+  const stop = new AbortController();
+  const client = new DispatchClient(
+    `http://127.0.0.1:${port}`,
+    options.credential ?? bearerCredential("secret"),
+    fetch,
+    {
+      signal: stop.signal,
+      writeRetry: {
+        ...DISPATCH_WRITE_RETRY,
+        pause: async () => {},
+        armSilence: (ms, fire) => {
+          const timer = { ms, fire, disarmed: false };
+          timers.push(timer);
+          return () => {
+            timer.disarmed = true;
+          };
+        },
+      },
+    }
+  );
+  onTestFinished(() => {
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  });
+  const armed = () => timers.filter((timer) => !timer.disarmed);
+  return {
+    asks,
+    client,
+    stop,
+    armed,
+    asked: (count: number) => until(`${count} requests at Dispatch`, () => asks.length === count),
+    progressed: (times: number) =>
+      until(`${times} signs of progress`, () => timers.length === times + 1),
+    silence: () => {
+      expect(armed().map((timer) => timer.ms)).toEqual([10_000]);
+      armed()[0]?.fire();
+    },
+  };
+}
+
+function answerHead(length: number, status = "200 OK"): string {
+  return `HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${length}\r\n\r\n`;
+}
+
+function answerWith(ask: SilentAsk | undefined, answer: unknown, status = "200 OK"): void {
+  const text = JSON.stringify(answer);
+  ask?.socket.write(answerHead(text.length, status) + text);
+}
+
+describe("a read that gets no answer is asked once more", () => {
+  const FIRST = [{ key: "FIRST" }];
+  const SECOND = [{ key: "SECOND" }];
+  const BUSY = { code: "DATABASE_BUSY", error: "busy" };
+  const firstText = JSON.stringify(FIRST);
+
+  test("after 10 s without a first byte", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    answerWith(dispatch.asks[1], SECOND);
+    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(dispatch.asks).toHaveLength(2);
+    expect(dispatch.armed()).toEqual([]);
+    await until("the end of the first request", () => dispatch.asks[0]?.closed);
+  });
+
+  test("after 10 s without the rest of a body", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(1);
+    dispatch.asks[0]?.socket.write(answerHead(firstText.length) + firstText.slice(0, 5));
+    await dispatch.progressed(2);
+    dispatch.silence();
+    await dispatch.asked(2);
+    answerWith(dispatch.asks[1], SECOND);
+    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  for (const [when, sent] of [
+    ["before the answer", ""],
+    ["in the middle of the body", answerHead(firstText.length) + firstText.slice(0, 5)],
+  ] as const) {
+    test(`at once when its connection breaks ${when}`, async () => {
+      const dispatch = await heldDispatch();
+      const read = dispatch.client.listProjects();
+      await dispatch.asked(1);
+      dispatch.asks[0]?.socket.end(sent);
+      await dispatch.asked(2);
+      answerWith(dispatch.asks[1], SECOND);
+      expect(await settled("the read", read)).toEqual(SECOND as never);
+      expect(dispatch.asks).toHaveLength(2);
+    });
+  }
+
+  test("but not while its body keeps coming", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(1);
+    const socket = dispatch.asks[0]?.socket;
+    socket?.write(answerHead(firstText.length));
+    for (const [index, byte] of [...firstText].entries()) {
+      await dispatch.progressed(index + 1);
+      expect(dispatch.armed().map((timer) => timer.ms)).toEqual([10_000]);
+      socket?.write(byte);
+    }
+    expect(await settled("the read", read)).toEqual(FIRST as never);
+    expect(dispatch.asks).toHaveLength(1);
+    expect(dispatch.armed()).toEqual([]);
+  });
+
+  test("and takes the first answer when that one is whole first", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    dispatch.asks[1]?.socket.write(answerHead(firstText.length) + firstText.slice(0, 5));
+    answerWith(dispatch.asks[0], FIRST);
+    expect(await settled("the read", read)).toEqual(FIRST as never);
+    await until("the end of the second request", () => dispatch.asks[1]?.closed);
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("and waits for the first when the second one's connection breaks", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    dispatch.asks[1]?.socket.destroy();
+    await until("the end of the second request", () => dispatch.asks[1]?.closed);
+    answerWith(dispatch.asks[0], FIRST);
+    expect(await settled("the read", read)).toEqual(FIRST as never);
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("and waits for the first when the second one is refused", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    dispatch.asks[1]?.socket.end(`${answerHead(2, "503 Service Unavailable")}{}`);
+    await until("the end of the second request", () => dispatch.asks[1]?.closed);
+    answerWith(dispatch.asks[0], FIRST);
+    expect(await settled("the read", read)).toEqual(FIRST as never);
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("and waits for the second when the first one is refused", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    dispatch.asks[0]?.socket.end(`${answerHead(2, "503 Service Unavailable")}{}`);
+    await until("the end of the first request", () => dispatch.asks[0]?.closed);
+    answerWith(dispatch.asks[1], SECOND);
+    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("but not when it is refused", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
+    await dispatch.asked(1);
+    const missing = { code: "PROJECT_NOT_FOUND", error: "no such project" };
+    answerWith(dispatch.asks[0], missing, "404 Not Found");
+    expect(await settled("the read", read)).toMatchObject({ code: missing.code, status: 404 });
+    expect(dispatch.asks).toHaveLength(1);
+  });
+
+  test("and not again when it is sent again after a refusal", async () => {
+    const deadlines = holdDeadlines(DISPATCH_TOOL_DEADLINE_MS);
+    onTestFinished(deadlines.restore);
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
+    await dispatch.asked(1);
+    dispatch.asks[0]?.socket.destroy();
+    await dispatch.asked(2);
+    answerWith(dispatch.asks[1], BUSY, "503 Service Unavailable");
+    await dispatch.asked(3);
+    dispatch.silence();
+    deadlines.end();
+    expect(await settled("the read", read)).toHaveProperty("name", "TimeoutError");
+    expect(dispatch.asks).toHaveLength(3);
+  });
+
+  test("also where it is a POST that only computes", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.deliveryRank("CORE", { items: [] } as never);
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    answerWith(dispatch.asks[1], SECOND);
+    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("but never where the POST reserves a session's move", async () => {
+    const deadlines = holdDeadlines(DISPATCH_TOOL_DEADLINE_MS);
+    onTestFinished(deadlines.restore);
+    const dispatch = await heldDispatch();
+    const move = dispatch.client
+      .sendRoute("POST", "/api/v2/session-moves", "{}")
+      .catch((error: unknown) => error);
+    await dispatch.asked(1);
+    expect(dispatch.armed()).toEqual([]);
+    deadlines.end();
+    expect(await settled("the move", move)).toHaveProperty(
+      "message",
+      "Dispatch session move reservation got no HTTP response; it may have taken effect"
+    );
+    expect(dispatch.asks).toHaveLength(1);
+  });
+
+  test("and fails when the second one's connection breaks too", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
+    for (const count of [1, 2]) {
+      await dispatch.asked(count);
+      dispatch.asks[count - 1]?.socket.destroy();
+    }
+    expect(await settled("the read", read)).toBeInstanceOf(DispatchUnreachableError);
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("and fails at the client's limit when neither answers", async () => {
+    const deadlines = holdDeadlines(DISPATCH_TOOL_DEADLINE_MS);
+    onTestFinished(deadlines.restore);
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    expect(dispatch.armed()).toEqual([]);
+    deadlines.end();
+    expect(await settled("the read", read)).toHaveProperty("name", "TimeoutError");
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("and ends both when the caller stops", async () => {
+    const dispatch = await heldDispatch();
+    const read = dispatch.client.listProjects().catch((error: unknown) => error);
+    await dispatch.asked(1);
+    dispatch.silence();
+    await dispatch.asked(2);
+    const stopped = new Error("the caller stopped");
+    dispatch.stop.abort(stopped);
+    expect(await settled("the read", read)).toBe(stopped);
+    await until("the end of both requests", () => dispatch.asks.every((ask) => ask.closed));
+    expect(dispatch.asks).toHaveLength(2);
+  });
+
+  test("on a new connection, with a credential made for it", async () => {
+    let made = 0;
+    const dispatch = await heldDispatch({
+      credential: {
+        scheme: "DPoP",
+        headers: () => ({ Authorization: `DPoP proof-${++made}` }),
+        secret: () => "secret",
+      },
+    });
+    const warm = [dispatch.client.listProjects(), dispatch.client.listProjects()];
+    await dispatch.asked(2);
+    for (const ask of dispatch.asks) answerWith(ask, FIRST);
+    await settled("two connections that the client keeps", Promise.all(warm));
+    const read = dispatch.client.listProjects();
+    await dispatch.asked(3);
+    dispatch.silence();
+    await dispatch.asked(4);
+    answerWith(dispatch.asks[3], SECOND);
+    expect(await settled("the read", read)).toEqual(SECOND as never);
+    expect(dispatch.asks[3]?.credential).toBe("DPoP proof-4");
+    const earlier = dispatch.asks.slice(0, 3).map((ask) => ask.socket);
+    expect(earlier).toContain(dispatch.asks[2]?.socket as Socket);
+    expect(new Set(earlier).size).toBe(2);
+    expect(earlier).not.toContain(dispatch.asks[3]?.socket as Socket);
   });
 });
