@@ -131,13 +131,13 @@ test.serial(
   async () => {
     const asked = new AbortController();
     const paths: string[] = [];
-    const recording = Object.assign(
+    const recording: typeof fetch = Object.assign(
       (input: Parameters<typeof fetch>[0], init?: BunFetchRequestInit) => {
         paths.push(new URL(String(input)).pathname.replace(/[0-9a-f-]{36}/, "<key>"));
         return fetch(input, init);
       },
       { preconnect: () => {} }
-    ) as typeof fetch;
+    );
     const { connects } = await throughStubProxy(
       { NO_PROXY: "*", no_proxy: "*" },
       (route) =>
