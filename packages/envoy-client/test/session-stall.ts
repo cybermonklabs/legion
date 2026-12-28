@@ -300,8 +300,7 @@ test.if(process.platform === "linux")(
     expect(await outcome).toStartWith(
       "the stalled session exited (signal 36) before it claimed stall-signalled"
     );
-  },
-  20_000
+  }
 );
 
 interface Sighting {

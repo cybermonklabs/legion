@@ -36,16 +36,13 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
     ["kill -64 $$", "was killed by signal 64"],
   ] as const;
 
-  test.each(numbered)(
-    "goOutput fails a go that `%s` ends, saying how it ended",
-    (script, ending) => expectGoOutputEnding(script, ending),
-    20_000
+  test.each(numbered)("goOutput fails a go that `%s` ends, saying how it ended", (script, ending) =>
+    expectGoOutputEnding(script, ending)
   );
 
   test.each(numbered)(
     "goOutputSync fails a go that `%s` ends, saying how it ended",
-    (script, ending) => expectGoOutputSyncEnding(script, ending),
-    20_000
+    (script, ending) => expectGoOutputSyncEnding(script, ending)
   );
 });
 
@@ -55,23 +52,19 @@ const named = [
   ["exit 3", "exited 3"],
 ] as const;
 
-test.each(named)(
-  "goOutput fails a go that `%s` ends, saying how it ended",
-  (script, ending) => expectGoOutputEnding(script, ending),
-  20_000
+test.each(named)("goOutput fails a go that `%s` ends, saying how it ended", (script, ending) =>
+  expectGoOutputEnding(script, ending)
 );
 
-test.each(named)(
-  "goOutputSync fails a go that `%s` ends, saying how it ended",
-  (script, ending) => expectGoOutputSyncEnding(script, ending),
-  20_000
+test.each(named)("goOutputSync fails a go that `%s` ends, saying how it ended", (script, ending) =>
+  expectGoOutputSyncEnding(script, ending)
 );
 
 test("goOutput and goOutputSync return what a go that exits 0 printed", async () => {
   const command = standInGo("echo printed");
   expect(await goOutput(["version"], command)).toBe("printed\n");
   expect(goOutputSync(["version"], { ...command, quiet: true })).toBe("printed\n");
-}, 20_000);
+});
 
 test("goOutput without an environment of its own finds go on PATH as the process has it then", async () => {
   const command = standInGo("echo the stand-in");
@@ -82,7 +75,7 @@ test("goOutput without an environment of its own finds go on PATH as the process
   } finally {
     restore();
   }
-}, 20_000);
+});
 
 test("goOutput interrupts a go it is told to stop with SIGINT, as go build expects", async () => {
   const command = standInGo(
@@ -107,7 +100,7 @@ test("goOutput interrupts a go it is told to stop with SIGINT, as go build expec
     const pid = existsSync(started) ? readFileSync(started, "utf8").trim() : "";
     if (pid !== "") Bun.spawnSync(["kill", "-KILL", pid], { stderr: "ignore" });
   }
-}, 20_000);
+});
 
 test("goOutput prints go's standard error and keeps both streams when go fails", async () => {
   const command = standInGo("echo partial; echo diagnostic >&2; exit 3");
@@ -131,12 +124,12 @@ catch (error) { console.log(JSON.stringify({ message: error.message, stderr: err
     message: `go version in ${command.cwd} exited 3:\npartial\n--- standard error ---\ndiagnostic\n`,
     stderr: "diagnostic\n",
   });
-}, 20_000);
+});
 
 test("goOutput keeps a byte-order mark at the start of what go printed", async () => {
   const command = standInGo("printf '\\357\\273\\277ok'");
   expect(await goOutput(["version"], command)).toBe("\uFEFFok");
-}, 20_000);
+});
 
 test("goOutput runs under Node, which loads the Dispatch e2e harness", async () => {
   const command = standInGo('if [ "$1" = fail ]; then exit 3; fi; echo printed');
@@ -161,4 +154,4 @@ console.log(await goOutput(["fail"], command).then(() => "resolved", (error) => 
     `go fail in ${command.cwd} exited 3:`,
     "",
   ]);
-}, 20_000);
+});

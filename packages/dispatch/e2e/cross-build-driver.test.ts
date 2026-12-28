@@ -179,20 +179,15 @@ describe.if(process.platform === "linux")("a real-time signal", () => {
         }
       );
       expect({ status, stopped }).toEqual({ status: expectedStatus, stopped: true });
-    },
-    30_000
+    }
   );
 
   test.each([
     ["kill -36 $$", 164],
     ["kill -64 $$", 192],
-  ])(
-    "a listing that `%s` ends fails with %d",
-    async (script, expectedStatus) => {
-      expect(await runListing(["sh", "-c", script])).toBe(expectedStatus);
-    },
-    30_000
-  );
+  ])("a listing that `%s` ends fails with %d", async (script, expectedStatus) => {
+    expect(await runListing(["sh", "-c", script])).toBe(expectedStatus);
+  });
 });
 
 test("a browser command that accepts its stack and then SIGTERM ends fails with 143", async () => {
@@ -205,19 +200,15 @@ test("a browser command that accepts its stack and then SIGTERM ends fails with 
     }
   );
   expect({ status, stopped }).toEqual({ status: 143, stopped: true });
-}, 30_000);
+});
 
 test.each([
   ["kill -TERM $$", 143],
   ["exit 3", 3],
   ["exit 0", 0],
-])(
-  "a listing that `%s` ends gives %d",
-  async (script, expectedStatus) => {
-    expect(await runListing(["sh", "-c", script])).toBe(expectedStatus);
-  },
-  30_000
-);
+])("a listing that `%s` ends gives %d", async (script, expectedStatus) => {
+  expect(await runListing(["sh", "-c", script])).toBe(expectedStatus);
+});
 
 test("the browser command sees the driver's environment as it is when the command starts", async () => {
   const restore = captureEnvironment(["CROSS_BUILD_PROBE"]);
@@ -235,7 +226,7 @@ test("the browser command sees the driver's environment as it is when the comman
   } finally {
     restore();
   }
-}, 30_000);
+});
 
 test("a listing sees the driver's environment as it is when the listing starts", async () => {
   const restore = captureEnvironment(["CROSS_BUILD_PROBE"]);
@@ -246,7 +237,7 @@ test("a listing sees the driver's environment as it is when the listing starts",
   } finally {
     restore();
   }
-}, 30_000);
+});
 
 test.if(process.platform === "linux")(
   "the driver exits 164 when signal 36 ends Playwright --list",
@@ -271,8 +262,7 @@ test.if(process.platform === "linux")(
     });
     const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     expect(status, stderr).toBe(164);
-  },
-  30_000
+  }
 );
 
 test("a missing browser command fails before the private stack starts", async () => {
@@ -292,4 +282,4 @@ test("a missing browser command fails before the private stack starts", async ()
     )
   ).toMatchObject({ code: "ENOENT" });
   expect(started).toBe(false);
-}, 30_000);
+});

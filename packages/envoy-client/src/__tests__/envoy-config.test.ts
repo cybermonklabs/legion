@@ -1114,8 +1114,7 @@ describe("a ! command in envoy.json", () => {
         notice: null,
         error: `${file}: dispatch.token's command ${failure}`,
       });
-    },
-    20_000
+    }
   );
 
   test("one that ran out of time is kept failed for the life of the process", async () => {

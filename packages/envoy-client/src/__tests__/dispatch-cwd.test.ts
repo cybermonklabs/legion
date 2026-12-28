@@ -359,22 +359,18 @@ describe("defaultExec", () => {
   it.if(process.platform === "linux").each([
     ["kill -36 $$", "sh was killed by signal 36"],
     ["kill -64 $$", "sh was killed by signal 64"],
-  ])(
-    "refuses a child that `%s` ends",
-    async (script, why) => {
-      const call = defaultExec("sh", ["-c", script], {
-        cwd: makeDirectory(),
-        signal: new AbortController().signal,
-      });
-      expect(
-        await call.then(
-          () => "resolved",
-          (error: unknown) => String(error)
-        )
-      ).toEndWith(why);
-    },
-    20_000
-  );
+  ])("refuses a child that `%s` ends", async (script, why) => {
+    const call = defaultExec("sh", ["-c", script], {
+      cwd: makeDirectory(),
+      signal: new AbortController().signal,
+    });
+    expect(
+      await call.then(
+        () => "resolved",
+        (error: unknown) => String(error)
+      )
+    ).toEndWith(why);
+  });
 
   it.if(process.platform === "linux")(
     "leaves resolveCwdRepo to git when a real-time signal ends jj",
@@ -391,52 +387,43 @@ describe("defaultExec", () => {
       } finally {
         restore();
       }
-    },
-    20_000
+    }
   );
 
   it.each([
     ["kill -TERM $$", "sh was killed by signal SIGTERM"],
     ["exit 3", "sh exited 3"],
-  ])(
-    "refuses a child that `%s` ends",
-    async (script, why) => {
-      const call = defaultExec("sh", ["-c", script], {
-        cwd: makeDirectory(),
-        signal: new AbortController().signal,
-      });
-      expect(
-        await call.then(
-          () => "resolved",
-          (error: unknown) => String(error)
-        )
-      ).toEndWith(why);
-    },
-    20_000
-  );
+  ])("refuses a child that `%s` ends", async (script, why) => {
+    const call = defaultExec("sh", ["-c", script], {
+      cwd: makeDirectory(),
+      signal: new AbortController().signal,
+    });
+    expect(
+      await call.then(
+        () => "resolved",
+        (error: unknown) => String(error)
+      )
+    ).toEndWith(why);
+  });
 
   it.each([
     ["stdout", "head -c 1048577 /dev/zero"],
     ["stderr", "head -c 1048577 /dev/zero >&2"],
-  ])(
-    "refuses a child whose %s passes 1 MiB",
-    async (stream, script) => {
-      const call = defaultExec("sh", ["-c", script], {
-        cwd: makeDirectory(),
-        signal: new AbortController().signal,
-      });
-      expect(
-        await call.then(
-          () => "resolved",
-          (error: unknown) => error
-        )
-      ).toMatchObject({
-        code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
-        [stream]: "\0".repeat(1048576),
-      });
-    },
-    20_000
-  );
+  ])("refuses a child whose %s passes 1 MiB", async (stream, script) => {
+    const call = defaultExec("sh", ["-c", script], {
+      cwd: makeDirectory(),
+      signal: new AbortController().signal,
+    });
+    expect(
+      await call.then(
+        () => "resolved",
+        (error: unknown) => error
+      )
+    ).toMatchObject({
+      code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+      [stream]: "\0".repeat(1048576),
+    });
+  });
 
   it("returns a child's stdout of exactly 1 MiB", async () => {
     const call = defaultExec("sh", ["-c", "head -c 1048576 /dev/zero"], {
@@ -444,7 +431,7 @@ describe("defaultExec", () => {
       signal: new AbortController().signal,
     });
     expect((await call).stdout.length).toBe(1048576);
-  }, 20_000);
+  });
 
   it("rejects when its signal aborts, though a process its child started still holds stdout open", async () => {
     const dir = makeDirectory();
@@ -481,7 +468,7 @@ describe("defaultExec", () => {
       const pid = existsSync(record) ? readFileSync(record, "utf8").trim() : "";
       if (pid !== "") Bun.spawnSync(["kill", "-KILL", pid], { stderr: "ignore" });
     }
-  }, 20_000);
+  });
 
   it("gives the signal and what both streams held when a child prints and then dies", async () => {
     const call = defaultExec("sh", ["-c", "echo partial; echo note >&2; kill -TERM $$"], {
@@ -494,7 +481,7 @@ describe("defaultExec", () => {
         (error: unknown) => error
       )
     ).toMatchObject({ code: null, signal: "SIGTERM", stdout: "partial\n", stderr: "note\n" });
-  }, 20_000);
+  });
 
   it("refuses a lookup whose signal aborted before it started, without looking up the program", async () => {
     const cause = new Error("the caller stopped");
@@ -508,7 +495,7 @@ describe("defaultExec", () => {
         (error: unknown) => error
       )
     ).toMatchObject({ name: "AbortError", code: "ABORT_ERR", cause });
-  }, 20_000);
+  });
 
   it("allows exactly 1 MiB on each stream of one command", async () => {
     const both = "head -c 1048576 /dev/zero; head -c 1048576 /dev/zero >&2";
@@ -517,7 +504,7 @@ describe("defaultExec", () => {
       signal: new AbortController().signal,
     });
     expect((await call).stdout.length).toBe(1048576);
-  }, 20_000);
+  });
 
   it("gives the lookup's command end-of-file on standard input", async () => {
     const call = defaultExec("sh", ["-c", "if IFS= read -r line; then exit 4; fi; echo eof"], {
@@ -525,7 +512,7 @@ describe("defaultExec", () => {
       signal: new AbortController().signal,
     });
     expect(await call).toEqual({ stdout: "eof\n" });
-  }, 20_000);
+  });
 
   it("keeps a byte-order mark at the start of a child's stdout", async () => {
     const call = defaultExec("sh", ["-c", "printf '\\357\\273\\277ok'"], {
@@ -533,7 +520,7 @@ describe("defaultExec", () => {
       signal: new AbortController().signal,
     });
     expect(await call).toMatchObject({ stdout: "\uFEFFok" });
-  }, 20_000);
+  });
 
   it("gives the command, exit status and output of a child that fails", async () => {
     const call = defaultExec("sh", ["-c", "echo nope >&2; exit 3"], {
@@ -552,7 +539,7 @@ describe("defaultExec", () => {
       stdout: "",
       stderr: "nope\n",
     });
-  }, 20_000);
+  });
 
   it("names the spawn and its arguments for a program that does not exist", async () => {
     const call = defaultExec("dispatch-cwd-test-no-such-program", ["remote", "list"], {
@@ -569,5 +556,5 @@ describe("defaultExec", () => {
       syscall: "spawn dispatch-cwd-test-no-such-program",
       spawnargs: ["remote", "list"],
     });
-  }, 20_000);
+  });
 });
