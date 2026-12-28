@@ -716,27 +716,42 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 	}
 	unansweredCreate := &reconcile.UnansweredWrite{Changes: []reconcile.Change{events}, Err: fmt.Errorf("make stream %s: %w", topology.CIEventsStream,
 		&reconcile.APIError{Code: 503, ErrCode: reconcile.ErrCodeTemporarilyUnavailable, Description: "JetStream system temporarily unavailable"})}
+	raised := func(from string) reconcile.Change {
+		return reconcile.Change{Stream: topology.CIEventsStream, Field: "max_bytes", From: from, To: "1048576"}
+	}
+	unansweredUpdate := func(from string) applyRun {
+		return applyRun{err: &reconcile.UnansweredWrite{Changes: []reconcile.Change{raised(from)}, Err: fmt.Errorf("update stream %s: %w", topology.CIEventsStream,
+			&reconcile.APIError{Code: 400, ErrCode: reconcile.ErrCodeNoSuitablePeers, Description: "no suitable peers for placement, peer offline"})}}
+	}
 	for _, row := range []struct {
 		name string
-		last applyRun
+		runs []applyRun
 		want []reconcile.Change
 	}{
-		{"an unanswered create, then a run taken", applyRun{made: []reconcile.Change{durable}}, []reconcile.Change{events, durable}},
-		{"an unanswered create, then a refusal", applyRun{made: []reconcile.Change{durable}, err: refusal}, []reconcile.Change{durable}},
-		{"an unanswered create, made by the run that ends on a refusal", applyRun{made: []reconcile.Change{events, durable}, err: refusal}, []reconcile.Change{events, durable}},
+		{"an unanswered create, then a run taken", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{durable}}}, []reconcile.Change{events, durable}},
+		{"an unanswered create, then a refusal", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{durable}, err: refusal}}, []reconcile.Change{durable}},
+		{"an unanswered create, made by the run that ends on a refusal", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{events, durable}, err: refusal}}, []reconcile.Change{events, durable}},
+		{"an unanswered create, then a run that sets a key of it", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{raised("786432")}}}, []reconcile.Change{events, raised("786432")}},
+		{"an unanswered update, then a run that sets its key from another value", []applyRun{unansweredUpdate("524288"), {made: []reconcile.Change{raised("786432")}}}, []reconcile.Change{raised("786432")}},
+		{"two unanswered updates of one key from different values, then a run taken", []applyRun{unansweredUpdate("524288"), unansweredUpdate("786432"), {}}, []reconcile.Change{raised("786432")}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(start)
-			apply := &standIn{answers: []applyRun{{err: unansweredCreate}, row.last}}
+			apply := &standIn{answers: row.runs}
 			returned := startWait(testwait.Context(t), fake, io.Discard, 0, apply.apply)
-			fake.AwaitArmedAt(t, "the pause before the second apply", start.Add(command.MomentaryPause))
-			fake.Set(start.Add(command.MomentaryPause))
-			got := testwait.Receive(t, "the wait's return after the second apply", returned)
-			if !errors.Is(got.err, row.last.err) {
-				t.Fatalf("the wait returned %v, want the second run's %v", got.err, row.last.err)
+			for pause := 1; pause < len(row.runs); pause++ {
+				at := start.Add(time.Duration(pause) * command.MomentaryPause)
+				fake.AwaitArmedAt(t, fmt.Sprintf("pause %d", pause), at)
+				fake.Set(at)
+			}
+			got := testwait.Receive(t, "the wait's return after the last apply", returned)
+			last := row.runs[len(row.runs)-1]
+			if !errors.Is(got.err, last.err) {
+				t.Fatalf("the wait returned %v, want the last run's %v", got.err, last.err)
 			}
 			require.Equal(t, row.want, got.made)
+			require.EqualValues(t, len(row.runs), apply.runs.Load())
 		})
 	}
 	t.Run("a peer offline, a leader election and an unanswered read, that clear", func(t *testing.T) {

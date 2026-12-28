@@ -97,6 +97,7 @@ It keeps no span of its own: the member's STATSZ comes when the member's load le
 It logs each such answer with the time on stderr and prints each item made once; at the bound it exits 1 with the answer, and at the signal with the answer and the cancellation.
 The hub can still make a create or an update it answered `temporarily unavailable` or `no suitable peers for placement, peer offline`: each member keeps the requests it takes in a queue with no age limit and checks that it leads the meta group only when it handles one, so the leader chosen next, or a paused member that runs again and wins an election, can make the request after another member answered it.
 So `apply` lists such an item once a later run is taken, which finds every store as declared, and leaves it out when it exits 1 unless a later run made it.
+A later run that changes the same key of such an item prints its own line in place of the earlier one, so each key keeps one line, from the value that run found.
 "No suitable peers" for any other reason, every other failed request, a read the signal ended, and any of the three beside another refusal end `apply` at once.
 
 `--admit-wait <duration>` defaults to `0`.

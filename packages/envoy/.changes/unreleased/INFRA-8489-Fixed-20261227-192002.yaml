@@ -6,8 +6,12 @@ body: |-
   such a request from its queue after another member answered it. `apply` ran again after that
   answer, but the later run found the store as declared and printed nothing, so stdout left out a
   store the hub had made for this run. Such an item is now listed once a later run is taken, and
-  left out when `apply` exits 1 unless a later run made it. The runs again and the lines on stderr
-  are unchanged.
+  left out when `apply` exits 1 unless a later run made it. Retries and the lines on stderr are
+  unchanged. A later run that changes the same key of a store or consumer now replaces the line of
+  an earlier write that may have been made, so `apply` prints one line per key, from the value the
+  later run found. With `ENVOY_CI_LANE=on`, the listener's start now logs `create_answer_lost` for
+  the CI events stream or its durable when the hub made it after answering its create `peer
+  offline`, as it already did after 10008; before, it logged no line for it.
 time: 2026-12-27T19:20:02Z
 custom:
   Issue: INFRA-8489

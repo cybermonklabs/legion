@@ -238,6 +238,10 @@ func (f *createOnlyFixture) namesUnansweredCreate(t *testing.T) {
 		}, unanswered: true},
 		{name: "temporarily unavailable", answer: errorAnswer(503, reconcile.ErrCodeTemporarilyUnavailable, "JetStream system temporarily unavailable"),
 			unanswered: true, errCode: reconcile.ErrCodeTemporarilyUnavailable},
+		{name: "peer offline", answer: errorAnswer(400, reconcile.ErrCodeNoSuitablePeers, "no suitable peers for placement, peer offline"),
+			unanswered: true, errCode: reconcile.ErrCodeNoSuitablePeers},
+		{name: "insufficient storage", answer: errorAnswer(400, reconcile.ErrCodeNoSuitablePeers, "no suitable peers for placement, insufficient storage"),
+			errCode: reconcile.ErrCodeNoSuitablePeers},
 		{name: "an error answer", answer: errorAnswer(503, 10023, "insufficient resources"), errCode: 10023},
 		{name: "no responders", answer: func(string) (*nats.Msg, error) { return nil, nats.ErrNoResponders }, holds: nats.ErrNoResponders},
 		{name: "a denied publish", answer: func(subject string) (*nats.Msg, error) {
