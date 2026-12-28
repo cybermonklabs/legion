@@ -216,8 +216,10 @@
   list-style: none;
 }
 .milkdown li.proof-task-item > p {
-  display: inline;
   margin: 0;
+}
+.milkdown li > p:has(> br.ProseMirror-trailingBreak:only-child) {
+  display: none;
 }
 .milkdown li.proof-task-item.proof-task-item-checked > p {
   opacity: 0.9;
