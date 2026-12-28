@@ -1575,7 +1575,9 @@ e2e_import_closure(
 
 _CROSS_BUILD_ROLLBACK = "a rollback:|safe delete: (pages|rollback|unknown event type)\\b"
 
-_CROSS_BUILD_SAVED_EDITS = "saved edits \\((c-pages[),]|(rollback|c-text-404|hidden project|login)\\))|residual R-[12]:"
+_CROSS_BUILD_SAVED_EDITS = "saved edits \\(c-pages,|residual R-[12]:"
+
+_CROSS_BUILD_SAVED_EDIT_RECOVERY = "saved edits \\((c-pages|rollback|c-text-404|hidden project|login)\\):"
 
 _CROSS_BUILD_OLD_COMMENTS = "a comment edit \\([a-d]\\):"
 
@@ -1605,6 +1607,7 @@ _CROSS_BUILD_MOVED = [
     )
     for suffix, pattern, build in [
         ("_compatibility", _CROSS_BUILD_SAVED_EDITS, "before_kept_edits"),
+        ("_saved_edit_recovery", _CROSS_BUILD_SAVED_EDIT_RECOVERY, "before_kept_edits"),
         ("_before_comment_body", _CROSS_BUILD_OLD_COMMENTS, "before_comment_body"),
         ("_safe_delete", _CROSS_BUILD_SAFE_DELETE, "previous"),
         ("_returning_tab", _CROSS_BUILD_RETURNING_TAB, "previous"),
