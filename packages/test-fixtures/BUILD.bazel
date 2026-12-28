@@ -6,6 +6,7 @@ bun_script_test(
     size = "small",
     data = [
         ":srcs",
+        "//packages/test-fixtures/sleep-rule:check-forms.ts",
         "//packages/test-fixtures/sleep-rule:check-package.ts",
         "//packages/test-fixtures/sleep-rule:check-policy.ts",
         "//packages/test-fixtures/sleep-rule:list.ts",

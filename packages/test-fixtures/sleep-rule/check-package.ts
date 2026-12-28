@@ -29,6 +29,9 @@ const CANARY = [
   "",
 ].join("\n");
 const RULE_MESSAGE = "no-test-sleep: ";
+// no-test-sleep.grit reports a call only where the file's own text names the sleep by one of these words. Running the
+// plugin is most of this check's time, so Biome gets only the files that hold one; check-forms.ts plants each form.
+const REPORTED_WORDS = /sleep|setTimeout|realTime|waitForTimeout/;
 
 const problems: string[] = [];
 
@@ -70,7 +73,7 @@ function batches(paths: readonly string[]): string[][] {
     batch.push(path);
     bytes += path.length + 1;
   }
-  if (batch.length > 0) all.push(batch);
+  all.push(batch);
   return all;
 }
 
@@ -167,9 +170,7 @@ function reportOf(done: Run, what: string): unknown[] {
 
 type Sleep = { readonly line: number; readonly text: string };
 
-function lint(files: readonly string[]): Map<string, Sleep[]> {
-  const first = files[0];
-  if (first === undefined) return new Map();
+function lint(files: readonly string[], first: string): Map<string, Sleep[]> {
   const canary = posix.join(
     posix.dirname(first),
     `check-biome-sleeps-canary-${randomUUID()}.test.ts`
@@ -276,7 +277,8 @@ function printProblems(): void {
 function main(ts: typeof TypeScript): number {
   if (!existsSync(join(ROOT, CONFIG))) throw new Unreadable(`${CONFIG} is missing`);
   const files = readPaths("SLEEP_RULE_FILES").filter(inScope).sort();
-  if (files.length === 0) {
+  const first = files[0];
+  if (first === undefined) {
     throw new Unreadable(
       "SLEEP_RULE_FILES names no test file in scope, so this check has nothing to call clean"
     );
@@ -295,7 +297,10 @@ function main(ts: typeof TypeScript): number {
   }
   checkNoConfiguration(files);
   checkDiscovery(files);
-  const sleeps = lint(files);
+  const sleeps = lint(
+    files.filter((file) => REPORTED_WORDS.test(readFileSync(join(ROOT, file), "utf8"))),
+    first
+  );
   let unlisted = 0;
   let listed = 0;
   for (const file of files) {

@@ -39,7 +39,7 @@ It is not built or released; other packages' test commands load it from the work
 `bun run typecheck` checks this package.
 Tests that use its fixtures run in their own packages.
 Packages that have TypeScript tests run the sleep rule as `sleep_rule`.
-The `//packages/test-fixtures/sleep-rule:policy` target checks that the allowlist does not grow.
+The `//packages/test-fixtures/sleep-rule:policy` target checks that the allowlist does not grow, and `:forms` that the rule still reports each form of a sleep.
 
 ## Where to start
 
