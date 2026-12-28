@@ -91,7 +91,7 @@ export interface LeaseWorld {
   readonly faults: readonly string[];
 }
 
-export function newLeaseWorld(library: LeaseLibrary): LeaseWorld {
+function newLeaseWorld(library: LeaseLibrary): LeaseWorld {
   return {
     now: 0,
     lease: library.newLease(ME),
@@ -221,13 +221,14 @@ function sentCall(library: LeaseLibrary, before: LeaseWorld, call: LeaseCall): L
   }
   if (call.verb === "release") {
     const wanted = world.isRefused ? "release" : world.mode;
-    const isWished = word?.kind === "want" || word?.kind === "take";
-    if (call.mode !== wanted && !isWished) {
+    if (call.mode !== wanted && !isWish(word)) {
       world = failed(world, `the role goes by ${call.mode} and not by ${wanted}`);
     }
   }
   return world;
 }
+
+const isWish = (word: Word | undefined) => word?.kind === "want" || word?.kind === "take";
 
 const isOnItsWay = (flight: Flight | undefined): flight is Flight =>
   flight !== undefined && flight.answer === undefined && !flight.isGone;
@@ -264,10 +265,22 @@ function heard(library: LeaseLibrary, world: LeaseWorld, flight: Flight): LeaseW
     const names = next.names && claim.result !== "held";
     const known = { ...next, names, isRefused: next.isRefused || isRefused };
     const isOfWish = flight.word === world.words;
-    return changed(
+    const after = changed(
       isOfWish ? ended(known, claim.result === "held") : known,
       library.claimAnswered(lease, claim, now, least)
     );
+    const holder =
+      claim.result === "refused" && claim.reason === "held_by_other"
+        ? claim.holder?.session
+        : undefined;
+    return isOfWish &&
+      isWish(world.word) &&
+      !world.word?.isEnded &&
+      holder !== undefined &&
+      holder !== ME.session &&
+      after.told?.holder !== holder
+      ? failed(after, "the host does not hear which session its claim lost to")
+      : after;
   }
   if (call.verb === "read") {
     const read = answer as Exclude<RoleLeaseRead, { result: "unavailable" }>;
@@ -299,7 +312,7 @@ function paged(library: LeaseLibrary, world: LeaseWorld): LeaseWorld {
 const isFree = ({ hold, earlierLives }: LeaseWorld) =>
   hold === undefined || ours(hold) !== undefined || (hold.session === ME.session && !earlierLives);
 
-export function leaseEvent(
+function leaseEvent(
   library: LeaseLibrary,
   before: LeaseWorld,
   event: LeaseEvent
@@ -347,10 +360,12 @@ export function leaseEvent(
     }
     case "other takes": {
       const word = before.word && { ...before.word, mustWin: false };
-      return hold?.session === "s2" ? undefined : { ...granted(before, "s2", "x"), word };
+      return { ...granted(before, hold?.session === "s2" ? "s3" : "s2", "x"), word };
     }
     case "other releases":
-      return hold?.session === "s2" ? { ...before, hold: undefined } : undefined;
+      return hold === undefined || hold.session === ME.session
+        ? undefined
+        : { ...before, hold: undefined };
     case "earlier process holds": {
       if (hold !== undefined) return undefined;
       const word = before.word && { ...before.word, mustWin: false };
@@ -427,7 +442,7 @@ function nextDue(library: LeaseLibrary, { lease, wait, now }: LeaseWorld): numbe
   return Number.isFinite(at) ? Math.max(at, now) : undefined;
 }
 
-export function atRest(library: LeaseLibrary, before: LeaseWorld): LeaseWorld {
+function atRest(library: LeaseLibrary, before: LeaseWorld): LeaseWorld {
   let world = before;
   for (const flight of world.late) world = served(world, flight)[0];
   world = { ...world, late: [] };
@@ -477,6 +492,9 @@ function judged(world: LeaseWorld): LeaseWorld {
   }
   if (told.kind !== "lost")
     return failed(world, `the role is allowed, and the word is ${told.kind}`);
+  if (!word.isEnded && !word.wentBlind) {
+    return failed(world, "no claim that carries the wish was answered");
+  }
   return told.holder === undefined && !word.wasHeld
     ? failed(world, "the wish ends in a loss that names nobody")
     : world;
