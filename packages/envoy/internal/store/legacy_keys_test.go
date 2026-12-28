@@ -110,7 +110,7 @@ func TestAnEdgeReadsTheClaimOfTheLongestRoleASharedListenerWrites(t *testing.T) 
 		t.Errorf("the edge refuses to renew the claim of a role of %d bytes: %v", len(longest), err)
 	}
 
-	released, err := edge.releaseRefusedRoleClaimsByScan(t.Context(), "ses_live", func(string) bool { return false }, nil)
+	released, err := edge.releaseRefusedRoleClaimsByScan(t.Context(), "ses_live", func(string) (bool, error) { return false, nil }, nil)
 	if err != nil || !slices.Equal(released, []string{longest}) {
 		t.Errorf("the edge's scan for claims a session may not hold released %d roles, %v; want the %d-byte role", len(released), err, len(longest))
 	}
