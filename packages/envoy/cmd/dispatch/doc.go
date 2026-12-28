@@ -671,9 +671,13 @@
 //     asks (lockBlockIndexRow, lockOwedAsks).
 //   - In dashboard: the boot's publish and prune (lockAssetsShared, lockAssets). In processes: the
 //     registry, which a process's registration and renewal, the dashboard prune and the live run
-//     capability's read take (LockRegistry). In embedqueue: the coverage counts' lock,
-//     under the counts transaction's own bound (lockCounts). In legion: the observations' lock
-//     (QueueLockObservations). In legionfacts: the cursors' table lock (lockCursors). In
+//     capability's read take (LockRegistry), and a registration's own row (lockInstanceRow). In
+//     embedqueue: the coverage counts' lock, under the counts transaction's own bound (lockCounts).
+//     In legion: the observations' lock (QueueLockObservations), the fence's activation lock and
+//     gate, which a raise takes under its own lock_timeout (RaiseFence), and the gate's shared
+//     side, which a daemon's transaction that wrote takes before its COMMIT, keeping any bound of
+//     that transaction's own (TransactionStep). In legionfacts: the cursors' table lock
+//     (lockCursors). In
 //     textversions: the keyword restore's cursor row lock, under the restore transaction's own 10 s
 //     statement_timeout and 1 s lock_timeout (lockCursorRow). In cmd/dispatch-seed: the release
 //     before's term statistics row lock (lockSearchTermTotalsBeforeSnapshots).

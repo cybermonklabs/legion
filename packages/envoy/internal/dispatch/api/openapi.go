@@ -830,6 +830,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 		if tooLarge != nil {
 			codes = append(codes, tooLarge.code)
 		}
+		if !route.Caller.raisesFence() {
+			codes = append(codes, apicode.StaleEpoch, apicode.EpochNotRaised, apicode.EpochInput)
+		}
 	}
 	if addressesOneSession(route) || addressesSessions(route.Body) {
 		codes = append(codes, apicode.SessionScope)
