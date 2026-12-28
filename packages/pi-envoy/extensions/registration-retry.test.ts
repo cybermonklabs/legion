@@ -1632,16 +1632,8 @@ describe("envoy OMP extension", () => {
             "the tool's registration at the listener",
             rowProbe(() => first.at() >= 0)
           );
-          let unsubscribeAnswered = false;
-          const unsubscribing = session
-            .tool("envoy_unsubscribe", { topics: [FIRST] })
-            .finally(() => {
-              unsubscribeAnswered = true;
-            });
-          await until(
-            "the unsubscribe to answer or reach the listener",
-            rowProbe(() => unsubscribeAnswered || session.unsubscribed.includes(FIRST))
-          );
+          const unsubscribing = session.tool("envoy_unsubscribe", { topics: [FIRST] });
+          await settle();
           first.release();
           await Promise.all([asking, unsubscribing]);
           expect({

@@ -3458,7 +3458,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
     credential: envoy.credential,
     noCredential: envoy.noCredential,
     withoutCredential: withoutCredentialOncePerSession(warnOnStderr, () => identity.id),
-    warn: warnOnStderr,
     stopping: () => stopping,
   })
   const clientInstanceID = newClientInstanceID()

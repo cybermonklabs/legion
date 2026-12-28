@@ -56,7 +56,7 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		{name: "a listener whose NATS refuses", causes: []registrationRefusal{refusedNotReady}, run: notReadyRefusals},
 		{name: "an open listener and an edge listener beside it", causes: []registrationRefusal{
 			refusedHostNotAllowed, refusedContentTypeNotJSON, refusedMethod, refusedBodyTooLarge, refusedInvalidJSON,
-			refusedSessionIDMissing, refusedSessionIDReserved, refusedPort, refusedNotRequested, refusedInvalidSessionID, refusedInterestOrderSuperseded,
+			refusedSessionIDMissing, refusedSessionIDReserved, refusedPort, refusedInterestOrder, refusedNotRequested, refusedInvalidSessionID, refusedInterestOrderSuperseded,
 			refusedCallerAddressMissing, refusedProxiedWithoutBrokerToken, refusedEdgeCredential, refusedTokenNotAdmitted, refusedTopicNotInProject,
 			refusedRepositoryNotInProject, refusedRepositoriesUnknown, refusedEdgeReleaseFailed,
 		}, run: openAndEdgeRefusals},
@@ -378,6 +378,11 @@ func openAndEdgeRefusals(t *testing.T, binary string, rows *refusalRows) {
 		status, body := postRegistration(t, origin, http.MethodPost, `{"session_id":"ses_refused_port","port":1}`)
 		requireAnswer(t, "a registration naming a port", status, body, http.StatusBadRequest, "port is not supported")
 		return oneRefusal(refusedPort)
+	})
+	rows.row(t, refusedInterestOrder, func(t *testing.T) map[registrationRefusal]int {
+		status, body := postRegistration(t, origin, http.MethodPost, `{"session_id":"ses_refused_order","interest_order":9007199254740992}`)
+		requireAnswer(t, "a registration whose interest_order is above 2^53-1", status, body, http.StatusBadRequest, `"expected":["interest_order"]`)
+		return oneRefusal(refusedInterestOrder)
 	})
 	rows.row(t, refusedNotRequested, func(t *testing.T) map[registrationRefusal]int {
 		status, body := postRegistration(t, origin, http.MethodPost, `{"session_id":"ses_refused_unasked","self_subscribed":true,"topics":[]}`)

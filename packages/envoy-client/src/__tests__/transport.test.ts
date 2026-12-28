@@ -6,11 +6,11 @@ import {
   EnvelopeSchema,
   ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
   LISTENER_CALL_RETRY_DELAY_MS,
-  legacyTwin,
   MESSAGE_NOT_SENT_PREFIX,
   MINTED_DEDUPE_KEY_PATTERN,
 } from "@legion/contracts";
 import { URL_NOT_PRINTED } from "@legion/contracts/log-text";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -44,7 +44,6 @@ import {
   type DeliveryAnswer,
   type DeliveryRequest,
   EnvoyApiError,
-  type EnvoyClient,
   EnvoySendUnconfirmedError,
   EnvoyUnansweredError,
   EnvoyUnreachedError,
@@ -766,95 +765,6 @@ describe("EnvoyClient", () => {
       expect(recorded.requests).toHaveLength(2);
     });
 
-    test("a 409 naming a stored_order above every order this process issued is sent once more above it, with a WARN naming both numbers", async () => {
-      for (const [hours, call] of (["subscribe", "unsubscribe"] as const).entries()) {
-        const warned: string[] = [];
-        const ahead = Date.now() * 1000 + (hours + 1) * 3_600_000_000;
-        const recorded = recordFetch([
-          superseded(ahead),
-          call === "subscribe" ? jsonResponse(SUBSCRIBED) : new Response("ok"),
-        ]);
-        const client = createEnvoyClient({
-          baseUrl: "http://listener",
-          fetch: recorded.fetch,
-          warn: (line) => warned.push(line),
-        });
-
-        if (call === "subscribe") await client.subscribe(SUBSCRIPTION);
-        else await client.unsubscribe(REMOVAL);
-
-        expect([call, recorded.requests.length]).toEqual([call, 2]);
-        const bodies: unknown[] = await Promise.all(
-          recorded.requests.map((request) => request.json())
-        );
-        const [refused, resent] = bodies.map(orderIn);
-        const [refusedRest, resentRest] = bodies.map((body) =>
-          typeof body === "object" && body !== null
-            ? Object.fromEntries(Object.entries(body).filter(([key]) => key !== "interest_order"))
-            : body
-        );
-        expect(resent).toBeGreaterThan(ahead);
-        expect(resentRest).toEqual(refusedRest);
-        expect(warned).toHaveLength(1);
-        expect(warned[0]).toContain(String(refused));
-        expect(warned[0]).toContain(String(ahead));
-      }
-    });
-
-    test("a subscribe refused 409 at a stored_order at or below the highest order this process issued is thrown, with no resend and no WARN", async () => {
-      const warned: string[] = [];
-      const requests: unknown[] = [];
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: async (_input, init) => {
-          const body: unknown = JSON.parse(String(init?.body));
-          requests.push(body);
-          return superseded(orderIn(body));
-        },
-        warn: (line) => warned.push(line),
-      });
-
-      const thrown = await client.subscribe(SUBSCRIPTION).catch((error: unknown) => error);
-
-      if (!(thrown instanceof EnvoyApiError)) throw new Error(`subscribe threw ${String(thrown)}`);
-      expect([thrown.details.status, thrown.reason, thrown.storedOrder]).toEqual([
-        409,
-        "interest_order_superseded",
-        orderIn(requests[0]),
-      ]);
-      expect([requests.length, warned]).toEqual([1, []]);
-    });
-
-    test("a subscribe refused 409 at the stored_order of a newer call of this session, answered while it was in flight, is thrown, with no resend and no WARN", async () => {
-      const warned: string[] = [];
-      const orders: (number | undefined)[] = [];
-      const olderAnswer = Promise.withResolvers<Response>();
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: async (_input, init) => {
-          orders.push(orderIn(JSON.parse(String(init?.body))));
-          if (orders.length === 1) return olderAnswer.promise;
-          return jsonResponse(SUBSCRIBED);
-        },
-        warn: (line) => warned.push(line),
-      });
-
-      const older = client.subscribe(SUBSCRIPTION).catch((error: unknown) => error);
-      await client.subscribe({ ...SUBSCRIPTION, title: "the newer call" });
-      const [olderOrder, newerOrder] = orders;
-      olderAnswer.resolve(superseded(newerOrder));
-      const thrown = await older;
-
-      if (!(thrown instanceof EnvoyApiError)) throw new Error(`subscribe threw ${String(thrown)}`);
-      expect((olderOrder ?? 0) < (newerOrder ?? 0)).toBe(true);
-      expect([thrown.details.status, thrown.reason, thrown.storedOrder]).toEqual([
-        409,
-        "interest_order_superseded",
-        newerOrder,
-      ]);
-      expect([orders.length, warned]).toEqual([2, []]);
-    });
-
     const SUBSCRIBE_PATH = "/v1/interests/subscribe";
     const UNSUBSCRIBE_PATH = "/v1/interests/unsubscribe";
     const answering = (
@@ -1042,207 +952,61 @@ describe("EnvoyClient", () => {
       }
     });
 
-    const outrun = async (calls: {
-      readonly before: (client: EnvoyClient) => Promise<unknown>;
-      readonly removal: UnsubscribeInput;
-      readonly newer: (client: EnvoyClient) => Promise<unknown>;
-    }) => {
-      const sent: { path: string; topics: readonly string[]; order: number | undefined }[] = [];
-      const reached = Promise.withResolvers<void>();
-      const lateAnswer = Promise.withResolvers<Response>();
-      let holding = false;
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-          const body = JSON.parse(String(init?.body)) as { topics: string[] };
-          const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
-          sent.push({ path, topics: body.topics, order: orderIn(body) });
-          if (holding && path === UNSUBSCRIBE_PATH) {
-            holding = false;
-            reached.resolve();
-            return lateAnswer.promise;
-          }
-          return path === SUBSCRIBE_PATH ? jsonResponse(SUBSCRIBED) : new Response("ok");
-        },
-      });
-
-      await calls.before(client);
-      holding = true;
-      const late = client.unsubscribe(calls.removal).then(
-        () => "resolved",
-        (error: unknown) => `threw ${String(error)}`
-      );
-      await settled("the late unsubscribe reaches the listener", reached.promise);
-      await calls.newer(client);
-      lateAnswer.resolve(superseded(sent.at(-1)?.order));
-      const outcome = await settled("the late unsubscribe ends", late);
-      return {
-        outcome,
-        sent: sent.map(({ path, topics }) => [path, topics]),
-        orders: sent.map(({ order }) => order),
-      };
-    };
-
-    test("a late unsubscribe after a heartbeat that never named its topic sends the removal again under a new number, naming that topic", async () => {
-      const other = "notifications.team.other";
-
-      const { outcome, sent, orders } = await outrun({
-        before: (client) => client.subscribe({ ...SUBSCRIPTION, topics: [TOPIC, other] }),
-        removal: REMOVAL,
-        newer: (client) => client.subscribe({ ...SUBSCRIPTION, topics: [other] }),
-      });
-
-      expect({ outcome, sent }).toEqual({
-        outcome: "resolved",
-        sent: [
-          [SUBSCRIBE_PATH, [TOPIC, other]],
-          [UNSUBSCRIBE_PATH, [TOPIC]],
-          [SUBSCRIBE_PATH, [other]],
-          [UNSUBSCRIBE_PATH, [TOPIC]],
-        ],
-      });
-      expect(rising(orders)).toBe(true);
-    });
-
-    test("a late unsubscribe after a newer subscribe of the same topic sends nothing more, and the topic stays", async () => {
-      const { outcome, sent } = await outrun({
-        before: (client) => client.subscribe(SUBSCRIPTION),
-        removal: REMOVAL,
-        newer: (client) => client.subscribe(SUBSCRIPTION),
-      });
-
-      expect({ outcome, sent }).toEqual({
-        outcome: "resolved",
-        sent: [
-          [SUBSCRIBE_PATH, [TOPIC]],
-          [UNSUBSCRIBE_PATH, [TOPIC]],
-          [SUBSCRIBE_PATH, [TOPIC]],
-        ],
-      });
-    });
-
-    test("a late unsubscribe outrun by a newer unsubscribe, with no subscribe sent after it, sends its removal again", async () => {
-      const other = "notifications.team.other";
-
-      const { outcome, sent, orders } = await outrun({
-        before: (client) => client.subscribe({ ...SUBSCRIPTION, topics: [TOPIC, other] }),
-        removal: REMOVAL,
-        newer: (client) => client.unsubscribe({ ...REMOVAL, topics: [other] }),
-      });
-
-      expect({ outcome, sent }).toEqual({
-        outcome: "resolved",
-        sent: [
-          [SUBSCRIBE_PATH, [TOPIC, other]],
-          [UNSUBSCRIBE_PATH, [TOPIC]],
-          [UNSUBSCRIBE_PATH, [other]],
-          [UNSUBSCRIBE_PATH, [TOPIC]],
-        ],
-      });
-      expect(rising(orders)).toBe(true);
-    });
-
-    test("a late unsubscribe sends again only the expanded topics and short keys whose topic no newer subscribe names", async () => {
-      const bridge = "team.bridge.>";
-
-      const { outcome, sent } = await outrun({
-        before: (client) => client.subscribe({ ...SUBSCRIPTION, topics: [bridge, TOPIC] }),
-        removal: {
-          ...REMOVAL,
-          topics: [bridge, TOPIC],
-          shortRegistryKeys: new Map([
-            ["notifications.team.bridge.>", bridge],
-            [TOPIC, "team.ordered"],
-          ]),
-        },
-        newer: (client) =>
-          client.subscribe({ ...SUBSCRIPTION, topics: ["notifications.team.bridge.>"] }),
-      });
-
-      expect({ outcome, sent }).toEqual({
-        outcome: "resolved",
-        sent: [
-          [SUBSCRIBE_PATH, ["notifications.team.bridge", "notifications.team.bridge.>", TOPIC]],
-          [
-            UNSUBSCRIBE_PATH,
-            [
-              "notifications.team.bridge",
-              "notifications.team.bridge.>",
-              TOPIC,
-              bridge,
-              "team.ordered",
-            ],
-          ],
-          [SUBSCRIBE_PATH, ["notifications.team.bridge", "notifications.team.bridge.>"]],
-          [UNSUBSCRIBE_PATH, [TOPIC, "team.ordered"]],
-        ],
-      });
-    });
-
-    test("a late unsubscribe or hand-back whose removal sent again is refused too throws that refusal, with no third send and no WARN", async () => {
-      for (const call of ["unsubscribe", "handBack"] as const) {
-        const warned: string[] = [];
-        const orders: (number | undefined)[] = [];
-        const client = createEnvoyClient({
-          baseUrl: "http://listener",
-          fetch: async (_input, init) => {
-            const order = orderIn(JSON.parse(String(init?.body)));
-            orders.push(order);
-            return superseded(order);
-          },
-          warn: (line) => warned.push(line),
-        });
-
-        const thrown = await (call === "unsubscribe"
-          ? client.unsubscribe(REMOVAL)
-          : stopHandBack(client)(REMOVAL)
-        ).catch((error: unknown) => error);
-
-        if (!(thrown instanceof EnvoyApiError)) throw new Error(`${call} threw ${String(thrown)}`);
-        const [refused, resent] = orders;
-        expect([call, thrown.details.status, thrown.reason, thrown.storedOrder]).toEqual([
-          call,
-          409,
-          "interest_order_superseded",
-          resent,
-        ]);
-        expect([call, orders.length, warned]).toEqual([call, 2, []]);
-        expect([call, (resent ?? 0) > (refused ?? Infinity)]).toEqual([call, true]);
-      }
-    });
-
-    const HOUR = 3_600_000_000;
+    const SESSION = "ses_sender";
+    const OTHER = "notifications.team.other";
+    const THIRD = "notifications.team.third";
     const LANE = "notifications.role.lane-a";
     const OTHER_LANE = "notifications.role.lane-b";
     const PROCESS = "process-a";
-    const HOLDING = {
+    const NEWER_PROCESS = "process-b";
+    const HOUR = 3_600_000_000;
+    const naming = (topics: readonly string[], more: Partial<SubscribeInput> = {}) => ({
       ...SUBSCRIPTION,
-      topics: [TOPIC, LANE, OTHER_LANE],
-      clientInstanceID: PROCESS,
-    };
-    const handingBack = (lane: string) => ({
+      topics: [...topics],
+      ...more,
+    });
+    const removing = (topics: readonly string[], more: Partial<UnsubscribeInput> = {}) => ({
       ...REMOVAL,
-      topics: [lane],
-      clientInstanceID: PROCESS,
+      topics: [...topics],
+      ...more,
     });
     const outcomeOf = (call: Promise<unknown>) =>
       call.then(
         () => "resolved",
         (error: unknown) => `threw ${String(error)}`
       );
-    const storeInterest = (topic: string) => legacyTwin(topic) ?? topic;
-    const fencedListener = (start: {
-      readonly topics?: readonly string[];
-      readonly claimed?: readonly string[];
-      readonly ahead?: number;
-    }) => {
-      const state = {
-        order: 0,
-        topics: new Set(start.topics),
-        claims: new Map((start.claimed ?? []).map((lane) => [lane, PROCESS] as const)),
+    type Judged = {
+      readonly path: string;
+      readonly topics: readonly string[];
+      readonly order: number;
+      readonly status: number;
+    };
+    const shown = (judged: readonly Judged[]) =>
+      judged.map(({ path, topics, status }) => [path, topics, status]);
+    const fencedListener = (
+      start: {
+        readonly topics?: readonly string[];
+        readonly claimed?: readonly string[];
+        readonly ahead?: number;
+      } = {}
+    ) => {
+      const rows = new Map<
+        string,
+        { order: number; topics: Set<string>; claims: Map<string, string> }
+      >();
+      const row = (session: string) => {
+        let held = rows.get(session);
+        if (held === undefined) {
+          held = {
+            order: 0,
+            topics: new Set(start.topics),
+            claims: new Map((start.claimed ?? []).map((lane) => [lane, PROCESS] as const)),
+          };
+          rows.set(session, held);
+        }
+        return held;
       };
-      const orders: number[] = [];
-      const sent: [string, readonly string[], number][] = [];
+      const judged: Judged[] = [];
       const holds = new Map<number, Promise<void>>();
       const arrivals = new Map<number, { promise: Promise<void>; resolve: () => void }>();
       const arrival = (index: number) => {
@@ -1253,179 +1017,427 @@ describe("EnvoyClient", () => {
         }
         return arrived;
       };
+      const flying = new Map<string, number>();
+      const mostFlying = new Map<string, number>();
+      let arrived = 0;
+      let unavailable = 0;
       const fetch = async (
         input: string | URL | Request,
         init?: RequestInit
       ): Promise<Response> => {
+        const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+        const index = arrived;
+        arrived += 1;
+        arrival(index).resolve();
+        if (path !== SUBSCRIBE_PATH && path !== UNSUBSCRIBE_PATH) {
+          const session = decodeURIComponent(path.slice("/v1/interests/".length));
+          return jsonResponse({
+            ...SUBSCRIBED,
+            session_id: session,
+            topics: [...row(session).topics],
+          });
+        }
         const body = JSON.parse(String(init?.body)) as {
+          session_id: string;
           topics: string[];
           interest_order: number;
           client_instance_id?: string;
         };
-        const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
-        const index = orders.push(body.interest_order) - 1;
-        if (index === 0 && start.ahead !== undefined) {
-          state.order = body.interest_order + start.ahead;
+        const session = body.session_id;
+        const held = row(session);
+        if (start.ahead !== undefined && held.order === 0) {
+          held.order = body.interest_order + start.ahead;
         }
-        arrival(index).resolve();
-        await holds.get(index);
-        if (body.interest_order < state.order) {
-          sent.push([path, body.topics, 409]);
-          return superseded(state.order);
-        }
-        state.order = body.interest_order;
-        if (path === SUBSCRIBE_PATH) {
-          for (const topic of body.topics) state.topics.add(topic);
-        } else {
-          const cut = new Set(body.topics.map(storeInterest));
-          for (const topic of state.topics) {
-            if (body.topics.length === 0 || cut.has(storeInterest(topic))) {
-              state.topics.delete(topic);
+        const now = (flying.get(session) ?? 0) + 1;
+        flying.set(session, now);
+        mostFlying.set(session, Math.max(now, mostFlying.get(session) ?? 0));
+        try {
+          await holds.get(index);
+          const judge = (status: number) =>
+            judged.push({ path, topics: body.topics, order: body.interest_order, status });
+          if (unavailable > 0) {
+            unavailable -= 1;
+            judge(503);
+            return Response.json({ error: "envoy: the store did not answer" }, { status: 503 });
+          }
+          if (body.interest_order < held.order) {
+            judge(409);
+            return superseded(held.order);
+          }
+          held.order = body.interest_order;
+          if (path === SUBSCRIBE_PATH) {
+            for (const topic of body.topics) held.topics.add(topic);
+          } else {
+            for (const topic of held.topics) {
+              if (body.topics.length === 0 || body.topics.includes(topic)) {
+                held.topics.delete(topic);
+              }
+            }
+            for (const [lane, holder] of held.claims) {
+              if (body.topics.includes(lane) && holder === body.client_instance_id) {
+                held.claims.delete(lane);
+              }
             }
           }
-          for (const [lane, holder] of state.claims) {
-            if (cut.has(storeInterest(lane)) && holder === body.client_instance_id) {
-              state.claims.delete(lane);
-            }
-          }
+          judge(200);
+          return path === SUBSCRIBE_PATH
+            ? jsonResponse({ ...SUBSCRIBED, session_id: session, topics: [...held.topics] })
+            : new Response("ok");
+        } finally {
+          flying.set(session, (flying.get(session) ?? 1) - 1);
         }
-        sent.push([path, body.topics, 200]);
-        return path === SUBSCRIBE_PATH
-          ? jsonResponse({ ...SUBSCRIBED, topics: [...state.topics] })
-          : new Response("ok");
-      };
-      const hold = (index: number) => {
-        const gate = Promise.withResolvers<void>();
-        holds.set(index, gate.promise);
-        return () => gate.resolve();
       };
       return {
-        state,
-        orders,
-        sent,
         fetch,
-        hold,
+        row,
+        judged,
+        arrived: () => arrived,
         reached: (index: number) => arrival(index).promise,
+        hold: (index: number) => {
+          const gate = Promise.withResolvers<void>();
+          holds.set(index, gate.promise);
+          return () => gate.resolve();
+        },
+        unavailable: (times: number) => {
+          unavailable = times;
+        },
+        mostFlying: (session: string) => mostFlying.get(session) ?? 0,
       };
     };
 
-    test("two hand-backs of one session at its stop, the lower-numbered one landing second, both end applied and both claims handed back, the refused one sent again under a new number", async () => {
-      let stopping = false;
-      const listener = fencedListener({ claimed: [LANE, OTHER_LANE] });
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: listener.fetch,
-        stopping: () => stopping,
+    for (const call of ["subscribe", "unsubscribe", "handBack"] as const) {
+      test(`a call (${call}) refused 409 by a stored order above every number this process issued is thrown on its one send, and the session's next call goes above that order`, async () => {
+        const listener = fencedListener();
+        const client = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+        await client.subscribe(naming([TOPIC, LANE], { clientInstanceID: PROCESS }));
+        const stored = (listener.judged[0]?.order ?? 0) + HOUR;
+        listener.row(SESSION).order = stored;
+
+        const thrown = await (call === "subscribe"
+          ? client.subscribe(naming([TOPIC, LANE, OTHER], { clientInstanceID: PROCESS }))
+          : call === "unsubscribe"
+            ? client.unsubscribe(removing([TOPIC]))
+            : stopHandBack(client)(removing([LANE], { clientInstanceID: PROCESS }))
+        ).catch((error: unknown) => error);
+        await client.subscribe(naming([TOPIC, LANE, OTHER, THIRD], { clientInstanceID: PROCESS }));
+
+        if (!(thrown instanceof EnvoyApiError)) throw new Error(`${call} threw ${String(thrown)}`);
+        expect([thrown.details.status, thrown.reason, thrown.storedOrder]).toEqual([
+          409,
+          "interest_order_superseded",
+          stored,
+        ]);
+        expect(listener.judged.slice(1).map(({ status }) => status)).toEqual([409, 200]);
+        expect((listener.judged[2]?.order ?? 0) > stored).toBe(true);
       });
+    }
 
-      await client.subscribe(HOLDING);
-      stopping = true;
-      const handBack = stopHandBack(client);
-      const releaseFirst = listener.hold(1);
-      const first = outcomeOf(handBack(handingBack(LANE)));
-      await settled("the first hand-back reaches the listener", listener.reached(1));
-      await handBack(handingBack(OTHER_LANE));
-      releaseFirst();
-      const outcome = await settled("the first hand-back ends", first);
+    test("one session's subscribes and unsubscribes go out one at a time, in call order, each under a number above the one before", async () => {
+      const listener = fencedListener();
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+      await client.subscribe(naming([TOPIC, OTHER]));
+      const release = listener.hold(1);
 
-      expect({
-        outcome,
-        row: [...listener.state.topics],
-        claims: [...listener.state.claims.keys()],
-        removals: listener.sent.filter(([path]) => path === UNSUBSCRIBE_PATH),
-      }).toEqual({
-        outcome: "resolved",
-        row: [TOPIC],
-        claims: [],
-        removals: [
-          [UNSUBSCRIBE_PATH, [OTHER_LANE], 200],
-          [UNSUBSCRIBE_PATH, [LANE], 409],
-          [UNSUBSCRIBE_PATH, [LANE], 200],
-        ],
-      });
-      expect(rising(listener.orders)).toBe(true);
-    });
-
-    test("a subscribe sent again above a stored order this process never issued is no newer than an unsubscribe called after it, whose topic leaves the row", async () => {
-      const listener = fencedListener({ ahead: HOUR });
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: listener.fetch,
-        warn: () => undefined,
-      });
-      const releaseSubscribe = listener.hold(0);
-      const releaseUnsubscribe = listener.hold(1);
-
-      const subscribed = outcomeOf(client.subscribe(SUBSCRIPTION));
-      await settled("the subscribe reaches the listener", listener.reached(0));
-      const unsubscribed = outcomeOf(client.unsubscribe(REMOVAL));
-      await settled("the unsubscribe reaches the listener", listener.reached(1));
-      releaseSubscribe();
-      const subscribeOutcome = await settled("the subscribe ends", subscribed);
-      releaseUnsubscribe();
-      const unsubscribeOutcome = await settled("the unsubscribe ends", unsubscribed);
-
-      expect({
-        subscribeOutcome,
-        unsubscribeOutcome,
-        row: [...listener.state.topics],
-        sent: listener.sent,
-      }).toEqual({
-        subscribeOutcome: "resolved",
-        unsubscribeOutcome: "resolved",
-        row: [],
-        sent: [
-          [SUBSCRIBE_PATH, [TOPIC], 409],
-          [SUBSCRIBE_PATH, [TOPIC], 200],
-          [UNSUBSCRIBE_PATH, [TOPIC], 409],
-          [UNSUBSCRIBE_PATH, [TOPIC], 200],
-        ],
-      });
-    });
-
-    test("at a stop after a restart on a host whose clock is behind, a heartbeat sent again and refused by the stop keeps no lane: both hand-backs land and both claims are handed back", async () => {
-      let stopping = false;
-      const listener = fencedListener({
-        topics: HOLDING.topics,
-        claimed: [LANE, OTHER_LANE],
-        ahead: HOUR,
-      });
-      const client = createEnvoyClient({
-        baseUrl: "http://listener",
-        fetch: listener.fetch,
-        stopping: () => stopping,
-        warn: () => undefined,
-      });
-      const releaseHeartbeat = listener.hold(0);
-      const releaseFirst = listener.hold(1);
-      const releaseSecond = listener.hold(2);
-
-      const heartbeat = outcomeOf(client.subscribe(HOLDING));
-      await settled("the heartbeat reaches the listener", listener.reached(0));
-      stopping = true;
-      const handBack = stopHandBack(client);
-      const first = outcomeOf(handBack(handingBack(LANE)));
-      await settled("the first hand-back reaches the listener", listener.reached(1));
-      const second = outcomeOf(handBack(handingBack(OTHER_LANE)));
-      await settled("the second hand-back reaches the listener", listener.reached(2));
-      releaseHeartbeat();
-      const heartbeatOutcome = await settled("the heartbeat ends", heartbeat);
-      releaseFirst();
-      releaseSecond();
-      const handBacks = [
-        await settled("the first hand-back ends", first),
-        await settled("the second hand-back ends", second),
+      const first = outcomeOf(client.unsubscribe(removing([TOPIC])));
+      await settled("the first removal reaches the listener", listener.reached(1));
+      const second = outcomeOf(client.subscribe(naming([OTHER, TOPIC])));
+      const third = outcomeOf(client.unsubscribe(removing([OTHER])));
+      await turn();
+      const arrivedWhileHeld = listener.arrived();
+      release();
+      const outcomes = [
+        await settled("the first removal ends", first),
+        await settled("the subscribe ends", second),
+        await settled("the second removal ends", third),
       ];
 
-      expect(heartbeatOutcome).toStartWith("threw EnvoyStoppingError");
       expect({
-        handBacks,
-        row: [...listener.state.topics],
-        claims: [...listener.state.claims.keys()],
-      }).toEqual({ handBacks: ["resolved", "resolved"], row: [TOPIC], claims: [] });
+        arrivedWhileHeld,
+        outcomes,
+        mostFlying: listener.mostFlying(SESSION),
+        judged: shown(listener.judged),
+        row: [...listener.row(SESSION).topics],
+      }).toEqual({
+        arrivedWhileHeld: 2,
+        outcomes: ["resolved", "resolved", "resolved"],
+        mostFlying: 1,
+        judged: [
+          [SUBSCRIBE_PATH, [TOPIC, OTHER], 200],
+          [UNSUBSCRIBE_PATH, [TOPIC], 200],
+          [SUBSCRIBE_PATH, [OTHER, TOPIC], 200],
+          [UNSUBSCRIBE_PATH, [OTHER], 200],
+        ],
+        row: [TOPIC],
+      });
+      expect(rising(listener.judged.map(({ order }) => order))).toBe(true);
     });
 
-    test("a heartbeat the stop refused to send keeps no lane whose hand-back a newer hand-back outran", async () => {
+    test("two clients of one process share a session's queue", async () => {
+      const listener = fencedListener();
+      const one = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+      const another = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+      const release = listener.hold(0);
+
+      const held = outcomeOf(one.subscribe(naming([TOPIC, OTHER])));
+      await settled("the subscribe reaches the listener", listener.reached(0));
+      const queued = outcomeOf(another.unsubscribe(removing([OTHER])));
+      await turn();
+      const arrivedWhileHeld = listener.arrived();
+      release();
+
+      expect({
+        arrivedWhileHeld,
+        held: await settled("the subscribe ends", held),
+        queued: await settled("the removal ends", queued),
+        judged: shown(listener.judged),
+      }).toEqual({
+        arrivedWhileHeld: 1,
+        held: "resolved",
+        queued: "resolved",
+        judged: [
+          [SUBSCRIBE_PATH, [TOPIC, OTHER], 200],
+          [UNSUBSCRIBE_PATH, [OTHER], 200],
+        ],
+      });
+    });
+
+    test("a call of another session does not wait for this session's call in flight", async () => {
+      const listener = fencedListener();
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+      const release = listener.hold(0);
+
+      const held = outcomeOf(client.subscribe(naming([TOPIC])));
+      await settled("the subscribe reaches the listener", listener.reached(0));
+      const other = await settled(
+        "the other session's subscribe ends while this session's is unanswered",
+        outcomeOf(client.subscribe(naming([TOPIC], { sessionID: "ses_other" })))
+      );
+      release();
+
+      expect({ other, held: await settled("the subscribe ends", held) }).toEqual({
+        other: "resolved",
+        held: "resolved",
+      });
+    });
+
+    test("a read of the session's interest takes no queue", async () => {
+      const listener = fencedListener();
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+      const release = listener.hold(0);
+
+      const held = outcomeOf(client.subscribe(naming([TOPIC])));
+      await settled("the subscribe reaches the listener", listener.reached(0));
+      const read = await settled(
+        "the read ends while the subscribe is unanswered",
+        client.getInterest(SESSION)
+      );
+      release();
+
+      expect({ read: read.session_id, held: await settled("the subscribe ends", held) }).toEqual({
+        read: SESSION,
+        held: "resolved",
+      });
+    });
+
+    test("a call queued behind one refused 409 by a stored order above every number this process issued draws its number after the floor rises, and lands on its one send", async () => {
+      const listener = fencedListener({ ahead: HOUR });
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+      const release = listener.hold(0);
+
+      const refused = outcomeOf(client.subscribe(naming([TOPIC, OTHER])));
+      await settled("the subscribe reaches the listener", listener.reached(0));
+      const queued = outcomeOf(client.unsubscribe(removing([TOPIC])));
+      await turn();
+      release();
+
+      expect({
+        refused: await settled("the subscribe ends", refused),
+        queued: await settled("the removal ends", queued),
+        judged: shown(listener.judged),
+      }).toEqual({
+        refused: expect.stringMatching(/^threw EnvoyApiError/),
+        queued: "resolved",
+        judged: [
+          [SUBSCRIBE_PATH, [TOPIC, OTHER], 409],
+          [UNSUBSCRIBE_PATH, [TOPIC], 200],
+        ],
+      });
+      expect(
+        (listener.judged[1]?.order ?? 0) > (listener.judged[0]?.order ?? Infinity) + HOUR
+      ).toBe(true);
+    });
+
+    test("a call still queued when the stop begins leaves the queue unsent", async () => {
+      let stopping = false;
+      const listener = fencedListener();
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: listener.fetch,
+        stopping: () => stopping,
+      });
+      await client.subscribe(naming([TOPIC]));
+      const release = listener.hold(1);
+
+      const head = outcomeOf(client.subscribe(naming([TOPIC, OTHER])));
+      await settled("the heartbeat reaches the listener", listener.reached(1));
+      const queued = outcomeOf(client.unsubscribe(removing([TOPIC])));
+      await turn();
+      stopping = true;
+      release();
+
+      expect({
+        head: await settled("the heartbeat ends", head),
+        queued: await settled("the removal ends", queued),
+        arrived: listener.arrived(),
+      }).toEqual({
+        head: "resolved",
+        queued: expect.stringMatching(/^threw EnvoyStoppingError/),
+        arrived: 2,
+      });
+    });
+
+    test("a call fenced by the time it reaches the head of the queue leaves it unsent, and the call behind it goes", async () => {
+      let fenced = false;
+      const listener = fencedListener();
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+      await client.subscribe(naming([TOPIC]));
+      const release = listener.hold(1);
+
+      const head = outcomeOf(client.subscribe(naming([TOPIC, OTHER])));
+      await settled("the heartbeat reaches the listener", listener.reached(1));
+      const queued = outcomeOf(
+        client.subscribe(naming([TOPIC, OTHER, THIRD], { fenced: () => fenced }))
+      );
+      const behind = outcomeOf(client.unsubscribe(removing([OTHER])));
+      await turn();
+      fenced = true;
+      release();
+
+      expect({
+        head: await settled("the heartbeat ends", head),
+        queued: await settled("the fenced subscribe ends", queued),
+        behind: await settled("the removal ends", behind),
+        judged: shown(listener.judged),
+        row: [...listener.row(SESSION).topics],
+      }).toEqual({
+        head: "resolved",
+        queued: expect.stringMatching(/^threw EnvoyStoppingError/),
+        behind: "resolved",
+        judged: [
+          [SUBSCRIBE_PATH, [TOPIC], 200],
+          [SUBSCRIBE_PATH, [TOPIC, OTHER], 200],
+          [UNSUBSCRIBE_PATH, [OTHER], 200],
+        ],
+        row: [TOPIC],
+      });
+    });
+
+    test("a call that waits in the queue past its deadline leaves it unsent, and the wait counts toward the deadline of a call that leaves it in time", async () => {
+      jest.useFakeTimers();
+      const sent: { readonly topics: readonly string[]; readonly signal: AbortSignal }[] = [];
+      const headAnswer = Promise.withResolvers<Response>();
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        timeoutMs: 1_000,
+        retry: false,
+        fetch: async (_input, init) => {
+          const signal = init?.signal;
+          if (signal === undefined || signal === null) throw new Error("no deadline was set");
+          const { topics } = JSON.parse(String(init?.body)) as { topics: string[] };
+          sent.push({ topics, signal });
+          if (sent.length === 1) return headAnswer.promise;
+          const aborted = Promise.withResolvers<never>();
+          signal.addEventListener("abort", () => aborted.reject(signal.reason), { once: true });
+          return aborted.promise;
+        },
+      });
+      const ends: Record<string, string> = {};
+      const end = (name: string, call: Promise<unknown>) =>
+        void outcomeOf(call).then((outcome) => {
+          ends[name] = outcome;
+        });
+
+      end("head", client.subscribe(naming([TOPIC, OTHER])));
+      await turnsUntil("the subscribe reaches the listener", () => sent.length === 1);
+      end("late", client.unsubscribe(removing([TOPIC])));
+      jest.advanceTimersByTime(999);
+      await turn();
+      expect({ sent: sent.length, ends }).toEqual({ sent: 1, ends: {} });
+      jest.advanceTimersByTime(1);
+      await turnsUntil("the removal still queued at its deadline ends", () => "late" in ends);
+      expect({ sent: sent.length, late: ends.late }).toEqual({
+        sent: 1,
+        late: expect.stringMatching(/^threw EnvoyUnreachedError/),
+      });
+
+      end("inTime", client.unsubscribe(removing([OTHER])));
+      jest.advanceTimersByTime(600);
+      headAnswer.resolve(jsonResponse(SUBSCRIBED));
+      await turnsUntil("the removal behind the subscribe is sent", () => sent.length === 2);
+      jest.advanceTimersByTime(399);
+      await turn();
+      expect(sent[1]?.signal.aborted).toBe(false);
+      jest.advanceTimersByTime(1);
+      await turnsUntil(
+        "the removal sent with what was left of its deadline ends",
+        () => "inTime" in ends
+      );
+
+      expect({ topics: sent[1]?.topics, aborted: sent[1]?.signal.aborted, ends }).toEqual({
+        topics: [OTHER],
+        aborted: true,
+        ends: {
+          head: "resolved",
+          late: expect.stringMatching(/^threw EnvoyUnreachedError/),
+          inTime: expect.stringMatching(/^threw EnvoyUnansweredError/),
+        },
+      });
+    });
+
+    for (const first of ["subscribe", "unsubscribe"] as const) {
+      test(`after a restart on a host whose clock is behind, a first call (${first}) refused 409 is thrown, the call queued behind it lands above the stored order, and that newer call's intent ends in the row`, async () => {
+        const listener = fencedListener({ topics: [TOPIC], ahead: HOUR });
+        const client = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+        const release = listener.hold(0);
+
+        const refused = outcomeOf(
+          first === "subscribe"
+            ? client.subscribe(naming([TOPIC]))
+            : client.unsubscribe(removing([TOPIC]))
+        );
+        await settled("the first call reaches the listener", listener.reached(0));
+        const queued = outcomeOf(
+          first === "subscribe"
+            ? client.unsubscribe(removing([TOPIC]))
+            : client.subscribe(naming([TOPIC]))
+        );
+        await turn();
+        release();
+
+        expect({
+          refused: await settled("the first call ends", refused),
+          queued: await settled("the queued call ends", queued),
+          judged: shown(listener.judged),
+          row: [...listener.row(SESSION).topics],
+        }).toEqual({
+          refused: expect.stringMatching(/^threw EnvoyApiError/),
+          queued: "resolved",
+          judged:
+            first === "subscribe"
+              ? [
+                  [SUBSCRIBE_PATH, [TOPIC], 409],
+                  [UNSUBSCRIBE_PATH, [TOPIC], 200],
+                ]
+              : [
+                  [UNSUBSCRIBE_PATH, [TOPIC], 409],
+                  [SUBSCRIBE_PATH, [TOPIC], 200],
+                ],
+          row: first === "subscribe" ? [] : [TOPIC],
+        });
+      });
+    }
+
+    test("at the stop, one hand-back naming both lanes skips a busy queue: it lands while the heartbeat is unanswered and frees both claims, and the heartbeat landing after it is refused", async () => {
       let stopping = false;
       const listener = fencedListener({ claimed: [LANE, OTHER_LANE] });
       const client = createEnvoyClient({
@@ -1433,127 +1445,193 @@ describe("EnvoyClient", () => {
         fetch: listener.fetch,
         stopping: () => stopping,
       });
+      const holding = naming([TOPIC, LANE, OTHER_LANE], { clientInstanceID: PROCESS });
+      await client.subscribe(holding);
+      const releaseHeartbeat = listener.hold(1);
 
-      await client.subscribe(HOLDING);
+      const heartbeat = outcomeOf(client.subscribe(holding));
+      await settled("the heartbeat reaches the listener", listener.reached(1));
       stopping = true;
-      const handBack = stopHandBack(client);
-      const releaseFirst = listener.hold(1);
-      const first = outcomeOf(handBack(handingBack(LANE)));
-      await settled("the first hand-back reaches the listener", listener.reached(1));
-      const heartbeat = await outcomeOf(client.subscribe(HOLDING));
-      await handBack(handingBack(OTHER_LANE));
-      releaseFirst();
-      const firstOutcome = await settled("the first hand-back ends", first);
+      const handBack = await settled(
+        "the hand-back ends while the heartbeat is unanswered",
+        outcomeOf(stopHandBack(client)(removing([LANE, OTHER_LANE], { clientInstanceID: PROCESS })))
+      );
+      const atHandBack = {
+        row: [...listener.row(SESSION).topics],
+        claims: [...listener.row(SESSION).claims.keys()],
+      };
+      releaseHeartbeat();
 
-      expect(heartbeat).toStartWith("threw EnvoyStoppingError");
       expect({
-        firstOutcome,
-        row: [...listener.state.topics],
-        claims: [...listener.state.claims.keys()],
-      }).toEqual({ firstOutcome: "resolved", row: [TOPIC], claims: [] });
+        handBack,
+        atHandBack,
+        heartbeat: await settled("the heartbeat ends", heartbeat),
+        judged: shown(listener.judged.slice(1)),
+        row: [...listener.row(SESSION).topics],
+      }).toEqual({
+        handBack: "resolved",
+        atHandBack: { row: [TOPIC], claims: [] },
+        heartbeat: expect.stringMatching(/^threw EnvoyApiError/),
+        judged: [
+          [UNSUBSCRIBE_PATH, [LANE, OTHER_LANE], 200],
+          [SUBSCRIBE_PATH, [TOPIC, LANE, OTHER_LANE], 409],
+        ],
+        row: [TOPIC],
+      });
     });
 
-    test("a late removal sent again after a newer subscribe that names its topic in the other form keeps the topic, from the canonical form and from the legacy form", async () => {
-      const canonical = "notifications.role.INFRA.ordered-lane";
-      const legacy = "notifications.role.ordered-lane";
-      const ends: { removed: string; outcome: string; row: string[] }[] = [];
-      for (const [removed, followed] of [
-        [canonical, legacy],
-        [legacy, canonical],
-      ] as const) {
-        const listener = fencedListener({});
-        const client = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+    test("a call queued behind one the listener answers 503 goes after that call's retry, under a higher number", async () => {
+      const listener = fencedListener();
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: listener.fetch,
+        retryDelayMs: 0,
+      });
+      await client.subscribe(naming([TOPIC, OTHER]));
+      listener.unavailable(1);
 
-        await client.subscribe({ ...SUBSCRIPTION, topics: [TOPIC, removed] });
-        const release = listener.hold(1);
-        const removal = outcomeOf(client.unsubscribe({ ...REMOVAL, topics: [removed] }));
-        await settled("the removal reaches the listener", listener.reached(1));
-        await client.subscribe({ ...SUBSCRIPTION, topics: [TOPIC, followed] });
-        release();
-        const outcome = await settled("the removal ends", removal);
-        ends.push({ removed, outcome, row: [...listener.state.topics] });
-      }
+      const head = outcomeOf(client.subscribe(naming([TOPIC, OTHER, LANE])));
+      await settled("the subscribe reaches the listener", listener.reached(1));
+      const queued = outcomeOf(client.unsubscribe(removing([OTHER])));
 
-      expect(ends).toEqual([
-        { removed: canonical, outcome: "resolved", row: [TOPIC, canonical, legacy] },
-        { removed: legacy, outcome: "resolved", row: [TOPIC, legacy, canonical] },
-      ]);
+      expect({
+        head: await settled("the subscribe ends", head),
+        queued: await settled("the removal ends", queued),
+        judged: shown(listener.judged.slice(1)),
+      }).toEqual({
+        head: "resolved",
+        queued: "resolved",
+        judged: [
+          [SUBSCRIBE_PATH, [TOPIC, OTHER, LANE], 503],
+          [SUBSCRIBE_PATH, [TOPIC, OTHER, LANE], 200],
+          [UNSUBSCRIBE_PATH, [OTHER], 200],
+        ],
+      });
+      expect((listener.judged[3]?.order ?? 0) > (listener.judged[2]?.order ?? Infinity)).toBe(true);
     });
 
-    test("a late unsubscribe of every topic, outrun by a newer subscribe, is sent again for each topic this process subscribed that the newer subscribe does not name", async () => {
-      const other = "notifications.team.other";
-      const listener = fencedListener({});
-      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+    test("a call queued behind one that gives up on the listener's 503s still goes, after it", async () => {
+      const listener = fencedListener();
+      const client = createEnvoyClient({
+        baseUrl: "http://listener",
+        fetch: listener.fetch,
+        retryDelayMs: 0,
+      });
+      await client.subscribe(naming([TOPIC, OTHER]));
+      listener.unavailable(2);
 
-      await client.subscribe({ ...SUBSCRIPTION, topics: [TOPIC, other] });
-      const release = listener.hold(1);
-      const removal = outcomeOf(client.unsubscribe({ ...REMOVAL, topics: [] }));
-      await settled("the unsubscribe of every topic reaches the listener", listener.reached(1));
-      await client.subscribe({ ...SUBSCRIPTION, topics: [other] });
-      release();
-      const outcome = await settled("the unsubscribe of every topic ends", removal);
+      const head = outcomeOf(client.subscribe(naming([TOPIC, OTHER, LANE])));
+      await settled("the subscribe reaches the listener", listener.reached(1));
+      const queued = outcomeOf(client.unsubscribe(removing([OTHER])));
 
-      expect({ outcome, row: [...listener.state.topics], sent: listener.sent }).toEqual({
-        outcome: "resolved",
-        row: [other],
-        sent: [
-          [SUBSCRIBE_PATH, [TOPIC, other], 200],
-          [SUBSCRIBE_PATH, [other], 200],
-          [UNSUBSCRIBE_PATH, [], 409],
-          [UNSUBSCRIBE_PATH, [TOPIC], 200],
+      expect({
+        head: await settled("the subscribe ends", head),
+        queued: await settled("the removal ends", queued),
+        judged: shown(listener.judged.slice(1)),
+      }).toEqual({
+        head: expect.stringMatching(/^threw EnvoyApiError/),
+        queued: "resolved",
+        judged: [
+          [SUBSCRIBE_PATH, [TOPIC, OTHER, LANE], 503],
+          [SUBSCRIBE_PATH, [TOPIC, OTHER, LANE], 503],
+          [UNSUBSCRIBE_PATH, [OTHER], 200],
         ],
       });
     });
 
-    test("a removal is sent at most twice: the refusal of the removal sent again is thrown, one naming a stored order above every number this process issued included", async () => {
-      const newerCall = (order: number) => order;
-      const aboveEvery = (order: number) => order + HOUR;
-      const ends: unknown[] = [];
-      const expected: unknown[] = [];
-      for (const call of ["unsubscribe", "handBack"] as const) {
-        for (const answers of [
-          [newerCall, aboveEvery],
-          [aboveEvery, newerCall, aboveEvery],
-        ]) {
-          const warned: string[] = [];
-          const stored: number[] = [];
-          let sends = 0;
-          const client = createEnvoyClient({
-            baseUrl: "http://listener",
-            fetch: async (_input, init) => {
-              const answer = answers[sends];
-              sends += 1;
-              if (answer === undefined) return new Response("ok");
-              stored.push(answer(orderIn(JSON.parse(String(init?.body))) ?? 0));
-              return superseded(stored.at(-1));
-            },
-            warn: (line) => warned.push(line),
-          });
+    test("a late hand-back of an old process, numbered below the call of the new process that took the session over, is refused on its one send, and the new process's row and claim stand", async () => {
+      const listener = fencedListener();
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+      await client.subscribe(naming([TOPIC, LANE], { clientInstanceID: PROCESS }));
+      const takenOver = listener.row(SESSION);
+      takenOver.order = (listener.judged[0]?.order ?? 0) + HOUR;
+      takenOver.claims.set(LANE, NEWER_PROCESS);
 
-          const thrown = await (call === "unsubscribe"
-            ? client.unsubscribe(REMOVAL)
-            : stopHandBack(client)(REMOVAL)
-          ).catch((error: unknown) => error);
+      const handBack = await outcomeOf(
+        stopHandBack(client)(removing([LANE], { clientInstanceID: PROCESS }))
+      );
 
-          const first = answers[0] === aboveEvery ? "aboveEvery" : "newerCall";
-          ends.push({
-            call,
-            first,
-            sends,
-            storedOrder: thrown instanceof EnvoyApiError ? thrown.storedOrder : thrown,
-            warned: warned.length,
-          });
-          expected.push({
-            call,
-            first,
-            sends: 2,
-            storedOrder: stored[1],
-            warned: first === "aboveEvery" ? 1 : 0,
-          });
-        }
-      }
+      expect({
+        handBack,
+        judged: shown(listener.judged.slice(1)),
+        row: [...takenOver.topics],
+        claims: [...takenOver.claims],
+      }).toEqual({
+        handBack: expect.stringMatching(/^threw EnvoyApiError/),
+        judged: [[UNSUBSCRIBE_PATH, [LANE], 409]],
+        row: [TOPIC, LANE],
+        claims: [[LANE, NEWER_PROCESS]],
+      });
+    });
 
-      expect(ends).toEqual(expected);
+    test("an unsubscribe refused 409 because another live process of the session stored a newer order is reported on its one send: nothing is sent again, the next heartbeat lands above that order, and the topic stays", async () => {
+      const listener = fencedListener();
+      const client = createEnvoyClient({ baseUrl: "http://listener", fetch: listener.fetch });
+      await client.subscribe(naming([TOPIC, OTHER]));
+      const stored = (listener.judged[0]?.order ?? 0) + HOUR;
+      listener.row(SESSION).order = stored;
+
+      const refused = await client.unsubscribe(removing([TOPIC])).catch((error: unknown) => error);
+      await client.subscribe(naming([OTHER]));
+
+      expect({
+        storedOrder: refused instanceof EnvoyApiError ? refused.storedOrder : refused,
+        judged: shown(listener.judged.slice(1)),
+        above: (listener.judged[2]?.order ?? 0) > stored,
+        row: [...listener.row(SESSION).topics],
+      }).toEqual({
+        storedOrder: stored,
+        judged: [
+          [UNSUBSCRIBE_PATH, [TOPIC], 409],
+          [SUBSCRIBE_PATH, [OTHER], 200],
+        ],
+        above: true,
+        row: [TOPIC, OTHER],
+      });
+    });
+
+    test("no interest_order this process draws is above 2^53-1, also after a 409 names 2^53-1 as the stored order", async () => {
+      const transport = new URL("../transport.ts", import.meta.url).pathname;
+      const probe = `
+        import { createEnvoyClient } from ${JSON.stringify(transport)};
+        const orders = [];
+        const client = createEnvoyClient({
+          baseUrl: "http://listener",
+          fetch: async (_input, init) => {
+            orders.push(JSON.parse(String(init?.body)).interest_order);
+            return orders.length === 1
+              ? Response.json(
+                  { error: "stored", reason: "interest_order_superseded", stored_order: 9007199254740991 },
+                  { status: 409 }
+                )
+              : new Response("ok");
+          },
+        });
+        const removal = { sessionID: "ses_bound", topics: ["notifications.team.bound"] };
+        await client.unsubscribe(removal).catch(() => undefined);
+        await client.unsubscribe(removal);
+        await client.unsubscribe(removal);
+        console.log(JSON.stringify(orders.slice(1)));
+      `;
+      const child = Bun.spawn([process.execPath, "-e", probe], {
+        env: { ...process.env, ...bunCacheOff },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const [stdout, stderr, code] = await settled(
+        "the probe process's exit and its whole output",
+        Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ])
+      );
+
+      expect({ code, stderr, orders: stdout.trim() }).toEqual({
+        code: 0,
+        stderr: "",
+        orders: "[9007199254740991,9007199254740991]",
+      });
     });
 
     test("registerWithRelay drops no followed topic and tells no outage for a superseded registration", async () => {

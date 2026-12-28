@@ -175,6 +175,31 @@ func TestAStaleUnsubscribeRemovesNothingAndACurrentOneRemoves(t *testing.T) {
 	rig.requireTopics(t, "after the current unsubscribe", a)
 }
 
+func TestAnInterestOrderAboveTheLargestIntegerEveryJSONReaderHoldsExactlyIsRefusedAndChangesNothing(t *testing.T) {
+	t.Parallel()
+	const kept, added = "notifications.team.bound-kept", "notifications.team.bound-added"
+	const largest, above = 1<<53 - 1, 1 << 53
+	rig := newInterestRig(t)
+	requireApplied(t, rig.register(t, 1, kept), "the registration at order 1")
+	requireOrderOutOfRange(t, rig.register(t, above, kept, added), "the registration at order 2^53")
+	requireOrderOutOfRange(t, rig.unsubscribe(t, above, kept), "the unsubscribe of "+kept+" at order 2^53")
+	rig.requireTopics(t, "after the calls at order 2^53", kept)
+	requireApplied(t, rig.register(t, largest, kept, added), "the registration at order 2^53-1")
+	requireApplied(t, rig.unsubscribe(t, largest, added), "the unsubscribe of "+added+" at order 2^53-1")
+	rig.requireTopics(t, "after the calls at order 2^53-1", kept)
+}
+
+func requireOrderOutOfRange(t *testing.T, recorder *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	var refusal struct {
+		Expected []string `json:"expected"`
+	}
+	_ = json.Unmarshal(recorder.Body.Bytes(), &refusal)
+	if recorder.Code != http.StatusBadRequest || !slices.Equal(refusal.Expected, []string{"interest_order"}) {
+		t.Fatalf("%s: status %d, body %s; want 400 naming interest_order", what, recorder.Code, recorder.Body.String())
+	}
+}
+
 func TestAStaleUnsubscribeOfARoleLaneFreesNoClaim(t *testing.T) {
 	t.Parallel()
 	const a = "notifications.team.lane-a"

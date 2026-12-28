@@ -133,21 +133,29 @@ export function createHandBackLedger(deps: HandBackLedgerDeps): HandBackLedger {
       if (held !== undefined) owed.set(keyOf(held.topic, held.id), held);
       for (const [key, hold] of pending) owed.set(key, hold);
       for (const [key, hold] of abandoned) owed.set(key, { topic: hold.topic, id: hold.id });
+      const bySession = new Map<string, string[]>();
+      for (const { topic, id } of owed.values()) {
+        const topics = bySession.get(id);
+        if (topics === undefined) bySession.set(id, [topic]);
+        else topics.push(topic);
+      }
       const handBackForStop = stopHandBack(deps.client());
       await Promise.all(
-        [...owed.values()].map((hold) =>
+        [...bySession].map(([sessionID, topics]) =>
           handBackForStop({
-            sessionID: hold.id,
-            topics: [hold.topic],
+            sessionID,
+            topics,
             clientInstanceID: deps.clientInstanceID,
-          }).catch((error: unknown) =>
-            warn(
-              isBusUnanswered(error)
-                ? "envoy: the listener's message bus did not answer the stop's hand-back of a role this process held. The listener may already have freed the claim. The registry may already be without the role's topic."
-                : "envoy: the stop did not hand back a role this process held",
-              { topic: hold.topic, sessionID: hold.id, error: messageFor(error) }
-            )
-          )
+          }).catch((error: unknown) => {
+            for (const topic of topics) {
+              warn(
+                isBusUnanswered(error)
+                  ? "envoy: the listener's message bus did not answer the stop's hand-back of a role this process held. The listener may already have freed the claim. The registry may already be without the role's topic."
+                  : "envoy: the stop did not hand back a role this process held",
+                { topic, sessionID, error: messageFor(error) }
+              );
+            }
+          })
         )
       );
     },

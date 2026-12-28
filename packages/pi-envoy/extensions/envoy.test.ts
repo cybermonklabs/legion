@@ -15139,11 +15139,12 @@ describe("envoy OMP extension", () => {
       const subscribing = subscribeTool.execute("", { topics: [`${kept}.>`] });
       await until("the tool's registration in flight", () => held.length === 1);
       const unsubscribing = unsubscribeTool.execute("", { topics: [kept, `${kept}.>`] });
-      await until("the unsubscribe to reach the listener", () => unsubscribed);
+      await settle();
       for (const release of held.splice(0)) release();
       await unsubscribing;
       const subscribed = await subscribing;
 
+      expect(unsubscribed).toBe(true);
       expect(subscribed.details).toMatchObject({ added: [kept, `${kept}.>`] });
       expect(subscribed.details).not.toHaveProperty("refused");
     } finally {
