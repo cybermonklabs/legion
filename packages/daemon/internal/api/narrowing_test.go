@@ -486,7 +486,9 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 			namedBy[narrowing.dropped] = narrowing.contract
 		}
 		told := map[string]bool{}
-		for _, contract := range []int{supervise.PodUpdateContract - 1, quietTimeContract, assignmentsContract} {
+		for _, contract := range []int{
+			supervise.PodUpdateContract - 1, quietTimeContract, assignmentsContract, entryNumber(tasksContract),
+		} {
 			state := narrowingState(t)
 			_, narrowings := stateNarrowed(t, state, statePodAddr+":41000", podClaims(contract))
 			wantNarrowings(t, narrowings, contract, narrowingsExpected(state, contract))
