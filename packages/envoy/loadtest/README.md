@@ -6132,7 +6132,9 @@ on which the replay stops at once (a seed with the `public` names is left as it 
 purged, the listener, then Dispatch at
 `--dispatch-commit`, which migrates the seed forward (`/healthz` within 1,800 s, its
 `schema_version` kept); the block-index backfill tables, those that exist, empty
-(`document_block_versions` with a null version, `block_grammar_owed`; at most 3,600 s); the quiet
+(`document_block_versions` with a null version, `block_grammar_owed`; at most 3,600 s; the same
+four documents left out for the same pinned seed, as `stack.sh replay-prepare` above says, and
+`replay-prepared.json` records them as `block_index_excluded`); the quiet
 check from the sampler's reads of Dispatch's container (below 0.05 cores over 30 s, at most
 900 s); Dispatch and the listener to 0; `vacuum analyze`; `loadgen replay-checksum` from the
 runner; the rename to the template `dispatch_replay`. A template of the same seed dump is reused
