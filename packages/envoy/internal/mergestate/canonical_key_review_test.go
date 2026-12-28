@@ -88,9 +88,9 @@ func canonicalRecord(t *testing.T, b *memBucket, n string) (Record, bool) {
 // TestOneRecordForAPullRequestInAnyLetterCase: GitHub matches owner and repository names without
 // letter case, so a pull request has one merge-state record whatever spelling reaches the listener.
 // A session subscribes to CyberMonkLabs/Legion#6058 and the topic resolves to the repository GitHub
-// lists. A head webhook and a close that GitHub sends as cybermonklabs/legion owe that one record a
-// read and write no second record, the session gets one notice of the conflict, and a base push in
-// either spelling owes the one record a read.
+// lists. A head webhook and a close that GitHub sends as cybermonklabs/legion or as
+// CyberMonkLabs/Legion owe that one record a read and write no second record, the session gets one
+// notice of the conflict, and a base push in either spelling owes the one record a read.
 func TestOneRecordForAPullRequestInAnyLetterCase(t *testing.T) {
 	mixed := PullRequest{Owner: "CyberMonkLabs", Repo: "Legion", Number: "6058"}
 	lower := PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
@@ -125,36 +125,38 @@ func TestOneRecordForAPullRequestInAnyLetterCase(t *testing.T) {
 			}
 		}
 	}
-	t.Run("head webhook", func(t *testing.T) {
-		listener, bucket, stream, reader, now := setup(t)
-		if err := listener.Observe(context.Background(), "pull_request", pullRequestEvent(lower, "synchronize")); err != nil {
-			t.Fatal(err)
-		}
-		run(t, listener, reader, now, 10*time.Minute)
-		notices := 0
-		for _, env := range stream.stored {
-			if env.Topic == contracts.LegacyAgentSubject("s1") {
-				notices++
+	for _, sent := range []PullRequest{lower, mixed} {
+		t.Run("head webhook as "+sent.Owner+"/"+sent.Repo, func(t *testing.T) {
+			listener, bucket, stream, reader, now := setup(t)
+			if err := listener.Observe(context.Background(), "pull_request", pullRequestEvent(sent, "synchronize")); err != nil {
+				t.Fatal(err)
 			}
-		}
-		record, one := canonicalRecord(t, bucket, mixed.Number)
-		read := reader.GitHub.(*conflictGitHub).read
-		if !one || len(read) != 1 || notices != 1 || record.InterestUntil <= ms(*now) {
-			t.Fatalf("10 minutes after a head webhook for %s/%s#%s the pull request records are %v, GitHub was asked for %v, s1 got %d notices and the record holds interest until %d (now %d); want one record read under one spelling, one notice and the subscription keeping the record read",
-				lower.Owner, lower.Repo, lower.Number, canonicalKeys(bucket, mixed.Number), read, notices, record.InterestUntil, ms(*now))
-		}
-	})
-	t.Run("close", func(t *testing.T) {
-		listener, bucket, _, _, _ := setup(t)
-		if err := listener.Observe(context.Background(), "pull_request", pullRequestEvent(lower, "closed")); err != nil {
-			t.Fatal(err)
-		}
-		record, one := canonicalRecord(t, bucket, mixed.Number)
-		if !one || record.ClosedAt == 0 {
-			t.Fatalf("after a close for %s/%s#%s the pull request records are %v, the one closed %t; want one record, closed",
-				lower.Owner, lower.Repo, lower.Number, canonicalKeys(bucket, mixed.Number), record.ClosedAt != 0)
-		}
-	})
+			run(t, listener, reader, now, 10*time.Minute)
+			notices := 0
+			for _, env := range stream.stored {
+				if env.Topic == contracts.LegacyAgentSubject("s1") {
+					notices++
+				}
+			}
+			record, one := canonicalRecord(t, bucket, mixed.Number)
+			read := reader.GitHub.(*conflictGitHub).read
+			if !one || len(read) != 1 || notices != 1 || record.InterestUntil <= ms(*now) {
+				t.Fatalf("10 minutes after a head webhook for %s/%s#%s the pull request records are %v, GitHub was asked for %v, s1 got %d notices and the record holds interest until %d (now %d); want one record read under one spelling, one notice and the subscription keeping the record read",
+					sent.Owner, sent.Repo, sent.Number, canonicalKeys(bucket, mixed.Number), read, notices, record.InterestUntil, ms(*now))
+			}
+		})
+		t.Run("close as "+sent.Owner+"/"+sent.Repo, func(t *testing.T) {
+			listener, bucket, _, _, _ := setup(t)
+			if err := listener.Observe(context.Background(), "pull_request", pullRequestEvent(sent, "closed")); err != nil {
+				t.Fatal(err)
+			}
+			record, one := canonicalRecord(t, bucket, mixed.Number)
+			if !one || record.ClosedAt == 0 {
+				t.Fatalf("after a close for %s/%s#%s the pull request records are %v, the one closed %t; want one record, closed",
+					sent.Owner, sent.Repo, sent.Number, canonicalKeys(bucket, mixed.Number), record.ClosedAt != 0)
+			}
+		})
+	}
 	for _, push := range []PullRequest{lower, mixed} {
 		t.Run("base push as "+push.Owner+"/"+push.Repo, func(t *testing.T) {
 			listener, bucket, _, reader, now := setup(t)
