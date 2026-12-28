@@ -376,9 +376,14 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// reader that takes it has every other record of the delivery before it. It is the envelope
 		// the stream holds for the delivery on the body subject, its body or omitted marker included,
 		// so a retry's copy repeats the attempt that stored the delivery and not its own; an original
-		// stored with no body has no copy. The copy is optional: one past the hub's limit now (the
-		// limit fell since the attempt that stored the delivery) is left out, and the delivery goes.
-		// Its omission is logged once, unless the stream already holds the copy (copyHeld).
+		// stored with no body has no copy. Its write is required work: a write that fails for any
+		// cause but its size fails the delivery, and GitHub's redelivery can store the copy, which is
+		// its readers' one source of the body. A copy past the hub's limit now (the limit fell since
+		// the attempt that stored the delivery) no redelivery can store: it is left out, and the
+		// delivery goes. What its refusal leads to (leftOut) is the delivery's optional step, which
+		// runs after the required work.
+		var leftOut error
+		var leftCopy contracts.Envelope
 		if bodyCopy != nil && (original.GithubBody != "" || original.GithubBodyOmitted != nil) {
 			held := original
 			held.Topic = bodyCopy.Topic
@@ -390,11 +395,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			})
 			switch {
 			case errors.Is(err, bus.ErrTooLarge):
-				if !copyHeld(answer, publisher, held, func(err error) {
-					failures.logFailure("github body copy read", err, failedOn{delivery, event, held.Topic})
-				}) {
-					carried.copyOmitted(held, err)
-				}
+				leftOut, leftCopy = err, held
 			case err != nil:
 				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, held.Topic})
 				return
@@ -425,6 +426,15 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				failures.deliveryFailed(w, "github merge state record", err, failedOn{delivery: delivery, event: event})
 				return
 			}
+		}
+		// The optional step: a body copy left out for its size logs its omission once, unless the
+		// stream already holds it (copyHeld). It runs after the required work, the merge-state
+		// observer included, with only the time that work left, and nothing in it changes the answer
+		// the required work earned.
+		if leftOut != nil && !copyHeld(answer, publisher, leftCopy, func(err error) {
+			failures.logFailure("github body copy read", err, failedOn{delivery, event, leftCopy.Topic})
+		}) {
+			carried.copyOmitted(leftCopy, leftOut)
 		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -770,23 +780,40 @@ const (
 	// delivery's envelope stored its body copy, for the gap between the listener's clock (the
 	// envelope's issue time) and the stream's (a message's stored time).
 	githubCopyClockSlack = time.Minute
-	// githubCopyReadBound bounds copyHeld's read, so the delivery keeps the time it needs after it.
+	// githubCopyReadBound is the longest copyHeld's read may take.
 	githubCopyReadBound = 5 * time.Second
+	// githubCopyAnswerReserve is the part of the delivery's work deadline that copyHeld's read
+	// leaves for writing the answer.
+	githubCopyAnswerReserve = 500 * time.Millisecond
 )
 
+var errCopyReadSkipped = fmt.Errorf("not read: the required work left less than %s before the answer is due", githubCopyAnswerReserve)
+
 // copyHeld reports whether the stream holds copied, a body copy this attempt could not send for
-// its size. The copy it can find is the one the attempt that stored the delivery's envelope stored:
-// that attempt stored it within its own time, from the envelope's issue time to githubHandleDeadline
-// after, which the read widens by githubCopyClockSlack on each side and reads the body subject
-// over. A copy a later attempt stored (the attempt that stored the envelope failed before its copy,
-// and a retry stored it), a publisher that cannot read the stream, and a read that fails (passed to
-// failed) all read as no copy.
+// its size. It runs in the delivery's optional step, after the required work, with ctx the
+// delivery's work deadline: its read takes at most the time left on ctx less
+// githubCopyAnswerReserve, and never more than githubCopyReadBound; with no time left it reads
+// nothing (failed is passed errCopyReadSkipped). The copy it can find is the one the attempt that
+// stored the delivery's envelope stored: that attempt stored it within its own time, from the
+// envelope's issue time to githubHandleDeadline after, which the read widens by
+// githubCopyClockSlack on each side and reads the body subject over. A copy a later attempt stored
+// (the attempt that stored the envelope failed before its copy, and a retry stored it), a publisher
+// that cannot read the stream, a read skipped and a read that fails (passed to failed) all read as
+// no copy.
 func copyHeld(ctx context.Context, publisher Publisher, copied contracts.Envelope, failed func(error)) bool {
 	reader, ok := publisher.(heldCopies)
 	if !ok {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(ctx, githubCopyReadBound)
+	bound := githubCopyReadBound
+	if deadline, ok := ctx.Deadline(); ok {
+		bound = min(bound, time.Until(deadline)-githubCopyAnswerReserve)
+	}
+	if bound <= 0 {
+		failed(errCopyReadSkipped)
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
 	issued := time.UnixMilli(copied.IssuedAt)
 	held, err := reader.HoldsWithin(ctx, copied, issued.Add(-githubCopyClockSlack), issued.Add(githubHandleDeadline+githubCopyClockSlack))
