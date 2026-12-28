@@ -28,7 +28,6 @@ func (s *server) observeHorizon() {
 			return
 		case <-ticks.C():
 			ticks.Took()
-			_, _ = s.horizon().Safe(s.lifetime)
 			ticks.Next()
 		}
 	}
