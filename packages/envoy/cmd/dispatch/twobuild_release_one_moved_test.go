@@ -392,6 +392,11 @@ func requestReleaseOneShapes(t *testing.T, roll *releaseOneRoll, base *dispatchP
 		return releaseOneID(t, "a session's answer to "+message,
 			releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+message+"/reply"+query, input, agentBearer()), http.StatusCreated)
 	}
+	take := func(session, message string) {
+		t.Helper()
+		request("a session's take of "+message, http.MethodPost, "/api/v1/messages/"+message+"/deliveries/1/accept",
+			map[string]any{"actor": releaseOneSessionActor(session)}, agentBearer(), http.StatusOK)
+	}
 	retry := func(message, mode string) {
 		t.Helper()
 		request("alice's Retry of "+message, http.MethodPost, "/api/v1/messages/"+message+"/deliveries", map[string]any{"delivery": mode}, asReleaseOnePerson(), http.StatusCreated)
@@ -421,11 +426,11 @@ func requestReleaseOneShapes(t *testing.T, roll *releaseOneRoll, base *dispatchP
 	shapes[storetest.ShapeTargetedAttempts] = []string{failed, queued, withdrawn}
 
 	command := direct(sessions[0], "/compact")
-	request("the session's take of the command", http.MethodPost, "/api/v1/messages/"+command+"/deliveries/1/accept",
-		map[string]any{"actor": releaseOneSessionActor(sessions[0])}, agentBearer(), http.StatusOK)
+	take(sessions[0], command)
 	shapes[storetest.ShapeCommandOutcome] = []string{command, answer(sessions[0], command, "", "Compacted.", map[string]any{"command_outcome": "ran"})}
 
 	answered := direct(sessions[0], "A direct message.")
+	take(sessions[0], answered)
 	first := answer(sessions[0], answered, "", "The session's answer.", nil)
 	shapes[storetest.ShapeDirectFollowUp] = []string{answered, first, answer(sessions[0], answered, "?follow_up=true", "The session's follow-up.", nil)}
 
