@@ -692,15 +692,15 @@ var table map[key]rule
 func init() { table = build(fillTable) }
 
 func fillTable(t *builder) {
-	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after a hello from a shim that numbers no turn end, ask whether the turn an earlier daemon saw start is over", observe,
+	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after a hello from a shim that numbers no turn end, ask whether the turn of the working row is over", observe,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking, StateReady, StateIdle}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
 	turnEnd := []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed}
 	t.row(onHello, "the shim connected", helloed, []ClaimState{StateShimConnected}, StateLaunching)
-	t.row(onHello, "the shim reconnected before ready: hand it the enrollment if it lacks one", enrolledOnly, nil, StateShimConnected, StateRegistered)
+	t.row(onHello, "the shim reconnected before ready: hand it the enrollment if it lacks one", reconnectedBeforeReady, nil, StateShimConnected, StateRegistered)
 	t.row(onHello, "the shim reconnected: send what is pending", reconnected, []ClaimState{StateWorking}, prompted...)
-	t.row(onHello, "the shim reconnected mid-turn: hand it the enrollment if it lacks one; the turn's end comes on its stream, or, from a shim that numbers no turn end, after a restart ask whether the turn is still running",
+	t.row(onHello, "the shim reconnected mid-turn: hand it the enrollment if it lacks one; the turn's end comes on its stream, or, from a shim that numbers no turn end on a claim built from a working row, ask whether the turn is still running",
 		reconnectedMidTurn, turnEnd, StateWorking)
 	t.ignore(onHello, "no launch has minted a boot token", StateQueued)
 	t.ignore(onHello, noProcess, gone...)
@@ -991,7 +991,10 @@ func helloed(m *Machine, ctx context.Context, ev Event) error {
 	return m.ensureEnrolled(ctx)
 }
 
-func enrolledOnly(m *Machine, ctx context.Context, _ Event) error { return m.ensureEnrolled(ctx) }
+func reconnectedBeforeReady(m *Machine, ctx context.Context, ev Event) error {
+	m.unnumberedShim = !ev.(StreamHello).TurnEnds
+	return m.ensureEnrolled(ctx)
+}
 
 // reconnectedMidTurn takes a hello on a working claim. A shim that numbers its turn ends sends
 // again, after its hello, each end the daemon did not acknowledge, so the turn's end comes on its
@@ -1014,8 +1017,8 @@ func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
 
 const unansweredTurnAsksWarn = 3
 
-// askRestoredTurn asks the agent of a shim that numbers no turn end whether the turn an earlier
-// daemon saw start still runs, and ends the turn when it does not.
+// askRestoredTurn asks the agent of a shim that numbers no turn end whether the turn of the
+// working row the machine was built from still runs, and ends the turn when it does not.
 func (m *Machine) askRestoredTurn(ctx context.Context, ev Event) error {
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
 	if !ok {
@@ -1028,7 +1031,7 @@ func (m *Machine) askRestoredTurn(ctx context.Context, ev Event) error {
 		if m.unansweredTurnAsks >= unansweredTurnAsksWarn {
 			level = slog.LevelWarn
 		}
-		m.log.Log(ctx, level, "supervise: the agent did not say whether the turn an earlier daemon saw start is over, and its shim numbers no turn end; the claim stays working and the next observation asks again",
+		m.log.Log(ctx, level, "supervise: the agent did not say whether the turn of the working row is over, and its shim numbers no turn end; the claim stays working and the next observation asks again",
 			"unanswered", m.unansweredTurnAsks)
 		return nil
 	}
@@ -1036,7 +1039,7 @@ func (m *Machine) askRestoredTurn(ctx context.Context, ev Event) error {
 	if streaming {
 		return nil
 	}
-	const over = "supervise: the turn an earlier daemon saw start is over; the agent of a shim that numbers no turn end is in no prompt"
+	const over = "supervise: the turn of the working row is over; the agent of a shim that numbers no turn end is in no prompt"
 	if m.awaitsResult() {
 		m.log.Info(over, "outstanding", m.outstanding)
 	} else {

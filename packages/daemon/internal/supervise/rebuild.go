@@ -241,5 +241,6 @@ func (m *Machine) keepRowsProcess(row Claim) {
 	}
 	if last == nil || !records(last.Incarnation) {
 		m.enrollmentSent = false
+		m.unnumberedShim = false
 	}
 }

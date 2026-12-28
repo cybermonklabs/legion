@@ -80,7 +80,7 @@ func TestARestoredTurnOfAShimThatNumbersNoTurnEndEndsAtItsHelloWhenItsAgentIsInN
 	if asks := counted.asks.Load(); asks != 1 {
 		t.Fatalf("the agent was asked %d times whether its turn runs, want once, at the hello", asks)
 	}
-	if lines := h.logs.lines("the turn an earlier daemon saw start is over"); len(lines) != 1 {
+	if lines := h.logs.lines("the turn of the working row is over"); len(lines) != 1 {
 		t.Errorf("turn-over lines = %v, want one", lines)
 	}
 }
@@ -100,7 +100,7 @@ func TestAnUnansweredAskOfARestoredTurnIsAskedAgainAtEachObservation(t *testing.
 	if asks := counted.asks.Load(); asks != 4 {
 		t.Fatalf("the agent was asked %d times whether its turn runs, want 4: at the hello and at each of 3 observations", asks)
 	}
-	if lines := h.logs.lines("did not say whether the turn an earlier daemon saw start is over"); len(lines) != 4 {
+	if lines := h.logs.lines("did not say whether the turn of the working row is over"); len(lines) != 4 {
 		t.Errorf("unanswered lines = %v, want one for each ask", lines)
 	}
 
@@ -136,5 +136,37 @@ func TestARestoredTurnWhoseAgentIsStreamingStaysWorkingAndIsNotAskedAgain(t *tes
 	h.wantState(StateIdle)
 	if p := h.claim().Pending; p == nil || p.ID != task || p.ConfirmedAt.IsZero() {
 		t.Fatalf("after the turn's end pending = %+v, want the turn's task %s held for its own result", p, task)
+	}
+}
+
+// An ask that goes unanswered ends with its process: the relaunched process's turn is its own,
+// and its end comes on its stream, even from a shim that numbers no turn end.
+func TestAnUnansweredAskOfARestoredTurnEndsWithItsProcess(t *testing.T) {
+	t.Parallel()
+	h, counted, _ := restoredUnnumbered(t)
+	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
+	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
+	if asks := counted.asks.Load(); asks != 1 {
+		t.Fatalf("fixture: the agent was asked %d times at the hello, want once", asks)
+	}
+
+	h.observe(runtime.Gone)
+	h.wantState(StateLaunching)
+	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
+	h.register()
+	h.ready()
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+	h.conn.FailGetState(nil)
+	h.conn.SetStreaming(false)
+	asked := counted.asks.Load()
+	for range 2 {
+		h.advance(testProbe)
+		h.observe(runtime.Alive)
+	}
+
+	h.wantState(StateWorking)
+	if asks := counted.asks.Load(); asks != asked {
+		t.Fatalf("the relaunched process's agent was asked %d times whether its turn runs, want never", asks-asked)
 	}
 }
