@@ -29,7 +29,7 @@ export function TreeMap({
   readonly onPick: (id: string) => void;
 }): ReactNode {
   return (
-    <nav aria-label={TREE_WORDS.mapLabel}>
+    <nav aria-label={TREE_WORDS.contents}>
       <ul className="flex flex-col">
         {entries.map((entry) => (
           <li key={entry.id}>

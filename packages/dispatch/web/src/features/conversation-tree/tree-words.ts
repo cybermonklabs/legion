@@ -17,8 +17,6 @@ export const TREE_WORDS = {
     question: "question",
     requirement: "requirement",
   } satisfies Record<RowKind, string>,
-  map: "Map of the tree",
-  mapLabel: "Map of the tree",
   notes: {
     changed: "Someone changed this meanwhile; nothing was written.",
     hasChecks: "A check was added under it meanwhile; nothing was rejected.",

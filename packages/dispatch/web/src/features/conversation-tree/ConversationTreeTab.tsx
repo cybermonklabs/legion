@@ -288,7 +288,9 @@ export default function ConversationTreeTab({
         {shown.length === 0 ? null : (
           <aside className="hidden w-[220px] shrink-0 border-r border-page-line bg-page-pane @min-[600px]/tab:block @min-[1000px]/tab:w-[280px]">
             <div className="sticky top-0 max-h-dvh overflow-y-auto px-3 py-3" data-tree-map-pane="">
-              <h2 className="mb-2 px-2 text-xs font-semibold text-page-quiet">{TREE_WORDS.map}</h2>
+              <h2 className="mb-2 px-2 text-xs font-semibold text-page-quiet">
+                {TREE_WORDS.contents}
+              </h2>
               {map}
             </div>
           </aside>
