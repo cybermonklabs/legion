@@ -370,6 +370,21 @@ func awaitInWave(t *testing.T, heartbeats int) {
 	})
 }
 
+var waitsForAnEvent = regexp.MustCompile(`^goroutine \d+ \[(select|chan receive|sync\.WaitGroup\.Wait)`)
+
+func awaitIdle(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "each goroutine of the replicas to wait for an event", func() (busy []string, none bool) {
+		for _, trace := range goroutinetest.Traces() {
+			header, frames, _ := strings.Cut(trace, "\n")
+			if strings.Contains(frames, "github.com/sjawhar/envoy/internal/catchup.") && !waitsForAnEvent.MatchString(header) {
+				busy = append(busy, header)
+			}
+		}
+		return busy, len(busy) == 0
+	})
+}
+
 func requireAllStand(t *testing.T, answers []<-chan asked) {
 	t.Helper()
 	for _, answered := range answers {

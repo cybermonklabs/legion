@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/presence"
 )
 
 var (
@@ -641,7 +642,7 @@ func TestAReplicaThatLosesBothRightsToHeartbeatsEnds(t *testing.T) {
 	require.ErrorContains(t, err, "using queue")
 }
 
-//nolint:paralleltest // it reads every goroutine of the process (awaitInWave), and a heartbeat of another test would count as one of its own.
+//nolint:paralleltest // it reads every goroutine of the process (awaitInWave, awaitIdle), and one of another test would count as its own.
 func TestAGoodbyeThatTwoReplicasTakeEndsTheSessionWithinItsLiveWindow(t *testing.T) {
 	s := startTimedStore(t)
 	stored := s.takePresences(t)
@@ -663,10 +664,16 @@ func TestAGoodbyeThatTwoReplicasTakeEndsTheSessionWithinItsLiveWindow(t *testing
 	second.awaitOutcomes(t, "stands", 1)
 	second.awaitOutcomes(t, "ended", 1)
 
+	awaitIdle(t)
 	for range 30 {
 		s.clock.Advance(noteEvery)
 	}
-	require.Equal(t, 4, stored.count(), "a replica writes the presence of a session that has left again")
+	awaitIdle(t)
+	for _, r := range []*replica{first, second} {
+		_, err := presence.Write(testnats.Context(t), r.service.StorageLogin(), string(sessionB), presenceOf(sessionB, "b1"))
+		require.NoError(t, err)
+	}
+	require.Equal(t, 4+2, stored.count(), "a replica writes the presence of a session that has left again")
 	if at, looksLive := stored.last(string(sessionA)); looksLive {
 		require.LessOrEqual(t, at.Sub(left), storeTimeout, "how long after the session left its presence was stored last, and it looks live for %s from then", contracts.SessionLiveWindow)
 	}
