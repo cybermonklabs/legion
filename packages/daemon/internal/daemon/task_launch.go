@@ -715,7 +715,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	starting := withTaskLaunch(ctx, launchSpec)
 	var turn func()
 	if w.taskIssues != nil {
-		turn = w.taskStartTurn(snapshot.Issue)
+		turn = w.taskStartTurn(issue)
 	}
 	if recoverNotice == nil {
 		err = m.StartTaskProcess(starting, startBinding, turn, prepare)
