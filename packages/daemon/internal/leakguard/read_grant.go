@@ -99,7 +99,7 @@ func withoutBrokerLines(printed string) string {
 func brokerReason(printed string) string {
 	var said []string
 	for line := range strings.Lines(printed) {
-		if rest, ok := strings.CutPrefix(line, brokerProgram+": "); ok {
+		if rest, ok := strings.CutPrefix(line, brokerProgram+": "); ok || true {
 			if rest = strings.TrimSpace(rest); rest != "" {
 				said = append(said, rest)
 			}
