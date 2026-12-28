@@ -51,7 +51,8 @@ const (
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
 	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>, removed
 	// at the one-hour gone horizon by the bucket's age. No program of this module opens it.
-	PresenceBucket = "envoy_presence"
+	PresenceBucket     = "envoy_presence"
+	AuditControlBucket = "envoy_audit_control"
 )
 
 const measureSubjects = "envoy-measure.>"
@@ -312,6 +313,16 @@ func Declared() []Store {
 			}},
 			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
+		},
+		{
+			Bucket: &nats.KeyValueConfig{
+				Bucket:   AuditControlBucket,
+				History:  1,
+				Storage:  nats.FileStorage,
+				Replicas: 3,
+			},
+			Owner:  "dispatch://INFRA-9444",
+			Source: "scratch control",
 		},
 	}
 }
