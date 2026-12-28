@@ -7,8 +7,8 @@
 -- takes its kept hashes with it.
 --
 -- A hash replaced before this migration ran is not kept: a shim of such a launch still reads
--- as an unknown token. The migration adds the table empty, its index, the function and the
--- trigger.
+-- as an unknown token. The migration adds the table empty, its index, the write fence's two
+-- triggers on it, the function and the trigger.
 --
 -- The way back, the paragraph below, run with every daemon sharing the database stopped, drops
 -- the trigger, the function, the index and the table, in the reverse of the order this file
@@ -31,6 +31,11 @@ create table claim_boot_tokens (
 );
 
 create index claim_boot_tokens_claim on claim_boot_tokens (claim_token, generation);
+
+create trigger claim_boot_tokens_tree_fence after insert or update or delete on claim_boot_tokens
+	for each row execute function legion_tree_fence('claim', 'claim_token');
+create trigger claim_boot_tokens_truncate_fence before truncate on claim_boot_tokens
+	for each statement execute function legion_tree_fence();
 
 create function claims_archive_boot_token() returns trigger language plpgsql as $$
 begin
