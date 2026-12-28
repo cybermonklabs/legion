@@ -232,12 +232,14 @@ func (l *relayLog) runReplaced(sessionID, relayID, runID string, cause runReplac
 	l.write(relayEventRunReplaced, append(relayIDs(sessionID, relayID, runID), slog.String("cause", listedCause(string(cause), runReplacedCauses)))...)
 }
 
-func (l *relayLog) consumerRecreated(sessionID, relayID, runID string, lastSeq, boundary uint64) {
+func (l *relayLog) consumersRecreated(recreations []relayRecreation) {
 	if l == nil {
 		return
 	}
-	l.write(relayEventConsumerRecreated, append(relayIDs(sessionID, relayID, runID),
-		slog.Uint64("last_seq", lastSeq), slog.Uint64("boundary", boundary))...)
+	for _, r := range recreations {
+		l.write(relayEventConsumerRecreated, append(relayIDs(r.sessionID, r.relayID, r.runID),
+			slog.Uint64("last_seq", r.lastSeq), slog.Uint64("boundary", r.boundary))...)
+	}
 }
 
 func (l *relayLog) forget(sessionID, relayID, runID string, cause relayForgetCause, frames map[string]*relayFrame) {
