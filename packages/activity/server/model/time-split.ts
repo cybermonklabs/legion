@@ -70,7 +70,7 @@ export type EnvoyCall = {
  * read subscribe or unsubscribe of named topics does not end it. Over that span, the `idle` and
  * `cause_unknown` seconds that pass the subscription rule may include waits on agents, and the
  * `agent_wait`, `ci_wait` and `merge_queue_wait` seconds that only subscriptions read at or before
- * the cut call give may include idle time, since the call may have ended them.
+ * the cut call give may include other activities, since the call may have ended them.
  */
 export type CutCall = { at: number; tool: "eval" | "write" };
 /** A `declare_wait` that Legion accepted. */
@@ -336,12 +336,12 @@ const subscriptionWaits: ReadonlySet<Member> = new Set([
 const cutEndNote: Readonly<Record<CutCall["tool"], Note>> = {
   eval: {
     rank: 7,
-    text: "idle time (an eval cell cut at 4,000 characters may have ended an Envoy subscription)",
+    text: "other activities (an eval cell cut at 4,000 characters may have ended an Envoy subscription)",
     members: subscriptionWaits,
   },
   write: {
     rank: 7,
-    text: "idle time (a write cut at 4,000 characters before its path may have ended an Envoy subscription)",
+    text: "other activities (a write cut at 4,000 characters before its path may have ended an Envoy subscription)",
     members: subscriptionWaits,
   },
 };

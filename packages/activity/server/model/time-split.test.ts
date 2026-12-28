@@ -2499,7 +2499,7 @@ test("a cut call's note runs past a read subscribe or unsubscribe of named topic
   expect(resetFirst.cutCallMs).toBe(4_000);
 });
 
-test("the agent_wait seconds a subscription read before a cut call gives may include idle time, to a read unsubscribe of all topics; a subscription read after the cut call carries no such note", () => {
+test("the agent_wait seconds a subscription read before a cut call gives may include other activities, to a read unsubscribe of all topics; a subscription read after the cut call carries no such note", () => {
   const issue = "dispatch.issue.EXA.EXA-1.>";
   const wait = iv("parked", at(0), at(30));
   const cutAt5 = {
@@ -2545,7 +2545,7 @@ test("the agent_wait seconds a subscription read before a cut call gives may inc
   expect(after.mayInclude.map((m) => m.member)).toEqual(["cause_unknown"]);
 });
 
-test("the ci_wait and merge_queue_wait seconds a pull request subscription read before a cut call gives may include idle time; none with no cut call or a subscription read after it", () => {
+test("the ci_wait and merge_queue_wait seconds a pull request subscription read before a cut call gives may include other activities; none with no cut call or a subscription read after it", () => {
   const wait = iv("parked", at(0), at(30));
   const pullRequests = new Map([
     [62, { queue: [{ from: at(15), to: at(30) }], ci: [{ from: at(0), to: at(15) }], closed: [] }],
@@ -2568,6 +2568,49 @@ test("the ci_wait and merge_queue_wait seconds a pull request subscription read 
   expect(after.mayInclude.map((m) => m.member)).not.toContain("ci_wait");
   expect(after.mayInclude.map((m) => m.member)).not.toContain("merge_queue_wait");
   expect(after.cutSubscriptionWaitMs).toBe(0);
+});
+
+test("merge_queue_wait from a pull request subscription read before a cut call may include other activities where a subscription read after the cut gives another member, as an unsubscribe of all topics in the cut call would give; no note with no cut call, or after a later subscription that gives the same member", () => {
+  const wait = iv("parked", at(0), at(30));
+  const pullRequests = new Map([
+    [62, { queue: [{ from: at(0), to: at(30) }], ci: [], closed: [] }],
+  ]);
+  const base = { kind: "worker" as const, legion: endedArchitect, pullRequests };
+  const cut = { cutCalls: [{ at: at(5), tool: "eval" as const }] };
+  const pr = { at: at(0), op: "subscribe" as const, topics: [prTopic(62)] };
+  const issue = { at: at(8), op: "subscribe" as const, topics: ["dispatch.issue.EXA.EXA-1.>"] };
+  const noted = splitSession(input([wait], { ...base, ...cut, envoyCalls: [pr, issue] }), window);
+  expectIdentities(noted);
+  expect(members(noted)).toEqual({ merge_queue_wait: 30_000 });
+  expect(noted.cutSubscriptionWaitMs).toBe(25_000);
+  expect(noted.mayInclude.map((m) => m.member)).toEqual(["merge_queue_wait"]);
+  expect(noted.mayInclude[0]?.reason).toContain("other activities");
+  expect(noted.mayInclude[0]?.reason).not.toContain("idle");
+  const byWrite = splitSession(
+    input([wait], { ...base, cutCalls: [{ at: at(5), tool: "write" }], envoyCalls: [pr, issue] }),
+    window
+  );
+  expect(byWrite.mayInclude[0]?.reason).toContain("other activities");
+  expect(byWrite.mayInclude[0]?.reason).not.toBe(noted.mayInclude[0]?.reason);
+  const endedAtCut = { at: at(5), op: "unsubscribe" as const, topics: null };
+  const ended = splitSession(
+    input([wait], { ...base, envoyCalls: [pr, endedAtCut, issue] }),
+    window
+  );
+  expect(members(ended)).toEqual({
+    merge_queue_wait: 5_000,
+    cause_unknown: 3_000,
+    agent_wait: 22_000,
+  });
+  const noCut = splitSession(input([wait], { ...base, envoyCalls: [pr, issue] }), window);
+  expect(members(noCut)).toEqual({ merge_queue_wait: 30_000 });
+  expect(noCut.mayInclude).toEqual([]);
+  const renewed = splitSession(
+    input([wait], { ...base, ...cut, envoyCalls: [pr, { ...pr, at: at(8) }] }),
+    window
+  );
+  expect(members(renewed)).toEqual({ merge_queue_wait: 30_000 });
+  expect(renewed.cutSubscriptionWaitMs).toBe(3_000);
 });
 
 test("the reverse note: a subscription read after the cut call ends it where both give agent_wait, one read in the cut call's own millisecond keeps it, unknown agent_wait is not counted, and a write's note is the write's", () => {
