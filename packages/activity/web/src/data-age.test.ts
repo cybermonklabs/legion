@@ -93,6 +93,16 @@ test("a receipt without an age limit states none", () => {
   expect(dataAge(receipt(now - 12 * 60_000), now)).toBeNull();
 });
 
+test("an age or limit of an hour or more reads in hours and minutes", () => {
+  expect(dataAge(receipt(now - 1844 * 60_000, 1464 * 60), now)).toEqual({
+    old: true,
+    text: "Old data: 30 h 44 min old. In normal running, at most 24 h 24 min old.",
+  });
+  expect(dataAge(receipt(now - 59 * 60_000, 2 * 3_600), now)?.text).toBe(
+    "In normal running, at most 2 h old."
+  );
+});
+
 // Fails if the age line measures from the generation while the page shows older surface data:
 // the page would say "at most 7 min old" beside "This page's data is from ..." hours earlier.
 test("a surface page with older data counts its age from that data", () => {
@@ -106,7 +116,7 @@ test("a surface page with older data counts its age from that data", () => {
   };
   expect(dataAge(older, now)).toEqual({
     old: true,
-    text: "Old data: 120 min old. In normal running, at most 7 min old.",
+    text: "Old data: 2 h old. In normal running, at most 7 min old.",
   });
   // A page with no data yet states no age; one that only loads earlier days counts from the
   // generation.

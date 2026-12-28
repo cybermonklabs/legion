@@ -1,5 +1,5 @@
 import type { ExperimentSource } from "../../../../server/surfaces/experiment/contract";
-import { ageAgainstLimit } from "../../data-age";
+import { ageAgainstLimit, minutesText } from "../../data-age";
 import { receiptTime } from "../../receipt";
 
 /**
@@ -20,5 +20,5 @@ export function sourceAge(
   const { ageMinutes, old } = ageAgainstLimit(source.observedAt, ageLimitSeconds, now);
   if (!old) return null;
   const read = receiptTime.format(new Date(source.observedAt));
-  return `${label} as of ${read} UTC, ${ageMinutes} min old${why}.`;
+  return `${label} as of ${read} UTC, ${minutesText(ageMinutes)} old${why}.`;
 }

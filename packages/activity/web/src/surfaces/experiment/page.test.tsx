@@ -950,3 +950,85 @@ test("the chooser says of each experiment whose ID names no repository of its ow
     fetchSpy.mockRestore();
   }
 });
+
+test("a window change keeps the experiment's figures, marked as the old window's, until the new window reads; a change of experiment does not keep them", async () => {
+  const first = { from: "2026-12-21T00:00:00.000Z", to: "2026-12-22T00:00:00.000Z" };
+  const second = { from: "2026-12-22T00:00:00.000Z", to: "2026-12-23T00:00:00.000Z" };
+  const held: (() => void)[] = [];
+  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: string | URL | Request) => {
+        const url = new URL(String(input), location.href);
+        const answer = fixture();
+        answer.receipt.window = {
+          from: url.searchParams.get("from") ?? "",
+          to: url.searchParams.get("to") ?? "",
+        };
+        if (answer.receipt.window.from !== first.from) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          held.push(resolve);
+          await promise;
+        }
+        return Response.json(answer);
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reads: Selection["window"][] = [];
+  const element = (selection: Selection) =>
+    createElement(
+      QueryClientProvider,
+      { client },
+      createElement(surface.Component, {
+        selection,
+        setSelection: () => {},
+        onWindowRead: (read) => {
+          if (read.selection.window === second) reads.push(read.window);
+        },
+        queryParameters: new URLSearchParams(),
+        setQueryParameters: () => {},
+        ask: () => {},
+      })
+    );
+  const experiment = (id: string) => ({ kind: "experiments" as const, ids: [id] });
+  const view = render(element({ scope: experiment("wren-one"), window: first }));
+  const shown = () => ({
+    summary: view.container.querySelector("section[aria-label='Summary'] p")?.textContent ?? "",
+    loading:
+      [...view.container.querySelectorAll("[role='status']")]
+        .map((element) => element.textContent ?? "")
+        .find((text) => text.startsWith("Loading")) ?? null,
+    reads: [...reads],
+  });
+  try {
+    await waitFor(() => expect(shown().summary).toContain("21 Dec, 00:00"));
+    view.rerender(element({ scope: experiment("wren-one"), window: second }));
+    await waitFor(() => expect(held).toHaveLength(1));
+    const during = shown();
+    held.shift()?.();
+    await waitFor(() => expect(shown().summary).toContain("22 Dec, 00:00 to 23 Dec"));
+    const after = shown();
+    view.rerender(element({ scope: experiment("wren-two"), window: second }));
+    await waitFor(() => expect(held).toHaveLength(1));
+    const otherExperiment = shown();
+    expect({ during, after, otherExperiment }).toEqual({
+      during: {
+        summary: "Window, set down to whole UTC hours: 21 Dec, 00:00 to 22 Dec, 00:00 UTC",
+        loading:
+          "Loading 22 Dec, 00:00 to 23 Dec, 00:00 UTC. The figures below are for 21 Dec, 00:00 to 22 Dec, 00:00 UTC until it loads.",
+        reads: [],
+      },
+      after: {
+        summary: "Window, set down to whole UTC hours: 22 Dec, 00:00 to 23 Dec, 00:00 UTC",
+        loading: null,
+        reads: [second],
+      },
+      otherExperiment: { summary: "", loading: "Loading the experiment…", reads: [second] },
+    });
+  } finally {
+    for (const release of held) release();
+    view.unmount();
+    fetchSpy.mockRestore();
+  }
+});

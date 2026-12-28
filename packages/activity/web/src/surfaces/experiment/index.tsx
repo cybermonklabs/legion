@@ -176,6 +176,19 @@ function wholeHours(selection: Selection): Selection | null {
     : null;
 }
 
+function askedWindow(window: Selection["window"]) {
+  return "hours" in window ? `the last ${window.hours} h` : between(window.from, window.to);
+}
+
+function sameScope(left: Selection | null | undefined, right: Selection | null) {
+  return (
+    left !== null &&
+    left !== undefined &&
+    right !== null &&
+    JSON.stringify(left.scope) === JSON.stringify(right.scope)
+  );
+}
+
 function RoleRows({
   role,
   timelineWindow,
@@ -299,7 +312,17 @@ function ToolTable({
   );
 }
 
-export function ExperimentPage({ experiment }: { experiment: Experiment }) {
+/**
+ * The Experiment page for one answer. `loading`, when set, names the window being read while the
+ * page still shows this answer's figures.
+ */
+export function ExperimentPage({
+  experiment,
+  loading = null,
+}: {
+  experiment: Experiment;
+  loading?: string | null;
+}) {
   const { delivered, graded, total, roles, receipt, perProof, cost, tools } = experiment;
   const waiting = timeOf(total.parts, "waiting");
   const work = timeOf(total.parts, "work");
@@ -337,7 +360,13 @@ export function ExperimentPage({ experiment }: { experiment: Experiment }) {
   const sessionNotes = [...ages("sessions"), ...unmeasured];
   const callNotes = ages("calls");
   return (
-    <main className="@container grid min-w-0 gap-4">
+    <main className="@container grid min-w-0 gap-4" aria-busy={loading === null ? undefined : true}>
+      {loading !== null && (
+        <p role="status" className="loading">
+          Loading {loading}. The figures below are for{" "}
+          {between(receipt.window.from, receipt.window.to)} until it loads.
+        </p>
+      )}
       <CoverageNotice receipt={receipt} />
       <section className={panel} aria-label="Summary">
         <p className={`mb-3 text-xs ${textSecondaryOnSurface}`}>
@@ -765,14 +794,16 @@ function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfacePro
   const chosen = selection.scope.kind === "experiments";
   const asked = wholeHours(selection);
   const query = useQuery({
-    queryKey: ["experiment", asked],
+    queryKey: ["experiment", asked] as const,
     queryFn:
       chosen && asked !== null
         ? ({ signal }) => readActivity("/api/experiment", experimentSchema, asked, signal)
         : skipToken,
     retry: false,
+    placeholderData: (previous, previousQuery) =>
+      sameScope(previousQuery?.queryKey[1], asked) ? previous : undefined,
   });
-  const windowRead = query.data?.receipt.window;
+  const windowRead = query.isPlaceholderData ? undefined : query.data?.receipt.window;
   useEffect(() => {
     if (windowRead) onWindowRead({ selection, window: windowRead });
   }, [windowRead, onWindowRead, selection]);
@@ -805,7 +836,12 @@ function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfacePro
         )}
       </main>
     );
-  return <ExperimentPage experiment={query.data} />;
+  return (
+    <ExperimentPage
+      experiment={query.data}
+      loading={query.isPlaceholderData ? askedWindow(asked.window) : null}
+    />
+  );
 }
 
 const surface: SurfaceDescriptor = {

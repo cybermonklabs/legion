@@ -3,7 +3,7 @@ import { sourceAge } from "./source-age";
 
 const now = Date.parse("2026-12-27T05:25:30.000Z");
 const source = (observedAt: string | null, reason: string | null) => ({ observedAt, reason });
-const word = (value: number) => new RegExp(`\\b${value}\\b`);
+const minutes = (value: number) => new RegExp(`\\b${value} min\\b`);
 
 test("a source read within the limit shows no age", () => {
   expect(
@@ -20,7 +20,7 @@ test("a source read past the limit shows its name, when it was read, its age and
   );
   expect(text).toContain("Merges");
   expect(text).toContain("27 Dec, 02:16");
-  expect(text).toMatch(word(190));
+  expect(text).toContain("3 h 10 min old");
   expect(text).toContain("its refresh failed: the store did not answer");
 });
 
@@ -28,7 +28,13 @@ test("a source with no reason shows its name, when it was read and its age", () 
   const text = sourceAge(source("2026-12-27T02:16:00.000Z", null), 600, now, "Grades");
   expect(text).toContain("Grades");
   expect(text).toContain("27 Dec, 02:16");
-  expect(text).toMatch(word(190));
+  expect(text).toContain("3 h 10 min old");
+});
+
+test("a source read under an hour past the limit shows its age in minutes", () => {
+  const text = sourceAge(source("2026-12-27T05:00:00.000Z", null), 600, now, "Grades");
+  expect(text).toMatch(minutes(26));
+  expect(text).not.toContain(" h ");
 });
 
 test("a source that was never read says so with its reason, whatever the limit", () => {

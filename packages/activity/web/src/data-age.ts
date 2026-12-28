@@ -17,6 +17,17 @@ export function ageAgainstLimit(
 }
 
 /**
+ * A whole number of minutes as the page shows an age or limit: "7 min" under an hour, else whole
+ * hours and the minutes left, such as "30 h 44 min" or "2 h". Nothing is rounded, so an age and
+ * its limit compare as their minutes do.
+ */
+export function minutesText(minutes: number): string {
+  if (minutes < 60) return `${minutes} min`;
+  const rest = minutes % 60;
+  return `${Math.floor(minutes / 60)} h${rest === 0 ? "" : ` ${rest} min`}`;
+}
+
+/**
  * The data's age at `now` against the limit the server states for its generation, in the words
  * the page shows (`ageAgainstLimit`); null when the receipt states no limit. The age counts from
  * the data's end (`dataThrough`, the refresh's cut; `publishedAt` from a server that does not
@@ -30,6 +41,6 @@ export function dataAge(receipt: Receipt, now: number): { old: boolean; text: st
   const from = surface?.reason ? surface.dataFrom : (receipt.dataThrough ?? receipt.publishedAt);
   if (from === null || from === undefined) return null;
   const { ageMinutes, limitMinutes, old } = ageAgainstLimit(from, limit, now);
-  const normal = `In normal running, at most ${limitMinutes} min old.`;
-  return { old, text: old ? `Old data: ${ageMinutes} min old. ${normal}` : normal };
+  const normal = `In normal running, at most ${minutesText(limitMinutes)} old.`;
+  return { old, text: old ? `Old data: ${minutesText(ageMinutes)} old. ${normal}` : normal };
 }
