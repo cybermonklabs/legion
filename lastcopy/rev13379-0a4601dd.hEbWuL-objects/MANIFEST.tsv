@@ -1,0 +1,5 @@
+kind	source	repo_path	blob	saved_as
+loose git object on no origin ref	/work/.tmp/rev13379-0a4601dd.hEbWuL/objects/df/ff36de8979f37bc9fa75a06ba519ecbcb22b6b	docs/testing/running-tests-with-bazel.md	dfff36de8979f37bc9fa75a06ba519ecbcb22b6b	loose-objects/dfff36de8979/docs/testing/running-tests-with-bazel.md
+loose git object on no origin ref	/work/.tmp/rev13379-0a4601dd.hEbWuL/objects/67/fdb4585e9f8b761a011b69cf17a6322a2c37b9	patches/rules_go-case-cap.patch	67fdb4585e9f8b761a011b69cf17a6322a2c37b9	loose-objects/67fdb4585e9f/patches/rules_go-case-cap.patch
+loose git object on no origin ref	/work/.tmp/rev13379-0a4601dd.hEbWuL/objects/60/e318f28aa68384f041c5609a706df55ca8b0db	patches/rules_go-case-cap.patch	60e318f28aa68384f041c5609a706df55ca8b0db	loose-objects/60e318f28aa6/patches/rules_go-case-cap.patch
+loose git object on no origin ref	/work/.tmp/rev13379-0a4601dd.hEbWuL/objects/86/7a7ac2be0957b3c4121f07244f9ede200ac514	docs/testing/running-tests-with-bazel.md	867a7ac2be0957b3c4121f07244f9ede200ac514	loose-objects/867a7ac2be09/docs/testing/running-tests-with-bazel.md
