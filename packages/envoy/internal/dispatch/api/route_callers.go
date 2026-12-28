@@ -282,15 +282,10 @@ func refusesAPerson(_ *server, _ *http.Request, actor model.Actor, _ bool) bool 
 	return actor.Credential.Holds(model.ScopePerson)
 }
 
-// Name is the kind's name as its facts state it, and whether they state one.
-func (kind CallerKind) Name() (string, bool) {
-	name := callerKindFactsOf(kind).name
-	return name, name != ""
-}
-
-// String is the kind's name, and a numbered name for a kind that Name does not name.
-func (kind CallerKind) String() string {
-	if name, declared := kind.Name(); declared {
+// callerKindName is the kind's name as its facts state it, and a numbered name for a kind whose
+// facts state none.
+func callerKindName(kind CallerKind) string {
+	if name := callerKindFactsOf(kind).name; name != "" {
 		return name
 	}
 	return "callerKind(" + strconv.Itoa(int(kind)) + ")"
@@ -331,12 +326,12 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 	var refused []string
 	refuse := func(name string, rule callerRule) {
 		facts := callerKindFactsOf(rule.Kind)
-		kind, declared := rule.Kind.Name()
+		kind := callerKindName(rule.Kind)
 		switch lack := facts.lacks(); {
 		case rule.Kind == callerUndeclared:
 			refused = append(refused, name+": states no caller rule (Caller)")
-		case !declared:
-			refused = append(refused, name+": its caller rule is "+rule.Kind.String()+", which is no kind route_callers.go declares")
+		case facts.name == "":
+			refused = append(refused, name+": its caller rule is "+kind+", which is no kind route_callers.go declares")
 		case lack != "":
 			refused = append(refused, name+": its caller rule is "+kind+", whose kind "+lack)
 		case rule.Kind == callerBearer:
@@ -354,11 +349,11 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		refuse(name, route.Caller)
-		facts, kind := callerKindFactsOf(route.Caller.Kind), route.Caller.Kind.String()
+		facts, kind := callerKindFactsOf(route.Caller.Kind), callerKindName(route.Caller.Kind)
 		switch oneSession := addressesOneSession(route); {
 		case oneSession && !facts.ownSession && !facts.intoAnotherSession:
 			refused = append(refused, name+": writes into the session its path names, and its caller rule is "+
-				route.Caller.Kind.String()+", which holds no session: state callerOwnSession, or callerPerson for a person's write into another session")
+				kind+", which holds no session: state callerOwnSession, or callerPerson for a person's write into another session")
 		case facts.ownSession && !oneSession:
 			refused = append(refused, name+": its caller rule is "+kind+", and it writes into no one session its path names, so the rule holds no session")
 		}

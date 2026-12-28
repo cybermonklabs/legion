@@ -147,17 +147,17 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		t.Helper()
 		response := probe(t, route, caller)
 		if refused, why := authRefusal(response, route.Caller); refused {
-			t.Fatalf("%s %s states %s but refuses the %s with %s: %s", route.Method, route.Pattern, route.Caller.Kind, caller.name, why, response.Body.String())
+			t.Fatalf("%s %s states %s but refuses the %s with %s: %s", route.Method, route.Pattern, callerKindName(route.Caller.Kind), caller.name, why, response.Body.String())
 		}
 		if caller.personless && response.Code == http.StatusInternalServerError {
-			t.Fatalf("%s %s states %s and answers the %s 500: %s", route.Method, route.Pattern, route.Caller.Kind, caller.name, response.Body.String())
+			t.Fatalf("%s %s states %s and answers the %s 500: %s", route.Method, route.Pattern, callerKindName(route.Caller.Kind), caller.name, response.Body.String())
 		}
 	}
 	expectRefused := func(t *testing.T, route apiRoute, caller authProbe) {
 		t.Helper()
 		response := probe(t, route, caller)
 		if refused, _ := authRefusal(response, route.Caller); !refused {
-			t.Fatalf("%s %s states %s but admits the %s: %d %s", route.Method, route.Pattern, route.Caller.Kind, caller.name, response.Code, response.Body.String())
+			t.Fatalf("%s %s states %s but admits the %s: %d %s", route.Method, route.Pattern, callerKindName(route.Caller.Kind), caller.name, response.Code, response.Body.String())
 		}
 	}
 	expectRefusedWith := func(t *testing.T, route apiRoute, caller authProbe, status int, code apicode.Code) {
@@ -168,7 +168,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		}
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
 		if response.Code != status || !answersCode(body.Code, code) {
-			t.Fatalf("%s %s states %s but answers the %s %d %s, want %d %s", route.Method, route.Pattern, route.Caller.Kind, caller.name,
+			t.Fatalf("%s %s states %s but answers the %s %d %s, want %d %s", route.Method, route.Pattern, callerKindName(route.Caller.Kind), caller.name,
 				response.Code, response.Body.String(), status, code)
 		}
 	}
@@ -288,7 +288,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, callerRuleRefusalCode(rule))
 				}
 			default:
-				t.Fatalf("%s %s states the caller rule %s, which this walk holds to nothing", route.Method, route.Pattern, rule.Kind)
+				t.Fatalf("%s %s states the caller rule %s, which this walk holds to nothing", route.Method, route.Pattern, callerKindName(rule.Kind))
 			}
 		})
 	}
