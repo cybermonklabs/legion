@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 type refusalItem struct {
@@ -101,6 +104,31 @@ func takeStoredRefusalItems(headers http.Header) []refusalItem {
 }
 
 var refusalItemJudges = map[string]func(s *server, ctx context.Context, item refusalItem) (bool, error){
+	"graph_nodes": func(s *server, ctx context.Context, item refusalItem) (bool, error) {
+		if !refs.ResolvesNodeKind(graphstore.AddressKind(item.Kind, item.ID)) {
+			return false, nil
+		}
+		ctx, tx, _, err := s.beginItemRead(ctx)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback(ctx)
+		caller, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+		if !carried {
+			return false, errNoRequestViewer
+		}
+		var readable bool
+		err = tx.QueryRow(ctx, storedGraphProjectionVisibleQuery(),
+			item.Kind, item.ID, refs.VisibilityArg(caller.caller)).Scan(&readable)
+		return readable, err
+	},
+	"deploys": func(s *server, ctx context.Context, item refusalItem) (bool, error) {
+		id, err := strconv.ParseInt(item.ID, 10, 64)
+		if err != nil || id < 1 {
+			return false, nil
+		}
+		return s.deployAdmitted(ctx, id)
+	},
 	"session_titles": func(s *server, ctx context.Context, item refusalItem) (bool, error) {
 		titles, err := s.visibleSessionTitles(ctx, []string{item.ID})
 		if err != nil {

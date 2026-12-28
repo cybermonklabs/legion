@@ -138,7 +138,8 @@ func seedTargetSources(t *testing.T, database *Store) {
 		values map[string]any
 	}{
 		{"pull_request_heads", map[string]any{"repo": repo, "number": 1, "head_sha": "shared", "state": "open", "issue_key": "KEYCASE-1"}},
-		{"pull_request_heads", map[string]any{"repo": repo, "number": 2, "head_sha": other, "state": "open", "issue_key": "KEYCASE-2"}},
+		// An item holds its commits in lower case, so the second one is a value of stampValues in lower case.
+		{"pull_request_heads", map[string]any{"repo": repo, "number": 2, "head_sha": "moved-key", "state": "open", "issue_key": "KEYCASE-2"}},
 		{"pull_request_heads", map[string]any{"repo": repo, "number": 900000001, "head_sha": "far", "state": "open", "issue_key": "KEYCASE-2"}},
 		{"pull_request_heads", map[string]any{"repo": other, "number": 1, "head_sha": "shared", "state": "open", "issue_key": "KEYCASE-2"}},
 		{"delivery_pull_requests", map[string]any{"repo": repo, "number": 1, "issue_key": "KEYCASE-1"}},
@@ -238,6 +239,7 @@ var stampStates = map[string][]string{
 	"embedding_window_states": {`owner_key = 'comment/` + movedComment + `#b1'`},
 	"embeddings":              {`id = 'comment/` + movedComment + `#b1'`},
 	"search_items":            {`id = '` + movedComment + `'`},
+	"search_text_versions":    {`kind = 'comment', id = '` + movedComment + `', project_key = ''`},
 	"word_questions": {
 		`event_id = 900000001`,
 		`source = 'event', project = null`,

@@ -10,18 +10,26 @@ On a database that already held rows when the job's control row was made, the jo
 It keeps to a share of the time and a write-ahead log rate, which `DISPATCH_KEY_FILL_DUTY` and `DISPATCH_KEY_FILL_WAL_BYTES_PER_SECOND` set.
 The [store documentation](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#key-fill) has the operator's steps, and says what happens while the meaning vector fill runs too.
 It starts each table with batches of 64 blocks.
-A batch has half the connection's current PostgreSQL `deadlock_timeout` to take its progress-row lock, fill its rows and commit.
+A batch first plans its statement, which locks no row and can take longer than the rows themselves for a table with many sources.
+From then on it has half the connection's current PostgreSQL `deadlock_timeout` to take its progress-row lock, fill its rows and commit.
 The server's `transaction_timeout` bounds that whole span, including time between statements and the commit, rather than giving each statement a new budget.
-An overrun terminates that backend; the pool retires its connection and the fill retries from its committed progress at half the batch size, after a one-second pause.
-The batch also waits for a lock for a quarter of `deadlock_timeout` at most, so a row that another transaction holds is told from one that does not fit, and it keeps its 5 s statement bound.
+Before a statement that fills rows, the batch sets `statement_timeout` to nine tenths of the time that its transaction has left, so an overrun cancels the statement and keeps the connection.
+The fill retries from its committed progress at half the batch size, after a one-second pause.
+The first run of a fill statement on a connection takes longer than the later ones, because the server reads its catalog, plans the statement and compiles the triggers.
+The kept connection holds all that for the next try, so the fill also ends on a server where the first run alone takes longer than the limit.
+Only an overrun between two statements reaches `transaction_timeout`, which closes the connection.
+The batch also waits for a lock for a quarter of `deadlock_timeout` at most, so a row that another transaction holds is told from one that does not fit.
 When one block does not fit, the fill takes it in row-offset parts, narrowing those parts down to one row if needed.
 Each part commits its filled rows and its `stale` and `filled` counts together, while `next_block` stays at the unfinished block.
 After a completed block, the step grows toward 64 blocks only when the transaction used less than half its time limit.
-When one row does not fit, the job logs an error that names the row by its primary key, and goes on with each table that takes no keys from that row's table, directly or through another one.
+When one row does not fit in eight tries, the job logs an error that names the row by its primary key and says how long the last try ran, and goes on with each table that takes no keys from that row's table, directly or through another one.
+A write that waits for the row gets it in the pause after the try that it met.
 A row that another transaction holds is no such row: the job tries it again each second, for about a minute, before it does the same.
 The log line lists the tables left out, and the leased job tries them again later.
 `graph_tuples`, the largest table, comes last, so an operator can pause the job once every other table is done and fill this one at another time.
 A walk that found a row to fill is followed by another, and the table is done after a walk that found none.
+The fills whose names end in `_joined_retained`, `_undelivered_copies` and `_joined_sources` run after all of these, and wait while any table is left out, because a source that is widened before a row has copied its restriction loses that restriction for good.
+The fill `events_source_rule` walks `events` once more, for the source rule of the events that copy a row about a GitHub repository, because an earlier release can have ended the walk that gives the events their other keys.
 Where a row takes keys from another row of its table, as a reply does in a direct thread, the fill carries the keys on to the rows that it has already passed, in transactions of their own, so a long thread needs no walk for each reply.
 What a crash leaves out there, the next walk finds, because it compares each such row with its source.
 
@@ -33,7 +41,11 @@ Its `filled` counts the sessions that it looked at, and a session whose entries 
 At its end it logs `dispatch: the key fill leaves sessions without a project`: `sessions` counts them, and `wrote_in_the_last_30_days` counts the ones among them that wrote in that time.
 The third, `agent_sessions_keys`, fills the keys of the rows themselves.
 
-`key_fills` holds a row for each table, and for each further step over a table a row under the step's name: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `started_at`, when a fill first began to write the table; and `done_at`, when the table was done.
+`key_fills` holds a row for each table, and for each further step over a table a row under the step's name: `next_block`, where the next batch starts; `stale`, the rows filled in this walk; `filled`, the rows filled so far; `started_at`, when a fill first began to write the table; `done_at`, when the table was done; and `unsourced`, for `refs`, `priority_tuples` and `graph_tuples` alone.
+`unsourced` counts the links whose source is not found: while anything is private, only a reader who sees every project reads such a link, and nobody reads one that holds words of its source.
+It counts the whole table once `done_at` is set, and until then the blocks that this walk has passed.
+At the end of each of the three tables the job logs the number too, as `links` in `dispatch: the key fill leaves links without their source`.
+The number refuses nothing.
 Before the first block of a table, the job commits `started_at` and waits until each transaction of this database that had begun to write by then has ended.
 The server's other databases hold no row of its tables, so their transactions do not count, whether open or prepared.
 It holds no lock while it waits, and it waits again after a restart, so a long transaction delays the fill and the fill delays no request.
@@ -41,7 +53,7 @@ A process that stops loses at most one uncommitted batch, and the next one repea
 To see what is left, run this as the tables' owner:
 
 ```sql
-select table_name, next_block, filled, done_at from key_fills order by table_name;
+select table_name, next_block, filled, unsourced, done_at from key_fills order by table_name;
 ```
 
 The job logs `dispatch: key fill` with the table, the step's name in `key_fills`, its rows and its block once a minute, and when a table is done.

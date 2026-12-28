@@ -19,15 +19,37 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+type namedLiveView struct {
+	sub  string
+	view DeliveryLiveView
+}
+
+func deploymentDeliveryViews(now time.Time) []namedLiveView {
+	return []namedLiveView{
+		{sub: "timeline", view: timelineRange(now.Add(-48*time.Hour), now, "")},
+		{sub: "measures", view: measuresRange(now.Add(-48*time.Hour), now, "")},
+		{sub: "pipeline", view: livePipelineView(&now)},
+	}
+}
+
+func (c *socketClient) freshness(t *testing.T, what string) DeliveryLiveFreshness {
+	t.Helper()
+	frame := c.next(t, what)
+	fresh, ok := frame.(DeliveryLiveFreshness)
+	if !ok {
+		t.Fatalf("frame = %+v, want %s", frame, what)
+	}
+	return fresh
+}
+
 func TestLimitedMemberIsRefusedDeliveryLiveViewsAndGetsNoFreshnessFrame(t *testing.T) {
 	t.Parallel()
+	const alice, bob = "alice@example.com", "bob@example.com"
+	const replay = `{"v":1,"kind":"replay","text":"allowed"}`
 	database := storetest.Open(t)
-	const alice = "alice@example.com"
-	const bob = "bob@example.com"
 	seedPeople(t, database, alice, bob)
 	clock := clocktest.New(noonToday())
 	source := agentstream.NewMemory()
-	const replay = `{"v":1,"kind":"replay","text":"allowed"}`
 	rig := newLiveSocketRig(t, testServerOptions{
 		store: database, clock: clock, agentStream: source,
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
@@ -44,27 +66,17 @@ func TestLimitedMemberIsRefusedDeliveryLiveViewsAndGetsNoFreshnessFrame(t *testi
 	seedHubSettings(t, database)
 	nameLegionDaemon(t, rig.handler, "OPEN", "http://legion-open.internal:13370")
 	seedLegionObservation(t, database, "OPEN", issue, legion.FieldPhase, `"admitted"`, clock.Now().Add(-time.Hour))
-
 	pr := hubPR(1, clock.Now().Add(-time.Hour))
 	pr.IssueKey = &issue
 	upsertPR(t, database, pr)
-
-	at := clock.Now()
-	views := []struct {
-		sub  string
-		view DeliveryLiveView
-	}{
-		{sub: "timeline", view: timelineRange(clock.Now().Add(-48*time.Hour), clock.Now(), "")},
-		{sub: "measures", view: measuresRange(clock.Now().Add(-48*time.Hour), clock.Now(), "")},
-		{sub: "pipeline", view: livePipelineView(&at)},
-	}
+	views := deploymentDeliveryViews(clock.Now())
 
 	full := rig.dialBuild(t, "dev", asUser(alice))
 	for i, item := range views {
 		full.send(t, deliverySubscribe(item.sub, item.view))
 		full.snapshot(t, item.sub)
 		if i > 0 {
-			full.next(t, "alice initial verdict after "+item.sub)
+			full.freshness(t, "the full member's verdict after "+item.sub)
 		}
 		hub.settleConnected(t)
 	}
@@ -97,11 +109,8 @@ func TestLimitedMemberIsRefusedDeliveryLiveViewsAndGetsNoFreshnessFrame(t *testi
 	if err := delivery.RecordReconcileError(t.Context(), database.Pool, "GitHub answered 502"); err != nil {
 		t.Fatalf("record reconcile error: %v", err)
 	}
-	frame := full.next(t, "full member freshness frame")
-	if _, ok := frame.(DeliveryLiveFreshness); !ok {
-		t.Fatalf("full member frame = %+v, want DeliveryLiveFreshness", frame)
-	}
-	hub.waitFreshnessHeard(t, "hub heard reconcile error", func(heard deliveryFreshnessHeard) bool {
+	full.freshness(t, "the full member's verdict after the reconcile error")
+	hub.waitFreshnessHeard(t, "the hub to hear the reconcile error", func(heard deliveryFreshnessHeard) bool {
 		return heard.lastError != nil && *heard.lastError == "GitHub answered 502"
 	})
 	sendMarker(t, limited)
@@ -109,9 +118,8 @@ func TestLimitedMemberIsRefusedDeliveryLiveViewsAndGetsNoFreshnessFrame(t *testi
 
 func TestOpenDeliveryLiveViewsEndWhenReaderBecomesLimited(t *testing.T) {
 	t.Parallel()
+	const alice, bob = "alice@example.com", "bob@example.com"
 	database := storetest.Open(t)
-	const alice = "alice@example.com"
-	const bob = "bob@example.com"
 	seedPeople(t, database, alice, bob)
 	notices := newNoticeHub(database)
 	clock := clocktest.New(noonToday())
@@ -121,10 +129,98 @@ func TestOpenDeliveryLiveViewsEndWhenReaderBecomesLimited(t *testing.T) {
 	}, nil)
 	hub := rig.hubOnClock(clock)
 	issue := createPlainIssue(t, rig.handler, "OPEN")
-	accessWrite(t, database, "grant bob OPEN", func(tx pgx.Tx) error {
-		_, _, err := access.AddPrincipal(t.Context(), tx, rig.served.deps.Events, "OPEN", access.PrincipalPerson, bob, model.BrowserActor(alice))
+	seedMember(t, database, rig.served.deps, bob, "full", "OPEN")
+	seedHubSettings(t, database)
+	nameLegionDaemon(t, rig.handler, "OPEN", "http://legion-open.internal:13370")
+	seedLegionObservation(t, database, "OPEN", issue, legion.FieldPhase, `"admitted"`, clock.Now().Add(-time.Hour))
+	first := hubPR(1, clock.Now().Add(-2*time.Hour))
+	first.IssueKey = &issue
+	upsertPR(t, database, first)
+	notices.run(t)
+
+	full := rig.dialBuild(t, "dev", asUser(alice))
+	turning := rig.dialBuild(t, "dev", asUser(bob))
+	for i, item := range deploymentDeliveryViews(clock.Now()) {
+		full.send(t, deliverySubscribe(item.sub, item.view))
+		full.snapshot(t, item.sub)
+		if i > 0 {
+			full.freshness(t, "the full member's verdict after "+item.sub)
+		}
+		hub.settleConnected(t)
+		hub.settlePastQuiet(t)
+		turning.send(t, deliverySubscribe(item.sub, item.view))
+		turning.snapshot(t, item.sub)
+		turning.freshness(t, "bob's verdict after "+item.sub)
+	}
+	turning.send(t, deliverySubscribe("board", legionView("OPEN")))
+	turning.snapshot(t, "board")
+	turning.freshness(t, "bob's verdict after the board")
+	hub.settlePastQuiet(t)
+
+	epoch := rig.served.socketAccess.Epoch()
+	accessWrite(t, database, "make bob restricted", func(tx pgx.Tx) error {
+		_, err := access.SetMemberKind(t.Context(), tx, bob, model.MemberRestricted)
 		return err
 	})
+	testwait.Receive(t, "the access notice for bob becoming restricted", epoch)
+	turning.refusals(t, apicode.RestrictedMember.V1Name(), "timeline", "measures", "pipeline")
+
+	second := hubPR(2, clock.Now().Add(-time.Hour))
+	second.IssueKey = &issue
+	upsertPR(t, database, second)
+	hub.passQuiet(t)
+	for sent := false; !sent; {
+		delta, ok := full.next(t, "the full member's timeline delta after bob became restricted").(DeliveryLiveDelta)
+		sent = ok && delta.Sub == "timeline" && slices.Contains(liveUpsertIDs(t, delta, "prs"), "acme/widgets#2")
+	}
+
+	if err := delivery.RecordReconcileError(t.Context(), database.Pool, "GitHub answered 503"); err != nil {
+		t.Fatalf("record reconcile error after bob became restricted: %v", err)
+	}
+	hub.waitFreshnessHeard(t, "the hub to hear the second reconcile error", func(heard deliveryFreshnessHeard) bool {
+		return heard.lastError != nil && *heard.lastError == "GitHub answered 503"
+	})
+	hub.settlePastQuiet(t)
+
+	now := clock.Now()
+	seedLegionObservation(t, database, "OPEN", issue, legion.FieldPhase, `"implementing"`, now)
+	notifyChannel(t, database, legion.StateChannel, "OPEN")
+	hub.clock.AwaitArmedAt(t, "the hub's timer for the board's recompute, due a quiet after the notification's mark", now.Add(viewQuiet))
+	hub.clock.Advance(viewQuiet)
+	turning.delta(t, "board")
+	sendMarker(t, turning)
+}
+
+func TestQueuedFreshnessFrameIsDroppedWhenReaderBecomesLimited(t *testing.T) {
+	t.Parallel()
+	const alice, bob = "alice@example.com", "bob@example.com"
+	const replay = `{"v":1,"kind":"replay","text":"allowed"}`
+	const liveAgent = `{"v":1,"kind":"message","text":"still allowed"}`
+	const secretError = "GitHub answered 502"
+	database := storetest.Open(t)
+	seedPeople(t, database, alice, bob)
+	notices := newNoticeHub(database)
+	clock := clocktest.New(noonToday())
+	source := agentstream.NewMemory()
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, notices: notices.hub, clock: clock, agentStream: source,
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	hub := rig.hubOnClock(clock)
+	writer := newIdleWriterHold(t)
+	rig.served.liveWriterBeforePick = func(socket *liveSocket, takesStream bool) {
+		if socket.caller.ID == bob {
+			writer.beforePick(socket, takesStream)
+		}
+	}
+	issue := createPlainIssue(t, rig.handler, "OPEN")
+	seedMember(t, database, rig.served.deps, bob, "full", "OPEN")
+	if _, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{
+		Session: plannerSessionID, Person: bob, Project: "OPEN", Projects: []string{"OPEN"}, Broker: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	source.SetReplay(plannerSessionID, agentstream.Frame(replay))
 	seedHubSettings(t, database)
 	nameLegionDaemon(t, rig.handler, "OPEN", "http://legion-open.internal:13370")
 	seedLegionObservation(t, database, "OPEN", issue, legion.FieldPhase, `"admitted"`, clock.Now().Add(-time.Hour))
@@ -133,89 +229,111 @@ func TestOpenDeliveryLiveViewsEndWhenReaderBecomesLimited(t *testing.T) {
 	upsertPR(t, database, pr)
 	notices.run(t)
 
-	at := clock.Now()
-	views := []struct {
-		sub  string
-		view DeliveryLiveView
-	}{
-		{sub: "timeline", view: timelineRange(clock.Now().Add(-48*time.Hour), clock.Now(), "")},
-		{sub: "measures", view: measuresRange(clock.Now().Add(-48*time.Hour), clock.Now(), "")},
-		{sub: "pipeline", view: livePipelineView(&at)},
+	full := rig.dialBuild(t, "dev", asUser(alice))
+	full.send(t, deliverySubscribe("timeline", timelineRange(clock.Now().Add(-48*time.Hour), clock.Now(), "")))
+	full.snapshot(t, "timeline")
+	hub.settleConnected(t)
+	hub.settlePastQuiet(t)
+
+	writer.holdNext()
+	turning := rig.dialBuild(t, "dev", asUser(bob))
+	writer.waitHeld(t)
+	var bobSocket *liveSocket
+	for _, socket := range rig.sockets(t, 2) {
+		if socket.caller.ID == bob {
+			bobSocket = socket
+			break
+		}
+	}
+	if bobSocket == nil {
+		t.Fatal("did not find bob's live socket")
 	}
 
-	full := rig.dialBuild(t, "dev", asUser(alice))
-	turning := rig.dialBuild(t, "dev", asUser(bob))
-	for i, item := range views {
-		full.send(t, deliverySubscribe(item.sub, item.view))
-		full.snapshot(t, item.sub)
-		if i > 0 {
-			full.next(t, "alice verdict after "+item.sub)
-		}
-		hub.settleConnected(t)
-		hub.settlePastQuiet(t)
-		turning.send(t, deliverySubscribe(item.sub, item.view))
-		turning.snapshot(t, item.sub)
-		turning.next(t, "bob verdict after "+item.sub)
-	}
 	turning.send(t, deliverySubscribe("board", legionView("OPEN")))
-	turning.snapshot(t, "board")
-	turning.next(t, "bob verdict after board")
 	hub.settlePastQuiet(t)
+	waitUntil(t, "bob's initial board snapshot and verdict queued", func() bool {
+		return len(bobSocket.queue) == 2
+	})
+	writer.holdNext()
+	writer.release()
+	turning.snapshot(t, "board")
+	turning.freshness(t, "bob's initial verdict while still a full member")
+	writer.waitHeld(t)
+
+	since := eventHead(t, database)
+	sendEventsSubscribe(t, turning, "events", &since)
+	waitUntil(t, "bob's initial events_start queued", func() bool {
+		return len(bobSocket.stream) == 1
+	})
+	writer.holdNext()
+	writer.release()
+	eventsStart(t, turning, "events")
+	writer.waitHeld(t)
+
+	turning.subscribeAgent(t, "agent", plannerSessionID)
+	waitUntil(t, "bob's initial agent responder and replay queued", func() bool {
+		return len(bobSocket.stream) == 2
+	})
+	writer.holdNext()
+	writer.release()
+	turning.agentFrame(t, "agent", "responder")
+	if got := turning.agentFrame(t, "agent", "replay"); got != replay {
+		t.Fatalf("bob's agent replay = %s, want %s", got, replay)
+	}
+	writer.waitHeld(t)
+
+	if err := delivery.RecordReconcileError(t.Context(), database.Pool, secretError); err != nil {
+		t.Fatalf("record reconcile error: %v", err)
+	}
+	gotFull := full.freshness(t, "the full member's verdict after the reconcile error")
+	if gotFull.Freshness.LastError == nil || *gotFull.Freshness.LastError != secretError {
+		t.Fatalf("full member freshness last_error = %v, want %q", gotFull.Freshness.LastError, secretError)
+	}
+	hub.waitFreshnessHeard(t, "the hub to hear the reconcile error", func(heard deliveryFreshnessHeard) bool {
+		return heard.lastError != nil && *heard.lastError == secretError
+	})
+	waitUntil(t, "the freshness frame queued on bob's held socket", func() bool {
+		return len(bobSocket.queue) == 1
+	})
 
 	epoch := rig.served.socketAccess.Epoch()
 	accessWrite(t, database, "make bob restricted", func(tx pgx.Tx) error {
-		_, err := access.SetMemberKind(t.Context(), tx, bob, model.MemberRestricted, noWaitRestriction)
+		_, err := access.SetMemberKind(t.Context(), tx, bob, model.MemberRestricted)
 		return err
 	})
-	testwait.Receive(t, "access notice for bob becoming restricted", epoch)
-	turning.refusals(t, apicode.RestrictedMember.V1Name(), "timeline", "measures", "pipeline")
-
-	second := hubPR(2, clock.Now().Add(-time.Hour))
-	second.IssueKey = &issue
-	upsertPR(t, database, second)
-	hub.passQuiet(t)
-	var sawDelta bool
-	for !sawDelta {
-		frame := full.next(t, "full member delta after bob became restricted")
-		switch got := frame.(type) {
-		case DeliveryLiveFreshness:
-		case DeliveryLiveDelta:
-			if got.Sub == "timeline" && slices.Contains(liveUpsertIDs(t, got, "prs"), "acme/widgets#2") {
-				sawDelta = true
-			}
+	testwait.Receive(t, "the access notice for bob becoming restricted", epoch)
+	waitUntil(t, "the hub to refresh bob's board subscription as restricted", func() bool {
+		hub.hub.mu.Lock()
+		defer hub.hub.mu.Unlock()
+		if hub.hub.generation == nil {
+			return false
 		}
-	}
-
-	if err := delivery.RecordReconcileError(t.Context(), database.Pool, "GitHub answered 503"); err != nil {
-		t.Fatalf("record reconcile error after bob became restricted: %v", err)
-	}
-	hub.waitFreshnessHeard(t, "hub heard 503 error", func(heard deliveryFreshnessHeard) bool {
-		return heard.lastError != nil && *heard.lastError == "GitHub answered 503"
+		sub := hub.hub.generation.conns[bobSocket]["board"]
+		return sub != nil && callerIsRestricted(sub.caller)
 	})
-
-	obsAt := clock.Now()
-	seedLegionObservation(t, database, "OPEN", issue, legion.FieldPhase, `"implementing"`, obsAt)
-	notifyChannel(t, database, legion.StateChannel, "OPEN")
-	clock.AwaitArmedAt(t, "hub timer for bob's legion board recompute", obsAt.Add(viewQuiet))
-	clock.Advance(viewQuiet)
-	for {
-		frame := turning.next(t, "bob legion board update after becoming restricted")
-		if _, ok := frame.(DeliveryLiveFreshness); ok {
-			t.Fatalf("limited member received a delivery freshness frame: %+v", frame)
-		}
-		switch got := frame.(type) {
-		case DeliveryLiveSnapshot:
-			if got.Sub == "board" {
-				sendMarker(t, turning)
-				return
-			}
-		case DeliveryLiveDelta:
-			if got.Sub == "board" {
-				sendMarker(t, turning)
-				return
-			}
-		default:
-			t.Fatalf("unexpected frame for limited member: %+v", frame)
-		}
+	hub.settle(t)
+	if queued := len(bobSocket.queue); queued != 1 {
+		t.Fatalf("bob's socket holds %d queued frames before release, want only the queued freshness frame", queued)
 	}
+
+	writer.release()
+	sendMarker(t, turning)
+
+	now := clock.Now()
+	seedLegionObservation(t, database, "OPEN", issue, legion.FieldPhase, `"implementing"`, now)
+	notifyChannel(t, database, legion.StateChannel, "OPEN")
+	hub.clock.AwaitArmedAt(t, "the hub's timer for the board's recompute, due a quiet after the notification's mark", now.Add(viewQuiet))
+	hub.clock.Advance(viewQuiet)
+	turning.delta(t, "board")
+
+	publicEvent := seedEvents(t, database, issue, 1, 0)
+	if got := nextEventID(t, turning, "events"); got != publicEvent {
+		t.Fatalf("restricted events frame = %d, want %d", got, publicEvent)
+	}
+
+	source.Publish(plannerSessionID, agentstream.Frame(liveAgent))
+	if got := turning.agentFrame(t, "agent", "frame"); got != liveAgent {
+		t.Fatalf("restricted live agent frame = %s, want %s", got, liveAgent)
+	}
+	sendMarker(t, turning)
 }

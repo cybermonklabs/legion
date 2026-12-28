@@ -25,6 +25,8 @@ create policy dispatch_row_security on public.session_tuple_marks to dispatch_ap
 create policy dispatch_other_roles on public.session_tuple_marks using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 `
 
+// beforeSessionTuples copies classes for a stage that runs before session_tuple_marks exists. A function of such a stage
+// that named the table would refuse every new session until the stage that creates it.
 func beforeSessionTuples(source RowSecurityList) RowSecurityList {
 	classes := cloneRowSecurityClasses(source)
 	for name, table := range classes {
@@ -68,9 +70,10 @@ func RowSecuritySessionTuplesDownSQL() (string, error) {
 }
 
 func rowSecuritySessionTuplesDownSQL(files fs.FS) (string, error) {
+	classes := contentFinalRegistry()
 	var functions []string
 	for _, name := range []string{"agent_sessions", "graph_nodes"} {
-		if RowSecurityClasses["graph_tuples"].installed() && RowSecurityClasses[name].passesKeys() {
+		if classes["graph_tuples"].installed() && classes[name].passesKeys() {
 			functions = append(functions, name+"_row_security_propagate")
 		}
 	}

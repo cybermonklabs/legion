@@ -419,11 +419,14 @@ func NodeAnswerTuples(id string) string {
 	return NodeAnswerTuplesIn(`graph_tuples`, id)
 }
 
+// NodeAnswerTuplesIn reads the current answer facts of the ask node that the SQL expression id
+// names. The read takes id as a subquery's value: under row security PostgreSQL 18.7 keeps a
+// comparison off the index while a cast of an outer column, which is not leakproof, stands in it.
 func NodeAnswerTuplesIn(table, id string) string {
 	return graphstore.CurrentTupleReadIn(table,
 		`t.kind, t.to_kind, case when t.to_kind = '`+graphstore.KindValue+`' then '' else t.to_id end`,
 		`t.kind, t.to_kind, t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+id+` and t.kind in (`+answerKindsList+`)`)
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+probeKey(id)+` and t.kind in (`+answerKindsList+`)`)
 }
 
 var answerKindsList = `'` + strings.Join(AnswerKinds(), `', '`) + `'`

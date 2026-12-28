@@ -26,6 +26,8 @@ var _ = declareRow(func(s *server) routeRow {
 		Body:  requestBody{Kind: bodyJSON, Type: lensInvocationInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: lensInvoked{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
+
+		AuthorizeStoredAnswer: s.authorizeStoredLensInvocation,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal,
 			documentDeletedRefusal,

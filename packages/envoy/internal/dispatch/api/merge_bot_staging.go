@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -67,6 +68,12 @@ type mergeBotStagingLeftV2 struct {
 	Comment string `json:"comment"`
 }
 
+type mergeBotDeparture struct {
+	staging string
+	number  int
+	head    string
+}
+
 type mergeBotStagingReads interface {
 	DayStagings(context.Context, string, time.Time) ([]mergebot.Staging, error)
 	DayStagingLeft(context.Context, string, time.Time) ([]mergebot.StagingLeftTold, error)
@@ -117,36 +124,71 @@ func (s *server) getMergeBotStaging(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.ReadOnlyToken, legionPublisherReadRefusal)
 		return
 	}
-	repo, day, viewer, ok := s.mergeBotDayViewer(w, r, query.mergeBotDayQuery)
+	repo, day, _, ok := s.mergeBotDayViewer(w, r, query.mergeBotDayQuery)
 	if !ok {
 		return
 	}
-	answer, err := mergeBotStagingDay(r.Context(), s.deps.MergeBot, viewer, repo, day, query.By == "ended")
+	ctx, tx, viewer, err := s.beginItemRead(r.Context())
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+	answer, named, err := mergeBotStagingDay(ctx, mergebotstore.NewReader(tx), viewer, repo, day, query.By == "ended")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var numbers []int
+	for _, staging := range answer.Stagings {
+		for _, member := range staging.Members {
+			numbers = append(numbers, member.Number)
+		}
+		for _, left := range staging.Left {
+			numbers = append(numbers, left.Number)
+		}
+	}
+	for _, others := range named {
+		numbers = append(numbers, others...)
+	}
+	visible, err := s.readMergeBotVisibility(ctx, tx, viewer, repo, numbers)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	visible.staging(&answer, named)
+	if err := s.withholdRelationshipText(ctx, tx, mergeBotStagingCauses(&answer, named)...); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.projectRelationshipText(ctx, tx, mergeBotStagingText(&answer)...); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, answer)
 }
 
-func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer model.Viewer, repo string, day time.Time, byEnd bool) (mergeBotStagingsV2, error) {
+// mergeBotStagingDay answers the day's stagings and, of each departure whose test can name another pull request, the ones
+// that it may name: nil where they are not known.
+func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer model.Viewer, repo string, day time.Time, byEnd bool) (mergeBotStagingsV2, map[mergeBotDeparture][]int, error) {
 	read, readLeft := reads.DayStagings, reads.DayStagingLeft
 	if byEnd {
 		read, readLeft = reads.DayEndedStagings, reads.DayEndedStagingLeft
 	}
 	stagings, err := read(ctx, repo, day)
 	if err != nil {
-		return mergeBotStagingsV2{}, err
+		return mergeBotStagingsV2{}, nil, err
 	}
 	left, err := readLeft(ctx, repo, day)
 	if err != nil {
-		return mergeBotStagingsV2{}, err
+		return mergeBotStagingsV2{}, nil, err
 	}
 	byStaging := make(map[uuid.UUID][]mergebot.StagingLeftTold)
 	for _, l := range left {
 		byStaging[l.Staging] = append(byStaging[l.Staging], l)
 	}
 	answer := mergeBotStagingsV2{Stagings: make([]mergeBotStagingV2, len(stagings))}
+	named := map[mergeBotDeparture][]int{}
 	for i, staging := range stagings {
 		row := mergeBotStagingV2{
 			ID: staging.ID.String(), GroupID: staging.Group.String(), HalfOf: mergeBotID(staging.HalfOf),
@@ -192,6 +234,9 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 			}
 			if visible {
 				entry.Test = l.Test
+				if mergebot.NamesOthers(l.Reason) {
+					named[mergeBotDeparture{row.ID, l.Number, l.Head}] = l.Named
+				}
 				if l.IssueKey != "" && l.CommentID != "" {
 					entry.Comment = "dispatch://" + l.IssueKey + "/comment/" + l.CommentID
 				}
@@ -200,7 +245,7 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 		}
 		answer.Stagings[i] = row
 	}
-	return answer, nil
+	return answer, named, nil
 }
 
 func mergeBotTime(at time.Time) *time.Time {

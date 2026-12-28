@@ -116,6 +116,7 @@ func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 			return
 		}
 		stripRowSecurityProtection(t, database, fixture.Tables)
+		startRowSecurityFills(t, database, fixture.Tables)
 		before := rowSecurityContentRows(t, database, fixture.Tables)
 		fixture.WriteOld(t, database)
 		requireRowSecurityWrites(t, fixture, before, rowSecurityContentRows(t, database, fixture.Tables))
@@ -131,13 +132,24 @@ func forEachRowSecurityKeyCase(t *testing.T, prove func(*testing.T, *Store, rowS
 	t.Helper()
 	allocated := map[string][]string{}
 	for name, entry := range RowSecurityClasses {
-		if entry.View || !entry.Keyed() || entry.Surface != "" && !entry.Activated {
+		if entry.View || !entry.Keyed() || entry.TargetOnly && !entry.sourceRuled() || entry.Surface != "" && !entry.Activated {
 			continue
 		}
-		if entry.Unkeyed {
+		if entry.Unkeyed && !entry.TargetOnly {
 			t.Errorf("%s of the surface %s holds no key columns yet", name, entry.Surface)
 		}
 		allocated[entry.Surface] = append(allocated[entry.Surface], name)
+	}
+	targets := slices.DeleteFunc(targetOnlyRelations(RowSecurityClasses), func(name string) bool { return RowSecurityClasses[name].sourceRuled() })
+	for name, entry := range RowSecurityClasses {
+		if entry.View || !entry.Keyed() || !entry.TargetOnly && entry.Surface != "" && !entry.Activated {
+			continue
+		}
+		home := slices.Contains(allocated[entry.Surface], name)
+		target := slices.Contains(targets, name)
+		if home == target || target != (entry.TargetOnly && !entry.sourceRuled()) {
+			t.Errorf("%s has home-key coverage=%t and target-only coverage=%t, want exactly its canonical proof population", name, home, target)
+		}
 	}
 	if len(allocated) == 0 {
 		t.Fatal("no surface owns a keyed relation")
@@ -382,6 +394,17 @@ func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) 
 		if wantIncomplete[table] == 0 {
 			t.Logf("%s remains complete without %v: its retained original project identity supplies the complete key", table, stripped[table])
 		}
+	}
+}
+
+// startRowSecurityFills records a started fill of each table. A parent's first keys pass over a table whose fill has not
+// started, and leave its rows to that fill.
+func startRowSecurityFills(t *testing.T, database *Store, tables []string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `insert into key_fills (table_name, started_at)
+		select unnest($1::text[]), now()
+		on conflict (table_name) do update set started_at = excluded.started_at, done_at = null`, tables); err != nil {
+		t.Fatalf("start the key fills of %v: %v", tables, err)
 	}
 }
 

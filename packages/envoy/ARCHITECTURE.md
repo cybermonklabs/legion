@@ -109,6 +109,13 @@ The three share one module, which pins their dependency versions, and one image;
   A Going request takes no lock on its posts: none stands at its insert, and a post whose keys change updates its request.
   A stamp reads a source only for a row that names one, because PostgreSQL would otherwise plan the read of a null again for each row.
   The conditions that a propagation adds so that an index finds its rows (`lookupHints`) follow from the edge's own condition, or a row would keep its old keys; they search a block's id, which is its owner's, `#` and the block, as a range in byte order.
+  A row that finds its source by a value alone, such as a commit or a pull request's number, can be stored while another transaction stores the source.
+  Both take an advisory lock on the value first, so the later of the two sees the other's row (`store/row_security_value_locks.go`).
+  Its own head and delivery row are for a reader of every project until then, because a title can name an issue of any project.
+  A later change of the claims leaves a mark, and until that is settled the policy still shows what it showed before: a request asks `pull_request_items_admission`, which reads the marks.
+  A row takes it in shared mode, for each commit and for each number whose item is missing; the insert of the source takes it alone.
+  A row whose commit a stored pull request has, but no item records yet, counts as unread, as a row does whose number has no item; the item's record then gives it its keys.
+  Such a pull request is one that the key fill has not reached, or one that a build without the writer's mark stored and that is not settled yet.
 
 - A row that an earlier build wrote has no keys until the key fill has reached it.
   Until then a full member who sees every project reads and writes such a row as before the keys existed, and a limited member does not see it.
@@ -129,13 +136,29 @@ The three share one module, which pins their dependency versions, and one image;
   A retained search row without captured provenance keeps its earlier stored protection on an update, stays incomplete and cannot use null keys to admit a request reader.
   Document revisions require the recorded removal of their document (`question_document_removals`) before they can become deployment-owned.
 
+- A row that names an item which is not found takes a marker as its target, because a full member reads each row that has no project.
+  No project's key can be a marker, and no viewer's own list may name one.
+  `*` stands on a link whose source is not found (`refs`, `priority_tuples`, `graph_tuples`), and on an event that has no issue, document or project although its type is about one.
+  Such a row can name a hidden item, so once anything is private only a reader who sees every project reads it (`store.Viewer.EveryProject`).
+  `!` stands on a copy of an item's words whose item is not found (`embeddings`, `embedding_window_states`, `search_text_versions`).
+  Once anything is private nobody reads that copy, not even a reader who sees every project, because the words can be from a direct message between other people.
+  A stored marker counts as not filled, so the row's next stamp and the key fill give it its real keys once the item exists.
+  The server writes a link's source before the link, so `*` hides no link that is still being written.
+
 - Content without an issue or project-document placement belongs to its last writing credential, not to every credential that names the same session.
   It takes the project that the credential is held to, else that of the writer's session where the broker placed it, else that of the conversation or the recipient that it is addressed to, where the writer may see that session or set no viewer, as an earlier build does.
   Otherwise it has no project, and full members and the people stored with it read it.
   The name of a project that Dispatch does not hold gives none, and `writer_origin` keeps each of these decisions for every later stamp, so a project created later under that name takes none of those rows.
   What a message takes from its recipient, a project and a person, is decided when it is written or its target changes (`messages.recipient_decided`), so no later edit, delete or grant changes who reads it through its recipient.
   Message graph parties retain the thread's author and target addresses; content access reads the people stored on the message instead.
+  Item readers use the stored project and person parties, not a session's directory placement, to authorize projectless rows.
   The readers of a direct message can read the replies to it, and a reply on an issue takes no key from its message.
+
+- An authenticated limited member, through a credential that names that member, also reads the shared lens catalogue: its live deployment-owned entries, the live sources those entries currently name, their current values and their current `constrained_by` relations.
+  Each admitted row has explicit deployment ownership, no project or author restriction and no content copied from a project, person or session; missing keys establish no ownership.
+  This grants no write of a catalogue row.
+  A relation the member may otherwise read or write can end at an entry or source while that target belongs to the catalogue; its own home, author, other targets and copied content retain their conditions.
+  An entry added by an operator takes the same rule at once, and a lens's single-kind invariant counts kinds its writer cannot read without disclosing them.
 
 - A conversation file's current text follows its newest version, while older versions keep their own protection.
   A file from a writer who may not see the session keeps its writer's own project, or has none, and is answered as one to an unknown session.
@@ -148,6 +171,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A filing retains its filing session's project and requires each referenced issue's project; a dependency requires both endpoint projects.
   The revisions of a document belong to the deployment only after a deletion has recorded that the document is gone; where nothing says what became of it, they stay without keys and count as unfilled.
+  Deletion maintenance moves an issue's revision only while that issue exists; a direct write still requires a live issue.
 
 - A run of the command bar copies words only from a source whose keys are stored.
   `store.FillSources` first gives an unfilled source its keys, after the rows it takes them from, each in a transaction of its own before the copy's.
@@ -235,7 +259,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Every live session counts where a claim is judged, a hidden one too.
   Once such a claim can be taken, a reader from whom the holder is hidden gets the time of the read as `takeable_at`, because the holder's own time would tell its `last_seen`.
 
-- A person reads the event of their own agent mark also where it names a session hidden from them, because withholding it only there would show that the session exists.
+- A person reads the event of their own agent mark also where it names a session hidden from them, because withholding it only there would show that the session exists; it holds only the login and the session that the person gave.
   A policy knows no scopes, so each reader of the event log withholds these marks from a credential without the person scope.
 
 - A new reply names the first comment of its thread, but an old one can name another reply, so a read of a thread walks down through every reply.
@@ -301,6 +325,7 @@ The three share one module, which pins their dependency versions, and one image;
   A request that must read or write past row security uses `store.AsOwner`, `store.AsOwnerIn` or `store.QueueAsOwner` under an `OwnerRule` its route declares (`OwnerRules`), and any undeclared rule is refused at run time; the run of the API package's tests fails where a request of it was refused one.
   A command-bar plan is judged by what its run's own credential sees, also where the person who reviews it sees more.
   Raw ancestor traversal is owner-only; the request-readable inheritance function returns derived values for currently readable subjects and withholds inaccessible source identities.
+  It names a strategic priority only where the policy on `priority_nodes` shows it.
   A request's own climb ends at a parent it cannot see, so each read that resolves a priority takes the value from above that parent through that function, in the terms of `refs.IssuePriorityReadTerms` or by a call of its own, and the request pool refuses a statement that calls it on a route that does not declare `OwnerReadsIssueInheritance`.
   Under a policy, an index serves a request only for a leakproof comparison, so a request computes a key before it compares it, and where no such comparison exists it takes the keys of readable rows from an owner-run function (the store's README, "A policy also changes which index a request can search").
   A lateral read of one row by its key keeps its `offset 0` or `limit 1`, because without it PostgreSQL can join the table instead and read all of it.
@@ -308,6 +333,83 @@ The three share one module, which pins their dependency versions, and one image;
   A table whose policy admits `dispatch_app` to no row gives that role no `SELECT`, `INSERT`, `UPDATE` or `DELETE` either, so a request that names it fails instead of reading nothing, and the right is never granted back.
   PostgreSQL applies a partitioned table's policy only to a statement that names that table, so each partition carries the same policy and revoke from the transaction that makes it.
   Every view in schema `public` sets `security_invoker = on`, and every owner-run function pins `search_path = pg_catalog, public, pg_temp` and revokes `EXECUTE` from `PUBLIC`.
+  A graph-view presence wrapper runs as its caller and invokes the private presence helper only as the request role; other database readers receive no existence fact.
+
+- Repository-reference admission uses a declared metadata-only owner operation in the same snapshot as the caller's current grants.
+  It distinguishes unused repositories from those named only by hidden projects without returning the naming projects or issues.
+
+- Pull-request item decisions combine current direct and cited links with authenticated evidence from the pull request's own words.
+  Unread own words require current coverage of every project, represented by a reserved target marker rather than an expanded project list.
+  Only authoritative grant resolution can give a viewer that coverage; ordinary project lists and temporary write holds cannot.
+  Protection-only item and head records retain those restrictions after the live head is deleted, without changing former-head lifecycle readers.
+  A row about a pull request takes its keys from those records alone, by number or by commit, so a write that changes the head, the delivery row and the item stamps it once.
+  An item records every commit that is stored for its pull request when it is made, whichever write makes it, and each later write adds its own commit.
+  Until there is an item, the triggers record a commit that a write replaces or deletes.
+  The first settled write of a stored pull request makes its item, because the key fill passes over a pull request whose claims are settled.
+  A repository that the head is read through holds every recorded commit too.
+  Removed unread words keep the item unread until a complete authenticated read of its present words.
+  The title of a merged pull request without a stored head hides it from who may not see the issue that it names, and shows it to nobody while its words are unread.
+  A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
+  `first_unread_at` is the time of the write that left an item with something to read, also where its mark is settled later, and it is empty once all is read.
+  Where the key fill makes the item, it is the time of the stored head's last event.
+  An item keeps the keys that its words name and no issue has (`unfound_issue_keys`), and the creation of an issue claims the pull requests that hold its key there.
+  Only a creation has to look, because no statement changes an issue's key, project or number.
+  A new link, and an issue that the head row itself names, claim it at once.
+  A read that GitHub refuses and a commit list that GitHub cuts off make the words unread again; an outage does not.
+  The passes read commits only where attribution does (`Reconcile.readsEveryWord`), because the Apps share one hourly budget, so a linked pull request that was never read whole stays unread.
+  Retained claims add protection but never choose attribution.
+  Failed reads defer only reconciliation, not protection, and fresh unread work runs before deferred retries.
+  Target maintenance denies ordinary request reads and writes.
+  The block walk of the key fill settles the claims of older pull requests before it fills the target keys that depend on them, and commits both with its recorded progress.
+
+- Graph and reference answers require access to both endpoints and to the protection recorded with copied words.
+  A visible current source does not override an older copy's protection, and only an absent graph projection may fall back to its canonical source.
+  A request admits each candidate document through request-role SQL before asking the document service for its live text; all-row viewers and pinned-version reads skip that extra lookup.
+  Author- and credential-specific graph visibility remains an additional check in the reference reader.
+  Source prelocks return no content and preserve the request's role and viewer; later statements read protection after any lock wait.
+  The markers of document work stay server-only inside an admitted document write, whose transaction reads and maintains them through narrow owner operations.
+  A node answers its parent's identity only where the reader may see that parent.
+  Pointer admission checks a visible constraint's canonical placement separately from its projected issue field, under a dedicated declared owner operation that returns only applicability.
+
+- Stored issue inheritance and strategic-priority membership are maintained from complete source trees, independently of the writer's grants.
+  Readers keep inherited numeric values and, outside the `/api/v2` issue list, membership through an inaccessible ancestor but disclose no inaccessible source identity.
+  Historical numeric reads reconstruct the value at their cut, with present grants deciding which subject and source identities can be read.
+  Parked-origin classification follows the reader's uninterrupted visible ancestry rather than the stored global inheritance flag.
+
+- Delivery attribution, merge-bot markers and queue snapshots have one current storage contract and bidirectional database compatibility writes while an earlier build can serve.
+  Compatibility retains queue entry order and staging member-prefix meaning; obsolete tables remain until the contraction release proves equality and that no deployed build needs them.
+  Aggregate readers retain their existing caller restrictions and omit inaccessible pull request identities.
+  Repository count residuals require a separately approved reader population.
+  Both session-group tables are server-only; a declared owner read inspects complete membership and lists a group only when every member session is visible.
+  Unset viewer settings admit no session group.
+  Deploy reads and writes and delivery-settings reads retain their full-member admission.
+  The delivery settings answer their configured names as they were typed, since a save sends back the whole form that was read; the time of the last GitHub event and the reconcile error are about no project that the server can name, so a caller who does not see every project gets neither.
+  Delivery timeline, measures and pipeline subscriptions refuse restricted members and end when an admitted reader becomes restricted; other live subscriptions retain their own admission.
+  Each change of access costs a live view at most one recompute, beside the one that it falls in: the hub reads its readers again before it takes another view, and answers a frame that a socket refused from the body that it has already made for the present access.
+  A view whose reader sees what it saw is not made again, since the access of every open socket is read anew every five seconds while a project is private.
+  A reader whose access cannot be read waits for its retry, and no other reader waits for it.
+  A deploy post returns one neutral conflict before comparing stored deploys or reading GitHub where the caller cannot read the repository's records or one of the program's deploys, except for that program's configured recorder.
+  A recorded deploy leaves its event on each project that uses the repository, whether or not its writer sees the project, and the writer's answer names none that it does not see.
+  The program lock serializes the admission recheck with deploy writes.
+  Comparing first would expose a hidden deploy's commit, time or generation.
+  Operational settings, compatibility markers and pending changes deny direct request SQL; declared owner operations read settings, while owner-run triggers maintain pending changes and staging prefixes without granting callers a privileged writer.
+  Session-group membership holds no protection keys and takes no part in session-key propagation.
+  Earlier releases retain their group mutations against the server-owned storage.
+  Settings and delivery answers project hidden references on caller-local values; raw job identities remain unchanged until matching and grouping finish.
+  Title selection uses the projected display fields so a query cannot match a hidden reference.
+
+- A stored row about a GitHub repository, such as a deploy, a run, a merge-queue record or a pull request, belongs to no project of its own.
+  Its reader must see every project whose issues claim a pull request that the row is about.
+  A pull request is claimed by each issue that links it and by each existing issue that its own words name, whichever issue attribution chose.
+  Where no own word names an issue, or those words are not read yet, the reader must also be a full member to whom the repository is not closed.
+  A repository is closed to a reader when a project that they cannot see names it and no project that they see holds it as its default repository, a source or an issue's repository.
+  The closed repositories come from the live links, read as the owner once for each statement, so a changed link needs no rewrite of the rows.
+  Each row stores its target projects and two flags of the rule; a null flag means that the row is not filled, and full members alone read it.
+  A viewer given as SQL expressions brings its own two repository lists, and the renderer refuses one without them: the functions that read the transaction's settings answer an empty list there, which would admit a hidden row.
+
+- Whether a check's pass stands is judged on deploys, CI and pull requests that its reader may not read, because a member could otherwise not close an issue of their own.
+  The owner reads those facts only in a repository that is open to the reader: for a full member one that is not closed to them, for a limited member one that a project they see holds.
+  No field of a row that the reader may not read leaves the judgement, and any other repository counts only the rows that they may read.
 
 - Deferred write-batch statements retain the execution role of the declared operation that queued them, and restore the request role before later request statements.
   Independent repeatable-read transport snapshots must resolve authoritative grants within that snapshot, restore the request role and replace all five transaction-local viewer settings before protected reads.
@@ -323,7 +425,12 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A keyed refusal is stored with each item that it quotes, and a repeat gets it only while its caller can read all of them.
   So a handler that quotes a row outside its path notes that row (`noteRefusalItem`, `internal/dispatch/api/refusal_items.go`).
+<<<<<<< OURS
   The committed empty answer of a document's removal can be replayed after its row is gone, to the same caller, key, method and path alone, under the answer's stored protection and the caller's present access; the replay claims no key and runs no write.
+||||||| BASE
+=======
+  A keyed write of a person's own agent mark keeps the messages its unread count read, and its replay answers only while each of them stays readable under the protection captured with it.
+>>>>>>> THEIRS
 
 - Row protection relies on a project's key never changing and a project never being deleted, because a credential naming a nonexistent project places an otherwise unplaced row outside any project; any future project rename or deletion must settle writes carrying the old project name.
   An agent's conversation and a run of the command bar count a project's name only while the project exists, so a deletion would also open what the deleted project had closed.
@@ -344,8 +451,10 @@ The three share one module, which pins their dependency versions, and one image;
   Both rankings read one table, `search_items`, and differ in one statement, so a move copies no data; what follows the candidate read does not know which ranking ran.
 
 - `issue_last_event`, each issue's newest event id, is written by the statement triggers on `events`, the event append's upsert and the release pass `issue-last-event-fill` alone (`internal/dispatch/store/README.md`); `changed_after=` reads it, and no column of `issues` carries it, so the append's update of `issues` stays heap-only.
+  The triggers' functions run as the tables' owner, since a writer may not see an issue's newest event and an id kept as the writer would be too low.
   The upsert is part of the append's statement and so runs in that statement's role: `lockEventOwner` refuses a request's append on an issue its writer may not see, and an event the server derives there is appended whole as the owner, under the rule that names it (`OwnerDerivesIssueEvents`, `OwnerRepairsIssueTree`).
   `issue_folds`, each issue's key and title folded as the Board's `q=` matches them, and `issues_never_appended`, the issues at `last_seq` 0, are written by `ENABLE ALWAYS` row triggers on `issues` alone, in the writing transaction, and each is filled by its migration in one transaction with its triggers; the append, which writes `last_seq` from one value above 0 to another, runs neither trigger's function.
+  Their functions run as the owner too, so that no policy withholds from the writer a row that these tables have to keep.
 
 - An issue's key is its project's key, a hyphen and its number: the create path makes it at the insert from the project's key and its `next_number`, and no server write changes an existing issue's `key` or `project_key`; a project's key holds no hyphen (`contracts.ProjectKeyPattern`).
   The trigger `issues_key_has_project_prefix` guards it in the database: an update of either column of `issues` that leaves a key outside its project's key fails with `check_violation`, whatever the statement's form.

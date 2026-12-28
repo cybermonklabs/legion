@@ -2217,6 +2217,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 							t.Fatalf("%s as %s, the first page past the end of %d issues: %d items, total %v", target, cred.name, len(want), len(page.Items), page.Total)
 						}
 						for _, st := range sent.Statements()[before:] {
+							holdV2TextToReader(t, target+" as "+cred.name, st.SQL, cred.seesPB)
 							if wantSQL != "" && st.SQL == wantSQL {
 								sawExpectedSQL = true
 							}
@@ -2256,9 +2257,9 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 					before := len(sent.Statements())
 					sawText := func() {
 						for _, st := range sent.Statements()[before:] {
+							holdV2TextToReader(t, row.target+" as "+cred.name, st.SQL, cred.seesPB)
 							if wantSQL != "" && st.SQL == wantSQL {
 								sawExpectedSQL = true
-								return
 							}
 						}
 					}

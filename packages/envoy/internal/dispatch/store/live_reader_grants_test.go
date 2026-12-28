@@ -14,7 +14,6 @@ import (
 )
 
 func TestLiveSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
-	t.Parallel()
 	database := openContentReaderGrantStore(t)
 	var readerPresent bool
 	if err := database.Pool.QueryRow(t.Context(), `select to_regrole('dispatch_reader') is not null`).Scan(&readerPresent); err != nil || readerPresent {
@@ -29,11 +28,9 @@ func TestLiveSchemaProducersGrantOnlyNamedReaderColumns(t *testing.T) {
 		producers = append(producers, stage.Name+".up.sql")
 	}
 	producers = append(producers, "20261225233021_live_undelivered_marks_owed.up.sql")
-	if err := migrateSubset(t, t.Context(), database, migrationFiles, func(version int) bool {
+	migrateSubset(t, t.Context(), database, migrationFiles, func(version int) bool {
 		return version >= 20261225163050 && version < 20261225224901
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	alterTable := regexp.MustCompile(`(?m)^alter table (?:"public"\."([a-z_][a-z_0-9]*)"|public\.([a-z_][a-z_0-9]*)) ([^;\n]+);`)
 	addColumn := regexp.MustCompile(`add column if not exists "?([a-z_][a-z_0-9]*)"? `)
 	for _, present := range []bool{false, true} {

@@ -911,33 +911,50 @@ func accessCaseEventHeadRow() accessCaseRow {
 }
 
 func accessCaseNodeRows() []accessCaseRow {
-	bob := unlistedPerson
-	under := func(issue string) string { return "/api/v1/issues/" + issue }
-	lens := url.PathEscape(graphstore.KindLens + "/" + accessCasePrivateLens)
-	finding := func(*accessCaseWorld) string { return `{"text":"The import holds a lock."}` }
-	risk := func(*accessCaseWorld) string {
-		return `{"lens":"dispatch://lens/` + accessCasePrivateLens +
-			`","heading":"The import stalls.","early_warning":"Rows stop.","prevention":"Batch it."}`
-	}
 	return []accessCaseRow{
-		accessCaseStatementsRow("9", "POST /api/v1/issues/{key}/nodes/{id}/findings (a lens of the private project in the path)",
-			bob, accessCaseBob, http.MethodPost, "/api/v1/issues/{key}/nodes/{id}/findings",
-			func(world *accessCaseWorld) string { return under(world.shown.issue) + "/nodes/" + lens + "/findings" }, finding,
-			accessCaseStatementsControl{
-				path:   func(world *accessCaseWorld) string { return under(world.hidden.issue) + "/nodes/" + lens + "/findings" },
-				body:   finding,
-				status: http.StatusCreated,
-			}),
-		accessCaseStatementsRow("9", "POST /api/v1/issues/{key}/risks (a lens of the private project in the body)",
-			bob, accessCaseBob, http.MethodPost, "/api/v1/issues/{key}/risks",
-			func(world *accessCaseWorld) string { return under(world.shown.issue) + "/risks" }, risk,
-			accessCaseStatementsControl{
-				path:   func(world *accessCaseWorld) string { return under(world.hidden.issue) + "/risks" },
-				body:   risk,
-				status: http.StatusBadRequest,
-				code:   "INVALID_POINTER",
-			}),
+		accessCaseLensRow("POST /api/v1/issues/{key}/nodes/{id}/findings (a lens of the private project in the path)",
+			func(issue, lens string) (string, string) {
+				return "/api/v1/issues/" + issue + "/nodes/" + url.PathEscape(graphstore.KindLens+"/"+lens) + "/findings", `{"text":"The import holds a lock."}`
+			}, http.StatusCreated, ""),
+		accessCaseLensRow("POST /api/v1/issues/{key}/risks (a lens of the private project in the body)",
+			func(issue, lens string) (string, string) {
+				return "/api/v1/issues/" + issue + "/risks", `{"lens":"dispatch://lens/` + lens +
+					`","heading":"The import stalls.","early_warning":"Rows stop.","prevention":"Batch it."}`
+			}, http.StatusBadRequest, "INVALID_POINTER"),
 	}
+}
+
+// accessCaseLensRow compares bob's answer about a lens of the private project with his answer about one that nobody holds. The
+// statements prove nothing here: each looks up the lens that the caller named, and the row policy answers none. Alice's answer,
+// code with status, shows that the request reaches the lens.
+func accessCaseLensRow(request string, write func(issue, lens string) (path, body string), status int, code string) accessCaseRow {
+	return accessCaseRow{number: "9", request: request, reader: unlistedPerson,
+		read: func(t *testing.T, world *accessCaseWorld, notes accessCaseNotes) accessCaseVerdict {
+			t.Helper()
+			send := func(sender accessCaseReader, what, issue, lens string) (*httptest.ResponseRecorder, string) {
+				t.Helper()
+				path, body := write(issue, lens)
+				key := accessCaseKey("9", request, sender.name, what)
+				answer := sender.send(t, world, http.MethodPost, path, body, key)
+				notes.take(world, what, sender.name, answer)
+				return answer, key
+			}
+			const nodes = `select count(*) from graph_nodes`
+			before := countRows(t, world.database, nodes)
+			twin, twinKey := send(accessCaseBob, "the twin", world.shown.issue, accessCaseMissingLens)
+			hidden, hiddenKey := send(accessCaseBob, "the private project's row", world.shown.issue, accessCasePrivateLens)
+			wrote := countRows(t, world.database, nodes) != before
+			owner, _ := send(accessCaseAlice, "the control on "+world.hidden.project, world.hidden.issue, accessCasePrivateLens)
+			if got := gateRefusalOf(owner).Code; owner.Code != status || (code != "" && got != code) {
+				t.Errorf("9 / %s: alice's control is answered %d %s, want %d %s: the route did not reach the private row, so this reading sees nothing",
+					request, owner.Code, strings.TrimSpace(owner.Body.String()), status, code)
+			}
+			different := answerDifferences(hidden, twin, accessCaseReplacer(world.absent, world.hidden, []string{twinKey, hiddenKey}))
+			if len(different) == 0 && !wrote {
+				return accessCaseHidden
+			}
+			return accessCaseLeaks
+		}}
 }
 
 func accessCaseIssueListRows() []accessCaseRow {

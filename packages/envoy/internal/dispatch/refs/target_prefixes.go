@@ -226,7 +226,7 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 			select d.block_id, d.excerpt
 			from document_blocks d
 			where d.artifact_id = a.id and starts_with(lower(d.block_id), p.prefix)` +
-			args.andVisible(who, "block", `d.node_id`) + args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) }) + `
+			args.andVisible(who, "block", `a.ref_key || '#' || d.block_id`) + args.andReads(reads, func(bound string) string { return access.DocumentClause("a", bound) }) + `
 			order by d.block_id limit ` + prefixLimit + `
 		) d
 		order by p.n, d.block_id`

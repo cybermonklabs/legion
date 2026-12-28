@@ -515,7 +515,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
-	return applied, nil
+	return applied, s.finishRequestRoles(ctx, run)
 }
 
 func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) (rewritten []pgx.Identifier, recorded []int, err error) {
@@ -681,7 +681,7 @@ func (s *Store) withSessionKey(ctx context.Context, key int64, name string, fn f
 const keyUnlock = "select pg_advisory_unlock($1)"
 
 func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
-	err := duty.FreeSessionLockThenReset(conn, pgmigrate.ResetSession, keyUnlock, key)
+	err := duty.FreeSessionLockThenReset(conn, resetToNewSession, keyUnlock, key)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -691,6 +691,15 @@ func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
 		slog.Error("dispatch: "+name+" was not released; its connection leaves the pool",
 			"key", key, "error", err)
 	}
+}
+
+// resetToNewSession records the default statement_timeout again, since discard all clears it and the pool's
+// connect hook runs only once for each connection.
+func resetToNewSession(ctx context.Context, conn *pgx.Conn) error {
+	if err := pgmigrate.ResetSession(ctx, conn); err != nil {
+		return err
+	}
+	return recordDefaultStatementTimeout(ctx, conn.PgConn())
 }
 
 func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration) {
@@ -852,6 +861,11 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}
 		}
+		if changesRights.MatchString(migration.SQL) {
+			if err := equalRequestRoles(ctx, tx); err != nil {
+				return err
+			}
+		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	})
 	if err != nil {
@@ -885,6 +899,11 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return false, err
 	}
 	defer func() {
+		// A new session would read the catalog again for the next file.
+		if err == nil {
+			unlockSessionKey(pooled, key, keyName)
+			return
+		}
 		if keyErr := s.freeKeyThenClose(ctx, pooled, key, keyName); keyErr != nil {
 			err = errors.Join(err, keyErr)
 		}

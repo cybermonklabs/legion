@@ -12,7 +12,6 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	gws "github.com/gorilla/websocket"
@@ -70,9 +69,7 @@ type liveSocket struct {
 	ending       sync.WaitGroup
 	beforePick   func(socket *liveSocket, takesStream bool)
 
-	nothingRestricted     func() bool
-	deliveryDiscard       map[string]bool
-	deliveryFreshnessSent *deliveryFreshnessVerdict
+	deliveryDiscard map[string]bool
 }
 
 func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Credential, deadlines clock.Clock) *liveSocket {
@@ -89,8 +86,6 @@ func newLiveSocket(ctx context.Context, conn *gws.Conn, credential *model.Creden
 		closed:     make(chan struct{}),
 		subs:       map[string]*liveSub{},
 		clock:      cmp.Or[clock.Clock](deadlines, clock.Real()),
-
-		nothingRestricted: func() bool { return false },
 	}
 }
 
@@ -114,11 +109,8 @@ func (s *server) liveSocketViewerOf(r *http.Request) (*http.Request, model.Viewe
 	return r, viewer, resolved, err
 }
 
-// liveSocketReader answers the viewer that socket has where it cannot be read again while nothing is restricted. It
-// answers the present epoch with it, since a caller that waits for the end of an ended one would spin. viewerReadIn
-// tells such a viewer from one read in that epoch.
 func (s *server) liveSocketReader(ctx context.Context, socket *liveSocket) (model.Actor, <-chan struct{}, error) {
-	ctx, cancel := s.socketReadContext(ctx)
+	bounded, cancel := s.socketReadContext(ctx)
 	defer cancel()
 	caller := socket.caller
 	for {
@@ -126,34 +118,33 @@ func (s *server) liveSocketReader(ctx context.Context, socket *liveSocket) (mode
 		socket.readMu.Lock()
 		read := socket.read
 		socket.readMu.Unlock()
-		caller.Viewer = read.viewer
 		if read.epoch == epoch && read.viewer != nil {
+			caller.Viewer = read.viewer
 			return caller, epoch, nil
 		}
-		viewer, kept, err := s.socketViewer(ctx, caller, epoch)
-		if err != nil {
-			return model.Actor{}, nil, err
-		}
-		if epochEnded(epoch) {
-			if ctx.Err() != nil && !s.nothingRestricted() {
-				return model.Actor{}, nil, ctx.Err()
+		viewer, err := s.socketViewer(bounded, caller, epoch)
+		if err == nil && epochEnded(epoch) {
+			if err = bounded.Err(); err == nil {
+				continue
 			}
-			continue
 		}
-		if !kept {
-			socket.readMu.Lock()
-			socket.read = liveSocketRead{epoch, &viewer}
-			socket.readMu.Unlock()
+		if err != nil {
+			if ctx.Err() != nil {
+				return model.Actor{}, nil, err
+			}
+			kept, keeps := s.keepSocketAccess(read.viewer)
+			if !keeps {
+				return model.Actor{}, nil, err
+			}
+			viewer, epoch = *read.viewer, kept
 		}
-		caller.Viewer = &viewer
+		read = liveSocketRead{epoch, &viewer}
+		socket.readMu.Lock()
+		socket.read = read
+		socket.readMu.Unlock()
+		caller.Viewer = read.viewer
 		return caller, epoch, nil
 	}
-}
-
-func (socket *liveSocket) viewerReadIn(epoch <-chan struct{}) bool {
-	socket.readMu.Lock()
-	defer socket.readMu.Unlock()
-	return socket.read.epoch == epoch
 }
 
 func (s *server) socketViewContext(ctx context.Context, stream liveStreamer) (context.Context, <-chan struct{}, error) {
@@ -404,19 +395,17 @@ func (socket *liveSocket) writeStreamFrame(ctx context.Context, queued liveStrea
 		queued.from.progress.dropped = nil
 		return true
 	case queuedLiveEvent:
-		dropped := &queued.from.progress.dropped
-		// An event behind a dropped one is dropped too, since the reread sends them after what was written.
-		if epochEnded(frame.epoch) && (len(*dropped) > 0 || !socket.nothingRestricted()) {
-			*dropped = append(*dropped, frame)
+		select {
+		case <-frame.epoch:
+			queued.from.progress.dropped = append(queued.from.progress.dropped, frame)
 			return true
+		default:
 		}
 		if !socket.writeFrame(ctx, frame.wire) {
 			return false
 		}
 		queued.from.progress.written = frame.position
 		return true
-	case queuedAgentFrame:
-		return socket.writeAgentFrame(ctx, queued.from, frame)
 	default:
 		return socket.writeFrame(ctx, queued.frame)
 	}
@@ -491,7 +480,6 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	socket.read, _ = r.Context().Value(liveSocketReadKey{}).(liveSocketRead)
 	socket.beforePick = s.liveWriterBeforePick
 	socket.relayClock, socket.relayLatency = s.clock(), s.agentFrameRelayLatency
-	socket.nothingRestricted = s.nothingRestricted
 	if retired {
 		s.log().Info("dispatch: live socket closed: its page's build is retired", "live_entry", live, "web_build", accesslog.Clip(build))
 		socket.closeUnserved(contracts.LiveSocketBuildRetiredClose, liveSocketBuildRetiredReason)
@@ -617,13 +605,10 @@ func (s *server) shutAllLiveSockets(code int, reason string) {
 }
 
 type liveSocketSet struct {
-	mu           sync.Mutex
-	open         map[*liveSocket]struct{}
-	serving      duty.Work
-	viewers      socketReads[model.Viewer]
-	everyProject socketReads[bool]
-
-	viewerReadFailed atomic.Pointer[time.Time]
+	mu      sync.Mutex
+	open    map[*liveSocket]struct{}
+	serving duty.Work
+	viewers socketViewerReads
 }
 
 func (set *liveSocketSet) add(socket *liveSocket) bool {

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -614,11 +615,11 @@ func windowReviewer(login string) string {
 // queued, reviews-unread or queue-unread row is then a subject, and no chain is walked. Each pull
 // request's facts are those of its current head (readWindowPullRequests). Beside them it answers
 // the open merge groups with the CI serving mode (WindowRead.EventCIEvidence), the merge queue the
-// last queue read recorded (merge_window_queues), and the code owners the reconcile last read, with
-// each pull request's files (readWindowCodeOwners). It closes each cursor before asking for the
-// next, so it works on a transaction too. It reads no pull request's linking issue
-// (WindowPullRequest.linkedFrom) and takes no approval check, so it answers every repository as one
-// in review mode: Attributor.LoadWindowSnapshot reads the same rows with both (readWindow).
+// last queue read recorded, and the code owners the reconcile last read, with each pull request's
+// files (readWindowCodeOwners). It closes each cursor before asking for the next, so it works on a
+// transaction too. It reads no pull request's linking issue (WindowPullRequest.linkedFrom) and
+// takes no approval check, so it answers every repository as one in review mode:
+// Attributor.LoadWindowSnapshot reads the same rows with both (readWindow).
 // Raw CI candidates are materialized before freshness checks so malformed historical or
 // unselected payloads cannot fail a current head's read. A second materialization keeps the
 // selected projection and its freshness checks from being produced again during outer rescans.
@@ -626,8 +627,9 @@ func ReadWindow(ctx context.Context, q store.Queryer, repo string) (WindowRead, 
 	return readWindow(ctx, q, windowPullRequests, repo, mergewindow.ApprovalCheck{}, false)
 }
 
-func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every bool) (WindowRead, error) {
-	read := WindowRead{ApprovalCheck: check, claimsOnly: every}
+// ReadWindowRepository answers repo's row of merge_window_repositories, nil where no read recorded
+// one.
+func ReadWindowRepository(ctx context.Context, q store.Queryer, repo string) (*WindowRepository, error) {
 	var repository WindowRepository
 	var mergeQueue *bool
 	err := q.QueryRow(ctx, `
@@ -639,13 +641,23 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 			&repository.Rules.CheckApps, &mergeQueue,
 			&repository.Reviews.Approvals, &repository.Reviews.CodeOwners, &repository.Reviews.LastPushApproval, &repository.Reviews.ThreadResolution,
 			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead, &repository.Private, &repository.GitHubReadinessCompleteAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	repository.Rules.Read, repository.Rules.MergeQueue = mergeQueue != nil, mergeQueue != nil && *mergeQueue
-	switch {
-	case err == nil:
-		read.Repository = &repository
-	case !errors.Is(err, pgx.ErrNoRows):
+	return &repository, nil
+}
+
+func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check mergewindow.ApprovalCheck, every bool) (WindowRead, error) {
+	read := WindowRead{ApprovalCheck: check, claimsOnly: every}
+	repository, err := ReadWindowRepository(ctx, q, repo)
+	if err != nil {
 		return read, err
 	}
+	read.Repository = repository
 	all, err := readWindowPullRequests(ctx, q, pulls, repo)
 	if err != nil {
 		return read, err
@@ -684,12 +696,9 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 			where repo = $1 and destroyed_at is null order by head_sha), `+cievents.ServingSelect, repo).Scan(&read.MergeGroups, &read.EventCIEvidence); err != nil {
 		return read, err
 	}
-	var queueReadAt time.Time
 	var entries []windowQueueEntry
-	switch err := q.QueryRow(ctx, `select read_at, entries from merge_window_queues where repo = $1`, repo).Scan(&queueReadAt, &entries); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return read, nil
-	case err != nil:
+	queueReadAt, found, err := mergebotstore.NewReader(q).LastQueueRead(ctx, repo, &entries)
+	if err != nil || !found {
 		return read, err
 	}
 	read.QueueReadAt = &queueReadAt

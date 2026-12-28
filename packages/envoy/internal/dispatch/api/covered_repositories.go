@@ -48,7 +48,7 @@ func provesServiceAlone(caller model.Actor) bool {
 
 func (s *server) coveredRepositories(ctx context.Context) ([]coveredRepository, error) {
 	var names []string
-	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerReadsProjectRepositories, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerReadsCoveredRepositories, func(q store.Queryer) error {
 		var err error
 		names, err = specFormStrings(ctx, q, coveredRepositoriesStatement)
 		return err

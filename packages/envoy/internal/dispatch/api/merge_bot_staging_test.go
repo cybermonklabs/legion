@@ -65,12 +65,13 @@ func botDayJSON(t *testing.T, handler http.Handler, route, login, query string) 
 	return answer
 }
 
-func TestMergeBotStagingRouteRedactsAMemberOfAnUnseenProject(t *testing.T) {
+func TestMergeBotStagingRouteHidesAStagingOfAnUnseenPullRequest(t *testing.T) {
 	t.Parallel()
 	handler, db := newTestHandlerWithStore(t)
 	seedPeople(t, db, "alice", "bob")
 	createTestProject(t, handler, "PRIV")
 	seedExec(t, db, "private project", `update projects set owner='alice',visibility='private' where key='PRIV'`)
+	seedRelationshipHead(t, db, "acme/widgets", 7, "head-seven", "PRIV-7")
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
 	members := []mergebot.Member{{Number: 7, Head: "head-seven", Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", BoardRank: "a0"}}}
 	id := stagingDayRow(t, db, "acme/widgets", day, members)
@@ -78,18 +79,24 @@ func TestMergeBotStagingRouteRedactsAMemberOfAnUnseenProject(t *testing.T) {
 	seedExec(t, db, "told member", `insert into merge_bot_tells (repo,staging,number,head,comment_id) values ('acme/widgets',$1,7,'head-seven','comment-seven')`, id)
 	for _, login := range []string{"alice", "bob"} {
 		report := botDayJSON(t, handler, "staging", login, "repo=Acme/Widgets&day=2026-12-07")
-		staging := report["stagings"].([]any)[0].(map[string]any)
+		stagings := report["stagings"].([]any)
+		if login == "bob" {
+			if len(stagings) != 0 {
+				t.Fatalf("a staging that lists a hidden pull request is shown: %+v", stagings)
+			}
+			continue
+		}
+		if len(stagings) != 1 {
+			t.Fatalf("a caller who sees the member's project reads the stagings %+v, want one", stagings)
+		}
+		staging := stagings[0].(map[string]any)
 		rank := staging["members"].([]any)[0].(map[string]any)["rank"].(map[string]any)
 		left := staging["left"].([]any)[0].(map[string]any)
 		if left["told"] != true || left["reason"] != "own_failure" || left["run"] != float64(41) {
 			t.Fatalf("departure lost: %+v", left)
 		}
-		if login == "alice" {
-			if rank["issue_key"] != "PRIV-7" || left["test"] != "//private:test" || left["comment"] != "dispatch://PRIV-7/comment/comment-seven" {
-				t.Fatalf("visible project redacted: rank=%+v left=%+v", rank, left)
-			}
-		} else if rank["issue_key"] != "" || rank["project"] != "" || rank["board_rank"] != "" || left["test"] != "" || left["comment"] != "" {
-			t.Fatalf("unseen project leaked: rank=%+v left=%+v", rank, left)
+		if rank["issue_key"] != "PRIV-7" || left["test"] != "//private:test" || left["comment"] != "dispatch://PRIV-7/comment/comment-seven" {
+			t.Fatalf("visible project redacted: rank=%+v left=%+v", rank, left)
 		}
 	}
 }
@@ -278,6 +285,27 @@ func TestMergeBotStagingRouteAnswersEachStagingAndPushOfTheDay(t *testing.T) {
 	if !slices.Equal(row.Cancels, []mergeBotStagingCancelV2{{Work: "a-work", Count: 1}, {Work: "z-work", Count: 2}}) ||
 		!slices.Equal(row.Left, []mergeBotStagingLeftV2{{Number: 9, Head: "head-nine", Reason: "conflict", Test: "file.go"}}) {
 		t.Fatalf("cancel/departure states lost: cancels=%+v left=%+v", row.Cancels, row.Left)
+	}
+}
+
+func TestMergeBotStagingRouteWithholdsTheTestOfADepartureThatChangedItsIssue(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "PUB")
+	seedRelationshipHead(t, db, "acme/widgets", 7, "head-seven", "PUB-7")
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	id := stagingDayRow(t, db, "acme/widgets", day, []mergebot.Member{{Number: 7, Head: "head-seven",
+		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PUB-7", Project: "PUB", BoardRank: "a0"}}})
+	seedExec(t, db, "departure of another issue", `insert into merge_bot_staging_left values
+		('acme/widgets',$1,7,'head-seven','PUB-8','own_failure',41,'//moved:test')`, id)
+	seedExec(t, db, "its comment", `insert into merge_bot_tells (repo,staging,number,head,comment_id) values ('acme/widgets',$1,7,'head-seven','comment-seven')`, id)
+	staging := botDayJSON(t, handler, "staging", "alice", "repo=acme/widgets&day=2026-12-07")["stagings"].([]any)[0].(map[string]any)
+	left := staging["left"].([]any)
+	if len(left) != 1 {
+		t.Fatalf("the staging lists the departures %+v, want the one of #7", left)
+	}
+	if row := left[0].(map[string]any); row["number"] != float64(7) || row["reason"] != "own_failure" || row["told"] != true || row["test"] != "" || row["comment"] != "" {
+		t.Errorf("a departure whose issue is no member's = %+v, want it told with no test and no comment", row)
 	}
 }
 

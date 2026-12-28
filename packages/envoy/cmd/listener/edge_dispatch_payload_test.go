@@ -16,6 +16,7 @@ import (
 const (
 	payloadSession  = "ses_v"
 	payloadPrivRole = "legion-priv-priv-1-tester"
+	systemActorJSON = `{"kind":"system","id":"dispatch"}`
 	messageID       = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
 	parentID        = "8f14e45f-ceea-467a-9c1e-1b4d9a3f1c2b"
 	broadcastID     = "2d1f0c0e-5b8a-4c1e-9e4b-3f2a1b0c9d8e"

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -21,7 +22,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -39,14 +39,13 @@ import (
 )
 
 type hubRig struct {
-	handler     http.Handler
-	database    *store.Store
-	deps        Deps
-	hub         *deliveryHub
-	relay       *eventStreamRelay
-	hubStore    *store.Store
-	hubRequests *store.Store
-	clock       *fakeHubClock
+	handler  http.Handler
+	database *store.Store
+	deps     Deps
+	hub      *deliveryHub
+	relay    *eventStreamRelay
+	hubStore *store.Store
+	clock    *fakeHubClock
 
 	mu    sync.Mutex
 	notes []deliveryHubNote
@@ -169,18 +168,20 @@ func (c *fakeHubClock) AwaitArmedAt(t *testing.T, what string, at time.Time) []t
 
 func hubOn(t *testing.T, handler http.Handler, database *store.Store, deps Deps, clock *fakeHubClock, configure func(*deliveryHub)) *hubRig {
 	t.Helper()
-	return hubOnStore(t, handler, database, deps, deps.Store, clock, configure)
+	rig := hubOnStore(t, handler, database, deps, storetest.Request(t, deps.Store), clock, configure)
+	rig.hubStore = deps.Store
+	return rig
 }
 
 func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps Deps, hubStore *store.Store, clock *fakeHubClock, configure func(*deliveryHub)) *hubRig {
 	t.Helper()
-	rig := &hubRig{handler: handler, database: database, deps: deps, hubStore: hubStore, hubRequests: storetest.Request(t, hubStore), clock: clock}
+	rig := &hubRig{handler: handler, database: database, deps: deps, hubStore: hubStore, clock: clock}
 	lifetime, cancel := context.WithCancel(store.WithSystemWork(context.Background()))
 	served := directServer(deps)
 	rig.relay = newEventStreamRelay(served, lifetime)
 	served.eventRelay = rig.relay
 	hubDeps := deps
-	hubDeps.Store = rig.hubRequests
+	hubDeps.Store = hubStore
 	hubServed := directServer(hubDeps)
 	hubServed.eventRelay = rig.relay
 	rig.hub = newDeliveryHub(hubServed, lifetime, clock)
@@ -209,7 +210,7 @@ func (r *hubRig) observeHub() {
 	}
 }
 
-func (r *hubRig) hubAcquires() int64 { return acquires(r.hubStore) + acquires(r.hubRequests) }
+func (r *hubRig) hubAcquires() int64 { return r.hubStore.Pool.Stat().AcquireCount() }
 
 func (r *hubRig) changeCursor() int64 {
 	r.hub.mu.Lock()
@@ -219,12 +220,6 @@ func (r *hubRig) changeCursor() int64 {
 
 func (r *hubRig) settle(t *testing.T) {
 	t.Helper()
-	r.hub.mu.Lock()
-	stopped := r.hub.generation == nil
-	r.hub.mu.Unlock()
-	if stopped {
-		return
-	}
 	head, err := delivery.ChangesHead(t.Context(), r.database.Pool)
 	if err != nil {
 		t.Fatalf("read the newest delivery change: %v", err)
@@ -502,6 +497,22 @@ func (c *fakeLiveConn) next(t *testing.T, what string) any {
 	return testwait.Receive(t, what, c.frames).frame
 }
 
+// firstAnswer gives a view's first answer Eventually's minute, where testwait.Receive would wait to the end of the test
+// binary. The hub reads a refused view again for ever, and on a clock that stands still it does not even do that.
+func firstAnswer[T any](t *testing.T, what string, answers <-chan T) T {
+	t.Helper()
+	var answer T
+	testwait.Eventually(t, what, func() bool {
+		select {
+		case answer = <-answers:
+			return true
+		default:
+			return false
+		}
+	})
+	return answer
+}
+
 func (c *fakeLiveConn) eventNext(t *testing.T, database *store.Store, what string) any {
 	t.Helper()
 	return horizontest.WaitInProcess(t, what, c.frames, database).frame
@@ -519,7 +530,7 @@ func (c *fakeLiveConn) empty(t *testing.T, after string) {
 
 func (c *fakeLiveConn) snapshot(t *testing.T, sub string) DeliveryLiveSnapshot {
 	t.Helper()
-	frame := c.next(t, "the snapshot of "+sub)
+	frame := firstAnswer(t, "the snapshot of "+sub, c.frames).frame
 	snapshot, ok := frame.(DeliveryLiveSnapshot)
 	if !ok || snapshot.Sub != sub {
 		raw, _ := json.Marshal(frame)
@@ -558,7 +569,7 @@ func (c *fakeLiveConn) eventDelta(t *testing.T, database *store.Store, sub strin
 
 func (c *fakeLiveConn) refusal(t *testing.T, sub, code string) LiveError {
 	t.Helper()
-	frame := c.next(t, code+" for "+sub)
+	frame := firstAnswer(t, code+" for "+sub, c.frames).frame
 	refusal, ok := frame.(LiveError)
 	if !ok || refusal.Sub != sub || refusal.Code != code {
 		raw, _ := json.Marshal(frame)
@@ -574,7 +585,7 @@ func (c *fakeLiveConn) firstSnapshots(t *testing.T, subs ...string) map[string]D
 	// together go out in any order.
 	verdicts := false
 	for len(snapshots) < len(subs) {
-		frame := c.next(t, "each view's snapshot")
+		frame := firstAnswer(t, fmt.Sprintf("the snapshots of %v (answered so far: %v)", subs, slices.Sorted(maps.Keys(snapshots))), c.frames).frame
 		snapshot, ok := frame.(DeliveryLiveSnapshot)
 		if _, twice := snapshots[snapshot.Sub]; !ok || twice || !slices.Contains(subs, snapshot.Sub) {
 			raw, _ := json.Marshal(frame)
@@ -612,25 +623,14 @@ func livePipelineView(at *time.Time) DeliveryLiveView {
 	return DeliveryLiveView{Kind: deliveryLivePipeline, At: &s}
 }
 
-func subscribeFrame(t *testing.T, hub *deliveryHub, sub string, view DeliveryLiveView) deliverySubscription {
-	t.Helper()
-	epoch := hub.server.socketAccess.Epoch()
-	frame := deliverySubscription{Sub: sub, View: view, Caller: deliveryReader(t, hub.server.deps.System), readerEpoch: epoch}
-	if view.Kind == legionBoardView {
-		frame.Visible = frame.Caller.Viewer.Sees
+// subscribeFrame subscribes as alice, whom each GET route these tests compare a view with answers too. The hub reads
+// each view as its subscriber, so a caller with no credential, such as model.ServerReader, is never answered.
+func subscribeFrame(sub string, view DeliveryLiveView) deliverySubscription {
+	frame := deliverySubscription{Sub: sub, View: view, Caller: model.BrowserActor("alice")}
+	if view.Kind == legionBoardView && view.Project != nil {
+		frame.Visible = []string{*view.Project}
 	}
 	return frame
-}
-
-func deliveryReader(t *testing.T, database *store.Store) model.Actor {
-	t.Helper()
-	reader := model.BrowserActor("alice")
-	viewer, err := access.Resolve(t.Context(), database.Pool, reader)
-	if err != nil {
-		t.Fatalf("resolve the delivery reader: %v", err)
-	}
-	reader.Viewer = &viewer
-	return reader
 }
 
 func seedHubSettings(t *testing.T, database *store.Store) {
@@ -810,7 +810,7 @@ func TestAProductionJobFlipsTheWaitingPullRequestsItShips(t *testing.T) {
 		t.Fatalf("upsert the running production job: %v", err)
 	}
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "p", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, "")))
 	snapshot := conn.snapshot(t, "p")
 	rig.settlePastQuiet(t)
 
@@ -838,9 +838,9 @@ func TestAPRChecksRunMarksOnlyPipelineViews(t *testing.T) {
 	rig := newStillHubRig(t, nil)
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "m", presetView(deliveryLiveMeasures, 7, "")))
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "p", livePipelineView(nil)))
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("m", presetView(deliveryLiveMeasures, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("p", livePipelineView(nil)))
 	conn.firstSnapshots(t, "t", "m", "p")
 
 	rig.settlePastQuiet(t)
@@ -875,9 +875,14 @@ func TestASessionGroupEditReachesEveryView(t *testing.T) {
 	pr.Sessions = []string{"s-1"}
 	upsertPR(t, rig.database, pr)
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "m", presetView(deliveryLiveMeasures, 7, "")))
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "p", livePipelineView(nil)))
+	reader := deliveryReader(t, rig.hub.server)
+	for sub, view := range map[string]DeliveryLiveView{
+		"t": presetView(deliveryLiveTimeline, 7, ""), "m": presetView(deliveryLiveMeasures, 7, ""), "p": livePipelineView(nil),
+	} {
+		frame := subscribeFrame(sub, view)
+		frame.Caller = reader
+		rig.hub.Subscribe(conn, frame)
+	}
 	conn.firstSnapshots(t, "t", "m", "p")
 	rig.settlePastQuiet(t)
 
@@ -908,8 +913,8 @@ func TestAResetChangeLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 		t.Fatalf("changes before the reset reach seq %d, want at least 40", seq)
 	}
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "m", measuresRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")))
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("m", measuresRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")))
 	timeline := conn.firstSnapshots(t, "t", "m")["t"].Body
 	rig.settlePastQuiet(t)
 
@@ -975,7 +980,7 @@ func TestResumeWithRevsGetsOnlyWhatChanged(t *testing.T) {
 	first := hubOn(t, handler, database, deps, clock, nil)
 	conn := newFakeLiveConn()
 	view := timelineRange(now.Add(-7*24*time.Hour), now, "")
-	first.hub.Subscribe(conn, subscribeFrame(t, first.hub, "t", view))
+	first.hub.Subscribe(conn, subscribeFrame("t", view))
 	snapshot := conn.snapshot(t, "t")
 	first.stop()
 	changed := hubPR(2, now.Add(-20*time.Hour))
@@ -985,7 +990,7 @@ func TestResumeWithRevsGetsOnlyWhatChanged(t *testing.T) {
 
 	second := hubOn(t, handler, database, deps, clock, nil)
 	resumed := newFakeLiveConn()
-	frame := subscribeFrame(t, second.hub, "t", view)
+	frame := subscribeFrame("t", view)
 	frame.Resume = &DeliveryLiveResume{Seq: snapshot.Seq, Revs: snapshot.Revs}
 	second.hub.Subscribe(resumed, frame)
 	delta := resumed.delta(t, "t")
@@ -1029,7 +1034,7 @@ func TestResumeFromBeforeTheKeptDayGetsASnapshot(t *testing.T) {
 		t.Fatalf("prune the change log: %v", err)
 	}
 	conn := newFakeLiveConn()
-	frame := subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, ""))
+	frame := subscribeFrame("t", presetView(deliveryLiveTimeline, 7, ""))
 	frame.Resume = &DeliveryLiveResume{Seq: "1", Revs: DeliveryLiveRevs{
 		Items: map[string]map[string]string{}, Maps: map[string]map[string]string{},
 		Counts: map[string]map[string]map[string]string{}, Fields: map[string]string{},
@@ -1069,7 +1074,7 @@ func TestAHubThatReadNothingForADayCatchesUpWhatThePruneTook(t *testing.T) {
 	now := rig.clock.Now()
 	upsertPR(t, rig.database, hubPR(1, now.Add(-2*time.Hour)))
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	conn.snapshot(t, "t")
 	if rig.changeCursor() == 0 {
 		t.Fatal("the hub's cursor rests on no change")
@@ -1121,7 +1126,7 @@ func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 	})
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	snapshot := conn.snapshot(t, "t")
 	rig.waitFor(t, 0, "the listener's first connection", func(note deliveryHubNote) bool { return note.what == "connected" })
 	rig.settlePastQuiet(t)
@@ -1241,8 +1246,8 @@ func TestAnIssueTitleChangeReachesPagesThatNameTheIssue(t *testing.T) {
 	upsertPR(t, rig.database, prNaming(1, now.Add(-3*time.Hour), named))
 	upsertPR(t, rig.database, prNaming(2, time.Date(2024, 6, 3, 12, 0, 0, 0, time.UTC), other))
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "names", presetView(deliveryLiveTimeline, 7, "")))
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "other", timelineRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")))
+	rig.hub.Subscribe(conn, subscribeFrame("names", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("other", timelineRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")))
 	held := conn.firstSnapshots(t, "names", "other")["names"].Body
 
 	rig.settlePastQuiet(t)
@@ -1271,7 +1276,7 @@ func TestAParentsComponentChangeReachesPagesHoldingItsChildren(t *testing.T) {
 	child := createHubIssue(t, rig.handler, map[string]any{"title": "A child", "parent": parent})
 	upsertPR(t, rig.database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), child))
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	snapshot := conn.snapshot(t, "t")
 	rig.settlePastQuiet(t)
 
@@ -1315,12 +1320,12 @@ func TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead(t *testing.T) {
 	key := createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
 	upsertPR(t, rig.database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), key))
 	warm := newFakeLiveConn()
-	rig.hub.Subscribe(warm, subscribeFrame(t, rig.hub, "m", presetView(deliveryLiveMeasures, 28, "")))
+	rig.hub.Subscribe(warm, subscribeFrame("m", presetView(deliveryLiveMeasures, 28, "")))
 	warm.snapshot(t, "m")
 	rig.settlePastQuiet(t)
 
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	testwait.Receive(t, "the timeline view's first recompute, held between its read and its answer", reading)
 
 	start := rig.mark()
@@ -1377,12 +1382,12 @@ func TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing(
 	key := createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
 	upsertPR(t, rig.database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), key))
 	warm := newFakeLiveConn()
-	rig.hub.Subscribe(warm, subscribeFrame(t, rig.hub, "m", presetView(deliveryLiveMeasures, 28, "")))
+	rig.hub.Subscribe(warm, subscribeFrame("m", presetView(deliveryLiveMeasures, 28, "")))
 	warm.snapshot(t, "m")
 	rig.settlePastQuiet(t)
 
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	testwait.Receive(t, "the timeline view's first recompute, held between its read and its answer", reading)
 
 	start := rig.mark()
@@ -1521,39 +1526,25 @@ func TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView(t *testing.T) {
 	}
 }
 
-func TestAnArchitectureSyncReachesOnlyViewsShowingArchitecture(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestAnArchitectureSyncReachesEveryView(t *testing.T) {
 	t.Parallel()
 	rig := newStillHubRig(t, nil)
 	seedHubSettings(t, rig.database)
-	issue := createHubIssue(t, rig.handler, map[string]any{"title": "Anything"})
-	nameLegionDaemon(t, rig.handler, "HUB", "http://legion-hub.example:13370")
-	seedLegionObservation(t, rig.database, "HUB", issue, legion.FieldPhase, `"implementing"`, rig.clock.Now().Add(-time.Hour))
-	seedLegionRead(t, rig.database, "HUB", rig.clock.Now().Add(-time.Minute), "")
+	createHubIssue(t, rig.handler, map[string]any{"title": "Anything"})
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "mc", measuresRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "component=api")))
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "m", measuresRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")))
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "p", livePipelineView(nil)))
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "l", legionView("HUB")))
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "li", legionIssueSubscription(issue)))
-	conn.firstSnapshots(t, "t", "mc", "m", "p", "l", "li")
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("m", measuresRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")))
+	rig.hub.Subscribe(conn, subscribeFrame("p", livePipelineView(nil)))
+	conn.firstSnapshots(t, "t", "m", "p")
 	rig.settlePastQuiet(t)
 	start := rig.mark()
-	synced := appendHubEvent(t, rig, projectOwner("HUB").event("architecture.synced", model.Actor{Kind: "system", ID: "architecture-importer"}, map[string]any{"commit": "c2"}))
-	rig.waitForEventCursor(t, synced.ID, "architecture.synced event")
+	appendHubEvent(t, rig, projectOwner("HUB").event("architecture.synced", model.Actor{Kind: "system", ID: "architecture-importer"}, map[string]any{"commit": "c2"}))
 	rig.passQuiet(t)
-	for _, prefix := range []string{deliveryLiveTimeline + "|", deliveryLiveMeasures + "|2024-06-01T00:00:00Z,2024-06-08T00:00:00Z|component=api"} {
-		rig.waitFor(t, start, "architecture view "+prefix+" recompute", func(note deliveryHubNote) bool {
-			return note.what == "recompute begin" && strings.HasPrefix(note.view, prefix)
+	for _, kind := range []string{deliveryLiveTimeline, deliveryLiveMeasures, deliveryLivePipeline} {
+		rig.waitFor(t, start, "the "+kind+" view's recompute", func(note deliveryHubNote) bool {
+			return note.what == "recompute begin" && strings.HasPrefix(note.view, kind)
 		})
-	}
-	rig.settlePastQuiet(t)
-	for _, prefix := range []string{deliveryLiveMeasures + "|2024-06-01T00:00:00Z,2024-06-08T00:00:00Z|", deliveryLivePipeline + "|", legionBoardView + "|", legionIssueView + "|"} {
-		if n := rig.count(start, func(note deliveryHubNote) bool {
-			return note.what == "recompute begin" && strings.HasPrefix(note.view, prefix) && !strings.Contains(note.view, "component=api")
-		}); n != 0 {
-			t.Errorf("architecture.synced recomputed non-architecture view %s %d times, want 0", prefix, n)
-		}
 	}
 }
 
@@ -1598,7 +1589,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	appendHubEvents(t, rig, 299, projectOwner("HUB").event("user_state.updated", model.Actor{Kind: "user", ID: "alice"}, map[string]any{}))
 	upsertPR(t, rig.database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), key))
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	held := conn.snapshot(t, "t").Body
 	rig.settlePastQuiet(t)
 
@@ -1652,7 +1643,7 @@ func TestEventsNoViewReadsRecomputeNothing(t *testing.T) {
 	seedHubSettings(t, rig.database)
 	createHubIssue(t, rig.handler, map[string]any{"title": "Anything"})
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	conn.snapshot(t, "t")
 
 	rig.settlePastQuiet(t)
@@ -1707,10 +1698,10 @@ func TestAClosedFeedReloadsTheOpenP0sAndRecomputesEveryView(t *testing.T) {
 	conn := newFakeLiveConn()
 	held := map[string]json.RawMessage{}
 	kinds := map[string]string{"t": deliveryLiveTimeline, "m": deliveryLiveMeasures}
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "m", presetView(deliveryLiveMeasures, 28, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("m", presetView(deliveryLiveMeasures, 28, "")))
 	for range 2 {
-		snapshot, ok := conn.next(t, "each view's snapshot").(DeliveryLiveSnapshot)
+		snapshot, ok := firstAnswer(t, "each view's snapshot", conn.frames).frame.(DeliveryLiveSnapshot)
 		if !ok {
 			t.Fatal("want a snapshot for each view")
 		}
@@ -1776,7 +1767,7 @@ func TestAHubActsOnAnEventOnlyOnceEveryLowerIDIsFinal(t *testing.T) {
 	first := createHubIssue(t, rig.handler, map[string]any{"title": "First"})
 	second := createHubIssue(t, rig.handler, map[string]any{"title": "Second"})
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	conn.snapshot(t, "t")
 	rig.settle(t)
 	start := rig.mark()
@@ -1847,7 +1838,7 @@ func TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon(t *
 
 	release := holdEventWrite(t, rig.database)
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	rig.hub.mu.Lock()
 	ready := rig.hub.generation.ready
 	rig.hub.mu.Unlock()
@@ -1892,7 +1883,7 @@ func TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock(t *testing.T) {
 	})
 	holdEventWrite(t, database)
 	refused.refusing.Store(true)
-	rig.hub.Subscribe(newFakeLiveConn(), subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(newFakeLiveConn(), subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	rig.hub.mu.Lock()
 	ready := rig.hub.generation.ready
 	rig.hub.mu.Unlock()
@@ -1910,6 +1901,212 @@ func TestAHubWhoseCursorReadFailsReadsAgainOnThePollClock(t *testing.T) {
 	}
 	polls.Set(armed[0])
 	testwait.Receive(t, "the generation's ready, once the fake reached the cursor read's retry", ready)
+}
+
+// TestAPageIsToldOnceThatItsViewCannotBeReadAndAnsweredOnceItCan: a page that waits for its first answer is sent INTERNAL
+// at the first read that fails and nothing at the second, stays subscribed, and gets its snapshot from the first read
+// that works. The hub's own reads, or in one case its reads of what a caller sees, go through a pool that refuses
+// every connection while the test says (refusedAcquires). Control: take any call of tellUnreadLocked out and the page of
+// its case is sent nothing; let tellUnreadLocked pass over a page that was refused and the last case is sent nothing.
+func TestAPageIsToldOnceThatItsViewCannotBeReadAndAnsweredOnceItCan(t *testing.T) {
+	t.Parallel()
+	open := func(t *testing.T, refuse func(served *server, refused *store.Store)) (*hubRig, *refusedAcquires, *clocktest.Fake) {
+		t.Helper()
+		handler, database, deps := newTestServer(t, testServerOptions{})
+		seedHubSettings(t, database)
+		refused, polls := newRefusedAcquires(t, database), clocktest.New(time.Now())
+		rig := hubOnStore(t, handler, database, deps, deps.Store, newStillHubClock(), func(hub *deliveryHub) {
+			hub.server.deps.PollClock = polls
+			refuse(hub.server, refused.store)
+		})
+		return rig, refused, polls
+	}
+	ownReads := func(served *server, refused *store.Store) { served.deps.Store = refused }
+	accessReads := func(served *server, refused *store.Store) { served.deps.System = refused }
+	subscribe := func(rig *hubRig, sub string, days int) *fakeLiveConn {
+		conn, frame := newFakeLiveConn(), subscribeFrame(sub, presetView(deliveryLiveTimeline, days, ""))
+		frame.readerEpoch = rig.hub.server.socketAccess.Epoch()
+		rig.hub.Subscribe(conn, frame)
+		return conn
+	}
+	t.Run("where the change log stands", func(t *testing.T) {
+		t.Parallel()
+		rig, refused, polls := open(t, ownReads)
+		// The feed's seed worker then waits for the event horizon, so the intake alone arms the poll clock.
+		holdEventWrite(t, rig.database)
+		refused.refusing.Store(true)
+		conn := subscribe(rig, "p", 7)
+		conn.refusal(t, "p", "INTERNAL")
+		polls.Set(polls.AwaitArmed(t, "the intake's first retry", 1)[0])
+		second := polls.AwaitArmed(t, "the intake's second retry", 1)[0]
+		conn.empty(t, "a second failed read of where the change log stands")
+		refused.refusing.Store(false)
+		polls.Set(second)
+		conn.snapshot(t, "p")
+	})
+	t.Run("the view itself", func(t *testing.T) {
+		t.Parallel()
+		rig, refused, _ := open(t, ownReads)
+		subscribe(rig, "warm", 7).snapshot(t, "warm")
+		rig.settlePastQuiet(t)
+		refused.refusing.Store(true)
+		conn := subscribe(rig, "p", 14)
+		conn.refusal(t, "p", "INTERNAL")
+		retry := rig.clock.Now().Add(deliveryLiveRetry)
+		rig.clock.AwaitArmedAt(t, "the view's first retry", retry)
+		rig.clock.Set(retry)
+		rig.clock.AwaitArmedAt(t, "the view's second retry", retry.Add(deliveryLiveRetry))
+		conn.empty(t, "a second failed read of the view")
+		refused.refusing.Store(false)
+		rig.clock.Set(retry.Add(deliveryLiveRetry))
+		conn.snapshot(t, "p")
+	})
+	t.Run("what its reader sees", func(t *testing.T) {
+		t.Parallel()
+		rig, refused, _ := open(t, accessReads)
+		refused.refusing.Store(true)
+		conn, frame := newFakeLiveConn(), subscribeFrame("p", presetView(deliveryLiveTimeline, 7, ""))
+		// A view with no present reader is not read, so the read of what this one sees is the only one that fails.
+		ended := make(chan struct{})
+		close(ended)
+		frame.readerEpoch = ended
+		rig.hub.Subscribe(conn, frame)
+		conn.refusal(t, "p", "INTERNAL")
+		retry := rig.clock.Now().Add(deliveryLiveRetry)
+		rig.clock.AwaitArmedAt(t, "the first retry of the reader's access", retry)
+		rig.clock.Set(retry)
+		rig.clock.AwaitArmedAt(t, "the second retry of the reader's access", retry.Add(deliveryLiveRetry))
+		conn.empty(t, "a second failed read of what the reader sees")
+		refused.refusing.Store(false)
+		rig.clock.Set(retry.Add(deliveryLiveRetry))
+		conn.snapshot(t, "p")
+	})
+	t.Run("the view after a refusal", func(t *testing.T) {
+		t.Parallel()
+		rig, refused, _ := open(t, ownReads)
+		seedLegionProjects(t, rig.handler, "SEEN")
+		conn, frame := newFakeLiveConn(), subscribeFrame("b", legionView("SEEN"))
+		frame.readerEpoch = rig.hub.server.socketAccess.Epoch()
+		rig.hub.Subscribe(conn, frame)
+		conn.refusal(t, "b", "LEGION_NOT_CONFIGURED")
+		rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
+		settleLegionHub(t, rig)
+		refused.refusing.Store(true)
+		from := rig.mark()
+		nameLegionDaemon(t, rig.handler, "SEEN", "http://legion-seen.internal:13370")
+		rig.waitFor(t, from, "the notice that SEEN names its daemon", notified(legion.StateChannel, "SEEN"))
+		rig.clock.Advance(viewQuiet)
+		conn.refusal(t, "b", "INTERNAL")
+		retry := rig.clock.Now().Add(deliveryLiveRetry)
+		rig.clock.AwaitArmedAt(t, "the view's first retry", retry)
+		refused.refusing.Store(false)
+		rig.clock.Set(retry)
+		conn.snapshot(t, "b")
+	})
+}
+
+// TestAViewThatCannotBeReadHoldsUpNoOther: the request role has lost its right to read a table that a Legion view alone
+// reads. While that view waits out its retry, a second view gets its first answer, and the first is not read again before
+// the retry is due. Control: leave notBefore unset in recompute's error case and no retry is armed for its pause.
+func TestAViewThatCannotBeReadHoldsUpNoOther(t *testing.T) {
+	t.Parallel()
+	rig := newStillHubRig(t, nil)
+	seedHubSettings(t, rig.database)
+	seedLegionProjects(t, rig.handler, "INFRA")
+	nameLegionDaemon(t, rig.handler, "INFRA", "http://legion-infra.example:13370")
+	view := legionIssueSubscription(seedLegionIssue(t, rig.database, "INFRA", 1, "The issue the page shows", "a", nil, ""))
+	spec, refusal := parseDeliveryLiveView(view)
+	if refusal != nil {
+		t.Fatalf("the legion_issue view: refusal = %+v, want none", refusal)
+	}
+	legionExec(t, rig.database, `revoke select on legion_reads from dispatch_app`)
+
+	unread, other := newFakeLiveConn(), newFakeLiveConn()
+	rig.hub.Subscribe(unread, subscribeFrame("i", view))
+	unread.refusal(t, "i", "INTERNAL")
+	retry := rig.clock.Now().Add(deliveryLiveRetry)
+	rig.clock.AwaitArmedAt(t, "the retry of the view that cannot be read", retry)
+	rig.hub.Subscribe(other, subscribeFrame("p", livePipelineView(nil)))
+	other.snapshot(t, "p")
+	if n := rig.count(0, func(note deliveryHubNote) bool { return note.what == "recompute begin" && note.view == spec.key }); n != 1 {
+		t.Fatalf("the view that cannot be read was read %d times before its retry was due, want once", n)
+	}
+	unread.empty(t, "the other view's first answer")
+
+	legionExec(t, rig.database, `grant select on legion_reads to dispatch_app`)
+	rig.clock.Set(retry)
+	unread.snapshot(t, "i")
+}
+
+// TestALiveViewRefusesAHiddenItemAsItRefusesAGoneOne: VAULT turns private while bob's pages show its board and its issue.
+// The frame that ends each page, the one that answers a new page of the hidden item and the one of an item that never
+// was are the same bytes. They stay the same while the server has lost a right that the issue's view needs: alice, who
+// sees VAULT, is then told only that the view could not be read. Control: read legion_reads before the issue in
+// readLegionIssue and bob's frame for the lost right changes.
+func TestALiveViewRefusesAHiddenItemAsItRefusesAGoneOne(t *testing.T) {
+	t.Parallel()
+	rig := newStillHubRig(t, nil)
+	seedLegionProjects(t, rig.handler, "VAULT")
+	nameLegionDaemon(t, rig.handler, "VAULT", "http://legion-vault.example:13370")
+	hidden := legionIssueSubscription(seedLegionIssue(t, rig.database, "VAULT", 1, "The hidden issue", "a", nil, ""))
+	gone := legionIssueSubscription("VAULT-404")
+	const bob = "bob@example.com"
+	seedMember(t, rig.database, rig.deps, bob, "full", "")
+	subscribe := func(login string, view DeliveryLiveView) *fakeLiveConn {
+		t.Helper()
+		caller := model.BrowserActor(login)
+		viewer, err := rig.hub.server.viewerOf(t.Context(), caller)
+		if err != nil {
+			t.Fatalf("read the projects %s sees: %v", login, err)
+		}
+		caller.Viewer = &viewer
+		conn := newFakeLiveConn()
+		rig.hub.Subscribe(conn, deliverySubscription{
+			Sub: "v", View: view, Visible: viewer.Sees, Caller: caller, readerEpoch: rig.hub.server.socketAccess.Epoch(),
+		})
+		return conn
+	}
+	refused := func(conn *fakeLiveConn, code string) string {
+		t.Helper()
+		frame, err := json.Marshal(conn.refusal(t, "v", code))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rig.hub.Close(conn)
+		return string(frame)
+	}
+	same := func(what, got, want string) {
+		t.Helper()
+		if got != want {
+			t.Errorf("%s is refused with %s, want the frame of an item that is gone, %s", what, got, want)
+		}
+	}
+
+	issue, board := subscribe(bob, hidden), subscribe(bob, legionView("VAULT"))
+	issue.snapshot(t, "v")
+	board.snapshot(t, "v")
+	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
+	settleLegionHub(t, rig)
+	makeProjectPrivateTo(t, rig.database, rig.deps.Events, "VAULT", "alice")
+	now := rig.clock.Now()
+	notifyChannel(t, rig.database, legion.StateChannel, "VAULT")
+	rig.clock.AwaitArmedAt(t, "the recompute of bob's pages, due a quiet after the notification", now.Add(viewQuiet))
+	rig.clock.Advance(viewQuiet)
+	lostIssue, lostBoard := refused(issue, "NOT_FOUND"), refused(board, "PROJECT_NOT_FOUND")
+
+	goneIssue, goneBoard := refused(subscribe(bob, gone), "NOT_FOUND"), refused(subscribe(bob, legionView("NOPE")), "PROJECT_NOT_FOUND")
+	same("the issue that bob's page showed", lostIssue, goneIssue)
+	same("the board that bob's page showed", lostBoard, goneBoard)
+	same("a new page of the hidden issue", refused(subscribe(bob, hidden), "NOT_FOUND"), goneIssue)
+	same("a new page of the hidden board", refused(subscribe(bob, legionView("VAULT")), "PROJECT_NOT_FOUND"), goneBoard)
+
+	legionExec(t, rig.database, `revoke select on legion_reads from dispatch_app`)
+	same("the hidden issue, with a right lost,", refused(subscribe(bob, hidden), "NOT_FOUND"), goneIssue)
+	same("the gone issue, with a right lost,", refused(subscribe(bob, gone), "NOT_FOUND"), goneIssue)
+	const unread = "this live view could not be read; it is read again until it can be"
+	if told := subscribe("alice", hidden).refusal(t, "v", "INTERNAL"); told.Message != unread {
+		t.Errorf("alice is told %q of the view that lost a right, want the fixed text %q", told.Message, unread)
+	}
 }
 
 // TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock: the feed's seed worker, whose
@@ -1934,7 +2131,7 @@ func TestAHubSeedWorkerWhoseFirstTryFailsTriesAgainOnThePollClock(t *testing.T) 
 	feedReady := func(note deliveryHubNote) bool { return note.what == "feed ready" }
 	since := rig.mark()
 	refused.refusing.Store(true)
-	rig.hub.Subscribe(newFakeLiveConn(), subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(newFakeLiveConn(), subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 
 	start := polls.Now()
 	armed := polls.AwaitArmed(t, "the seed worker's retry of the relay subscribe its relay's pool refused", 1)
@@ -2053,12 +2250,12 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 		t.Helper()
 		dialed := len(allDials())
 		requireIdle(when + ", before the commits")
-		before := rig.hubAcquires()
+		before := acquires(deps.Store)
 		patchHubIssue(t, handler, key, map[string]any{"title": "Retitled " + when})
 		merges++
 		upsertPR(t, database, hubPR(merges, rig.clock.Now().Add(-2*time.Hour)))
 		requireIdle(when + ", after the commits")
-		if got := rig.hubAcquires(); got != before {
+		if got := acquires(deps.Store); got != before {
 			t.Fatalf("the hub and its relay took %d connections %s, want none", got-before, when)
 		}
 		if got := len(allDials()); got != dialed {
@@ -2072,7 +2269,7 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	idle("before any page subscribed")
 
 	first := newFakeLiveConn()
-	rig.hub.Subscribe(first, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(first, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	first.snapshot(t, "t")
 	waitListening(t, database, "the hub's listener holding a LISTEN", &hubDials)
 	horizontest.PollInProcess(t, "the relay's generation, started for the hub's feed", database, func() bool {
@@ -2091,7 +2288,7 @@ func TestAHubWithNoViewReadsNothingAndHoldsNoListener(t *testing.T) {
 	idle("after the last view's drop")
 
 	second := newFakeLiveConn()
-	rig.hub.Subscribe(second, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(second, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	held := second.snapshot(t, "t").Body
 	merges++
 	upsertPR(t, database, prNaming(merges, rig.clock.Now().Add(-time.Hour), key))
@@ -2172,7 +2369,7 @@ func TestAGenerationEndingDuringTheFeedHandOverLeavesTheRelayNoSubscriber(t *tes
 		round = r
 		mu.Unlock()
 		conn := newFakeLiveConn()
-		rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+		rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 		horizontest.WaitInProcess(t, fmt.Sprintf("round %d: seedEvents' hand-over of the relay's feed", i), r.readied, rig.database)
 		rig.hub.Close(conn)
 		close(r.release)
@@ -2216,7 +2413,7 @@ func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	testwait.Returns(t, "the hub's wait, with no generation running", rig.hub.wait)
 
 	conn := newFakeLiveConn()
-	subscriber, subscribed := subscribeOnItsOwn(t, rig.hub, conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	subscriber, subscribed := subscribeOnItsOwn(t, rig.hub, conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	if subscribed {
 		t.Fatal("the hub took a subscribe after its wait began; want it refused")
 	}
@@ -2246,7 +2443,7 @@ func TestTheHubsCloseWaitsForAnAdmittedSeedWorker(t *testing.T) {
 	rig := newStillHubRig(t, nil)
 	letRelayGo := holdRelay(t, rig.relay)
 	conn := newFakeLiveConn()
-	starter, subscribed := subscribeOnItsOwn(t, rig.hub, conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	starter, subscribed := subscribeOnItsOwn(t, rig.hub, conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	if !subscribed {
 		t.Fatal("the hub refused the view")
 	}
@@ -2281,7 +2478,7 @@ func TestAReseedAfterTheHubsCloseBeganStartsNoSeedWorker(t *testing.T) {
 		}
 	})
 	conn := newFakeLiveConn()
-	if !rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, ""))) {
+	if !rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, ""))) {
 		t.Fatal("the hub refused the view")
 	}
 	rig.waitConnected(t)
@@ -2313,7 +2510,7 @@ func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
 	key := createHubIssue(t, rig.handler, map[string]any{"title": "Ship widgets"})
 	upsertPR(t, rig.database, prNaming(1, rig.clock.Now().Add(-3*time.Hour), key))
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "t", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("t", presetView(deliveryLiveTimeline, 7, "")))
 	snapshot := conn.snapshot(t, "t")
 	rig.settlePastQuiet(t)
 
@@ -2371,7 +2568,7 @@ func TestAPresetViewSendsItsOldestPullRequestLeavingWithoutAReadingTheDatabase(t
 	upsertPR(t, rig.database, hubPR(1, now.Add(-28*24*time.Hour+2*time.Second)))
 	upsertPR(t, rig.database, hubPR(2, now.Add(-time.Hour)))
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "p", presetView(deliveryLiveTimeline, 28, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 28, "")))
 	snapshot := conn.snapshot(t, "p")
 	rig.waitConnected(t)
 	rig.settle(t)
@@ -2413,7 +2610,7 @@ func TestAPipelineViewMovesItsDaysAtMidnightWithoutReadingTheDatabase(t *testing
 	rig := newMeasuredHubRig(t, clock)
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "p", livePipelineView(nil)))
+	rig.hub.Subscribe(conn, subscribeFrame("p", livePipelineView(nil)))
 	conn.snapshot(t, "p")
 	rig.waitConnected(t)
 	rig.settlePastQuiet(t)
@@ -2475,7 +2672,7 @@ func TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer(t *testi
 	rig := newClockedHubRig(t, clock)
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "p", livePipelineView(nil)))
+	rig.hub.Subscribe(conn, subscribeFrame("p", livePipelineView(nil)))
 	conn.snapshot(t, "p")
 	rig.settlePastQuiet(t)
 	rig.waitFor(t, 0, "the listener's connection", listenerConnected)
@@ -2533,7 +2730,7 @@ func TestFreshnessIsSentOnlyWhenItsVerdictChanges(t *testing.T) {
 	rig := newClockedHubRig(t, clock)
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "m", measuresRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")))
+	rig.hub.Subscribe(conn, subscribeFrame("m", measuresRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")))
 	conn.snapshot(t, "m")
 	rig.waitConnected(t)
 	pool := rig.database.Pool
@@ -2587,7 +2784,7 @@ func TestAnUnfetchablePullRequestSendsAFreshnessFrame(t *testing.T) {
 	seedHubSettings(t, rig.database)
 	upsertPR(t, rig.database, hubPR(1, rig.clock.Now().Add(-3*time.Hour)))
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "p", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, "")))
 	snapshot := conn.snapshot(t, "p")
 	rig.waitConnected(t)
 	rig.settlePastQuiet(t)
@@ -2622,7 +2819,7 @@ func TestASubscriptionAfterAVerdictChangeIsSentThatVerdict(t *testing.T) {
 	measures := measuresRange(time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC), "")
 	at := time.Date(2024, 6, 4, 12, 0, 0, 0, time.UTC)
 	page := newFakeLiveConn()
-	rig.hub.Subscribe(page, subscribeFrame(t, rig.hub, "m", measures))
+	rig.hub.Subscribe(page, subscribeFrame("m", measures))
 	held := page.snapshot(t, "m")
 	rig.requireNothingSentPastQuiet(t, page, "the first snapshot, whose verdict is set silently")
 	rig.waitConnected(t)
@@ -2641,17 +2838,17 @@ func TestASubscriptionAfterAVerdictChangeIsSentThatVerdict(t *testing.T) {
 	requireVerdict(page, "the verdict the change sent the open page")
 
 	opened := newFakeLiveConn()
-	rig.hub.Subscribe(opened, subscribeFrame(t, rig.hub, "m", measures))
+	rig.hub.Subscribe(opened, subscribeFrame("m", measures))
 	opened.snapshot(t, "m")
 	requireVerdict(opened, "the verdict after a new socket's snapshot")
 
 	resumed := newFakeLiveConn()
-	resume := subscribeFrame(t, rig.hub, "m", measures)
+	resume := subscribeFrame("m", measures)
 	resume.Resume = &DeliveryLiveResume{Seq: held.Seq, Revs: held.Revs}
 	rig.hub.Subscribe(resumed, resume)
 	requireVerdict(resumed, "the verdict for a resume with nothing to catch up")
 
-	rig.hub.Subscribe(page, subscribeFrame(t, rig.hub, "p", livePipelineView(&at)))
+	rig.hub.Subscribe(page, subscribeFrame("p", livePipelineView(&at)))
 	page.snapshot(t, "p")
 	requireVerdict(page, "the verdict after the page's next view's snapshot")
 }
@@ -2682,7 +2879,7 @@ func TestASubscriberGetsTheGETBodyAsItsSnapshot(t *testing.T) {
 		{sub: "pipeline", view: livePipelineView(&at), kind: deliveryLivePipeline, query: "at=" + at.Format(time.RFC3339Nano)},
 		{sub: "preset", view: presetView(deliveryLiveTimeline, 7, ""), kind: deliveryLiveTimeline},
 	} {
-		rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, test.sub, test.view))
+		rig.hub.Subscribe(conn, subscribeFrame(test.sub, test.view))
 		snapshot := conn.snapshot(t, test.sub)
 		if i > 0 {
 			conn.freshness(t, "the verdict after the snapshot of "+test.sub)
@@ -2701,7 +2898,7 @@ func TestAMergedPullRequestReachesTheSubscriberAsOneDelta(t *testing.T) {
 	now := rig.clock.Now()
 	upsertPR(t, rig.database, hubPR(1, now.Add(-30*time.Hour)))
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "p", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, "")))
 	snapshot := conn.snapshot(t, "p")
 	rig.settlePastQuiet(t)
 
@@ -2753,7 +2950,7 @@ func TestAReconcilePassThatFindsNothingNewSendsNothing(t *testing.T) {
 	}
 	upsertDeploy(t, rig.database, 100, now.Add(-29*time.Hour), now.Add(-28*time.Hour))
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "p", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, "")))
 	conn.snapshot(t, "p")
 	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
 	rig.settlePastQuiet(t)
@@ -2802,7 +2999,7 @@ func TestAPassRecordedBeforeTheListenersFirstListenReachesThePage(t *testing.T) 
 		t.Fatalf("record a pass past the stale threshold: %v", err)
 	}
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "m", freshnessRange()))
+	rig.hub.Subscribe(conn, subscribeFrame("m", freshnessRange()))
 	conn.snapshot(t, "m")
 
 	passed := rig.clock.Now()
@@ -2842,7 +3039,7 @@ func TestAReconcileErrorRecordedWhileTheListenerWasDownReachesThePage(t *testing
 	})
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "m", freshnessRange()))
+	rig.hub.Subscribe(conn, subscribeFrame("m", freshnessRange()))
 	conn.snapshot(t, "m")
 	rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
 	start := rig.mark()
@@ -2889,7 +3086,7 @@ func TestAReconcileErrorHeardDuringTheFirstRecomputesReadReachesThePage(t *testi
 	})
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "m", freshnessRange()))
+	rig.hub.Subscribe(conn, subscribeFrame("m", freshnessRange()))
 	testwait.Receive(t, "the first recompute's read", read)
 	rig.waitFor(t, 0, "the listener's connection", listenerConnected)
 	if err := delivery.RecordReconcileError(t.Context(), rig.database.Pool, "GitHub answered 502"); err != nil {
@@ -2971,7 +3168,7 @@ func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.
 		})
 		seedHubSettings(t, rig.database)
 		conn := newFakeLiveConn()
-		rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "m", freshnessRange()))
+		rig.hub.Subscribe(conn, subscribeFrame("m", freshnessRange()))
 		conn.snapshot(t, "m")
 		rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
 		start := rig.mark()
@@ -3006,7 +3203,7 @@ func TestALongReconcileErrorReachesThePageCutAsItsNotificationCutsIt(t *testing.
 			t.Fatalf("record a reconcile error: %v", err)
 		}
 		conn := newFakeLiveConn()
-		rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "m", freshnessRange()))
+		rig.hub.Subscribe(conn, subscribeFrame("m", freshnessRange()))
 		conn.snapshot(t, "m")
 		first := testwait.Until(t, "the hub's first verdict", func() (deliveryFreshnessVerdict, bool) {
 			rig.hub.mu.Lock()
@@ -3069,7 +3266,7 @@ func TestARecomputeAfterTiedRowsAreWrittenAgainSendsNothing(t *testing.T) {
 	upsertPR(t, rig.database, other)
 
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "p", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, "")))
 	conn.snapshot(t, "p")
 	rig.settlePastQuiet(t)
 
@@ -3093,15 +3290,15 @@ func TestIdenticalViewsShareOneRecompute(t *testing.T) {
 	seedHubSettings(t, rig.database)
 	upsertPR(t, rig.database, hubPR(1, rig.clock.Now().Add(-30*time.Hour)))
 	warm := newFakeLiveConn()
-	rig.hub.Subscribe(warm, subscribeFrame(t, rig.hub, "m", presetView(deliveryLiveMeasures, 28, "")))
+	rig.hub.Subscribe(warm, subscribeFrame("m", presetView(deliveryLiveMeasures, 28, "")))
 	warm.snapshot(t, "m")
 	rig.settlePastQuiet(t)
 	first, second := newFakeLiveConn(), newFakeLiveConn()
 	start := rig.mark()
-	rig.hub.Subscribe(first, subscribeFrame(t, rig.hub, "a", presetView(deliveryLiveTimeline, 7, "author=octocat&repo=acme/widgets")))
+	rig.hub.Subscribe(first, subscribeFrame("a", presetView(deliveryLiveTimeline, 7, "author=octocat&repo=acme/widgets")))
 	first.snapshot(t, "a")
 	first.freshness(t, "the verdict the running generation already knows")
-	rig.hub.Subscribe(second, subscribeFrame(t, rig.hub, "b", presetView(deliveryLiveTimeline, 7, "repo=acme%2Fwidgets&author=octocat")))
+	rig.hub.Subscribe(second, subscribeFrame("b", presetView(deliveryLiveTimeline, 7, "repo=acme%2Fwidgets&author=octocat")))
 	second.snapshot(t, "b")
 	second.freshness(t, "the verdict the first view's read set, after the second's snapshot")
 	timeline := func(cause string) func(deliveryHubNote) bool {
@@ -3133,7 +3330,7 @@ func TestABurstCoalescesIntoOneRecompute(t *testing.T) {
 	clock := rig.clock
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "p", presetView(deliveryLiveTimeline, 7, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("p", presetView(deliveryLiveTimeline, 7, "")))
 	conn.snapshot(t, "p")
 
 	rig.settlePastQuiet(t)
@@ -3197,7 +3394,7 @@ func TestOneRecomputeAtATime(t *testing.T) {
 	subs := make([]string, len(views))
 	for i, view := range views {
 		subs[i] = "v" + strconv.Itoa(i)
-		rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, subs[i], view))
+		rig.hub.Subscribe(conn, subscribeFrame(subs[i], view))
 	}
 	conn.firstSnapshots(t, subs...)
 	rig.settlePastQuiet(t)
@@ -3235,7 +3432,7 @@ func TestAChangeOutsideAWindowRecomputesNothing(t *testing.T) {
 	seedHubSettings(t, rig.database)
 	conn := newFakeLiveConn()
 	from, to := time.Date(2024, 6, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 6, 8, 0, 0, 0, 0, time.UTC)
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "m", measuresRange(from, to, "")))
+	rig.hub.Subscribe(conn, subscribeFrame("m", measuresRange(from, to, "")))
 	conn.snapshot(t, "m")
 
 	rig.settlePastQuiet(t)
@@ -3252,7 +3449,7 @@ func TestNotConfiguredIsAnErrorFrameThenASnapshotOnceConfigured(t *testing.T) {
 	rig := newStillHubRig(t, nil)
 	conn := newFakeLiveConn()
 	view := presetView(deliveryLiveTimeline, 7, "")
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "p", view))
+	rig.hub.Subscribe(conn, subscribeFrame("p", view))
 	conn.refusal(t, "p", "DELIVERY_NOT_CONFIGURED")
 	rig.settlePastQuiet(t)
 
@@ -3295,7 +3492,7 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	seedLegionBoard(t, rig.database, "INFRA", rig.clock.Now())
 
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "b", legionView("INFRA")))
+	rig.hub.Subscribe(conn, subscribeFrame("b", legionView("INFRA")))
 	snapshot := conn.snapshot(t, "b")
 	requireSameBody(t, "the board's first snapshot", snapshot.Body,
 		freshViewBody(t, rig.handler, rig.database, legionBoardView, snapshot.Body, ""))
@@ -3331,7 +3528,7 @@ func TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce(t *testing.T) {
 	rig := newStillHubRig(t, nil)
 	seedLegionProjects(t, rig.handler, "INFRA")
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "b", legionView("INFRA")))
+	rig.hub.Subscribe(conn, subscribeFrame("b", legionView("INFRA")))
 	conn.refusal(t, "b", "LEGION_NOT_CONFIGURED")
 	rig.requireNothingSentPastQuiet(t, conn, "the refusal of a project with no daemon")
 }
@@ -3349,7 +3546,11 @@ func TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt(t *t
 		t.Fatalf("GET the board of NOPE: status=%d body=%s, want 404 PROJECT_NOT_FOUND", routed.Code, routed.Body.String())
 	}
 	conn := newFakeLiveConn()
-	rig.hub.Subscribe(conn, subscribeFrame(t, rig.hub, "b", legionView("NOPE")))
+	frame := subscribeFrame("b", legionView("NOPE"))
+	// A socket sends the epoch it read its caller in. Without one the hub reads the caller again before the board, and
+	// drops a board of no project it sees.
+	frame.readerEpoch = rig.hub.server.socketAccess.Epoch()
+	rig.hub.Subscribe(conn, frame)
 	if refusal := conn.refusal(t, "b", answer.Code); refusal.Message != answer.Error {
 		t.Errorf("the refusal's message = %q, want the board route's %q", refusal.Message, answer.Error)
 	}

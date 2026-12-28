@@ -120,12 +120,8 @@ func (s *server) viewerOf(ctx context.Context, caller model.Actor) (model.Viewer
 	if err != nil || !viewer.SessionTuplesMarked {
 		return viewer, err
 	}
-	ctx, cancel := boundedTransaction(ctx)
-	defer cancel()
-	if !s.knownPublic(ctx, s.deps.System.Pool) {
-		if err := s.drainSessionTuples(ctx, viewer.Session); err != nil {
-			return model.Viewer{}, err
-		}
+	if err := s.followSessionTuples(ctx, viewer.Session); err != nil {
+		return model.Viewer{}, err
 	}
 	return viewer, nil
 }
@@ -157,7 +153,7 @@ func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, mo
 	}
 	if lazy.held {
 		if transaction && boundary == nil {
-			if err := store.SetViewer(ctx, tx, lazy.storeViewer()); err != nil {
+			if err := store.SetViewer(ctx, tx, storeViewerOf(lazy.viewer)); err != nil {
 				return ctx, model.Viewer{}, err
 			}
 			raw := &lazyViewer{caller: lazy.caller, viewer: lazy.viewer, held: true}
@@ -171,7 +167,7 @@ func snapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, mo
 	}
 	fresh := &lazyViewer{caller: lazy.caller, viewer: read, shared: lazy.shared, latest: lazy.latest}
 	if transaction && boundary == nil {
-		if err := store.SetViewer(ctx, tx, fresh.storeViewer()); err != nil {
+		if err := store.SetViewer(ctx, tx, storeViewerOf(fresh.viewer)); err != nil {
 			return ctx, model.Viewer{}, err
 		}
 	}
@@ -200,6 +196,7 @@ type lazyViewer struct {
 	prepared, preparedHold atomic.Pointer[store.PreparedViewer]
 }
 
+<<<<<<< OURS
 // requestViewerIn is the viewer that ctx carries, in the last form that the request read (renewViewer).
 func requestViewerIn(ctx context.Context) (*lazyViewer, bool) {
 	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
@@ -212,9 +209,14 @@ func requestViewerIn(ctx context.Context) (*lazyViewer, bool) {
 }
 
 func (v *lazyViewer) storeViewer() store.Viewer {
+||||||| BASE
+func (v *lazyViewer) storeViewer() store.Viewer {
+=======
+func storeViewerOf(viewer model.Viewer) store.Viewer {
+>>>>>>> THEIRS
 	return store.Viewer{
-		Sees: v.viewer.Sees, Person: v.viewer.Person, Session: v.viewer.Session,
-		HeldTo: v.viewer.HeldTo, Open: v.viewer.Open,
+		Sees: viewer.Sees, EveryProject: viewer.EveryProject, Person: viewer.Person, Session: viewer.Session,
+		HeldTo: viewer.HeldTo, Open: viewer.Open,
 	}
 }
 
@@ -272,10 +274,7 @@ func (v *lazyViewer) prepareForStore(write bool) (*store.PreparedViewer, error) 
 	if viewer.All {
 		return nil, errServerViewerOnRequest
 	}
-	prepared, err := store.Prepare(store.Viewer{
-		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session,
-		HeldTo: viewer.HeldTo, Open: viewer.Open,
-	})
+	prepared, err := store.Prepare(storeViewerOf(viewer))
 	if err == nil {
 		kept.Store(prepared)
 	}

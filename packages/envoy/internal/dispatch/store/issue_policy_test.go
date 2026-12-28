@@ -57,6 +57,17 @@ func TestIssuePolicyEnforcesUnfilteredReadsAndWrites(t *testing.T) {
 		if _, err := request.Exec(outsider, statement); !refusedByPolicy(err) {
 			t.Fatalf("WITH CHECK allowed %s: %v", statement, err)
 		}
+		tx, err := request.Begin(member)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.Exec(member, statement)
+		if refusedByPolicy(err) {
+			t.Errorf("control, the policy refused %s to a viewer that sees both projects: %v", statement, err)
+		}
+		if err := tx.Rollback(member); err != nil {
+			t.Fatal(err)
+		}
 	}
 	policyIssueKeys(t, ctx, system.Pool, []string{"PRIV-1", "PUB-1"})
 	for _, row := range []struct {
@@ -176,8 +187,8 @@ func TestIssueInheritanceFunctionWalksHiddenAncestorsOnlyForVisibleSubjects(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	outsider := WithViewer(ctx, Viewer{Sees: []string{"PUB"}})
-	member := WithViewer(ctx, Viewer{Sees: []string{"PUB", "PRIV"}})
+	outsider := WithViewer(ctx, Viewer{Sees: []string{"PUB"}, Open: true})
+	member := WithViewer(ctx, Viewer{Sees: []string{"PUB", "PRIV"}, Open: true})
 	for _, viewer := range []context.Context{outsider, member, WithViewer(ctx, Viewer{})} {
 		for _, statement := range []string{
 			`select * from dispatch_issue_inheritance(array['PUB-1', 'PRIV-1'])`,
@@ -605,8 +616,8 @@ func TestInheritedValuesReadTheSameInAParallelWorker(t *testing.T) {
 		}
 		return strings.Contains(plan, `"Workers Planned": 1`), rows
 	}
-	outsider := WithViewer(ctx, Viewer{Sees: []string{"PUB"}})
-	member := WithViewer(ctx, Viewer{Sees: []string{"PUB", "PRIV"}})
+	outsider := WithViewer(ctx, Viewer{Sees: []string{"PUB"}, Open: true})
+	member := WithViewer(ctx, Viewer{Sees: []string{"PUB", "PRIV"}, Open: true})
 	past := new("2026-12-25 11:00:00+00")
 	for _, test := range []struct {
 		name   string
@@ -655,20 +666,26 @@ func TestThePrivacyConditionSeesAPrivateProjectAPolicyHides(t *testing.T) {
 		t.Fatal(err)
 	}
 	open := WithViewer(ctx, Viewer{Person: "outsider@example.com", Sees: []string{"PUB"}, Open: true})
-	require := func(security string, active bool) {
+	require := func(rights string, active bool) {
 		t.Helper()
-		execFixture(t, ctx, system, "run the condition as its "+security, `alter function public.dispatch_privacy_active() security `+security)
 		var got, visible bool
 		if err := request.QueryRow(open, `select public.dispatch_privacy_active(), exists (select from public.projects where visibility = 'private')`).Scan(&got, &visible); err != nil {
 			t.Fatal(err)
 		}
 		if visible || got != active {
-			t.Fatalf("as its %s, with the private project visible to the request %t, the condition answers %t, want it hidden and %t", security, visible, got, active)
+			t.Fatalf("with the rights of its %s, and the private project visible to the request %t, the condition answers %t, want it hidden and %t", rights, visible, got, active)
 		}
 	}
-	require("definer", true)
+	require("owner", true)
 	policyIssueKeys(t, open, request, []string{"PUB-1"})
-	require("invoker", false)
+	// The policy on projects asks the condition too, and would ask itself without end. It holds the function by its OID and
+	// goes on asking as the owner, while the request's statement finds the new one by its name.
+	execFixture(t, ctx, system, "ask the condition with the request's rights", `
+		alter function public.dispatch_privacy_active() rename to dispatch_privacy_active_of_policies;
+		create function public.dispatch_privacy_active() returns boolean language sql stable security invoker
+			as $$ select exists (select from public.projects where visibility is distinct from 'public') $$;
+		grant execute on function public.dispatch_privacy_active() to dispatch_app`)
+	require("caller", false)
 }
 
 func TestTheIssuePolicyReadsTheViewersProjectsOnceAStatement(t *testing.T) {

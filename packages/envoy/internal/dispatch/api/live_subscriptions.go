@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -20,8 +19,6 @@ import (
 )
 
 var errLiveSocketClosed = errors.New("dispatch: the live socket closed")
-
-var errKeptListLacksProject = errors.New("the list of projects could not be read again, and the one that the socket has lacks this project")
 
 type liveSubscription interface{ stop() }
 
@@ -197,14 +194,14 @@ func (s *server) subscribeLive(socket *liveSocket, frame LiveSubscribe) {
 		var caller model.Actor
 		var readerEpoch <-chan struct{}
 		var err error
-		caller, readerEpoch, err = s.liveSocketReader(ctx, socket)
-		if err == nil && !socket.viewerReadIn(readerEpoch) {
-			// The socket kept an older viewer, so the hub reads it again before the next frame.
-			readerEpoch = endedEpoch
-			if project := frame.View.Project; kind == legionBoardView && project != nil &&
-				!slices.Contains(caller.Viewer.Sees, strings.TrimSpace(*project)) {
-				err = errKeptListLacksProject
-			}
+		if kind == legionBoardView {
+			readerEpoch = s.socketAccess.Epoch()
+			caller = socket.caller
+			var viewer model.Viewer
+			viewer, err = s.resolveSocketViewer(ctx, caller)
+			caller.Viewer = &viewer
+		} else {
+			caller, readerEpoch, err = s.liveSocketReader(ctx, socket)
 		}
 		if err != nil {
 			slog.Error("dispatch: live socket could not read the projects its caller sees", "error", err)

@@ -4,14 +4,21 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// refuseIncompleteKeys makes database refuse each write that leaves a row without a complete protection key. The release
+// that brings these checks starts on filled rows, and a link to a row that a migration stored before the keys existed is
+// complete only then.
 func refuseIncompleteKeys(t *testing.T, database *store.Store) {
 	t.Helper()
+	if err := database.FillKeys(t.Context(), testServerLogger(t)); err != nil {
+		t.Fatalf("fill the stored keys: %v", err)
+	}
 	for _, table := range store.KeyedTablesForTest() {
 		if name, complete, found := store.RowSecurityKeyCheck(store.RowSecurityClasses, table); found {
 			seedExec(t, database, "the key check of "+table, "alter table "+table+" add constraint "+name+" check ("+complete+") not valid")
@@ -62,5 +69,41 @@ func TestAKeyedRequestThatCreatesAnIssueAlwaysHasAHome(t *testing.T) {
 				t.Errorf("the finished request belongs to project %q and owner %q, want the issue's project alone", project, owner)
 			}
 		})
+	}
+}
+
+// A lens names its kind, a row that a migration stored before the keys existed.
+func TestALensWrittenBeforeTheKeyFillIsCompleteAfterIt(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createTestIssue(t, handler, "LENS", "An issue with two lenses")
+	invoke := func(key string) *httptest.ResponseRecorder {
+		t.Helper()
+		return keyedRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/lenses",
+			map[string]any{"on": "dispatch://" + issue + "/spec", "kind": "botec"}, "alice", key)
+	}
+	_, complete, found := store.RowSecurityKeyCheck(store.RowSecurityClasses, "graph_tuples")
+	if !found {
+		t.Fatal("graph_tuples has no key check")
+	}
+	incomplete := func() int64 {
+		t.Helper()
+		return countRows(t, database, "select count(*) from graph_tuples where from_kind = 'lens' and ("+complete+") is false")
+	}
+
+	requireTaken(t, "invoke a lens before the fill", invoke("lens-before-the-fill"), http.StatusCreated)
+	if incomplete() == 0 {
+		t.Fatal("every link of the first lens is complete before the fill, so this case shows nothing")
+	}
+	refuseIncompleteKeys(t, database)
+	if got := incomplete(); got != 0 {
+		t.Errorf("the fill left %d links of the first lens without complete keys", got)
+	}
+
+	second := invoke("lens-after-the-fill")
+	requireTaken(t, "invoke a lens after the fill", second, http.StatusCreated)
+	keyedReplaySameAnswer(t, second, invoke("lens-after-the-fill"), nil)
+	if got := incomplete(); got != 0 {
+		t.Errorf("the second lens has %d links without complete keys", got)
 	}
 }

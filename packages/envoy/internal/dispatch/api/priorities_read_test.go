@@ -45,36 +45,6 @@ const (
 	priorityBacklogListCTE     = "CTE " + priorityBacklogListTerm
 )
 
-func priorityBacklogTerms(stated string) string {
-	return `backlog_keys as (
-		select distinct s.key
-		from ` + stated + `
-		where i.closed_at is null
-			and i.status in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
-	), backlog_stated as materialized (
-		select s.key, s.priority
-		from members_seed s
-		where s.key in (select key from backlog_keys)
-	), backlog_above as (
-		select k.key, i.parent_key as above, 1 as depth
-		from backlog_keys k join issues i on i.key = k.key
-		where i.parent_key is not null
-		union all
-		select a.key, p.parent_key, a.depth + 1
-		from backlog_above a join issues p on p.key = a.above
-		where p.parent_key is not null and a.depth < ` + parentDepthCapSQL + `
-	), backlog_carried as (
-		select distinct a.key, up.priority
-		from backlog_above a
-		join members_seed up on up.key = a.above
-	), backlog_origins as (
-		select r.key, r.priority
-		from backlog_stated r
-		left join backlog_carried c on c.key = r.key and c.priority = r.priority
-		where c.key is null
-	)`
-}
-
 var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + priorityMemberIssueTerm + ` as materialized (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
 		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq
@@ -498,7 +468,7 @@ func walkedPrioritiesBytes(t *testing.T, database *store.Store, projects []strin
 	}
 	if summary {
 		if err := database.Pool.QueryRow(ctx, prioritySummaryWalkQuery, ids, projects).
-			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count); err != nil {
+			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count, nil, nil); err != nil {
 			t.Fatalf("count the faults by the walk: %v", err)
 		}
 	} else {

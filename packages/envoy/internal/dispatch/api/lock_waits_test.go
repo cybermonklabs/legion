@@ -67,6 +67,27 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	`).Scan(&comment); err != nil {
 		t.Fatalf("write an attempt of a mention: %v", err)
 	}
+	const agentMarkKey = "lock-wait-agent-mark"
+	if _, err := database.Pool.Exec(ctx, `
+		insert into request_keys (login, idempotency_key, request_digest, method, path, source_relation, source_id, attempt)
+		values ($1, $2, 'digest', 'PATCH', '/api/v2/me/marks/agent/ses_lock_waits', $3, 'ses_lock_waits', 1)
+	`, login, agentMarkKey, agentMarkRecoverySource); err != nil {
+		t.Fatalf("write a request key for agent mark recovery: %v", err)
+	}
+	var question string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into going_requests (author, project, words, ends_at)
+		values ('{"kind":"user","id":"alice"}', 'WAIT', 'What did the comment say?', now() + interval '1 hour')
+		returning id::text
+	`).Scan(&question); err != nil {
+		t.Fatalf("write a request of the command bar: %v", err)
+	}
+	agentMarkRecoveryLock := func(ctx context.Context, tx pgx.Tx) error {
+		return lockAgentMarkRecoveryKey(ctx, tx, agentMarkRecovery{
+			Login: login, Key: agentMarkKey, Attempt: 1, Digest: "digest",
+			Method: http.MethodPatch, Path: "/api/v2/me/marks/agent/ses_lock_waits", ID: "ses_lock_waits",
+		})
+	}
 	marks := func(mode personMarksLock) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return lockPersonMarks(ctx, tx, login, mode) }
 	}
@@ -95,8 +116,16 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	githubLink := func(ctx context.Context, tx pgx.Tx) error {
 		return lockGitHubIssueLinks(ctx, tx, []string{"acme/widgets#1"})
 	}
+	goingSources := func(ctx context.Context, tx pgx.Tx) error {
+		return lockGoingSources(ctx, tx, question, []string{"comment"}, []string{comment}, []string{comment}, nil)
+	}
+	changedSource := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select 1 from comments where id = $1::uuid for update`, comment)
+		return err
+	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a conversation's artifacts (lockAgentArtifacts)", Hold: agentArtifacts, Wait: agentArtifacts},
+		{Name: "an agent mark recovery key (lockAgentMarkRecoveryKey)", Hold: agentMarkRecoveryLock, Wait: agentMarkRecoveryLock},
 		{Name: "a project's issue dependencies (lockProjectIssueDependencies)", Hold: projectDependencies, Wait: projectDependencies},
 		{Name: "the deployment's issue dependencies (lockDeploymentIssueDependencies)", Hold: lockDeploymentIssueDependencies, Wait: lockDeploymentIssueDependencies},
 		{Name: "a GitHub issue link (lockGitHubIssueLinks)", Hold: githubLink, Wait: githubLink},
@@ -113,6 +142,8 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "the caller's Agent thread dismissals (lockInboxAgentThreads)", Hold: agentThreads, Wait: agentThreads},
 		{Name: "the caller's Inbox threads (lockInboxThreads)", Hold: threads, Wait: threads},
 		{Name: "a session's moves (lockSessionMoves)", Hold: sessionMoves, Wait: sessionMoves},
+		{Name: "a source of a command bar's request (lockGoingSources)", Hold: changedSource, Wait: goingSources},
+		{Name: "a command bar's request (lockGoingSources)", Hold: goingSources, Wait: goingSources},
 		{
 			Name: "an issue's owner and the issues a PATCH names (lockIssueOwners)",
 			Hold: func(ctx context.Context, tx pgx.Tx) error {

@@ -59,6 +59,11 @@ var judgedEdges = []judgedEdge{
 		why:      "the server reads or writes the version, post, event or definition first, and takes the project from an item that it has read",
 	},
 	{
+		children: []string{"search_text_versions"},
+		parents:  []string{"projects"},
+		why:      "the server makes a version from an event, whose project exists",
+	},
+	{
 		children: []string{"request_keys"},
 		parents:  []string{"request_key_steps"},
 		why:      "a step comes after its key, and the step's insert stamps the key through its Changes",
@@ -79,6 +84,18 @@ var judgedEdges = []judgedEdge{
 		parents:  []string{"projects"},
 		on:       "kind = 'project'",
 		why:      "nothing writes a node of a project, and no reference or tuple can name one",
+	},
+	{
+		children: []string{"graph_nodes"},
+		parents:  []string{"projects"},
+		on:       "kind = 'artifact'",
+		why:      "a document's address starts with its issue or its project, which is there before the document, and nothing deletes a project",
+	},
+	{
+		children: []string{"graph_tuples"},
+		parents:  []string{"projects"},
+		on:       "t.who",
+		why:      "a token can name a project that Dispatch gets later, and the item that the tuple speaks of shows its writer then too",
 	},
 	{
 		children: []string{"graph_tuples", "refs"},
@@ -147,11 +164,12 @@ func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	classes := graphPropagationClasses()
+	classes := cloneRowSecurityClasses(RowSecurityClasses)
 	for name, table := range classes {
 		table.FixedKeys = ""
 		classes[name] = table
 	}
+	judgedEdges := slices.Concat(judgedEdges, judgedRepositoryEdges)
 	needed := make([][]string, len(judgedEdges))
 	for _, child := range activePropagationTables(classes) {
 		for _, parent := range slices.Sorted(maps.Keys(classes)) {

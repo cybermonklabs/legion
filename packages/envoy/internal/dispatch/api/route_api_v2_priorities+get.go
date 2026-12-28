@@ -11,7 +11,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance},
 		Method:     http.MethodGet, Pattern: "/priorities", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight: sightUntilPrivate,
+		Sight: sightFiltered,
 		Read:  declaredRead("GET /api/v1/priorities"),
 		Description: fmt.Sprintf("The live priorities, in rank order: id, title, description (markdown of any "+
 			"length), owner, rank (its place in the one order), state live, and when and by whom it was made, each "+

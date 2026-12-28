@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -275,6 +276,8 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 	for _, table := range []string{"handoffs", "write_suggestions", "comments", "comment_blocks"} {
 		fills = append(fills, keyFill{table: table})
 	}
+	const waiting = "comments_last"
+	fills = append(fills, keyFill{table: "comments", progress: waiting, last: true})
 	done := func(table string) bool {
 		t.Helper()
 		var done bool
@@ -288,12 +291,12 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "one row of handoffs") || !strings.Contains(err.Error(), refused) {
 		t.Errorf("the fill answers %v, want an error that names the handoff", err)
 	}
-	for _, words := range []string{"handoffs", refused, "write_suggestions"} {
+	for _, words := range []string{"handoffs", refused, "its last try ran", "write_suggestions"} {
 		if !strings.Contains(logged.String(), words) {
 			t.Errorf("the log does not name %s: %s", words, logged.String())
 		}
 	}
-	for table, want := range map[string]bool{"handoffs": false, "write_suggestions": false, "comments": true, "comment_blocks": true} {
+	for table, want := range map[string]bool{"handoffs": false, "write_suggestions": false, "comments": true, "comment_blocks": true, waiting: false} {
 		if got := done(table); got != want {
 			t.Errorf("after the first try the fill of %s is done: %t, want %t", table, got, want)
 		}
@@ -303,8 +306,8 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 		t.Fatalf("try again without the slow row: %v", err)
 	}
 	for _, fill := range fills {
-		if !done(fill.table) {
-			t.Errorf("after the second try the fill of %s is not done", fill.table)
+		if name := cmp.Or(fill.progress, fill.table); !done(name) {
+			t.Errorf("after the second try the fill of %s is not done", name)
 		}
 	}
 	requireRowSecurityExpectedKeys(t, database, []string{"handoffs", "comments"})

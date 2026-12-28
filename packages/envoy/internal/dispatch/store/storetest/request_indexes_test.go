@@ -406,6 +406,30 @@ func TestTheIndexCheckJudgesWholeReadsAndNeverPassesAnEmptyTable(t *testing.T) {
 	}
 }
 
+func TestTheIndexCheckReportsACursorOverATableReadWhole(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create table cursor_probe (word text not null check (word <> 'x'), project_key text);
+		create index on cursor_probe (lower(word));
+		alter table cursor_probe enable row level security;
+		create policy viewer on cursor_probe to dispatch_app using (project_key is null and (select dispatch_viewer_open()));
+		grant select on cursor_probe to dispatch_app`)
+
+	report, err := checkStatements(ctx, conn, []requestStatement{
+		{sql: "declare listed no scroll cursor for select word from cursor_probe where lower(word) = $1", place: "the declaration"},
+		{sql: "fetch forward 500 from listed", place: "the fetch"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.ContainsFunc(report.faults, func(f IndexFault) bool {
+		return f.Table == "cursor_probe" && f.Whole && f.Place == "the declaration" && slices.Equal(f.Bitmaps, []string{"off", "on"})
+	}) {
+		t.Errorf("the check answered %v, want cursor_probe read whole at the declaration, with and without bitmap scans", report.faults)
+	}
+}
+
 const (
 	ownerRunControls = `
 		create function public.arch_good(q text) returns setof text language plpgsql stable security definer
@@ -659,7 +683,7 @@ func TestTheOwnerFunctionCatalogueRunsTheSetupOfOneCallForThatCallAlone(t *testi
 	}
 }
 
-func TestASQLBodyReachesNoTableThatOnlyItsParameterNames(t *testing.T) {
+func TestABodyReachesNoTableThatOnlyItsParameterOrCommentNames(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t, `
 		create function public.probe_takes_a_name(issues text[]) returns boolean
@@ -674,13 +698,20 @@ func TestASQLBodyReachesNoTableThatOnlyItsParameterNames(t *testing.T) {
 		language sql stable security definer set search_path = pg_catalog, public, pg_temp
 		begin atomic
 			select public.probe_reads_a_relation(array[i.key]) > 0 from public.issues i where i.key = wanted;
-		end`)
+		end;
+		create function public.probe_names_a_table_in_a_comment(wanted text) returns boolean
+		language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+		begin
+			-- The comments of the issue are no part of the answer.
+			return exists (select from public.asks a where a.issue_key = wanted);
+		end $$`)
 	_, catalog := prepared(t, ctx, conn)
 
 	for function, want := range map[string][]string{
-		"probe_takes_a_name":     nil,
-		"probe_reads_a_relation": {"asks"},
-		"probe_reads_through":    {"asks", "issues"},
+		"probe_takes_a_name":               nil,
+		"probe_reads_a_relation":           {"asks"},
+		"probe_reads_through":              {"asks", "issues"},
+		"probe_names_a_table_in_a_comment": {"asks"},
 	} {
 		if tables, dynamic := catalog.reachedFrom(function); !slices.Equal(tables, want) || dynamic {
 			t.Errorf("%s reaches %q, dynamic %t, want %q and no built SQL", function, tables, dynamic, want)
@@ -698,14 +729,19 @@ func TestAFunctionIsNotJudgedByWhatTheViewerFunctionsRead(t *testing.T) {
 		create function public.probe_reads_projects_too(wanted text) returns setof text
 		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 			select p.key from public.projects p where p.key = wanted and p.key = any((select public.dispatch_viewer_projects())::text[])
+		$$;
+		create function public.probe_asks_for_the_repositories(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select d.repo from public.deploys d where d.repo = wanted and not lower(d.repo) = any((select public.dispatch_viewer_closed_repositories())::text[])
 		$$`)
 	_, catalog := prepared(t, ctx, conn)
 
 	for function, want := range map[string][]string{
-		"probe_asks_the_viewer":    {"issues"},
-		"probe_reads_projects_too": {"projects"},
-		"dispatch_viewer_projects": {"projects"},
-		"dispatch_privacy_active":  {"project_privacy_preparations", "projects"},
+		"probe_asks_the_viewer":           {"issues"},
+		"probe_reads_projects_too":        {"projects"},
+		"probe_asks_for_the_repositories": {"deploys"},
+		"dispatch_viewer_projects":        {"projects"},
+		"dispatch_privacy_active":         {"project_privacy_preparations", "projects"},
 	} {
 		if tables, dynamic := catalog.reachedFrom(function); !slices.Equal(tables, want) || dynamic {
 			t.Errorf("%s reaches %q, dynamic %t, want %q and no built SQL", function, tables, dynamic, want)

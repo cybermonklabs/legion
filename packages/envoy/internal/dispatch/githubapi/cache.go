@@ -85,11 +85,29 @@ func newResponseCache() *responseCache {
 }
 
 func (c *responseCache) read(ctx context.Context, key responseKey, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) (proxyRead, error) {
+	return c.shared(ctx, key, true, stales, fetch)
+}
+
+func (c *responseCache) ask(ctx context.Context, key responseKey, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) (proxyRead, error) {
+	answer, err := c.shared(ctx, key, false, stales, fetch)
+	failed := proxyRead{proxyResponse: proxyResponse{status: answer.failedStatus}}
+	switch {
+	case answer.limited != nil:
+		return failed, answer.limited
+	case answer.failedErr != nil:
+		return failed, answer.failedErr
+	case answer.failedStatus != 0:
+		return failed, nil
+	}
+	return answer, err
+}
+
+func (c *responseCache) shared(ctx context.Context, key responseKey, freshAnswers bool, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) (proxyRead, error) {
 	c.mu.Lock()
 	if element := c.entries[key]; element != nil {
 		entry := element.Value.(*cachedResponse)
 		c.lru.MoveToFront(element)
-		if !entry.stale && c.clock().Sub(entry.validated) < proxyFreshWindow {
+		if freshAnswers && !entry.stale && c.clock().Sub(entry.validated) < proxyFreshWindow {
 			answer := entry.answer
 			c.mu.Unlock()
 			return proxyRead{proxyResponse: answer}, nil

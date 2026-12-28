@@ -205,6 +205,10 @@ The recorded SQL and schema of these two migrations stay unchanged.
 Every later migration that holds up a save or a read of a standing table has one of two forms, and `TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation` refuses a third.
 A migration that locks one table or view sets `lock_timeout` to at most 3 s before it, because every later request for that table queues behind the wait.
 A migration that locks several never waits: one `lock table … nowait` takes them all before any other lock, and the runner tries again 200 ms after a refusal (`pgmigrate.LockRefusedRetryPause`).
+The `lock table` is the first statement behind `set local lock_timeout`, so a refused try has done no work.
+Many functions go into a file of their own ahead of the one that installs their triggers, as `20261225193611` and `20261225193612` do, since a function locks no table and would keep the tables locked while it is made.
+That file only adds functions: one that a trigger calls already changes in the file that holds the locks.
+The tables of `contentStampedAlone` get their triggers in a file each, from `20261225193620` on, since their writers seldom leave them free at one moment.
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
 A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
 
@@ -257,10 +261,22 @@ The loader also admits one `DROP INDEX CONCURRENTLY IF EXISTS` with `RESTRICT`, 
 The headers of [`20261116172615`](migrations/20261116172615_graph_nodes_proposed_index.up.sql), [`20261122230407`](migrations/20261122230407_graph_nodes_interaction_live_index.up.sql), [`20261217112820`](migrations/20261217112820_issues_rank_order.up.sql) and [`20261217112821`](migrations/20261217112821_issues_project_rank_order.up.sql) describe their targets, and each migration has a `.down.sql` beside it.
 Each `.down.sql` is an operator-run rollback script, not a migration boot applies.
 Nothing depends on those indexes, so rolling back past one needs only an image rollback.
+After the build the runner reads its index again, and records the version only where the index is valid.
+Another session's build of the same index can end unfinished while the runner's statement waits for the table; `IF NOT EXISTS` then skips over the INVALID index that build leaves, and Postgres reports no error.
+The migrate run, or a step-off boot, fails with an error naming the index, and the next one drops that leftover and builds the index.
 
 [`user_threads_unread_covering`](migrations/20261221100612_user_threads_unread_covering.up.sql) and [`user_threads_dismissed_covering`](migrations/20261221120305_user_threads_dismissed_covering.up.sql) include the project, issue, and document columns so unread counts and dismissed pages can filter by access and owner without fetching table rows.
 Keep `user_threads_unread` and `user_threads_dismissed` during this release's roll for the previous build.
 Use [the narrow Inbox index retirement procedure](#retire-the-narrow-inbox-indexes) in a later release.
+
+**An index on a small table is built in its migration's transaction.**
+A concurrent build waits for every older transaction of the database, and the migrations of a release share one time limit.
+An ordinary build stops the table's writes until it ends, so it is the last statement of its file and `lock_timeout` is 500 ms before it.
+A table whose writers would wait more than about 1 s keeps the concurrent build.
+`going_request_posts` has both its indexes in one file ([`20261227030004`](migrations/20261227030004_going_request_posts_quoted.up.sql)).
+Writers queue behind a build that waits for its lock, so the wait is short, and the runner tries again after one that runs out.
+Put no two tables in one file, or the writers of the first wait for the build on the second too.
+[`small_table_indexes.go`](small_table_indexes.go) renders such files for tables that hold less than 16 MB in production.
 
 **A unique index on a large table is built concurrently too.**
 `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
@@ -330,7 +346,7 @@ See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up
 `Open` opens the system pool, which runs as the login that owns the tables, so no policy holds it.
 `OpenRequestPool` opens a request pool beside it, once the migrations have made the role.
 It refuses, and the server does not start, unless that role is `dispatch_app`, no superuser, cannot bypass row security, cannot create or administer roles, cannot replicate, holds no server-file or program role, cannot `CREATE` in schema `public`, has no direct or inherited ownership of any relation or function in schema `public`, and holds no `TRUNCATE`, `TRIGGER` or `REFERENCES` privilege on a row-secured relation in schema `public`.
-On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app` and `dispatch_row_limited` and grants `dispatch_app` to the service login (`WITH SET TRUE, INHERIT FALSE`) before migrations and startup.
+On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app`, `dispatch_open` and `dispatch_row_limited` and grants the first two to the service login (`WITH SET TRUE, INHERIT FALSE`) before migrations and startup.
 Each connection of the request pool starts as `dispatch_app`, and each transaction sets the role again, so a reset of a connection gives no request the owner's rights.
 
 Each transaction carries the viewer in the five `dispatch.viewer_*` settings, which end with it, and a policy reads them through the `dispatch_viewer_*` functions (migration `20261225163001_viewer_functions`).
@@ -348,8 +364,16 @@ No subquery in a policy of a partitioned table names a column of that table, or 
 
 Each table that requests use also has the policy `dispatch_open_role`, which admits `dispatch_open` to every row.
 PostgreSQL drops a condition that is always true before it plans, so a request that works as `dispatch_open` keeps every index that the tables' owner has.
-A restrictive policy would take that away, because `dispatch_open` is a member of `dispatch_app` and the policy would reach it too.
-So write such a condition into the permissive policies, as `goingEvidenceConditions` does.
+`dispatch_open` is no member of `dispatch_app`: the policies of a role reach its members too, and PostgreSQL would plan each of them for every read.
+It has the same rights as `dispatch_app`, given to it by name, and the same default rights.
+A migration names `dispatch_app` alone.
+After each migration that names a right or a policy, and at the end of every run, the runner calls `dispatch_equal_request_roles()`, which gives `dispatch_open` what differs and the open policy on each table with row security that `dispatch_app` may use (`request_role_rights.go`).
+The call runs in the migration's transaction, so a server of the release before, which works as `dispatch_open`, never meets a table or a function that `dispatch_app` alone may use, and a migration whose rights cannot be made equal is undone.
+So no migration makes the policy `dispatch_open_role` on a table that an earlier one secured: the function has made it by then.
+A table whose only policy for `dispatch_app` is `false` is closed: the function gives `dispatch_open` no right and no policy there, and takes away what it has, also where a migration gave `dispatch_app` a right by mistake.
+Such a right does not stop the release, since it shows a request no row; `TestTheOpenRoleReachesWhatARequestMayAndNoMore` names the table.
+A run ends with an error that names each table with row security which a request may read and no policy opens to `dispatch_open`.
+Give a right by hand to both roles, or run `envoy-dispatch migrate` after it.
 `dispatch_request_role()` is false for `dispatch_open`, since the functions that ask it hide nothing from that role.
 On a table that is closed to requests, `dispatch_other_roles` therefore names `dispatch_open` as well, beside the rights that both roles lack.
 `TestTheOpenRoleReachesWhatARequestMayAndNoMore` holds the catalog to this.
@@ -361,7 +385,14 @@ So a table whose stamp cannot have its last form yet gets no stamp until then.
 A stamp that a release has and a later one changes needs a step of the key fill that takes the rows of the earlier form, as `fillOfEarlierStamp` does; `stampRepairs` names the step.
 
 A full member reads each row that has no project, whoever owns it.
-So a copy of an item's words, whose item is not found, does not fall to an owner: `EveryProjectWhen` marks it, and no request reads it once anything is private.
+So a row whose item is not found does not fall to an owner: it takes a reserved target, `*` or `!`, that no project's key can be.
+`EveryProjectWhen` gives `*` to a link whose source is not found, and to an event that has no issue, document or project and whose type `ownerlessEventTypes` does not name.
+Such a row can name a hidden item, so once anything is private only a reader who sees every project reads it: `Viewer.EveryProject` puts `*` before the projects of that reader's settings.
+`NobodyWhen` gives `!` to a copy of an item's words, which can be from a message between other people: once anything is private, no request reads it.
+`Prepare` refuses a viewer whose own list names either target.
+A stored marker counts as not filled, so the row's next stamp and the key fill give it its real keys once the item exists.
+The insert of a document, a comment, a question or a message gives the item's keys to copies that came before it; the key fill does it for an issue.
+The server writes a link's source before the link, so `*` hides no link that is still being written.
 A table whose rows cannot miss their item, or may keep their owner without it, says why in `Unfound`; `refuseUnstatedSource` refuses an entry that says neither.
 
 `dispatch_privacy_active()` answers whether privacy is active: a project is not `public`, or some project's newest row of `project_privacy_preparations` is not `cancelled`.
@@ -465,6 +496,7 @@ In four load runs with one seed, one request mix and a 10-minute window, that co
 The append's upsert changes `last_event_id`, which those two indexes cover, so it is never heap-only: it writes an entry into each of the three, as a first insert does.
 
 Migration `20261203094525_events_issue_last_event` creates three functions and three statement triggers on `events`, which keep `issue_last_event` for an insert, a delete and a truncate of `events`.
+All three run as the tables' owner, as the functions that keep `issue_folds` and `issues_never_appended` do (`20261227153001_issue_list_maintenance`): a writer may not see an issue's newest event, and an id kept as the writer would be too low.
 No trigger covers an update of `events.issue_key`, which would move an event to another issue, and the delete trigger takes no lock of the issue, so a delete that races an append of the same issue can leave the row below the issue's newest event.
 No production statement updates `events.issue_key` or deletes an event.
 The `after insert` trigger (`referencing new table as appended`) writes, for each issue the statement inserted events of, the largest id it inserted for that issue, only where the issue has no row or a lower id.
@@ -782,6 +814,7 @@ A data-only restore with `--disable-triggers` leaves them in mode O, which empti
 A logical-replication apply into the twelve tables marks only through the row triggers of `graph_nodes` and `graph_tuples`, and leaves no mark of the other ten, so after one insert `('everything', '')` into `backlink_pending`, which has the workers count every ask again.
 A schema change made outside Dispatch's migrations to one of the twelve tables (a child table attached, a column swapped) or to a function the count calls marks nothing either, so after one insert the same row.
 A migration that changes the inheritance or columns of one of the twelve tables, or a function the count calls, inserts `('everything', '')` into `backlink_pending` in its last statement.
+Where it locks one of `busy_tables.txt`, a later file of the same release writes that row instead, once for all of them, as `20261225192554` does.
 The worker stores nothing while the triggers and the functions they and the count call differ from this build's (`refs.keptCountManifest`): a migration that changes one sets the new value in the same pull request, which `TestTheKeptCountsManifestIsTheMigrations` names.
 Rolled back past the release that added them, the triggers stay and write marks no worker takes.
 
@@ -826,6 +859,7 @@ The search index build's lock watch, which reads what a build waits for from 12 
 A migration's own lock watch, given no such connection, still dials one of its own, outside every pool.
 Where the system pool gives the search index build's watch no connection within `pgmigrate.LockTimeout` ([operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)), the watch counts that reading as failed and tries again at its next, and the build goes on (`searchIndexWatchConn`).
 `pgmigrate` restores the session settings of a concurrent build or drop that fails, of every search index build, and of every build or drop under a nonzero `pgmigrate.Locking.Deadline` (only a test sets one) with the caller's cancellation removed, under `diagnosisCleanupTimeout` (1 s) or that deadline, and Dispatch's `closeAndDrop` closes the connection under `pgmigrate.LockTimeout`.
+A migration's concurrent build or drop that applied gives its connection back to the pool instead, reset as after a transactional migration (`unlockSessionKey`), because a new session would read the catalog again for the next migration.
 Only a migration or a retired index's drop (`pgmigrate.Locking.ExecIndexDrop`) that succeeds with the zero `Deadline`, as in every deployment, restores them with no timer, on its caller's context: the migrate run's, or a step-off boot's, for a migration, as the version record after it does, so a slow restore delays the migrate run, or a step-off boot's start, instead of failing a migration that applied, and a server's index retirement task's for a drop (`api.RunIndexRetirement`).
 
 A build holds `SHARE UPDATE EXCLUSIVE` on `search_items`, which no read or write waits on and which holds up an autovacuum, an `ANALYZE` and DDL of the table.
@@ -1001,6 +1035,7 @@ Dispatch's own login may run it, since it owns the table.
 
 One background job of the server (`api.RunKeyFill`) fills the keys of rows stored before their table had key columns.
 The [backfill guide](../../../../../docs/site/src/content/docs/dispatch/server/backfills.md#filling-the-keys-of-stored-rows) describes its batches and the progress that `key_fills` holds.
+The fill `events_source_rule` gives the events that copy a row about a GitHub repository their source rule, in a walk of its own over `events`: an earlier release can have ended the walk that gives the events their other keys.
 
 `key_fill_control` holds one row, whose `paused` says whether that job may run.
 Its migration makes the row: paused on a database where `projects`, `issues`, `events` or `agent_sessions` holds a row, and not paused on a new one.
@@ -1032,6 +1067,7 @@ Before the tuple fill starts, an existing unfilled session's first keys may pass
 `StepSessionTuples` locks the mark and advances a committed cursor over `graph_tuples_as_of_in`, then `graph_tuples_as_of_out` excluding values.
 Both lists order by `kind, at desc, seq desc` after their fixed session address.
 The step updates by `seq`, waits for concurrent tuple versions, and sets the fill's lock and transaction timeouts so it gives way before a deadlock check.
+A step whose tuples take longer than that tries half as many on the same connection after one second, down to one tuple, which it tries eight times.
 The request-side loop is owned by the session-use path; `SessionTuplesMarkedSQL` is an owner-only primary-key question and is never cached in process memory.
 
 After each batch, one that failed included, the job sleeps under `DISPATCH_KEY_FILL_DUTY` (default `0.25`) and `DISPATCH_KEY_FILL_WAL_BYTES_PER_SECOND` (default `2097152` bytes).
@@ -1050,14 +1086,19 @@ To run the fill on an existing database, as the tables' owner:
 
 2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
 
-3. Start the key fill with `update key_fill_control set paused = false;`.
+3. Read `select now() - min(at) as oldest from delivery_changes;` and wait until it answers less than 25 hours.
+   Each pass of the delivery reconcile, every five minutes, deletes changes older than 24 hours for up to half a minute, so a log that went unpruned takes several passes.
+   Until then the fill also writes keys into changes that the reconcile deletes afterwards.
+   A server without a GitHub App key runs no such pass and prunes nothing.
+
+4. Start the key fill with `update key_fill_control set paused = false;`.
    The first batch can start up to five and a half minutes later, when the job next reads the row.
 
-4. Watch the `dispatch: key fill` log, replication lag and free storage, and read `select table_name, next_block, filled, done_at from key_fills order by table_name;`.
+5. Watch the `dispatch: key fill` log, replication lag and free storage, and read `select table_name, next_block, filled, done_at from key_fills order by table_name;`.
    To pause the fill, run `update key_fill_control set paused = true;`.
    Set `paused = false` to go on from the last committed batch.
 
-5. Once every table has its `done_at`, set `paused = false` on `meaning_vectors_fill` if step 2 paused it.
+6. Once every table has its `done_at`, set `paused = false` on `meaning_vectors_fill` if step 2 paused it.
 
 ## Row security switch
 

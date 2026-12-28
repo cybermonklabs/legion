@@ -89,7 +89,7 @@ func v2PageRelationNamed(name string) (v2PageRelation, bool) {
 var (
 	v2PageTestedChains = []string{
 		"priority_descent", "advances_spread", "advances_above", "filter_chain",
-		"v2_cut_roots", "advances_tainted",
+		"v2_cut_roots", "advances_tainted", "priority_inherited_read_chain",
 	}
 	v2PageTestedAdvances = []string{"advances_relations", "filter_advances_current"}
 	v2PageItemChains     = []string{"subjects_chain", "comp_chain", "repo_chain", "advances_chain", "priority_resolved_chain"}
@@ -458,6 +458,29 @@ func v2TextNames() map[string]string {
 		names[text] = name
 	}
 	return names
+}
+
+// v2TextNamesBySight names the /api/v2 texts sent to a reader who sees every issue (true) and those sent to a reader
+// from whom issues are hidden (false). A text that climbs to no parent has one form and is in both.
+var v2TextNamesBySight = sync.OnceValue(func() map[bool]map[string]string {
+	names := map[bool]map[string]string{true: {}, false: {}}
+	for key, text := range v2IssueListBuiltByKey {
+		if !key.filters.HidesRows {
+			names[true][text] = key.name()
+		}
+		if key.filters.HidesRows || key.index || key.stored || key.examined {
+			names[false][text] = key.name()
+		}
+	}
+	return names
+})
+
+func holdV2TextToReader(t *testing.T, read, sent string, seesEveryIssue bool) {
+	t.Helper()
+	names := v2TextNamesBySight()
+	if name := names[!seesEveryIssue][sent]; name != "" && names[seesEveryIssue][sent] == "" {
+		t.Errorf("%s sent the %s text of the other readers, where its reader sees every issue: %t", read, name, seesEveryIssue)
+	}
 }
 
 // The page of every project and the page of the largest project, at the first page and at a later
@@ -862,7 +885,9 @@ func TestNoV2PageStatementReadsAnIssueOutsideItsPage(t *testing.T) {
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			t.Parallel()
-			run.beside(t).hold(t, v2PageRoutes(c), forms, reader.request)
+			reading := run.beside(t)
+			reading.hidden = true
+			reading.hold(t, v2PageRoutes(c), forms, reader.request)
 		})
 	}
 	for _, route := range v2PageRoutes(c) {
@@ -894,6 +919,7 @@ type v2PageStatementRun struct {
 	newestEvent int64
 	settings    []string
 	cuts        bool
+	hidden      bool
 }
 
 func newV2PageStatementRun(t *testing.T, profile issuelistseed.Profile, disableSeqScan bool, write func(*store.Store, issuelistseed.Corpus)) v2PageStatementRun {
@@ -965,6 +991,7 @@ func (run v2PageStatementRun) hold(t *testing.T, routes []v2PageRoute, forms []v
 			scope := newV2PageScope(t, run.database, run.issues, page)
 			cut := false
 			for _, statement := range statements {
+				holdV2TextToReader(t, target, statement.sql, !run.hidden)
 				cut = run.holdCutRoots(t, target, statement) || cut
 				for _, plan := range readV2StatementPlans(t, run.database, statement, run.settings...) {
 					scope.hold(t, target, form, plan)
@@ -984,6 +1011,7 @@ func (run v2PageStatementRun) hold(t *testing.T, routes []v2PageRoute, forms []v
 			}
 			none := newV2PageScope(t, run.database, run.issues, nil)
 			for _, statement := range statements {
+				holdV2TextToReader(t, past, statement.sql, !run.hidden)
 				run.holdCutRoots(t, past, statement)
 				for _, plan := range readV2StatementPlans(t, run.database, statement, run.settings...) {
 					none.hold(t, past, form, plan)

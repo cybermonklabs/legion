@@ -96,6 +96,13 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 	if _, err := tx.Exec(ctx, `create table `+child+` (like public.meaning_vectors including all)`); err != nil {
 		return err
 	}
+	protection, err := rowSecurityPartitionSQL(RowSecurityClasses, "meaning_vectors", table)
+	if err != nil {
+		return fmt.Errorf("protect %s: %w", table, err)
+	}
+	if _, err := tx.Exec(ctx, protection); err != nil {
+		return fmt.Errorf("protect %s: %w", table, err)
+	}
 	if _, err := tx.Exec(ctx, `alter table `+child+` add constraint `+constraint+` check (project_key = `+literal+`)`); err != nil {
 		return err
 	}
@@ -107,6 +114,6 @@ func attachMeaningVectorPartitionInTx(ctx context.Context, tx pgx.Tx, key, table
 		select distinct kind, case when kind = 'issue' then id else split_part(id, '#', 1) end from copied`, key); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `alter table public.meaning_vectors attach partition `+child+` for values in (`+literal+`)`)
+	_, err = tx.Exec(ctx, `alter table public.meaning_vectors attach partition `+child+` for values in (`+literal+`)`)
 	return err
 }

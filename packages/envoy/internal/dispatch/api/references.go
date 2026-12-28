@@ -225,7 +225,11 @@ func (s *server) readReferences(
 				s.writeHandlerError(w, r, err)
 				return graphReferencesRead{}, false
 			}
-			footnotes := s.readGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
+			footnotes, err := s.readGraphFootnotes(r.Context(), node, nil, trees, &prefixes)
+			if err != nil {
+				s.writeHandlerError(w, r, err)
+				return graphReferencesRead{}, false
+			}
 			reader := s.readDisplayTrees(r.Context(), trees)
 			answer := graphReferencesRead{Node: graphNodeRead{GraphNode: node}, Edges: []graphEdgeRead{}, UnknownKinds: unknownKinds}
 			answer.Node.shape(reader, footnotes, prefixes)
@@ -319,7 +323,11 @@ func (s *server) readReferences(
 		s.writeHandlerError(w, r, err)
 		return graphReferencesRead{}, false
 	}
-	footnotes := s.readGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
+	footnotes, err := s.readGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return graphReferencesRead{}, false
+	}
 	reader := s.readDisplayTrees(r.Context(), trees)
 	answer := graphReferencesRead{
 		Node:         graphNodeRead{GraphNode: node},
@@ -397,10 +405,10 @@ type graphFootnotes struct {
 	excerpts  map[int]blockTreeSource
 }
 
-func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) graphFootnotes {
+func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) (graphFootnotes, error) {
 	var footnotes graphFootnotes
 	if !trees {
-		return footnotes
+		return footnotes, nil
 	}
 	var documents footnoteDocuments
 	var keys []int
@@ -428,9 +436,11 @@ func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, e
 		}
 	}
 	if texts != nil {
-		var placed map[int]string
-		footnotes.excerpts, placed = calledFootnotes(ctx, s, keys, texts, 0, &documents)
-		footnotes.node = footnotes.excerpts[graphNodeText]
+		called, placed, err := calledFootnotes(ctx, s, keys, texts, 0, &documents)
+		if err != nil {
+			return graphFootnotes{}, err
+		}
+		footnotes.excerpts, footnotes.node = called, called[graphNodeText]
 		delete(footnotes.excerpts, graphNodeText)
 		if prefix, found := placed[graphNodeText]; found {
 			prefixes.node = prefix
@@ -438,14 +448,17 @@ func (s *server) readGraphFootnotes(ctx context.Context, node model.GraphNode, e
 	}
 	if pin := node.Pin; ofDocument && pin != nil && (prefixes.pinAmbiguous || prefixes.pinUnplaced || strings.Contains(pin.Text, "[^")) {
 		pinText := drawnText{block: block, text: pin.Text, ambiguous: prefixes.pinAmbiguous, unplaced: prefixes.pinUnplaced}
-		pinned, placed := calledFootnotes(ctx, s, []int{graphNodeText}, map[int]drawnText{graphNodeText: pinText}, pin.Version, &documents)
+		pinned, placed, err := calledFootnotes(ctx, s, []int{graphNodeText}, map[int]drawnText{graphNodeText: pinText}, pin.Version, &documents)
+		if err != nil {
+			return graphFootnotes{}, err
+		}
 		footnotes.pin = pinned[graphNodeText]
 		if prefix, found := placed[graphNodeText]; found {
 			prefixes.pin = prefix
 		}
 	}
 	documents.warnUnread("GET /api/v1/references or /api/v2/references")
-	return footnotes
+	return footnotes, nil
 }
 
 type graphPrefixes struct {
@@ -832,6 +845,7 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 		}
 	}
 	if ref.Pin != 0 {
+<<<<<<< OURS
 		var seen bool
 		if err := pool.QueryRow(ctx, `select `+refs.VisibleKind("block", "$1", "$2"),
 			query.ID, refs.VisibilityArg(who)).Scan(&seen); err != nil {
@@ -840,6 +854,19 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 		if !seen {
 			return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s at version %d", ref.Block, document.Ref, ref.Pin)
 		}
+||||||| BASE
+=======
+		if viewerHidesRows(ctx) {
+			var seen bool
+			if err := pool.QueryRow(ctx, `select `+refs.VisibleKind("block", "$1", "$2"),
+				query.ID, refs.VisibilityArg(who)).Scan(&seen); err != nil {
+				return model.GraphNode{}, err
+			}
+			if !seen {
+				return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s at version %d", ref.Block, document.Ref, ref.Pin)
+			}
+		}
+>>>>>>> THEIRS
 		node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
 		if err != nil {
 			return model.GraphNode{}, err
@@ -1001,6 +1028,7 @@ func (s *server) itemBlockReferenceNode(ctx context.Context, who model.Actor, qu
 		}
 		return node, nil
 	}
+<<<<<<< OURS
 	var seen bool
 	if err := pool.QueryRow(ctx, `select `+refs.VisibleKind(query.Kind, "$1", "$2"),
 		query.ID, refs.VisibilityArg(who)).Scan(&seen); err != nil {
@@ -1010,6 +1038,20 @@ func (s *server) itemBlockReferenceNode(ctx context.Context, who model.Actor, qu
 		return model.GraphNode{}, itemBlockNotFound(ctx, pool, kind, item.ID,
 			fmt.Sprintf("no %s %q in %s %s", noun, ref.Block, ref.Item, item.ID))
 	}
+||||||| BASE
+=======
+	if viewerHidesRows(ctx) {
+		var seen bool
+		if err := pool.QueryRow(ctx, `select `+refs.VisibleKind(query.Kind, "$1", "$2"),
+			query.ID, refs.VisibilityArg(who)).Scan(&seen); err != nil {
+			return model.GraphNode{}, err
+		}
+		if !seen {
+			return model.GraphNode{}, itemBlockNotFound(ctx, pool, kind, item.ID,
+				fmt.Sprintf("no %s %q in %s %s", noun, ref.Block, ref.Item, item.ID))
+		}
+	}
+>>>>>>> THEIRS
 	return pinnedItemBlockNode(ctx, pool, who, item, node, current, query.ID, ref)
 }
 

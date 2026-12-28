@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
+		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree, store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps},
 		Method:     http.MethodPost, Pattern: "/issues/{key}/results/dry-run", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as " +

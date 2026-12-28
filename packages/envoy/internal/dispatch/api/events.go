@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,8 +40,19 @@ const eventFrom = `
 
 const eventSelect = eventColumns + eventFrom
 
+<<<<<<< OURS
 const eventRestrictedSelect = eventColumns + `, (` + privacyanswer.RequiredSQL + `)` + eventFrom
 
+||||||| BASE
+const eventRestrictedSelect = eventColumns + `, (` + privacyanswer.RequiredSQL + `)` + eventFrom
+
+// eventPeopleKnown leaves out of a statement over events e the events that tell a limited member
+// of a person it may not know: the pins, read marks, snoozes and dismissals of others, and the
+// change of a default assignee. It stands before the statement's limit, because a reader of the log
+// takes a short page for its end. A read that runs as the server carries no viewer, so there the
+// condition would drop these events for every reader.
+=======
+>>>>>>> THEIRS
 const eventPeopleKnown = `((select public.dispatch_viewer_open())
 	or (e.type <> 'settings.project_default_assignee.updated'
 		and (e.type not in ('user_state.updated', 'user_thread_state.updated')
@@ -53,8 +63,8 @@ const workflowRecordProjectSQL = `(case when e.issue_key is null then
 	(select named.project_key from (select e.payload->>'issue' as key offset 0) asked join issues named on named.key = asked.key)
 	else i.project_key end)`
 
-func workflowRecordVisibilitySQL(viewer string) string {
-	return `with record_visibility as materialized (select ` + viewer + ` as arg) `
+func workflowRecordVisibilitySQL(argument string) string {
+	return `with record_visibility as materialized (select ` + argument + ` as arg) `
 }
 
 var workflowRecordVisibleSQL = `(` + `e.type not in ` + workflowRecordTypesSQL + ` or ` +
@@ -77,7 +87,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	projected := viewerHidesRows(r.Context())
 	var kept listAnswerKey
 	issueHeld := false
-	if !atCut && !limited {
+	if !atCut {
 		page, arguments, err := eventPage(r.Context(), issueOwner(key), options)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -114,7 +124,6 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	reader.resolve()
 	if limited {
 		w.Header().Set("Cache-Control", "private, no-store")
-		passJudgedClaims(w)
 		WriteJSON(w, http.StatusOK, scopedEvents(events))
 		return
 	}
@@ -234,7 +243,6 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	attachEventTrees(events, reader)
 	reader.resolve()
-	passJudgedClaims(w)
 	WriteJSON(w, http.StatusOK, events)
 }
 
@@ -347,7 +355,37 @@ func (s *server) readEvents(ctx context.Context, who model.Actor, owner owner, o
 		return nil, err
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
+<<<<<<< OURS
 	return answerEvents(s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...))
+}
+
+func answerEvents(events []model.Event, err error) ([]model.Event, error) {
+	if err != nil {
+		return nil, err
+	}
+	for index := range events {
+		if events[index].Payload, err = eventAnswerPayload(events[index]); err != nil {
+			return nil, err
+		}
+	}
+	return events, nil
+}
+
+func eventAnswerPayload(event model.Event) (any, error) {
+	stored, ok := event.Payload.(json.RawMessage)
+	if !ok {
+		return event.Payload, nil
+	}
+	payload, err := contracts.WithoutReferenceProjects(stored)
+	if err != nil {
+		return nil, fmt.Errorf("answer event %d: %w", event.ID, err)
+	}
+	return payload, nil
+||||||| BASE
+	return s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...)
+=======
+	return answerEvents(s.readEventPage(ctx, who, true, eventScopedSelect.at(len(arguments))+page, arguments...))
+>>>>>>> THEIRS
 }
 
 func answerEvents(events []model.Event, err error) ([]model.Event, error) {
@@ -374,24 +412,8 @@ func eventAnswerPayload(event model.Event) (any, error) {
 	return payload, nil
 }
 
-// eventsInSight opens a read of whole events for the one viewer ctx carries: the select over events
-// e, and the conditions that row security cannot hold, which stand before any limit.
-func (s *server) eventsInSight(ctx context.Context, who model.Actor, arguments []any) (selection, seen string, args []any, err error) {
-	marks, arguments, err := s.ownMarksInSight(ctx, who, arguments)
-	if err != nil {
-		return "", "", nil, err
-	}
-	prefix, records, arguments, err := eventLogRecordVisibility(ctx, who, arguments)
-	if err != nil {
-		return "", "", nil, err
-	}
-	return prefix + eventSelect, eventPeopleKnown + marks + records, arguments, nil
-}
-
-// The statement resolves the caller's credential itself, so a grant taken back since the request
-// read its viewer hides the record too. A caller with no credential to resolve is held to the
-// viewer it carries.
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
+<<<<<<< OURS
 	param := "$" + strconv.Itoa(len(arguments)+1)
 	if caller.Credential == nil {
 		viewer, held := viewerFrom(ctx)
@@ -403,22 +425,48 @@ func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments
 		}
 		return workflowRecordVisibilitySQL(param + `::jsonb`), ` and ` + workflowRecordVisibleSQL,
 			append(arguments, access.VisibilityArgument(viewer)), nil
+||||||| BASE
+	param := "$" + strconv.Itoa(len(arguments)+1)
+	if caller.Credential == nil {
+		viewer, held := viewerFrom(ctx)
+		if !held {
+			return "", "", nil, errNoRequestViewer
+		}
+		return workflowRecordVisibilitySQL(param + `::jsonb`), ` and ` + workflowRecordVisibleSQL,
+			append(arguments, access.VisibilityArgument(viewer)), nil
+=======
+	viewer, held := viewerFrom(ctx)
+	if caller.Credential == nil && (!held || viewer.All) {
+		return "", "", arguments, nil
+>>>>>>> THEIRS
 	}
 	credential, err := access.CredentialArgument(caller)
 	if err != nil {
 		return "", "", nil, err
 	}
-	return workflowRecordVisibilitySQL(access.ResolveArgumentSQL(param)), ` and ` + workflowRecordVisibleSQL,
-		append(arguments, credential), nil
+	args = append(arguments, credential)
+	return workflowRecordVisibilitySQL(access.ResolveArgumentSQL("$" + strconv.Itoa(len(args)))), ` and ` + workflowRecordVisibleSQL, args, nil
 }
 
 func (s *server) readEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
-	selection, seen, arguments, err := s.eventsInSight(ctx, who, []any{after, through, limit})
+	marks, arguments, err := s.ownMarksInSight(ctx, who, []any{after, through, limit})
 	if err != nil {
 		return nil, err
 	}
+	prefix, visible, arguments, err := eventLogRecordVisibility(ctx, who, arguments)
+	if err != nil {
+		return nil, err
+	}
+<<<<<<< OURS
 	return answerEvents(s.readEventRows(ctx, who, selection+`
 		where e.id > $1 and e.id <= $2 and `+seen+`
+||||||| BASE
+	return s.readEventRows(ctx, who, selection+`
+		where e.id > $1 and e.id <= $2 and `+seen+`
+=======
+	return answerEvents(s.readEventRows(ctx, who, prefix+eventSelect+`
+		where e.id > $1 and e.id <= $2 and `+eventPeopleKnown+marks+visible+`
+>>>>>>> THEIRS
 		order by e.id asc limit $3
 	`, arguments...))
 }
@@ -437,8 +485,16 @@ func (s *server) ownMarksInSight(ctx context.Context, who model.Actor, arguments
 		` or ` + access.SessionClause("e.payload->>'session_id'", param) + `)`, arguments, nil
 }
 
+<<<<<<< OURS
 func (s *server) readEventsAfterIDOnLog(ctx context.Context, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, bool, error) {
 	return s.readEventRowsWithRestriction(ctx, model.Actor{}, eventRestrictedSelect+`
+||||||| BASE
+func (s *server) readEventsAfterIDOnLog(ctx context.Context, who model.Actor, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, bool, error) {
+	return s.readEventRowsWithRestriction(ctx, who, eventRestrictedSelect+`
+=======
+func (s *server) readEventsAfterIDOnLog(ctx context.Context, after int64, afterAt time.Time, through int64, limit int) ([]model.Event, error) {
+	return s.readEventRows(ctx, model.Actor{}, eventSelect+`
+>>>>>>> THEIRS
 		where e.id > $1 and e.id <= $2
 		  and ($1 = 0 or exists (select 1 from events c where c.id = $1 and c.created_at = $4))
 		order by e.id asc limit $3
@@ -489,19 +545,10 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 	return s.readEventPage(ctx, who, false, query, arguments...)
 }
 
-func (s *server) readEventRowsWithRestriction(ctx context.Context, who model.Actor, query string, arguments ...any) ([]model.Event, bool, error) {
-	return s.readEventPageWithRestriction(ctx, who, false, true, query, arguments...)
-}
-
 func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool, query string, arguments ...any) ([]model.Event, error) {
-	events, _, err := s.readEventPageWithRestriction(ctx, who, scoped, false, query, arguments...)
-	return events, err
-}
-
-func (s *server) readEventPageWithRestriction(ctx context.Context, who model.Actor, scoped, withRestricted bool, query string, arguments ...any) ([]model.Event, bool, error) {
 	rows, err := s.deps.Store.Pool.Query(ctx, query, arguments...)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	defer rows.Close()
 	events := []model.Event{}
@@ -509,7 +556,7 @@ func (s *server) readEventPageWithRestriction(ctx context.Context, who model.Act
 	var event model.Event
 	var actor, payload []byte
 	var scope, askScope *string
-	var quotesAsk, restricted bool
+	var quotesAsk bool
 	destinations := []any{
 		&event.ID,
 		&event.IssueKey,
@@ -522,16 +569,13 @@ func (s *server) readEventPageWithRestriction(ctx context.Context, who model.Act
 		&event.CreatedAt,
 		&payload,
 	}
-	if withRestricted {
-		destinations = append(destinations, &restricted)
-	}
 	if scoped {
 		destinations = append(destinations, &scope, &quotesAsk, &askScope)
 	}
 	for rows.Next() {
 		event = model.Event{}
 		if err := rows.Scan(destinations...); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		event.Payload = json.RawMessage(payload)
 		if _, ofPost := eventSourceKinds[event.Type]; scoped && ofPost {
@@ -544,37 +588,34 @@ func (s *server) readEventPageWithRestriction(ctx context.Context, who model.Act
 		actors = append(actors, actor)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	for index, actor := range actors {
 		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
-			return nil, false, fmt.Errorf("decode event actor: %w", err)
+			return nil, fmt.Errorf("decode event actor: %w", err)
 		}
 	}
 	if err := s.attachAskEventFields(ctx, who, events); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if err := s.attachPostMarks(ctx, events); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
-		if err := s.attachApprovalFollowers(ctx, events); err != nil {
-			return nil, false, err
-		}
 		reader, err := s.newEventReader(ctx, viewer, len(events), func(index int) model.Event { return events[index] })
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		for i := range events {
 			if _, err := projectEventRelationships(&events[i], reader); err != nil {
-				return nil, false, err
+				return nil, err
 			}
 		}
 	}
-	return events, restricted, nil
+	return events, nil
 }
 
 type scopedEvent struct {
@@ -709,6 +750,9 @@ type decodedAskEventPayload struct {
 }
 
 func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, events []model.Event) error {
+	if err := s.attachApprovalFollowers(ctx, events); err != nil {
+		return err
+	}
 	asks := []model.Ask{}
 	payloads := []decodedAskEventPayload{}
 	for index := range events {

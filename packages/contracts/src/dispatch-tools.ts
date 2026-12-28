@@ -2502,7 +2502,10 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
       "Dispatch records the writer from that credential. " +
       "For a new record, Dispatch refuses if GitHub confirms the commit is absent. A failed GitHub read does not block recording. " +
       "Recording the current commit again leaves the deployment and its time unchanged. " +
-      "DEPLOY_NOT_NEWEST names the current build when you report a different build with an older time.",
+      "DEPLOY_NOT_NEWEST names the current build when you report a different build with an older time. " +
+      "If you cannot read the repository's records or every deploy of the program, DEPLOY_NOT_NEWEST names no build. " +
+      "Dispatch gives that refusal before it compares stored deploys or reads GitHub, even for a repeat, and records nothing. " +
+      "The configured recorder for this repository and program is exempt from it.",
     arguments: (z) => ({
       repo: z.string().describe("The deployed repository, owner/repo."),
       program: z

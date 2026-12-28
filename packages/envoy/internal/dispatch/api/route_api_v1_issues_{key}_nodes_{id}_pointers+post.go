@@ -7,7 +7,7 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	OwnerRules:  []store.OwnerRule{store.OwnerStatesDerivedGraph},
+	OwnerRules:  []store.OwnerRule{store.OwnerStatesDerivedGraph, store.OwnerChecksConstraintPlacement},
 	Method:      http.MethodPost,
 	Pattern:     "/api/v1/issues/{key}/nodes/{id}/pointers",
 	Caller:      callerRule{Kind: callerSignedIn},

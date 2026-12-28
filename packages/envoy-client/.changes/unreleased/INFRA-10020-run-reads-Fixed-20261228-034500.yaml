@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `dispatch results --project <KEY> --commit <sha> --reads` prints `Dispatch shows you no read of a
+  CI-results run ...` where the list is empty. It no longer says that no read is recorded, since
+  Dispatch leaves out a refusal that names a project you may not see.
+time: 2026-12-28T03:45:00Z
+custom:
+    Issue: INFRA-10020

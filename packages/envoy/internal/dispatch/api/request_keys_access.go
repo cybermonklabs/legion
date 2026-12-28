@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -328,6 +329,9 @@ func (s *server) writeKeyedPathMissing(w http.ResponseWriter, r *http.Request) {
 }
 
 func keyedRecoverySource(held heldRequestKey) (string, string) {
+	if held.sourceRelation == agentMarkRecoverySource {
+		return held.sourceRelation, held.sourceID
+	}
 	var point struct {
 		MessageID    string `json:"message_id"`
 		CommentID    string `json:"comment_id"`
@@ -477,6 +481,11 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 			"no search record has the id %s: a search stores its record once it has answered, so a hit opened at once may be sent again a moment later", source))
 		return false
 	}
+	// The path of a create names no issue, so a missing one would read as a create that was never made.
+	if pathRelation, _ := keyedPathSource(r); relation == "issues" && pathRelation == "" && held.status != nil {
+		withholdStoredAnswer(w, r, *held.status)
+		return false
+	}
 	code, noun := apicode.NotFound, "row"
 	if route, mounted := mountedRoute(r.Context()); mounted {
 		if _, interrupt := s.keyedInterruptSession(held); interrupt && isInterruptRoute(*route) {
@@ -489,9 +498,28 @@ func (s *server) authorizeKeyedAnswer(w http.ResponseWriter, r *http.Request, he
 	return false
 }
 
+// callerMissesRows reports whether a row can be hidden from the caller of r. Only such a caller's repeat is
+// judged again: for everybody else the kept answer stands, whatever became of the rows that it names.
+func (s *server) callerMissesRows(r *http.Request) bool {
+	_, viewer, resolved, err := s.requestViewerOf(r)
+	return err != nil || resolved && !viewerSeesEveryRow(viewer)
+}
+
+// withholdStoredAnswer answers a repeat whose first answer, a success of status, names a row that its caller
+// cannot read now. It is the same for a hidden row and for one that is gone, and it says that the write was
+// made, so that nobody makes it again.
+func withholdStoredAnswer(w http.ResponseWriter, r *http.Request, status int) {
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	writeErrorAt(w, r, apicode.AnswerNotKept, status, fmt.Sprintf(
+		"Dispatch ran this request and answered %d, but that answer is not replayed, since something that it names is not readable now: what the request wrote stands, and it is not run again", status))
+}
+
 func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer model.Viewer) (bool, error) {
 	if viewerSeesEveryRow(viewer) {
 		return true, nil
+	}
+	if handled, visible, err := s.agentMarkAnswerVisible(r, held); handled {
+		return visible, err
 	}
 	ctx := r.Context()
 	if removed, replay := ctx.Value(removedArtifactReplayKey{}).(removedArtifactReplay); replay &&
@@ -546,7 +574,7 @@ func (s *server) keyedAnswerVisible(r *http.Request, held heldRequestKey, viewer
 
 func (s *server) keyedCopyReadable(ctx context.Context, held heldRequestKey, viewer model.Viewer) (bool, error) {
 	predicate, err := store.RowSecuritySourcePredicate(store.RowSecurityClasses, "request_keys", "k", store.RowSecurityViewer{
-		Projects: "$3", Open: "$4", Parties: "$5",
+		Projects: access.ViewerProjects("$3"), Open: "$4", Parties: "$5",
 	})
 	if err != nil {
 		return false, err
@@ -555,16 +583,12 @@ func (s *server) keyedCopyReadable(ctx context.Context, held heldRequestKey, vie
 	if viewer.Person != "" {
 		parties = append(parties, "person:"+model.CanonicalLogin(viewer.Person))
 	}
-	sees := viewer.Sees
-	if sees == nil {
-		sees = []string{}
-	}
 	var visible bool
 	if err := store.AsOwnerIn(ctx, s.deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 			select coalesce(`+predicate+`, false) from request_keys k
 			where k.login = $1 and k.idempotency_key = $2
-		`, held.login, held.key, sees, viewer.Open, parties).Scan(&visible)
+		`, held.login, held.key, access.VisibilityArgument(viewer), viewer.Open, parties).Scan(&visible)
 	}); err != nil {
 		return false, fmt.Errorf("read whether the caller sees what a keyed answer holds: %w", err)
 	}
@@ -624,9 +648,12 @@ func (s *server) legacyKeyedContent(held heldRequestKey) bool {
 		route.Sight != sightOwn && route.Resource != "" && !route.storesNothing
 }
 
+// answersOwnMarks reports whether held answers this same write of the caller's marks. The answer holds their own state
+// alone, and keyedPathVisible has read whether they still see the object that the path names. An agent's mark also
+// holds a count of messages, so agentMarkAnswerVisible judges it.
 func answersOwnMarks(r *http.Request, held heldRequestKey) bool {
 	route, mounted := mountedRoute(r.Context())
-	return mounted && route.Resource == "marks" && held.method == r.Method && held.path == r.URL.Path
+	return mounted && route.Resource == "marks" && !ownAgentMarkRoute(r) && held.method == r.Method && held.path == r.URL.Path
 }
 
 func (s *server) visibleReplayRecipients(ctx context.Context, stored *model.WriteRecipients) *model.WriteRecipients {

@@ -209,6 +209,54 @@ func TestTheWindowWriteRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 	}
 }
 
+func TestARewriteDropsAnOwnersOldWindowsWithAndWithoutTheKeyFunction(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, schema, ids string }{
+		{"the function is there", `select`, windowIDsByFunction},
+		{"an older schema", `drop function public.dispatch_embedding_window_keys(text, text[])`, windowIDsByTable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			if _, err := database.Pool.Exec(t.Context(), test.schema); err != nil {
+				t.Fatal(err)
+			}
+			ctx, err := OmitMissingWindowKeys(t.Context(), database)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := ownerWindowIDs(ctx); got != test.ids {
+				t.Errorf("the write finds the owner's rows by %q, want %q", got, test.ids)
+			}
+			rewritten, other := uuid.NewString(), uuid.NewString()
+			for _, write := range []struct {
+				owner  string
+				blocks []string
+			}{{rewritten, []string{"b1", "b2"}}, {other, []string{"b1"}}, {rewritten, []string{"b2", "b3"}}} {
+				var windows []itemblocks.Window
+				for _, block := range write.blocks {
+					windows = append(windows, itemblocks.Window{IDSuffix: block, Covers: []string{block}, Text: "The window of " + block})
+				}
+				if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+					return writeWindows(ctx, tx, DocumentWindowKind, write.owner, windows, blockState{query: `select 'v1'::text as block_state`})
+				}); err != nil {
+					t.Fatalf("write the windows %v: %v", write.blocks, err)
+				}
+			}
+			for owner, want := range map[string][]string{rewritten: {rewritten + "#b2", rewritten + "#b3"}, other: {other + "#b1"}} {
+				var got []string
+				if err := database.Pool.QueryRow(ctx, `select array_agg(id order by id) from embeddings where kind = $1 and id like $2 || '#%'`,
+					DocumentWindowKind, owner).Scan(&got); err != nil {
+					t.Fatal(err)
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("owner %s holds the windows %v, want %v", owner, got, want)
+				}
+			}
+		})
+	}
+}
+
 // A document's block_refs stamp (queueStamp) runs its update under blockRefsStampStatementTimeout,
 // not the role's default, in the caller's transaction, and gives that transaction back its own
 // bound after it. A statement-level trigger on block_refs records the statement_timeout in force

@@ -58,10 +58,49 @@ var priorityStoredOriginTerms = `backlog_origins as (
 			and m.status in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
 	)`
 
-var priorityReadQuery, priorityReadReaderQuery = priorityReadQueryOf(issueAdvancesTerms),
-	priorityReadQueryOf(issueInheritedValuesTerm("backlog_values", `select key from subjects`) + `, ` + issueAdvancesValuesTerm("backlog_values", false))
+func priorityBacklogTerms(stated string) string {
+	return `backlog_keys as (
+		select distinct s.key
+		from ` + stated + `
+		where i.closed_at is null
+			and i.status in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
+	), backlog_stated as materialized (
+		select s.key, s.priority
+		from members_seed s
+		where s.key in (select key from backlog_keys)
+	), backlog_above as (
+		select k.key, i.parent_key as above, 1 as depth
+		from backlog_keys k join issues i on i.key = k.key
+		where i.parent_key is not null
+		union all
+		select a.key, p.parent_key, a.depth + 1
+		from backlog_above a join issues p on p.key = a.above
+		where p.parent_key is not null and a.depth < ` + parentDepthCapSQL + `
+	), backlog_carried as (
+		select distinct a.key, up.priority
+		from backlog_above a
+		join members_seed up on up.key = a.above
+	), backlog_origins as (
+		select r.key, r.priority
+		from backlog_stated r
+		left join backlog_carried c on c.key = r.key and c.priority = r.priority
+		where c.key is null
+	)`
+}
 
-func priorityReadQueryOf(advances string) string {
+// A reader who may not see every issue counts as parked the work that no issue they see above it carries, which the
+// stored flag, made from the whole tree, does not say.
+var priorityReaderStoredOriginTerms = `members_seed as (
+		select m.issue_key as key, m.priority_id as priority
+		from priority_members m
+		where m.priority_id = any($1::text[]) and m.own
+	), ` + priorityBacklogTerms(`members_seed s join members i on i.key = s.key and i.priority = s.priority`)
+
+var priorityReadQuery, priorityReadReaderQuery = priorityReadQueryOf(priorityStoredOriginTerms, issueAdvancesTerms),
+	priorityReadQueryOf(priorityReaderStoredOriginTerms,
+		issueInheritedValuesTerm("backlog_values", `select key from subjects`)+`, `+issueAdvancesValuesTerm("backlog_values", false))
+
+func priorityReadQueryOf(origins, advances string) string {
 	return `with recursive ` + priorityStoredFieldTerms + `, ` + priorityNewestEventTerm + ` as materialized (
 		select probed.key, probed.last_seq,
 		       (select last_seq_event.created_at
@@ -94,7 +133,7 @@ func priorityReadQueryOf(advances string) string {
 			group by a.issue_key
 		) open_asks on open_asks.issue_key = m.key
 		group by m.priority, m.status, m.project_key
-	), ` + priorityStoredOriginTerms + `, in_backlog as (
+	), ` + origins + `, in_backlog as (
 		select distinct o.key from backlog_origins o
 	), ` + priorityBacklogListTerm + ` as (
 		select p.key, moved.created_at as moved_at, moved.actor as moved_by
@@ -164,7 +203,9 @@ func priorityReadSelect(counts, newest, unplaced, moved, parked, parkedProjects 
 
 var prioritySummaryCounts = `
 	select count(*) filter (where member_key.key is null),
-	       (select count(distinct key) from backlog_origins)
+	       (select count(distinct key) from backlog_origins),
+	       coalesce(array_agg(distinct i.project_key) filter (where member_key.key is null), '{}'::text[]),
+	       array(select distinct parked.project_key from issues parked where parked.key in (select key from backlog_origins))
 	from issues i
 	left join (select distinct key from members) member_key on member_key.key = i.key
 	where i.closed_at is null
@@ -172,6 +213,8 @@ var prioritySummaryCounts = `
 		and ` + priorityProjectFilter
 
 var prioritySummaryQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + priorityStoredOriginTerms + prioritySummaryCounts
+
+var prioritySummaryReaderQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + priorityReaderStoredOriginTerms + prioritySummaryCounts
 
 func backlogMoveLateral(issue, gate string) string {
 	if gate != "" {
@@ -190,13 +233,18 @@ func backlogMoveLateral(issue, gate string) string {
 }
 
 func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
-	read := priorityReadQuery
+	read, summarize := priorityReadQuery, prioritySummaryQuery
 	if viewerHidesRows(ctx) {
-		read = priorityReadReaderQuery
+		read, summarize = priorityReadReaderQuery, prioritySummaryReaderQuery
 	}
 	nodes, err := prioritystore.List(ctx, s.deps.Store.Pool)
 	if err != nil {
 		return displaymodel.Priorities{}, 0, err
+	}
+	for _, node := range nodes {
+		collectContentProtection(ctx, displaymodel.SearchProtection{
+			Project: node.Project, Owner: node.Owner, Parties: node.Parties,
+		})
 	}
 	body := displaymodel.Priorities{
 		Priorities:          make([]displaymodel.PriorityRow, 0, len(nodes)),
@@ -212,9 +260,16 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	}
 
 	if summary {
-		if err := s.deps.Store.Pool.QueryRow(ctx, prioritySummaryQuery, ids, projects).
-			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count); err != nil {
+		var unplacedProjects, parkedProjects []string
+		if err := s.deps.Store.Pool.QueryRow(ctx, summarize, ids, projects).
+			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count, &unplacedProjects, &parkedProjects); err != nil {
 			return displaymodel.Priorities{}, 0, fmt.Errorf("count the work under no priority and the work in backlog or icebox: %w", err)
+		}
+		for _, project := range unplacedProjects {
+			collectContentProtection(ctx, displaymodel.SearchProtection{Project: &project})
+		}
+		for _, project := range parkedProjects {
+			collectContentProtection(ctx, displaymodel.SearchProtection{Project: &project})
 		}
 		return body, len(nodes), nil
 	}

@@ -22,10 +22,20 @@ import (
 var hiddenClaimHolder = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
 
 func claimHolder(actor model.Actor, liveTitle string) string {
+<<<<<<< OURS
 	if actor.SameAs(hiddenClaimHolder) {
 		return "system " + actor.ID + ", a session that you may not see,"
 	}
 	if actor.Kind != "session" {
+||||||| BASE
+	if actor.Kind != "session" {
+=======
+	switch actor.Kind {
+	case "session":
+	case "system":
+		return "another session"
+	default:
+>>>>>>> THEIRS
 		return actor.Kind + " " + actor.ID
 	}
 	title := strings.TrimSpace(liveTitle)
@@ -56,7 +66,12 @@ func (c *claimConflict) Error() string {
 	if c.claim.Actor.SameAs(hiddenClaimHolder) {
 		return fmt.Sprintf("%s claimed this issue at %s; %s", claimHolder(c.claim.Actor, ""), at, remedy)
 	}
-	if c.claim.Actor.Kind != "session" {
+	switch c.claim.Actor.Kind {
+	case "session":
+	case "system":
+		return fmt.Sprintf("%s claimed this issue at %s; it has to release the claim, %s",
+			claimHolder(c.claim.Actor, ""), at, alternative)
+	default:
 		return fmt.Sprintf("%s claimed this issue at %s; ask %s to release it, %s",
 			claimHolder(c.claim.Actor, ""), at, c.claim.Actor.ID, alternative)
 	}

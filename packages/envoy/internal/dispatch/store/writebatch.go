@@ -18,6 +18,8 @@ type WriteBatch struct {
 	ownerRules []OwnerRule
 	switches   []ownerSwitches
 	asOwner    bool
+
+	graphSourceLocksOmitted bool
 }
 
 type lastStatement struct {
@@ -52,10 +54,15 @@ func RunOf(ctx context.Context) string {
 }
 
 func NewWriteBatch(ctx context.Context) WriteBatch {
-	return WriteBatch{run: RunOf(ctx)}
+	return WriteBatch{run: RunOf(ctx), graphSourceLocksOmitted: GraphSourceLocksOmitted(ctx)}
 }
 
 func (b *WriteBatch) Run() string { return b.run }
+
+// RequireOwnerRule makes Send check rule before executing any statement without changing its role.
+func (b *WriteBatch) RequireOwnerRule(rule OwnerRule) {
+	b.ownerRules = append(b.ownerRules, rule)
+}
 
 const LatestEventID = `(select pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id')))`
 

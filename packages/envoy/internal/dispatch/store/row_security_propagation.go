@@ -31,10 +31,15 @@ var lookupHints = []struct {
 	{regexp.MustCompile(`^p\.kind = t\.to_kind and p\.id = t\.to_id$`), `t.to_kind <> 'value'`},
 }
 
+// lookupCondition puts the hints of an edge before its condition, because PostgreSQL can check conditions in the order in
+// which they are written.
 func lookupCondition(edges []RowSecurityParent) string {
 	conditions := make([]string, len(edges))
 	for index, edge := range edges {
 		var terms []string
+		if edge.Lookup != "" {
+			terms = append(terms, edge.Lookup)
+		}
 		for _, hint := range lookupHints {
 			if found := hint.on.FindStringSubmatchIndex(edge.On); found != nil {
 				terms = append(terms, string(hint.on.ExpandString(nil, hint.hint, edge.On, found)))
@@ -260,7 +265,7 @@ func (l RowSecurityList) keysRead(parent string, step propagationStep) []string 
 		return columns
 	}
 	return slices.DeleteFunc(columns, func(column string) bool {
-		return slices.Contains([]string{above.TargetColumn(), "target_owner_required", "target_parties"}, column)
+		return slices.Contains([]string{above.TargetColumn(), "target_owner_required", "target_parties", "source_rule_required", "words_unread"}, column)
 	})
 }
 
@@ -346,8 +351,15 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 			}
 		}
 	}
+	const readStarted = "started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n"
 	changed := changedColumns(passed)
 	var inserted, updated strings.Builder
+	if parent == "artifact_versions" {
+		inserted.WriteString(conversationFileLockSQL())
+	}
+	if l[parent].LeavesUnfilled {
+		inserted.WriteString("  " + readStarted)
+	}
 	for _, upper := range l.propagationUppers(parent, steps) {
 		if upper.step.inserted != "" {
 			taken, err := l.lockUpper("tg_op = 'INSERT'", upper.step.table, "new", upper.step.inserted, upper.table, upper.on)
@@ -368,8 +380,11 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		if step.inserted != "" {
 			onInsert := step
 			onInsert.on = step.inserted
-			if parent == "agent_sessions" {
+			switch {
+			case parent == "agent_sessions":
 				onInsert.on = l.withoutUnfilled(step, step.inserted)
+			case l[parent].LeavesUnfilled && !step.above:
+				onInsert.on = "(" + step.inserted + ") and ('" + step.table + "' = any(started) or not (" + l.unfilledRow(step.table, "t") + "))"
 			}
 			write, err := l.propagationWrite(onInsert, "tg_op = 'INSERT'", "new", installed)
 			if err != nil {
@@ -393,7 +408,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	}
 	marks := ""
 	if sessionTuples || slices.ContainsFunc(steps, func(step propagationStep) bool { return !step.above }) {
-		marks = "  if " + l.firstKeys(parent) + " then\n    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n  end if;\n"
+		marks = "  if " + l.firstKeys(parent) + " then\n    " + readStarted + "  end if;\n"
 	}
 	declarations := ""
 	if sessionTuples {
@@ -453,7 +468,8 @@ func sessionTuplesPrepareSQL() string {
 ) named_tuples;
 if tuple_count > 200 or exists (select from public.session_tuple_marks where session_id = new.id) then
   insert into public.session_tuple_marks (session_id) values (new.id)
-  on conflict (session_id) do update set place = 'to', after_kind = null, after_at = null, after_seq = null, done = 0;
+  on conflict (session_id) do update set place = 'to', after_kind = null, after_at = null, after_seq = null, done = 0,
+    made_at = least(session_tuple_marks.made_at, excluded.made_at);
 end if;
 `
 }

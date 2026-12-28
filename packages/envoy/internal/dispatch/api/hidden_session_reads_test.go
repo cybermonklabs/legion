@@ -716,8 +716,16 @@ var sessionRoutesElsewhere = []struct{ route, holds string }{
 	{"GET /agents/{session_id}/artifacts/{slug}", "TestTheConversationFileIsReadByWhoSeesItsSession"},
 	{"GET /agents/{session_id}/artifacts/{slug}/versions/{number}", "TestEachVersionOfAConversationFileIsItsWritersOwn"},
 	{"POST /agents/{session_id}/messages", "a send is taken as for an unknown id, and TestAMessageStandsInTheListOfItsSendersSide reads both"},
+<<<<<<< a1e1690b9f169dd82decaf54a11f955a42114bcb
 	{"POST /agents/{session_id}/interrupts", "TestTheStopRouteKeepsHiddenSessionReasonsPrivate"},
 	{"GET /agents/{session_id}/stream/history", "TestSessionTransportHistoryRoutesRespectVisibility"},
+||||||| refs/scratch/i20now
+	{"POST /agents/{session_id}/interrupts", "closed to every caller while a project is private (sightUntilPrivate): TestTheMountedServerHoldsAHiddenViewerOnEveryRow"},
+	{"GET /agents/{session_id}/stream/history", "closed to every caller while a project is private (sightUntilPrivate): TestTheMountedServerHoldsAHiddenViewerOnEveryRow"},
+=======
+	{"POST /agents/{session_id}/interrupts", "not held to who sees the session: it refuses restricted members and lets every full member through (sightUntilPrivate): TestTheMountedServerHoldsAHiddenViewerOnEveryRow"},
+	{"GET /agents/{session_id}/stream/history", "not held to who sees the session: it refuses restricted members and lets every full member through (sightUntilPrivate): TestTheMountedServerHoldsAHiddenViewerOnEveryRow"},
+>>>>>>> c61646089d
 	{"POST /agents/{session_id}/stream/_test/publish", "a test hook, which no deployment serves"},
 	{"POST /_test/agents/{session_id}/stream/publish", "a test hook, which no deployment serves"},
 	{"PUT /me/agents/{session_id}/state", "TestAgentMarkEventsKeepHiddenAndMissingEqualForTheirMaker"},

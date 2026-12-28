@@ -24,14 +24,14 @@ const (
 )
 
 type sightFixture struct {
-	rig                       *brokerTokenRig
-	seen, hidden, empty       projectFixture
-	hiddenChild, seenWaiting  string
-	hiddenSession, hiddenFile string
-	hiddenHandoff             string
-	walkValues, seenValues    map[string]string
-	walkMarkers               []string
-	hiddenNoLonger            func(t *testing.T)
+	rig                                 *brokerTokenRig
+	seen, hidden, empty                 projectFixture
+	hiddenChild, seenWaiting            string
+	hiddenSession, hiddenFile           string
+	hiddenHandoff                       string
+	walkValues, seenValues, emptyValues map[string]string
+	walkMarkers, walkReads              []string
+	hiddenNoLonger                      func(t *testing.T)
 }
 
 const sightHiddenSession = "session-of-HIDDEN-0001"
@@ -43,7 +43,7 @@ func newSightFixture(t *testing.T) *sightFixture {
 
 func sightFixtureOn(t *testing.T, rig *brokerTokenRig, seed func(*sightFixture)) *sightFixture {
 	t.Helper()
-	fixture := &sightFixture{rig: rig, hiddenSession: sightHiddenSession, walkValues: map[string]string{}, seenValues: map[string]string{}}
+	fixture := &sightFixture{rig: rig, hiddenSession: sightHiddenSession, walkValues: map[string]string{}, seenValues: map[string]string{}, emptyValues: map[string]string{}}
 	fixture.seen = seedProject(t, rig, sightSeen, "Seen")
 	fixture.hidden = seedCheckResult(t, rig, seedProject(t, rig, sightHidden, "Hidden"))
 	fixture.hiddenChild = createdIssue(t, "file HIDDEN's child of SEEN's issue", rig.asPerson(t, http.MethodPost, "/api/v1/issues",

@@ -87,9 +87,13 @@ type checkResultInput struct {
 
 type resultWrite struct {
 	checkResultInput
-	CarriedFrom *string
-	Reason      string
+	CarriedFrom     *string
+	Reason          string
+	carryProtection goingCopyProtection
 }
+
+const keepCheckResultProtection = `update check_results set ` + goingCopiedAssignments + `
+	where id=$1::uuid returning id::text`
 
 type checkResultRecorded struct {
 	Line         string                   `json:"line"`
@@ -584,6 +588,11 @@ func (s *server) recordResultUnderOwnerLocks(
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
 		return recordedCheckResult{}, err
 	}
+	if input.CarriedFrom != nil {
+		if err := keepGoingCopyProtection(ctx, tx, keepCheckResultProtection, result.ID, input.carryProtection); err != nil {
+			return recordedCheckResult{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return recordedCheckResult{}, err
 	}
@@ -624,9 +633,10 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := resultsView{
-		standing:      len(standing) == 1,
-		noComparisons: len(comparisons) == 1,
-		check:         query.Get("check"),
+		standing:              len(standing) == 1,
+		noComparisons:         len(comparisons) == 1,
+		check:                 query.Get("check"),
+		captureItemIdentities: true,
 	}
 	if at != noCommitNamed && !commitid.Valid(at) {
 		writeError(w, r, apicode.InvalidQuery,
@@ -639,10 +649,16 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, err := s.readIssueChecksView(r.Context(), issueKey, at, credential.ReadOnly, nil, trees, view)
+	body, reader, err := s.readIssueChecksView(r.Context(), issueKey, at, credential.ReadOnly, nil, trees, view)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if reader != nil {
+		if err := reader.projectItemIdentities(r.Context(), body.Checks); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	if _, atCut := asof.CutFrom(r.Context()); !atCut {
 		answerCompatibilityCurrency(body.Checks, at)
@@ -656,9 +672,10 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readO
 }
 
 type resultsView struct {
-	standing      bool
-	check         string
-	noComparisons bool
+	standing              bool
+	noComparisons         bool
+	check                 string
+	captureItemIdentities bool
 }
 
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
@@ -733,6 +750,7 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(s, at, readOnly, map[string]repositoryAnswer{issueKey: repo})
+		reader.captureItemIdentities = view.captureItemIdentities
 		if gate != nil {
 			reader.gateHeads = gate.heads
 		}

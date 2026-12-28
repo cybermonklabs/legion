@@ -422,6 +422,8 @@ func walkContentAsTheOutsider(t *testing.T, owned []apiRoute) {
 	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) { seedHiddenReads(t, tour, f) })
 	nameHiddenNearCopy(t, f)
 	f.empty = seedEmptyProject(t, f.rig)
+	f.emptyValues = relationshipDeliveryEmptyValues(f)
+	relationshipSightGraphValues(t, f, f.empty, f.emptyValues)
 	awaitBackgroundWrites(t, f.rig.served)
 	for _, login := range []string{sightOutsider, sightControl, sightRestricted} {
 		response := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/me", nil, login)

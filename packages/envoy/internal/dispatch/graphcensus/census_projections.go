@@ -106,7 +106,7 @@ var projections = []projection{{
 		" no difference",
 	rows: `
 		select 'interaction ' || r.id::text, '` + graphstore.KindInteraction + `', r.id::text,
-		       md5(r.author::text || '|' || r.project || '|' || r.words || '|' || r.created_at::text
+		       md5(r.author::text || '|' || ` + graphstore.RunProjectSQL + ` || '|' || r.words || '|' || r.created_at::text
 		           || '|' || r.ends_at::text || '|' || '` + graphstore.SourceGoingRequests + `'
 		           || '|' || ` + statedLinks(authoredLink("r.author")) + `)
 		from going_requests r`,

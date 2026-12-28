@@ -123,6 +123,8 @@ Each item below names a status and code, then its meaning.
   Before replaying a successful follow of an ask, Dispatch checks that the caller could still add that session, and otherwise answers as a new follow does: `400 FOLLOWER_INPUT`, or `503` while the Envoy listener does not answer for a session that only its list could show.
   A caller who sees every project gets the stored answer without that check.
   The replay checks leave the key and the original write unchanged.
+  Before replaying a successful deploy write, Dispatch checks that the caller can still see the saved deploy and its associated runs and shipped pull requests, answering `404 NOT_FOUND` when hidden without changing the key or the stored deploy.
+  Before replaying a successful issue-scoped graph write, Dispatch checks current protection for the saved primary node and its endpoints, answering `404 NOT_FOUND` when any endpoint has become hidden while continuing to replay a visible node whose state moved to gone.
   A handler whose refusal can quote a row outside its path, such as another project's session, document or issue, records that row once with `noteRefusalItem` ([`refusal_items.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/refusal_items.go)), where it has resolved the row and the caller may see it, so that a repeat does not give the refusal's text to a caller who can no longer read the row.
 
   A caller who sees every row gets the stored answer by the rules above.

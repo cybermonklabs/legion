@@ -42,6 +42,7 @@ func (startup *startupState) startStoreLoops() {
 	}).Run(poolguard.WithTransactionTracking(ctx))
 	go api.RunKeyFill(ctx, database, leases.keyFill, boot.KeyFillPacing)
 	go api.RunSessionTuples(ctx, database, boot.KeyFillPacing)
+	go api.RunItemClaimMarks(ctx, database, wakes.itemClaimMarks)
 	go api.RunMeaningVectorsFill(ctx, database, meaningVectorsFillLeases, boot.MeaningVectorsFillPacing)
 	if !boot.MigrateStep {
 		startup.startMeaningVectorIndexBuild()

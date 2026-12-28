@@ -48,6 +48,7 @@ func definitionDocumentLive(id string) string {
 		where tombstone.deleted_at is not null)`
 }
 
+// The saved project also has to remain readable: a moved subject can still have an old draft.
 func definitionVisible(alias, viewer string) string {
 	return `(` + alias + `.project is null or ` + access.ProjectClause(alias+".project", viewer) + `) and
 		(case when ` + alias + `.ask_id is not null then exists (

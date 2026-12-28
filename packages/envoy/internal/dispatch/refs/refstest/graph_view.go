@@ -92,28 +92,53 @@ func graphViewUnionSource(selected *pg_query.SelectStmt) (*pg_query.SelectStmt, 
 
 func graphViewSourceGuard(node *pg_query.Node, end string) bool {
 	guard := node.GetBoolExpr()
-	return guard.GetBoolop() == pg_query.BoolExprType_OR_EXPR && len(guard.GetArgs()) == 2 &&
-		graphViewAppGuard(guard.GetArgs()[0]) && graphViewEndpointKind(guard.GetArgs()[1].GetCaseExpr().GetArg(), end) &&
-		len(guard.GetArgs()[1].GetCaseExpr().GetArgs()) != 0 &&
-		guard.GetArgs()[1].GetCaseExpr().GetDefresult().GetAConst().GetBoolval().GetBoolval()
+	args := guard.GetArgs()
+	if guard.GetBoolop() != pg_query.BoolExprType_OR_EXPR || len(args) < 2 || !graphViewAppGuard(args[0]) {
+		return false
+	}
+	if len(args) == 3 && graphViewEveryProjectReader(args[1]) {
+		args = args[1:]
+	}
+	source := args[1].GetCaseExpr()
+	return len(args) == 2 && graphViewEndpointKind(source.GetArg(), end) && len(source.GetArgs()) != 0 &&
+		source.GetDefresult().GetAConst().GetBoolval().GetBoolval()
+}
+
+func graphViewEveryProjectReader(node *pg_query.Node) bool {
+	selected := node.GetSubLink().GetSubselect().GetSelectStmt()
+	if node.GetSubLink().GetSubLinkType() != pg_query.SubLinkType_EXPR_SUBLINK || !plainGraphViewSelect(selected, false) ||
+		len(selected.GetFromClause()) != 0 || selected.GetWhereClause() != nil || len(selected.GetTargetList()) != 1 {
+		return false
+	}
+	call := selected.GetTargetList()[0].GetResTarget().GetVal().GetFuncCall()
+	names := call.GetFuncname()
+	return len(call.GetArgs()) == 0 && len(names) != 0 &&
+		names[len(names)-1].GetString_().GetSval() == "dispatch_viewer_reads_every_project"
 }
 
 func graphViewProjectionGuard(node *pg_query.Node, end string) bool {
-	args := node.GetCoalesceExpr().GetArgs()
+	outer := node.GetBoolExpr()
+	if outer.GetBoolop() != pg_query.BoolExprType_OR_EXPR || len(outer.GetArgs()) != 2 || !graphViewAppGuard(outer.GetArgs()[0]) {
+		return false
+	}
+	args := outer.GetArgs()[1].GetCoalesceExpr().GetArgs()
 	if len(args) != 2 || args[0].GetSubLink().GetSubLinkType() != pg_query.SubLinkType_EXPR_SUBLINK {
 		return false
 	}
 	selected := args[0].GetSubLink().GetSubselect().GetSelectStmt()
 	from := selected.GetFromClause()
-	fallback := args[1].GetBoolExpr()
-	if !plainGraphViewSelect(selected, false) || len(selected.GetTargetList()) != 1 ||
-		len(from) != 1 || from[0].GetRangeVar().GetRelname() != "graph_nodes" ||
-		from[0].GetRangeVar().GetAlias().GetAliasname() != "endpoint" ||
-		fallback.GetBoolop() != pg_query.BoolExprType_OR_EXPR || len(fallback.GetArgs()) != 2 ||
-		!graphViewAppGuard(fallback.GetArgs()[0]) {
+	if !plainGraphViewSelect(selected, false) || len(selected.GetTargetList()) != 1 || len(from) != 1 ||
+		!graphViewUnrecordedGuard(args[1]) {
 		return false
 	}
 	match := selected.GetWhereClause().GetBoolExpr()
+	if join := from[0].GetJoinExpr(); join != nil {
+		return graphViewKeyedProjection(selected, join, end)
+	}
+	if from[0].GetRangeVar().GetRelname() != "graph_nodes" ||
+		from[0].GetRangeVar().GetAlias().GetAliasname() != "endpoint" {
+		return false
+	}
 	if match.GetBoolop() != pg_query.BoolExprType_AND_EXPR || len(match.GetArgs()) != 2 {
 		return false
 	}
@@ -121,6 +146,57 @@ func graphViewProjectionGuard(node *pg_query.Node, end string) bool {
 	return graphViewEquality(kind) && graphViewEquality(id) &&
 		graphViewQualifiedColumn(kind.GetLexpr(), "endpoint", "kind") && graphViewEndpointKind(kind.GetRexpr(), end) &&
 		graphViewQualifiedColumn(id.GetLexpr(), "endpoint", "id") && graphViewEndpointAddress(id.GetRexpr(), end)
+}
+
+func graphViewUnrecordedGuard(node *pg_query.Node) bool {
+	guard := node.GetBoolExpr()
+	if guard.GetBoolop() == pg_query.BoolExprType_AND_EXPR && len(guard.GetArgs()) == 2 {
+		guard = guard.GetArgs()[1].GetBoolExpr()
+	}
+	if guard.GetBoolop() != pg_query.BoolExprType_NOT_EXPR || len(guard.GetArgs()) != 1 {
+		return false
+	}
+	names := guard.GetArgs()[0].GetFuncCall().GetFuncname()
+	return len(names) != 0 && names[len(names)-1].GetString_().GetSval() == "dispatch_viewer_graph_node_recorded"
+}
+
+func graphViewKeyedProjection(selected *pg_query.SelectStmt, join *pg_query.JoinExpr, end string) bool {
+	key := join.GetLarg().GetRangeSubselect()
+	relation := join.GetRarg().GetRangeVar()
+	if join.GetJointype() != pg_query.JoinType_JOIN_INNER || join.GetIsNatural() ||
+		len(join.GetUsingClause()) != 0 || join.GetAlias() != nil || selected.GetWhereClause() != nil ||
+		key == nil || key.GetLateral() || key.GetAlias().GetAliasname() != "endpoint_key" ||
+		len(key.GetAlias().GetColnames()) != 0 || relation.GetRelname() != "graph_nodes" ||
+		relation.GetCatalogname() != "" || relation.GetSchemaname() != "" && relation.GetSchemaname() != "public" ||
+		relation.GetAlias().GetAliasname() != "endpoint" || len(relation.GetAlias().GetColnames()) != 0 {
+		return false
+	}
+	computed := key.GetSubquery().GetSelectStmt()
+	offset := computed.GetLimitOffset().GetAConst()
+	if offset.GetIval() == nil || offset.GetIval().GetIval() != 0 {
+		return false
+	}
+	if !plainGraphViewSelectWithOffset(computed, false, true) || len(computed.GetFromClause()) != 0 ||
+		computed.GetWhereClause() != nil || len(computed.GetTargetList()) != 2 {
+		return false
+	}
+	kind, id := computed.GetTargetList()[0].GetResTarget(), computed.GetTargetList()[1].GetResTarget()
+	if kind.GetName() != "kind" || id.GetName() != "id" ||
+		!graphViewEndpointKind(kind.GetVal(), end) || !graphViewEndpointAddress(id.GetVal(), end) {
+		return false
+	}
+	match := join.GetQuals().GetBoolExpr()
+	if match.GetBoolop() != pg_query.BoolExprType_AND_EXPR || len(match.GetArgs()) != 2 {
+		return false
+	}
+	for index, column := range []string{"kind", "id"} {
+		equality := match.GetArgs()[index].GetAExpr()
+		if !graphViewEquality(equality) || !graphViewQualifiedColumn(equality.GetLexpr(), "endpoint", column) ||
+			!graphViewQualifiedColumn(equality.GetRexpr(), "endpoint_key", column) {
+			return false
+		}
+	}
+	return true
 }
 
 func graphViewEquality(expression *pg_query.A_Expr) bool {
@@ -169,13 +245,18 @@ func graphViewAppGuard(node *pg_query.Node) bool {
 }
 
 func plainGraphViewSelect(selected *pg_query.SelectStmt, derived bool) bool {
+	return plainGraphViewSelectWithOffset(selected, derived, false)
+}
+
+func plainGraphViewSelectWithOffset(selected *pg_query.SelectStmt, derived, offset bool) bool {
 	return selected != nil && selected.GetOp() == pg_query.SetOperation_SETOP_NONE &&
 		!selected.GetAll() && selected.GetLarg() == nil && selected.GetRarg() == nil &&
 		(derived || len(selected.GetDistinctClause()) == 0 && len(selected.GetSortClause()) == 0) &&
 		selected.GetIntoClause() == nil && len(selected.GetGroupClause()) == 0 && !selected.GetGroupDistinct() &&
 		selected.GetHavingClause() == nil && len(selected.GetWindowClause()) == 0 && len(selected.GetValuesLists()) == 0 &&
-		selected.GetLimitOffset() == nil && selected.GetLimitCount() == nil &&
-		selected.GetLimitOption() == pg_query.LimitOption_LIMIT_OPTION_DEFAULT &&
+		(offset || selected.GetLimitOffset() == nil) && selected.GetLimitCount() == nil &&
+		(selected.GetLimitOption() == pg_query.LimitOption_LIMIT_OPTION_DEFAULT ||
+			offset && selected.GetLimitOption() == pg_query.LimitOption_LIMIT_OPTION_COUNT) &&
 		len(selected.GetLockingClause()) == 0 && selected.GetWithClause() == nil
 }
 
@@ -251,15 +332,15 @@ func graphViewRelation(node *pg_query.Node, derived bool) (string, error) {
 }
 
 func graphViewArmLiteral(target *pg_query.ResTarget, column string, wrapped bool) (string, error) {
-	if target.GetName() != "" && target.GetName() != column {
+	cast := target.GetVal().GetTypeCast()
+	literal := graphViewType(cast.GetTypeName(), "text") && cast.GetArg().GetAConst().GetSval() != nil
+	if target.GetName() != "" && target.GetName() != column && !(wrapped && literal && target.GetName() == "text") {
 		return "", fmt.Errorf("select item for %s is named %s", column, target.GetName())
 	}
 	if graphViewColumn(target.GetVal().GetColumnRef().GetFields(), column, false) && target.GetName() == "" {
 		return "", nil
 	}
-	cast := target.GetVal().GetTypeCast()
-	if graphViewType(cast.GetTypeName(), "text") && cast.GetArg().GetAConst().GetSval() != nil &&
-		(wrapped || target.GetName() == column) {
+	if literal && (wrapped || target.GetName() == column) {
 		return cast.GetArg().GetAConst().GetSval().GetSval(), nil
 	}
 	return "", fmt.Errorf("select item for %s is neither a text literal nor its qualified column reference", column)

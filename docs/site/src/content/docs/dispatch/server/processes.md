@@ -117,6 +117,12 @@ What the two processes share, and what each keeps to itself:
 - A reader's events subscription on its live socket carries the other process's events.
   It is re-sourced from Postgres through a per-process relay on `listen dispatch_events` (migration `0107_events_notify`), so an event committed on either process reaches every open subscription with no reconnect.
 
+- Each process checks every five seconds whether any project is private or any person limited, in one transaction for the whole process (`privacyanswer.Guard`).
+  While nothing is, an open live socket keeps the access it was opened with until a notice of a change, such as a new project, and no timer reads it again.
+  A check's answer stands for 30 seconds from the check's start, and a check that fails neither shortens nor renews it.
+  After those 30 seconds the process reads access again for its sockets at each interval, once Postgres answers.
+  While Postgres does not answer, a socket whose access held nothing private goes on with that access, and the first check that answers and finds a restriction ends it.
+
 - The two delivery durables keep their shape, and each delivers to one process at a time:
   the process that holds that durable's hold (`duty.Hold`, migration `20261101143201_duty_holds`, a row with an [intake lease](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) on the database's clock, renewed at the [intake hold renewal interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)).
   The other processes stand by and try for the hold at the [durable bind interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), and also when a hold their read found live is due to lapse (`heldDurable.run`).

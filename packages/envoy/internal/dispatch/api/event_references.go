@@ -31,14 +31,14 @@ func (s *server) eventReferenceReader(ctx context.Context, viewer model.Viewer, 
 		}
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &fields); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("decode event %d: %w", event.ID, err)
 		}
-		if len(fields["references_changed"]) == 0 {
+		if len(fields[model.ReferencesChangedKey]) == 0 {
 			continue
 		}
 		var references []contracts.DispatchReference
-		if err := json.Unmarshal(fields["references_changed"], &references); err != nil {
-			return nil, err
+		if err := json.Unmarshal(fields[model.ReferencesChangedKey], &references); err != nil {
+			return nil, fmt.Errorf("decode the references of event %d: %w", event.ID, err)
 		}
 		for _, reference := range references {
 			if reference.NamedProject() != "" {
@@ -71,22 +71,22 @@ func (s *server) eventReferenceReader(ctx context.Context, viewer model.Viewer, 
 	if len(asks)+len(artifacts)+len(refKeys) == 0 {
 		return reads, nil
 	}
-	ctx = store.WithViewer(asof.WithoutCut(ctx), store.Viewer{
-		Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, HeldTo: viewer.HeldTo, Open: viewer.Open,
-	})
-	rows, err := s.deps.Store.Pool.Query(ctx, eventReferenceReadStatement, asks, artifacts, refKeys)
+	rows, err := s.deps.Store.Pool.Query(store.WithViewer(asof.WithoutCut(ctx), storeViewerOf(viewer)), eventReferenceReadStatement, asks, artifacts, refKeys)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("read the items events name: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var kind, id string
 		if err := rows.Scan(&kind, &id); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("read the items events name: %w", err)
 		}
 		readable[[2]string{kind, id}] = true
 	}
-	return reads, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the items events name: %w", err)
+	}
+	return reads, nil
 }
 
 const eventReferenceReadStatement = `

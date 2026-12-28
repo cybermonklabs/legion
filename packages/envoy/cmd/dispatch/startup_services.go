@@ -163,7 +163,7 @@ func (startup *startupState) configureRuntime() {
 		RewriteDefine:  rewriteDefine,
 		TestModels:     testModels,
 		AnswersLatency: answersLatency,
-		GitHubFacts:    githubfacts.Store{DB: database.Pool},
+		GitHubFacts:    githubfacts.Store{DB: startup.requests.Pool},
 	}
 	built.GitHubConditional = gitHubConditional
 	built.MergeWindowRepos = mergeWindow

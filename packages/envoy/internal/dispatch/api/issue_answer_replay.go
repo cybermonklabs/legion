@@ -12,61 +12,42 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func (s *server) authorizeStoredIssueCreate(w http.ResponseWriter, r *http.Request, status int, body []byte) bool {
-	var keys []string
-	switch {
-	case status >= http.StatusOK && status < http.StatusMultipleChoices:
-		var issue struct {
-			Key string `json:"key"`
-		}
-		if err := json.Unmarshal(body, &issue); err != nil {
-			s.writeHandlerError(w, r, err)
-			return false
-		}
-		if issue.Key == "" {
-			s.writeHandlerError(w, r, fmt.Errorf("read a kept issue create: answer has no issue key"))
-			return false
-		}
-		keys = []string{issue.Key}
-	case status == http.StatusConflict:
-		var refusal issueDuplicateError
-		if err := json.Unmarshal(body, &refusal); err != nil {
-			s.writeHandlerError(w, r, err)
-			return false
-		}
-		if refusal.Code != apicode.PossibleDuplicate.Name() {
-			return true
-		}
-		for _, candidate := range refusal.Candidates {
-			keys = append(keys, candidate.Key)
-		}
-	default:
+	if status < http.StatusOK || status >= http.StatusMultipleChoices || !s.callerMissesRows(r) {
 		return true
+	}
+	var issue struct {
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(body, &issue); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if issue.Key == "" {
+		s.writeHandlerError(w, r, fmt.Errorf("read a kept issue create: answer has no issue key"))
+		return false
 	}
 	viewer, err := s.callerViewer(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	readable, err := readsEveryIssue(r.Context(), s.deps.Store.Pool, viewer, keys)
-	if err == nil && !readable {
-		err = pgx.ErrNoRows
-	}
+	readable, err := readsEveryIssue(r.Context(), s.deps.Store.Pool, viewer, []string{issue.Key})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false
 	}
-	return true
+	if !readable {
+		withholdStoredAnswer(w, r, status)
+	}
+	return readable
 }
 
 const (
@@ -185,7 +166,16 @@ func projectKeptIssueMembers(ctx context.Context, q store.Queryer, shape routeSh
 		arrays = append(arrays, entries)
 		return nil
 	}
+	withoutPriorities, emptied := hidesPriorities(ctx), false
 	issue := func(object []byte, offset int) error {
+		if withoutPriorities {
+			for field, none := range unreadPriorities {
+				if start, end, found := topLevelMember(object, field); found && string(object[start:end]) != none {
+					edits = append(edits, edit{start: offset + start, end: offset + end, replacement: []byte(none)})
+					emptied = true
+				}
+			}
+		}
 		member(object, offset, "parent")
 		member(object, offset, "priority_from")
 		if start, end, found := topLevelMember(object, "components"); found {
@@ -239,11 +229,11 @@ func projectKeptIssueMembers(ctx context.Context, q store.Queryer, shape routeSh
 		}
 		keys = append(keys, details.reasonKeys...)
 	}
-	if len(keys) == 0 {
+	if len(keys) == 0 && !emptied {
 		return body, false, nil
 	}
 	hides := withheldIssueKeys(ctx, q, keys)
-	if !slices.ContainsFunc(keys, hides) {
+	if !emptied && !slices.ContainsFunc(keys, hides) {
 		return body, false, nil
 	}
 	for _, entries := range arrays {

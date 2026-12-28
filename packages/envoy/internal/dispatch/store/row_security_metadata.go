@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 )
 
 // RowSecurityPlacement holds SQL expressions over row alias t describing whether a row's home key
@@ -107,10 +105,10 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if table == "issues" {
 		return issueRowSecurityMetadata(classes)
 	}
-	if entry.TargetOnly {
+	if entry.TargetOnly && !entry.sourceRuled() {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s keeps only its target, and its source is not settled", table)
 	}
-	if slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
+	if !entry.sourceRuled() && slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s has unresolved repository ownership authority; legacy routing is not ownership evidence", table)
 	}
 	if table == "search_records" || table == "search_opened_hits" {
@@ -128,6 +126,11 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 		Policies: policies,
 		Source:   entry.Source,
 	}
+	catalogue, err := sharedCataloguePolicies(classes, table)
+	if err != nil {
+		return RowSecurityMetadata{}, err
+	}
+	metadata.Policies = append(metadata.Policies, catalogue...)
 	if entry.HasTargets() {
 		metadata.CopyColumns = []string{"copied_project_keys", "copied_owner_required", "copied_parties"}
 	}
@@ -169,6 +172,9 @@ func (l RowSecurityList) placementOfRow(name string) RowSecurityPlacement {
 		WriterProjectKnown: "true",
 		WriterOrigin:       "'parent'",
 		RecipientProject:   "null::text",
+	}
+	if table.TargetOnly {
+		placement.RowProject, placement.WriterOrigin = "null::text", "'owner'"
 	}
 	if table.Writer {
 		placement.WriterDecides = "t.writer_decides"
@@ -242,15 +248,4 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 			openRolePolicy,
 		},
 	}
-}
-
-// rowSecurityExpectedKeyDifferenceSQL is whether a row, t, holds other keys than its stamp would give it now.
-func rowSecurityExpectedKeyDifferenceSQL(metadata RowSecurityMetadata) string {
-	stored := make([]string, len(metadata.Columns))
-	expected := make([]string, len(metadata.Columns))
-	for index, column := range metadata.Columns {
-		stored[index] = "t." + pgx.Identifier{column.Name}.Sanitize()
-		expected[index] = "k." + pgx.Identifier{"key_" + column.Name}.Sanitize()
-	}
-	return "row(" + strings.Join(stored, ", ") + ") is distinct from (select row(" + strings.Join(expected, ", ") + ") from (" + metadata.ExpectedKeys + ") k)"
 }

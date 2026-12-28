@@ -230,7 +230,7 @@ func (s *server) writeMeInbox(w http.ResponseWriter, r *http.Request, body meInb
 	for index := range sums {
 		tag.Write(sums[index][:])
 	}
-	if answerNotModified(w, r, sightedTag(r.Context(), quotedTag(tag.Sum(nil)))) {
+	if s.bodyNotModified(w, r, quotedTag(tag.Sum(nil))) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

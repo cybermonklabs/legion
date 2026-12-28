@@ -8,6 +8,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/prtext"
 )
 
 // DispatchPayloadSummary is the one-line summary in an outbox envelope. A listener uses the
@@ -166,7 +168,9 @@ func (projection DispatchEventProjection) namesDetails() bool {
 // member goes with its last entry: the event of a text that names no item has none. The members
 // that name a kind past the cap go too, unless the reader sees every project or is a full member,
 // for whom sees("") holds, and the kind's public items that they still see pass the cap.
-// RedactDispatchActors hides the session actors that no kind's own rule names.
+// RedactDispatchActors hides the session actors that no kind's own rule names. readsReference judges
+// a named item whose project the event does not establish. A caller that cannot read items passes
+// nil, and seesUnknownReplySource then judges that item.
 func (projection DispatchEventProjection) Apply(stored json.RawMessage, payload map[string]json.RawMessage, source string, sees func(project string) bool, seesUnknownReplySource func() bool, readsReference func(kind, id string) bool) (json.RawMessage, error) {
 	return projection.Judged(stored, payload, hiddenFrom(source, sees), sees, seesUnknownReplySource, readsReference)
 }
@@ -503,6 +507,26 @@ func hiddenDispatchIssueKey(value json.RawMessage, sees func(project string) boo
 	return ok && !sees(project)
 }
 
+const hiddenAttributionReason = "the source of this change is not shown"
+
+// hideAttributionReason replaces the reason of an attribution event where it names an issue outside sees. The reason of a
+// move to such an issue goes too: it can quote a branch that names the issue in lower case, which is no key.
+func hideAttributionReason(payload map[string]json.RawMessage, sees func(project string) bool) bool {
+	var reason string
+	if json.Unmarshal(payload["reason"], &reason) != nil {
+		return false
+	}
+	hidden := func(key string) bool {
+		project, ok := IssueProject(key)
+		return ok && !sees(project)
+	}
+	if !hiddenDispatchIssueKey(payload["to"], sees) && !slices.ContainsFunc(prtext.Keys(reason), hidden) {
+		return false
+	}
+	payload["reason"] = json.RawMessage(`"` + hiddenAttributionReason + `"`)
+	return true
+}
+
 func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, sees func(project string) bool) (bool, error) {
 	hidden := func(key string) bool {
 		project, ok := IssueProject(key)
@@ -520,6 +544,7 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	nullKey("parent")
 	nullKey("priority_from")
 	if kind == "issue.pull_request_attribution_changed" {
+		changed = hideAttributionReason(payload, sees) || changed
 		nullKey("from")
 		nullKey("to")
 	}

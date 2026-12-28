@@ -318,11 +318,14 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	}
 	key := r.PathValue("key")
 	query := v2Query[ownerEventsV2Query](r)
+	reused := !viewerHidesRows(r.Context())
 	selection, arguments := "", []any{key}
-	if chosen, err := ownerEventsReadOf(r, query, maxIntegerColumn); err == nil {
-		if selection, _, arguments, _, err = ownerEventsPage(r.Context(), issueOwner(key), chosen); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+	if reused {
+		if chosen, err := ownerEventsReadOf(r, query, maxIntegerColumn); err == nil {
+			if selection, _, arguments, _, err = ownerEventsPage(r.Context(), issueOwner(key), chosen); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
 		}
 	}
 	basis, err := s.issueEventBasis(r.Context(), selection, arguments)
@@ -343,7 +346,7 @@ func (s *server) listIssueEventsV2(w http.ResponseWriter, r *http.Request) {
 	_, limited := restrictedPersonViewer(r.Context())
 	projected := viewerHidesRows(r.Context())
 	var kept listAnswerKey
-	if !limited {
+	if reused {
 		kept = listAnswerKeyFor(r, eventFeedV2Route, key, "")
 		kept.etag = s.eventFeedV2ETag(who, basis, read, kept.sight, trees)
 		if !projected {

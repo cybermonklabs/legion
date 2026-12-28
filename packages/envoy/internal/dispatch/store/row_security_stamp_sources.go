@@ -430,7 +430,7 @@ func (c *stampSourceCache) sourceNeed(source cachedStampSource) string {
 	if table.HasTargets() {
 		needed += " or new.copied_project_keys is null or new.copied_owner_required is null or array_position(new.copied_project_keys, null) is not null"
 	}
-	if pending := c.classes.everyProjectCopyPending(c.name, "new"); pending != "" {
+	if pending := c.classes.markedCopyPending(c.name, "new"); pending != "" {
 		needed += " or (" + pending + ")"
 	}
 	return needed

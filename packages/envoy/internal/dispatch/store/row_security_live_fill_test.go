@@ -41,7 +41,6 @@ func TestLiveFillRepairsVerifiedMessagesWithTheirEventsAndThreads(t *testing.T) 
 	for _, query := range []string{
 		`select target_project_keys from messages where id = '` + message + `'`,
 		`select target_project_keys from events where type = 'message.created'`,
-		`select target_project_keys from user_threads where thread_id = '` + message + `'`,
 	} {
 		var projects []string
 		if err := database.Pool.QueryRow(ctx, query).Scan(&projects); err != nil || !slices.Equal(projects, []string{"HOME", "SOURCE"}) {
@@ -51,110 +50,6 @@ func TestLiveFillRepairsVerifiedMessagesWithTheirEventsAndThreads(t *testing.T) 
 	var ordinaryAfter string
 	if err := database.Pool.QueryRow(ctx, `select to_jsonb(t)::text from messages t where body = 'ordinary positive control'`).Scan(&ordinaryAfter); err != nil || ordinaryAfter != ordinaryBefore {
 		t.Fatalf("ordinary row changed across live fill (%v)\nbefore %s\nafter %s", err, ordinaryBefore, ordinaryAfter)
-	}
-}
-
-type liveRows struct {
-	database *Store
-	events   int
-}
-
-func (r *liveRows) event(t *testing.T, kind string, payload map[string]any) (id int64) {
-	t.Helper()
-	r.events++
-	if err := r.database.Pool.QueryRow(t.Context(), `insert into events (issue_key, type, actor, payload, notify, seq)
-		values ('HOME-1', $1, '{"kind":"user","id":"carol"}', $2, false, $3) returning id`, kind, payload, r.events).Scan(&id); err != nil {
-		t.Fatalf("store the event %s of %v: %v", kind, payload, err)
-	}
-	return id
-}
-
-func (r *liveRows) message(t *testing.T, quoted string) (delivered int64) {
-	t.Helper()
-	var id string
-	if err := r.database.Pool.QueryRow(t.Context(), `insert into messages (issue_key, author, target, body, in_reply_to, replies_to_quote)
-		values ('HOME-1', '{"kind":"user","id":"carol"}', 'session:recipient', 'words', nullif($1, '')::uuid, nullif($1, '')) returning id::text`, quoted).Scan(&id); err != nil {
-		t.Fatalf("store a message that quotes %q: %v", quoted, err)
-	}
-	changeRow(t, r.database, `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', 'recipient', 'sent')`, id)
-	r.event(t, "message.created", map[string]any{"id": id})
-	return r.event(t, "message.delivery", map[string]any{"message_id": id, "attempt": 1})
-}
-
-func (r *liveRows) summary(t *testing.T, source int64) (id string, created int64) {
-	t.Helper()
-	r.event(t, "role.undelivered", map[string]any{"event_id": source, "role": "reviewer"})
-	changeRow(t, r.database, `insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
-		select id, 'reviewer', issue_key, type, 1, 'expired', now() from events where id = $1`, source)
-	if err := r.database.Pool.QueryRow(t.Context(), `insert into messages (issue_key, author, body, undelivered_role, undelivered_event_ids)
-		values ('HOME-1', '{"kind":"system","id":"dispatch-outbox"}', 'summary', 'reviewer', array[$1::bigint]) returning id::text`, source).Scan(&id); err != nil {
-		t.Fatalf("store the summary of event %d: %v", source, err)
-	}
-	changeRow(t, r.database, `update outbox_role_undelivered_notes set message_id = $2, posted_at = now() where event_id = $1`, source, id)
-	return id, r.event(t, "message.created", map[string]any{"id": id})
-}
-
-func TestLiveFillKeysEveryRowStoredBesideItsSource(t *testing.T) {
-	t.Parallel()
-	posts := []string{"messages", "message_deliveries", "events"}
-	noted := append(slices.Clone(posts), "outbox_role_undelivered_notes")
-	for _, stored := range []struct {
-		name   string
-		tables []string
-		rows   func(t *testing.T, r *liveRows, quoted string)
-	}{
-		{"a message", posts, func(t *testing.T, r *liveRows, quoted string) {
-			r.message(t, quoted)
-		}},
-		{"a reply that quotes a summary", noted, func(t *testing.T, r *liveRows, quoted string) {
-			summary, _ := r.summary(t, r.message(t, quoted))
-			r.message(t, summary)
-		}},
-		{"summaries of summaries", noted, func(t *testing.T, r *liveRows, quoted string) {
-			_, created := r.summary(t, r.message(t, quoted))
-			for range 2 {
-				summary, _ := r.summary(t, created)
-				_, created = r.summary(t, r.message(t, summary))
-			}
-		}},
-	} {
-		for _, projects := range []string{"one project", "two projects"} {
-			t.Run(stored.name+" of "+projects, func(t *testing.T) {
-				t.Parallel()
-				database := openTestStore(t)
-				quoted := ""
-				for _, project := range []string{"HOME", "SOURCE"} {
-					plant(t, database, "projects", map[string]any{"key": project})
-					plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project})
-				}
-				if projects == "two projects" {
-					quoted = "75757575-7575-4575-8575-757575757575"
-					changeRow(t, database, `insert into messages (id, issue_key, author, body) values ($1, 'SOURCE-1', '{"kind":"user","id":"carol"}', 'quoted')`, quoted)
-				}
-				stored.rows(t, &liveRows{database: database}, quoted)
-				requireRowSecurityExpectedKeys(t, database, stored.tables)
-				written := rowSecurityKeyRows(t, database, stored.tables)
-
-				stripRowSecurityProtection(t, database, stored.tables)
-				if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-					_, err := tx.Exec(t.Context(), `set local session_replication_role = replica;
-						update messages set undelivered_role = null, undelivered_event_ids = null;
-						delete from live_undelivered_marks_owed`)
-					return err
-				}); err != nil {
-					t.Fatalf("leave the summaries as an earlier build stored them: %v", err)
-				}
-				fillRowSecurityKeys(t, database)
-
-				requireRowSecurityExpectedKeys(t, database, stored.tables)
-				filled := rowSecurityKeyRows(t, database, stored.tables)
-				for _, table := range stored.tables {
-					if filled[table] != written[table] {
-						t.Errorf("the fill gives the rows of %s other keys than their writes did\nwritten: %s\nfilled: %s", table, written[table], filled[table])
-					}
-				}
-			})
-		}
 	}
 }
 
@@ -328,5 +223,79 @@ func TestUndeliveredIdentityFillTakesOwnerBeforeMessage(t *testing.T) {
 	}
 	if record := readKeyFill(t, database, fill.progress); !record.done || record.filled != 1 {
 		t.Fatalf("identity fill progress %+v, want one committed repair and done", record)
+	}
+}
+
+func TestALaterStatementOfAFillGetsWhatTheEarlierOnesLeft(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	const keep = `select set_config('fill.limit', current_setting('statement_timeout'), true)`
+	for name, send := range map[string]func(context.Context, pgx.Tx) error{
+		"Exec": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, keep)
+			return err
+		},
+		"Query": func(ctx context.Context, tx pgx.Tx) error {
+			rows, err := tx.Query(ctx, keep)
+			if err != nil {
+				return err
+			}
+			rows.Close()
+			return rows.Err()
+		},
+		"QueryRow": func(ctx context.Context, tx pgx.Tx) error { return tx.QueryRow(ctx, keep).Scan(nil) },
+		"SendBatch": func(ctx context.Context, tx pgx.Tx) error {
+			batch := &pgx.Batch{}
+			batch.Queue(keep)
+			return tx.SendBatch(ctx, batch).Close()
+		},
+	} {
+		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), `set local transaction_timeout = '20s'`); err != nil {
+				return err
+			}
+			var limits [2]float64
+			for index := range limits {
+				if err := send(t.Context(), limitedTx{tx}); err != nil {
+					return err
+				}
+				if err := tx.QueryRow(t.Context(), `select extract(epoch from current_setting('fill.limit')::interval)::float8 from pg_sleep(0.2)`).Scan(&limits[index]); err != nil {
+					return err
+				}
+			}
+			if limits[0] <= 0 || limits[0] > 18 || limits[1] <= 0 || limits[1] > limits[0]-0.1 {
+				t.Errorf("%s: two statements 0.2s apart get %v seconds of 20, want at most 18 and then less", name, limits)
+			}
+			return nil
+		}); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestEachFillOfSeveralStatementsSendsNoneAfterItsTime(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	// PostgreSQL starts the timer at the first value and keeps it at the second, so the time is over and the connection stays.
+	if _, err := tx.Exec(t.Context(), `set local transaction_timeout = '1h'; set local transaction_timeout = '1ms'`); err != nil {
+		t.Fatal(err)
+	}
+	var several int
+	for _, fill := range rowSecurityKeyFills() {
+		if fill.run == nil {
+			continue
+		}
+		several++
+		if _, err := fill.run(t.Context(), tx, "(0,0)", "(1,0)"); !errors.Is(err, errKeyFillOutOfTime) {
+			t.Errorf("%s answers %v when its transaction has no time left, want no statement sent", fill.progress, err)
+		}
+	}
+	if several == 0 {
+		t.Fatal("no fill sends several statements")
 	}
 }

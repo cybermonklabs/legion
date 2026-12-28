@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const fakeKind = "check_suite"
@@ -522,5 +523,445 @@ func TestABatchDecodesEachMessageOnceForItsLockAndItsApply(t *testing.T) {
 	}
 	if results[1].Parked != ParkedUndecodable {
 		t.Errorf("the message that does not decode = %+v, want parked undecodable", results[1])
+	}
+}
+
+func deadlockRowsTable(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `create table ci_deadlock_rows (id text primary key);
+		insert into ci_deadlock_rows (id) values ('a'), ('b')`); err != nil {
+		t.Fatalf("create deadlock rows table: %v", err)
+	}
+}
+
+func realDeadlockInTx(t *testing.T, shared *store.Pool, tx pgx.Tx, rowA, rowB string) (func(), error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var txPID uint32
+	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&txPID); err != nil {
+		t.Fatalf("read victim backend pid: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `select 1 from ci_deadlock_rows where id = $1 for update`, rowA); err != nil {
+		return func() {}, err
+	}
+	contender := storetest.Traced(t, shared, nil, map[string]string{"deadlock_timeout": "1h"})
+	otherTx, err := contender.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin contending transaction: %v", err)
+	}
+	var otherPID uint32
+	if err := otherTx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&otherPID); err != nil {
+		_ = otherTx.Rollback(context.Background())
+		t.Fatalf("read contender backend pid: %v", err)
+	}
+	if _, err := otherTx.Exec(ctx, `select 1 from ci_deadlock_rows where id = $1 for update`, rowB); err != nil {
+		_ = otherTx.Rollback(context.Background())
+		t.Fatalf("contender lock %s: %v", rowB, err)
+	}
+	waited := make(chan error, 1)
+	go func() {
+		_, err := otherTx.Exec(ctx, `select 1 from ci_deadlock_rows where id = $1 for update`, rowA)
+		waited <- err
+	}()
+	if err, ended := storetest.WaitForQueuedBehindBackend(t, &store.Store{Pool: shared}, txPID, otherPID, waited); ended {
+		_ = otherTx.Rollback(context.Background())
+		t.Fatalf("contender took %s without queueing behind victim (%v)", rowA, err)
+	}
+	_, deadlockErr := tx.Exec(ctx, `select 1 from ci_deadlock_rows where id = $1 for update`, rowB)
+	finish := func() {
+		defer func() { _ = otherTx.Rollback(context.Background()) }()
+		if err := testwait.Receive(t, "contender to unblock after victim deadlocked", waited); err != nil {
+			t.Fatalf("contender was ended in victim's place: %v", err)
+		}
+	}
+	return finish, deadlockErr
+}
+
+func realUniqueViolation(t *testing.T, tx pgx.Tx, rowID string) error {
+	t.Helper()
+	sp, err := tx.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin savepoint for unique violation: %v", err)
+	}
+	_, dupErr := sp.Exec(t.Context(), `insert into ci_deadlock_rows (id) values ($1)`, rowID)
+	if rbErr := sp.Rollback(t.Context()); rbErr != nil {
+		t.Fatalf("rollback unique-violation savepoint: %v", rbErr)
+	}
+	if dupErr == nil {
+		t.Fatalf("insert duplicate %s succeeded, want SQLSTATE 23505", rowID)
+	}
+	return dupErr
+}
+
+func TestApplyAlonePropagatesRealDeadlockAndPreservesPoisonClassification(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		withDup bool
+		join    func(error) error
+	}{
+		{name: "handler deadlock", join: func(err error) error { return err }},
+		{name: "handler deadlock joined with ErrPoison", join: func(err error) error {
+			return errors.Join(fmt.Errorf("%w: alongside deadlock", ErrPoison), err)
+		}},
+		{name: "handler deadlock joined after SQLSTATE 23505", withDup: true},
+		{name: "handler deadlock joined with RetryLater", join: func(err error) error {
+			return errors.Join(fmt.Errorf("%w: alongside deadlock", RetryLater), err)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := storetest.Open(t).Pool
+			fakeRowsTable(t, pool)
+			deadlockRowsTable(t, pool)
+			victim := storetest.Traced(t, pool, nil, map[string]string{"deadlock_timeout": "100ms"})
+			raw := deliveryRaw(t, fakeKind, applyEpoch, 11, "delivery-deadlock-alone", `{"object":"run-11"}`)
+			failOnce := true
+			finish := func() {}
+			registry := NewRegistry(Handler{
+				Kind: fakeKind, Effect: "ci_fake_alone", Version: 1,
+				Apply: func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
+					if _, err := tx.Exec(ctx, `insert into ci_fake_rows (object, stream_epoch, stream_seq, last_message_at) values ($1, $2, $3, $4)`,
+						"run-11", msg.StreamEpoch, int64(msg.StreamSeq), msg.PublishedAt); err != nil {
+						return Applied{}, err
+					}
+					if failOnce {
+						failOnce = false
+						var pre error
+						if tc.withDup {
+							pre = realUniqueViolation(t, tx, "a")
+						}
+						done, dlErr := realDeadlockInTx(t, pool, tx, "a", "b")
+						finish = done
+						if pre != nil {
+							return Applied{}, errors.Join(pre, dlErr)
+						}
+						return Applied{}, tc.join(dlErr)
+					}
+					return Applied{Changed: true}, nil
+				},
+			})
+
+			tx, err := victim.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, applyErr := ApplyAlone(t.Context(), tx, registry, raw)
+			_ = tx.Rollback(t.Context())
+			finish()
+			if applyErr == nil || !isDeadlock(applyErr) {
+				t.Fatalf("ApplyAlone on real deadlock = %+v, %v; want propagated SQLSTATE 40P01", res, applyErr)
+			}
+			if res.Parked != "" {
+				t.Errorf("ApplyAlone parked deadlocked message as %q, want unparked", res.Parked)
+			}
+			if row, held := readParked(t, pool, applyEpoch, 11); held {
+				t.Errorf("deadlocked ApplyAlone left parked row %+v, want none", row)
+			}
+			var rows, claims int
+			if err := pool.QueryRow(t.Context(), `select (select count(*) from ci_fake_rows), (select count(*) from applied_deliveries where delivery_id = $1)`,
+				"delivery-deadlock-alone").Scan(&rows, &claims); err != nil {
+				t.Fatal(err)
+			}
+			if rows != 0 || claims != 0 {
+				t.Fatalf("deadlocked ApplyAlone left %d rows and %d claims, want 0 and 0", rows, claims)
+			}
+
+			tx2, err := victim.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx2.Rollback(t.Context()) }()
+			res2, err := ApplyAlone(t.Context(), tx2, registry, raw)
+			if err != nil || res2.Parked != "" {
+				t.Fatalf("retry ApplyAlone after deadlock = %+v, %v; want applied", res2, err)
+			}
+			if err := tx2.Commit(t.Context()); err != nil {
+				t.Fatalf("commit retry ApplyAlone: %v", err)
+			}
+			if err := pool.QueryRow(t.Context(), `select (select count(*) from ci_fake_rows), (select count(*) from applied_deliveries where delivery_id = $1)`,
+				"delivery-deadlock-alone").Scan(&rows, &claims); err != nil {
+				t.Fatal(err)
+			}
+			if rows != 1 || claims != 1 {
+				t.Errorf("retry ApplyAlone stored %d rows and %d claims, want 1 and 1", rows, claims)
+			}
+		})
+	}
+
+	t.Run("effect-claim deadlock in ApplyAlone", func(t *testing.T) {
+		t.Parallel()
+		pool := storetest.Open(t).Pool
+		fakeRowsTable(t, pool)
+		victim := storetest.Traced(t, pool, nil, map[string]string{"deadlock_timeout": "100ms"})
+		const delivery = "delivery-claim-deadlock-alone"
+		raw := deliveryRaw(t, fakeKind, applyEpoch, 12, delivery, `{}`)
+		contend := true
+		finish := func() {}
+		registry := NewRegistry(
+			Handler{
+				Kind: fakeKind, Effect: "ci_fake_claim_first", Version: 1,
+				Apply: func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
+					if _, err := tx.Exec(ctx, `insert into ci_fake_rows (object, stream_epoch, stream_seq, last_message_at) values ($1, $2, $3, $4)`,
+						"run-12", msg.StreamEpoch, int64(msg.StreamSeq), msg.PublishedAt); err != nil {
+						return Applied{}, err
+					}
+					if !contend {
+						return Applied{Changed: true}, nil
+					}
+					contend = false
+					var txPID uint32
+					if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&txPID); err != nil {
+						t.Fatalf("read victim backend pid: %v", err)
+					}
+					contender := storetest.Traced(t, pool, nil, map[string]string{"deadlock_timeout": "1h"})
+					otherTx, err := contender.Begin(testwait.Context(t))
+					if err != nil {
+						t.Fatalf("begin contending transaction: %v", err)
+					}
+					var otherPID uint32
+					if err := otherTx.QueryRow(testwait.Context(t), `select pg_backend_pid()`).Scan(&otherPID); err != nil {
+						_ = otherTx.Rollback(context.Background())
+						t.Fatalf("read contender pid: %v", err)
+					}
+					if _, err := otherTx.Exec(testwait.Context(t), `insert into applied_deliveries (delivery_id, effect) values ($1, $2) on conflict do nothing`,
+						delivery, "ci_fake_claim_second"); err != nil {
+						_ = otherTx.Rollback(context.Background())
+						t.Fatalf("contender claim second effect: %v", err)
+					}
+					waited := make(chan error, 1)
+					go func() {
+						_, err := otherTx.Exec(testwait.Context(t), `insert into applied_deliveries (delivery_id, effect) values ($1, $2) on conflict do nothing`,
+							delivery, "ci_fake_claim_first")
+						waited <- err
+					}()
+					if err, ended := storetest.WaitForQueuedBehindBackend(t, &store.Store{Pool: pool}, txPID, otherPID, waited); ended {
+						_ = otherTx.Rollback(context.Background())
+						t.Fatalf("contender did not queue behind first claim (%v)", err)
+					}
+					finish = func() {
+						defer func() { _ = otherTx.Rollback(context.Background()) }()
+						if err := testwait.Receive(t, "contender to unblock after claim deadlock", waited); err != nil {
+							t.Fatalf("contender was ended in victim's place: %v", err)
+						}
+					}
+					return Applied{Changed: true}, nil
+				},
+			},
+			Handler{
+				Kind: fakeKind, Effect: "ci_fake_claim_second", Version: 1,
+				Apply: func(context.Context, pgx.Tx, Message) (Applied, error) {
+					return Applied{}, nil
+				},
+			},
+		)
+
+		tx, err := victim.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, applyErr := ApplyAlone(t.Context(), tx, registry, raw)
+		_ = tx.Rollback(t.Context())
+		finish()
+		if applyErr == nil || !isDeadlock(applyErr) {
+			t.Fatalf("ApplyAlone on ClaimEffect deadlock = %+v, %v; want propagated SQLSTATE 40P01", res, applyErr)
+		}
+		var rows, claims int
+		if err := pool.QueryRow(t.Context(), `select (select count(*) from ci_fake_rows), (select count(*) from applied_deliveries where delivery_id = $1)`,
+			delivery).Scan(&rows, &claims); err != nil {
+			t.Fatal(err)
+		}
+		if rows != 0 || claims != 0 {
+			t.Fatalf("claim-deadlocked ApplyAlone left %d rows and %d claims, want 0 and 0", rows, claims)
+		}
+		if row, held := readParked(t, pool, applyEpoch, 12); held {
+			t.Errorf("claim-deadlocked ApplyAlone left parked row %+v, want none", row)
+		}
+
+		tx2, err := victim.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx2.Rollback(t.Context()) }()
+		if res2, err := ApplyAlone(t.Context(), tx2, registry, raw); err != nil || res2.Parked != "" {
+			t.Fatalf("retry ApplyAlone after claim deadlock = %+v, %v; want applied", res2, err)
+		}
+		if err := tx2.Commit(t.Context()); err != nil {
+			t.Fatalf("commit retry ApplyAlone: %v", err)
+		}
+		if err := pool.QueryRow(t.Context(), `select (select count(*) from ci_fake_rows), (select count(*) from applied_deliveries where delivery_id = $1)`,
+			delivery).Scan(&rows, &claims); err != nil {
+			t.Fatal(err)
+		}
+		if rows != 1 || claims != 2 {
+			t.Errorf("retry ApplyAlone stored %d rows and %d claims, want 1 and 2", rows, claims)
+		}
+	})
+
+	t.Run("non-deadlock classifications keep existing park and retry behavior", func(t *testing.T) {
+		t.Parallel()
+		pool := storetest.Open(t).Pool
+		deadlockRowsTable(t, pool)
+		for i, tc := range []struct {
+			name        string
+			alone       bool
+			apply       func(context.Context, pgx.Tx) error
+			wantParked  string
+			wantOutcome Outcome
+		}{
+			{
+				name: "ApplyAlone statement timeout still parks poison", alone: true, wantParked: ParkedPoison,
+				apply: func(ctx context.Context, tx pgx.Tx) error {
+					if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '1', true)`); err != nil {
+						return err
+					}
+					_, err := tx.Exec(ctx, `select pg_sleep(1)`)
+					return err
+				},
+			},
+			{
+				name: "ApplyBatch SQLSTATE 22P02 still parks poison", wantParked: ParkedPoison,
+				apply: func(ctx context.Context, tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, `select 'not-an-int'::integer`)
+					return err
+				},
+			},
+			{
+				name: "ApplyBatch SQLSTATE 23505 still parks poison", wantParked: ParkedPoison,
+				apply: func(ctx context.Context, tx pgx.Tx) error {
+					_, err := tx.Exec(ctx, `insert into ci_deadlock_rows (id) values ('a')`)
+					return err
+				},
+			},
+			{
+				name: "ApplyAlone ErrPoison still parks poison", alone: true, wantParked: ParkedPoison,
+				apply: func(context.Context, pgx.Tx) error {
+					return fmt.Errorf("%w: permanent failure", ErrPoison)
+				},
+			},
+			{
+				name: "ApplyAlone RetryLater still hands back later", alone: true, wantOutcome: HandBackLater,
+				apply: func(context.Context, pgx.Tx) error {
+					return fmt.Errorf("%w: retry later", RetryLater)
+				},
+			},
+		} {
+			seq := uint64(30 + i)
+			raw := deliveryRaw(t, fakeKind, applyEpoch, seq, fmt.Sprintf("delivery-control-%d", seq), `{}`)
+			reg := NewRegistry(Handler{Kind: fakeKind, Effect: "ci_fake_control", Version: 1, Apply: func(ctx context.Context, tx pgx.Tx, _ Message) (Applied, error) {
+				return Applied{}, tc.apply(ctx, tx)
+			}})
+			tx, err := pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var res Result
+			if tc.alone {
+				res, err = ApplyAlone(t.Context(), tx, reg, raw)
+			} else {
+				var results []Result
+				results, err = ApplyBatch(t.Context(), tx, reg, []Raw{raw})
+				if len(results) == 1 {
+					res = results[0]
+				}
+			}
+			if err != nil {
+				_ = tx.Rollback(t.Context())
+				t.Fatalf("%s: returned error %v, want handled outcome", tc.name, err)
+			}
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatalf("%s: commit: %v", tc.name, err)
+			}
+			if res.Parked != tc.wantParked || res.Outcome != tc.wantOutcome {
+				t.Errorf("%s = parked %q outcome %v, want parked %q outcome %v", tc.name, res.Parked, res.Outcome, tc.wantParked, tc.wantOutcome)
+			}
+		}
+	})
+}
+
+func TestReplayerBatchRollsBackOnRealDeadlockAndAppliesOnceAfter(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		withPoison bool
+		withDup    bool
+	}{
+		{name: "plain deadlock"},
+		{name: "deadlock joined with ErrPoison", withPoison: true},
+		{name: "deadlock joined after SQLSTATE 23505", withDup: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := storetest.Open(t).Pool
+			fakeRowsTable(t, pool)
+			deadlockRowsTable(t, pool)
+			victim := storetest.Traced(t, pool, nil, map[string]string{"deadlock_timeout": "100ms"})
+			const delivery = "delivery-parked-deadlock"
+			applyCommitted(t, pool, NewRegistry(), deliveryRaw(t, fakeKind, applyEpoch, 21, delivery, `{"object":"run-21"}`))
+
+			failOnce := true
+			finish := func() {}
+			replayer := NewReplayer(NewRegistry(Handler{
+				Kind: fakeKind, Effect: "ci_fake_replay", Version: 1,
+				Apply: func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
+					if _, err := tx.Exec(ctx, `insert into ci_fake_rows (object, stream_epoch, stream_seq, last_message_at) values ($1, $2, $3, $4)`,
+						"run-21", msg.StreamEpoch, int64(msg.StreamSeq), msg.PublishedAt); err != nil {
+						return Applied{}, err
+					}
+					if !failOnce {
+						return Applied{Changed: true}, nil
+					}
+					failOnce = false
+					var extra error
+					if tc.withDup {
+						extra = realUniqueViolation(t, tx, "a")
+					}
+					done, dlErr := realDeadlockInTx(t, pool, tx, "a", "b")
+					finish = done
+					switch {
+					case tc.withPoison:
+						return Applied{}, errors.Join(fmt.Errorf("%w: alongside deadlock", ErrPoison), dlErr)
+					case extra != nil:
+						return Applied{}, errors.Join(extra, dlErr)
+					default:
+						return Applied{}, dlErr
+					}
+				},
+			}), nil)
+
+			now := time.Now().Truncate(time.Microsecond)
+			_, err := replayer.Batch(t.Context(), victim, now)
+			finish()
+			if err == nil || !isDeadlock(err) {
+				t.Fatalf("Replayer.Batch on real deadlock = %v, want SQLSTATE 40P01", err)
+			}
+			row, held := readParked(t, pool, applyEpoch, 21)
+			if !held || row.reason != ParkedNoHandler || row.attempts != 0 {
+				t.Fatalf("after deadlocked replay parked row = %+v (held %t), want no_handler with 0 attempts", row, held)
+			}
+			var rows, claims int
+			if err := pool.QueryRow(t.Context(), `select (select count(*) from ci_fake_rows), (select count(*) from applied_deliveries where delivery_id = $1)`,
+				delivery).Scan(&rows, &claims); err != nil {
+				t.Fatal(err)
+			}
+			if rows != 0 || claims != 0 {
+				t.Fatalf("deadlocked replay left %d rows and %d claims, want 0 and 0", rows, claims)
+			}
+
+			outcome, err := replayer.Batch(t.Context(), pool, now)
+			if err != nil || outcome.Rows != 1 || outcome.Applied[fakeKind] != 1 {
+				t.Fatalf("second Replayer.Batch = %+v, %v; want 1 applied", outcome, err)
+			}
+			if _, held := readParked(t, pool, applyEpoch, 21); held {
+				t.Errorf("parked row still present after successful replay")
+			}
+			if err := pool.QueryRow(t.Context(), `select (select count(*) from ci_fake_rows), (select count(*) from applied_deliveries where delivery_id = $1)`,
+				delivery).Scan(&rows, &claims); err != nil {
+				t.Fatal(err)
+			}
+			if rows != 1 || claims != 1 {
+				t.Errorf("successful replay stored %d rows and %d claims, want 1 and 1", rows, claims)
+			}
+		})
 	}
 }

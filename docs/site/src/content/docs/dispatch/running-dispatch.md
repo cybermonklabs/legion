@@ -745,14 +745,18 @@ that names the owner, the earlier event and that event's last publish error. The
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
 
-Four more counters count events worth watching.
+Five more counters count events worth watching.
 `envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
 replaced a document without naming the version they replace, which Dispatch takes unchecked until
 every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
 files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
 named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
 not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
-stored; each of those searches still answered. What each of the four logs is in
+stored; each of those searches still answered.
+`envoy_dispatch_close_refusals_uncounted_check_total` counts the closes of an issue that were
+refused because of a check in a repository that only private projects use, whose records did not
+count for the person who closed it. It names no issue or repository and logs nothing. What each of
+the other four logs is in
 [`cmd/dispatch/doc.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/doc.go).
 
 The other three series count this server's calls to GitHub, from every part of Dispatch, the calls
@@ -1416,7 +1420,7 @@ files and configuration that its servers will use:
 The server runs the SQL of each request as the database role `dispatch_app` or `dispatch_open`, which own no table.
 `dispatch_open` has the rights of `dispatch_app`, and a request works as it only while nothing in the database is hidden from anybody.
 A migration creates these two roles and the role `dispatch_row_limited`, so the login that `DATABASE_URL` names needs `CREATEROLE`.
-It needs no such right where the three roles exist, `dispatch_open` inherits `dispatch_app`, and the login is a member of both with the `SET` option.
+It needs no such right where the three roles exist, `dispatch_open` is no member of `dispatch_app`, and the login is a member of both with the `SET` option.
 Without either, `migrate` fails with `permission denied to create role`, or with a sentence that gives an administrator the statements for `dispatch_open`.
 
 On a database that already holds rows, the [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) that follows these migrations starts paused, and an operator starts it.

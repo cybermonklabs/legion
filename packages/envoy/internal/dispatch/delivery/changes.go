@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -40,12 +39,6 @@ var PendingChangeKinds = []string{ChangeKindIssueFacts, ChangeKindIssueFilings}
 const ChangeRetention = 24 * time.Hour
 
 const ChangesChannel = "delivery_changes"
-
-const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
-
-func queueLockChanges(batch *pgx.Batch) {
-	store.QueueLockWait(batch, "take the delivery change log's lock", lockChangesStatement)
-}
 
 const drainBatch = 250
 
@@ -151,54 +144,42 @@ func ChangesHead(ctx context.Context, q store.Queryer) (ChangeCursor, error) {
 	return head, nil
 }
 
-// ChangesHeadForViewer reads both the real log head and the newest delivery_changes row visible to
-// viewer under delivery_changes's canonical target predicate in one statement.
-func ChangesHeadForViewer(ctx context.Context, q store.Queryer, viewer model.Viewer) (realHead, visibleHead ChangeCursor, err error) {
-	predicate, err := store.RowSecurityTargetPredicate(store.RowSecurityClasses, "delivery_changes", "dc", store.RowSecurityViewer{
-		Projects: "$1", Open: "$2", Parties: "$3",
-	})
-	if err != nil {
-		return ChangeCursor{}, ChangeCursor{}, err
-	}
-	sees := viewer.Sees
-	if sees == nil {
-		sees = []string{}
-	}
-	parties := []string{}
-	if viewer.Person != "" {
-		parties = append(parties, "person:"+model.CanonicalLogin(viewer.Person))
-	}
-	var realSeq int64
-	var visSeq *int64
-	var visAt *time.Time
-	err = q.QueryRow(ctx, `
-		select
-			coalesce((select seq from delivery_changes order by seq desc limit 1), 0),
-			vis.seq,
-			vis.at
-		from (values (0)) one
-		left join lateral (
-			select dc.seq, dc.at
-			from delivery_changes dc
-			where `+predicate+`
-			order by dc.seq desc
-			limit 1
-		) vis on true
-	`, sees, viewer.Open, parties).Scan(&realSeq, &visSeq, &visAt)
-	if err != nil {
-		return ChangeCursor{}, ChangeCursor{}, err
-	}
-	realHead = ChangeCursor{Seq: realSeq}
-	if visSeq != nil {
-		visibleHead = ChangeCursor{Seq: *visSeq, At: visAt}
-	}
-	return realHead, visibleHead, nil
+const (
+	changePruneBatch = 2000
+	changePruneFor   = 30 * time.Second
+)
+
+// A join on seq instead of ctid reads the whole table for each batch.
+const pruneChangeBatch = `
+	with aged as materialized (
+		select ctid as place, at from delivery_changes
+		where at >= $1 and at < now() - $2::interval
+		order by at limit $3 for update skip locked
+	), pruned as (
+		delete from delivery_changes using aged where delivery_changes.ctid = aged.place returning aged.at
+	)
+	select count(*), max(at) from pruned`
+
+// PruneChanges deletes the changes older than ChangeRetention, the oldest first, in batches that each commit. It stops
+// after changePruneFor and leaves the rest, as it leaves a change that another transaction holds, to the next call.
+func PruneChanges(ctx context.Context, pool *store.Pool) (int64, error) {
+	return pruneChangesUntil(ctx, pool, changePruneBatch, time.Now().Add(changePruneFor))
 }
 
-func PruneChanges(ctx context.Context, pool *store.Pool) (int64, error) {
-	tag, err := pool.Exec(ctx, `delete from delivery_changes where at < now() - $1::interval`, ChangeRetention)
-	if err != nil {
-		return 0, err
+func pruneChangesUntil(ctx context.Context, pool *store.Pool, batch int64, end time.Time) (int64, error) {
+	var total int64
+	// The index keeps the deleted changes until a vacuum, so a batch that started at the oldest would read them all again.
+	var from time.Time
+	for {
+		var pruned int64
+		var newest *time.Time
+		if err := pool.QueryRow(ctx, pruneChangeBatch, from, ChangeRetention, batch).Scan(&pruned, &newest); err != nil {
+			return total, err
+		}
+		total += pruned
+		if pruned < batch || !time.Now().Before(end) {
+			return total, nil
+		}
+		from = *newest
 	}
-	return tag.RowsAffected(), nil
 }

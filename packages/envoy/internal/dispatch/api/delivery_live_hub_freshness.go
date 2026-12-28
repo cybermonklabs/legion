@@ -69,9 +69,6 @@ func (h *deliveryHub) readFreshness(g *hubGeneration) {
 }
 
 func (h *deliveryHub) hearFreshnessLocked(g *hubGeneration, row deliveryFreshnessRow, now time.Time) {
-	if row.LastError != nil && !equalStringPointers(row.LastError, g.fresh.lastError) {
-		slog.Warn("dispatch: delivery reconcile error", "error", *row.LastError)
-	}
 	g.fresh.lastEventAt, g.fresh.lastReconcileAt, g.fresh.lastError = row.LastEventAt, row.LastReconcileAt, row.LastError
 	g.heard++
 	h.judgeLocked(g, now)
@@ -86,29 +83,13 @@ func (g *hubGeneration) verdictLocked(now time.Time) deliveryFreshnessVerdict {
 	return deliveryFreshnessVerdict{lastError: g.fresh.lastError, stale: stale, unfetchable: g.fresh.unfetchable}
 }
 
-func freshnessVerdictEqual(a, b deliveryFreshnessVerdict) bool {
-	return a.unfetchable == b.unfetchable && slices.Equal(a.stale, b.stale) &&
-		equalStringPointers(a.lastError, b.lastError)
-}
-
-func verdictForFreshness(fresh delivery.DeliveryFreshnessView, now time.Time) deliveryFreshnessVerdict {
-	stale := []string{}
-	if last := fresh.LastReconcileAt; last != nil && now.Sub(*last) > deliveryStaleAfter {
-		stale = append(stale, deliveryReconciledSources...)
-	}
-	return deliveryFreshnessVerdict{
-		lastError:   freshnessError(fresh.LastError),
-		stale:       stale,
-		unfetchable: fresh.UnfetchableCount,
-	}
-}
-
 func (h *deliveryHub) judgeLocked(g *hubGeneration, now time.Time) {
 	if !g.known {
 		return
 	}
 	verdict := g.verdictLocked(now)
-	if freshnessVerdictEqual(verdict, g.sent) {
+	if verdict.unfetchable == g.sent.unfetchable && slices.Equal(verdict.stale, g.sent.stale) &&
+		equalStringPointers(verdict.lastError, g.sent.lastError) {
 		return
 	}
 	g.sent = verdict
@@ -121,23 +102,6 @@ func (h *deliveryHub) judgeLocked(g *hubGeneration, now time.Time) {
 			h.sendForViewer(sub, frame)
 			break
 		}
-	}
-}
-
-func (h *deliveryHub) sendScopedFreshnessLocked(g *hubGeneration, view *deliveryView, now time.Time) {
-	verdict := g.verdictLocked(now)
-	verdict.unfetchable = view.unfetchable
-	frame := g.freshnessFrameLocked(verdict)
-	sent := make(map[deliveryLiveConn]struct{}, len(view.subs))
-	for sub := range view.subs {
-		if callerIsRestricted(sub.caller) {
-			continue
-		}
-		if _, already := sent[sub.conn]; already {
-			continue
-		}
-		sent[sub.conn] = struct{}{}
-		h.sendForViewer(sub, frame)
 	}
 }
 

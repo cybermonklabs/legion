@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -277,9 +278,18 @@ func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *compar
 	if err != nil {
 		return nil, err
 	}
-	subjects, err := checkStateSubjects(ctx, s.deps.Store.Pool, attributed)
-	if err != nil {
-		return nil, err
+	var subjects []checkStateSubject
+	if reader.captureItemIdentities {
+		captured, found := reader.itemSubjects[issue]
+		if !found {
+			return nil, fmt.Errorf("result CI subjects have no captured item decisions")
+		}
+		subjects = captured.subjects
+	} else {
+		subjects, err = reader.facts.subjects(ctx, s.deps.Store.Pool, attributed)
+		if err != nil {
+			return nil, err
+		}
 	}
 	heads := make(map[ciHeadKey]checkStateHead, len(subjects))
 	for _, subject := range subjects {
@@ -302,12 +312,16 @@ func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *compar
 		}) {
 			subject.pullRequests = append(subject.pullRequests, checkStatePullRequest{number: head.Number, isFormer: true, rowRepo: rowRepo})
 		}
+		if reader.captureItemIdentities {
+			captured := reader.itemSubjects[issue]
+			captured.hidden[key] = captured.hidden[key] || reader.itemHeads[head]
+		}
 		heads[key] = subject
 	}
 	return heads, nil
 }
 
-func (s *server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]headCIRecords, subject checkStateHead, at ciAtHead,
+func (s *server) readBridgeCIAt(ctx context.Context, reader *comparisonReader, cache map[ciHeadKey]headCIRecords, subject checkStateHead, at ciAtHead,
 	check displaymodel.CheckBlock, name string, head delivery.NewestHead, listed bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
 ) (checkStateCI, error) {
 	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
@@ -324,6 +338,13 @@ func (s *server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]headCIR
 		selected := at.answers[name]
 		if !eventSelectionAbsent(selected) || !selected.AbsenceEligible {
 			return eventBridgeCIAnswer(ctx, s.deps.Store.Pool, false, selected, at.read.byID, check, name, head, false, supersessions, words, unreadCase)
+		}
+	}
+	if !reflect.DeepEqual(at.ciMap, at.ownMap) {
+		judged, _, _ := bucket.selection(at.ciMap, name, !subject.keepExpired, head)
+		own, _, _ := bucket.selection(at.ownMap, name, !subject.keepExpired, head)
+		if !reflect.DeepEqual(own, judged) {
+			reader.hideCI(head)
 		}
 	}
 	return bridgeCIAnswer(ctx, s.deps.Store.Pool, bucket, check, name, head, at.ciMap, subject.keepExpired, false, supersessions, words, unreadCase)

@@ -43,6 +43,10 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if table.Owner == deploymentOwned && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
 		wasUnfilled += " or old.owner is not distinct from " + deploymentOwned
 	}
+	// A row keeps the home that it copied, so without this it would also keep the owner that it took while its source was missing.
+	if markers := l.reachableMarkers()[name]; len(markers) != 0 && slices.ContainsFunc(table.Parents, func(parent RowSecurityParent) bool { return parent.Copy }) {
+		wasUnfilled += " or " + table.holdsMarker("old."+table.TargetColumn(), markers)
+	}
 	fmt.Fprintf(&body, "if tg_op = 'UPDATE' then replacing := %s; copy_replacing := %s; was_unfilled := %s; end if;\n", changedColumns(replaced), changedColumns(table.CopyChanges), wasUnfilled)
 	if name == "going_request_sources" || name == "going_request_posts" || name == "going_events" {
 		body.WriteString("if tg_op = 'UPDATE' and copy_replacing then\n  new.copied_project_keys := null;\n  new.copied_owner_required := null;\n  new.copied_parties := null;\nend if;\n")
@@ -51,8 +55,12 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if sessions != "" {
-		body.WriteString("t := new;\n" + sessions)
+	values, err := l.stampValueSteps(name)
+	if err != nil {
+		return "", err
+	}
+	if locks := sessions + values; locks != "" {
+		body.WriteString("t := new;\n" + locks)
 	}
 	owner := ""
 	if table.Writer && !table.TargetOnly && table.Owner != "" {
@@ -83,7 +91,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	// The guard locks one of the stamp's sources, so it follows the reads that take every source in the lock order.
 	body.WriteString(liveRowSecuritySourceGuard(name, table))
 	capture := ""
-	if pending := l.everyProjectCopyPending(name, "new"); pending != "" {
+	if pending := l.markedCopyPending(name, "new"); pending != "" {
 		body.WriteString("copy_pending := " + pending + ";\n")
 		capture = " or copy_pending"
 	}
@@ -119,6 +127,11 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 			fields = append(fields, "writer_decides", "writer_origin")
 		}
 		for _, field := range fields {
+			fmt.Fprintf(&retained, "t.%s := old.%[1]s;\n", field)
+		}
+	}
+	if table.SourceRuleFor != "" {
+		for _, field := range []string{table.TargetColumn(), "target_owner_required", "target_parties", "source_rule_required", "words_unread"} {
 			fmt.Fprintf(&retained, "t.%s := old.%[1]s;\n", field)
 		}
 	}
@@ -185,6 +198,18 @@ create or replace trigger agent_sessions_first_use before insert on public.agent
 }
 
 func (l RowSecurityList) unfilledRow(name, row string) string {
+	unfilled := l.unfilledKeys(name, row)
+	switch table := l[name]; {
+	case table.SourceRuleFor != "":
+		unfilled = "(" + unfilled + ") or " + l.lacksSourceRule(name, func(column string) string { return row + "." + column })
+	case table.SourceRule:
+		unfilled = "(" + unfilled + ") or " + row + ".source_rule_required is null or " + row + ".words_unread is null"
+	}
+	return unfilled
+}
+
+// unfilledKeys is whether a row lacks what the rows that name it take their own targets from.
+func (l RowSecurityList) unfilledKeys(name, row string) string {
 	table := l[name]
 	if table.TargetOnly {
 		return row + "." + table.TargetColumn() + " is null"

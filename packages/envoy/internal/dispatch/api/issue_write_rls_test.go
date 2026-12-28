@@ -11,10 +11,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
+	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func seedIssueWriteProjects(t *testing.T, database *store.Store) {
@@ -715,6 +723,356 @@ func TestIssueWriterVisibilityDoesNotChangeStoredInheritance(t *testing.T) {
 					}
 				})
 			}
+		})
+	}
+}
+
+// changesNamed counts the events of an answer that name each field as changed.
+func changesNamed(t *testing.T, body []byte) map[string]int {
+	t.Helper()
+	var answer any
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	named := map[string]int{}
+	var walk func(value any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case []any:
+			for _, member := range value {
+				walk(member)
+			}
+		case map[string]any:
+			if fields, listed := value["changed"].([]any); listed {
+				for _, field := range fields {
+					if name, text := field.(string); text {
+						named[name]++
+					}
+				}
+			}
+			for _, member := range value {
+				walk(member)
+			}
+		}
+	}
+	walk(answer)
+	return named
+}
+
+func TestALimitedMembersSaveKeepsThePrioritiesItDoesNotSee(t *testing.T) {
+	t.Parallel()
+	f := newAccessFixture(t, testServerOptions{})
+	f.project(t, "ADVSAVE")
+	seedMember(t, f.database, f.deps, accessRestricted, "restricted", "ADVSAVE")
+	goals := []string{"goal-above", "goal-first", "goal-second", "goal-third"}
+	for _, goal := range goals {
+		createTestPriority(t, f.handler, map[string]any{"id": goal, "title": "Title of " + goal}, accessOwner)
+	}
+	create := func(t *testing.T, title string, fields map[string]any) string {
+		t.Helper()
+		fields["project"], fields["title"], fields["force"] = "ADVSAVE", title, true
+		return createdIssue(t, "file "+title, f.send(t, http.MethodPost, "/api/v1/issues", fields, accessOwner)).Key
+	}
+	parent := create(t, "Work above", map[string]any{"advances": goals[:1]})
+	standing := func(t *testing.T, q store.Queryer, issue string) []string {
+		t.Helper()
+		var held []string
+		if err := q.QueryRow(t.Context(), `select coalesce(array_agg(to_id order by to_id) filter (where asserted), '{}') from (
+			select distinct on (to_id) to_id, asserted from priority_tuples
+			where from_kind = 'issue' and from_id = $1 and kind = 'advances' order by to_id, seq desc) newest`, issue).Scan(&held); err != nil {
+			t.Fatalf("read the priorities that %s states: %v", issue, err)
+		}
+		return held
+	}
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			issue := create(t, "Work saved on "+version, map[string]any{"parent": parent, "advances": goals[1:3]})
+			path := "/api/" + version + "/issues/" + issue
+			read := func(t *testing.T, login string) model.Issue {
+				t.Helper()
+				response := f.send(t, http.MethodGet, path, nil, login)
+				requireTaken(t, "read the issue as "+login, response, http.StatusOK)
+				return decodeBody[model.Issue](t, response)
+			}
+			before := read(t, accessRestricted)
+			if len(before.Advances) != 0 || before.AdvancesRevision != 0 {
+				t.Fatalf("the limited member reads the priorities %v at revision %d, want none at 0", advanceEntries(before.Advances), before.AdvancesRevision)
+			}
+			renamed := "Renamed on " + version
+			saved := f.send(t, http.MethodPatch, path, map[string]any{
+				"title": renamed, "advances": ownAdvances(before.Advances), "advances_revision": before.AdvancesRevision,
+			}, accessRestricted)
+			requireTaken(t, "save the issue as the limited member read it", saved, http.StatusOK)
+			events := f.send(t, http.MethodGet, path+"/events", nil, accessRestricted)
+			requireTaken(t, "read the save's event as the limited member", events, http.StatusOK)
+			for what, body := range map[string]string{"the save's answer": saved.Body.String(), "the issue's events": events.Body.String()} {
+				if !strings.Contains(body, renamed) {
+					t.Errorf("%s lacks the save itself: %s", what, body)
+				}
+				for _, goal := range goals {
+					if strings.Contains(body, goal) {
+						t.Errorf("%s shows the limited member the priority %s: %s", what, goal, body)
+					}
+				}
+			}
+			for what, target := range map[string]string{"the whole list": "", "a page of the list": "&limit=20"} {
+				listed := f.send(t, http.MethodGet, "/api/"+version+"/issues?project=ADVSAVE"+target, nil, accessRestricted)
+				requireTaken(t, "read "+what, listed, http.StatusOK)
+				requirePriorities(t, what, listed.Body.Bytes(), false)
+			}
+			if got := standing(t, f.database.Pool, issue); !slices.Equal(got, goals[1:3]) {
+				t.Errorf("after the limited member's first save the issue states %v, want %v", got, goals[1:3])
+			}
+			named := changesNamed(t, events.Body.Bytes())["advances"]
+			changed := f.send(t, http.MethodPatch, path, map[string]any{"advances": goals[1:]}, accessOwner)
+			requireTaken(t, "advance one more priority as the owner", changed, http.StatusOK)
+			events = f.send(t, http.MethodGet, path+"/events", nil, accessRestricted)
+			requireTaken(t, "read the change's event as the limited member", events, http.StatusOK)
+			if body := events.Body.String(); changesNamed(t, events.Body.Bytes())["advances"] != named+1 || strings.Contains(body, "goal-") {
+				t.Errorf("the limited member's events show no change of advances, or name a priority: %s", body)
+			}
+
+			// The next save is a plan's, which keeps what it changed for its reader and its undo.
+			renamed += " again"
+			answered := decodeBody[model.Issue](t, changed)
+			var kept *goingplan.Effect
+			plan := &goingRouteMutation{item: issue, fields: []string{"title", "advances"}, sequence: &answered.LastSeq,
+				keep: func(_ context.Context, _ pgx.Tx, effect *goingplan.Effect, _ int) error {
+					kept = effect
+					return nil
+				}}
+			request := newDispatchRequest(t, http.MethodPatch, path, map[string]any{
+				"title": renamed, "advances": []string{}, "advances_revision": before.AdvancesRevision,
+			}, accessRestricted)
+			again := httptest.NewRecorder()
+			f.handler.ServeHTTP(again, request.WithContext(context.WithValue(request.Context(), goingMutationKey{}, plan)))
+			requireTaken(t, "save the issue over a change of its priorities since the limited member read it", again, http.StatusOK)
+			if kept == nil || !slices.Equal(kept.Fields, []string{"title"}) || strings.Contains(string(goingValue(kept)), "goal-") {
+				t.Errorf("the plan keeps the effect %s, want a change of the title that names no priority", goingValue(kept))
+			}
+			after := read(t, accessOwner)
+			if got, want := advanceEntries(after.Advances), []string{"goal-above inherited", "goal-first own", "goal-second own", "goal-third own"}; !slices.Equal(got, want) {
+				t.Errorf("after the limited member's saves the issue advances %v, want %v", got, want)
+			}
+			if got := standing(t, f.database.Pool, issue); !slices.Equal(got, goals[1:]) {
+				t.Errorf("after the limited member's saves the issue states %v, want %v", got, goals[1:])
+			}
+			promoted := "promoted-" + version + "@example.com"
+			seedMember(t, f.database, f.deps, promoted, "restricted", "ADVSAVE")
+			carried := read(t, promoted).AdvancesRevision
+			seedMember(t, f.database, f.deps, promoted, "full", "")
+			refused := f.send(t, http.MethodPatch, path, map[string]any{"advances": []string{}, "advances_revision": carried}, promoted)
+			if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "ADVANCES_REVISION") {
+				t.Errorf("a save read as a limited member and sent as a full one answers %d %s, want the 409 of its revision", refused.Code, refused.Body)
+			}
+			if got := standing(t, f.database.Pool, issue); !slices.Equal(got, goals[1:]) {
+				t.Errorf("after the refused save the issue states %v, want %v", got, goals[1:])
+			}
+
+			tx, err := f.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(t.Context())
+			if err := writeIssueAdvances(t.Context(), tx, issue, ownAdvances(after.Advances), ownAdvances(before.Advances),
+				model.BrowserActor(accessRestricted), time.Now().UTC()); err != nil {
+				t.Fatalf("control, write the same save against the stored list: %v", err)
+			}
+			if got := standing(t, tx, issue); len(got) != 0 {
+				t.Errorf("control, a save that retracts by the stored list leaves %v, want nothing", got)
+			}
+			if err := plan.keepIssue(t.Context(), nil, "field", after, before, http.StatusOK); err != nil {
+				t.Fatalf("control, keep the effect of the owner's read against the member's: %v", err)
+			}
+			if kept == nil || !slices.Contains(kept.Fields, "advances") || !strings.Contains(string(goingValue(kept)), goals[1]) {
+				t.Errorf("control, a plan that compares the owner's read keeps %+v, want a change of advances that names %s", kept, goals[1])
+			}
+			if err := refuseAdvancesRevision(nil, after.AdvancesRevision, &before.AdvancesRevision, nil); err == nil {
+				t.Errorf("control, a comparison of the limited member's revision %d with the issue's %d passes, want a refusal", before.AdvancesRevision, after.AdvancesRevision)
+			}
+		})
+	}
+}
+
+// requirePriorities checks what every issue in an answer says of its priorities, and answers how many issues it holds.
+func requirePriorities(t *testing.T, what string, body []byte, shown bool) int {
+	t.Helper()
+	var answer any
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("%s: decode %s: %v", what, body, err)
+	}
+	issues := 0
+	var walk func(value any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case []any:
+			for _, member := range value {
+				walk(member)
+			}
+		case map[string]any:
+			if advances, holds := value["advances"]; holds {
+				issues++
+				listed, list := advances.([]any)
+				revision, number := value["advances_revision"].(float64)
+				if !list || !number || (len(listed) != 0) != shown || (revision != 0) != shown {
+					t.Errorf("%s: %v advances %v at revision %v, want priorities shown=%t", what, value["key"], advances, value["advances_revision"], shown)
+				}
+			}
+			for _, member := range value {
+				walk(member)
+			}
+		}
+	}
+	walk(answer)
+	if issues == 0 {
+		t.Errorf("%s holds no issue: %s", what, body)
+	}
+	if strings.Contains(string(body), "goal-") != shown {
+		t.Errorf("%s names a priority: %t, want %t: %s", what, !shown, shown, body)
+	}
+	return issues
+}
+
+type issuePriorityFixture struct {
+	accessFixture
+	project string
+}
+
+func newIssuePriorityFixture(t *testing.T, project string, options testServerOptions) issuePriorityFixture {
+	t.Helper()
+	f := issuePriorityFixture{accessFixture: newAccessFixture(t, options), project: project}
+	f.accessFixture.project(t, project)
+	seedMember(t, f.database, f.deps, accessRestricted, "restricted", project)
+	for _, goal := range []string{"goal-above", "goal-own"} {
+		createTestPriority(t, f.handler, map[string]any{"id": goal, "title": "Title of " + goal}, accessOwner)
+	}
+	return f
+}
+
+func (f issuePriorityFixture) family(t *testing.T, name string) (parent, issue string) {
+	t.Helper()
+	create := func(fields map[string]any) string {
+		t.Helper()
+		fields["project"], fields["force"] = f.project, true
+		return createdIssue(t, "file "+name, f.send(t, http.MethodPost, "/api/v1/issues", fields, accessOwner)).Key
+	}
+	parent = create(map[string]any{"title": "Work above " + name, "advances": []string{"goal-above"}})
+	return parent, create(map[string]any{"title": name, "parent": parent, "advances": []string{"goal-own"}})
+}
+
+func TestALimitedMemberReadsNoPriorityInTheAnswerOfAnIssueWrite(t *testing.T) {
+	t.Parallel()
+	f := newIssuePriorityFixture(t, "ADVANSWER", testServerOptions{parentStatusRuleProjects: []string{"ADVANSWER"}})
+	for _, version := range []string{"v1", "v2"} {
+		for _, login := range []string{accessRestricted, accessFull} {
+			t.Run(version+"/"+login, func(t *testing.T) {
+				parent, issue := f.family(t, "Work of "+login+" on "+version)
+				path := "/api/" + version + "/issues/" + issue
+				send := func(what, method, target string, body any) int {
+					t.Helper()
+					response := f.send(t, method, target, body, login)
+					requireTaken(t, what, response, http.StatusOK)
+					return requirePriorities(t, what, response.Body.Bytes(), login == accessFull)
+				}
+				claim := http.MethodPost
+				if version == "v2" {
+					claim = http.MethodPut
+				}
+				send("rename", http.MethodPatch, path, map[string]any{"title": "Renamed by " + login})
+				send("claim", claim, path+"/claim", map[string]any{})
+				send("a claim already held", claim, path+"/claim", map[string]any{})
+				send("release", http.MethodDelete, path+"/claim", nil)
+				if version == "v2" {
+					held := f.send(t, http.MethodGet, path, nil, login)
+					requireTaken(t, "read the issue's sequence", held, http.StatusOK)
+					send("status write", http.MethodPost, path+"/status-writes", map[string]any{
+						"status": "in_progress", "expected_sequence": decodeBody[model.Issue](t, held).LastSeq, "write_id": uuid.NewString(),
+					})
+					return
+				}
+				send("status change, dry run", http.MethodPost, path+"/status-change", map[string]any{"status": "in_progress", "dry_run": true})
+				send("status change", http.MethodPost, path+"/status-change", map[string]any{"status": "in_progress"})
+				requireTaken(t, "close the family", f.send(t, http.MethodPost, "/api/v1/issues/"+parent+"/status-change",
+					map[string]any{"status": "done", "include_children": true}, accessOwner), http.StatusOK)
+				if issues := send("reopen below a closed issue", http.MethodPost, path+"/status-change", map[string]any{"status": "in_progress"}); issues != 3 {
+					t.Errorf("the reopen answers %d issues, want the named one, its entry and the entry of the issue reopened above it", issues)
+				}
+			})
+		}
+	}
+}
+
+func TestAKeptIssueAnswerShowsNoPriorityToAMemberSinceLimited(t *testing.T) {
+	t.Parallel()
+	f := newIssuePriorityFixture(t, "ADVKEPT", testServerOptions{})
+	for index, write := range []struct {
+		name, method, version, suffix string
+		body                          map[string]any
+	}{
+		{"v1 PATCH", http.MethodPatch, "v1", "", map[string]any{"title": "Renamed under a key"}},
+		{"v2 PATCH", http.MethodPatch, "v2", "", map[string]any{"title": "Renamed under a key"}},
+		{"v1 claim", http.MethodPost, "v1", "/claim", map[string]any{}},
+		{"v1 status change", http.MethodPost, "v1", "/status-change", map[string]any{"status": "in_progress"}},
+	} {
+		t.Run(write.name, func(t *testing.T) {
+			login, key := fmt.Sprintf("turning-%d@example.com", index), fmt.Sprintf("kept-priorities-%d", index)
+			seedMember(t, f.database, f.deps, login, "full", f.project)
+			_, issue := f.family(t, "Work kept for "+write.name)
+			target := "/api/" + write.version + "/issues/" + issue + write.suffix
+			first := keyedRequest(t, f.handler, write.method, target, write.body, login, key)
+			requireTaken(t, "write as a full member", first, http.StatusOK)
+			held := requirePriorities(t, "the first answer", first.Body.Bytes(), true)
+			f.makeRestricted(t, login)
+			replayed := keyedRequest(t, f.handler, write.method, target, write.body, login, key)
+			requireTaken(t, "send the write again as a limited member", replayed, http.StatusOK)
+			if replayed.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+				t.Fatalf("the repeat was not answered from the kept answer: %v", replayed.Header())
+			}
+			if issues := requirePriorities(t, "the kept answer", replayed.Body.Bytes(), false); issues != held {
+				t.Errorf("the kept answer holds %d issues, want %d", issues, held)
+			}
+		})
+	}
+}
+
+func TestALimitedMembersSocketReadsNoPriorityOfAnIssueEvent(t *testing.T) {
+	t.Parallel()
+	f := newIssuePriorityFixture(t, "ADVLIVE", testServerOptions{lifetime: t.Context(), relay: true})
+	_, issue := f.family(t, "Work watched on a socket")
+	server := httptest.NewServer(f.handler)
+	testcleanup.Add(t, server.Close)
+	dial := func(t *testing.T, login string) *socketClient {
+		t.Helper()
+		return openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?web_build=issue-priority-test", asUser(login)).
+			servedBy(f.database).read()
+	}
+	readers := []string{accessRestricted, accessFull}
+	live := map[string]*socketClient{}
+	var since int64
+	for _, login := range readers {
+		live[login] = dial(t, login)
+		since = subscribeEvents(t, live[login], "events", nil)
+	}
+	const renamed = "Renamed for the socket"
+	requireTaken(t, "rename the issue", f.send(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"title": renamed}, accessOwner), http.StatusOK)
+	check := func(t *testing.T, client *socketClient, login string) {
+		t.Helper()
+		for {
+			_, event := eventOfType(t, client, "events", "issue.updated")
+			if event.IssueKey != nil && *event.IssueKey == issue && strings.Contains(string(event.Payload), renamed) {
+				requirePriorities(t, "the event as "+login, event.Payload, login == accessFull)
+				return
+			}
+		}
+	}
+	for _, login := range readers {
+		t.Run(login+"/live", func(t *testing.T) { check(t, live[login], login) })
+		t.Run(login+"/resumed", func(t *testing.T) {
+			client := dial(t, login)
+			if start := subscribeEventsStart(t, client, "events", &since); !start.ReplayComplete {
+				t.Fatalf("the resumed read did not replay committed positions: %+v", start)
+			}
+			check(t, client, login)
 		})
 	}
 }

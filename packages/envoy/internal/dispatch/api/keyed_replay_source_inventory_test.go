@@ -13,14 +13,10 @@ import (
 
 type keyedReplayInventoryException struct {
 	sight    sightClass
-	also     sightClass
 	reason   string
 	knownGap bool
 }
 
-func (e keyedReplayInventoryException) allows(sight sightClass) bool {
-	return sight == e.sight || e.also != 0 && sight == e.also
-}
 func keyedReplayInventoryExceptions() map[string]keyedReplayInventoryException {
 	return map[string]keyedReplayInventoryException{
 		"POST /api/v1/me/agent-tokens":                          {sight: sightOwn, reason: "A minted credential is not kept; the key belongs to its authenticated login."},
@@ -71,6 +67,7 @@ func keyedReplayInventoryExceptions() map[string]keyedReplayInventoryException {
 		"POST /api/v2/_test/artifacts/quiesce":                  {sight: sightDeployment, reason: "The test hook's acknowledgement contains no document content."},
 		"POST /api/v1/github/_test/age":                         {sight: sightDeployment, reason: "The test hook changes stored timestamps and its acknowledgement contains no repository content."},
 		"POST /api/v2/_test/github/age":                         {sight: sightDeployment, reason: "The test hook changes stored timestamps and its acknowledgement contains no repository content."},
+<<<<<<< OURS
 		"POST /api/v1/priorities":                               {sight: sightUntilPrivate, also: sightOpenOnly, reason: "refuses a limited member before the key is looked up; INFRA-10020 filters names in the answer"},
 		"PATCH /api/v1/priorities/{id}":                         {sight: sightUntilPrivate, also: sightOpenOnly, reason: "refuses a limited member before the key is looked up; INFRA-10020 filters names in the answer"},
 		"POST /api/v2/priorities":                               {sight: sightUntilPrivate, also: sightOpenOnly, reason: "refuses a limited member before the key is looked up; INFRA-10020 filters names in the answer"},
@@ -78,6 +75,25 @@ func keyedReplayInventoryExceptions() map[string]keyedReplayInventoryException {
 		"DELETE /api/v2/priorities/{id}":                        {sight: sightUntilPrivate, also: sightOpenOnly, reason: "refuses a limited member before the key is looked up; INFRA-10020 filters names in the answer"},
 		"POST /api/v1/deploys":                                  {sight: sightOpenOnly, reason: "INFRA-10020 supplies the check of the saved deploy", knownGap: true},
 		"POST /api/v2/deploys":                                  {sight: sightOpenOnly, reason: "INFRA-10020 supplies the check of the saved deploy", knownGap: true},
+||||||| BASE
+		"POST /api/v1/priorities":                               {sight: sightUntilPrivate, also: sightOpenOnly, reason: "refuses a limited member before the key is looked up; INFRA-10020 filters names in the answer"},
+		"PATCH /api/v1/priorities/{id}":                         {sight: sightUntilPrivate, also: sightOpenOnly, reason: "refuses a limited member before the key is looked up; INFRA-10020 filters names in the answer"},
+		"POST /api/v2/priorities":                               {sight: sightUntilPrivate, also: sightOpenOnly, reason: "refuses a limited member before the key is looked up; INFRA-10020 filters names in the answer"},
+		"PATCH /api/v2/priorities/{id}":                         {sight: sightUntilPrivate, also: sightOpenOnly, reason: "refuses a limited member before the key is looked up; INFRA-10020 filters names in the answer"},
+		"DELETE /api/v2/priorities/{id}":                        {sight: sightUntilPrivate, also: sightOpenOnly, reason: "refuses a limited member before the key is looked up; INFRA-10020 filters names in the answer"},
+		"POST /api/v1/deploys":                                  {sight: sightOpenOnly, reason: "INFRA-10020 supplies the check of the saved deploy", knownGap: true},
+		"POST /api/v2/deploys":                                  {sight: sightOpenOnly, reason: "INFRA-10020 supplies the check of the saved deploy", knownGap: true},
+		"POST /api/v1/agents/{session_id}/interrupts":           {sight: sightUntilPrivate, reason: "The current admission still closes while any project is private; live-surface integration supplies session-specific stored-answer authorization before opening it.", knownGap: true},
+		"POST /api/v2/agents/{session_id}/interrupts":           {sight: sightUntilPrivate, reason: "The current admission still closes while any project is private; live-surface integration supplies session-specific stored-answer authorization before opening it.", knownGap: true},
+=======
+		"POST /api/v1/priorities":                               {sight: sightOpenOnly, reason: "The route refuses a limited member before the key is looked up; the shared layer projects the saved answer."},
+		"PATCH /api/v1/priorities/{id}":                         {sight: sightOpenOnly, reason: "The route refuses a limited member before the key is looked up; the shared layer projects the saved answer."},
+		"POST /api/v2/priorities":                               {sight: sightOpenOnly, reason: "The route refuses a limited member before the key is looked up; the shared layer projects the saved answer."},
+		"PATCH /api/v2/priorities/{id}":                         {sight: sightOpenOnly, reason: "The route refuses a limited member before the key is looked up; the shared layer projects the saved answer."},
+		"DELETE /api/v2/priorities/{id}":                        {sight: sightOpenOnly, reason: "The route refuses a limited member before the key is looked up; its saved receipt contains no project content."},
+		"POST /api/v1/agents/{session_id}/interrupts":           {sight: sightUntilPrivate, reason: "The route closes while any project is private; it has no session-specific saved-answer authorization.", knownGap: true},
+		"POST /api/v2/agents/{session_id}/interrupts":           {sight: sightUntilPrivate, reason: "The route closes while any project is private; it has no session-specific saved-answer authorization.", knownGap: true},
+>>>>>>> THEIRS
 	}
 }
 
@@ -170,7 +186,7 @@ func judgeKeyedReplay(t *testing.T, route apiRoute, exceptions map[string]keyedR
 			judged.problem = fmt.Sprintf("stale keyed replay exception %s: the route now has %s; remove its exception", name, source)
 		case source != "":
 			judged.note = source
-		case excepted && (exception.reason == "" || !exception.allows(route.Sight)):
+		case excepted && (exception.reason == "" || exception.sight != route.Sight):
 			judged.problem = fmt.Sprintf("%s: exception needs %s and a reason; current admission is %s", name, exception.sight, route.Sight)
 		case excepted && exception.knownGap:
 			judged.knownGap = true

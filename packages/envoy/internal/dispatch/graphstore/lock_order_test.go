@@ -271,8 +271,6 @@ func requireEachStepIsWaitedAt(t *testing.T, ctx context.Context, f *lockOrderFi
 		at          string
 		notYet      []string
 		laterTables []string
-		// laterWrites are the tables of a later step that a stamp reads by now, so only a write of one is that step.
-		laterWrites []string
 	}{
 		{
 			name: "the owner row",
@@ -306,15 +304,14 @@ func requireEachStepIsWaitedAt(t *testing.T, ctx context.Context, f *lockOrderFi
 			},
 			at:          nodeMarker,
 			notYet:      []string{tupleMarker, projectionMarker},
-			laterTables: []string{"graph_tuples"},
-			laterWrites: []string{"comments"},
+			laterTables: []string{"graph_tuples", "comments written"},
 		},
 		{
 			name:        "the tuple append",
 			hold:        holdTheTupleAppend,
 			at:          tupleMarker,
 			notYet:      []string{projectionMarker},
-			laterWrites: []string{"comments"},
+			laterTables: []string{"comments written"},
 		},
 		{
 			name: "the projection row",
@@ -334,9 +331,9 @@ func requireEachStepIsWaitedAt(t *testing.T, ctx context.Context, f *lockOrderFi
 		requireQueued(t, holder, conn, done, "the write stopped at "+step.name)
 		pid := conn.Conn().PgConn().PID()
 		running := runningStatement(t, ctx, f.database, pid)
-		locked, written := tablesLocked(t, ctx, f.database, pid), tablesWritten(t, ctx, f.database, pid)
+		locked := tablesLocked(t, ctx, f.database, pid)
 		t.Logf("held at %s, the write waits on: %s", step.name, running)
-		t.Logf("held at %s, the write holds locks on: %v, those of a write on: %v", step.name, locked, written)
+		t.Logf("held at %s, the write holds locks on: %v", step.name, locked)
 		if !strings.Contains(running, step.at) {
 			t.Errorf("the write held at %s waits on %q, which is not the statement that takes that step (%q)",
 				step.name, running, step.at)
@@ -351,12 +348,6 @@ func requireEachStepIsWaitedAt(t *testing.T, ctx context.Context, f *lockOrderFi
 			if slices.Contains(locked, later) {
 				t.Errorf("the write held at %s already holds a lock on %s, a table of a later step (it holds %v): it ran that step before taking %s",
 					step.name, later, locked, step.name)
-			}
-		}
-		for _, later := range step.laterWrites {
-			if slices.Contains(written, later) {
-				t.Errorf("the write held at %s has already written %s, a table of a later step (it holds the locks of a write on %v): it ran that step before taking %s",
-					step.name, later, written, step.name)
 			}
 		}
 		release()
@@ -400,7 +391,7 @@ var storeWriters = []struct {
 		return tx.Commit(ctx)
 	}},
 	{name: "WriteArms", write: func(ctx context.Context, conn *pgxpool.Conn, nodes []Node, tuples []Tuple) error {
-		arms, params, err := WriteArms(1, nodes, tuples, nil)
+		arms, params, err := WriteArms(ctx, 1, nodes, tuples, nil)
 		if err != nil {
 			return err
 		}
@@ -607,23 +598,17 @@ func runningStatement(t *testing.T, ctx context.Context, database *store.Store, 
 	return strings.ToLower(whitespaceRun.ReplaceAllString(query, " "))
 }
 
+// tablesLocked names each table backend pid holds a lock on, and once more as "<table> written" where the lock is one
+// that a write of its rows takes: a source of a later step's rows is locked for key share before the node rows.
 func tablesLocked(t *testing.T, ctx context.Context, database *store.Store, pid uint32) []string {
 	t.Helper()
-	return tablesHeld(t, ctx, database, pid, []string{})
-}
-
-func tablesWritten(t *testing.T, ctx context.Context, database *store.Store, pid uint32) []string {
-	t.Helper()
-	return tablesHeld(t, ctx, database, pid, []string{"AccessShareLock", "RowShareLock"})
-}
-
-func tablesHeld(t *testing.T, ctx context.Context, database *store.Store, pid uint32, besides []string) []string {
-	t.Helper()
 	rows, err := database.Pool.Query(ctx, `
-		select distinct c.relname::text from pg_locks l
+		select distinct c.relname::text || form.suffix from pg_locks l
 		join pg_class c on c.oid = l.relation
-		where l.pid = $1 and c.relkind in ('r', 'p') and l.mode <> all($2::text[])
-		order by 1`, pid, besides)
+		cross join (values (''), (' written')) form(suffix)
+		where l.pid = $1 and c.relkind in ('r', 'p')
+		  and (form.suffix = '' or l.mode not in ('AccessShareLock', 'RowShareLock'))
+		order by 1`, pid)
 	if err != nil {
 		t.Fatalf("read the tables backend %d has locked: %v", pid, err)
 	}

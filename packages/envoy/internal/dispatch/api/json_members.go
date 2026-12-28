@@ -23,12 +23,12 @@ func membersDeclaredBy(t reflect.Type) map[string]struct{} {
 		return cached.(map[string]struct{})
 	}
 	names := make(map[string]struct{})
-	collectDeclaredMembers(t, func(name string, _ reflect.Type) { names[name] = struct{}{} })
+	collectDeclaredMembers(t, func(_ reflect.Type, name string, _ reflect.Type) { names[name] = struct{}{} })
 	cached, _ := declaredMembers.LoadOrStore(t, names)
 	return cached.(map[string]struct{})
 }
 
-func collectDeclaredMembers(t reflect.Type, visit func(name string, field reflect.Type)) {
+func collectDeclaredMembers(t reflect.Type, visit func(owner reflect.Type, name string, field reflect.Type)) {
 	for i := range t.NumField() {
 		field := t.Field(i)
 		tag := field.Tag.Get("json")
@@ -52,7 +52,7 @@ func collectDeclaredMembers(t reflect.Type, visit func(name string, field reflec
 		if name == "" {
 			name = field.Name
 		}
-		visit(name, field.Type)
+		visit(t, name, field.Type)
 	}
 }
 

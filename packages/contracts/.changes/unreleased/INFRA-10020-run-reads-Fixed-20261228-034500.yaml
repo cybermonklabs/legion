@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The `/api/v1` OpenAPI document says that `run_reads` of `GET /api/v1/projects/{key}/results` leaves
+  out a refusal that names a project the caller may not see, so a run that is missing there is not
+  known to be unread.
+time: 2026-12-28T03:45:00Z
+custom:
+    Issue: INFRA-10020

@@ -18,7 +18,7 @@ func liveUndeliveredKeyCases(t *testing.T, database *Store) []rowSecurityKeyCase
 		Seed: func(t *testing.T, database *Store) {
 			seedLiveNote(t, database)
 		},
-		MoveNotApplicable: "A note keeps its event's issue, whose project never changes, and what it copied from its source is a snapshot.",
+		MoveNotApplicable: "An undelivered note keeps its event's issue, whose project identity is fixed; the protection that it copied from its source is a retained snapshot.",
 		WriteOld: func(t *testing.T, database *Store) {
 			changeRow(t, database, `update outbox_role_undelivered_notes set attempt_count = attempt_count + 1,
 				next_attempt_at = now() + interval '1 minute' where role = 'reviewer'`)

@@ -2,17 +2,24 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -144,7 +151,58 @@ const (
 )
 
 func init() {
-	sightWalkSeeds = append(sightWalkSeeds, seedHiddenSnippet, seedHiddenSession, seedControlMarks)
+	sightWalkSeeds = append(sightWalkSeeds, seedHiddenSnippet, seedHiddenSession, seedControlMarks, seedHiddenMergeBatches)
+}
+
+// seedHiddenMergeBatches stores a merge batch and a read of the merge queue, each with a hidden pull request of its own.
+// No row policy holds the two tables, since one row lists many pull requests: a route has to leave out the rows that its
+// reader may not see, and this walk notices one that does not. Each number is long enough that no id, time or count of
+// another answer holds it.
+func seedHiddenMergeBatches(t *testing.T, tour *routeTour, f *sightFixture) {
+	t.Helper()
+	read, err := url.Parse(readRowDrives["GET /api/v2/merge-bot/groups"].target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := read.Query().Get("repo")
+	day, err := time.Parse(time.DateOnly, read.Query().Get("day"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const batched, queued = 790017001, 790017002
+	headOf := func(number int) string { return fmt.Sprintf("%040x", number) }
+	for _, pull := range []struct {
+		number        int
+		title, branch string
+	}{
+		{batched, "The batch nobody outside may see", "unannounced/batch"},
+		{queued, "The queue nobody outside may see", "unannounced/queue"},
+	} {
+		seedRelationshipHead(t, tour.database, repo, pull.number, headOf(pull.number), f.hiddenChild)
+		seedExec(t, tour.database, "the title and branch of a hidden pull request in a batch",
+			`update pull_request_heads set title = $3, head_ref = $4 where repo = $1 and number = $2`, repo, pull.number, pull.title, pull.branch)
+		number := strconv.Itoa(pull.number)
+		f.walkMarkers = append(f.walkMarkers, number, headOf(pull.number), pull.title, pull.branch)
+		f.walkReads = append(f.walkReads, number)
+	}
+	if err := tour.database.SettleItemClaimMarks(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
+	at := day.Add(2 * time.Hour)
+	members := []mergebot.Member{{Number: batched, Head: headOf(batched),
+		Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: f.hiddenChild, Project: sightHidden}}}
+	group := mergebot.Group{
+		Repo: repo, ID: uuid.Must(uuid.NewV7()), PassAt: at, Judgement: storetest.Judgement(t, tour.database.Pool, at),
+		BaseSHA: "base", Members: members, Size: len(members), Mode: mergebot.ModePrint,
+	}
+	if recorded, err := mergebotstore.New(tour.database.Pool).RecordGroup(t.Context(), group); err != nil || !recorded {
+		t.Fatalf("record the hidden batch: %t %v", recorded, err)
+	}
+	seedExec(t, tour.database, "a read of the merge queue that holds a hidden pull request", `
+		insert into merge_bot_queue_reads (repo, read_at, groups)
+		values ($1, $2, jsonb_build_array(jsonb_build_object('group_sha', 'queued', 'entries',
+			jsonb_build_array(jsonb_build_object('number', $3::integer, 'head', $4::text, 'position', 1)))))`,
+		repo, at, queued, headOf(queued))
 }
 
 func seedHiddenSnippet(t *testing.T, tour *routeTour, f *sightFixture) {

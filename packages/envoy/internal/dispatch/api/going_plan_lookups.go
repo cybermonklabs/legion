@@ -89,6 +89,8 @@ func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 	if err := json.Unmarshal(change.Arguments, &args); err != nil {
 		return goingplan.Refusal{Reason: "the change's arguments do not match its operation"}
 	}
+	// The context of a worker's call carries no viewer, and a refusal withholds a hidden issue's key only from a viewer
+	// that the context carries.
 	ctx = withHeldViewer(ctx, b.viewer)
 	switch change.Tool {
 	case "dispatch_issue":
@@ -583,6 +585,9 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 		}
 		if err := json.Unmarshal(links, &next.ExternalLinks); err != nil {
 			return model.Issue{}, err
+		}
+		if !b.viewer.Open {
+			next.AdvancesRevision = 0
 		}
 		issue = next
 	}

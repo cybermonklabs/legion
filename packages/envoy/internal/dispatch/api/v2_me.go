@@ -572,7 +572,13 @@ func (s *server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.writeMarks(w, r, actor, []markWrite{{kind: kind, id: id, arm: v2BodyArm(r)}}); !ok {
 		return
 	}
-	mark, err := s.markOf(r.Context(), actor, kind, id)
+	var mark markV2
+	var err error
+	if kind == "agent" {
+		mark, err = s.captureAgentMark(r, actor)
+	} else {
+		mark, err = s.markOf(r.Context(), actor, kind, id)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -801,6 +807,9 @@ func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []ma
 			appended = append(appended, written)
 		}
 	}
+	if err := markAgentMarkExecuted(ctx, tx); err != nil {
+		return 0, nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, nil, err
 	}
@@ -910,8 +919,13 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 			return 1, []model.Event{event}, nil
 		}, true
 	case agentMarkV2Input:
-		parsed, err := parseUserAgentStateInput(s.clock().Now(), write.id, userAgentStateInput(input))
+		at := s.clock().Now()
+		parsed, err := parseUserAgentStateInput(at, write.id, userAgentStateInput(input))
 		if err != nil {
+			if kept := s.keepAgentMarkInputRefusal(r, at, err); kept != nil {
+				s.writeHandlerError(w, r, kept)
+				return nil, false
+			}
 			s.writeHandlerError(w, r, err)
 			return nil, false
 		}

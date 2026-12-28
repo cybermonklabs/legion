@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -472,13 +473,35 @@ func TestACarriedPassKeepsItsSourcesProject(t *testing.T) {
 			}
 			written := rig.asPerson(t, http.MethodPost, path, carryProtectionBody(checkIssue, formerA))
 			requireTaken(t, "record the cross-project carry", written, http.StatusCreated)
-			carryID := decodeBody[recordedResult](t, written).Result.ID
+			got := decodeBody[recordedResult](t, written).Result
+			carryID := got.ID
+			if got.Run != "go test source.go" || got.Surface != "api" || got.CommitSHA != formerB || got.CarriedFrom == nil || *got.CarriedFrom != formerA ||
+				got.NegativeControl != "Broke what the check proves and the run failed." || got.Observed != "carried from "+formerA+": "+carryReason || got.Verdict != "pass" {
+				t.Fatalf("carried evidence or provenance changed: %+v", got)
+			}
+			captured := func() string {
+				t.Helper()
+				var held string
+				var project string
+				var targets, copied []string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select to_jsonb(r)::text, project_key, target_project_keys, copied_project_keys
+					from check_results r where id=$1`, carryID).Scan(&held, &project, &targets, &copied); err != nil ||
+					project != brokerTestProject || !slices.Equal(targets, []string{brokerTestProject, privateTestProject}) ||
+					!slices.Equal(copied, []string{brokerTestProject, privateTestProject}) {
+					t.Fatalf("carried source keys project=%q targets=%v copied=%v error=%v", project, targets, copied, err)
+				}
+				return held
+			}
+			snapshot := captured()
 			request := storetest.Request(t, rig.database)
 			before := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: []string{brokerTestProject, privateTestProject}, Open: true})
 			if err := request.Pool.QueryRow(before, `select count(*) from check_results where id=$1`, carryID).Scan(&count); err != nil || count != 1 {
 				t.Fatalf("authorized carried result = %d: %v", count, err)
 			}
 			rig.makePrivate(t)
+			if held := captured(); held != snapshot {
+				t.Fatalf("making the source project private changed the stored carry\nbefore: %s\nafter: %s", snapshot, held)
+			}
 			after := store.WithViewer(t.Context(), store.Viewer{Person: "bob", Sees: []string{brokerTestProject}, Open: true})
 			var sourceCount int
 			if err := request.Pool.QueryRow(after, `

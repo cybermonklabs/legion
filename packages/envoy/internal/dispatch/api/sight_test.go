@@ -586,6 +586,7 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 	keyed := map[string]string{"": "every row"}
 	for _, viewer := range []struct{ name, key string }{
 		{"A and B", one},
+		{"A and B, which are every project", sight(model.Viewer{Open: true, AnyPrivate: true, EveryProject: true, Sees: []string{"A", "B"}})},
 		{"A alone", sight(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A"}})},
 		{"A and B, restricted", sight(model.Viewer{Restricted: true, Sees: []string{"A", "B"}})},
 		{"A and B, held to A", sight(model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"A", "B"}, HeldTo: "A"})},

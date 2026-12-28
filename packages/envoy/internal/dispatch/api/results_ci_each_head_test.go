@@ -307,6 +307,7 @@ func TestTheLegacyCIReadDerivesAResultAtEachOpenHead(t *testing.T) {
 			reads, time.Since(started))
 		ciEachHeadWants(t, "H2 held until its bound ended", subjects, ciEachHeadH2, "unknown", "read_failed")
 		ciEachHeadWants(t, "H1 beside the held H2", subjects, ciEachHeadH1, "no", "fail")
+		ciEachHeadWants(t, "H3 beside the held H2", subjects, ciEachHeadH3, "yes", "")
 	})
 }
 

@@ -1,5 +1,6 @@
 -- Derived issue values and priority membership read their complete source trees when a request changes a visible row.
 -- Historical inherited priorities and kept-count viewer checks enforce current viewer grants without exposing hidden source keys.
+set local lock_timeout = '3s';
 
 alter function public.issue_resolved_recompute(text[], boolean) security definer;
 alter function public.issue_resolved_recompute(text[], boolean) set search_path = pg_catalog, public, pg_temp;

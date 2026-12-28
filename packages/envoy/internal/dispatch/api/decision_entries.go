@@ -140,7 +140,7 @@ func decisionEntriesSQL(scope string) string {
 			select node.kind, node.id, node.state from asks q
 			cross join lateral (
 				select g.kind, g.id, g.state from graph_nodes g
-				where g.kind = '` + graphstore.KindAsk + `' and g.id = q.id::text and g.state <> '` + graphstore.StateGone + `'
+				where g.kind = '` + graphstore.KindAsk + `' and g.id = (select q.id::text offset 0) and g.state <> '` + graphstore.StateGone + `'
 				  and ` + refs.VisibleRow("g", "$2") + `
 				offset 0
 			) node
@@ -360,7 +360,10 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 			compatNodes = append(compatNodes, entry.Node)
 		}
 	}
-	called := s.entryFootnotes(ctx, entries, reader)
+	called, err := s.entryFootnotes(ctx, entries, reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read the footnotes of the decisions of %s: %w", key, err)
+	}
 	for index := range entries {
 		entry := &entries[index]
 		registerBlockTree(reader, pmdoc.DisplayLatest, &entry.TextTree, entry.Text, called[entry.Node])
@@ -373,9 +376,9 @@ func (s *server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	return entries, decisions, nil
 }
 
-func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *displayTreeReader) map[decisionEntryNode]blockTreeSource {
+func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, reader *displayTreeReader) (map[decisionEntryNode]blockTreeSource, error) {
 	if reader == nil {
-		return nil
+		return nil, nil
 	}
 	var keys []decisionEntryNode
 	var texts map[decisionEntryNode]drawnText
@@ -393,12 +396,15 @@ func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, re
 		}
 	}
 	if len(keys) == 0 {
-		return nil
+		return nil, nil
 	}
 	var budget footnoteDocuments
-	called, _ := calledFootnotes(ctx, s, keys, texts, 0, &budget)
+	called, _, err := calledFootnotes(ctx, s, keys, texts, 0, &budget)
+	if err != nil {
+		return nil, err
+	}
 	budget.warnUnread("GET /api/v1/issues/{key}/decisions or /api/v2/issues/{key}/decisions")
-	return called
+	return called, nil
 }
 
 // kept for one release: compat-objects

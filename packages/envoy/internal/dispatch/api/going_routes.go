@@ -311,7 +311,7 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 func (s *server) goingBodies(requestID string, caller model.Actor) func(context.Context, []going.Hit) (map[string]going.Body, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
 		ctx = withRequestViewer(ctx, caller)
-		texts, protection, err := goingItemTextProtected(ctx, s.deps.Store.Pool, hits, contracts.GoingHitRuneMax)
+		texts, protection, err := s.goingItemBodies(ctx, hits, contracts.GoingHitRuneMax)
 		if err != nil {
 			return nil, err
 		}

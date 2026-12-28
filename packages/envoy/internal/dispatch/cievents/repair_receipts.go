@@ -80,9 +80,14 @@ type receiptDebt struct {
 }
 
 func (h *Head) readReceiptGaps(ctx context.Context, q store.Queryer, repo, sha string) error {
-	gaps, err := collect(ctx, q, `select context, bool_and(kind = 'status') from ci_receipt_uncovered
-		where repo = lower($1) and head_sha = $2 group by context order by context`,
-		func(g *Gap) []any { return []any{&g.Name, &g.FromStatus} }, repo, sha)
+	var gaps []Gap
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsCIReceiptGaps, func(q store.Queryer) error {
+		var err error
+		gaps, err = collect(ctx, q, `select context, bool_and(kind = 'status') from ci_receipt_uncovered
+			where repo = lower($1) and head_sha = $2 group by context order by context`,
+			func(g *Gap) []any { return []any{&g.Name, &g.FromStatus} }, repo, sha)
+		return err
+	})
 	if err != nil {
 		return err
 	}

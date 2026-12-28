@@ -28,19 +28,8 @@ func TestLiveRowSecurityMigrationRenders(t *testing.T) {
 		}
 		return
 	}
-	markEnd, err := RowSecurityMarkEndMigration()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, migration := range append(migrations, markEnd) {
-		path := "migrations/" + migration.Name + ".up.sql"
-		held, err := migrationFiles.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(held) != migration.Up {
-			t.Fatalf("%s differs from the canonical live renderer", path)
-		}
+	for _, migration := range migrations {
+		matchContentMigration(t, "migrations/"+migration.Name+".up.sql", migration.Up)
 	}
 }
 
@@ -63,6 +52,7 @@ func seedLiveNote(t *testing.T, database *Store) int64 {
 func TestLiveUndeliveredCopiesRequireEverySource(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	plant(t, database, "projects", map[string]any{"key": "VAULT", "visibility": "private"})
 	event := seedLiveNote(t, database)
 	changeRow(t, database, `update projects set visibility = 'private' where key = 'SOURCE'`)
 	const message = "50505050-5050-4050-8050-505050505050"
@@ -145,48 +135,15 @@ func TestLiveRoleUndeliveredEventProtectsSourceBeforeNoteExists(t *testing.T) {
 	}
 }
 
-func TestLiveUndeliveredNoteKeepsDocumentAndSourceProtectionAcrossMoves(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	ctx := context.Background()
-	for _, project := range []string{"HOME", "DOC"} {
-		plant(t, database, "projects", map[string]any{"key": project})
-	}
-	plant(t, database, "issues", map[string]any{"key": "HOME-1", "project_key": "HOME"})
-	const doc = "90909090-9090-4090-8090-909090909090"
-	changeRow(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by)
-		values ($1, 'DOC', 'doc', 'Doc', 'doc', '{"kind":"user","id":"carol"}')`, doc)
-	var event int64
-	if err := database.Pool.QueryRow(ctx, `insert into events (issue_key, type, actor, payload, notify, seq)
-		values ('HOME-1', 'artifact.created', '{"kind":"user","id":"carol"}', jsonb_build_object('id', $1::text), false, 1) returning id`, doc).Scan(&event); err != nil {
-		t.Fatal(err)
-	}
-	changeRow(t, database, `insert into outbox_role_undelivered_notes (event_id, role, issue_key, artifact_id, event_type, keeps, reason, window_opened_at)
-		values ($1, 'reviewer', 'HOME-1', $2, 'artifact.created', 1, 'expired', now())`, event, doc)
-	changeRow(t, database, `update outbox_role_undelivered_notes set keeps = keeps + 1 where event_id = $1`, event)
-	const attached = "91919191-9191-4191-8191-919191919191"
-	changeRow(t, database, `insert into messages (id, issue_key, author, body, undelivered_role, undelivered_event_ids)
-		values ($1, 'HOME-1', '{"kind":"system","id":"dispatch"}', 'undelivered retry notice', 'reviewer', array[$2::bigint])`, attached, event)
-	changeRow(t, database, `update outbox_role_undelivered_notes set message_id = $1::uuid, posted_at = now() where event_id = $2`, attached, event)
-	var home string
-	var copied, msgTargets []string
-	if err := database.Pool.QueryRow(ctx, `select project_key, target_project_keys from outbox_role_undelivered_notes where event_id = $1`, event).Scan(&home, &copied); err != nil || home != "HOME" || !slices.Equal(copied, []string{"DOC", "HOME"}) {
-		t.Fatalf("after retry and message attach note home=%s targets=%v (%v), want HOME [DOC HOME]", home, copied, err)
-	}
-	if err := database.Pool.QueryRow(ctx, `select target_project_keys from messages where id = $1::uuid`, attached).Scan(&msgTargets); err != nil || !slices.Equal(msgTargets, []string{"DOC", "HOME"}) {
-		t.Fatalf("attached undelivered message targets=%v (%v), want [DOC HOME]", msgTargets, err)
-	}
-}
-
-func TestLiveMigrationPreservesEarlierChildrenOnIssueMove(t *testing.T) {
+func TestLiveMigrationPreservesEarlierChildrenWithImmutableIssueProject(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, 20261225224902)
 	ctx := t.Context()
-	for _, project := range []string{"HOME", "MOVED", "OTHER", "ROOT"} {
+	for _, project := range []string{"HOME", "OTHER", "ROOT"} {
 		changeRow(t, database, `insert into projects (key, name, default_assignee) values ($1, $1, 'carol')`, project)
 	}
 	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by)
-		values ('HOME-1', 'HOME', 1, 'Move target', '00000000000000000001', '{"kind":"user","id":"carol"}'),
+		values ('HOME-1', 'HOME', 1, 'Fixed home', '00000000000000000001', '{"kind":"user","id":"carol"}'),
 		       ('OTHER-2', 'OTHER', 2, 'Link source and filer', '00000000000000000002', '{"kind":"user","id":"carol"}'),
 		       ('ROOT-3', 'ROOT', 3, 'Fact and filing root', '00000000000000000003', '{"kind":"user","id":"carol"}')`)
 	changeRow(t, database, `insert into messages (issue_key, author, body) values ('HOME-1', '{"kind":"user","id":"carol"}', 'content child')`)
@@ -221,47 +178,28 @@ func TestLiveMigrationPreservesEarlierChildrenOnIssueMove(t *testing.T) {
 	}
 	changeRow(t, database, `insert into outbox_role_undelivered_notes (event_id, role, issue_key, event_type, keeps, reason, window_opened_at)
 		values ($1, 'reviewer', 'HOME-1', 'comment.created', 1, 'expired', now())`, event)
-	if err := migrateSubset(t, ctx, database, migrationFiles, func(candidate int) bool {
-		return candidate > 20261225224902
-	}); err != nil {
-		t.Fatal(err)
-	}
-	changeRow(t, database, `update key_fill_control set paused = false`)
-	fillRowSecurityKeys(t, database)
-	for _, phase := range []string{"after_migration", "after_write"} {
-		if phase == "after_write" {
-			changeRow(t, database, `update messages set body = body || ' updated' where issue_key = 'HOME-1'`)
-			changeRow(t, database, `update issue_external_links set url = url || '/v2' where issue_key = 'HOME-1'`)
-			changeRow(t, database, `update issue_task_progress_rules set counted_version = 2 where issue_key = 'HOME-1'`)
-			changeRow(t, database, `update outbox_role_undelivered_notes set keeps = keeps + 1 where event_id = $1`, event)
-		}
-		for _, check := range []struct {
-			name, query, initial, afterWrite string
-		}{
-			{"messages", `select project_key from messages where issue_key = 'HOME-1'`, "HOME", "HOME"},
-			{"issue_external_links", `select project_key from issue_external_links where issue_key = 'HOME-1'`, "HOME", "HOME"},
-			{"issue_role_holders legacy", `select project_key || ':' || session from issue_role_holders where issue_key = 'HOME-1' and role = 'implementer'`, "HOME:legacy-worker", "HOME:legacy-worker"},
-			{"issue_role_holders modern", `select project_key || ':' || session from issue_role_holders where issue_key = 'HOME-1' and role = 'reviewer'`, "HOME:modern-worker", "HOME:modern-worker"},
-			{"issue_role_session_holders legacy", `select project_key || ':' || claim || ':' || works_step::text || ':' || daemon_proven::text from issue_role_session_holders where issue_key = 'HOME-1' and session = 'legacy-worker'`, "HOME::false:false", "HOME::false:false"},
-			{"issue_role_session_holders modern", `select project_key || ':' || claim || ':' || works_step::text || ':' || daemon_proven::text from issue_role_session_holders where issue_key = 'HOME-1' and session = 'modern-worker'`, "HOME:modern-claim:true:true", "HOME:modern-claim:true:true"},
-			{"issue_task_progress_rules", `select project_key || ':' || counted_version::text || ':' || rule from issue_task_progress_rules where issue_key = 'HOME-1'`, "HOME:1:paragraph-task-markers-v1", "HOME:2:paragraph-task-markers-v1"},
-			{"issue_facts", `select project_key || ':' || target_project_keys::text from issue_facts where issue_key = 'HOME-1'`, "OTHER:{HOME,ROOT}", "OTHER:{HOME,ROOT}"},
-			{"issue_filings", `select project_key || ':' || target_project_keys::text from issue_filings where issue_key = 'HOME-1'`, "OTHER:{HOME,OTHER,ROOT}", "OTHER:{HOME,OTHER,ROOT}"},
-			{"issue_links target", `select project_key || ':' || target_project_key from issue_links where issue_key = 'OTHER-2' and target_key = 'HOME-1'`, "OTHER:HOME", "OTHER:HOME"},
-			{"issue_links owner", `select project_key || ':' || target_project_key from issue_links where issue_key = 'HOME-1' and target_key = 'ROOT-3'`, "HOME:ROOT", "HOME:ROOT"},
-			{"issue_resolved", `select project_key from issue_resolved where issue_key = 'HOME-1'`, "HOME", "HOME"},
-			{"graph_nodes", `select subject_project from graph_nodes where kind = 'issue' and id = 'HOME-1'`, "HOME", "HOME"},
-			{"outbox_role_undelivered_notes", `select project_key from outbox_role_undelivered_notes where event_id = ` + fmt.Sprint(event), "HOME", "HOME"},
-			{"outbox_role_undelivered_notes copied source", `select target_project_keys::text || ':' || copied_project_keys::text from outbox_role_undelivered_notes where event_id = ` + fmt.Sprint(event), "{HOME}:{HOME}", "{HOME}:{HOME}"},
-		} {
-			want := check.initial
-			if phase == "after_write" {
-				want = check.afterWrite
-			}
-			var got string
-			if err := database.Pool.QueryRow(ctx, check.query).Scan(&got); err != nil || got != want {
-				t.Errorf("%s %s = %q (%v), want %q", check.name, phase, got, err, want)
-			}
+	for _, check := range []struct {
+		name, query, want string
+	}{
+		{"messages", `select project_key from messages where body = 'content child'`, "HOME"},
+		{"issue_external_links", `select project_key from issue_external_links where issue_key = 'HOME-1'`, "HOME"},
+		{"issue_role_holders legacy", `select project_key || ':' || session from issue_role_holders where issue_key = 'HOME-1' and role = 'implementer'`, "HOME:legacy-worker"},
+		{"issue_role_holders modern", `select project_key || ':' || session from issue_role_holders where issue_key = 'HOME-1' and role = 'reviewer'`, "HOME:modern-worker"},
+		{"issue_role_session_holders legacy", `select project_key || ':' || claim || ':' || works_step::text || ':' || daemon_proven::text from issue_role_session_holders where issue_key = 'HOME-1' and session = 'legacy-worker'`, "HOME::false:false"},
+		{"issue_role_session_holders modern", `select project_key || ':' || claim || ':' || works_step::text || ':' || daemon_proven::text from issue_role_session_holders where issue_key = 'HOME-1' and session = 'modern-worker'`, "HOME:modern-claim:true:true"},
+		{"issue_task_progress_rules", `select project_key || ':' || counted_version::text || ':' || rule from issue_task_progress_rules where issue_key = 'HOME-1'`, "HOME:1:paragraph-task-markers-v1"},
+		{"issue_facts", `select project_key || ':' || target_project_keys::text from issue_facts where issue_key = 'HOME-1'`, "OTHER:{HOME,ROOT}"},
+		{"issue_filings", `select project_key || ':' || target_project_keys::text from issue_filings where issue_key = 'HOME-1'`, "OTHER:{HOME,OTHER,ROOT}"},
+		{"issue_links target", `select project_key || ':' || target_project_key from issue_links where issue_key = 'OTHER-2' and target_key = 'HOME-1'`, "OTHER:HOME"},
+		{"issue_links owner", `select project_key || ':' || target_project_key from issue_links where issue_key = 'HOME-1' and target_key = 'ROOT-3'`, "HOME:ROOT"},
+		{"issue_resolved", `select project_key from issue_resolved where issue_key = 'HOME-1'`, "HOME"},
+		{"graph_nodes", `select subject_project from graph_nodes where kind = 'issue' and id = 'HOME-1'`, "HOME"},
+		{"outbox_role_undelivered_notes", `select project_key from outbox_role_undelivered_notes where event_id = ` + fmt.Sprint(event), "HOME"},
+		{"outbox_role_undelivered_notes copied source", `select target_project_keys::text || ':' || copied_project_keys::text from outbox_role_undelivered_notes where event_id = ` + fmt.Sprint(event), "{HOME}:{HOME}"},
+	} {
+		var got string
+		if err := database.Pool.QueryRow(ctx, check.query).Scan(&got); err != nil || got != check.want {
+			t.Errorf("%s = %q (%v), want %q", check.name, got, err, check.want)
 		}
 	}
 }

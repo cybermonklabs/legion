@@ -36,8 +36,9 @@ func (*varText) AFact() {}
 func (f *varText) String() string { return strconv.Quote(f.Text) }
 
 type Result struct {
-	Files []File
-	fold  *folder
+	Files   []File
+	fold    *folder
+	queries func() map[*types.Var]string
 }
 
 type File struct {
@@ -66,6 +67,22 @@ func (r *Result) In(node ast.Node) []Statement {
 	return r.fold.statementsIn(node, "", "")
 }
 
+// QueryText is Text that also reads an unexported package variable that takes a result of a
+// function of its package without parameters, where each return of that function can be read and
+// no statement writes the variable again. Text, In and Statements do not read such a variable.
+func (r *Result) QueryText(expression ast.Expr) (string, bool) {
+	if text, known := r.Text(expression); known {
+		return text, true
+	}
+	name, ok := ast.Unparen(expression).(*ast.Ident)
+	if !ok {
+		return "", false
+	}
+	variable, _ := r.fold.pass.TypesInfo.ObjectOf(name).(*types.Var)
+	text, known := r.queries()[variable]
+	return text, known
+}
+
 var whitespace = regexp.MustCompile(`\s+`)
 
 func Collapse(text string) string {
@@ -85,6 +102,7 @@ type folder struct {
 func run(pass *analysis.Pass) (any, error) {
 	fold := &folder{pass: pass, vars: map[*types.Var]string{}}
 	result := &Result{fold: fold}
+	result.queries = sync.OnceValue(result.readQueries)
 	if !inModule(pass.Pkg) {
 		return result, nil
 	}
@@ -293,4 +311,123 @@ func LiteralsWithin(expression ast.Expr) string {
 		return true
 	})
 	return strings.Join(parts, " ")
+}
+
+func (r *Result) readQueries() map[*types.Var]string {
+	pass := r.fold.pass
+	functions := map[*types.Func]*ast.FuncDecl{}
+	for _, file := range r.Files {
+		for _, declared := range file.Syntax.Decls {
+			if fn, ok := declared.(*ast.FuncDecl); ok {
+				if object, ok := pass.TypesInfo.Defs[fn.Name].(*types.Func); ok {
+					functions[object] = fn
+				}
+			}
+		}
+	}
+	queries := map[*types.Var]string{}
+	for _, file := range r.Files {
+		for _, declared := range file.Syntax.Decls {
+			general, ok := declared.(*ast.GenDecl)
+			if !ok || general.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range general.Specs {
+				value, ok := spec.(*ast.ValueSpec)
+				if !ok || len(value.Names) < 2 || len(value.Values) != 1 {
+					continue
+				}
+				call, ok := ast.Unparen(value.Values[0]).(*ast.CallExpr)
+				if !ok || len(call.Args) != 0 {
+					continue
+				}
+				name, ok := ast.Unparen(call.Fun).(*ast.Ident)
+				if !ok {
+					continue
+				}
+				function, ok := pass.TypesInfo.ObjectOf(name).(*types.Func)
+				if !ok || function.Signature().Recv() != nil || function.Signature().Params().Len() != 0 {
+					continue
+				}
+				fn := functions[function]
+				if fn == nil || fn.Body == nil {
+					continue
+				}
+				for result, name := range value.Names {
+					variable, ok := pass.TypesInfo.Defs[name].(*types.Var)
+					if !ok || name.Name == "_" || variable.Exported() || result >= function.Signature().Results().Len() {
+						continue
+					}
+					basic, ok := variable.Type().Underlying().(*types.Basic)
+					if !ok || basic.Kind() != types.String {
+						continue
+					}
+					if text, known := r.queryResult(fn, result); known {
+						queries[variable] = text
+					}
+				}
+			}
+		}
+	}
+	r.forgetWritten(queries)
+	return queries
+}
+
+func (r *Result) forgetWritten(queries map[*types.Var]string) {
+	if len(queries) == 0 {
+		return
+	}
+	forget := func(target ast.Expr) {
+		if name, ok := ast.Unparen(target).(*ast.Ident); ok {
+			if variable, ok := r.fold.pass.TypesInfo.Uses[name].(*types.Var); ok {
+				delete(queries, variable)
+			}
+		}
+	}
+	for _, file := range r.Files {
+		if file.Test {
+			continue
+		}
+		ast.Inspect(file.Syntax, func(visited ast.Node) bool {
+			switch node := visited.(type) {
+			case *ast.AssignStmt:
+				for _, target := range node.Lhs {
+					forget(target)
+				}
+			case *ast.RangeStmt:
+				forget(node.Key)
+				forget(node.Value)
+			case *ast.UnaryExpr:
+				if node.Op == token.AND {
+					forget(node.X)
+				}
+			}
+			return true
+		})
+	}
+}
+
+func (r *Result) queryResult(fn *ast.FuncDecl, result int) (string, bool) {
+	function := r.fold.pass.TypesInfo.Defs[fn.Name].(*types.Func)
+	var texts []string
+	known := true
+	ast.Inspect(fn.Body, func(visited ast.Node) bool {
+		switch node := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			if len(node.Results) != function.Signature().Results().Len() {
+				known = false
+				return false
+			}
+			text, read := r.Text(node.Results[result])
+			known = known && read
+			if text != "" {
+				texts = append(texts, text)
+			}
+			return false
+		}
+		return true
+	})
+	return strings.Join(texts, " ; "), known && len(texts) > 0
 }

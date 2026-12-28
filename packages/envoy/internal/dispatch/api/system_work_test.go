@@ -4,23 +4,33 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+type systemWorker struct {
+	path string
+	run  func(ctx context.Context, t *testing.T) error
+}
+
+// TestTheServersOwnWorkRunsAsSystemWork: each loop that cmd/dispatch runs through Background, and each worker of this
+// package that it starts beside a registered server, sends its statements as the tables' owner, though the server's
+// Store is a request store, which refuses a statement with no viewer.
 func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 	t.Parallel()
-	listener := httptest.NewServer(http.NotFoundHandler())
-	testcleanup.Add(t, listener.Close)
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, envoyURL: listener.URL})
+	listener := startResumeListener(t)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true, envoyURL: listener.server.URL})
 	if !served.deps.Store.Pool.IsRequest() {
 		t.Fatal("the test server's Store is no request store, so no row here could fail")
 	}
@@ -37,22 +47,19 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 	}
 	background := served.background()
 
-	for _, row := range []struct {
-		path string
-		run  func(t *testing.T) error
-	}{
-		{"Background.SettleDeliveries", func(t *testing.T) error {
-			return background.SettleDeliveries(t.Context())
+	workers := []systemWorker{
+		{"Background.SettleDeliveries", func(ctx context.Context, t *testing.T) error {
+			return background.SettleDeliveries(ctx)
 		}},
-		{"Background.PostSystemMessage", func(t *testing.T) error {
+		{"Background.PostSystemMessage", func(ctx context.Context, t *testing.T) error {
 			message := model.SystemMessage{ID: uuid.NewString(), IssueKey: issue, Body: "A system message."}
-			id, err := background.PostSystemMessage(t.Context(), model.Actor{Kind: "system", ID: "system-work-test"}, message)
+			id, err := background.PostSystemMessage(ctx, model.Actor{Kind: "system", ID: "system-work-test"}, message)
 			if err == nil && id != message.ID {
 				t.Errorf("Background.PostSystemMessage answered the id %q, want %q", id, message.ID)
 			}
 			return err
 		}},
-		{"Background.RunCheckStates (the check states settler)", func(t *testing.T) error {
+		{"Background.RunCheckStates (the check states settler)", func(ctx context.Context, t *testing.T) error {
 			type wait struct {
 				at    time.Time
 				armed bool
@@ -64,7 +71,7 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 				default:
 				}
 			}
-			ctx, cancel := context.WithCancel(t.Context())
+			ctx, cancel := context.WithCancel(ctx)
 			done := make(chan struct{})
 			go func() { defer close(done); background.RunCheckStates(ctx, nil, make(chan struct{})) }()
 			boot := testwait.Receive(t, "the settler to arm its boot pass", waits)
@@ -79,7 +86,7 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 			}
 			return nil
 		}},
-		{"Background.RunGitHubSnippetEvictions", func(t *testing.T) error {
+		{"Background.RunGitHubSnippetEvictions", func(ctx context.Context, t *testing.T) error {
 			cache := &served.githubSnippets
 			cache.init()
 			cache.mu.Lock()
@@ -93,7 +100,7 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 				default:
 				}
 			}
-			ctx, cancel := context.WithCancel(t.Context())
+			ctx, cancel := context.WithCancel(ctx)
 			done := make(chan struct{})
 			wake := make(chan struct{}, 1)
 			go func() { defer close(done); background.RunGitHubSnippetEvictions(ctx, wake) }()
@@ -109,16 +116,122 @@ func TestTheServersOwnWorkRunsAsSystemWork(t *testing.T) {
 			}
 			return nil
 		}},
-		{"the comment lists' warm-up, on the server's lifetime (Background.WarmCommentLists)", func(t *testing.T) error {
+		{"Background.WarmCommentLists (the comment lists' warm-up, on the server's lifetime)", func(_ context.Context, t *testing.T) error {
 			served.warmCommentLists(served.lifetime, commentListWarmPlan{active: time.Hour, minComments: 1, lists: 10})
 			if served.commentLists.get(commentListKey{owner: issue, trees: true, sight: commentListSight(t, served, "alice")}) == nil {
 				return errors.New("the warm-up kept no comment list of " + issue + ": its read of the lists to warm failed")
 			}
 			return nil
 		}},
-	} {
+		{"Background.RelayIntent", func(ctx context.Context, t *testing.T) error {
+			message := createIssueMessage(t, handler, issue, map[string]any{"body": "A message to relay.", "target": "session:s1", "delivery": "steer"}, "alice")
+			intents := intentsOf(t, database, message.ID)
+			if len(intents) != 1 {
+				t.Fatalf("the message to a session left %d delivery intents, want 1", len(intents))
+			}
+			_, err := background.RelayIntent(ctx, intents[0], nil, model.Fence{})
+			return err
+		}},
+		{"RunParentStatusRepairAtBoot", func(ctx context.Context, t *testing.T) error {
+			parent := createTestIssue(t, handler, "SYSP", "A closed parent")
+			createChildIssue(t, handler, "SYSP", parent, "The child is open.")
+			seedExec(t, database, "close the parent alone", `update issues set status = 'done', closed_at = now() where key = $1`, parent)
+			rule, err := NewParentStatusRule(ctx, database.Pool, []string{"SYSP"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			deps := served.deps
+			deps.ParentStatusRule = rule
+			boot, err := runParentStatusRepairAtBoot(ctx, deps)
+			boot.detached.Wait()
+			if err != nil {
+				return err
+			}
+			var status string
+			if err := database.Pool.QueryRow(ctx, `select status from issues where key = $1`, parent).Scan(&status); err != nil {
+				t.Fatal(err)
+			}
+			if status != "in_progress" {
+				return errors.New("the closed parent of an open issue is still " + status)
+			}
+			return nil
+		}},
+		{"RunIssueAskRepair", func(ctx context.Context, t *testing.T) error {
+			f := newRepairFixture(t)
+			f.deps.Store = storetest.Request(t, f.database)
+			closed := createTestIssue(t, f.handler, "SYSA", "Closed with an open ask")
+			ask := createSessionAsk(t, f.handler, closed, "Which region?")
+			closer := repairActor("session-closer")
+			closeWithoutWithdrawing(t, f, closed, &closer, time.Now())
+			callers, err := f.database.Pool.Leases()
+			if err != nil {
+				t.Fatal(err)
+			}
+			leases, err := callers.For("issue ask repair")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(ctx)
+			done := make(chan struct{})
+			go func() { defer close(done); RunIssueAskRepair(ctx, f.deps, leases, time.Minute) }()
+			testwait.Eventually(t, "the repair to withdraw the ask of the closed issue", func() bool {
+				return readBlockAsk(t, f.handler, ask).State == "resolved"
+			})
+			cancel()
+			testwait.Receive(t, "the ask repair to stop", done)
+			return nil
+		}},
+		{"GateReader.ResultsAt", func(ctx context.Context, t *testing.T) error {
+			gate := newGateRig(t, gateCheck)
+			gate.pass(t, "k1", headCommit)
+			results, err := gate.gate.ResultsAt(ctx, gate.issue, headCommit, gate.repo, gate.base, 70)
+			if err == nil && len(results.Failing) != 0 {
+				t.Errorf("the gate fails %v, whose pass stands at the head", results.Failing)
+			}
+			return err
+		}},
+		{"MergeBotTeller.Tell", func(ctx context.Context, t *testing.T) error {
+			teller, _, left := newTellerCase(t, mergebot.ModeLand)
+			told, err := teller.Tell(ctx, left)
+			if err == nil && !told {
+				return errors.New("the merge bot wrote no comment")
+			}
+			return err
+		}},
+		{"DeliveryRankCutover", func(ctx context.Context, t *testing.T) error {
+			tx, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			committed, err := DeliveryRankCutover(served.deps, headCommit)(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if committed == nil {
+				t.Fatal("the cutover was made before, so this run did nothing")
+			}
+			if err := tx.Commit(ctx); err != nil {
+				return err
+			}
+			committed()
+			return nil
+		}},
+	}
+
+	idle := []string{"Wait", "ListenAgent", "ArmExit", "EventHead", "PageLogin", "EventHorizon", "TimeAuth", "PrepareOpenAPI"}
+	for _, field := range reflect.VisibleFields(reflect.TypeFor[Background]()) {
+		driven := slices.ContainsFunc(workers, func(row systemWorker) bool {
+			name, _, _ := strings.Cut(row.path, " ")
+			return name == "Background."+field.Name
+		})
+		if driven == slices.Contains(idle, field.Name) {
+			t.Errorf("Background.%s must have one case here, or stand in idle where it starts no work of the server's own", field.Name)
+		}
+	}
+	for _, row := range workers {
 		t.Run(row.path, func(t *testing.T) {
-			if err := row.run(t); err != nil {
+			if err := row.run(t.Context(), t); err != nil {
 				if errors.Is(err, store.ErrNoViewer) {
 					t.Fatalf("%s sent a statement on the request store with neither a viewer nor the system-work mark: %v", row.path, err)
 				}

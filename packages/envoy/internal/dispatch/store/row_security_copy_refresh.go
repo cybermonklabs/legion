@@ -38,6 +38,15 @@ func refreshCopiedRowsWithOwners(ctx context.Context, tx pgx.Tx, holdOwners func
 	if !found || !table.installed() || table.TargetOnly || len(table.CustomKeyColumns) != 0 || !table.HasTargets() {
 		return 0, fmt.Errorf("refresh copied row security: %q is not an active generic copied-source table", relation)
 	}
+	copies, err := RowSecurityClasses.accumulatedCopies(relation)
+	if err != nil {
+		return 0, err
+	}
+	return refreshRowSecurityWithOwners(ctx, tx, holdOwners, relation, whereSQL, copies, args...)
+}
+
+func refreshRowSecurityWithOwners(ctx context.Context, tx pgx.Tx, holdOwners func(table string, ids []string) error, relation, whereSQL string, copies []accumulatedCopy, args ...any) (int64, error) {
+	table := RowSecurityClasses[relation]
 	if strings.TrimSpace(whereSQL) == "" {
 		return 0, fmt.Errorf("refresh copied row security: supply a row predicate for %s", relation)
 	}
@@ -51,10 +60,6 @@ func refreshCopiedRowsWithOwners(ctx context.Context, tx pgx.Tx, holdOwners func
 	}
 	if !owner {
 		return 0, fmt.Errorf("refresh copied row security: the transaction must run as the table owner")
-	}
-	copies, err := RowSecurityClasses.accumulatedCopies(relation)
-	if err != nil {
-		return 0, err
 	}
 	name := pgx.Identifier{"public", relation}.Sanitize()
 	lockWhere, lockArgs := whereSQL, args
@@ -124,7 +129,11 @@ func refreshCopiedRowsWithOwners(ctx context.Context, tx pgx.Tx, holdOwners func
 	if err := lockCopiedRowSources(ctx, tx, relation, name, table, places); err != nil {
 		return 0, err
 	}
-	_, err = tx.Exec(ctx, "update "+name+" t set copied_project_keys = "+copies[0].accumulated+", copied_owner_required = "+copies[1].accumulated+", copied_parties = "+copies[2].accumulated+" where t.ctid = any($1::text[]::tid[])", places)
+	assignments := make([]string, len(copies))
+	for index, copy := range copies {
+		assignments[index] = copy.name + " = " + copy.accumulated
+	}
+	_, err = tx.Exec(ctx, "update "+name+" t set "+strings.Join(assignments, ", ")+" where t.ctid = any($1::text[]::tid[])", places)
 	if err != nil {
 		return 0, fmt.Errorf("refresh copied protection of %s: %w", relation, err)
 	}
@@ -220,20 +229,24 @@ func lockCopiedRowSources(ctx context.Context, tx pgx.Tx, relation, name string,
 type accumulatedCopy struct{ name, accumulated string }
 
 func (l RowSecurityList) accumulatedCopies(name string) ([]accumulatedCopy, error) {
-	targets, err := l.targetRowsFrom(name, true, nil)
-	if err != nil {
-		return nil, err
+	var copies []accumulatedCopy
+	if l[name].HasTargets() {
+		targets, err := l.targetRowsFrom(name, true, nil)
+		if err != nil {
+			return nil, err
+		}
+		owners, err := l.ownerGuardRowsFrom(name, true, nil)
+		if err != nil {
+			return nil, err
+		}
+		projects := "select unnest(t.copied_project_keys) as project union all select project from (" + targets + ") source where project is not null" +
+			" union all select null::text where not (" + l.copiedSourcesReady(name) + ")"
+		parties := owners + " union all select t.copied_parties as parties where t.copied_owner_required"
+		copies = []accumulatedCopy{
+			{"copied_project_keys", "array(select distinct project from (" + projects + ") copied where project is distinct from '' order by project)"},
+			{"copied_owner_required", "exists (select from (" + parties + ") required)"},
+			{"copied_parties", ownerIntersection(parties)},
+		}
 	}
-	owners, err := l.ownerGuardRowsFrom(name, true, nil)
-	if err != nil {
-		return nil, err
-	}
-	projects := "select unnest(t.copied_project_keys) as project union all select project from (" + targets + ") source where project is not null" +
-		" union all select null::text where not (" + l.copiedSourcesReady(name) + ")"
-	parties := owners + " union all select t.copied_parties as parties where t.copied_owner_required"
-	return []accumulatedCopy{
-		{"copied_project_keys", "array(select distinct project from (" + projects + ") copied where project is distinct from '' order by project)"},
-		{"copied_owner_required", "exists (select from (" + parties + ") required)"},
-		{"copied_parties", ownerIntersection(parties)},
-	}, nil
+	return copies, nil
 }

@@ -22,7 +22,7 @@ func TestAWindowThatLostItsItemIsHiddenOnceAnythingIsPrivate(t *testing.T) {
 	for _, id := range []string{"message/" + message + "#w1", message + "#w1", "message/7a000000-0000-4000-8000-00000000000f#w1"} {
 		changeRow(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('message_block', $1, 'a word', 'hash')`, id)
 	}
-	everybody := Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}, Open: true}
+	everybody := Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}, EveryProject: true, Open: true}
 	read := func() (held int) {
 		t.Helper()
 		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
@@ -73,7 +73,7 @@ func itemOfKind(kind, id string) string {
 }
 
 // TestACopyWhoseItemNobodyFindsIsReadByNobody stores copies of items that do not exist in each table that the registry marks
-// with EveryProjectWhen, one of each kind that the table takes: first without keys, as from before the release, and once the
+// with NobodyWhen, one of each kind that the table takes: first without keys, as from before the release, and once the
 // key fill has ended with those of the table's own trigger. While everything is public they are read like any other row.
 // Beside a private project no reader reads one, not even a full member who sees every project, and each reader still reads
 // the copy whose message stands.
@@ -84,8 +84,12 @@ func TestACopyWhoseItemNobodyFindsIsReadByNobody(t *testing.T) {
 	const message = "7a000000-0000-4000-8000-000000000001"
 	changeRow(t, database, `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`, message)
 	for name, entry := range RowSecurityClasses {
-		if _, found := itemCopies[name]; entry.EveryProjectWhen != "" && !found {
-			t.Errorf("the registry marks %s with EveryProjectWhen, and itemCopies has no row for it", name)
+		_, copies := itemCopies[name]
+		_, links := lostSources[name]
+		// The tests of the events and of the repositories' rows cover what these hold.
+		elsewhere := append(slices.Clone(pullRequestClaimRoots), "pull_request_items", "events")
+		if len(entry.ownMarkers()) != 0 && !copies && !links && !slices.Contains(elsewhere, name) {
+			t.Errorf("the registry marks the rows of %s that lost their item, and neither itemCopies nor lostSources has one", name)
 		}
 	}
 	tables := slices.Sorted(maps.Keys(itemCopies))
@@ -154,7 +158,7 @@ func TestACopyWhoseItemNobodyFindsIsReadByNobody(t *testing.T) {
 		slices.Sort(held)
 		return held
 	}
-	everybody := Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}, Open: true}
+	everybody := Viewer{Person: "carol", Sees: []string{"SEEDA", "SEEDB"}, EveryProject: true, Open: true}
 	for _, table := range tables {
 		if held := read(everybody, table); !slices.Equal(held, stored[table]) {
 			t.Errorf("while everything is public a full member reads %q in %s, want %q", held, table, stored[table])

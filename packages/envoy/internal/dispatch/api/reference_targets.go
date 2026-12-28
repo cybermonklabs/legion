@@ -39,7 +39,8 @@ func (s *server) getReferenceTargets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees.resolve()
-	if answerNotModified(w, r, sightedTag(r.Context(), referenceTargetsETag(targets))) {
+	etag := referenceTargetsETag(targets)
+	if s.bodyNotModified(w, r, etag) {
 		return
 	}
 	WriteJSON(w, http.StatusOK, displaymodel.ReferenceTargets{Targets: targets})
@@ -170,7 +171,10 @@ func (s *server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 	if err != nil {
 		return err
 	}
-	footnotes := s.readGraphFootnotes(ctx, node, nil, true, &prefixes)
+	footnotes, err := s.readGraphFootnotes(ctx, node, nil, true, &prefixes)
+	if err != nil {
+		return err
+	}
 	registerGraphText(trees, node, "", &answer.Pin.TextTree, withoutPrefix(node.Pin.Text, prefixes.pin), footnotes.pin)
 	return nil
 }
@@ -300,7 +304,10 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 		}
 	}
 	var budget footnoteDocuments
-	called, placed := calledFootnotes(ctx, s, blocks, drawn, 0, &budget)
+	called, placed, err := calledFootnotes(ctx, s, blocks, drawn, 0, &budget)
+	if err != nil {
+		return err
+	}
 	budget.warnUnread("GET /api/v1/reference-targets or /api/v2/reference-targets")
 	maps.Copy(prefixes, placed)
 	contents := make(map[refs.Target]string, len(texts))

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -249,7 +250,7 @@ func TestAKeyFillNamesTheTableWhoseDearestRowCannotFit(t *testing.T) {
 		create trigger dear_key_fill_row before update on handoffs for each row execute function dear_key_fill_row()`, proof.limit.Seconds()*1.2))
 	settled := unsettledKeyFillRows(t, proof.database, fills[0])
 	run, err := proof.run(t, fills[0], keyFillDearest, keyFillDearest)
-	if err == nil || !ReadSQLState(err).Is("25P04") || !strings.Contains(err.Error(), "fill the keys of handoffs: one row of handoffs") {
+	if err == nil || !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || !strings.Contains(err.Error(), "fill the keys of handoffs: one row of handoffs") {
 		t.Fatalf("a row dearer than %s made the fill answer %v, want an error that names handoffs", proof.limit, err)
 	}
 	for _, batch := range run.batches {
@@ -262,9 +263,11 @@ func TestAKeyFillNamesTheTableWhoseDearestRowCannotFit(t *testing.T) {
 	}
 }
 
+// scheduledKeyFills are the fills of the content surface. TestOneBlockOfTheSlowestKeyFillFitsBeforeTheDeadlockCheck times
+// those of the other surfaces, and those that copy or repair protection after them.
 func scheduledKeyFills(t *testing.T) []keyFill {
 	t.Helper()
-	fills := rowSecurityKeyFills()
+	fills := slices.DeleteFunc(RowSecurityClasses.keyFills(), func(fill keyFill) bool { return RowSecurityClasses[fill.table].Surface == "relationships" })
 	seen := map[string]bool{}
 	for index := range fills {
 		fill := &fills[index]

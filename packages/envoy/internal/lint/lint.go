@@ -16,11 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/appendonly"
 	"github.com/sjawhar/envoy/internal/lint/approvalreaders"
 	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
+	"github.com/sjawhar/envoy/internal/lint/batchreads"
 	"github.com/sjawhar/envoy/internal/lint/boardreadpath"
 	"github.com/sjawhar/envoy/internal/lint/callerreads"
 	"github.com/sjawhar/envoy/internal/lint/changekindarms"
 	"github.com/sjawhar/envoy/internal/lint/changekinds"
-	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
 	"github.com/sjawhar/envoy/internal/lint/cirecordwriters"
 	"github.com/sjawhar/envoy/internal/lint/copylockorder"
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
@@ -76,11 +76,11 @@ func Analyzers() []*analysis.Analyzer {
 		appendonly.Analyzer,
 		approvalreaders.Analyzer,
 		askedofexpr.Analyzer,
+		batchreads.Analyzer,
 		boardreadpath.Analyzer,
 		callerreads.Analyzer,
 		changekindarms.Analyzer,
 		changekinds.Analyzer,
-		changelocktakers.Analyzer,
 		cirecordwriters.Analyzer,
 		copylockorder.Analyzer,
 		copyrule.Analyzer,

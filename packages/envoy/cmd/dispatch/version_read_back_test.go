@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 type versionRead struct {
@@ -53,6 +55,7 @@ var unreadMembers = []unreadMember{
 	{"GET /api/v2/search-results", []string{"took_ms"}, "how long the search ran, which each read times on its own clock"},
 	{"GET /api/v2/search-results", []string{"search_id"}, "the id of the search's own record, which each search writes afresh"},
 	{"GET /api/v2/asks", []string{"as_of"}, "the moment the list was read, which each read takes from its own clock"},
+	{"GET /api/v1/merge-window/repos/{owner}/{name}/tail", []string{"made_at"}, "the moment the tail was worked out, which each read takes from its own clock"},
 }
 
 var unreadHeaders = []struct {
@@ -61,6 +64,7 @@ var unreadHeaders = []struct {
 }{
 	{"Date", "the moment the process wrote the answer, which each answer takes from its process's own clock", false},
 	{"Content-Length", "the length of the body, which the body's own comparison holds; an addition, or a member unreadMembers leaves out, changes it with that member", true},
+	{contracts.GitHubSnippetValidityMSHeader, "how long the reader may keep the lines, which runs down between two reads", true},
 }
 
 type readingBuilds int

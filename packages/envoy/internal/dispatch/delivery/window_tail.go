@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type WindowTail struct {
@@ -35,7 +36,13 @@ func ReadWindowTail(ctx context.Context, db windowStore, repo string, caps merge
 		return WindowTail{}, fmt.Errorf("open the read-only transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	read, err := ReadWindow(ctx, tx, repo)
+	return ReadWindowTailIn(ctx, tx, repo, caps, now)
+}
+
+// ReadWindowTailIn is ReadWindowTail through q, which holds the one snapshot its reads need, so a
+// caller can read more of that snapshot beside the tail.
+func ReadWindowTailIn(ctx context.Context, q store.Queryer, repo string, caps mergewindow.QueueCaps, now time.Time) (WindowTail, error) {
+	read, err := ReadWindow(ctx, q, repo)
 	if err != nil {
 		return WindowTail{}, fmt.Errorf("read the window of %s: %w", repo, err)
 	}

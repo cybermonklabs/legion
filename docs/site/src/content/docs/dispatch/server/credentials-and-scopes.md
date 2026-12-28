@@ -573,7 +573,9 @@ A project counts as private from the start of its change to private: while its n
 - `sightUntilPrivate`: the route's answer can hold something that is not yet held to the projects its caller sees, such as the priorities, the lenses, the deploys, the merge window's decisions and an agent's live stream.
   The gate admits every full member, whatever is private, and answers a restricted member `403 RESTRICTED_MEMBER`.
   What the route's own reads hold they still hold.
-  `GET /ws/live` and `GET /ws/doc/{room}` apply the same rule when the socket opens only, and refuse a restricted member there alone.
+  `GET /ws/doc/{room}` applies the same rule when the socket opens and refuses a restricted member there.
+  `GET /ws/live` instead applies full-member admission to its `timeline`, `measures` and `pipeline` subscriptions: they answer `RESTRICTED_MEMBER` to a restricted member and end with that error if their reader becomes restricted.
+  Event, agent, board and issue subscriptions keep their own admission rules.
   After that, the live socket's heartbeat re-checks the credential;
   the document socket's heartbeat re-checks its credential (`documentSocketStillResolves`) and whether that credential still reads the room's document project (`documentSocketStillReadsRoom`).
   An access-change notification expires the live socket's cached viewer.

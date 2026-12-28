@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,7 +12,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -392,5 +395,117 @@ func TestAPublicNamedSessionUseChecksItsMarkOnlyBeforeItIsRemembered(t *testing.
 			strings.Contains(statement.sql, "project_privacy_preparations") {
 			t.Fatalf("the remembered public named use repeated its record or mark/status work: %s", statement.sql)
 		}
+	}
+}
+
+type requestMarkWaitKey struct{}
+
+type requestMarkWaitTrace struct {
+	mu         sync.Mutex
+	release    func() error
+	yield      error
+	releaseErr error
+}
+
+func (trace *requestMarkWaitTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if len(data.Args) == 1 && data.Args[0] == busySession &&
+		strings.Contains(data.SQL, "from public.session_tuple_marks where session_id = $1 for update") {
+		return context.WithValue(ctx, requestMarkWaitKey{}, true)
+	}
+	return ctx
+}
+
+func (trace *requestMarkWaitTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(requestMarkWaitKey{}) == nil ||
+		!store.ReadSQLState(data.Err).Is(pgerrcode.LockNotAvailable, "25P04") {
+		return
+	}
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	if trace.release == nil {
+		return
+	}
+	trace.yield, trace.releaseErr = data.Err, trace.release()
+	trace.release = nil
+}
+
+func TestARestrictedRequestRetriesAfterItsSessionMarkLockGivesWay(t *testing.T) {
+	t.Parallel()
+	trace := &requestMarkWaitTrace{}
+	rig := newBusySessionRig(t, busySessionFilled(t), testServerOptions{tracer: trace})
+	if response := rig.send(rig.whoami(t, "placed"), goOnStepping); response.Code != http.StatusOK {
+		t.Fatalf("the initial public request answered %d %s, want 200", response.Code, response.Body.String())
+	}
+	rig.wantMarked(t, busySession, true, "before the restricted walk")
+	rig.makePrivate(t, busySealedProject)
+	hold, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(context.Background())
+	var held string
+	if err := hold.QueryRow(t.Context(), `select session_id from public.session_tuple_marks where session_id = $1 for update`, busySession).Scan(&held); err != nil {
+		t.Fatalf("hold the session's tuple mark: %v", err)
+	}
+	trace.mu.Lock()
+	trace.release = func() error { return hold.Rollback(context.Background()) }
+	trace.mu.Unlock()
+	var stopped store.SessionTuplesState
+	response := rig.send(rig.note(t, "placed", busyPlacedNotes), func(state store.SessionTuplesState) error {
+		stopped = state
+		return errBusySessionStepStopped
+	})
+	if response.Code != http.StatusServiceUnavailable || gateRefusalOf(response).Code != "TRANSACTION_TIMEOUT" {
+		t.Fatalf("the request stopped after its committed step answered %d %s, want 503 TRANSACTION_TIMEOUT", response.Code, response.Body.String())
+	}
+	trace.mu.Lock()
+	yield, releaseErr := trace.yield, trace.releaseErr
+	trace.mu.Unlock()
+	if !store.ReadSQLState(yield).Is(pgerrcode.LockNotAvailable, "25P04") || releaseErr != nil {
+		t.Fatalf("the held mark yielded with %v and its release answered %v, want 55P03 or 25P04 and a successful release", yield, releaseErr)
+	}
+	done := int(stopped.Done)
+	if !stopped.Marked || done <= 0 || done >= busySessionTuples || stopped.Updated != done {
+		t.Fatalf("the same walk reached %+v after its transient lock failure, want exactly one committed partial step", stopped)
+	}
+	wantSessionUse(t, rig.database, busySession, brokerTestProject, "broker", brokerTestPerson, brokerTestProject)
+	rig.wantMarked(t, busySession, true, "after the recovered walk stopped")
+	rig.wantTupleKeys(t, "after the recovered walk stopped",
+		map[string]int{busyPlacedKeys: done, busyOpenKeys: busySessionTuples - done})
+	if notes := rig.notesOn(t, busyPlacedNotes); notes != 0 {
+		t.Errorf("the stopped walk wrote %d notes, want none", notes)
+	}
+}
+
+func TestARestrictedRequestRetriesDeadlockAndTransactionYieldsButStopsQueryCancellation(t *testing.T) {
+	t.Parallel()
+	rig := newBusySessionRig(t, busySessionFilled(t), testServerOptions{})
+	if response := rig.send(rig.whoami(t, "placed"), goOnStepping); response.Code != http.StatusOK {
+		t.Fatalf("the initial public request answered %d %s, want 200", response.Code, response.Body.String())
+	}
+	rig.makePrivate(t, busySealedProject)
+	steps, updated := 0, 0
+	var stopped store.SessionTuplesState
+	response := rig.send(rig.note(t, "placed", busyPlacedNotes), func(state store.SessionTuplesState) error {
+		steps++
+		updated += state.Updated
+		stopped = state
+		code := pgerrcode.QueryCanceled
+		if steps == 1 {
+			code = pgerrcode.DeadlockDetected
+		} else if steps == 2 {
+			code = "25P04"
+		}
+		return fmt.Errorf("the canonical step gave way: %w", &pgconn.PgError{Severity: "ERROR", Code: code})
+	})
+	if response.Code != http.StatusServiceUnavailable || gateRefusalOf(response).Code != "TRANSACTION_TIMEOUT" ||
+		steps != 3 || !stopped.Marked || stopped.Done != int64(updated) {
+		t.Fatalf("the request answered %d %s after %d steps at %+v, want 503 TRANSACTION_TIMEOUT after three committed steps", response.Code, response.Body.String(), steps, stopped)
+	}
+	rig.wantMarked(t, busySession, true, "after the query-cancelled request")
+	rig.wantTupleKeys(t, "after the query-cancelled request",
+		map[string]int{busyPlacedKeys: updated, busyOpenKeys: busySessionTuples - updated})
+	if notes := rig.notesOn(t, busyPlacedNotes); notes != 0 {
+		t.Errorf("the query-cancelled request wrote %d notes, want none", notes)
 	}
 }

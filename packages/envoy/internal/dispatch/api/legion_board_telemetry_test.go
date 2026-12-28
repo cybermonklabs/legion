@@ -195,11 +195,23 @@ func TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt(t *testi
 
 // TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead: alice's
 // live view of VAULT's board recomputes after a record of VAULT's daemon; the recompute is held at
+<<<<<<< a1e1690b9f169dd82decaf54a11f955a42114bcb
 // its begin, after it took the subs whose callers' projects it reads. Bob, a full member,
 // subscribes to the same view while it is held, and VAULT is then made private to alice. While a
 // project is private each reader's view is their own (forReader), so the two share one only before
 // then. Released, the recompute answers alice its delta and Bob nothing, since it read
 // nothing of his projects, and marks the view again; the next recompute reads them and refuses him
+||||||| refs/scratch/i20now
+// its begin, after it took the subs whose callers' projects it reads. Bob, a restricted member
+// named on VAULT, subscribes to the same view while it is held, and is then taken off VAULT's
+// access list. Released, the recompute answers alice its delta and Bob nothing, since it read
+// nothing of his projects, and marks the view again; the next recompute reads them and refuses him
+=======
+// its begin, after it took the subs whose callers' projects it reads. Bob subscribes to the same view
+// while it is held, since they share one while every project is public, and VAULT then becomes private
+// to alice. Released, the recompute answers alice its delta and Bob nothing, since it read nothing of
+// his projects, and marks the view again; the next recompute reads them and refuses him
+>>>>>>> c61646089d
 // PROJECT_NOT_FOUND, so he is sent no frame of VAULT's board. Control: answer every sub of the view
 // from the recompute (sendLocked in place of sendCheckedLocked) and Bob is sent the board's snapshot
 // before his refusal.
@@ -262,6 +274,7 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 	if !rig.hub.Subscribe(joined, deliverySubscription{Sub: "b", View: legionView("VAULT"), Visible: viewer.Sees, Caller: caller, readerEpoch: rig.hub.server.socketAccess.Epoch()}) {
 		t.Fatal("bob's live view of VAULT's board was refused while bob sees VAULT")
 	}
+<<<<<<< a1e1690b9f169dd82decaf54a11f955a42114bcb
 	by := model.Actor{Kind: "user", ID: "alice"}
 	accessWrite(t, rig.database, "make VAULT private", func(tx pgx.Tx) error {
 		if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, "VAULT", by.ID, by); err != nil {
@@ -270,6 +283,14 @@ func TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAc
 		_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, "VAULT", model.ProjectPrivate, by, noWaitRestriction)
 		return err
 	})
+||||||| refs/scratch/i20now
+	accessWrite(t, rig.database, "take bob off VAULT's access list", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, "VAULT", access.PrincipalPerson, bob, by)
+		return err
+	})
+=======
+	makeProjectPrivateTo(t, rig.database, rig.deps.Events, "VAULT", "alice")
+>>>>>>> c61646089d
 	close(release)
 
 	held.delta(t, "a")

@@ -27,4 +27,11 @@ func init() {
 			RowSecurityClasses[name] = table
 		}
 	}
+	liveMigrationRegistry = liveRowSecurityRegistry(RowSecurityClasses)
+	deliveryMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
+	activateDeliveryRowSecurity(RowSecurityClasses)
+	repositoryMappingMigrationRegistry = cloneRowSecurityClasses(RowSecurityClasses)
+	mapping := RowSecurityClasses["repo_projects"]
+	mapping.Unkeyed, mapping.Activated = false, true
+	RowSecurityClasses["repo_projects"] = mapping
 }

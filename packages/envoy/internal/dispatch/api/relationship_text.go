@@ -18,6 +18,16 @@ var relationshipIssueKeyPattern = regexp.MustCompile(`(?:\b|_)(` + text.IssueKey
 const projectAloneSuffix = "-0"
 
 func (s *server) projectRelationshipText(ctx context.Context, q store.Queryer, texts ...*string) error {
+	return s.rewriteRelationshipText(ctx, q, relationshipText.without, texts)
+}
+
+// withholdRelationshipText empties each of texts that names an issue hidden from the caller. It is for a text that says
+// more of an issue than its key, as a line of the merge window does with its board rank.
+func (s *server) withholdRelationshipText(ctx context.Context, q store.Queryer, texts ...*string) error {
+	return s.rewriteRelationshipText(ctx, q, relationshipText.unlessNaming, texts)
+}
+
+func (s *server) rewriteRelationshipText(ctx context.Context, q store.Queryer, rewrite func(relationshipText, map[string]bool) string, texts []*string) error {
 	if !viewerHidesRows(ctx) {
 		return nil
 	}
@@ -38,7 +48,7 @@ func (s *server) projectRelationshipText(ctx context.Context, q store.Queryer, t
 	}
 	for index, field := range texts {
 		if field != nil {
-			*field = read[index].without(hidden)
+			*field = rewrite(read[index], hidden)
 		}
 	}
 	return nil
@@ -85,8 +95,19 @@ func issueKeysWithin(value string, from, to int) []relationshipName {
 	return names
 }
 
+func (t relationshipText) namesAny(hidden map[string]bool) bool {
+	return slices.ContainsFunc(t.names, func(name relationshipName) bool { return hidden[name.key] })
+}
+
+func (t relationshipText) unlessNaming(hidden map[string]bool) string {
+	if t.namesAny(hidden) {
+		return ""
+	}
+	return t.value
+}
+
 func (t relationshipText) without(hidden map[string]bool) string {
-	if !slices.ContainsFunc(t.names, func(name relationshipName) bool { return hidden[name.key] }) {
+	if !t.namesAny(hidden) {
 		return t.value
 	}
 	out := make([]byte, 0, len(t.value))

@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		OwnerRules: []store.OwnerRule{store.OwnerReadsProjectRepositories},
+		OwnerRules: []store.OwnerRule{store.OwnerReadsCoveredRepositories},
 		Method:     http.MethodGet, Pattern: "/covered-repositories", Caller: callerRule{Kind: callerServiceAlone},
 		Sight: sightOpenOnly,
 		Read:  readNoHistory,

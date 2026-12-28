@@ -450,46 +450,74 @@ func TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem(t *testing.T) {
 		itemColumns[tables.blocks] = tables.item
 		before = append(before, ownItemBlocksJoinBefore(item, tables))
 	}
-	check := func(tb testing.TB, mode string, nodes []explaintest.Node) {
+	sourceProbe := regexp.MustCompile(`^source_row(?:_[0-9]+)?$`)
+	nodeAddressColumn := `(?:[a-z_][a-z0-9_]*|"[^"]+")\.[a-z_][a-z0-9_]*`
+	nodeAddress := `(?:` + nodeAddressColumn + `|CASE WHEN \([^()]+\) THEN ` + nodeAddressColumn + ` ELSE ` + nodeAddressColumn + ` END)`
+	// Postgres prints a key that a derived table makes in brackets of its own.
+	nodeEquality := regexp.MustCompile(`^\((?:[a-z_][a-z0-9_]*\.)?node_id = (?:` + nodeAddress + `|\(` + nodeAddress + `\))\)$`)
+	check := func(tb testing.TB, mode string, nodes []explaintest.Node, everyScan bool) {
 		tb.Helper()
-		read := map[string]int{}
+		read, enumerated := map[string]int{}, map[string]int{}
+		children := explaintest.Children(nodes)
 		var faults []string
-		for _, node := range nodes {
+		for at, node := range nodes {
 			column, held := itemColumns[node.Relation]
-			if !held {
+			if !held || !everyScan && (node.Loops == 0 || sourceProbe.MatchString(node.Alias)) {
 				continue
 			}
 			read[node.Relation]++
-			keyed := column + " = "
-			switch {
-			case node.Type == "Index Scan" || node.Type == "Index Only Scan":
-				if strings.Contains(node.IndexCond, keyed) {
+			index, cond := node.Index, node.IndexCond
+			indexed := node.Type == "Index Scan" || node.Type == "Index Only Scan"
+			if node.Type == "Bitmap Heap Scan" {
+				var probes int
+				for _, child := range children[at] {
+					if nodes[child].Type == "Bitmap Index Scan" {
+						probes++
+						index, cond = nodes[child].Index, nodes[child].IndexCond
+					}
+				}
+				indexed = probes == 1
+			}
+			if sourceProbe.MatchString(node.Alias) {
+				if indexed && index == node.Relation+"_node_id" && nodeEquality.MatchString(cond) {
 					continue
 				}
-			case node.Type == "Bitmap Heap Scan":
-				if strings.Contains(node.RecheckCond, keyed) {
+			} else {
+				enumerated[node.Relation]++
+				if indexed && strings.Contains(cond, column+" = ") {
 					continue
 				}
 			}
-			faults = append(faults, fmt.Sprintf("  %s, %.0f loops of %.0f rows, Index Cond `%s`, Recheck Cond `%s`",
-				node.String(), node.Loops, node.Rows, node.IndexCond, node.RecheckCond))
+			faults = append(faults, fmt.Sprintf("  %s as %s, %.0f loops of %.0f rows, Index Cond `%s`, Recheck Cond `%s`",
+				node.String(), node.Alias, node.Loops, node.Rows, cond, node.RecheckCond))
 		}
 		t.Logf("under %s, the in statement reads the item block tables %v times", mode, read)
 		for table := range itemColumns {
-			if read[table] == 0 {
-				tb.Errorf("under %s, the in statement reads nothing of %s, so the test reads none of its reads", mode, table)
+			if enumerated[table] == 0 {
+				tb.Errorf("under %s, the in statement enumerates no own items' blocks from %s, so single-node probes alone would prove nothing", mode, table)
 			}
 		}
 		if len(faults) > 0 {
-			tb.Errorf("under %s, the in statement reads the blocks of the issue's items otherwise than item by item:\n%s", mode, strings.Join(faults, "\n"))
+			tb.Errorf("under %s, the in statement reads blocks otherwise than by their item or probes a source otherwise than by its exact node id:\n%s", mode, strings.Join(faults, "\n"))
 		}
 	}
 	control := explaintest.Statement{SQL: explaintest.Spliced(t, in.SQL, before...), Args: in.Args}
+	// A plain join may read item by item too, where the planner finds that cheaper. With nested loops off, only the
+	// statement's own form still does; its other joins of these tables find no link in this fixture and never run.
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local enable_nestloop = off`); err != nil {
+		t.Fatal(err)
+	}
 	for _, mode := range explaintest.PlanCacheModes {
-		check(t, mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, in, mode, "json")))
-		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json")
+		check(t, mode, explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, database.Pool, in, mode, "json")), true)
+		check(t, mode+" with nested loops off", explaintest.Nodes(t, explaintest.ExplainBuffered(t, ctx, tx, in, mode, "json")), false)
+		plan := explaintest.ExplainBuffered(t, ctx, tx, control, mode, "json")
 		explaintest.RequireControlFails(t, "the in statement with each item's blocks joined plainly under "+mode, "the control",
-			"a read item by item from a read of the whole table", plan, func(tb testing.TB) { check(tb, mode, explaintest.Nodes(t, plan)) })
+			"a read item by item from a read of the whole table", plan, func(tb testing.TB) { check(tb, mode, explaintest.Nodes(t, plan), false) })
 	}
 }
 

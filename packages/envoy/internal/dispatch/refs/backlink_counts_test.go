@@ -9,12 +9,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,396 +28,20 @@ type backlinkFixture struct {
 	removedBlock string
 	askPart      string
 	commentBlock string
-	specID       string
-	specRef      string
-	notesID      string
-	notesRef     string
 }
 
 func newBacklinkFixture(t *testing.T) backlinkFixture {
 	t.Helper()
 	database := storetest.Open(t)
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin fixture transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-
-	createReferenceProject(t, tx, "CORE")
-	for number, issue := range []struct {
-		key    string
-		parent *string
-	}{
-		{key: "CORE-1"},
-		{key: "CORE-2", parent: new("CORE-1")},
-		{key: "CORE-3"},
-		{key: "CORE-4"},
-	} {
-		execFixture(t, tx, "create "+issue.key, `
-			insert into issues (key, project_key, number, title, parent_key, created_by, rank)
-			values ($1, 'CORE', $2, 'Backlink fixture', $3, '{"kind":"user","id":"alice"}', 'U')
-		`, issue.key, number+1, issue.parent)
-	}
-	execFixture(t, tx, "block CORE-1", `
-		insert into issue_links (issue_key, kind, target_key) values ('CORE-3', 'blocked_by', 'CORE-1')
-	`)
-
-	specID, specRef := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
-	_, notesRef := createReferenceArtifact(t, tx, "", "CORE", "notes")
-	var notesID string
-	if err := tx.QueryRow(ctx, `select id::text from artifacts where ref_key = $1`, notesRef).Scan(&notesID); err != nil {
-		t.Fatalf("read the notes document's id: %v", err)
-	}
-
-	anchoredAsk := scanFixture(t, tx, "create the anchored ask", `
-		insert into asks (issue_key, author, question, anchor)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'anchored?', jsonb_build_object('artifact_id', $1::text))
-		returning id::text
-	`, notesID)
-	execFixture(t, tx, "create the owned ask", `
-		insert into asks (artifact_id, author, question)
-		values ($1::uuid, '{"kind":"user","id":"alice"}', 'owned?')
-	`, notesID)
-	execFixture(t, tx, "create the anchored comment", `
-		insert into comments (issue_key, author, body, anchor)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'anchored', jsonb_build_object('artifact_id', $1::text))
-	`, notesID)
-	ownedComment := scanFixture(t, tx, "create the owned comment", `
-		insert into comments (artifact_id, author, body)
-		values ($1::uuid, '{"kind":"user","id":"alice"}', 'owned')
-		returning id::text
-	`, notesID)
-
-	citingComment := scanFixture(t, tx, "create the reply comment", `
-		insert into comments (issue_key, author, body, reply_to)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'a reply that cites', $1::uuid)
-		returning id::text
-	`, ownedComment)
-	execFixture(t, tx, "create the nested reply", `
-		insert into comments (issue_key, author, body, reply_to, answers)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'a nested reply', $1::uuid, $2::uuid)
-	`, ownedComment, citingComment)
-	execFixture(t, tx, "create the ask reply", `
-		insert into comments (issue_key, author, body, ask_id)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'an answer', $1::uuid)
-	`, anchoredAsk)
-	rootMessage := scanFixture(t, tx, "create the root message", `
-		insert into messages (issue_key, author, body)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'root')
-		returning id::text
-	`)
-	execFixture(t, tx, "create the message reply", `
-		insert into messages (issue_key, author, body, in_reply_to)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'reply', $1::uuid)
-	`, rootMessage)
-
-	execFixture(t, tx, "follow the anchored ask", `
-		insert into ask_followers (ask_id, session_id) values ($1::uuid, 'session-backlink')
-	`, anchoredAsk)
-
-	storedAsk := scanFixture(t, tx, "create the ask the store holds", `
-		insert into asks (artifact_id, author, question, anchor)
-		values ($1::uuid, '{"kind":"user","id":"alice"}', 'held by the store?', jsonb_build_object('artifact_id', $1::text))
-		returning id::text
-	`, notesID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	stated := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
-	nodes, tuples, _ := graphstore.AskFacts(storedAsk, "CORE", nil, alice, stated, graphstore.NoEvent,
-		graphstore.AskPlaces{Anchor: notesRef, Owner: notesRef})
-	nodes = append(nodes, graphstore.SessionNode("session-stored", alice, stated, graphstore.NoEvent))
-	tuples = append(tuples,
-		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: graphstore.TupleFollowedBy,
-			ToKind: graphstore.KindSession, ToID: "session-stored", At: stated, Who: alice, Asserted: true},
-		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: "shaped",
-			ToKind: BlockNodeKind, ToID: notesRef + "#b1", At: stated, Who: alice, Asserted: true})
-	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
-		t.Fatalf("state the ask the store holds: %v", err)
-	}
-	execFixture(t, tx, "mark the ask the store holds", `
-		update asks set node_kind = 'ask', node_address = id::text where id = $1::uuid
-	`, storedAsk)
-	execFixture(t, tx, "follow the ask the store holds", `
-		insert into ask_followers (ask_id, session_id, node_kind, node_address) values ($1::uuid, 'session-stored', 'ask', $1)
-	`, storedAsk)
-
-	sourceID := scanFixture(t, tx, "create the architecture source", `
-		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
-		values ('CORE', 'sjawhar/core', 'main', 1, '{"kind":"user","id":"alice"}')
-		returning id::text
-	`)
-	snapshotID := scanFixture(t, tx, "create the architecture snapshot", `
-		insert into architecture_snapshots (project_key, commit, files) values ('CORE', 'abc123', '{}'::jsonb)
-		returning id::text
-	`)
-	for _, component := range []struct{ id, parent string }{{id: "core"}, {id: "api", parent: "core"}} {
-		execFixture(t, tx, "create component "+component.id, `
-			insert into components (project_key, id, title, prose, parent, snapshot_id, source_id)
-			values ('CORE', $1, $1, '', nullif($2, ''), $3::bigint, $4::bigint)
-		`, component.id, component.parent, snapshotID, sourceID)
-	}
-	execFixture(t, tx, "make api depend on core", `
-		insert into component_depends (project_key, from_id, to_id) values ('CORE', 'api', 'core')
-	`)
-	execFixture(t, tx, "give CORE-1 components", `
-		insert into issue_components (issue_key, mode) values ('CORE-1', 'explicit')
-	`)
-	execFixture(t, tx, "make CORE-1 affect core", `
-		insert into issue_component_members (issue_key, project_key, component_id) values ('CORE-1', 'CORE', 'core')
-	`)
-
-	specBlock := specRef + "#b1"
-	notesBlock := notesRef + "#b1"
-	for _, block := range []struct{ artifact, node string }{{artifact: specID, node: specBlock}, {artifact: notesID, node: notesBlock}} {
-		execFixture(t, tx, "index a block of "+block.node, `
-			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			values ($1::uuid, 'b1', $2, 'paragraph', 'sha', 'excerpt', 1, now())
-		`, block.artifact, block.node)
-	}
-	execFixture(t, tx, "cite the notes block from the spec block", `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
-		values ($1::uuid, 'b1', $2, 'block', $3, 'mentions', 1)
-	`, specID, specBlock, notesBlock)
-	execFixture(t, tx, "tie the ask the store holds to the notes block", `
-		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-		values ($1::uuid, 'b1', $2, 'block', $3, 'shaped', 1, 'ask', $4)
-	`, specID, specBlock, notesBlock, storedAsk)
-
-	blockComment := scanFixture(t, tx, "create the comment that holds blocks", `
-		insert into comments (issue_key, author, body)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'three paragraphs')
-		returning id::text
-	`)
-	for _, block := range []struct {
-		id       string
-		position *int
-	}{{id: "b1", position: new(0)}, {id: "b2", position: new(1)}, {id: "b3"}} {
-		execFixture(t, tx, "index comment block "+block.id, `
-			insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt,
-			                            made_at, changed_revision, changed_at, removed_at)
-			values ($1::uuid, $2, 'comment/' || $1 || '#' || $2, $3, 'paragraph', 'sha', 'excerpt',
-			        now(), 1, now(), case when $3::int is null then now() end)
-		`, blockComment, block.id, block.position)
-	}
-	for _, reference := range []struct{ block, issue string }{
-		{block: "b1", issue: "CORE-2"},
-		{block: "b1", issue: "CORE-3"},
-		{block: "b2", issue: "CORE-3"},
-		{block: "b3", issue: "CORE-4"},
-	} {
-		execFixture(t, tx, "cite "+reference.issue+" from comment block "+reference.block, `
-			insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, $2, 'comment/' || $1 || '#' || $2, 'issue', $3, 'mentions')
-		`, blockComment, reference.block, reference.issue)
-	}
-	for _, issue := range []string{"CORE-2", "CORE-3", "CORE-4"} {
-		insertReference(t, tx, "comment", blockComment, "issue", issue)
-	}
-
-	messageBlock := "message/" + rootMessage + "#b1"
-	removedMessageBlock := "message/" + rootMessage + "#b2"
-	for _, block := range []struct {
-		id       string
-		position *int
-	}{{id: "b1", position: new(0)}, {id: "b2"}} {
-		execFixture(t, tx, "index message block "+block.id, `
-			insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt,
-			                            made_at, changed_at, removed_at)
-			values ($1::uuid, $2, 'message/' || $1 || '#' || $2, $3, 'paragraph', 'sha', 'excerpt',
-			        now(), now(), case when $3::int is null then now() end)
-		`, rootMessage, block.id, block.position)
-	}
-	for _, block := range []string{"b1", "b2"} {
-		execFixture(t, tx, "cite the notes document from message block "+block, `
-			insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, $2, 'message/' || $1 || '#' || $2, 'artifact', $3, 'mentions')
-		`, rootMessage, block, notesRef)
-	}
-
-	commentBlock := "comment/" + blockComment + "#b1"
-	removedCommentBlock := "comment/" + blockComment + "#b3"
-	execFixture(t, tx, "reply to a comment block", `
-		insert into comments (issue_key, author, body, replies_to_block)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'about that paragraph', $1)
-	`, commentBlock)
-	for _, block := range []string{messageBlock, removedMessageBlock} {
-		execFixture(t, tx, "reply to message block "+block, `
-			insert into messages (issue_key, author, body, replies_to_block)
-			values ('CORE-1', '{"kind":"user","id":"alice"}', 'about that paragraph', $1)
-		`, block)
-	}
-
-	partedAsk := scanFixture(t, tx, "create the ask that holds parts", `
-		insert into asks (issue_key, author, question)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'a question in parts?')
-		returning id::text
-	`)
-	askPart := "ask/" + partedAsk + "#b1"
-	removedAskPart := "ask/" + partedAsk + "#b3"
-	for _, part := range []struct {
-		id       string
-		position *int
-	}{{id: "b1", position: new(0)}, {id: "b2", position: new(1)}, {id: "b3"}} {
-		execFixture(t, tx, "index ask part "+part.id, `
-			insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt,
-			                        made_at, changed_revision, changed_at, removed_at)
-			values ($1::uuid, $2, 'ask/' || $1 || '#' || $2, $3, 'paragraph', 'sha', 'excerpt',
-			        now(), 1, now(), case when $3::int is null then now() end)
-		`, partedAsk, part.id, part.position)
-	}
-	for _, part := range []string{"b1", "b3"} {
-		execFixture(t, tx, "cite CORE-1 from ask part "+part, `
-			insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
-			values ($1::uuid, $2, 'ask/' || $1 || '#' || $2, 'issue', 'CORE-1', 'mentions')
-		`, partedAsk, part)
-	}
-	insertReference(t, tx, "ask", partedAsk, "issue", "CORE-1")
-	for _, part := range []string{askPart, removedAskPart} {
-		execFixture(t, tx, "reply to ask part "+part, `
-			insert into comments (issue_key, author, body, ask_id, replies_to_block)
-			values ('CORE-1', '{"kind":"user","id":"alice"}', 'about that part', $1::uuid, $2)
-		`, partedAsk, part)
-	}
-
-	for _, block := range []string{"b2", "b3"} {
-		node := specRef + "#" + block
-		execFixture(t, tx, "index spec block "+block, `
-			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
-			values ($1::uuid, $2, $3, 'paragraph', 'sha', 'excerpt', 1, now())
-		`, specID, block, node)
-		execFixture(t, tx, "store spec block "+block+"'s node", `
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('block', $1, 'paragraph', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
-		`, node)
-	}
-	for _, link := range []struct {
-		block, toKind, toID string
-		asserted            []bool
-	}{
-		{block: "b2", toKind: "issue", toID: "CORE-1", asserted: []bool{true, true}},
-		{block: "b2", toKind: "ask_block", toID: askPart, asserted: []bool{true}},
-		{block: "b2", toKind: "ask_block", toID: removedAskPart, asserted: []bool{true}},
-		{block: "b3", toKind: "issue", toID: "CORE-1", asserted: []bool{true, false}},
-	} {
-		node := specRef + "#" + link.block
-		for _, asserted := range link.asserted {
-			execFixture(t, tx, "state a tuple of spec block "+link.block, `
-				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-				values ('block', $1, 'mentions', $2, $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
-			`, node, link.toKind, link.toID, asserted)
-		}
-		execFixture(t, tx, "carry spec block "+link.block+"'s link", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-			values ($1::uuid, $2, $3, $4, $5, 'mentions', 1, 'block', $3)
-		`, specID, link.block, node, link.toKind, link.toID)
-	}
-	execFixture(t, tx, "name spec block b2's node on its row", `
-		update document_blocks set node_kind = 'block', node_address = node_id
-		where artifact_id = $1::uuid and block_id = 'b2'
-	`, specID)
-	for _, asserted := range []bool{true, true} {
-		execFixture(t, tx, "state spec block b2's membership of the spec", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			values ('block', $1, $2, 'artifact', $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
-		`, specRef+"#b2", TupleInDocument, specRef, asserted)
-	}
-
-	storedComment := scanFixture(t, tx, "create the comment the store holds", `
-		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'stored')
-		returning id::text
-	`)
-	execFixture(t, tx, "store the comment's node", `
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('comment', $1, 'comment', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
-	`, storedComment)
-	execFixture(t, tx, "name the comment's node on its row", `
-		update comments set node_kind = 'comment', node_address = id::text where id = $1::uuid
-	`, storedComment)
-	for _, relation := range []struct {
-		kind     string
-		asserted []bool
-	}{{kind: "anchored_to", asserted: []bool{true, true}}, {kind: "owned_by", asserted: []bool{true, false}}} {
-		for _, asserted := range relation.asserted {
-			execFixture(t, tx, "state the stored comment's "+relation.kind, `
-				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-				values ('comment', $1, $2, 'artifact', $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
-			`, storedComment, relation.kind, notesRef, asserted)
-		}
-	}
-
-	for _, target := range [][2]string{
-		{"issue", "CORE-1"},
-		{"artifact", notesRef},
-		{"ask", anchoredAsk},
-		{"comment", ownedComment},
-		{"message", rootMessage},
-		{"component", "CORE/core"},
-		{"session", "session-backlink"},
-		{"person", "person-backlink@example.com"},
-		{"role", "role-backlink"},
-		{"page", "role/role-backlink"},
-		{"block", notesBlock},
-		{"comment_block", commentBlock},
-		{"comment_block", removedCommentBlock},
-		{"message_block", messageBlock},
-		{"message_block", removedMessageBlock},
-		{"ask_block", askPart},
-		{"ask_block", removedAskPart},
-		{"lens_kind", "pre-mortem"},
-		{"constraint", "5eed0000-1e45-4000-8000-000000000001"},
-		{"lens", backlinkLens},
-		{"lens_block", backlinkFinding},
-		{"risk", backlinkRisk},
-		{"interaction", "22222222-2222-4222-8222-222222222222"},
-		{ResultNodeKind, backlinkResult},
-	} {
-		insertReference(t, tx, "comment", citingComment, target[0], target[1])
-	}
-	insertReference(t, tx, "artifact", specID, "block", notesBlock)
-	insertReference(t, tx, "message", rootMessage, "artifact", notesRef)
-	insertReference(t, tx, "future", "x#y", "issue", "CORE-1")
-	for _, authored := range []struct{ fromKind, fromID, toKind, toID string }{
-		{"lens", backlinkLens, "person", "person-backlink@example.com"},
-		{"interaction", "22222222-2222-4222-8222-222222222222", "session", "session-backlink"},
-	} {
-		execFixture(t, tx, "write the "+authored.fromKind+" node", `
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ($1, $2, $1, 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)
-		`, authored.fromKind, authored.fromID)
-		execFixture(t, tx, "write the "+authored.fromKind+"'s authored_by", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			values ($1, $2, 'authored_by', $3, $4, now(), '{"kind":"user","id":"alice"}', 0)
-		`, authored.fromKind, authored.fromID, authored.toKind, authored.toID)
-	}
-	execFixture(t, tx, "write the lens's has_kind", `
-		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values ('lens', $1, 'has_kind', 'lens_kind', 'pre-mortem', now(), '{"kind":"user","id":"alice"}', 0)
-	`, backlinkLens)
-	writeBacklinkReasoning(t, tx, specRef, specBlock, commentBlock)
-	for _, changed := range []struct{ fromKind, fromID string }{
-		{"lens", backlinkLens}, {"block", backlinkFinding}, {"risk", backlinkRisk}, {"lens", backlinkGoneLens},
-	} {
-		execFixture(t, tx, "write the changed_by_run of "+changed.fromKind+" "+changed.fromID, `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			values ($1, $2, 'changed_by_run', 'interaction', '22222222-2222-4222-8222-222222222222', now(), '{"kind":"user","id":"alice"}', 0)
-		`, changed.fromKind, changed.fromID)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit fixture: %v", err)
-	}
+	seeded := refstest.SeedBacklinks(t, database)
 	return backlinkFixture{
 		database:     database,
-		manyArms:     "CORE-1",
-		heldOnce:     "CORE-2",
-		heldTwice:    "CORE-3",
-		removedBlock: "CORE-4",
-		askPart:      askPart,
-		commentBlock: commentBlock,
-		specID:       specID,
-		specRef:      specRef,
-		notesID:      notesID,
-		notesRef:     notesRef,
+		manyArms:     seeded.ManyArms,
+		heldOnce:     seeded.HeldOnce,
+		heldTwice:    seeded.HeldTwice,
+		removedBlock: seeded.RemovedBlock,
+		askPart:      seeded.AskPart,
+		commentBlock: seeded.CommentBlock,
 	}
 }
 
@@ -428,15 +50,6 @@ func execFixture(t *testing.T, tx pgx.Tx, what, statement string, args ...any) {
 	if _, err := tx.Exec(context.Background(), statement, args...); err != nil {
 		t.Fatalf("%s: %v", what, err)
 	}
-}
-
-func scanFixture(t *testing.T, tx pgx.Tx, what, statement string, args ...any) string {
-	t.Helper()
-	var id string
-	if err := tx.QueryRow(context.Background(), statement, args...).Scan(&id); err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	return id
 }
 
 func viewBacklinkTargets(t *testing.T, q store.Queryer, toKind string) []string {
@@ -474,6 +87,16 @@ func backlinkExclusionCases(toKind string) [][]string {
 		cases = append(cases, AskBacklinkExclusions)
 	}
 	return cases
+}
+
+// countedByATest is BacklinkCounts for a test that counts as a request. Requests send two counts: of the links to an
+// issue, and of those to a question without AskBacklinkExclusions. No request sends the others, so their statements stay
+// out of the package's index check, which still judges these two and every statement of a route.
+func countedByATest(ctx context.Context, q BatchQueryer, who model.Actor, toKind string, ids, excluded []string) (map[string]int, error) {
+	if !(toKind == "issue" && len(excluded) == 0 || toKind == "ask" && slices.Equal(excluded, AskBacklinkExclusions)) {
+		ctx, _ = storetest.WithOwnRequestStatements(ctx)
+	}
+	return BacklinkCounts(ctx, q, who, toKind, ids, excluded)
 }
 
 func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
@@ -671,36 +294,47 @@ func textArrayLiteral(values []string) string {
 	return `'` + strings.ReplaceAll(`{`+strings.Join(elements, ",")+`}`, `'`, `''`) + `'::text[]`
 }
 
-var graphViewArms = []refstest.GraphViewArm{
-	{Table: "refs"},
-	{Table: "issues", FromKind: "issue", Kind: "child_of", ToKind: "issue"},
-	{Table: "issue_links", FromKind: "issue", Kind: "blocked_by", ToKind: "issue"},
-	{Table: "artifacts", FromKind: "artifact", Kind: "attached_to", ToKind: "issue"},
-	{Table: "asks", FromKind: "ask", Kind: "anchored_to", ToKind: "artifact"},
-	{Table: "comments", FromKind: "comment", Kind: "anchored_to", ToKind: "artifact"},
-	{Table: "asks", FromKind: "ask", Kind: "owned_by", ToKind: "artifact"},
-	{Table: "comments", FromKind: "comment", Kind: "owned_by", ToKind: "artifact"},
-	{Table: "comments", FromKind: "comment", Kind: "replies_to", ToKind: "comment"},
-	{Table: "comments", FromKind: "comment", Kind: "answers", ToKind: "comment"},
-	{Table: "comments", FromKind: "comment", Kind: "replies_to", ToKind: "ask"},
-	{Table: "messages", FromKind: "message", Kind: "replies_to", ToKind: "message"},
-	{Table: "ask_followers", FromKind: "ask", Kind: "followed_by", ToKind: "session"},
-	{Table: "components", FromKind: "component", Kind: "part_of", ToKind: "component"},
-	{Table: "component_depends", FromKind: "component", Kind: "depends_on", ToKind: "component"},
-	{Table: "issue_component_members", FromKind: "issue", Kind: "affects", ToKind: "component"},
-	{Table: "block_refs", FromKind: "block"},
-	{Table: "graph_tuples"},
-	{Table: "graph_tuples", FromKind: "lens_block"},
-	{Table: "document_blocks", FromKind: "block", Kind: "part_of", ToKind: "artifact"},
-	{Table: "comment_blocks", FromKind: "comment_block", Kind: "part_of", ToKind: "comment"},
-	{Table: "message_blocks", FromKind: "message_block", Kind: "part_of", ToKind: "message"},
-	{Table: "ask_blocks", FromKind: "ask_block", Kind: "part_of", ToKind: "ask"},
-	{Table: "comment_block_refs", FromKind: "comment_block"},
-	{Table: "message_block_refs", FromKind: "message_block"},
-	{Table: "ask_block_refs", FromKind: "ask_block"},
-	{Table: "comments", FromKind: "comment", Kind: "replies_to", ToKind: "comment_block"},
-	{Table: "comments", FromKind: "comment", Kind: "replies_to", ToKind: "ask_block"},
-	{Table: "messages", FromKind: "message", Kind: "replies_to", ToKind: "message_block"},
+type graphViewArm struct {
+	table    string
+	fromKind string
+	kind     string
+	toKind   string
+}
+
+func (a graphViewArm) String() string {
+	return fmt.Sprintf("from %s: from_kind=%q kind=%q to_kind=%q", a.table, a.fromKind, a.kind, a.toKind)
+}
+
+var graphViewArms = []graphViewArm{
+	{table: "refs"},
+	{table: "issues", fromKind: "issue", kind: "child_of", toKind: "issue"},
+	{table: "issue_links", fromKind: "issue", kind: "blocked_by", toKind: "issue"},
+	{table: "artifacts", fromKind: "artifact", kind: "attached_to", toKind: "issue"},
+	{table: "asks", fromKind: "ask", kind: "anchored_to", toKind: "artifact"},
+	{table: "comments", fromKind: "comment", kind: "anchored_to", toKind: "artifact"},
+	{table: "asks", fromKind: "ask", kind: "owned_by", toKind: "artifact"},
+	{table: "comments", fromKind: "comment", kind: "owned_by", toKind: "artifact"},
+	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment"},
+	{table: "comments", fromKind: "comment", kind: "answers", toKind: "comment"},
+	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask"},
+	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message"},
+	{table: "ask_followers", fromKind: "ask", kind: "followed_by", toKind: "session"},
+	{table: "components", fromKind: "component", kind: "part_of", toKind: "component"},
+	{table: "component_depends", fromKind: "component", kind: "depends_on", toKind: "component"},
+	{table: "issue_component_members", fromKind: "issue", kind: "affects", toKind: "component"},
+	{table: "block_refs", fromKind: "block"},
+	{table: "graph_tuples"},
+	{table: "graph_tuples", fromKind: "lens_block"},
+	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
+	{table: "comment_blocks", fromKind: "comment_block", kind: "part_of", toKind: "comment"},
+	{table: "message_blocks", fromKind: "message_block", kind: "part_of", toKind: "message"},
+	{table: "ask_blocks", fromKind: "ask_block", kind: "part_of", toKind: "ask"},
+	{table: "comment_block_refs", fromKind: "comment_block"},
+	{table: "message_block_refs", fromKind: "message_block"},
+	{table: "ask_block_refs", fromKind: "ask_block"},
+	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment_block"},
+	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask_block"},
+	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
 }
 
 func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
@@ -712,7 +346,7 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 		t.Fatalf("read the graph_edges definition: %v", err)
 	}
 
-	got := refstest.ParseGraphViewArms(t, definition)
+	got := parseGraphViewArms(t, definition)
 	gotText, wantText := armTexts(got), armTexts(graphViewArms)
 	if !slices.Equal(gotText, wantText) {
 		t.Fatalf("graph_edges' arms are not the arms this test knows.\nthe view:\n  %s\nthis test:\n  %s\n"+
@@ -739,17 +373,17 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 		mentionTables[match[1]] = false
 	}
 	for _, arm := range got {
-		if arm.ToKind != "" {
-			viewed = append(viewed, arm.ToKind+"/"+arm.Kind)
-		} else if _, ok := mentionTables[arm.Table]; !ok {
-			t.Errorf("the view's arm over %s selects its to_kind as a column, but mentionBacklinkArms does not read %s", arm.Table, arm.Table)
+		if arm.toKind != "" {
+			viewed = append(viewed, arm.toKind+"/"+arm.kind)
+		} else if _, ok := mentionTables[arm.table]; !ok {
+			t.Errorf("the view's arm over %s selects its to_kind as a column, but mentionBacklinkArms does not read %s", arm.table, arm.table)
 		} else {
-			mentionTables[arm.Table] = true
+			mentionTables[arm.table] = true
 		}
-		if arm.FromKind != "" && !slices.Contains(nodeKinds, arm.FromKind) {
+		if arm.fromKind != "" && !slices.Contains(nodeKinds, arm.fromKind) {
 			t.Errorf("the view's arm over %s writes from_kind %q, which nodeRegistry does not resolve: "+
 				"BacklinkCounts filters the source kind on the refs arm alone, which is exact only while every other arm's source kind is one this build reads",
-				arm.Table, arm.FromKind)
+				arm.table, arm.fromKind)
 		}
 	}
 	for table, seen := range mentionTables {
@@ -764,11 +398,21 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 	}
 }
 
-func armTexts(arms []refstest.GraphViewArm) []string {
+func armTexts(arms []graphViewArm) []string {
 	texts := make([]string, 0, len(arms))
 	for _, arm := range arms {
-		texts = append(texts, fmt.Sprintf("from %s: from_kind=%q kind=%q to_kind=%q", arm.Table, arm.FromKind, arm.Kind, arm.ToKind))
+		texts = append(texts, arm.String())
 	}
 	slices.Sort(texts)
 	return texts
+}
+
+func parseGraphViewArms(t *testing.T, definition string) []graphViewArm {
+	t.Helper()
+	shared := refstest.ParseGraphViewArms(t, definition)
+	arms := make([]graphViewArm, len(shared))
+	for index, arm := range shared {
+		arms[index] = graphViewArm{table: arm.Table, fromKind: arm.FromKind, kind: arm.Kind, toKind: arm.ToKind}
+	}
+	return arms
 }

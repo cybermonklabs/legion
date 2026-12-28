@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The Legion block of an issue page now shows that it cannot be read, with a button to try again, when Dispatch's read of it fails, and it fills in once a read works. Before, the block stayed missing with no sign of the fault for as long as the read failed. Every delivery and Legion view of `/ws/live` that waits for its first answer now gets one `INTERNAL` error in that case and stays subscribed.
+time: 2026-12-28T10:00:00Z
+custom:
+  Issue: INFRA-10020

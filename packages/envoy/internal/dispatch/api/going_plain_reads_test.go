@@ -15,7 +15,7 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 }
 
 func goingItemText(ctx context.Context, pool *store.Pool, hits []going.Hit, runes int) (map[string]going.Body, error) {
-	texts, _, err := goingItemTextProtected(ctx, pool, hits, runes)
+	texts, _, err := goingItemTextProtected(ctx, pool, hits, runes, nil, nil, true)
 	return texts, err
 }
 

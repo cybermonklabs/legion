@@ -144,11 +144,11 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 			keySetRead{issuelistseed.Login(0), "/api/v1/issues?priority=none&limit=250", priorityKeySets},
 		)
 	}
-	names := v2TextNames()
 	trace := &speedTrace{}
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
 	var plainWorkMem int64
-	if err := served.inPlainReadSnapshot(asRequest(served), func(tx pgx.Tx) error {
+	reader := withRequestViewer(ctx, model.BrowserActor(issuelistseed.Login(0)))
+	if err := served.inPlainReadSnapshot(reader, func(ctx context.Context, _ []byte, tx pgx.Tx) error {
 		plainWorkMem = workMemOf(t, ctx, tx)
 		return nil
 	}); err != nil {
@@ -162,6 +162,7 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 			workMem = plainWorkMem
 		}
 		stressed := fmt.Sprintf("set local work_mem = '%dkB'", max(64, workMem*int64(corpus.Issues)/keySetTenfoldIssues/1024))
+		names := v2TextNamesBySight()[read.reader == issuelistseed.Login(0)]
 		for _, statement := range keySetStatements(t, handler, trace, names, read) {
 			name := cmp.Or(names[statement.sql], "the /api/v1 listing")
 			if stored := strings.Contains(name, "_stored"); stored != storedText {
@@ -209,6 +210,9 @@ func keySetStatements(t *testing.T, handler http.Handler, trace *speedTrace, nam
 		t.Fatalf("GET %s as %s answered no issue, so its plans prove nothing: %.300s", read.target, read.reader, response.Body.String())
 	}
 	sent, _ := trace.take()
+	for _, statement := range sent {
+		holdV2TextToReader(t, "GET "+read.target+" as "+read.reader, statement.sql, read.reader == issuelistseed.Login(0))
+	}
 	named := slices.DeleteFunc(sent, func(statement speedStatement) bool {
 		if names[statement.sql] == "" && strings.HasPrefix(read.target, "/api/v2/") {
 			return true
