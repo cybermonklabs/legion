@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -44,13 +46,6 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// The live rig: a server in this process started from core's own render of a step (or of no
-// step), through the seam that skips the verifier, with Cipher's real decisions in front of it from
-// calloutd, which runs as a process.
-
-// The static users the rig renders, each built by the hub's own builders (core.KindGrant): the
-// auth service's, a listener's own, a listener's host user, the webhook listener's host user,
-// Dispatch's, a host's, a daemon's and the session user, whom a client with no credential becomes.
 const (
 	rigAuth         = "layout-auth"
 	rigListener     = "layout-listener"
@@ -63,15 +58,12 @@ const (
 	rigEdge         = "layout-edge"
 )
 
-// rigHub is the hub a live test renders: the directory calloutd reads the callout's keys from, the
-// authorization, and each static user's seed by name.
 type rigHub struct {
 	keyDir string
 	auth   core.Authorization
 	seeds  map[string]string
 }
 
-// newRigHub is a hub with fresh keys rendering step.
 func newRigHub(t *testing.T, step natslayout.Step) *rigHub {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
@@ -106,7 +98,6 @@ func newRigHub(t *testing.T, step natslayout.Step) *rigHub {
 	return h
 }
 
-// layout is step's declaration for the rig's hub with in, its production inputs where in is nil.
 func (h *rigHub) layout(t *testing.T, in *natslayout.Inputs) natslayout.Layout {
 	t.Helper()
 	inputs := productionInputs(t, nil)
@@ -116,8 +107,6 @@ func (h *rigHub) layout(t *testing.T, in *natslayout.Inputs) natslayout.Layout {
 	return declaredStep(t, h.auth.Layout, inputs)
 }
 
-// text is the hub's render: with no step Render's own text; with a step the seam's text of l, which
-// skips the verifier and the render's check, so a mutated l reaches the server.
 func (h *rigHub) text(t *testing.T, l natslayout.Layout) string {
 	t.Helper()
 	if h.auth.Layout == natslayout.StepNone {
@@ -130,19 +119,12 @@ func (h *rigHub) text(t *testing.T, l natslayout.Layout) string {
 	return text
 }
 
-// rigStatic is a static test user a live test adds to the rendered text after the verifier, in
-// account ("" for a render with no accounts block), under grant, and in the callout's auth_users,
-// since nats-server sends every other configured user to the callout. The render's accounts,
-// imports, exports and users stay as the renderer wrote them.
 type rigStatic struct {
 	name, account string
 	grant         natsgrant.Permissions
 	seed, key     string
 }
 
-// withStatic is text with each user added to its account's users list, made if the account has
-// none, and to auth_users. It fills each user's seed and key where it has none, so a user added to
-// two renders of one test keeps one key.
 func withStatic(t *testing.T, text string, users ...*rigStatic) string {
 	t.Helper()
 	for _, u := range users {
@@ -183,19 +165,31 @@ func withStatic(t *testing.T, text string, users ...*rigStatic) string {
 	return text
 }
 
-// rigServer is a nats-server in this process started from a render's text, on a loopback address
-// of its own, with JetStream on, the render's accounts deciding where it runs.
 type rigServer struct {
 	srv        *natsserver.Server
 	url        string
 	path, head string
 }
 
-// startRigServer starts a server from text, named name, with clusterBlock (a cluster block or "")
-// before it, and returns it once it takes connections.
+func rigDir(t *testing.T) string {
+	t.Helper()
+	const root, tmpfs, ramfs = "/dev/shm", 0x01021994, 0x858458f6
+	var stat syscall.Statfs_t
+	require.NoError(t, syscall.Statfs(root, &stat), "the live rig keeps its servers' files in memory, at %s", root)
+	require.Contains(t, []uint32{tmpfs, ramfs}, uint32(stat.Type), "the live rig keeps its servers' files in memory, and %s is no memory filesystem", root)
+	dir, err := os.MkdirTemp(root, "layout-rig-")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("remove the rig's directory: %v", err)
+		}
+	})
+	return dir
+}
+
 func startRigServer(t *testing.T, name, clusterBlock, text string) *rigServer {
 	t.Helper()
-	dir := t.TempDir()
+	dir := rigDir(t)
 	host := testport.LoopbackIP().String()
 	head := fmt.Sprintf("server_name: %q\nlisten: %q\njetstream {\n  store_dir: %q\n}\n%s", name,
 		net.JoinHostPort(host, strconv.Itoa(natsserver.RANDOM_PORT)), filepath.Join(dir, "jetstream"), clusterBlock)
@@ -215,14 +209,12 @@ func startRigServer(t *testing.T, name, clusterBlock, text string) *rigServer {
 	return &rigServer{srv: srv, url: srv.ClientURL(), path: path, head: head}
 }
 
-// reload rewrites the server's configuration as its head and text and reloads it.
 func (s *rigServer) reload(t *testing.T, text string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(s.path, []byte(s.head+text), 0o600))
 	require.NoError(t, s.srv.Reload())
 }
 
-// account is the account the server holds conn in, "$G" where its connection listing names none.
 func (s *rigServer) account(t *testing.T, conn *natsgo.Conn) string {
 	t.Helper()
 	cid, err := conn.GetClientID()
@@ -236,13 +228,10 @@ func (s *rigServer) account(t *testing.T, conn *natsgo.Conn) string {
 	return connz.Conns[0].Account
 }
 
-// rigServiceEntry is one BROKER_NATS_SERVICES entry calloutd admits: its kind, the entry, the
-// CONNECT user that asks for it and the inbox prefix its grant subscribes.
 type rigServiceEntry struct {
 	kind, entry, user, inbox string
 }
 
-// rigServices are an entry of every kind the auth service admits, each its own account.
 var rigServices = []rigServiceEntry{
 	{natsgrant.KindDispatch, "dispatch/" + rigDispatch + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
@@ -276,11 +265,9 @@ func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 	require.Empty(t, missing, "rigServices holds no entry of these kinds the auth service admits")
 }
 
-// rigAccountOf is the platform account of kind's entry, and rigTokenOf its token.
 func rigAccountOf(kind string) string { return "system:serviceaccount:envoy:" + kind }
 func rigTokenOf(kind string) string   { return "token-of-" + kind }
 
-// rigService is kind's entry.
 func rigService(t *testing.T, kind string) rigServiceEntry {
 	t.Helper()
 	for _, s := range rigServices {
@@ -292,24 +279,17 @@ func rigService(t *testing.T, kind string) rigServiceEntry {
 	return rigServiceEntry{}
 }
 
-// calloutdBinary is calloutd: the build Bazel declares (cmdtest's ENVOY_TEST_BINARIES), else a go
-// build from the Envoy module's root.
 func calloutdBinary(t *testing.T) string {
 	t.Helper()
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "calloutd", Dir: filepath.Join("..", ".."), Target: "./internal/testnats/cmd/calloutd"})
 }
 
-// rigCallout is calloutd in front of a hub's servers: the key ClickHouse's user JWTs are signed by
-// and the sessions its stub introspection route answers.
 type rigCallout struct {
 	process    *cmdtest.Process
 	clickHouse nkeys.KeyPair
 	sessions   *rigSessionsRoute
 }
 
-// startCallout starts calloutd on the hub's keys and servers urls, admitting every rig service, a
-// ClickHouse user JWT its issuer signed and each session the route answers, with each request with
-// no step tag placed in $G, under the hold row phase ("" for no row), and returns it once ready.
 func (h *rigHub) startCallout(t *testing.T, urls []string, phase string) *rigCallout {
 	t.Helper()
 	tokens := t.TempDir()
@@ -333,14 +313,12 @@ func (h *rigHub) startCallout(t *testing.T, urls []string, phase string) *rigCal
 	return &rigCallout{process: process, clickHouse: clickHouse, sessions: sessions}
 }
 
-// stop stops calloutd as a deploy stops it, for a test that starts another under another phase.
 func (c *rigCallout) stop(t *testing.T) {
 	t.Helper()
 	c.process.Terminate(t)
 	c.process.WaitExit(t, "SIGTERM")
 }
 
-// rigErrors keeps every asynchronous error the server sends a connection.
 type rigErrors struct {
 	mu    sync.Mutex
 	lines []string
@@ -358,14 +336,11 @@ func (e *rigErrors) String() string {
 	return strings.Join(e.lines, "\n")
 }
 
-// rigClient is one test connection with the errors the server sent it.
 type rigClient struct {
 	*natsgo.Conn
 	errs *rigErrors
 }
 
-// rigConnect connects to url with opts and an error handler, closing the connection when the test
-// ends, and returns the server's refusal as the error.
 func rigConnect(t *testing.T, url, name string, opts ...natsgo.Option) (*rigClient, error) {
 	t.Helper()
 	errs := &rigErrors{}
@@ -377,7 +352,6 @@ func rigConnect(t *testing.T, url, name string, opts ...natsgo.Option) (*rigClie
 	return &rigClient{Conn: conn, errs: errs}, nil
 }
 
-// mustConnect is rigConnect, which the test requires to admit the client.
 func mustConnect(t *testing.T, url, name string, opts ...natsgo.Option) *rigClient {
 	t.Helper()
 	c, err := rigConnect(t, url, name, opts...)
@@ -385,14 +359,11 @@ func mustConnect(t *testing.T, url, name string, opts ...natsgo.Option) *rigClie
 	return c
 }
 
-// static connects to url as the static user whose seed is seed.
 func static(t *testing.T, url, name, seed string, opts ...natsgo.Option) *rigClient {
 	t.Helper()
 	return mustConnect(t, url, name, append([]natsgo.Option{testnats.SeedOption(t, seed)}, opts...)...)
 }
 
-// service connects to url as kind's listed service, with user as its CONNECT user where it is not
-// "" (an operator entry's other users), and inbox in place of the entry's inbox where it is not "".
 func service(t *testing.T, url, kind, user, inbox string) (*rigClient, error) {
 	t.Helper()
 	s := rigService(t, kind)
@@ -409,8 +380,6 @@ func service(t *testing.T, url, kind, user, inbox string) (*rigClient, error) {
 	return rigConnect(t, url, kind+"/"+user, opts...)
 }
 
-// clickHouseClient connects to url as ClickHouse's reader, with a user JWT the callout's
-// ClickHouse issuer signed, and opts.
 func (c *rigCallout) clickHouseClient(t *testing.T, url string, opts ...natsgo.Option) (*rigClient, error) {
 	t.Helper()
 	user, err := nkeys.CreateUser()
@@ -425,25 +394,12 @@ func (c *rigCallout) clickHouseClient(t *testing.T, url string, opts ...natsgo.O
 	return rigConnect(t, url, natscred.ClickHouseUser, append([]natsgo.Option{natsgo.UserInfo(natscred.ClickHouseUser, encoded)}, opts...)...)
 }
 
-// The broker's answer about a session's token and the proof a session's client signs, as their wire
-// spells them (oauthwire's Introspection, ExchangeClientID, ProjectScopePerson,
-// ConnectionProofMethod and ConnectionProofTarget).
-const (
-	sessionClientID     = "dispatch-token-exchange"
-	sessionProjectScope = "person"
-	sessionProofMethod  = "CONNECT"
-	sessionProofTarget  = "nats:connect"
-)
-
-// rigSessionsRoute is a stub of the broker's introspection route, which answers each session's
-// token the test made as that session's, and every other token not live.
 type rigSessionsRoute struct {
 	url      string
 	mu       sync.Mutex
 	sessions map[string]rigSession
 }
 
-// rigSession is one session: its id, its proof key and its token.
 type rigSession struct {
 	id    string
 	key   *ecdsa.PrivateKey
@@ -461,17 +417,17 @@ func startSessionsRoute(t *testing.T) *rigSessionsRoute {
 		r.mu.Lock()
 		s, ok := r.sessions[req.PostForm.Get("token")]
 		r.mu.Unlock()
-		answer := map[string]any{"active": false}
+		var answer oauthwire.Introspection
 		if ok {
 			sum, err := (&jose.JSONWebKey{Key: s.key.Public()}).Thumbprint(crypto.SHA256)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			answer = map[string]any{
-				"active": true, "session": s.id, "person": "person@example.com",
-				"client_id": sessionClientID, "project_scope": sessionProjectScope,
-				"jkt": base64.RawURLEncoding.EncodeToString(sum), "exp": time.Now().Add(time.Hour).Unix(), "valid_for": 8,
+			answer = oauthwire.Introspection{
+				Active: true, Session: s.id, Person: "person@example.com",
+				ClientID: oauthwire.ExchangeClientID, ProjectScope: oauthwire.ProjectScopePerson,
+				Thumbprint: base64.RawURLEncoding.EncodeToString(sum), ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(oauthwire.MaxValidFor / time.Second)),
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -482,8 +438,6 @@ func startSessionsRoute(t *testing.T) *rigSessionsRoute {
 	return r
 }
 
-// sessionClient connects to url as a new session id, presenting its token and its proof over the
-// server's nonce, as a session's client does.
 func (c *rigCallout) sessionClient(t *testing.T, url, id string) (*rigClient, error) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -493,13 +447,12 @@ func (c *rigCallout) sessionClient(t *testing.T, url, id string) (*rigClient, er
 	c.sessions.sessions[s.token] = s
 	c.sessions.mu.Unlock()
 	sign := func(nonce []byte) ([]byte, error) {
-		signed, err := dpopproof.SignAt(s.key, sessionProofMethod, sessionProofTarget, string(nonce), dpopproof.TokenHash(s.token), time.Now())
+		signed, err := dpopproof.SignAt(s.key, oauthwire.ConnectionProofMethod, oauthwire.ConnectionProofTarget, string(nonce), dpopproof.TokenHash(s.token), time.Now())
 		return []byte(signed), err
 	}
 	return rigConnect(t, url, "session/"+id, natsgo.UserJWT(func() (string, error) { return "-", nil }, sign), natsgo.Token(s.token))
 }
 
-// rigJetStream is conn's JetStream, its requests bounded by the test's wait.
 func rigJetStream(t *testing.T, conn *natsgo.Conn) jetstream.JetStream {
 	t.Helper()
 	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
@@ -507,13 +460,8 @@ func rigJetStream(t *testing.T, conn *natsgo.Conn) jetstream.JetStream {
 	return js
 }
 
-// noAnswer is the wait a request gets before the test reads its silence as no answer: a refused
-// request gets none at all, so the wait is only how long the test listens.
 const noAnswer = 750 * time.Millisecond
 
-// answered is every answer conn's request on subject with body gets on its own inbox until noAnswer
-// has passed, a no-responders status counting as none, and fails the test where it gets none: each
-// caller needs an answer, so silence never reads as an empty list of answers.
 func answered(t *testing.T, conn *natsgo.Conn, subject string, body []byte) []*natsgo.Msg {
 	t.Helper()
 	return answeredEach(t, conn, body, subject)[subject]
@@ -528,7 +476,7 @@ func answeredEach(t *testing.T, conn *natsgo.Conn, body []byte, subjects ...stri
 		}
 	}()
 	for _, subject := range subjects {
-		inbox := conn.NewInbox() // not NewRespInbox, for jsExchange's reason
+		inbox := conn.NewInbox()
 		sub, err := conn.SubscribeSync(inbox)
 		require.NoError(t, err)
 		subs[subject] = sub
@@ -554,9 +502,6 @@ func answeredEach(t *testing.T, conn *natsgo.Conn, body []byte, subjects ...stri
 	return got
 }
 
-// adminGrant is a test-only store-side grant: the whole JetStream API, every subject, and its own
-// replies.
 var adminGrant = natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}}
 
-// rigContext is a context that ends with the test's wait.
 func rigContext(t *testing.T) context.Context { return testwait.Context(t) }

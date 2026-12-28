@@ -929,12 +929,13 @@ less what `held` already names (`natsgrant.GlobalSourceMoveRows`).
 
 No phase names a `$SYS` subject or the retired hold bucket `KV_envoy_maintenance`. The one grant
 that names a `$SYS` subject is the hold census's, `natsgrant.HoldCensus()`: publish
-`$SYS.REQ.SERVER.PING.CONNZ`, `$SYS.REQ.SERVER.PING.ACCOUNTZ` and `$SYS.REQ.SERVER.*.KICK`, and
-subscribe `_INBOX_envoy._hold_census.>` alone. The operator entry's account asks for it with the
-CONNECT user `hold-census` (`natscred.HoldCensusUser`), which the auth service admits only while the
-row reads `held`, into the system account `$SYS`, whatever the server's step, and the auth service
-answers no other grant in `$SYS`. `packages/envoy/natscensus` reads every declared server's
-connections and accounts through it, with the two `PING` requests alone.
+`$SYS.REQ.SERVER.PING.CONNZ`, `$SYS.REQ.SERVER.PING.ACCOUNTZ`, `$SYS.REQ.SERVER.PING.JSZ` and
+`$SYS.REQ.SERVER.*.KICK`, and subscribe `_INBOX_envoy._hold_census.>` alone. The operator entry's
+account asks for it with the CONNECT user `hold-census` (`natscred.HoldCensusUser`), which the auth
+service admits only while the row reads `held`, into the system account `$SYS`, whatever the
+server's step, and the auth service answers no other grant in `$SYS`. `packages/envoy/natscensus`
+reads every declared server's connections and accounts through it, with two of the three `PING`
+requests, `CONNZ` and `ACCOUNTZ`.
 
 `natsgrant.HoldProbe()` is the hold probe's grant: publish and subscribe `_ENVOY_HOLD_PROBE.none`,
 a subject nothing else uses, so the probe only shows whether the hub admits a connection.

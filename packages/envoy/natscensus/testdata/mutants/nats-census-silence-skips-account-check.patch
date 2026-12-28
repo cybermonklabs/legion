@@ -4,7 +4,7 @@
 # must fail: TestAnUndeclaredAccountRefusesBeforeAServerFallsSilentInItsPass
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -252,9 +252,7 @@
+@@ -234,9 +234,7 @@
  		case !ok:
  			problems = append(problems, strconv.Quote(server)+" did not answer")
  		case !loud:
@@ -15,9 +15,9 @@
  		}
  	}
  	if len(problems) > 0 {
-@@ -377,6 +375,9 @@
- // accounts is the graph of each account of p's list, by name, each answered by the server whose
- // server_id the pass began with.
+@@ -344,6 +342,9 @@
+ }
+ 
  func (r reader) accounts(ctx context.Context, server string, p pass) ([]AccountGraph, error) {
 +	if err := r.undeclared(server, p.accounts); err != nil {
 +		return nil, err

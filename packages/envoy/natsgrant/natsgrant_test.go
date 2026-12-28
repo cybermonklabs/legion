@@ -912,7 +912,7 @@ func TestNamesSystemSubject(t *testing.T) {
 				system = append(system, entry)
 			}
 		}
-		require.Equal(t, []string{natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz, natsgrant.HoldCensusKick}, system, name)
+		require.Equal(t, []string{"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"}, system, name)
 		require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grant.Subscribe, name)
 	}
 }

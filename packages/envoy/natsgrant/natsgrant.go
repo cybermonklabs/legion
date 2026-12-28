@@ -1009,11 +1009,6 @@ func Operator(phase OperatorPhase) Permissions {
 	return operatorGrant(phase, publish)
 }
 
-// operatorGrant is the operator's grant in phase, whose publish list is publish, under both deny
-// rules (built), except that under a hold the role-lease rule takes its held-row exception for
-// every key (withRoleLeaseKeyDeny): an entry of publish that lies inside a key selects no deny of
-// it, and an entry wider than a key still selects its deny. The released and prepared grants, and
-// a phase outside the three, take no exception.
 func operatorGrant(phase OperatorPhase, publish []string) Permissions {
 	grant := WithFlowControlDeny(Permissions{Publish: publish, Subscribe: []string{OperatorInbox + ".>"}})
 	if phase == OperatorPhaseHeld {

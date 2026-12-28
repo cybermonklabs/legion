@@ -14,18 +14,18 @@ import (
 	"github.com/sjawhar/envoy/natslayout"
 )
 
+// User is one user of a hub's authorization. Kind is how a hub component built its grant, "" for a
+// user no component built; a ClickHouse user's is KindClickHouse, whoever built it. Kind is never
+// rendered: the held render, the layout steps' refusal and the snapshot comparison read it.
 type User struct {
-	Name       string `json:"name"`
-	NKey       string `json:"nkey"`
-	Publish    *Rules `json:"publish"`
-	Subscribe  *Rules `json:"subscribe"`
-	HasSeed    bool   `json:"hasSeed"`
-	ClickHouse bool   `json:"clickHouse"`
-	Label      string `json:"-"`
-	// Kind is how a hub component built the user's grant, "" for a user no component built; a
-	// ClickHouse user's is KindClickHouse, whoever built it (User.granted). It is never rendered:
-	// the held render, the layout steps' refusal and the snapshot comparison read it.
-	Kind UserKind `json:"-"`
+	Name       string   `json:"name"`
+	NKey       string   `json:"nkey"`
+	Publish    *Rules   `json:"publish"`
+	Subscribe  *Rules   `json:"subscribe"`
+	HasSeed    bool     `json:"hasSeed"`
+	ClickHouse bool     `json:"clickHouse"`
+	Label      string   `json:"-"`
+	Kind       UserKind `json:"-"`
 }
 
 // UserKind is how a hub builds a static user's grant: the schema input that selects one of its
@@ -98,26 +98,25 @@ type Rules struct {
 	Deny  []string `json:"deny"`
 }
 
+// Authorization is a hub's users, its fallback user and its callout, as its auth.conf renders them.
+// Layout is the account layout step the render declares, natslayout.StepNone for the
+// single-account text, and EdgeMachines are the edge listeners' machine ids whose inbox prefixes
+// the step's delivery exports name, refused without Layout. Held renders the held render, which
+// gives each static writer with no stop path its held grant for a hold's length and writes
+// HeldRenderMarker, so its pod template carries HeldRenderAnnotation. StaticPublishDeny are publish
+// denies the render adds to every user's rules that lacks them, after the held render gives its
+// grants, so a held grant keeps them too (WithPublishDeny). No aws:Authorization input and no start
+// script sets Layout, EdgeMachines, Held or StaticPublishDeny.
 type Authorization struct {
-	Users              []User       `json:"users"`
-	NoAuthUser         string       `json:"noAuthUser"`
-	StaticUsersTCPOnly bool         `json:"-"`
-	Callout            *AuthCallout `json:"callout"`
-	PrivateProjects    bool         `json:"privateProjects"`
-	// Layout is the account layout step the render declares (natslayout.Step), StepNone for the
-	// single-account text. No aws:Authorization input and no start script sets it.
-	Layout natslayout.Step `json:"-"`
-	// EdgeMachines are the edge listeners' machine ids whose inbox prefixes the step's delivery
-	// exports name, refused without Layout.
-	EdgeMachines []string `json:"-"`
-	// Held renders the held render, which gives each static writer with no stop path its held
-	// grant for a hold's length (User.heldGrant) and writes HeldRenderMarker, so its pod template
-	// carries HeldRenderAnnotation. No aws:Authorization input and no start script sets it.
-	Held bool `json:"-"`
-	// StaticPublishDeny are publish denies the render adds to every user's rules that lacks them,
-	// after the held render gives its grants, so a held grant keeps them too (WithPublishDeny).
-	// No aws:Authorization input and no start script sets it.
-	StaticPublishDeny []string `json:"-"`
+	Users              []User          `json:"users"`
+	NoAuthUser         string          `json:"noAuthUser"`
+	StaticUsersTCPOnly bool            `json:"-"`
+	Callout            *AuthCallout    `json:"callout"`
+	PrivateProjects    bool            `json:"privateProjects"`
+	Layout             natslayout.Step `json:"-"`
+	EdgeMachines       []string        `json:"-"`
+	Held               bool            `json:"-"`
+	StaticPublishDeny  []string        `json:"-"`
 }
 
 var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
@@ -341,9 +340,6 @@ func (a Authorization) Render(header []string) (string, error) {
 	return a.renderFrom(header, natslayout.TopologyInputs)
 }
 
-// renderFrom is Render with the declaration's inputs for the edge machines from inputs, which
-// Render takes from natslayout.TopologyInputs, so any fault of inputs is one of topology's own
-// rows, which ErrTopologyRows wraps.
 func (a Authorization) renderFrom(header []string, inputs func(edgeMachines []string) (natslayout.Inputs, error)) (string, error) {
 	granted, err := a.validated()
 	if err != nil {
@@ -431,7 +427,6 @@ func (a Authorization) render(header []string) string {
 	return b.String()
 }
 
-// headerText is header's lines, each as "# <line>", then with Held HeldRenderMarker's line.
 func (a Authorization) headerText(header []string) string {
 	var b strings.Builder
 	for _, line := range header {
@@ -443,7 +438,6 @@ func (a Authorization) headerText(header []string) string {
 	return b.String()
 }
 
-// writeUsers writes each keyed user of a, at indent: a comment naming it, then one JSON object.
 func (a Authorization) writeUsers(b *strings.Builder, indent string) {
 	for _, u := range a.Users {
 		if u.NKey == "" {
@@ -461,8 +455,6 @@ func (a Authorization) writeUsers(b *strings.Builder, indent string) {
 	}
 }
 
-// writeFallback writes the top-level no_auth_user naming the fallback user's key, after a comment
-// naming the user, or nothing with no fallback user.
 func (a Authorization) writeFallback(b *strings.Builder) {
 	if a.NoAuthUser == "" {
 		return

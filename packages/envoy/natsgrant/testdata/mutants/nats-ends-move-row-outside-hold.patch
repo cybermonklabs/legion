@@ -1,0 +1,13 @@
+# nats-ends-move-row-outside-hold: the operator's released grant takes the move source rows of KV_envoy_session_ends, outside the hold.
+# package: ./natsgrant/
+# must fail: TestTheMovedStoreRowsAreHeldOnly/KV_envoy_session_ends
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -931,6 +931,7 @@
+ 	for _, bucket := range copiedBuckets() {
+ 		publish = append(publish, jsAPI+"STREAM.INFO."+kvStream+bucket)
+ 	}
++	publish = append(publish, MoveSourceRows(kvStream+native.EndsBucket)...)
+ 	return append(publish,
+ 		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
+ 		bus.StreamConsumerNamesSubject,

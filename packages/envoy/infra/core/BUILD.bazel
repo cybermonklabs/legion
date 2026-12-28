@@ -267,9 +267,11 @@ go_test(
     })},  # keep
     race = "on",  # keep
     shared_inner = True,
+    tags = ["cpu:2"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/testnats",
@@ -281,6 +283,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/natslayout/reviewed",
+        "//packages/envoy/natslayout/verify",
         "//packages/envoy/topology",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_nats_io_jwt_v2//:jwt",
@@ -303,6 +306,7 @@ go_test(
             anchored(tests),
         ],
         shared = True,
+        tags = ["cpu:4" if name == "layoutlive_push_test" else "cpu:2"],
     )
     for name, tests in _LAYOUTLIVE_PARTS.items()
 ]

@@ -361,6 +361,9 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_envoy_consumer_repairs"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_envoy_consumer_repairs"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_envoy_consumer_repairs.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_fanout.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_fanout_liveness.>"}
+      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_session_positions.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_listener.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_envoy_listener"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_listener"}
@@ -421,9 +424,6 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.ENVOY_CI_RECEIPTS"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.ENVOY_CI_RECEIPTS"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.ENVOY_CI_RECEIPTS.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_fanout.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_fanout_liveness.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.FC.KV_envoy_session_positions.>"}
       {"accounts": ["CLIENTS", "ROLE"], "response_type": "singleton", "service": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_CONTROL"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}
@@ -660,6 +660,9 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.KV_envoy_consumer_repairs"}}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.KV_envoy_consumer_repairs"}}
       {"service": {"account": "STORE", "subject": "$JS.ACK.KV_envoy_consumer_repairs.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_fanout.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_fanout_liveness.>"}}
+      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_session_positions.>"}}
       {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_listener.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_listener"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_listener"}}
@@ -720,9 +723,6 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.ENVOY_CI_RECEIPTS"}}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.ENVOY_CI_RECEIPTS"}}
       {"service": {"account": "STORE", "subject": "$JS.ACK.ENVOY_CI_RECEIPTS.>"}}
-      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_fanout.>"}}
-      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_fanout_liveness.>"}}
-      {"service": {"account": "STORE", "subject": "$JS.FC.KV_envoy_session_positions.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.readiness"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.ENVOY_CONTROL"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CONTROL"}}
