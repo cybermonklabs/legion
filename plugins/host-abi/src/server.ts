@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { isDescendantOf } from "./peer-check";
 import { getPeerCredentials } from "./peercred";
 import type { PeerCredentials } from "./peercred";
+import {
+  HostAbiDeliveryError,
+} from "./types";
 import type {
   HostAbiDisposition,
   HostAbiMethodHandler,
@@ -139,6 +142,7 @@ export async function startHostAbiServer(
   const bindings = new WeakMap<Socket, BoundConnection>();
 
   const subscribers = new Map<string, Socket>();
+  const allSubscriberSockets = new Set<Socket>();
   const pendingDeliveries = new Map<
     string,
     {
@@ -148,6 +152,24 @@ export async function startHostAbiServer(
       reject: (err: Error) => void;
     }
   >();
+
+  function deliveryKey(session: string, id: string): string {
+    return `${session}\0${id}`;
+  }
+
+  function rejectPendingForSocket(socket: Socket, session: string): void {
+    for (const [key, entry] of pendingDeliveries) {
+      if (entry.socket === socket) {
+        pendingDeliveries.delete(key);
+        entry.reject(
+          new HostAbiDeliveryError(
+            `subscriber disconnected for session ${session}`,
+            "SUBSCRIBER_DISCONNECTED",
+          ),
+        );
+      }
+    }
+  }
 
   function handleConnection(socket: Socket): void {
     const fd = socketFd(socket);
@@ -171,18 +193,14 @@ export async function startHostAbiServer(
     });
 
     socket.on("close", () => {
+      allSubscriberSockets.delete(socket);
       const bound = bindings.get(socket);
       if (bound !== undefined) {
         const sub = subscribers.get(bound.session);
         if (sub === socket) {
           subscribers.delete(bound.session);
-          for (const [id, entry] of pendingDeliveries) {
-            if (entry.socket === socket) {
-              pendingDeliveries.delete(id);
-              entry.reject(new Error(`subscriber disconnected for session ${bound.session}`));
-            }
-          }
         }
+        rejectPendingForSocket(socket, bound.session);
       }
     });
   }
@@ -301,7 +319,12 @@ export async function startHostAbiServer(
         return;
       }
 
+      if (existing !== undefined && existing !== socket && existing.destroyed) {
+        rejectPendingForSocket(existing, bound.session);
+      }
+
       subscribers.set(bound.session, socket);
+      allSubscriberSockets.add(socket);
       respond(socket, { ok: true, result: { subscribed: true } });
       return;
     }
@@ -310,11 +333,13 @@ export async function startHostAbiServer(
       const bound = bindings.get(socket);
       if (bound === undefined) return;
 
-      const entry = pendingDeliveries.get(msg.dispose.id);
+      const key = deliveryKey(bound.session, msg.dispose.id);
+      const entry = pendingDeliveries.get(key);
       if (entry === undefined) return;
       if (entry.socket !== socket) return;
+      if (entry.session !== bound.session) return;
 
-      pendingDeliveries.delete(msg.dispose.id);
+      pendingDeliveries.delete(key);
       entry.resolve({
         id: msg.dispose.id,
         accepted: msg.dispose.accepted,
@@ -361,22 +386,41 @@ export async function startHostAbiServer(
       const sub = subscribers.get(session);
       if (sub === undefined) {
         return Promise.reject(
-          new Error(`NO_SUBSCRIBER: no subscriber for session ${JSON.stringify(session)}`),
+          new HostAbiDeliveryError(
+            `no subscriber for session ${JSON.stringify(session)}`,
+            "NO_SUBSCRIBER",
+          ),
         );
       }
 
-      if (pendingDeliveries.has(id)) {
+      const key = deliveryKey(session, id);
+      if (pendingDeliveries.has(key)) {
         return Promise.reject(
-          new Error(`DUPLICATE_DELIVERY: event ${JSON.stringify(id)} is already in flight`),
+          new HostAbiDeliveryError(
+            `event ${JSON.stringify(id)} is already in flight for session ${JSON.stringify(session)}`,
+            "DUPLICATE_DELIVERY",
+          ),
         );
       }
 
       const { promise, resolve, reject } = Promise.withResolvers<HostAbiDisposition>();
-      pendingDeliveries.set(id, { session, socket: sub, resolve, reject });
+      pendingDeliveries.set(key, { session, socket: sub, resolve, reject });
       sub.write(`${JSON.stringify({ event: { id, data } })}\n`);
       return promise;
     },
     async stop() {
+      for (const sock of allSubscriberSockets) {
+        const bound = bindings.get(sock);
+        if (bound !== undefined) {
+          rejectPendingForSocket(sock, bound.session);
+        }
+        if (!sock.destroyed) {
+          sock.destroy();
+        }
+      }
+      allSubscriberSockets.clear();
+      subscribers.clear();
+
       const { promise, resolve } = Promise.withResolvers<void>();
       netServer.close(() => resolve());
       await promise;

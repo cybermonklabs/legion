@@ -1,6 +1,7 @@
-export { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME } from "./types";
+export { HOST_ABI_MAJOR, HOST_ABI_POINTER_FILENAME, HostAbiDeliveryError } from "./types";
 export type {
   HostAbiCapability,
+  HostAbiDeliveryFailure,
   HostAbiDisposition,
   HostAbiErrorCode,
   HostAbiEvent,
