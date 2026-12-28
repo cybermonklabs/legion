@@ -7,9 +7,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -48,10 +50,14 @@ func (s *startedSink) Write(p []byte) (int, error) {
 // and ends once the sign-in has: the run goes on, and the stream says nothing more. A frame whose
 // read outlasted the sign-in is not sent, nor is one that follows, in the same read, the frame
 // during whose write the sign-in ended: a client holds that write for as long as it reads nothing.
+// Neither is an answer's withdrawal, where the sign-in ended during the write of the run's ending,
+// nor a quiet command run's keepalive.
 //
 // Controls: a stream that asks nothing is open until its run ends; the command run's stream that
-// asks before its frames alone never asks while its run says nothing; one that asks before its read
-// alone sends the frame; and one that asks once for all the frames of a read sends them all.
+// asks before its frames alone never asks while its run says nothing, and one that asks at each
+// read of its run besides asks every 15 seconds, later than a sign-in may last; one that asks before
+// its read alone sends the frame; one that asks once for all the frames of a read sends them all;
+// and one that asks no more once it holds a withdrawal, or before a keepalive, sends that.
 func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 	t.Parallel()
 	type stream struct {
@@ -70,9 +76,9 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 			return goesOn
 		}
 	}
-	answer := func(t *testing.T) (stream, string) {
+	answer := func(t *testing.T, options testServerOptions) (stream, string) {
 		t.Helper()
-		handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{})
+		handler, _, deps, served := newRegisteredTestServer(t, options)
 		run, err := directServer(deps).recordGoingRequest(t.Context(), goingAsker, "", "what drifted?")
 		if err != nil {
 			t.Fatalf("record the run: %v", err)
@@ -85,11 +91,29 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		run := startCommandBarRun(t, handler, "alice")
 		return stream{served, handler, commandBarRuns + "/" + run + "/events", running(served, `select state = 'queued' from going_runs where id = $1::uuid`, run)}, run
 	}
-	open := func(t *testing.T, s stream, wrote func(*endableSignIn)) (*endableSignIn, *startedSink, <-chan struct{}) {
+	say := func(t *testing.T, s stream, id string, texts ...string) {
 		t.Helper()
+		pool := s.served.deps.Store.Pool
+		lease, err := goingrun.Claim(t.Context(), pool, "worker", 1)
+		if err != nil || lease == nil || lease.ID != id {
+			t.Fatalf("claim the run: %+v, %v", lease, err)
+		}
+		var frames []goingrun.Frame
+		for _, text := range texts {
+			frames = append(frames, goingrun.Frame{Name: "text", Data: []byte(`{"text":"` + text + `"}`)})
+		}
+		if _, err := goingrun.Append(t.Context(), pool, id, lease.LeaseToken, frames); err != nil {
+			t.Fatalf("store the frames: %v", err)
+		}
+	}
+	endable := func(s stream) *endableSignIn {
 		signIn := &endableSignIn{Identity: s.served.deps.Identity}
 		s.served.deps.Identity = signIn
-		sink := &startedSink{&goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 1)}, make(chan struct{}), func() { wrote(signIn) }}
+		return signIn
+	}
+	open := func(t *testing.T, s stream, wrote func()) (*startedSink, <-chan struct{}) {
+		t.Helper()
+		sink := &startedSink{&goingStreamSink{header: http.Header{}, flushed: make(chan struct{}, 1)}, make(chan struct{}), wrote}
 		request := httptest.NewRequest(http.MethodGet, s.path, nil)
 		request.Header.Set(identity.UserHeader, "alice")
 		served := make(chan struct{})
@@ -98,15 +122,15 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 			s.handler.ServeHTTP(sink, request)
 		}()
 		testwait.Receive(t, "the start of the stream", sink.started)
-		return signIn, sink, served
+		return sink, served
 	}
-	reads := func(*endableSignIn) {}
+	const runFrames = "select sequence, name, data from going_run_events"
 
 	for _, row := range []struct {
 		name  string
-		start func(t *testing.T) stream
+		start func(t *testing.T, reads *atomic.Int64) stream
 	}{
-		{"a definition's", func(t *testing.T) stream {
+		{"a definition's", func(t *testing.T, _ *atomic.Int64) stream {
 			hold, _ := heldReply(t)
 			rig := newRewriteRigWith(t, nil, rewriteRigOptions{rules: []modeltest.Rule{{Contains: defineMarker, Reply: modeltest.Reply{Text: `{"definitions":[]}`, Hold: hold}}}})
 			created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/definitions",
@@ -117,28 +141,34 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 			id := decodeBody[definitionRead](t, created).ID
 			return stream{rig.served, rig.handler, "/api/v2/definitions/" + id + "/stream", running(rig.served, `select finished_at is null from definitions where id = $1`, id)}
 		}},
-		{"a rewrite's", func(t *testing.T) stream {
+		{"a rewrite's", func(t *testing.T, _ *atomic.Int64) stream {
 			hold, _ := heldReply(t)
 			rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{rules: []modeltest.Rule{{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Hold: hold}}}})
 			id := rig.ask(rewriteQuestion)
 			rig.rewrite(id)
 			return stream{rig.served, rig.handler, "/api/v1/asks/" + id + "/rewrites/stream", running(rig.served, `select finished_at is null from ask_rewrites where ask_id = $1::uuid`, id)}
 		}},
-		{"an answer's", func(t *testing.T) stream {
-			s, _ := answer(t)
+		{"an answer's", func(t *testing.T, _ *atomic.Int64) stream {
+			s, _ := answer(t, testServerOptions{})
 			return s
 		}},
-		{"a quiet command run's", func(t *testing.T) stream {
-			s, _ := commandRun(t, testServerOptions{})
+		{"a quiet command run's", func(t *testing.T, reads *atomic.Int64) stream {
+			held := newHeldStatement(t, runFrames)
+			held.when = func(context.Context, *pgx.Conn) bool { reads.Add(1); return false }
+			s, _ := commandRun(t, testServerOptions{tracer: held})
 			return s
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			s := row.start(t)
-			signIn, sink, served := open(t, s, reads)
+			var reads atomic.Int64
+			s := row.start(t, &reads)
+			signIn := endable(s)
+			sink, served := open(t, s, func() {})
 			admitted := signIn.asked.Load()
-			waitUntil(t, "three checks of the stream's caller", func() bool { return signIn.asked.Load()-admitted >= 3 })
+			waitUntil(t, "three checks of the stream's caller, besides one for each read of a command run", func() bool {
+				return signIn.asked.Load()-admitted-reads.Load() >= 3
+			})
 			select {
 			case <-served:
 				t.Fatalf("the stream ended while its caller was signed in, having sent %q", sink.text())
@@ -158,11 +188,12 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 
 	t.Run("a command run's, whose read of a frame outlasts it", func(t *testing.T) {
 		t.Parallel()
-		held := newHeldStatement(t, "select sequence, name, data from going_run_events")
+		held := newHeldStatement(t, runFrames)
 		s, id := commandRun(t, testServerOptions{tracer: held})
 		var read atomic.Bool
 		held.when = func(context.Context, *pgx.Conn) bool { return read.Swap(true) }
-		signIn, sink, served := open(t, s, reads)
+		signIn := endable(s)
+		sink, served := open(t, s, func() {})
 		admitted := signIn.asked.Load()
 		waitUntil(t, "a check of the stream's caller, which follows the stream's first read of its run", func() bool { return signIn.asked.Load() > admitted })
 		held.armed.Store(true)
@@ -184,7 +215,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		start func(t *testing.T) stream
 	}{
 		{"an answer's, during a frame's write", func(t *testing.T) stream {
-			s, id := answer(t)
+			s, id := answer(t, testServerOptions{})
 			for _, text := range []string{"The ferry", " left."} {
 				if _, err := appendGoingEvent(t.Context(), s.served.deps.Store.Pool, id, going.Text(text)); err != nil {
 					t.Fatalf("store the frame %q: %v", text, err)
@@ -194,26 +225,67 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		}},
 		{"a command run's, during a frame's write", func(t *testing.T) stream {
 			s, id := commandRun(t, testServerOptions{})
-			pool := s.served.deps.Store.Pool
-			lease, err := goingrun.Claim(t.Context(), pool, "worker", 1)
-			if err != nil || lease == nil || lease.ID != id {
-				t.Fatalf("claim the run: %+v, %v", lease, err)
-			}
-			if _, err := goingrun.Append(t.Context(), pool, id, lease.LeaseToken, []goingrun.Frame{
-				{Name: "text", Data: []byte(`{"text":"The ferry"}`)}, {Name: "text", Data: []byte(`{"text":" left."}`)},
-			}); err != nil {
-				t.Fatalf("store the frames: %v", err)
-			}
+			say(t, s, id, "The ferry", " left.")
 			return s
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			_, sink, served := open(t, row.start(t), func(signIn *endableSignIn) { signIn.ended.Store(true) })
+			s := row.start(t)
+			signIn := endable(s)
+			sink, served := open(t, s, func() { signIn.ended.Store(true) })
 			testwait.Receive(t, "the stream to end", served)
 			if sent := sink.text(); strings.Count(sent, "event: ") != 1 || !strings.Contains(sent, "The ferry") {
 				t.Errorf("the stream sent %q, want the first of its two frames alone", sent)
 			}
 		})
 	}
+
+	t.Run("a withdrawn answer's, during the write of its ending", func(t *testing.T) {
+		t.Parallel()
+		ending := newHeldStatement(t, goingNextFrame)
+		ending.when = func(context.Context, *pgx.Conn) bool { return false }
+		s, id := answer(t, testServerOptions{tracer: ending})
+		issue := createInteractionIssue(t, s.handler, "LATE", "What the answer reads", "The issue the comment is on.")
+		const words = "The ferry left."
+		comment := createThreadComment(t, s.handler, issue.Key, map[string]any{"body": words}, "alice")
+		given := going.Hit{Kind: "comment", ID: comment.ID}
+		if err := s.served.recordGoingSources(t.Context(), id, []going.Hit{given}, map[string]going.Body{given.Key(): {Passage: words}}, nil); err != nil {
+			t.Fatalf("record the comment as given to the run: %v", err)
+		}
+		deleteThreadComment(t, s.handler, comment.ID, "alice")
+		signIn := endable(s)
+		ending.when = func(context.Context, *pgx.Conn) bool { signIn.ended.Store(true); return false }
+
+		sink, served := open(t, s, func() {})
+		testwait.Receive(t, "the stream to end", served)
+		if !signIn.ended.Load() {
+			t.Fatal("the stream ended without writing its run's ending, so the row does not show what it sends after")
+		}
+		if sent := sink.text(); sent != "" {
+			t.Errorf("the stream sent %q to a caller whose sign-in had ended, want nothing", sent)
+		}
+	})
+
+	t.Run("a command run's, before its keepalive", func(t *testing.T) {
+		t.Parallel()
+		const write = goingRunCallerCheck / 2
+		waits := clocktest.New(time.Now())
+		s, id := commandRun(t, testServerOptions{goingStreamPollClock: waits})
+		say(t, s, id, "The ferry")
+		signIn := endable(s)
+		due := waits.Now().Add(goingRunStreamIdle)
+		sink, served := open(t, s, func() { waits.Advance(write) })
+		waits.AwaitArmedAt(t, "the keepalive, counted from the end of the frame's write,", due.Add(write))
+		waits.Set(due.Add(-write))
+		waits.AwaitArmedCountAt(t, "the last checks before the keepalive", due, 2)
+		waits.Set(due)
+		waits.AwaitArmed(t, "the keepalive and the checks after it", 3)
+		signIn.ended.Store(true)
+		waits.Set(due.Add(write))
+		testwait.Receive(t, "the stream to end", served)
+		if sent := sink.text(); strings.Contains(sent, "keepalive") || !strings.Contains(sent, "The ferry") {
+			t.Errorf("the stream sent %q, want the run's frame alone: its caller's sign-in had ended before the keepalive", sent)
+		}
+	})
 }

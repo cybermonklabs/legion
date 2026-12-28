@@ -382,7 +382,7 @@ func (s *server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 				slog.Warn("dispatch going: end a withdrawn run", "request", id, "error", err)
 				return
 			}
-			if after < ending.Sequence && writeGoingFrame(w, ending) == nil {
+			if after < ending.Sequence && s.callerStillResolves(r) == nil && writeGoingFrame(w, ending) == nil {
 				_ = stream.Flush()
 			}
 			return

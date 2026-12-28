@@ -118,7 +118,7 @@ Bytes that arrive together with a read error count: an upload is complete at its
 A broker-issued token is asked about without its proof, which the request has spent, for as long as a new request waits for the broker, and a pod's token whose session has moved to another Sandbox is refused as it is there (`callerResolvesAgain`).
 A change of a command that its person approved carries no credential, so its body asks nothing: its own transaction checks that person's grant (`serveGoingWrite`).
 No limit is set on how long a body may take: a slow upload under a live credential is stored.
-The event streams of a definition, a Rewrite, an answer and a command run ask after each read of their run and before they send what it brought, before each frame where one read brings several, and five times a second while the run says nothing (`callerStillResolves`).
+The event streams of a definition, a Rewrite, an answer and a command run ask just before each frame they send, and five times a second while they have none to send (`callerStillResolves`).
 A stream whose caller no longer resolves ends with no `end` event, and a client that opens it again is judged as any request is.
 The RUM forward and the completion of a GitHub account link judge their person once the body is in, and the link again just before it is recorded: a person signed out by then is linked to nothing, and GitHub is told to revoke the token it gave.
 

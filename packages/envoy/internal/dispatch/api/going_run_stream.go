@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -358,11 +360,12 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 	if err := stream.Flush(); err != nil {
 		return
 	}
-	idle := time.NewTimer(goingRunStreamIdle)
+	waits := cmp.Or[clock.Clock](s.deps.GoingStreamPollClock, clock.Real())
+	idle := waits.NewTimer(goingRunStreamIdle)
 	defer idle.Stop()
-	check := time.NewTicker(goingRunStreamCheck)
+	check := clock.NewTicker(waits, goingRunStreamCheck, false)
 	defer check.Stop()
-	callerCheck := time.NewTicker(goingRunCallerCheck)
+	callerCheck := clock.NewTicker(waits, goingRunCallerCheck, false)
 	defer callerCheck.Stop()
 	pass := func() bool {
 		woken, done := s.goingRunEvents.wait(id)
@@ -396,15 +399,21 @@ func (s *server) streamGoingRunEvents(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-woken:
 				return true
-			case <-check.C:
+			case <-check.C():
+				check.Took()
+				check.Next()
 				return true
-			case <-callerCheck.C:
+			case <-callerCheck.C():
 				if s.callerStillResolves(r) != nil {
 					return false
 				}
-			case <-idle.C:
-				_, _ = fmt.Fprint(w, "event: keepalive\ndata: {}\n\n")
-				_ = stream.Flush()
+				callerCheck.Took()
+				callerCheck.Next()
+			case <-idle.C():
+				if s.callerStillResolves(r) == nil {
+					_, _ = fmt.Fprint(w, "event: keepalive\ndata: {}\n\n")
+					_ = stream.Flush()
+				}
 				return false
 			case <-r.Context().Done():
 				return false

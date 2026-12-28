@@ -99,7 +99,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A credential that has ended stops what it opened within ten seconds: a socket, an event stream, and a write whose body is still arriving.
   A request's caller is resolved before its body is read, and no limit is set on how long a client takes to send one, so an answer given once would let a revoked credential write for as long as its holder kept a body open.
-  Every write of the route table asks again in the body its handler reads (`internal/dispatch/api/body_drain.go`); a new event stream, and a route outside the table that reads a body, has to ask for itself (`callerStillResolves`, `routes/rum.go`).
+  Every write of the route table asks again in the body its handler reads (`internal/dispatch/api/body_drain.go`), but for a command bar change that its person approved, which carries no credential and whose transaction checks that person's grant.
+  The question comes last, after every wait and just before what it guards, since the credential can end during any wait.
+  A new event stream, and a route outside the table that reads a body, has to ask for itself (`callerStillResolves`, `routes/rum.go`).
   What was admitted whole and in time runs on: a download, a listing from one snapshot, a run already started.
 
 - A Legion launch has one initial report receipt.

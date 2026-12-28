@@ -289,9 +289,14 @@ func TestALegionSettingsDeleteWhoseBodyEndsAfterItsSignInDeletesNothing(t *testi
 // a pod its session has left; a broker that does not answer is an outage and no revocation; and a
 // live token's write is written although the broker takes twice a socket check's bound to answer.
 //
+// The question is asked once more after the read of the session's move, which can outlast the
+// broker's answer. That row's last byte comes with the body's end, as a body of a stated length
+// gives it: a read of the end alone would ask again.
+//
 // Controls: the sockets' check in the question's place answers the slow broker's write 500,
 // VerifyHeld there answers it 401, its proof used already, and a question that drops whom the
-// broker names writes the moved session's comment.
+// broker names writes the moved session's comment. One that asks no more after the read of the move
+// writes the comment whose token was revoked during it.
 func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 	t.Parallel()
 	const token = "a-token-writing-late"
@@ -301,6 +306,7 @@ func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 			name   string
 			upload bool
 			late   func(t *testing.T, rig *brokerTokenRig, transport *lateBroker)
+			moving func(rig *brokerTokenRig, fake *clocktest.Fake)
 			status int
 			code   string
 		}{
@@ -315,6 +321,10 @@ func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 					insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at, consumed_at, generation)
 					values ($1, $2, 'box', $3, now(), now(), now())`, brokerTestSession, brokerTestPerson, movedTo)
 			}, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_A_SESSION"},
+			{name: "a comment whose token is revoked during the read of its session's move", moving: func(rig *brokerTokenRig, fake *clocktest.Fake) {
+				rig.broker.Says(token, ciphertoken.Introspection{Active: false})
+				fake.Advance(revokedWithin)
+			}, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
 			{name: "a comment while the broker is down", late: func(_ *testing.T, _ *brokerTokenRig, transport *lateBroker) { transport.down = true }, status: http.StatusServiceUnavailable, code: "BROKER_UNAVAILABLE"},
 			{name: "an upload while the broker is slow", upload: true, late: func(_ *testing.T, _ *brokerTokenRig, transport *lateBroker) {
 				transport.takes = 2 * defaultCredentialCheck
@@ -324,7 +334,9 @@ func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 				t.Parallel()
 				fake := clocktest.New(time.Now())
 				transport := &lateBroker{clock: fake}
-				rig := newBrokerTokenRigOn(t, testServerOptions{clock: fake}, func(options *ciphertoken.Options) {
+				moves := newHeldStatement(t, sessionMoveRead)
+				moves.when = func(context.Context, *pgx.Conn) bool { return false }
+				rig := newBrokerTokenRigOn(t, testServerOptions{clock: fake, tracer: moves}, func(options *ciphertoken.Options) {
 					options.Now, options.HTTP = fake.Now, &http.Client{Transport: transport}
 				})
 				caller := newBrokerCaller(t)
@@ -344,10 +356,19 @@ func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 				}
 				before := countRows(t, rig.database, written)
 
-				late := rig.serve(endLate(t, write(), tail, func() {
-					row.late(t, rig, transport)
+				request := endLate(t, write(), tail, func() {
+					if row.late != nil {
+						row.late(t, rig, transport)
+					}
+					if row.moving != nil {
+						moves.when = func(context.Context, *pgx.Conn) bool { row.moving(rig, fake); return false }
+					}
 					fake.Advance(revokedWithin)
-				}))
+				})
+				if row.moving != nil {
+					request.Body.(*lateBody).fails = io.EOF
+				}
+				late := rig.serve(request)
 				rows := countRows(t, rig.database, written) - before
 				if row.status == http.StatusCreated {
 					if late.Code != http.StatusCreated || rows != 1 {
@@ -363,6 +384,8 @@ func TestABrokerTokensWriteWhoseBodyEndsLateAsksTheBrokerAgain(t *testing.T) {
 		}
 	}
 }
+
+const sessionMoveRead = "select sandbox_uid::text, person, generation, generation_submicro from session_moves"
 
 type partedBody struct {
 	rest   []byte
@@ -392,7 +415,7 @@ func TestAWritesCallerIsJudgedAgainOnceASecond(t *testing.T) {
 	t.Parallel()
 	const token, parts = "a-pods-token", 35
 	fake := clocktest.New(time.Now())
-	moves := newHeldStatement(t, "select sandbox_uid::text, person, generation, generation_submicro from session_moves")
+	moves := newHeldStatement(t, sessionMoveRead)
 	var read atomic.Int64
 	moves.when = func(context.Context, *pgx.Conn) bool { read.Add(1); return false }
 	rig := newBrokerTokenRigOn(t, testServerOptions{clock: fake, tracer: moves}, func(options *ciphertoken.Options) { options.Now = fake.Now })

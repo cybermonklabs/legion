@@ -103,7 +103,13 @@ func (s *server) callerResolvesAgain(r *http.Request) error {
 	if err != nil {
 		return s.verifyRefusal(err)
 	}
-	return s.refuseMovedSession(r.Context(), caller)
+	if err := s.refuseMovedSession(r.Context(), caller); err != nil {
+		return err
+	}
+	if _, _, err := s.deps.BrokerTokens.LiveKeptUntil(r.Context(), r); err != nil {
+		return s.verifyRefusal(err)
+	}
+	return nil
 }
 
 func withoutResolvedCaller(r *http.Request) *http.Request {

@@ -323,7 +323,8 @@ type Deps struct {
 	// the write refused where the caller no longer resolves. The check
 	// reads the identity cache (IdentityCache) and a broker token's kept answer
 	// (ciphertoken.Verifier.LiveKeptUntil), so a check inside an entry's life costs no statement
-	// and no introspection. How soon a revoked credential's sockets close at
+	// and no introspection, but for the read of its session's move (session_moves) that a late
+	// body on a person's pod's token makes each time (callerResolvesAgain). How soon a revoked credential's sockets close at
 	// defaultCredentialCheck is said there for a broker token, and at defaultSocketCheckBound for a
 	// sign-in and a personal token.
 	CredentialCheck time.Duration
@@ -381,7 +382,8 @@ type Deps struct {
 	LiveSocketPingClock clock.Clock
 	// GoingStreamPollClock is what an open going stream's poll runs on: the wait of goingStreamPoll
 	// between two reads of the record for the frames its run stored since the last
-	// (streamGoingAnswer). Nil is clock.Real(), as a deployment leaves it; only a test sets
+	// (streamGoingAnswer), and what a command run's stream measures its checks and its keepalive
+	// on (streamGoingRunEvents). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each poll a stream has armed. It is not Clock, so a
 	// test that holds the server's clock, as the going routes' rig does, still has its streams
 	// poll on the wall clock.

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -113,12 +114,49 @@ func TestServeSendsNoDraftOnceTheRunIsDone(t *testing.T) {
 	}
 }
 
-// A run that never ends ends its stream at the stream's bound, with one end frame.
+// A run that never ends ends its stream at the stream's bound, with one end frame after the drafts,
+// also where its draft changes at every read.
 func TestServeEndsAtItsBound(t *testing.T) {
 	t.Parallel()
 	got, _ := served(t, time.Second, read{draft: `{"body":"Ship"}`})
 	if want := []string{`draft {"body":"Ship"}`, `end {}`}; !slices.Equal(got, want) {
 		t.Errorf("the frames = %q, want %q", got, want)
+	}
+	got, _ = served(t, 400*time.Millisecond, read{draft: `{"body":"Ship"}`}, read{draft: `{"body":"Ship it"}`}, read{draft: `{"body":"Hold"}`}, read{draft: `{"body":"Hold it"}`})
+	if want := []string{`draft {"body":"Ship"}`, `draft {"body":"Ship it"}`, `end {}`}; !slices.Equal(got, want) {
+		t.Errorf("a draft that changes at every read: the frames = %q, want %q", got, want)
+	}
+}
+
+type slowReader struct {
+	*httptest.ResponseRecorder
+	took func()
+}
+
+func (r slowReader) Write(p []byte) (int, error) {
+	defer r.took()
+	return r.ResponseRecorder.Write(p)
+}
+
+// A client that takes a draft past the stream's bound gets no end that no read permitted: the read
+// after the draft judges it again, and one that fails ends the stream with no end frame.
+//
+// Control: a stream that sends the end of the bound with the draft of the same read sends it here.
+func TestServeSendsNoEndThatNoReadPermitted(t *testing.T) {
+	t.Parallel()
+	fake := clocktest.New(time.Date(2026, 12, 17, 9, 0, 0, 0, time.UTC))
+	fake.MoveAtEachArm(t)
+	client := slowReader{httptest.NewRecorder(), func() { fake.Advance(time.Minute) }}
+	reads := 0
+	draftstream.Serve(client, httptest.NewRequest(http.MethodGet, "/", nil), draftstream.Options{Poll: 200 * time.Millisecond, Bound: time.Minute, Clock: fake},
+		func(context.Context) (json.RawMessage, bool, error) {
+			if reads++; reads > 1 {
+				return nil, false, errors.New("the reader's sign-in has ended")
+			}
+			return json.RawMessage(`{"body":"Ship"}`), false, nil
+		})
+	if got, want := client.Body.String(), "event: draft\ndata: {\"body\":\"Ship\"}\n\n"; got != want {
+		t.Errorf("the stream sent %q, want the draft alone, %q", got, want)
 	}
 }
 
