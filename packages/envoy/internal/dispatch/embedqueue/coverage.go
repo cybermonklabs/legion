@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -31,14 +33,8 @@ func contentHash(expr string) string {
 	return "encode(sha256(convert_to(" + expr + ", 'UTF8')), 'hex')"
 }
 
-var issueRows = `select s.id, s.text, ` + contentHash("s.text") + ` as hash, s.written_at
-	from (select i.key as id, ` + issueText + ` as text, i.created_at as written_at from issues i) s`
-
-var issueItems = issueRows + " where not " + nothingToEmbed("s.text")
-
 var windowCoverageKinds = []string{"document_block", "comment_block", "message_block", "ask_part"}
 
-// WindowCoverageKinds is the set of window kinds the coverage pass counts separately.
 func WindowCoverageKinds() []string { return slices.Clone(windowCoverageKinds) }
 
 var (
@@ -64,29 +60,6 @@ const issueSource = `coalesce(spec.id::text, '-') || ':' || coalesce(spec.xmin::
 
 var issueTextHash = contentHash(issueText)
 
-var insertMissingIssues = `
-	insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
-	select $1::text, item.id, item.text, item.hash, embeddings_owner_project_key($1::text, item.id)
-	from (` + issueItems + `) item
-	where not exists (select 1 from embeddings e where e.kind = $1::text and e.id = item.id)
-	limit $2
-	on conflict (kind, id) do nothing`
-
-var repairStaleIssues = `
-	with stale as (
-		select e.kind, e.id, e.content_hash as seen, item.text, item.hash
-		from (` + issueRows + `) item
-		join embeddings e on e.kind = $1::text and e.id = item.id
-		where e.content_hash <> item.hash
-		limit $2
-	)
-	update embeddings e
-	set text_snapshot = stale.text, content_hash = stale.hash, attempt_count = 0,
-	    confirmed_failures = 0, dead = false, dead_model = null, next_attempt_at = now(),
-	    pending_since = now()
-	from stale
-	where e.kind = stale.kind and e.id = stale.id and e.content_hash = stale.seen`
-
 var recordIssueSources = `
 	insert into embedding_issue_sources (key, source)
 	select i.key, ` + issueSource + `
@@ -97,94 +70,28 @@ var recordIssueSources = `
 	on conflict (key) do update set source = excluded.source
 	where embedding_issue_sources.source is distinct from excluded.source`
 
-const dropForeignVectors = `
-	with picked as (
-		select kind, id from embeddings
-		where kind = $1 and embedding is not null and model is distinct from $2
-		limit $3
-		for update skip locked
-	)
-	update embeddings e
-	set embedding = null, model = null, embedded_hash = null, embedded_at = null,
-	    attempt_count = case when e.embedded_hash = e.content_hash then 0 else e.attempt_count end,
-	    confirmed_failures = case when e.embedded_hash = e.content_hash then 0 else e.confirmed_failures end,
-	    next_attempt_at = case when e.embedded_hash = e.content_hash then now() else e.next_attempt_at end,
-	    pending_since = case when e.embedded_hash = e.content_hash then now() else e.pending_since end
-	from picked
-	where e.kind = picked.kind and e.id = picked.id`
-
-const readmitForeignDead = `
-	with picked as (
-		select kind, id from embeddings
-		where kind = $1 and dead and dead_model is distinct from $2
-		limit $3
-		for update skip locked
-	)
-	update embeddings e
-	set dead = false, confirmed_failures = 0, attempt_count = 0, next_attempt_at = now(),
-	    pending_since = now(), dead_model = null
-	from picked
-	where e.kind = picked.kind and e.id = picked.id`
-
-var settleDeadNothingToEmbed = `
-	with picked as (
-		select kind, id from embeddings
-		where kind = $1 and dead and ` + nothingToEmbed("text_snapshot") + `
-		limit $3
-		for update skip locked
-	)
-	update embeddings e
-	set ` + settledNothingToEmbed("$2") + `
-	from picked
-	where e.kind = picked.kind and e.id = picked.id`
-
 var foreignRows = func() string {
-	probe := func(rows, test, order string) string {
-		return `(select true from embeddings where ` + coverageKindsIn + ` and ` + rows + ` and ` + test + ` order by ` + order + ` limit 1)`
+	probe := func(table, rows, test, order string) string {
+		return `(select true from ` + table + ` where ` + coverageKindsIn + ` and ` + rows + ` and ` + test + ` order by ` + order + ` limit 1)`
 	}
 	return `
 	select coalesce(
-	       ` + probe("embedding is not null", "model < $1", "model") + `,
-	       ` + probe("embedding is not null", "model > $1", "model desc") + `,
-	       ` + probe("embedding is not null", "model is null", "model") + `,
-	       ` + probe("dead", "dead_model < $1", "dead_model") + `,
-	       ` + probe("dead", "dead_model > $1", "dead_model desc") + `,
-	       ` + probe("dead", "dead_model is null", "dead_model") + `,
+	       ` + probe("embeddings", "embedding is not null", "model < $1", "model") + `,
+	       ` + probe("embeddings", "embedding is not null", "model > $1", "model desc") + `,
+	       ` + probe("embeddings", "embedding is not null", "model is null", "model") + `,
+	       ` + probe("embedding_queue", "dead", "dead_model < $1", "dead_model") + `,
+	       ` + probe("embedding_queue", "dead", "dead_model > $1", "dead_model desc") + `,
+	       ` + probe("embedding_queue", "dead", "dead_model is null", "dead_model") + `,
 	       false)`
 }()
 
 const foreignRowsLeft = `
-	select count(*) filter (where embedding is not null and model is distinct from $2),
-	       count(*) filter (where dead and dead_model is distinct from $2)
-	from embeddings where kind = any($1)`
+	select (select count(*) from embeddings where kind = any($1) and embedding is not null and model is distinct from $2),
+	       (select count(*) from embedding_queue where kind = any($1) and dead and dead_model is distinct from $2)`
 
 var coverageKinds = append([]string{issueKind}, windowCoverageKinds...)
 
 var coverageKindsIn = "kind in ('" + strings.Join(coverageKinds, "', '") + "')"
-
-type coverStep struct {
-	changed *int64
-	sql     string
-	args    []any
-}
-
-func (step coverStep) run(ctx context.Context, deps Deps, kind string) error {
-	for {
-		tag, err := deps.Store.Pool.Exec(ctx, step.sql, step.args...)
-		if err != nil {
-			return fmt.Errorf("coverage pass: %s: %w", kind, err)
-		}
-		if tag.RowsAffected() == 0 {
-			return nil
-		}
-		*step.changed += tag.RowsAffected()
-		deps.signalEnqueued()
-	}
-}
-
-func recordSources(ctx context.Context, database *store.Store, recorded *int64) error {
-	return coverStep{recorded, recordIssueSources, []any{coverageStatementRows}}.run(ctx, Deps{Store: database}, issueKind)
-}
 
 func foreignRowsExist(ctx context.Context, deps Deps, identity string) (bool, error) {
 	var foreign bool
@@ -223,6 +130,7 @@ func decideIdentitySteps(ctx context.Context, deps Deps, identity string) (run, 
 
 type identityRun struct {
 	skipped             bool
+	held                bool
 	active              string
 	mine                bool
 	dropped, readmitted int64
@@ -250,83 +158,56 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 	if !run {
 		return result, nil
 	}
-	for _, kind := range coverageKinds {
-		for _, step := range []coverStep{
-			{&result.dropped, dropForeignVectors, []any{kind, identity, coverageStatementRows}},
-			{&result.readmitted, readmitForeignDead, []any{kind, identity, coverageStatementRows}},
-		} {
-			if err := step.run(ctx, deps, kind); err != nil {
-				return identityRun{}, err
-			}
-		}
+	if result.dropped, err = coverForeignVectors(ctx, deps); err != nil {
+		return identityRun{}, err
+	}
+	if result.readmitted, err = coverForeignDead(ctx, deps); err != nil {
+		return identityRun{}, err
 	}
 	return result, nil
 }
 
-// Cover is the coverage pass: for every covered kind (coverageKinds) it settles each dead row
-// whose text has nothing to embed and, for the kind it builds (issueKind), adds a row for
-// each item that has none, repairs each row whose text is stale and records, for each issue whose
-// row holds its current text, the inputs that text was built from (recordIssueSources), so the
-// refresh of the issue's state row (search_coverage_issue_refresh) need not build that text again;
-// then, when the configured embedder's identity is the active one (embedderActive) and that
-// embedder has answered (decideIdentitySteps), it drops each vector another identity made and
-// re-admits each other row dead under another identity; and it logs one line with what it
-// changed, whether it skipped those two steps, which identity is active, and the coverage that
-// leaves (Coverage). A report that fails while ctx is live is logged at WARN with what the pass
-// changed, and fails nothing: the steps before it are done, and a pass that failed on its report
-// alone would be run again whole every identityRecheckInterval for as long as the report failed
-// (runCoverage).
-// Every step is a statement of at most coverageStatementRows rows in its own short transaction,
-// repeated until one changes nothing, and each is idempotent and safe beside a live write and
-// beside another process's pass, so it takes no lease: every envoy-dispatch process runs it, as
-// both do at boot during a rolling deploy, and a lease would let an old-configuration process's
-// pass stand in for the new one's. Two processes configured with different embedders, as during
-// a release that changes the embedder, do not drop each other's vectors in turn: only the process
-// whose identity is active runs the two identity steps, over any kind, and the other sends no
-// canary and drops nothing (activeIdentity says which identity is active, and when that changes).
-//
-// A kind the indexers own (windowCoverageKinds) takes the settling and the identity steps
-// alone. The pass has no way to window an owner, so a row it added would name a window nothing
-// wrote, and every whole-text row the block-index tick retires would come back at the next
-// boot, be embedded again, and be retired again, for ever.
 func Cover(ctx context.Context, deps Deps) error {
 	_, err := coverPass(ctx, deps)
 	return err
 }
 
 func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
+	ready, err := deps.batchReady(ctx)
+	if err != nil || !ready {
+		return identityRun{}, err
+	}
 	identity := deps.Embedder.Identity()
-	var added, repaired, recorded, settled int64
-	for _, kind := range coverageKinds {
-		step := coverStep{&settled, settleDeadNothingToEmbed, []any{kind, identity, coverageStatementRows}}
-		if err := step.run(ctx, deps, kind); err != nil {
-			return identityRun{}, err
-		}
+	settled, blankHeld, err := coverDeadBlank(ctx, deps)
+	if err != nil {
+		return identityRun{}, err
 	}
-	for _, step := range []coverStep{
-		{&added, insertMissingIssues, []any{issueKind, coverageStatementRows}},
-		{&repaired, repairStaleIssues, []any{issueKind, coverageStatementRows}},
-	} {
-		if err := step.run(ctx, deps, issueKind); err != nil {
-			return identityRun{}, err
-		}
+	repaired, issuesHeld, err := coverIssues(ctx, deps)
+	if err != nil {
+		return identityRun{}, err
 	}
-	if err := recordSources(ctx, deps.Store, &recorded); err != nil {
+	recorded, err := recordKeptSources(ctx, deps)
+	if err != nil {
 		return identityRun{}, err
 	}
 	steps, err := runIdentitySteps(ctx, deps, identity)
 	if err != nil {
 		return identityRun{}, err
 	}
+	steps.held = blankHeld || issuesHeld
 	changed := []any{
-		"identity", identity, "activeIdentity", steps.active, "added", added, "repaired", repaired,
+		"identity", identity, "activeIdentity", steps.active, "repaired", repaired,
 		"issueSourcesRecorded", recorded, "foreignVectorsDropped", steps.dropped, "deadNothingToEmbedSettled", settled,
-		"foreignDeadReadmitted", steps.readmitted, "identityStepsSkipped", steps.skipped,
+		"foreignDeadReadmitted", steps.readmitted, "identityStepsSkipped", steps.skipped, "heldOwnersSkipped", steps.held,
 	}
 	report, err := Coverage(ctx, deps.Store, identity)
 	if err != nil {
 		if ctx.Err() != nil {
 			return identityRun{}, fmt.Errorf("coverage pass: %w", err)
+		}
+		if errors.Is(err, ErrCoverageNotFilled) {
+			slog.Info("dispatch embedqueue: coverage pass; the search coverage counts are not filled yet, so it reports no coverage", changed...)
+			return steps, nil
 		}
 		slog.Warn("dispatch embedqueue: coverage pass report failed", append([]any{"error", err}, changed...)...)
 		return steps, nil
@@ -342,13 +223,17 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 }
 
 func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
+	ready, err := deps.batchReady(ctx)
+	if err != nil || !ready {
+		return identityRun{}, err
+	}
 	identity := deps.Embedder.Identity()
 	steps, err := runIdentitySteps(ctx, deps, identity)
 	if err != nil {
 		return steps, err
 	}
-	var recorded int64
-	if err := recordSources(ctx, deps.Store, &recorded); err != nil {
+	recorded, err := recordKeptSources(ctx, deps)
+	if err != nil {
 		return steps, err
 	}
 	if steps.dropped > 0 || steps.readmitted > 0 || recorded > 0 {
@@ -371,7 +256,9 @@ func runCoverage(ctx context.Context, deps Deps) {
 		case err != nil:
 			slog.Error("dispatch embedqueue: coverage pass failed; it runs again later", "error", err, "retryIn", identityRecheckInterval)
 		default:
-			pass = recheckCoverage
+			if !steps.held {
+				pass = recheckCoverage
+			}
 			if steps.skipped && steps.mine {
 				answered = deps.proven.answered()
 			}
@@ -421,40 +308,60 @@ var notIndexedPositions = func() map[string]int {
 
 const coverageDeltaBound = 100000
 
-// CoverageDeltaBound returns the most unfolded delta rows the search coverage report reads.
 func CoverageDeltaBound() int { return coverageDeltaBound }
 
-// ErrCoverageFoldBehind is what Coverage answers when it read more than coverageDeltaBound delta
-// rows: the counts are the base rows plus every delta row not yet folded into them, and the report
-// refuses rather than read more. The route answers it 503 SEARCH_COVERAGE_FOLD_BEHIND with its
-// text, which writes the bound with thousands separators ("100,000").
+var ErrCoverageNotFilled = errors.New("the search coverage counts are not filled yet")
+
 var ErrCoverageFoldBehind = fmt.Errorf(
 	"more than %s rows of writes are not folded into the search coverage counts yet", pgmigrate.Thousands(coverageDeltaBound))
 
-var coverageReadStatement = func() string {
+var coverageReadStatement = makeCoverageRead(false)
+var upkeepCoverageReadStatement = makeCoverageRead(true)
+
+func makeCoverageRead(useUpkeep bool) string {
 	const current = "matched and $1::text <> '' and model = $1::text"
 	otherModels := func(kind, probe string) string {
 		return `(select min((` + probe + `)) from classes c
-			  where c.kind = '` + kind + `' and c.matched and not c.dead and c.items > 0 and ($1::text = '' or c.model <> $1::text))`
+			where c.kind = '` + kind + `' and c.matched and not c.dead and c.items > 0 and ($1::text = '' or c.model <> $1::text))`
 	}
-	oldest := map[string]string{
-		issueKind: `least(
+	oldest := make(map[string]string, len(coverageKinds))
+	if useUpkeep {
+		const issueWait = `select waited_since from search_upkeep_issues
+			where has_text and not dead and key not in (select key from marked_issues) and `
+		oldest[issueKind] = `least(
+			(` + issueWait + `not matched order by waited_since limit 1),
+			` + otherModels(issueKind, issueWait+`matched and model = c.model order by waited_since limit 1`) + `,
+			(select min(waited_since) from current_issues where has_text and not dead and not (` + current + `)))`
+		for _, kind := range windowCoverageKinds {
+			age := `select written_at from search_upkeep_window_ages where kind = '` + kind + `' and model `
+			oldest[kind] = `least(
+				(select pending_since from embedding_queue where kind = '` + kind + `' and not dead
+				 and ` + somethingToEmbed("text_snapshot") + ` order by pending_since limit 1),
+				(` + age + `is null order by written_at limit 1),
+				` + otherModels(kind, age+`= c.model order by written_at limit 1`) + `)`
+		}
+	} else {
+		oldest[issueKind] = `least(
 			(select waited_since from search_coverage_issues where not dead and has_text and not matched order by waited_since limit 1),
-			` + otherModels(issueKind, `select waited_since from search_coverage_issues where not dead and model = c.model and has_text and matched order by waited_since limit 1`) + `)`,
-	}
-	for _, kind := range windowCoverageKinds {
-		window := "select pending_since from embeddings where kind = '" + kind + "' and not dead and "
-		oldest[kind] = `least(
-			(` + window + `(` + windowUnembedded + `) order by pending_since limit 1),
-			(` + window + `model is null and (` + windowEmbedded + `) order by pending_since limit 1),
-			` + otherModels(kind, window+`model = c.model and (`+windowEmbedded+`) order by pending_since limit 1`) + `)`
+			` + otherModels(issueKind, `select waited_since from search_coverage_issues where not dead and model = c.model and has_text and matched order by waited_since limit 1`) + `)`
+		for _, kind := range windowCoverageKinds {
+			window := "select pending_since from embeddings where kind = '" + kind + "' and not dead and "
+			oldest[kind] = `least(
+				(` + window + `(` + windowUnembedded + `) order by pending_since limit 1),
+				(` + window + `model is null and (` + windowEmbedded + `) order by pending_since limit 1),
+				` + otherModels(kind, window+`model = c.model and (`+windowEmbedded+`) order by pending_since limit 1`) + `)`
+		}
 	}
 	arms := make([]string, 0, len(coverageKinds)+len(notIndexedKinds))
 	for _, kind := range coverageKinds {
+		waited := `floor(extract(epoch from now() - ` + oldest[kind] + `))::bigint`
+		if useUpkeep {
+			waited = `case when coalesce(sum(items) filter (where not dead and not (` + current + `)), 0) > 0 then ` + waited + ` end`
+		}
 		arms = append(arms, `select '`+kind+`'::text as kind, true as indexed, coalesce(sum(items), 0)::bigint as items,
 			       coalesce(sum(items) filter (where `+current+`), 0)::bigint as current,
 			       coalesce(sum(items) filter (where dead and not (`+current+`)), 0)::bigint as failed,
-			       floor(extract(epoch from now() - `+oldest[kind]+`))::bigint as oldest
+			       `+waited+` as oldest
 			from classes where kind = '`+kind+`'`)
 	}
 	for _, kind := range notIndexedKinds {
@@ -464,33 +371,100 @@ var coverageReadStatement = func() string {
 		}
 		arms = append(arms, "select '"+kind.kind+"'::text, false, ("+items+")::bigint, 0::bigint, 0::bigint, null::bigint"+from)
 	}
-	return `
-		with deltas as (
+	queries := `
+		deltas as (
 			select kind, model, matched, dead, items from search_coverage_deltas limit ` + strconv.Itoa(coverageDeltaBound+1) + `
 		),
-		classes as (
+		base_and_deltas as (
+			select kind, model, matched, dead, items from search_coverage_counts
+			union all select kind, model, matched, dead, items from deltas
+		)`
+	status := `(select count(*) from deltas)`
+	if useUpkeep {
+		queries = upkeepBoundedMarks + `,
+		` + markedIssues + `,
+		` + currentMarkedIssues + `,
+		` + markClasses + `,
+		base_and_deltas as (
+			select kind, model, matched, dead, items from search_upkeep_counts
+			union all select kind, model, matched, dead, items from mark_classes
+		)`
+		status = `(select n from mark_count)`
+	}
+	return `with ` + queries + `,
+		classes as materialized (
 			select kind, model, matched, dead, sum(items)::bigint as items
-			from (select kind, model, matched, dead, items from search_coverage_counts
-			      union all
-			      select kind, model, matched, dead, items from deltas) kept
-			group by kind, model, matched, dead
+			from base_and_deltas group by kind, model, matched, dead
 		)
-		select (select count(*) from deltas), counted.*
+		select ` + status + `, counted.*
 		from (` + strings.Join(arms, "\n\t\tunion all ") + `) counted`
-}()
+}
+
+var upkeepBoundedMarks = `
+	mark_sample as materialized (
+		select id, source, kind, key, items, title, version_id, written_at
+		from search_upkeep_marks where source = any($2::text[])
+		limit ` + strconv.Itoa(coverageDeltaBound+1) + `
+	), mark_count as materialized (select count(*) as n from mark_sample),
+	marks as materialized (
+		select * from mark_sample where (select n from mark_count) <= ` + strconv.Itoa(coverageDeltaBound) + `
+	)`
+
+const markedIssues = `marked_issues as materialized (
+	select distinct key from marks where source in ('issue_text', 'issue_item') and key is not null
+)`
+
+var currentMarkedIssues = `
+	mark_texts as (
+		select m.key, m.id, m.written_at,
+			` + contentHash(`case when m.title is not null then issue_embedding_text(m.title,
+				case when t.mark_id is not null then t.markdown else v.markdown_text end) end`) + ` as hash
+		from marks m
+		left join lateral (select ` + versions.TextOf("") + ` as markdown_text from artifact_versions where id = m.version_id offset 0) v on true
+		left join lateral (select mark_id, markdown from search_upkeep_mark_texts where mark_id = m.id offset 0) t on true
+		where m.source = 'issue_text'
+	), text_changes as (
+		select key, id, written_at, hash, lag(hash) over by_issue as previous,
+			row_number() over by_issue = 1 as is_first
+		from mark_texts window by_issue as (partition by key order by id)
+	), newest_change as (
+		select distinct on (key) key, written_at from text_changes m
+		where hash is distinct from case when is_first then coalesce(
+			(select content_hash from embedding_queue where kind = 'issue' and id = m.key),
+			(select embedded_hash from embeddings where kind = 'issue' and id = m.key)
+		) else previous end order by key, id desc
+	), current_issues as materialized (
+		select c.key, c.has_text, c.matched, c.model, c.dead,
+			case when n.written_at is null then c.waited_since
+				else greatest((select created_at from issues where key = c.key), n.written_at)
+			end as waited_since
+		from search_upkeep_issue_classes(array(select key from marked_issues)) c
+		left join newest_change n using (key)
+	)`
+
+const numericMarkClasses = `
+	select kind, '' as model, false as matched, false as dead, items
+	from marks where source = 'count'
+	union all
+	select kind, key::jsonb->>0, (key::jsonb->>1)::boolean, (key::jsonb->>2)::boolean, items
+	from marks where source = 'window'`
+
+const markClasses = `mark_classes as (` + numericMarkClasses + `
+	union all
+	select 'issue', model, matched, dead, 1 from current_issues where has_text
+	union all
+	select 'issue', s.model, s.matched, s.dead, -1
+	from marked_issues k cross join lateral (
+		select model, matched, dead from search_upkeep_issues where key = k.key and has_text offset 0
+	) s
+)`
 
 var coverageStatementTimeout = 10 * time.Second
 
 const coverageRollbackTimeout = 2 * time.Second
 
-// ErrCoverageTimedOut is what Coverage answers, wrapped around Postgres's own error, when Postgres
-// ended the coverage statement at its bound (coverageStatementTimeout) while the caller still
-// waited for it: the statement did not finish, so the counts are unknown, and a later call may
-// answer.
 var ErrCoverageTimedOut = errors.New("the coverage statement ran past its statement_timeout")
 
-// CoverageStatementTimeout is the bound Coverage holds its statement to, as Go writes a duration
-// ("10s"), for the message the route answers ErrCoverageTimedOut with.
 func CoverageStatementTimeout() string {
 	return coverageStatementTimeout.String()
 }
@@ -511,33 +485,13 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// Coverage reports how much of what meaning search covers (coverageKinds) has a current vector
-// from identity, the configured embedder's (empty when none is configured), and how many items
-// each kind it covers nothing of (notIndexedKinds) holds. Its definitions are
-// search.SearchCoverageCounts'; Total sums the covered kinds, and its oldest lacking age is
-// theirs. An uncovered kind is in no total: it has no vector to be behind on.
-//
-// It reads the counts the writes keep (coverageRead), in one statement, and never counts an item's
-// rows: it answers ErrCoverageFoldBehind when more than coverageDeltaBound delta rows wait for the
-// fold, and otherwise the counts.
-//
-// It reads in a read-only transaction whose statement runs under coverageStatementTimeout, and a
-// statement Postgres ends at that bound while ctx is live answers ErrCoverageTimedOut
-// (coverageFailed). The bound is the server's own so that it ends the statement while its caller
-// still waits: the search coverage probe waits 30 s, and a statement ended at 10 s answers it 503
-// SEARCH_COVERAGE_TIMEOUT, which says why, where a statement still running when the probe gave up
-// would leave it a cut connection and the route a 500. It also holds where the caller's own
-// cancel cannot arrive: pgx v5.13 answers a context that ends mid-statement by sending Postgres a
-// CancelRequest before it closes the connection (pgconn's asyncClose), but a CancelRequest needs
-// a connection of its own, which a saturated server may refuse (the reason api/search.go's
-// searchStatementBound bounds search's statements, as searchMeaningScan's comment tells). The
-// boot pass reads the report through here too (coverPass), so it is bounded the same way.
-// planCoverage then sets, under the bound, the settings the statement runs under, and the
-// statement runs. The rollback runs on a context the caller's cancellation does not end, so a
-// caller that leaves once the rows are read still hands its connection back to the pool rather
-// than pgx destroying it over a rollback it refused to send.
+func planUpkeepCoverage(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `set local enable_bitmapscan = off`)
+	return err
+}
+
 func Coverage(ctx context.Context, database *store.Store, identity string) (search.SearchCoverage, error) {
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return search.SearchCoverage{}, fmt.Errorf("search coverage: %w", err)
 	}
@@ -549,13 +503,30 @@ func Coverage(ctx context.Context, database *store.Store, identity string) (sear
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
 		return search.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
 	}
+	gate, err := upkeep.ReadGateInTx(ctx, tx)
+	if err != nil {
+		return search.SearchCoverage{}, coverageFailed(ctx, err)
+	}
+	if !gate.On && !gate.KeptTriggers {
+		return search.SearchCoverage{}, ErrCoverageNotFilled
+	}
 	if err := planCoverage(ctx, tx); err != nil {
 		return search.SearchCoverage{}, err
+	}
+	if gate.On {
+		if err := planUpkeepCoverage(ctx, tx); err != nil {
+			return search.SearchCoverage{}, coverageFailed(ctx, err)
+		}
+		return queryCoverage(ctx, tx, upkeepCoverageReadStatement, identity, upkeep.OwnSources)
 	}
 	return coverageRead(ctx, tx, identity)
 }
 
 func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (search.SearchCoverage, error) {
+	return queryCoverage(ctx, tx, coverageReadStatement, identity)
+}
+
+func queryCoverage(ctx context.Context, tx pgx.Tx, statement, identity string, extra ...any) (search.SearchCoverage, error) {
 	var report search.SearchCoverage
 	if identity != "" {
 		place, name := embed.IdentityPlace(identity)
@@ -572,7 +543,10 @@ func coverageRead(ctx context.Context, tx pgx.Tx, identity string) (search.Searc
 	for position, kind := range notIndexedKinds {
 		report.NotIndexed[position].Kind = kind.kind
 	}
-	rows, err := tx.Query(ctx, coverageReadStatement, identity)
+	args := make([]any, 1+len(extra))
+	args[0] = identity
+	copy(args[1:], extra)
+	rows, err := tx.Query(ctx, statement, args...)
 	if err != nil {
 		return search.SearchCoverage{}, coverageFailed(ctx, err)
 	}

@@ -75,9 +75,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
-// Analyzer reports, in each root pass whose closure holds package api, every bare write a keyed
-// route's handler reaches outside the transactions the commit mark hooks, and every census entry
-// the rule no longer sees as it says.
 var Analyzer = &analysis.Analyzer{
 	Name:     "keyedwrite",
 	Doc:      "reports a bare pool write, CopyFrom, SendBatch, write queued in or unreadable batch of the shared pool's SendBatchInOneTrip, unreadable statement or non-read-only transaction on another pool, and a write or unreadable statement sent through an interface that may hold a pool on a path that hands it one, that a keyed route's handler reaches in the non-test files of the program outside the shared pool's transactions, which the commit step that marks the request's key committed never joins, and a stale entry of keyedwrite's censuses",
@@ -85,13 +82,8 @@ var Analyzer = &analysis.Analyzer{
 	Run:      run,
 }
 
-// SharedPool is the shared pool's type: its transactions take the commit step a keyed request's
-// context carries (store.WithBeforeCommit), and its bare statements do not.
 const SharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
 
-// PoolStatementReceivers are the types whose statement methods run SQL outside any transaction of
-// the shared pool, so outside the commit step: the shared pool's own bare statements, and every
-// pool or connection handed out beside it, whose transactions the step never joins either.
 var PoolStatementReceivers = []string{
 	SharedPool,
 	"github.com/sjawhar/envoy/internal/dispatch/store.RawLeasePool",
@@ -100,13 +92,10 @@ var PoolStatementReceivers = []string{
 	"github.com/jackc/pgx/v5.Conn",
 }
 
-// Function is a function of the module: the file, relative to packages/envoy, whose package
-// declares it, and its name there, "F" or "Recv.M".
 type Function struct {
 	File, Name string
 }
 
-// Exception is a function the rule treats apart, with the reason it may.
 type Exception struct {
 	Function
 	Reason string
@@ -116,8 +105,6 @@ const pool = "the pool itself: its statement methods are what the rule looks for
 
 const rawLeasePool = "the lease pool's raw handle wraps the pgx pool it opens on demand, and its statement methods are what the rule looks for at their call sites; following into it would judge every call an interface could send there"
 
-// Stops are the functions the rule does not follow, each with the reason what it runs is no write
-// of the request's.
 var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
 	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
@@ -138,87 +125,94 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.BeginTx"}, Reason: rawLeasePool},
 }
 
-// Allowed are the bare writes a keyed route may make, each with the reason the request's key
-// needs no mark from it.
 var Allowed = []Exception{
 	{Function: Function{"internal/dispatch/api/suggestions.go", "server.persistSuggestions"}, Reason: "records what a committed write offered, after that write marked its key"},
 	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.storeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
 	{Function: Function{"internal/dispatch/docs/conditional_edit_queue.go", "Service.releaseConditionalEdit"}, Reason: "writes the queue's own count after the edit, which no key marks"},
 }
 
-// WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations
-// create whose body, as the latest migration to define it leaves it, writes a row: a write
-// statement of its own, or a call of another such function. A statement that selects one writes
-// as an insert does. The list is sorted. No test holds it to the migrations: one missing here makes
-// the rule read its caller's statement as a read.
 var WritingSQLFunctions = []string{
 	"artifact_deletions_question_revisions", "artifact_reviews_event_seq",
-	"artifact_versions_document_search", "artifact_versions_file_text", "artifact_versions_issues_search",
-	"artifact_versions_question_revisions", "artifacts_question_revisions", "asks_question_revisions",
-	"asks_search_term_queue", "attribution_database_refusal", "backlink_mark_links",
-	"backlink_mark_pending", "block_grammar_owe", "check_states_owe",
-	"check_states_owe_check_block", "check_states_owe_ci_attesters",
-	"check_states_owe_commit", "check_states_owe_external_link",
-	"check_states_owe_former_head", "check_states_owe_head", "check_states_owe_issue_tree",
-	"check_states_owe_project", "check_states_owe_project_approval_requirement",
-	"check_states_owe_pull_request", "check_states_owe_reparented_approval", "check_states_owe_result",
+	"artifact_versions_document_search", "artifact_versions_file_text",
+	"artifact_versions_issues_search", "artifact_versions_question_revisions",
+	"artifact_versions_version_count", "artifacts_question_revisions", "asks_question_revisions",
+	"asks_search_term_queue", "attribution_database_refusal", "backlink_mark_artifacts",
+	"backlink_mark_ask_block_refs", "backlink_mark_ask_blocks", "backlink_mark_block_refs",
+	"backlink_mark_comment_block_refs", "backlink_mark_comment_blocks",
+	"backlink_mark_document_blocks", "backlink_mark_graph_nodes", "backlink_mark_graph_tuples",
+	"backlink_mark_links", "backlink_mark_message_block_refs", "backlink_mark_message_blocks",
+	"backlink_mark_pending", "backlink_mark_refs", "backlink_mark_truncate", "block_grammar_owe",
+	"check_states_owe", "check_states_owe_check_block", "check_states_owe_ci_attesters",
+	"check_states_owe_commit", "check_states_owe_external_link", "check_states_owe_former_head",
+	"check_states_owe_head", "check_states_owe_issue_tree", "check_states_owe_project",
+	"check_states_owe_project_approval_requirement", "check_states_owe_pull_request",
+	"check_states_owe_reparented_approval", "check_states_owe_result",
 	"check_states_owe_retraction", "check_states_owe_verification_approval",
-	"check_states_rekey_former_heads", "ci_check_map_heads_owe",
-	"comment_list_mark", "comment_list_mark_below", "comment_list_mark_document",
-	"comment_list_mark_scope", "comment_side_table_watermark",
-	"comment_watermark_bump",
-	"comments_question_revisions", "comments_search_term_queue", "comments_watermark",
-	"dashboard_builds_last_live", "delivery_change_log", "delivery_change_log_pending",
-	"delivery_changes_drain", "delivery_pull_requests_changed", "delivery_rank_advance_issue",
+	"check_states_rekey_former_heads", "ci_check_map_heads_owe", "comment_list_mark",
+	"comment_list_mark_below", "comment_list_mark_document", "comment_list_mark_scope",
+	"comment_side_table_watermark", "comment_watermark_bump", "comments_question_revisions",
+	"comments_search_term_queue", "comments_watermark", "dashboard_builds_last_live",
+	"delivery_change_log", "delivery_change_log_pending", "delivery_changes_drain",
+	"delivery_pull_requests_changed", "delivery_rank_advance_issue",
 	"delivery_rank_advance_project", "delivery_rank_issue_revision", "delivery_rank_link_revision",
 	"delivery_rank_setting_revision", "delivery_rank_visibility_revision",
 	"delivery_run_jobs_changed", "delivery_runs_changed", "delivery_session_groups_changed",
 	"delivery_settings_changed", "document_block_versions_owe", "document_blocks_owe_asks_added",
-	"document_blocks_owe_asks_gone", "document_blocks_owe_asks_moved", "document_blocks_question_revisions",
-	"document_search_items_queue", "document_search_term_queue", "embeddings_enqueue",
+	"document_blocks_owe_asks_gone", "document_blocks_owe_asks_moved",
+	"document_blocks_question_revisions", "document_search_items_queue",
+	"document_search_term_queue", "embedding_windows_enqueue", "embeddings_enqueue",
 	"embeddings_enqueue_ask", "embeddings_enqueue_comment", "embeddings_enqueue_document",
 	"embeddings_enqueue_issue", "embeddings_enqueue_issue_spec", "embeddings_enqueue_message",
 	"embeddings_enqueue_window", "events_issue_last_event_delete", "events_issue_last_event_insert",
-	"events_issue_last_event_truncate", "events_issue_sessions_deleted", "events_issue_sessions_inserted",
-	"events_issue_sessions_truncated", "events_issue_sessions_updated", "events_session_title",
-	"graph_nodes_question_revisions", "graph_tuples_question_revisions",
-	"issue_components_issue_resolved", "issue_facts_changed", "issue_filings_changed",
-	"issue_resolved_recompute", "issues_issue_resolved", "issues_priority_members_delete",
-	"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_rank",
+	"events_issue_last_event_truncate", "events_issue_sessions_deleted",
+	"events_issue_sessions_inserted", "events_issue_sessions_truncated",
+	"events_issue_sessions_updated", "events_session_title", "graph_nodes_question_revisions",
+	"graph_tuples_question_revisions", "issue_components_issue_resolved", "issue_facts_changed",
+	"issue_filings_changed", "issue_resolved_recompute", "issues_issue_resolved",
+	"issues_priority_members_delete", "issues_priority_members_fields",
+	"issues_priority_members_pair", "issues_priority_members_rank",
 	"issues_priority_members_recompute", "issues_search_items_queue", "issues_search_term_queue",
-	"item_blocks_owe", "legion_observations_current", "meaning_vectors_fill_batch",
-	"meaning_vectors_queue_owner_if_source", "meaning_vectors_repair_owner",
-	"meaning_vectors_sync", "meaning_vectors_sync_owner", "merge_bot_index_staging_prefixes",
-	"merge_bot_mark_notice_told", "merge_window_design_gate_rows", "merge_window_dispatch_rows",
-	"merge_window_event_rows", "merge_window_group_rows",
-	"merge_window_journal_claimed_dispatch_changes", "merge_window_journal_dispatch_changes",
-	"merge_window_workflow_rows", "messages_search_items_queue", "messages_search_term_queue",
-	"priority_members_recompute", "priority_tuples_priority_members_recompute",
-	"project_access_question_revisions", "projects_question_revisions",
-	"projects_session_projects_swept", "pull_request_former_heads_close",
-	"pull_request_heads_older_read", "pull_request_heads_unread_write", "pull_request_moves_owe",
-	"pull_request_window_checks_cause", "question_document_bump",
-	"question_owner_bump", "question_project_bump", "question_version_bump",
-	"recompute_issue_session", "refs_decisions_forms_owe_inserted_ask_block_refs",
+	"item_blocks_owe", "legion_observations_current", "meaning_vectors_embedding_clear_stmt",
+	"meaning_vectors_embedding_delete_stmt", "meaning_vectors_embedding_insert",
+	"meaning_vectors_embedding_truncate", "meaning_vectors_embedding_update",
+	"meaning_vectors_fill_batch", "meaning_vectors_owner_changed",
+	"meaning_vectors_queue_owner_if_source", "meaning_vectors_repair_owner", "meaning_vectors_sync",
+	"meaning_vectors_sync_owner", "merge_bot_index_staging_prefixes", "merge_bot_mark_notice_told",
+	"merge_window_design_gate_rows", "merge_window_dispatch_rows", "merge_window_event_rows",
+	"merge_window_group_rows", "merge_window_journal_claimed_dispatch_changes",
+	"merge_window_journal_dispatch_changes", "merge_window_workflow_rows",
+	"messages_search_items_queue", "messages_search_term_queue", "priority_members_recompute",
+	"priority_tuples_priority_members_recompute", "project_access_question_revisions",
+	"projects_question_revisions", "projects_session_projects_swept",
+	"pull_request_former_heads_close", "pull_request_heads_older_read",
+	"pull_request_heads_unread_write", "pull_request_moves_owe", "pull_request_window_checks_cause",
+	"question_document_bump", "question_owner_bump", "question_project_bump",
+	"question_version_bump", "recompute_issue_session", "record_project_made_private",
+	"refs_decisions_forms_owe_inserted_ask_block_refs",
 	"refs_decisions_forms_owe_inserted_block_refs",
 	"refs_decisions_forms_owe_inserted_comment_block_refs",
 	"refs_decisions_forms_owe_inserted_message_block_refs", "refs_decisions_forms_relay",
 	"refs_forms_owe", "refs_forms_owe_deleted", "refs_forms_owe_deleted_ask_block_refs",
 	"refs_forms_owe_deleted_block_refs", "refs_forms_owe_deleted_comment_block_refs",
 	"refs_forms_owe_deleted_message_block_refs", "refs_forms_owe_version", "refs_grammar_owe",
-	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_one_source_relay", "refs_result_forms_relay",
-	"refs_store_forms_relay", "role_holders_mirror", "search_coverage_issue_refresh",
-	"search_items_bm25_counts_write", "search_items_queue_by_id", "search_items_word_counts_after_delete",
+	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_one_source_relay",
+	"refs_result_forms_relay", "refs_store_forms_relay", "role_holders_mirror",
+	"search_coverage_artifact_versions_refresh", "search_coverage_artifacts_refresh",
+	"search_coverage_count_embeddings", "search_coverage_count_rows",
+	"search_coverage_issue_classes", "search_coverage_issue_refresh",
+	"search_coverage_issues_refresh", "search_coverage_truncated", "search_items_bm25_counts_write",
+	"search_items_queue_by_id", "search_items_word_counts_after_delete",
 	"search_items_word_counts_after_insert", "search_items_word_counts_after_update",
+	"search_upkeep_artifact_versions_mark", "search_upkeep_artifacts_mark",
+	"search_upkeep_count_rows", "search_upkeep_embedding_rows", "search_upkeep_emit_count",
+	"search_upkeep_emit_issue_text", "search_upkeep_issues_mark", "search_upkeep_off",
+	"search_upkeep_preserve_truncated_markdown", "search_upkeep_queue_truncate_refused",
+	"search_upkeep_touch_issues", "search_upkeep_touch_slots", "search_upkeep_truncated",
 	"search_word_counts_add", "sync_route_roster_session_projects", "task_progress_owe",
 	"user_agent_thread_dismissed_clear", "user_threads_ask", "user_threads_comment",
 	"user_threads_message", "user_threads_record",
 }
 
-// Reached are functions behind the comment and send routes a keyed handler must reach: the
-// writes those routes make - the post, its attempt row and the delivery intent each commits
-// (dispatch://INFRA-7343), the Retries' intent among them. No keyed route reaches the mention
-// sender or the delivery sweep any more: the outbox's relay is what sends, so neither is here.
 var Reached = []Function{
 	{"internal/dispatch/api/comment_create.go", "server.writeComment"},
 	{"internal/dispatch/api/delivery_intents.go", "queueLatestEventDeliveryIntent"},
@@ -237,16 +231,10 @@ var ReadsThroughAPool = []Function{
 	{"internal/dispatch/texttrees/texttrees.go", "Table.ReadKeys"},
 }
 
-// ReadsThroughAnInterface are reached functions that send a statement through an interface that
-// may hold a pool, which the rule must see.
 var ReadsThroughAnInterface = []Function{
 	{"internal/dispatch/api/messages.go", "server.loadMessage"},
 }
 
-// SentOnThePool are functions whose every statement sent through an interface a keyed path hands
-// the pool: the keyed delivery writes hand loadMessage the pool (acceptDeliveryAs,
-// retryMessageDelivery). SentInATransaction are functions whose every such statement every keyed
-// path hands a transaction: createIssueFrom's, and writeNearCopyCheckApart's.
 var (
 	SentOnThePool = []Function{
 		{"internal/dispatch/api/messages.go", "server.loadMessage"},
@@ -256,29 +244,19 @@ var (
 	}
 )
 
-// ReadThroughCallers are functions that take their statement's SQL as a parameter: where a keyed
-// handler reaches one, the rule must read its SQL through its callers.
 var ReadThroughCallers = []Function{
 	{"internal/dispatch/docs/persistence.go", "Service.documentRooms"},
 }
 
-// GoroutineWork are functions that start a keyed handler's work on a goroutine of their own: the
-// broadcast's resolution reads each session in an errgroup's Go callback, and a document room's
-// failure is handled in a go statement. A function literal of each must be reached.
 var GoroutineWork = []Function{
 	{"internal/dispatch/api/broadcasts.go", "server.resolveBroadcastSessions"},
 	{"internal/dispatch/docs/service.go", "Service.failRoomLocked"},
 }
 
-// ParameterCall is a function the rule must find a reached call of in Through, a reached
-// function that is handed it as a value and calls it through its parameter.
 type ParameterCall struct {
 	Function, Through Function
 }
 
-// CalledThroughAParameter are the functions a keyed path hands as values that the rule must
-// follow to their calls: writeMarksIn hands store.LockOwnersShared to lockMarkThreads, which hands
-// it on to lockInboxReadOwners, which calls it through its parameter on its transaction.
 var CalledThroughAParameter = []ParameterCall{
 	{
 		Function: Function{"internal/dispatch/store/ownerlock.go", "LockOwnersShared"},
@@ -286,15 +264,11 @@ var CalledThroughAParameter = []ParameterCall{
 	},
 }
 
-// VariableHand is a call of Callee in Caller that hands Callee each function of Handed through a
-// variable or field it stores them in.
 type VariableHand struct {
 	Caller, Callee Function
 	Handed         []Function
 }
 
-// HandedInAVariable are the calls the rule must take as handing their callee the functions a
-// variable holds: writeMarksIn hands lockMarkThreads the lock it chose in its variable owners.
 var HandedInAVariable = []VariableHand{
 	{
 		Caller: Function{"internal/dispatch/api/v2_me.go", "server.writeMarksIn"},
@@ -310,9 +284,6 @@ var detachedGo = program.Ref{Path: report.ModulePath + "/internal/dispatch/duty"
 
 const detachedField = report.ModulePath + "/internal/dispatch/api.serverDeliveryState.detached"
 
-// The patterns write the space between two words as \s+, so this package's own source folds to
-// no statement a rule refuses; a statement's text has its whitespace collapsed, so \s+ matches
-// the one space it holds.
 var (
 	// WriteStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a
 	// delete, a merge or a truncate, anywhere in the statement, a CTE's included. An update may
@@ -321,9 +292,6 @@ var (
 	writingCall    = regexp.MustCompile(`\b(?:` + strings.Join(WritingSQLFunctions, "|") + `)\s*\(`)
 )
 
-// Writes reports whether statement, lower-cased with its whitespace collapsed, writes a row: a
-// write statement anywhere in it, or a call of a SQL function that writes one, which a select runs
-// as surely as an insert.
 func Writes(statement string) bool {
 	return WriteStatement.MatchString(statement) || writingCall.MatchString(statement)
 }

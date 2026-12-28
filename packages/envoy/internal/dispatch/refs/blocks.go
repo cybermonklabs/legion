@@ -25,54 +25,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// Pointer is one reference a typed block's `block[]` attribute holds (pmdoc.BlockPointer): the
-// typed block's id and type, the link's kind (the attribute's name), the block reference it names,
-// and the block types the attribute points at (none: any block).
 type Pointer struct {
 	Block, BlockType, Kind string
 	Target                 text.Ref
 	Targets                []string
 }
 
-// BlockNodeKind is what the node and tuple store calls one block of a document, and
-// BlockSupertag the supertag every one of them carries. A block's own type - paragraph,
-// decision, check - is the `type` column of its row and a supertag of the block schema
-// (migration 20261109051232); what makes the row a block is `block`, the supertag of the closed
-// list that names one.
 const (
 	BlockNodeKind = "block"
 	BlockSupertag = "block"
 )
 
-// TupleInDocument carries a block's membership of its document: the fact `graph_edges` reads
-// off a document_blocks row, dated that row's own created_at. Beside it graphstore.TuplePartOf
-// carries the block of the same document that holds this one, which document_blocks's
-// parent_block_id projects and which is the document's own artifact address for a block no
-// block holds.
 const TupleInDocument = "in_document"
 
-// BlockRefKindsSQL is a select of every tuple kind the block index writes into block_refs, one
-// row each, so of every kind of tuple out of a block that a block_refs row is the projection of: a
-// block's mention (blockPairs) and the name of every `block[]` attribute the store's type nodes
-// declare, the kind of each pointer that attribute makes (pointerPairs: a pointer's kind is its
-// attribute's name as a document writes it, pmdoc.BlockPointer's Attribute, and never its
-// store_name). It reads the store's attribute nodes rather than the schema a process installed,
-// so it answers the same for every build reading one store: a build older than the store installs
-// no attribute whose `since` is above it (pmdoc.Install), and an attribute node stated gone is
-// installed by none, while the block_refs rows of its kind stand until a version re-indexes their
-// documents. So an attribute node is read at any state. A tuple of any other kind out of a block -
-// its placement, in_document and part_of, or one another writer states of it - is no part of that
-// projection, and the store census holds the block_refs rows to the tuples of these kinds alone
-// (graphcensus).
 const BlockRefKindsSQL = `select 'mentions'
 		union select attribute.attributes->>'name' from graph_nodes attribute
 		where attribute.kind = 'attribute' and attribute.attributes->>'kind' = '` + string(pmdoc.BlockAttributeBlockList) + `'`
 
-// BlockRefKinds reads the kinds BlockRefKindsSQL selects through q. A read whose plan may reach
-// graph_nodes only by its key reads them here first, by a statement of its own in the caller's
-// transaction, and binds them as a text[] parameter (`t.kind = any($N::text[])`), so the read of
-// the store's attribute nodes is no part of its plan: the store's held statement of a document
-// (heldDocumentBlocks). An attribute node that names no attribute is no kind.
 func BlockRefKinds(ctx context.Context, q store.Queryer) ([]string, error) {
 	var kinds []string
 	if err := q.QueryRow(ctx, `select array_agg(linked.kind) from (`+BlockRefKindsSQL+`) linked (kind)
@@ -82,18 +51,6 @@ func BlockRefKinds(ctx context.Context, q store.Queryer) ([]string, error) {
 	return kinds, nil
 }
 
-// BlockIndex is what a document's block index holds: each block's row - the sha256 of its text,
-// when the row was written and whether it names the block's node - by block id; the links its
-// blocks hold, each with the block types it points at, when its row was written, the source
-// event it stands at and whether it names its block's node; and the version the document's
-// blocks stand at (blockStand), which the revision fence is decided on. respellable is, by block
-// id, the version a block's text last changed in, for each block whose changed version another
-// renderer version stored or none stamped (pmdoc.OtherRenderer), which a version the document no
-// longer has counts as: the next version may hold such a block's tree in this renderer version's
-// spelling (BlockIndexing.KeepRespelled). placed is, for the Held of an indexing the transaction
-// has queued and not written, the far end that indexing gave each block's part_of, by block id,
-// which the store holds only once the write phase has run; it is nil for an index read from the
-// tables, whose placements the plan reads from the store.
 type BlockIndex struct {
 	blocks      map[string]storedBlock
 	respellable map[string]int
@@ -109,10 +66,6 @@ type indexedLink struct {
 	named     bool
 }
 
-// ReadBlockIndex reads what q's block index holds for artifactID: its blocks, its links read with
-// the predicate the reconciling delete visits them by, each with the block types it points at, so
-// a plan can tell a link whose attribute now names other types, and the version its blocks stand
-// at, all in the read phase of the write that plans the indexing (PlanBlocks).
 func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (BlockIndex, error) {
 	blocks, respellable, err := storedBlocks(ctx, q, artifactID)
 	if err != nil {
@@ -238,19 +191,6 @@ func versionBlockOffsets(stored versions.Stored) (string, []pmdoc.BlockOffset, b
 	return rendered, offsets, true
 }
 
-// IndexedVersion is what a version's own row and its document's row say of its block index: the
-// document's ref_key, which every block's address starts with; the actor the row records as the
-// version's writer, which every node and tuple the index writes carries; and the project the
-// document belongs to, or for an agent conversation's file the session it is between, which every
-// block node the index writes carries (graphstore.Node's Project and Parties). A conversation
-// holds no markdown document (api's agentOwnsFilesOnly), so no block has parties today; the record
-// keeps the one rule every document's node follows. Issue is the issue that holds the document, ""
-// for one a project holds, which a decision's or an ask's tie to another issue is read against
-// (DecisionFacts). A version no row records - a caller indexing blocks of its own, as the seed
-// does - leaves the writer nobody, the zero actor, exactly as a node of the store written on a
-// credential that names nobody carries. A writer whose version row is only queued hands it over
-// from what that row will hold (docs' planBlockIndex), since no read of the row answers yet; one
-// whose row is stored reads it (ReadIndexedVersion).
 type IndexedVersion struct {
 	RefKey  string
 	Writer  model.Actor
@@ -259,14 +199,6 @@ type IndexedVersion struct {
 	Issue   string
 }
 
-// VersionBlocks is the version a block-index pass indexes (PlanBlocks), the inputs that travel
-// together from the writer that wrote or read the version into the plan: the document
-// (ArtifactID), what the version's own row says of its index (Record), the version's number and
-// its time, its markdown, its rendered blocks (Blocks), the Mentions of its text (Located), its
-// `block[]` values (Pointers), and the server's origins its text was read against (Origins),
-// whose dashboard URLs are references and which each block's excerpt is cut around (BlockExcerpt);
-// what the typed-node pass read of the version (Typed, DecisionFacts), and what the caller states
-// beside the pass under the same event (Beside).
 type VersionBlocks struct {
 	ArtifactID     string
 	Record         IndexedVersion
@@ -282,12 +214,6 @@ type VersionBlocks struct {
 	PublicationSeq *int64
 }
 
-// BlockIndexing is one version's block index, planned against what the index holds
-// (PlanBlocks), so the targets it moves and the facts it states in the node and tuple store are
-// known before anything is written, and written by Queue, which puts its statements on a write
-// phase's batch and does nothing else. An indexing that lost the revision fence (Won) writes
-// nothing at all - no projection row and no tuple - since what it would state is what the winning
-// version already stated.
 type BlockIndexing struct {
 	artifactID                                     string
 	refKey                                         string
@@ -320,146 +246,6 @@ type BlockIndexing struct {
 	stated                                         graphstore.Uncaused
 }
 
-// PlanBlocks plans the block index of version (VersionBlocks) against index, what the document's
-// block index holds: one ReadBlockIndex read, or the Held of the caller's own earlier indexing of
-// the document that is not written yet. form is the database's form - versions.HeadForm for the
-// server, which serves a migrated database, and the form the seed read from the catalogue
-// (versions.ReadForm), which on --no-migrate can be the previous release's - and every read of a
-// stored version the pass makes, here and in KeepRespelled, goes through it (textSince,
-// respelledBlocks). rule is the marking rule of the build planning it (BlockIndexMarkingRule, or
-// the rule a docs.Service carries), which the fence reads (queueStand).
-// It does the indexing's whole work - each block's text sum, its excerpt, the links its mentions
-// and its pointers write, and what the node and tuple store is told of them - and reads, through
-// q, only what the store itself holds of the document where the plan compares the render against
-// it: each block's parent, the document's own references on a first or late indexing, a late
-// pass's found named rows' tuple publications, the store's statement where that is stale,
-// and the pointer tuples at each block it states
-// gone (retractGonePointers). A version writer plans the indexing in its read phase and queues it
-// in its write phase (docs.indexDocument). now is the transaction's now(), which a row the
-// indexing inserts takes from its column's default.
-//
-// The plan makes the version's blocks graph nodes, and each mention written inside a block an edge
-// out of the innermost block holding its start. version.Blocks are its rendered blocks in
-// document order, each parent before its children, and the first holder of a repeated id is the
-// node; version.Located must be the Mentions of the document's text (NewReader), the one reading
-// of it a version's index takes, so a mention's offset places it in the block holding it however
-// the text wrote the reference. A block whose id is longer than text.MaxBlockIDBytes, which no
-// key of the index can hold, is no node: a mention inside it starts at the innermost node holding
-// it, if any, and the plan logs a warning naming the document, the longest such id's length and
-// the bound.
-//
-// A block whose text (markdown[From:To]) is unchanged keeps the version its text last changed in;
-// a new, changed or restored block takes the version its text stands since (textSince) - this
-// version, or where the pass covers versions no pass indexed, the earliest of them from which its
-// text stood - dated that version's time, and its text is recorded in document_block_texts at that
-// version; its excerpt is its text as BlockExcerpt cuts it, the excerpt a document's mention has
-// shown since migration 0092, around the dashboard URLs of version.Origins. A block the version
-// no longer holds is deleted, recorded there with no text, its node's state stated gone, and the
-// edges at it stop resolving until a version holds its id again. Such a block also takes its
-// pointer tuples with it: each prevented_by of a risk it covered as a check, and each
-// constrained_by it held as a requirement, is retracted beside the facts the pass states
-// (retractGonePointers), and a version that restores the block restores none of them. A block the
-// version holds keeps the state and the visibility its node has, unless it was gone, when it comes
-// back live (blockNode restates every node it writes). The windows the version's blocks are
-// embedded in are not planned here and not written by this index: the row it records marks the
-// document owed them, and the block-index tick's window arm writes them (Queue,
-// DocumentsOwedWindows).
-//
-// version.Pointers are its `block[]` values (pmdoc.BlockPointers, which lists none of a typed
-// block repeating the id of a typed block before it): each whose block is a node is an edge of its
-// attribute's kind from that block, carrying the attribute's targets as to_types, which the
-// readers list only while its target has an allowed type (block_ref_listed). A value is written in
-// its typed block's opening line, so the extraction also finds it as a mention held by that block:
-// the block's mention of a target is kept only while the block itself holds more references to it
-// than its pointers do (a string attribute citing it too, say).
-//
-// version.Typed is what the typed-node pass read of the version (DecisionFacts; the zero
-// TypedFacts for a caller that reads none, which writes every decision and reading as its type's
-// node and no tie of theirs): a decision's and a reading's node takes its type's supertag, a
-// reading in an answered ask takes that ask's node for its part_of, and the pairs the plan
-// reconciles carry each decision's from_ask and decided_by and each ask block's shaped, marked
-// with the ask's node, and none of their ties to another issue (TypedFacts.pairs). So every
-// block_refs row of the document has this one writer, the typed-node pass's above the deferral
-// bound included (PlanDecisionNodes), and the two write one set of rows for one version. The
-// typed-node pass's own facts of the version - the node of each decision and reading the store
-// holds otherwise than the version leaves it, each one's author and each decision's values - are
-// planned here too, into the same write (TypedFacts.indexedFacts), since the two passes run over
-// one version together and one write of the store takes each node once.
-//
-// A block whose text moved keeps its changed version and time as well where another renderer
-// version stored its changed version, or none stamped it (pmdoc.OtherRenderer), and the text
-// recorded for the block there is that renderer's spelling of its tree here. Of the blocks whose
-// text moved and whose changed version such a renderer version stored, the plan names those
-// aloneCandidates keeps as its candidates, and reads nothing for them: KeepRespelled, which the
-// caller runs in its read phase right after the plan, reads their recorded texts and stored
-// versions and decides (respelledBlocks). Each block it keeps has its row take this text's sha256
-// and excerpt, and no text is recorded for it at this version: a pin to an earlier version still
-// reads unchanged, and the block's recorded text keeps the earlier spelling until its text next
-// changes. Such a block counts as unchanged in Moved and Cited. Its row is still one the pass
-// writes, so its node is stated live as every such block's is (planBlockNodes), which moves
-// nothing of a block the version holds. Every other block whose text moved takes the version its
-// text stands since (textSince).
-//
-// What the pass states in the node and tuple store (Stated) is held for the event that caused the
-// write (graphstore.Uncaused): the block nodes it writes, and the tuples the projection rows
-// beside them are the projection of. The nodes are written by the pass itself, first among its
-// statements after the fence, because the foreign key on (node_kind, node_address) is checked
-// inside each statement that writes a projection row and there is no node to name otherwise; the
-// tuples are not, because on the request path no event exists while the pass runs. The caller
-// appends them once it has queued that event, in the same transaction, right after it, where
-// refs.QueueStamp runs. The base attributes of the nodes the pass wrote ride with them, so a block
-// stated gone by a version carries the event that deleted it, and a block_refs row the pass
-// inserts outside a first indexing takes that event as its tuple's legacy_source_seq
-// (graphstore.UncausedTuple). A pass that lost the revision fence states nothing and answers the
-// zero write, for which graphstore.QueueCaused writes nothing. Each block whose words the version
-// added, changed or restored, and each it dropped, is marked changed (graphstore.Node's Changed),
-// so where the caller appends the write on a write phase made for a run of the command bar
-// (store.NewWriteBatch over a context store.WithRun gave the run), each of them, and no other
-// block, carries that run's changed_by_run (graphstore.QueueCaused).
-//
-// A block of the document whose row names no node - a row a build before this release wrote,
-// which the backfill has not reached - takes its node and its membership of the document here,
-// whether this version touched its text or not, because the row learns the address of that node
-// in this same pass (the parents' projection) and the foreign key on it is checked inside the
-// statement that writes it.
-//
-// A pass over a document that holds this build's mark (store_owed_at, blockStand.owed) is the
-// drain of that mark, and it names the node of every block_refs row of the document that names
-// none as well, stating the link that row projects (queueBlockRefs). The mark is set where this
-// build leaves the document's blocks to a later pass - the backfill, a deferred version, a
-// re-index owed - and the release before this one can index the document before that pass runs,
-// which writes its rows with no node. A row of a pair that survives is what that release leaves,
-// and a pass that named a row's node only when it inserted the row would leave it naming none
-// until someone ran the backfill again. The drain is not the only pass that meets such a row: a
-// pass that reads the store's statement as stale names it too (below).
-//
-// Where another release indexed the document after the store last stated its blocks
-// (blockStand.stale), the rows the pass compares the render with are that release's, and they no
-// longer name everything the store holds: the release before this one deletes the rows of the
-// blocks and the links its version drops, inserts the rows of those it adds naming no node, and
-// states no node gone, retracts no tuple and asserts none. The pass then also reads the store's
-// own statement of the document (heldDocumentBlocks) and states, from the render, what a version
-// dropping those rows would have stated: each block the store holds present that the version does
-// not hold, gone (goneSinceStated), and each link the store asserts out of a block of the
-// document, of a kind a pair of a version writes (heldLinkKinds), that no pair of the version
-// writes, retracted (unheldLinks). A tuple another writer states out of a block - a requirement's
-// constrained_by, a changed_by_run - is no such link, and the pass leaves it where it stands. That
-// is no repair: what decides each statement is the version's render, and the store is read only
-// for what it would go on asserting against it, as planBlockParents reads it for the parents.
-// Such a pass also names the node of every block_refs row that survives naming none, stating the
-// link that row projects, as the drain does, whether or not the document holds the mark: a
-// version this build writes before any tick of this build reads the event of that release's
-// version is such a pass, and it moves store_version to its own version, after which no tick
-// marks the document (docs' markVersionedDocuments) and no drain reaches the row. A pass over a
-// document only this release indexed reads none of it.
-//
-// version.Beside is what the caller states under the same event and has the pass write with its
-// own (the person who removed an answered ask, and the removal's facts): a write planned with
-// graphstore.PlanUncaused that queues nothing of its own. Its nodes go in the pass's one node
-// write, after the pass's own and without a node the pass already writes, so the QueueCaused of
-// Stated moves them and states their base attributes, and its tuples are appended to the pass's
-// facts as they stand. A pass that loses the fence states Beside alone, and Queue writes its
-// nodes and nothing else. The zero Beside changes nothing.
 func PlanBlocks(ctx context.Context, q store.Queryer, form versions.Form, index BlockIndex, rule int, now time.Time, version VersionBlocks) (BlockIndexing, error) {
 	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, form: form, rule: rule, held: index, publicationSeq: version.PublicationSeq}
 	beside := version.Beside
@@ -564,18 +350,6 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 	return blockTexts{held: held, respellable: respellable, nodeless: nodeless, written: written, changed: changed}
 }
 
-// KeepUnchangedVersion gives node, a block of a document whose block index is owed as
-// OwedBlockNode built it, whose Text the caller set to its whole text at the owed version, the
-// last change the block-index reconciliation records for it when it indexes that version, by
-// the rule planBlockTexts keeps a row's changed version by: where the index holds a row of the
-// block (document_blocks) whose text_sha256 is that text's sha256 (BlockTextSum), the block answers
-// the row's changed version, that change's time and that version's authors, and belongs to its
-// document at that version; a block the index holds no row of, or one whose text the owed version
-// moved, keeps the owed version OwedBlockNode gave it. The reconciliation also keeps the changed
-// version of a block whose text only another renderer version's spelling moved (KeepRespelled), by
-// reading both texts' trees (pmdoc.FragmentReadsAs) and the earlier version's whole markdown; this
-// read makes neither, so such a block answers the owed version while the index is owed.
-// Authors that do not decode (storedActors) fail.
 func KeepUnchangedVersion(ctx context.Context, q store.Queryer, node *model.GraphNode) error {
 	var sum string
 	var changed int
@@ -662,18 +436,6 @@ func (b *BlockIndexing) moveChangedBlockLinks(changed map[string]struct{}) {
 	}
 }
 
-// KeepRespelled decides which of the plan's candidates hold the text recorded for them at their
-// changed version in another renderer version's spelling of the same tree (respelledBlocks),
-// reading through q in the database's form, as PlanBlocks took it, and takes each it keeps out of
-// the blocks the version changes: its row keeps its changed version and time and takes this
-// text's sha256 and excerpt (Queue), no text is recorded for it (textIDs, texts and textVersions
-// leave it out, and ids, since and sinceAt with the rest of the changed rows), a link it holds is
-// not counted for its excerpt, and the index holds it as respellable still (Held). It is the read
-// half of the plan, run in the caller's read phase right after PlanBlocks and before every other
-// use of the indexing (Moved, Cited, Held, Queue), so the parse and render it makes
-// (pmdoc.FragmentReadsAs) hold no transaction id. It reads nothing when the plan named no
-// candidate (aloneCandidates), as for a pass that lost the revision fence, so a version that moves
-// no such block pays nothing for it.
 func (b *BlockIndexing) KeepRespelled(ctx context.Context, q store.Queryer) error {
 	kept, err := respelledBlocks(ctx, q, b.form, b.artifactID, b.candidates)
 	b.candidates = nil
@@ -711,64 +473,26 @@ func (b *BlockIndexing) KeepRespelled(ctx context.Context, q store.Queryer) erro
 	return nil
 }
 
-// Moved is the targets of the links the indexing inserts or deletes, of those whose block types it
-// changes and of those whose node it moves (rehome), whose counts move - a node is counted once
-// for each block citing it - and of the links it writes in a block whose text it changes, whose
-// excerpts move, a link's excerpt being the text of the block holding it.
 func (b BlockIndexing) Moved() []Target {
 	return b.moved
 }
 
-// Won says the indexing won the revision fence: a pass that lost it - one holding the same
-// version as the document's blocks stand at, or a lower one - writes nothing.
 func (b BlockIndexing) Won() bool {
 	return b.won
 }
 
-// Stated is what the indexing states in the node and tuple store, held for the event that causes
-// its write: the caller hands it to graphstore.QueueCaused right after that event, in the same
-// write phase. A pass that lost the fence states only what the caller had it state beside it
-// (PlanBlocks' beside), the zero write where that is none.
 func (b BlockIndexing) Stated() graphstore.Uncaused {
 	return b.stated
 }
 
-// Cited is, of the blocks the indexing changes, restores or deletes (textIDs), each that a source
-// cites (citedBlocks), as q holds them before the indexing is written: such a block's text is what
-// every link to it and its own Referenced by panel show, so the version moved what they show. A
-// block whose citing link the indexing itself inserts or deletes is among Moved already, so the
-// read names the same targets the written index would.
 func (b BlockIndexing) Cited(ctx context.Context, q store.Queryer) ([]Target, error) {
 	return citedBlocks(ctx, q, b.artifactID, b.textIDs)
 }
 
-// Held is what the document's block index holds once the indexing is written.
 func (b BlockIndexing) Held() BlockIndex {
 	return b.held
 }
 
-// Queue queues the indexing's writes on a write phase's batch, which its caller runs in the
-// transaction holding the document's owner lock: the revision fence first (queueStand), then the
-// nodes of the blocks it states (graphstore.QueueNodes), then the blocks KeepRespelled kept,
-// which take this text's sha256 and excerpt and keep their changed version and time, then the
-// blocks the version deleted, which document_blocks loses, and the blocks it changed, with their
-// excerpts, parents, positions and node columns; the text each of those blocks has at this
-// version, a deleted block's as no text, after which the edges at it stop resolving until a
-// version holds its id again; placements on rows not written above; the links its blocks hold;
-// and the version recorded as indexed (document_indexed_versions). It
-// queues no window of its own. A pass that lost the fence queues nothing of its own: only the node
-// write of what the caller had it state beside it (VersionBlocks.Beside), where there is any. One
-// whose row the fence's statement refuses fails the batch there (queueStand). Whether the stand
-// clears the document's mark is the stand's own statement's to decide, and none of the statements
-// after it reads the mark, so a pass whose stand leaves a mark of a higher rule writes what it
-// writes otherwise and no statement of it assumes the mark gone.
-//
-// A pair (block, target) that survives keeps its created version, time and source event. A new
-// pair takes this version and the date and position its plan gives it (planBlockRefs): versionAt
-// and the source event QueueStamp gives it, except where the document's own refs row for that
-// target exists and, on a late pass, no block of the document held that target before it. Then the
-// pair takes that row's created_at on the document's first indexing (no block rows yet), and that
-// row's source_seq on a first indexing or a late pass.
 func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	if !b.won {
 		graphstore.QueueNodes(batch, b.stated)
@@ -833,20 +557,6 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	`, artifactID, version)
 }
 
-// IndexBlocks indexes version's blocks of artifactID in tx at once: the document's index read
-// (ReadBlockIndex) with what the version's own row says of it (ReadIndexedVersion), the plan
-// (PlanBlocks), the blocks it keeps across another renderer version's spelling (KeepRespelled)
-// and the blocks it cites (Cited), as docs' planBlockIndex runs them, and its statements run as a
-// batch of their own (Queue, store.RunWrite). It is the whole index for a writer with no write
-// phase to queue it on: the seed, and a test that indexes a version itself, each at this build's
-// marking rule (BlockIndexMarkingRule). form is the database's form, which every read of a stored
-// version goes through, as PlanBlocks takes it: the form the seed read from the catalogue
-// (versions.ReadForm), and versions.HeadForm for a test on a migrated database. It answers the
-// targets the indexing moves, the cited blocks among them, whether it won the revision fence, and
-// what it states in the node and tuple store, for the caller to append under its cause
-// (graphstore.Caused). origins are the server's, whose dashboard URLs each block's excerpt is cut
-// around (BlockExcerpt); typed is what the typed-node pass read of the version (DecisionFacts), as
-// PlanBlocks takes it (VersionBlocks.Typed).
 func IndexBlocks(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -896,11 +606,6 @@ func IndexBlocks(
 	return slices.Concat(indexing.Moved(), cited), indexing.Won(), indexing.Stated(), nil
 }
 
-// CurrentPreventionsSQL is the read of every prevented_by tuple the store asserts now at a block
-// whose id is one of the SQL array blocks, each a check that covers a risk, as checked: the newest
-// tuple of each relation into those blocks, kept while it asserts (graphstore.CurrentTupleRead).
-// columns is what it answers, written over checked's from_kind, from_id, kind, to_kind and to_id.
-// Every retraction of such a tuple reads them through PreventionRetractions.
 func CurrentPreventionsSQL(columns, blocks string) string {
 	return `select ` + columns + `
 		from (
@@ -911,19 +616,6 @@ func CurrentPreventionsSQL(columns, blocks string) string {
 		where checked.asserted`
 }
 
-// PreventionRetractions is the retraction of every prevented_by tuple the store asserts now at a
-// block of the SQL array blocks, whose parameters are args (CurrentPreventionsSQL), read through
-// q before its writer's write phase: each dated at, signed by writer and caused by no event
-// (graphstore.NoEvent), in the order of its check and then of its risk. A writer that states them
-// under an event causes them by it with the rest of its facts (graphstore.Caused,
-// graphstore.QueueCaused). It is a writer's read, which answers no reader and so binds no
-// visibility predicate: the one read of the three writers that retract such tuples, each under the
-// owner lock (store.LockOwner) of the checks' document it took first - the index pass at the
-// blocks a version drops (retractGonePointers, through the plan's own reader), a retirement at the
-// blocks of the document it retires (docs' retiredPreventions, in its transaction), and the
-// backfill at the checks a process of the release before dropped or retired without retracting
-// them (graphcensus' writeEndedPreventions, in its transaction). Each logs what it retracts in its
-// own words, and appends the retractions in its write phase, after the read.
 func PreventionRetractions(ctx context.Context, q store.Queryer, blocks string, args []any, at time.Time, writer model.Actor) ([]graphstore.Tuple, error) {
 	rows, err := q.Query(ctx, CurrentPreventionsSQL(`checked.from_kind, checked.from_id, checked.to_id`, blocks)+`
 		order by checked.to_id, checked.from_kind, checked.from_id`, args...)
@@ -989,13 +681,8 @@ func retractGonePointers(ctx context.Context, q store.Queryer, addresses []strin
 	return retracted, nil
 }
 
-// DocumentWindowKind is the embeddings kind of a window of a document's blocks, as
-// ItemKind.WindowKind is of a comment's, a message's or an ask's.
 const DocumentWindowKind = "document_block"
 
-// WindowKinds is every kind an embeddings window row is written under, as a literal SQL list. A
-// statement naming them as literals is one the planner can prove embeddings_window_owner's
-// partial predicate for, whatever a parameter holds (writeWindows).
 const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_part')`
 
 const blockEmbeddingStatesStatement = `
@@ -1006,18 +693,6 @@ const blockEmbeddingStatesStatement = `
 		group by covered.block_id
 	`
 
-// BlockEmbeddingStates is where meaning search stands on each block of the owner whose windows
-// are kind kind under ownerKey: model.BlockEmbedded for a block every window covering it holds
-// a vector of its current text for, model.BlockEmbeddingPending while one of them waits for its
-// vector. A block no window covers is in no entry of the map, which a reader of one block reads
-// as model.BlockNotEmbedded - a block the indexer puts in no window, and every block of an owner
-// whose windows are not written yet. The read names the window kinds as literals beside the
-// parameter, as every read and write of a window does (writeWindows), so the planner can prove
-// embeddings_window_owner's partial predicate and reach the owner's rows through that index.
-//
-// It lives here, with the writes of the rows it reads, so the list of window kinds is held in
-// one place: this package's WindowKinds, migration 20261102233630's index predicate and the
-// column the two of them name.
 func BlockEmbeddingStates(ctx context.Context, q store.Queryer, kind, ownerKey string) (map[string]string, error) {
 	rows, err := q.Query(ctx, blockEmbeddingStatesStatement, kind, ownerKey)
 	if err != nil {
@@ -1026,11 +701,6 @@ func BlockEmbeddingStates(ctx context.Context, q store.Queryer, kind, ownerKey s
 	return scanBlockEmbeddingStates(rows, kind, ownerKey)
 }
 
-// QueueBlockEmbeddingStates queues in b the read BlockEmbeddingStates makes of the blocks of the
-// owner whose windows are kind kind under ownerKey, for a caller that reads several owners' at
-// once (api's describedTexts). Once b's results close with no error, *states holds what
-// BlockEmbeddingStates answers; a failure of the read is the error the close answers, worded as
-// BlockEmbeddingStates words it.
 func QueueBlockEmbeddingStates(b *pgx.Batch, kind, ownerKey string, states *map[string]string) {
 	b.Queue(blockEmbeddingStatesStatement, kind, ownerKey).Query(func(rows pgx.Rows) error {
 		read, err := scanBlockEmbeddingStates(rows, kind, ownerKey)
@@ -1059,31 +729,8 @@ func scanBlockEmbeddingStates(rows pgx.Rows, kind, ownerKey string) (map[string]
 	return states, nil
 }
 
-// EmbeddedTextVersion is the version of the text Dispatch embeds for meaning search: an issue's
-// title and the head of its spec (issue_embedding_text), and the windows of blocks this file
-// writes (WriteDocumentWindows and the windows of comments, messages and asks). Today one text is
-// embedded, version 1. A search's record names it beside the embedder's identity as the vector set
-// that answered (api's search record), and it is an input of the search's pipeline version
-// (api's searchPipelineInputs), so a change of the embedded text changes the version a record
-// names.
 const EmbeddedTextVersion = 1
 
-// WriteDocumentWindows writes the windows of document artifactID's blocks in the caller's
-// transaction, which holds the document's owner, and stamps the state those blocks are in
-// beside them, so the window arm can tell these windows from ones an older build left behind:
-// blocks are the document's blocks in document order, each parent before its children, and
-// markdown the text they index into. The owner key of a document's windows is its artifact id,
-// and the context of each is the document's own title and the heading above the window
-// (itemblocks.DocumentWindows).
-//
-// It is the one writer of a document's windows. A version write records the blocks and marks
-// the document owed the windows that stand for them, which the block-index tick's window arm
-// writes (BlockIndexing.Queue, docs.windowDocument), windowing the stored latest version's
-// markdown - the text the version write indexed - a tick behind that write.
-//
-// The title the windows embed is read first, and the one statement that writes them is the only
-// one after it, so the transaction takes its transaction id at that statement and holds it only
-// to the commit.
 func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown string, blocks []model.ArtifactBlock) error {
 	title, err := documentTitle(ctx, tx, artifactID)
 	if err != nil {
@@ -1097,15 +744,6 @@ func WriteDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID, markdown s
 		})
 }
 
-// SettleUnindexedDocumentWindows settles the window marker (windows_owed_at) of document
-// artifactID where it holds no indexed version and no block - its document_block_versions row's
-// version null and no row of document_blocks - and answers whether it holds neither. It writes
-// nothing else: no window row, no stamp of embedding_window_states, and nothing of the row but
-// the marker, which it clears only where the marker stands. The window arm calls it under the
-// document owner's lock, which every pass that indexes the document, and so writes its version
-// and its block rows, takes, and for a retired document alone (docs.windowDocument): a retired
-// document takes no new text, so one with neither owes no windows, and no pass indexes it (docs'
-// owedDocuments and indexOwedDocument).
 func SettleUnindexedDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
 	var unindexed bool
 	if err := tx.QueryRow(ctx, settleUnindexedDocumentWindowsStatement, artifactID).Scan(&unindexed); err != nil {
@@ -1127,8 +765,6 @@ const settleUnindexedDocumentWindowsStatement = `
 	)
 	select exists (select 1 from unindexed)`
 
-// DocumentWindows builds the windows for a document in the same order as its block index.
-// Blocks with ids the index does not use are omitted.
 func DocumentWindows(title, markdown string, blocks []model.ArtifactBlock) []itemblocks.Window {
 	nodes, _, _ := uniqueBlocks(blocks)
 	return itemblocks.DocumentWindows(title, documentBlockTexts(markdown, nodes))
@@ -1161,32 +797,36 @@ type blockState struct {
 }
 
 func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
-	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
-	if err != nil {
-		return err
-	}
-	batch := &pgx.Batch{}
-	restore := store.QueueStatementTimeout(batch, windowsStatementTimeout)
-	batch.Queue(statement, args...)
-	restore()
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return fmt.Errorf("write the windows of %s %s: %w", kind, ownerKey, err)
-	}
-	return nil
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		return queueWindowsBounded(b, kind, ownerKey, windows, state, windowsStatementTimeout)
+	})
 }
 
 const windowsStatementTimeout = 150 * time.Second
 
 func queueWindows(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState) error {
-	statement, args, err := windowsStatement(kind, ownerKey, windows, state)
+	return queueWindowsBounded(b, kind, ownerKey, windows, state, 0)
+}
+
+func queueWindowsBounded(b *store.WriteBatch, kind, ownerKey string, windows []itemblocks.Window, state blockState, bound time.Duration) error {
+	statement, args, ids, err := windowsStatement(kind, ownerKey, windows, state)
 	if err != nil {
 		return err
 	}
+	b.QueueLockWait("lock the window input tables", `lock table issues, embeddings in access share mode`)
+	restore := func() {}
+	if bound > 0 {
+		restore = b.QueueStatementTimeout(bound)
+	}
 	b.Queue(fmt.Sprintf("write the windows of %s %s", kind, ownerKey), statement, args...)
+	restore()
+	b.Queue(fmt.Sprintf("delete the dropped queued windows of %s %s", kind, ownerKey), `
+		delete from embedding_queue where kind = $1 and split_part(id, '#', 1) = $2 and id <> all($3::text[])
+	`, kind, ownerKey, ids)
 	return nil
 }
 
-func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, error) {
+func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state blockState) (string, []any, []string, error) {
 	type row struct {
 		Suffix string   `json:"suffix"`
 		Text   string   `json:"text"`
@@ -1200,7 +840,7 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 	}
 	payload, err := json.Marshal(rows)
 	if err != nil {
-		return "", nil, fmt.Errorf("encode the windows of %s %s: %w", kind, ownerKey, err)
+		return "", nil, nil, fmt.Errorf("encode the windows of %s %s: %w", kind, ownerKey, err)
 	}
 	return `
 		with state as (
@@ -1217,39 +857,12 @@ func windowsStatement(kind, ownerKey string, windows []itemblocks.Window, state 
 			where kind = $1 and kind in ` + WindowKinds + `
 			  and split_part(id, '#', 1) = $2 and id <> all($4::text[])
 		)
-		select embeddings_enqueue_window($1, $2 || '#' || w.suffix, w.text, w.covers)
-		from jsonb_to_recordset($3::jsonb) as w (suffix text, text text, covers text[])
-	`, append([]any{kind, ownerKey, payload, ids}, state.args...), nil
+		select embedding_windows_enqueue($1, $2, $3::jsonb)
+	`, append([]any{kind, ownerKey, payload, ids}, state.args...), ids, nil
 }
 
 const documentBlockState = `coalesce(v.version::text, '')`
 
-// DocumentsOwedWindows lists at most limit documents whose blocks the index holds - a document
-// can hold none, and such a one is listed too - and whose windows do not stand for those
-// blocks, and each marked retired document that holds no block index, in artifact id order past
-// after (empty: from the start), for the block-index tick's window arm. A document written
-// before meaning search moved to windows has blocks and no window; one whose version write
-// failed after its blocks were written has the same; and every document written since this arm
-// last windowed it is one too, because a version write records the blocks and leaves the
-// windows here (BlockIndexing.Queue).
-//
-// The read is of the marker, windows_owed_at (migration 20261108070000), which is the
-// question written down rather than asked of state, as the items' is (ItemsOwedWindows): the
-// version write and 0122's trigger set it, rebuild-refs reaches it through the re-index, and
-// migration 20261108070100 set it once for every document whose windows were already stale
-// when the column arrived. The one statement that writes a document's windows clears it,
-// beside the stamp of the version those windows were written from (WriteDocumentWindows,
-// writeWindows), so the clear and the windows cannot come apart; that statement's own
-// `dropped` is the only delete of a window row in the server, and a route that removes one
-// otherwise marks its owner here, or this read will not see it. The marker of a retired
-// document that holds no block index is cleared alone, with no window written
-// (SettleUnindexedDocumentWindows).
-//
-// The reading this replaced decided owedness from state - whether a stamp stood at the
-// version the blocks are indexed at, and whether a window row existed at all - which is two
-// index probes for every row of document_block_versions: 112-122 ms a pass with 67,496 buffer
-// hits over the load-test deployment's 9,881 documents, for an answer of no rows, and a tick
-// runs it every 2 s while the arm has a full batch (INFRA-988).
 func DocumentsOwedWindows(ctx context.Context, q store.Queryer, after string, limit int) ([]string, error) {
 	rows, err := q.Query(ctx, documentsOwedWindowsQuery, uuidAfter(after), limit)
 	if err != nil {
@@ -1309,8 +922,6 @@ func blockTextSum(sum *blockSumHex, body string) {
 	hex.Encode(sum[:], hashed[:])
 }
 
-// BlockTextSum is the sha256 (hex) of a block's text (markdown[From:To]), as document_blocks
-// stores it in text_sha256.
 func BlockTextSum(body string) string {
 	var sum blockSumHex
 	blockTextSum(&sum, body)
@@ -1335,10 +946,6 @@ func (i BlockIndex) unindexed() bool {
 		i.stand.held && i.stand.version == nil && i.stand.storeVersion == nil && i.stand.latestIndexed == nil
 }
 
-// NodeOf is the node the document_blocks row of block blockID names in the index as it stands -
-// as ReadBlockIndex read it, or as a planned indexing leaves it (BlockIndexing.Held) before its
-// write phase has run - and false where the index holds no row of that block or its row names no
-// node.
 func (i BlockIndex) NodeOf(blockID string) (string, bool) {
 	block, held := i.blocks[blockID]
 	return block.node, held && block.node != ""
@@ -1510,25 +1117,6 @@ func pointerPairs(nodes []model.ArtifactBlock, pointers []Pointer) ([]blockPair,
 	return pairs, pointed
 }
 
-// BlockLinks lists each link from a block of document fromArtifact to a block of document
-// toArtifact (artifact uuids; the two may be one document), newest first, then by the source
-// block's node id, then by the target's. A link counts only while both of its blocks are current
-// blocks of their documents: a deleted block's links drop out, and its stored mentions bring them
-// back when a version holds its id again. A link whose target no current version holds but whose
-// moved_to tuples reach a block of toArtifact (graphstore.MovedTo) counts as a link to that block,
-// which it names, so a citation written before its target moved still reaches it (R8); only a
-// target no row holds is followed through moved_to_reach (movedTarget), so a link to a block that
-// stands costs the probe alone. A mention whose target's moves end at an ask whose row names
-// toArtifact - the heading of a section that cites an answered ask a person removed - counts as a
-// link to that ask, which it names. A pointer's link counts only while the block it reaches has a
-// type the pointer allows, tested as the arm of graph_edges that answers the row tests it
-// (blockRefListed), and a pointer reaches no ask. A link either of whose ends who may not see
-// drops out the same way, since that end resolves to no node.
-//
-// It reads no document's address and follows no document's move: it takes the two documents by
-// uuid, and a document the pre-mortem conversion retired, whose address moved to a lens
-// (api.ConvertPremortem), keeps its row, its uuid, its versions and its blocks, so the links to its
-// blocks from a third document read as they did before it was retired.
 func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtifact, toArtifact string) ([]model.BlockLink, error) {
 	rows, err := q.Query(ctx, `
 		select r.kind, r.from_node, coalesce(t.node_id, k.id::text), case when t.node_id is null then '`+graphstore.KindAsk+`' else 'block' end,
@@ -1587,18 +1175,11 @@ func BlockLinks(ctx context.Context, q store.Queryer, who model.Actor, fromArtif
 	return result, nil
 }
 
-// BlockChange is when a block of a document last changed: the version its text last changed in
-// and that version's time, as document_blocks records them (BlockIndexing.Queue).
 type BlockChange struct {
 	Version int
 	At      time.Time
 }
 
-// BlockChanges is each current block of document artifactID, by block id, with when its text last
-// changed. It is the document's own half of the out-of-date rule a decision record is read by: a
-// decision's changed version and time are the greatest of its blocks', and BlockLinks gives the
-// same facts for the blocks it links to. A document the block index has not reached has no rows
-// and answers an empty map.
 func BlockChanges(ctx context.Context, q store.Queryer, artifactID string) (map[string]BlockChange, error) {
 	rows, err := q.Query(ctx, `
 		select block_id, changed_version, changed_at from document_blocks where artifact_id = $1::uuid
@@ -1622,14 +1203,6 @@ func BlockChanges(ctx context.Context, q store.Queryer, artifactID string) (map[
 	return changes, nil
 }
 
-// DocumentAddress is where a document sits: the reference key its blocks' node ids are built
-// from, the issue holding it, the parent of an issue this transaction creates too, and the
-// dispatch:// address a citation of the document reports. A write hands the address over rather
-// than a read of it taking those from the artifacts row, because a transaction creating the
-// document has only queued that row: its own reads cannot see it, while the caller knows what
-// the queued insert will write. It is what a read of the document's address answers before and
-// after the write phase has run (docs.addressOfDocument), and what a citation of the document
-// resolves to meanwhile (Pending.PendingArtifact).
 type DocumentAddress struct {
 	RefKey           string
 	IssueKey         string
@@ -1638,10 +1211,6 @@ type DocumentAddress struct {
 	Project, Session string
 }
 
-// BlockTargets reads the introduced pointers as the document index would hold them after the
-// write. An unreadable target of a qualified need is absent, like a missing block. The resolver
-// reads the writer's ancestors only for a target outside the writing document, and walks only
-// named issues to check membership in the same tree.
 func BlockTargets(
 	ctx context.Context,
 	q store.Queryer,
@@ -1788,14 +1357,6 @@ func (f blockFirst) maker() ([]model.Actor, *time.Time, error) {
 	return authors, f.createdAt, nil
 }
 
-// RemovedBlockNode is the node nodeID of block blockID of document (its resolved artifact node),
-// which no current version holds since version removedVersion deleted it, built as loadBlockNodes
-// builds a current block's but with no text or changed version: made as a current block is
-// (blockFirstVersion), last changed by that deletion, with its version's authors and time, part of
-// the document at the latest version a block-aware build indexed below removedVersion, the last
-// one known to hold it (null when none is), and at the state and visibility the store holds for
-// it (storedNode), which the index pass that deleted it stated gone. The caller adds its pin.
-// Authors that do not decode (storedActors) fail the read.
 func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.GraphNode, nodeID, blockID string, removedVersion int) (model.GraphNode, error) {
 	var first blockFirst
 	var removedBy []byte
@@ -1842,8 +1403,6 @@ func RemovedBlockNode(ctx context.Context, q store.Queryer, document model.Graph
 	return node, nil
 }
 
-// OwedBlock is a block of a document whose block index is owed, as OwedBlockNode reads it for a
-// reader.
 type OwedBlock struct {
 	Seen    bool
 	Version int
@@ -1851,28 +1410,6 @@ type OwedBlock struct {
 	Node    model.GraphNode
 }
 
-// OwedBlockNode is block nodeID, `<ref_key>#<block id>`, of a document whose block index is owed
-// (blockIndexOwedSQL), read for who, and owed false, with nothing else, for a block of any other
-// document. document_blocks then holds an earlier version's rows of the document, or none, and no
-// row says which blocks the owed version holds, so loadBlockNodes would answer the block as that
-// earlier version left it.
-//
-// Where the store holds the block's node that writeStatedBlock admits, and who may see it, the
-// node is built as loadBlockNodes builds a block's, at the owed version: made as the index records
-// it when it indexes that version (blockFirst.maker): by the authors and at the time of the
-// first version whose text of the block the index recorded (blockFirstVersion), or, where it
-// recorded none, of the owed version, which then first holds the block; last changed by the owed
-// version, with that version's time and authors; belonging to the document at that version; and at
-// the state and the visibility the store holds for the node. A block whose text the owed version
-// did not move keeps an earlier changed version once indexed, which KeepUnchangedVersion gives a
-// node whose text the caller holds. Authors that do not decode (storedActors) fail the read.
-// Nothing here indexes the document; the reconciliation does, out of the request.
-//
-// A document who may not see is not Seen. A node who may not see, of a document who may see, is
-// not Stated, as a block the store holds no node of is, and the block's predicate is bound in the
-// join that reads the node, so its row is not read: a caller that answers every block that is
-// not Stated alike answers a block who may not see what it answers a block id nothing holds on
-// that document, as Node answers a node reserved for another author (visibility.go).
 func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (block OwedBlock, owed bool, err error) {
 	refKey, blockID, addressed := strings.Cut(nodeID, "#")
 	if !addressed {
@@ -1935,8 +1472,6 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 	return block, true, nil
 }
 
-// OwedDocuments is the ref_key of each of documents, ref_keys, whose block index is owed
-// (blockIndexOwedSQL), read in one query.
 func OwedDocuments(ctx context.Context, q store.Queryer, documents []string) ([]string, error) {
 	rows, err := q.Query(ctx, `select a.ref_key from artifacts a `+owedVersionJoin("owed", "a")+`
 		where a.ref_key = any($1) and `+blockIndexOwedSQL("a", "owed.number"), documents)
