@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/dbcompare"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -857,20 +857,12 @@ func r3Open(t *testing.T, databaseURL, what string) *store.Store {
 
 func r3RunTool(t *testing.T, tool, databaseURL string, arguments ...string) {
 	t.Helper()
-	parsed, err := url.Parse(databaseURL)
-	if err != nil {
-		t.Fatalf("%s: the database URL does not parse", tool)
-	}
-	environment := os.Environ()
-	if parsed.User != nil {
-		if password, set := parsed.User.Password(); set {
-			environment = append(environment, "PGPASSWORD="+password)
-		}
-		parsed.User = url.User(parsed.User.Username())
-	}
-	command := exec.CommandContext(t.Context(), tool, append([]string{"--dbname=" + parsed.String()}, arguments...)...)
-	command.Env = environment
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("%s of the database %s: %v\n%s", tool, strings.TrimPrefix(parsed.Path, "/"), err, output)
+	if _, err := dbcompare.Client(t.Context(), dbcompare.Command{
+		Program:     tool,
+		Shown:       strings.Join(arguments, " "),
+		DatabaseURL: databaseURL,
+		Args:        arguments,
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
