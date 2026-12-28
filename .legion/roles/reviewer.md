@@ -22,4 +22,4 @@
 
 - **Daemon API changes** add one contract entry and edit no contract number. See `CONTRIBUTING.md` for the entry and its fixture.
 
-- **Changelog fragments.** A change adds the fragments that `CONTRIBUTING.md` asks for.
+- **Changelog fragments.** A change adds the fragments that `CONTRIBUTING.md` asks for and edits no `CHANGELOG.md`.
