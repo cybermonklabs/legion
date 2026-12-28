@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A Dispatch POST or PATCH whose TLS handshake refuses Dispatch's certificate now reads as one that reached nothing, unless an earlier attempt of it may have reached Dispatch: its error says that Dispatch is unreachable, not that the write may have taken effect. A Dispatch PUT or DELETE whose certificate is refused still reads as possibly taken effect, and one whose connection is refused now reads that way too, since Bun sends such a request again on a new connection when a kept-alive one closes.
-time: 2026-12-28T12:20:06Z
-custom:
-  Issue: INFRA-9398
