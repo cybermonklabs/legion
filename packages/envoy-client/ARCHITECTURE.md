@@ -56,6 +56,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 An actor carries out what `step` (`role.ts`) says, and `step` joins three parts: the lease (who holds the role), the hand-over (what the host has of its mail) and the wait (one open call or pause).
 Each part knows only the ones after it.
 `step` and what it joins get the time and the random numbers as arguments and reach nothing outside, so a test can play any order of events.
+A lint rule in `biome.json` holds that.
 `RoleWire` is the one way out to the services.
 
 - What is still to be asked about a role stays in its lease until a definite answer ends it.
