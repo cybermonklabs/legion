@@ -86,9 +86,10 @@ func TestTaskCutoverRemovesPositionalStorageAndRestoresEarlierRows(t *testing.T)
 	if notices := rowsAsText(t, st, importedNotice); !slices.Equal(notices, oldNotice) {
 		t.Errorf("cutover notices = %v, want one original notice for its architect %v", notices, oldNotice)
 	}
-	if _, err := st.Pool().Exec(ctx, wayBackOf(t, positionalTaskStorageVersion, "the task cutover")); err != nil {
-		t.Fatalf("run the positional storage migration's way back: %v", err)
-	}
+	// A rollback to the release before the cutover runs the way back of each migration above it,
+	// newest first. The ways back of later migrations, such as the one that drops
+	// step_starts.observed_start_commit, run before the cutover's own.
+	runTheWaysBack(t, openWayBackConn(t, st), positionalTaskStorageVersion-1, 0, "LEGION")
 	for _, check := range []struct {
 		query string
 		want  []string
