@@ -27,56 +27,124 @@ func (s *server) resolveResultCommit(ctx context.Context, check resolvedCheck, c
 		resolution.commitRepo, err = s.refuseUnknownCommit(ctx, s.deps.Store.Pool, check.IssueKey, checkRepo, sha)
 		return resolution, err
 	}
-	tested, err := s.resultCISubject(ctx, check, sha)
+	event, err := s.deps.eventCIServing(ctx)
 	if err != nil {
 		return resolution, err
 	}
-	if err := s.requireCIAbsence(ctx, check, tested); err != nil {
+	tested, record, err := s.resultCISubject(ctx, check, sha, event)
+	if err != nil {
 		return resolution, err
 	}
-	if err := refuseSupersededCIResult(ctx, s.deps.Store.Pool, check, tested.repo, sha); err != nil {
+	if err := s.requireCIAbsence(ctx, check, record, event); err != nil {
+		return resolution, err
+	}
+	if err := refuseSupersededCIResult(ctx, s.deps.Store.Pool, check, tested.repo, record.repo, sha); err != nil {
 		return resolution, err
 	}
 	resolution.commitRepo = &tested.repo
+	resolution.ciRecordRepo = record.repo
 	resolution.ciAbsent = true
 	return resolution, nil
 }
 
-func (s *server) resultCISubject(ctx context.Context, check resolvedCheck, sha string) (checkStateSubject, error) {
+// resultCISubject is the subject a CI-absent result at sha names, tested: the head's commit
+// repository, which names the head at every reader. record is the subject whose CI record the check
+// reads there (ciRecordSubject), in which Dispatch verifies the job's absence: tested itself, or a
+// parent's pull request's head in the parent's record, where the check's ci_repo names the parent,
+// or names none and Dispatch's own CI serving (event) holds a fact of the commit in the parent.
+func (s *server) resultCISubject(ctx context.Context, check resolvedCheck, sha string, event bool) (tested, record checkStateSubject, err error) {
 	refused := func(detail string) error {
 		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, detail)
 	}
 	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, check.IssueKey, delivery.HeadAnswers{}, nil, nil)
 	if err != nil {
-		return checkStateSubject{}, err
+		return checkStateSubject{}, checkStateSubject{}, err
 	}
 	subjects, err := checkStateSubjects(ctx, s.deps.Store.Pool, heads)
 	if err != nil {
-		return checkStateSubject{}, err
+		return checkStateSubject{}, checkStateSubject{}, err
 	}
 	scope := ciRepoScopeOf(check.Attributes.CIRepo)
+	subject, err := ciTestedSubject(subjects, sha, refused, func(subject checkStateSubject) bool {
+		return scope == "" || scope == subject.repo
+	})
+	if err == nil && subject == nil && scope != "" {
+		subject, err = ciTestedSubject(subjects, sha, refused, func(subject checkStateSubject) bool {
+			return ciScopedRowRepo(subject, scope) != ""
+		})
+	}
+	if err != nil {
+		return checkStateSubject{}, checkStateSubject{}, err
+	}
+	if subject == nil {
+		return checkStateSubject{}, checkStateSubject{}, refused(fmt.Sprintf("Dispatch knows no current or former pull request head of %s at commit %s", check.IssueKey, sha))
+	}
+	var hasFact func(string) (bool, error)
+	if event {
+		hasFact = func(repo string) (bool, error) {
+			recorded, err := s.deps.ciEvidence().Read(ctx, repo, sha)
+			return recorded.Known || err != nil, err
+		}
+	}
+	return *subject, ciRecordSubject(*subject, scope, hasFact), nil
+}
+
+// ciTestedSubject is the subject at sha that names says a CI-absent result names, or nil; two such
+// subjects in different repositories are refused.
+func ciTestedSubject(subjects []checkStateSubject, sha string, refused func(string) error, names func(checkStateSubject) bool) (*checkStateSubject, error) {
 	var tested *checkStateSubject
 	for i := range subjects {
 		subject := &subjects[i]
-		if subject.head != sha || (scope != "" && scope != subject.repo) {
+		if subject.head != sha || !names(*subject) {
 			continue
 		}
 		if tested != nil && tested.repo != subject.repo {
-			return checkStateSubject{}, refused(fmt.Sprintf("commit %s belongs to pull requests in both %s and %s; scope the check with ci_repo", sha, tested.repo, subject.repo))
+			return nil, refused(fmt.Sprintf("commit %s belongs to pull requests in both %s and %s; scope the check with ci_repo", sha, tested.repo, subject.repo))
 		}
 		tested = subject
 	}
-	if tested == nil {
-		return checkStateSubject{}, refused(fmt.Sprintf("Dispatch knows no current or former pull request head of %s at commit %s", check.IssueKey, sha))
-	}
-	return *tested, nil
+	return tested, nil
 }
 
-func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, tested checkStateSubject) error {
-	event, err := s.deps.eventCIServing(ctx)
-	if err != nil {
-		return err
+// ciScopedRowRepo is the repository, as its row spells it, that a pull request at subject is keyed
+// under where the check's ci_repo (scope) names it and it is not subject's commit repository: a
+// parent's, whose CI record the check reads at subject (ciRecordHead). It is "" where scope names no
+// repository, names subject's, or names none of its pull requests' keys.
+func ciScopedRowRepo(subject checkStateSubject, scope string) string {
+	if scope == "" || strings.EqualFold(scope, subject.repo) {
+		return ""
 	}
+	for _, pr := range subject.pullRequests {
+		if strings.EqualFold(pr.rowRepo, scope) {
+			return pr.rowRepo
+		}
+	}
+	return ""
+}
+
+// ciRecordSubject is subject as the CI record its check reads under scope holds it (ciRecordHead,
+// whose hasFact says whether a parent's record holds a fact of the commit): subject itself, or the
+// head of the pull requests at subject keyed under a parent, in the parent's record.
+func ciRecordSubject(subject checkStateSubject, scope string, hasFact func(string) (bool, error)) checkStateSubject {
+	candidates, current, parent := ciRecordCandidates(checkStateHead{repo: subject.repo, sha: subject.head, pullRequests: subject.pullRequests})
+	if !parent {
+		return subject
+	}
+	repo := ciRecordHead(delivery.NewestHead{Repo: subject.repo, HeadSHA: subject.head}, scope, candidates, current, hasFact).Repo
+	if strings.EqualFold(repo, subject.repo) {
+		return subject
+	}
+	record := checkStateSubject{repo: repo, head: subject.head}
+	for _, pr := range subject.pullRequests {
+		if strings.EqualFold(pr.rowRepo, repo) {
+			record.pullRequests = append(record.pullRequests, pr)
+			record.current = record.current || !pr.isFormer
+		}
+	}
+	return record
+}
+
+func (s *server) requireCIAbsence(ctx context.Context, check resolvedCheck, tested checkStateSubject, event bool) error {
 	if event {
 		return s.requireEventCIAbsence(ctx, check, tested)
 	}
@@ -136,19 +204,64 @@ func resultCheckWords(check resolvedCheck) displaymodel.CheckBlock {
 	return displaymodel.CheckBlock{ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: check.Version, SHA256: check.SHA256}
 }
 
-func refuseSupersededCIResult(ctx context.Context, q queryer, check resolvedCheck, repo, sha string) error {
+// refuseSupersededCIResult refuses a CI-absent result of check at sha, in a head whose commit
+// repository is repo and whose CI record the check reads is record's, where a counted CI run already
+// superseded one there, under any key such a result is stored under (ciAbsenceRepos).
+func refuseSupersededCIResult(ctx context.Context, q queryer, check resolvedCheck, repo, record, sha string) error {
 	if cichecks.IsWholeSuiteJob(check.Attributes.CICheck) {
 		return nil
 	}
 	words := resultCheckWords(check)
-	state, err := readCISupersession(ctx, q, &words, repo, sha)
-	if err != nil {
-		return err
-	}
-	if state != ciNeverSuperseded {
-		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, "Dispatch already observed a counted CI run here")
+	for _, key := range ciAbsenceRepos(repo, record) {
+		state, err := readCISupersession(ctx, q, &words, key, sha)
+		if err != nil {
+			return err
+		}
+		if state != ciNeverSuperseded {
+			return ciResultRefusal(check.BlockID, check.Attributes.CICheck, "Dispatch already observed a counted CI run here")
+		}
 	}
 	return nil
+}
+
+// preRollCIAbsenceRepo is the repository main stored a CI-absent result under at a head whose commit
+// repository is commitRepo, where that differs from commitRepo: record, the repository whose CI
+// record the check reads there (ciRecordHead), a parent's. Main named the head of a parent's pull
+// request by the parent and read the parent's record there. It is "" where the check reads
+// commitRepo's record, in which main never verified such a result.
+func preRollCIAbsenceRepo(commitRepo, record string) string {
+	if record == "" || strings.EqualFold(record, commitRepo) {
+		return ""
+	}
+	return record
+}
+
+// ciAbsenceRepos is each key, lowercased, a CI-absent result at a head whose commit repository is
+// commitRepo, and whose CI record the check reads is record's, is stored under: commitRepo, and the
+// parent's where main stored it there (preRollCIAbsenceRepo). A counted run supersedes such a result
+// under each key, and a superseded one under any key refuses a new one.
+func ciAbsenceRepos(commitRepo, record string) []string {
+	repos := []string{strings.ToLower(commitRepo)}
+	if repo := preRollCIAbsenceRepo(commitRepo, record); repo != "" {
+		repos = append(repos, strings.ToLower(repo))
+	}
+	return repos
+}
+
+// carryCIAbsence names by commitRepo, the head's commit repository, each CI-absent result of check at
+// sha that main stored under repo (preRollCIAbsenceRepo), so it reads, stands and is superseded at
+// the head as one written now does. An empty repo carries nothing.
+func carryCIAbsence(check *displaymodel.CheckBlock, repo, commitRepo, sha string) {
+	if repo == "" {
+		return
+	}
+	for i := range check.Results {
+		result := &check.Results[i]
+		if fallbackAt(result, repo, sha) {
+			named := strings.ToLower(commitRepo)
+			result.CommitRepo = &named
+		}
+	}
 }
 
 func hasOrdinaryResult(results []displaymodel.CheckResult) bool {
@@ -221,8 +334,11 @@ func eventBridgeMarker(answer cichecks.Answer) ciSupersedingRun {
 	}
 }
 
+// eventBridgeCIAnswer is the CI answer of check at at, a head whose commit repository names it, from
+// selected, the selection of its job in record's CI record. A counted run supersedes, and a
+// superseded result keeps unread, the CI-absent results stored under each key ciAbsenceRepos names.
 func eventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, selected cichecks.Answer, runs map[int64]*ciRun,
-	check displaymodel.CheckBlock, name string, at delivery.NewestHead, rememberCI bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
+	check displaymodel.CheckBlock, name string, at delivery.NewestHead, record string, rememberCI bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
 ) (checkStateCI, error) {
 	if cichecks.IsWholeSuiteJob(name) {
 		if verified {
@@ -230,10 +346,13 @@ func eventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, s
 		}
 		return bridgeUnreadCase(check, name, at, eventAbsenceDetail(selected), words, unreadCase), nil
 	}
+	repos := ciAbsenceRepos(at.CommitRepo(), record)
 	if !eventSelectionAbsent(selected) {
 		if marker := eventBridgeMarker(selected); rememberCI && marker.id != 0 {
-			if err := markCISupersession(ctx, pool, &check, strings.ToLower(at.Repo), at.HeadSHA, marker); err != nil {
-				return checkStateCI{}, err
+			for _, repo := range repos {
+				if err := markCISupersession(ctx, pool, &check, repo, at.HeadSHA, marker); err != nil {
+					return checkStateCI{}, err
+				}
 			}
 		}
 		answer, result := ciAnswerOfSelection(check, name, at, selected, runs, words, unreadCase)
@@ -243,11 +362,14 @@ func eventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, s
 		return bridgeUnreadCase(check, name, at, eventAbsenceDetail(selected), words, unreadCase), nil
 	}
 	superseded := slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
-		return result.CISuperseded != 0 && fallbackAt(&result, at.Repo, at.HeadSHA) && sameFallbackWords(&result)
+		return result.CISuperseded != 0 && fallbackAt(&result, at.CommitRepo(), at.HeadSHA) && sameFallbackWords(&result)
 	})
-	if !superseded {
+	for _, repo := range repos {
+		if superseded {
+			break
+		}
 		var err error
-		superseded, err = supersessions.superseded(ctx, pool, &check, at.Repo, at.HeadSHA)
+		superseded, err = supersessions.superseded(ctx, pool, &check, repo, at.HeadSHA)
 		if err != nil {
 			return checkStateCI{}, err
 		}
@@ -259,7 +381,7 @@ func eventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, s
 }
 
 func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords, check displaymodel.CheckBlock,
-	name string, at delivery.NewestHead, ciMap cichecks.Map, keepExpired, rememberCI bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
+	name string, at delivery.NewestHead, record string, ciMap cichecks.Map, keepExpired, rememberCI bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
 ) (checkStateCI, error) {
 	if bucket.readFailed {
 		unreadCase = ciCaseReadFailed
@@ -283,7 +405,7 @@ func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords,
 		}
 		return answer, nil
 	}
-	answer, err := eventBridgeCIAnswer(ctx, pool, bucket.settled, selected, runs, check, name, at, rememberCI, supersessions, words, unreadCase)
+	answer, err := eventBridgeCIAnswer(ctx, pool, bucket.settled, selected, runs, check, name, at, record, rememberCI, supersessions, words, unreadCase)
 	if selected.Case == cichecks.CaseAmbiguous && selected.AttemptsUnrecorded {
 		answer.cannotDecide = selected
 	}
@@ -309,12 +431,12 @@ func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *compar
 		if head.Open {
 			continue
 		}
-		key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+		key := ciHeadKeyOf(head.CommitRepo(), head.HeadSHA)
 		subject, held := heads[key]
 		if !held {
-			subject = checkStateHead{repo: head.Repo, sha: head.HeadSHA, keepExpired: true}
+			subject = checkStateHead{repo: head.CommitRepo(), sha: head.HeadSHA, keepExpired: true}
 		}
-		rowRepo := head.RowRepo()
+		rowRepo := head.Repo
 		if !slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool {
 			return pr.number == head.Number && strings.EqualFold(pr.rowRepo, rowRepo)
 		}) {
@@ -325,10 +447,29 @@ func (s *server) bridgeCIHeads(ctx context.Context, issue string, reader *compar
 	return heads, nil
 }
 
+// recordAt is h as record's CI record holds it, where record is the repository whose record a check
+// reads at h (ciRecordHead): h itself where record is h's commit repository, and else the head of the
+// pull requests at h keyed under record, a parent's, in the parent's record.
+func (h checkStateHead) recordAt(record string) checkStateHead {
+	if strings.EqualFold(record, h.repo) {
+		return h
+	}
+	at := checkStateHead{repo: record, sha: h.sha, keepExpired: true}
+	for _, pr := range h.pullRequests {
+		if strings.EqualFold(pr.rowRepo, record) {
+			at.pullRequests = append(at.pullRequests, pr)
+			at.keepExpired = at.keepExpired && pr.isFormer
+		}
+	}
+	return at
+}
+
+// readBridgeCIAt is the CI answer of check at head, whose CI-absent result Dispatch verifies against
+// subject, the head as the record the check reads holds it (checkStateHead.recordAt).
 func (s *server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]headCIRecords, subject checkStateHead, at ciAtHead,
 	check displaymodel.CheckBlock, name string, head delivery.NewestHead, listed bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
 ) (checkStateCI, error) {
-	key := ciHeadKeyOf(head.Repo, head.HeadSHA)
+	key := ciHeadKeyOf(subject.repo, subject.sha)
 	bucket, held := cache[key]
 	if !held {
 		if at.bucket != nil {
@@ -341,10 +482,10 @@ func (s *server) readBridgeCIAt(ctx context.Context, cache map[ciHeadKey]headCIR
 	if listed && !cichecks.IsWholeSuiteJob(name) {
 		selected := at.answers[name]
 		if !eventSelectionAbsent(selected) || !selected.AbsenceEligible {
-			return eventBridgeCIAnswer(ctx, s.deps.Store.Pool, false, selected, at.read.byID, check, name, head, false, supersessions, words, unreadCase)
+			return eventBridgeCIAnswer(ctx, s.deps.Store.Pool, false, selected, at.read.byID, check, name, head, subject.repo, false, supersessions, words, unreadCase)
 		}
 	}
-	return bridgeCIAnswer(ctx, s.deps.Store.Pool, bucket, check, name, head, at.ciMap, subject.keepExpired, false, supersessions, words, unreadCase)
+	return bridgeCIAnswer(ctx, s.deps.Store.Pool, bucket, check, name, head, subject.repo, at.ciMap, subject.keepExpired, false, supersessions, words, unreadCase)
 }
 
 func annotateBridgeCI(results []displaymodel.CheckResult, atHead map[ciHeadKey]*model.CheckCI) {

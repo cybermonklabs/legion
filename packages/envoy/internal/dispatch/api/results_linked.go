@@ -101,8 +101,9 @@ func headRepositoryOther(head delivery.AttributedHead, repo string) *string {
 	switch {
 	case head.LinkedRepo != "":
 		return &head.LinkedRepo
-	case !strings.EqualFold(head.Repo, repo):
-		return &head.Repo
+	case !strings.EqualFold(head.CommitRepo(), repo):
+		commitRepo := head.CommitRepo()
+		return &commitRepo
 	}
 	return nil
 }
@@ -111,11 +112,11 @@ func headRepositoryOther(head delivery.AttributedHead, repo string) *string {
 func otherHeadRepositories(heads []delivery.AttributedHead, repo string) []string {
 	var others []string
 	for _, head := range heads {
-		if head.LinkedRepo != "" || strings.EqualFold(head.Repo, repo) {
+		if head.LinkedRepo != "" || strings.EqualFold(head.CommitRepo(), repo) {
 			continue
 		}
-		if !slices.ContainsFunc(others, func(name string) bool { return strings.EqualFold(name, head.Repo) }) {
-			others = append(others, head.Repo)
+		if !slices.ContainsFunc(others, func(name string) bool { return strings.EqualFold(name, head.CommitRepo()) }) {
+			others = append(others, head.CommitRepo())
 		}
 	}
 	slices.Sort(others)
@@ -329,7 +330,7 @@ func parentReadThroughOwn(heads []delivery.AttributedHead, own, repo string) boo
 		switch {
 		case head.LinkedRepo != "" && strings.EqualFold(head.LinkedRepo, repo):
 			return false
-		case head.PullRepo != "" && strings.EqualFold(head.PullRepo, repo) && strings.EqualFold(head.Repo, own):
+		case !strings.EqualFold(head.Repo, head.CommitRepo()) && strings.EqualFold(head.Repo, repo) && strings.EqualFold(head.CommitRepo(), own):
 			held = true
 		}
 	}

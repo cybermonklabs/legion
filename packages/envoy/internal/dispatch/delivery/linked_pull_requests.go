@@ -91,7 +91,7 @@ func (a *Attributor) SharedPullRequestHeadRepo(ctx context.Context, q store.Quer
 	if len(heads) == 0 {
 		return "", nil
 	}
-	return heads[0].Repo, nil
+	return heads[0].CommitRepo(), nil
 }
 
 func headAttributedQuery() string {

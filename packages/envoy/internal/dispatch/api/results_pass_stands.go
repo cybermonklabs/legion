@@ -94,9 +94,23 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 }
 
 func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis model.CheckBasis, conflicted map[string]bool) displaymodel.CheckPassStands {
+	// The gate cannot tell which head it reads where the read of the issue's heads failed, nor whose
+	// a result at its commit is where the result's standing could not be read (the read of the
+	// issue's repository failed): neither is an absence of results, which the merge bot may waive.
+	if compared.headReadErr != nil || slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
+		return result.CommitSHA == basis.Commit && standingCommit(result) == model.CommitUnknown &&
+			result.CommitStands.Reason == model.ReasonReadFailed
+	}) {
+		return displaymodel.CheckPassStands{Answer: model.PassStandsUnknown, Reason: model.PassStandsReasonReadFailed}
+	}
+	// In the gate's read for a parent's pull request (namedBasis), only that head's CI decides:
+	// another repository's head at the commit is that repository's own.
+	decides := func(head ciHeadKey) bool {
+		return head.commit == basis.Commit && (compared.namedKey == nil || head == *compared.namedKey)
+	}
 	reason := ""
 	for head, ci := range compared.ci {
-		if head.commit == basis.Commit && ci != nil && ci.State == model.CIStateUnread {
+		if decides(head) && ci != nil && ci.State == model.CIStateUnread {
 			if reason = unreadReason(ci); reason == model.PassStandsReasonReadFailed {
 				break
 			}
@@ -107,9 +121,9 @@ func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis
 	}
 	var subjects []headSubject
 	for head, ci := range compared.ci {
-		if head.commit == basis.Commit && ci == nil && (basis.Repo == "" || strings.EqualFold(head.repo, basis.Repo)) {
+		if decides(head) && ci == nil {
 			for candidate := range compared.ci {
-				if candidate.commit == basis.Commit && (basis.Repo == "" || strings.EqualFold(candidate.repo, basis.Repo)) {
+				if decides(candidate) {
 					subjects = append(subjects, headSubject{basis: basis, repo: candidate.repo})
 				}
 			}
