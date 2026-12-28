@@ -595,7 +595,8 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 | Target | Rows |
 | --- | --- |
 | `e2e_cross_build_previous` | Rollback, lazy loads, current comment editing, references, and the unknown event type |
-| `e2e_cross_build_previous_compatibility` | Saved edits through rollout and rollback, with v40.2.0 |
+| `e2e_cross_build_previous_compatibility` | Preservation across pages and residual rows, with v40.2.0 |
+| `e2e_cross_build_previous_saved_edit_recovery` | Removed and hidden documents, rollback, and login isolation, with v40.2.0 |
 | `e2e_cross_build_previous_before_comment_body` | Comment edits (a)–(d), with v35.150.1 |
 | `e2e_cross_build_previous_earlier_input` | An earlier page typing through a delete and restore |
 | `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
