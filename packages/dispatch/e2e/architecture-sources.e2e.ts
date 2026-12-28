@@ -33,7 +33,7 @@ function componentRow(page: Page, title: string): Locator {
 async function addSource(page: Page, repo: string): Promise<void> {
   await pickFromList(listTrigger(page, "Source project"), "CORE · Core");
   await page.getByLabel("Source repository").fill(repo);
-  await page.locator("#architecture-source-branch").fill("main");
+  await page.getByLabel("Branch", { exact: true }).fill("main");
   const saved = page.waitForResponse(
     (response) =>
       response.request().method() === "PUT" &&

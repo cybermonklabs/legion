@@ -462,6 +462,35 @@ test("Clear the default repository of CORE hands the focus on at its press", asy
   }
 });
 
+test("Clear the default repository of CORE, held while a save is out, keeps the focus, and a press sends nothing", async () => {
+  const server = projectServer(withDefault);
+  const write = Promise.withResolvers<void>();
+  const put = spyOn(api, "putProjectDefaultRepository").mockImplementation(
+    async (project, input) => {
+      await write.promise;
+      return server.put(project, input);
+    }
+  );
+  const { done } = renderOverServer(server);
+  const user = userEvent.setup();
+  try {
+    const box = await repositoryBox("CORE");
+    await user.clear(box);
+    await user.type(box, "acme/gadgets");
+    const name = "Clear the default repository of CORE";
+    await pressHeld(user, screen.getByRole("button", { name }), {
+      name,
+      sent: () => put.mock.calls.length,
+      start: box,
+    });
+    expect(box.value).toBe("acme/gadgets");
+  } finally {
+    await act(async () => write.resolve());
+    done();
+    put.mockRestore();
+  }
+});
+
 test("a default repository that is not owner/name is refused at the box and sends nothing", async () => {
   const user = userEvent.setup();
   const put = spyOn(api, "putProjectDefaultRepository");
