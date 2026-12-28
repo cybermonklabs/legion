@@ -35,26 +35,34 @@ if [ "$end" != unset ]; then
 fi
 echo "runner-deadline.test.sh: ok, TEST_TIMEOUT 0 runs the command"
 
-read -r start end budget <<<"$(run setup env TEST_TIMEOUT=60 bash -c '
-  printf "%s " "$(date +%s)"
+t0=$(date +%s)
+read -r end budget <<<"$(run setup env TEST_TIMEOUT=60 bash -c '
   sleep 2
   exec bash "$1" env-bun - pkg -- bun' - "$runner")"
 [[ $end =~ ^[0-9]+$ ]] || fail "a wrapper that ran the runner in its own process got LEGION_DEADLINE_END $end"
-((start + 52 <= end && end <= start + 55)) ||
-  fail "a wrapper that spent 2 s and then ran the runner in its own process, started at $start, got LEGION_DEADLINE_END $end, not 55 s after its start"
+((t0 + 54 <= end && end <= t0 + 55)) ||
+  fail "a wrapper that started at or after $t0, spent 2 s and then ran the runner in its own process got LEGION_DEADLINE_END $end, not 55 s after its start"
 [ "$budget" = 60 ] || fail "LEGION_DEADLINE_BUDGET is $budget, not TEST_TIMEOUT's 60"
 echo "runner-deadline.test.sh: ok, a wrapper's setup before exec counts"
 
-read -r start end budget <<<"$(run child env TEST_TIMEOUT=60 bash -c '
-  printf "%s " "$(date +%s)"
+t0=$(date +%s)
+read -r end _ <<<"$(run prefork env TEST_TIMEOUT=60 bash -c '
   sleep 2
-  out=$(bash "$1" env-bun - pkg -- bun)
+  bash "$1" env-bun - pkg -- bun
+  exit "$?"' - "$runner")"
+((t0 + 54 <= end && end <= t0 + 55)) ||
+  fail "a test that started at or after $t0 and spent 2 s before it started the runner as a child got LEGION_DEADLINE_END $end, not 55 s after the test's start"
+echo "runner-deadline.test.sh: ok, time the test spent before it started the runner counts"
+
+t0=$(date +%s)
+read -r end _ <<<"$(run child env TEST_TIMEOUT=60 bash -c '
+  sleep 2
+  out=$(TEST_TIMEOUT=58 bash "$1" env-bun - pkg -- bun)
   echo "$out"' - "$runner")"
 done=$(date +%s)
-[[ $end =~ ^[0-9]+$ ]] || fail "a runner that its parent started got LEGION_DEADLINE_END $end"
-((start + 56 <= end && end <= done + 55)) ||
-  fail "a runner that its parent started 2 s after the parent's start at $start got LEGION_DEADLINE_END $end, not 55 s after the runner's own start"
-echo "runner-deadline.test.sh: ok, a child counts from its own start"
+((t0 + 2 + 53 - 1 <= end && end <= done + 53)) ||
+  fail "a runner that a parent started 2 s late with a TEST_TIMEOUT of 58, as rules_itest does, got LEGION_DEADLINE_END $end, not 53 s after the runner's own start"
+echo "runner-deadline.test.sh: ok, a child given its own TEST_TIMEOUT counts from its own start"
 
 [ "$(run preset env TEST_TIMEOUT=60 LEGION_DEADLINE_END=123 bash "$runner" env-bun - pkg -- bun)" = "123 unset" ] ||
   fail "the runner replaced a LEGION_DEADLINE_END that deadline.sh had exported"

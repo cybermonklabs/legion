@@ -17,16 +17,23 @@ budget=$((seconds > lead ? seconds - lead : 1))
 now=$(date +%s)
 started=$now
 if [ -r /proc/stat ] && { read -r stat </proc/self/stat; } 2>/dev/null; then
-  read -ra fields <<<"${stat##*) }"
   btime=
   while read -r key value _; do
     if [ "$key" = btime ]; then btime=$value; break; fi
   done </proc/stat
   hz=$(getconf CLK_TCK 2>/dev/null) || hz=100
-  if [[ $btime =~ ^[0-9]+$ && ${fields[19]:-} =~ ^[0-9]+$ && $hz =~ ^[1-9][0-9]*$ ]]; then
+  while [[ $btime =~ ^[0-9]+$ && $hz =~ ^[1-9][0-9]*$ ]]; do
+    read -ra fields <<<"${stat##*) }"
+    [[ ${fields[1]:-} =~ ^[0-9]+$ && ${fields[19]:-} =~ ^[0-9]+$ ]] || break
     started=$((btime + fields[19] / hz))
-    ((started <= now)) || started=$now
-  fi
+    [ -n "${TEST_TMPDIR:-}" ] && [ -n "${TEST_TIMEOUT:-}" ] && ((fields[1] > 1)) || break
+    same=0
+    { while IFS= read -r -d '' kv; do
+      case $kv in "TEST_TMPDIR=$TEST_TMPDIR" | "TEST_TIMEOUT=$TEST_TIMEOUT") same=$((same + 1)) ;; esac
+    done <"/proc/${fields[1]}/environ"; } 2>/dev/null
+    ((same == 2)) && { read -r stat <"/proc/${fields[1]}/stat"; } 2>/dev/null || break
+  done
+  ((started <= now)) || started=$now
 fi
 end=$((started + budget))
 if [ -n "${TEST_TIMEOUT:-}" ]; then
