@@ -68,6 +68,7 @@ import { useIssuePriority } from "./useIssuePriority";
 import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
 
 const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
+const ConversationTreeTab = React.lazy(() => import("../conversation-tree/ConversationTreeTab"));
 
 export function IssuePage(): ReactNode {
   const { pathname, search } = useLocation();
@@ -159,6 +160,7 @@ const tabChords: readonly { keys: KeyBinding["keys"]; label: string; tab: IssueT
   { keys: "t k", label: "Verification tab", tab: "verification" },
   { keys: ["t p", "t e"], label: "Plan tab", tab: "plan" },
   { keys: "t c", label: "Conversation tab", tab: "conversation" },
+  { keys: "t r", label: "Tree tab", tab: "tree" },
   { keys: "t h", label: "Children tab", tab: "children" },
   { keys: "t a", label: "Artifacts tab", tab: "artifacts" },
   { keys: "t v", label: "Activity tab", tab: "activity" },
@@ -445,6 +447,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     decisions: activeTab === "decisions",
     plan: activeTab === "plan",
     spec: activeTab === "spec",
+    tree: activeTab === "tree",
     verification: activeTab === "verification",
   }));
   if (!activatedTabs[activeTab]) {
@@ -629,6 +632,23 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             state={state.data}
             visible={activeTab === "conversation"}
           />
+        ) : null}
+      </div>
+      <div
+        aria-hidden={activeTab !== "tree"}
+        aria-labelledby="issue-tree-tab"
+        hidden={activeTab !== "tree"}
+        id="issue-tree-panel"
+        role="tabpanel"
+      >
+        {activatedTabs.tree ? (
+          <React.Suspense fallback={null}>
+            <ConversationTreeTab
+              isClosed={isClosed}
+              issueKey={issueKey}
+              visible={activeTab === "tree"}
+            />
+          </React.Suspense>
         ) : null}
       </div>
       <div

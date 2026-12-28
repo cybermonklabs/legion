@@ -27,6 +27,7 @@ const SCOPE_LABELS: Record<KeymapScope, string> = {
   inbox: "Inbox",
   issue: "Issue",
   project: "Project",
+  tree: "Tree",
 };
 
 const SCOPE_ORDER: readonly KeymapScope[] = [
@@ -41,6 +42,7 @@ const SCOPE_ORDER: readonly KeymapScope[] = [
   "agents",
   "agent-live",
   "answers",
+  "tree",
   "dialog",
 ];
 

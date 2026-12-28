@@ -1,0 +1,179 @@
+import { useEffect, useRef } from "react";
+
+import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
+import { type AssembledTree, isProposalKind, type TreeRow } from "./assemble";
+import type { NodeActs } from "./useNodeActs";
+
+export const TREE_SCOPE = "tree";
+
+export interface TreeKeys {
+  readonly acts: Pick<NodeActs, "accept" | "reject" | "undo" | "undoSteps">;
+  readonly editing: boolean;
+  readonly folded: ReadonlySet<string>;
+  readonly leave: () => void;
+  readonly list: HTMLElement | null;
+  readonly maySettle: boolean;
+  readonly mayWrite: boolean;
+  readonly select: (id: string) => void;
+  readonly selected: string | null;
+  readonly shown: readonly string[];
+  readonly startEdit: (row: TreeRow) => void;
+  readonly toggleFold: (id: string, open?: boolean) => void;
+  readonly tree: AssembledTree;
+}
+
+export function treeBindings(keys: () => TreeKeys): KeyBinding[] {
+  const current = (): TreeRow | undefined => {
+    const { selected, tree } = keys();
+    return selected === null ? undefined : tree.rows.get(selected);
+  };
+  const step = (by: number) => {
+    const { selected, shown, select } = keys();
+    if (shown.length === 0) return;
+    const at = selected === null ? -1 : shown.indexOf(selected);
+    const next = at === -1 ? 0 : Math.min(shown.length - 1, Math.max(0, at + by));
+    const id = shown[next];
+    if (id !== undefined) select(id);
+  };
+  const waiting = (): TreeRow | undefined => {
+    const row = current();
+    return row !== undefined &&
+      keys().maySettle &&
+      isProposalKind(row.kind) &&
+      row.state === "proposed"
+      ? row
+      : undefined;
+  };
+  return [
+    {
+      effect: "moves the reader",
+      id: "tree-next",
+      keys: ["j", "ArrowDown"],
+      label: "Next row",
+      run: () => step(1),
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-previous",
+      keys: ["k", "ArrowUp"],
+      label: "Row above",
+      run: () => step(-1),
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-first",
+      keys: "Home",
+      label: "First row",
+      run: () => step(-Number.MAX_SAFE_INTEGER),
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-last",
+      keys: "End",
+      label: "Last row",
+      run: () => step(Number.MAX_SAFE_INTEGER),
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-fold",
+      keys: "ArrowLeft",
+      label: "Fold, or go to the row above it",
+      run: () => {
+        const row = current();
+        if (row === undefined) return;
+        const { folded, select, toggleFold } = keys();
+        if (row.children.length > 0 && !folded.has(row.id)) toggleFold(row.id, false);
+        else if (row.parent !== null) select(row.parent);
+      },
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-unfold",
+      keys: "ArrowRight",
+      label: "Unfold, or go to the first row under it",
+      run: () => {
+        const row = current();
+        if (row === undefined || row.children.length === 0) return;
+        const { folded, select, toggleFold } = keys();
+        if (folded.has(row.id)) toggleFold(row.id, true);
+        else if (row.children[0] !== undefined) select(row.children[0]);
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-accept",
+      keys: "a",
+      label: "Accept the proposal",
+      run: () => {
+        const row = waiting();
+        if (row !== undefined) keys().acts.accept(row);
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-edit",
+      keys: "e",
+      label: "Edit the proposal's words",
+      run: () => {
+        const row = current();
+        if (row !== undefined && keys().mayWrite) keys().startEdit(row);
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-reject",
+      keys: "r",
+      label: "Reject the proposal",
+      run: () => {
+        const row = waiting();
+        if (row !== undefined) keys().acts.reject(row);
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-undo",
+      keys: "$mod+z",
+      label: "Undo the last act",
+      run: () => keys().acts.undo(),
+      when: () => keys().acts.undoSteps.length > 0,
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-leave-editor",
+      inEditable: true,
+      keys: "Escape",
+      label: "Stop editing",
+      run: () => keys().leave(),
+      when: () => keys().editing,
+    },
+  ];
+}
+
+export function useTreeKeys(keys: TreeKeys): void {
+  const latest = useRef(keys);
+  latest.current = keys;
+  const bindings = useRef<KeyBinding[] | null>(null);
+  bindings.current ??= treeBindings(() => latest.current);
+  useKeymap(TREE_SCOPE, bindings.current);
+  const { list } = keys;
+  useEffect(() => {
+    if (list === null) return undefined;
+    let leaveScope: (() => void) | null = null;
+    const enter = () => {
+      leaveScope ??= appKeymap.pushScope(TREE_SCOPE);
+    };
+    const leave = (event: FocusEvent) => {
+      if (event.relatedTarget instanceof Node && list.contains(event.relatedTarget)) return;
+      leaveScope?.();
+      leaveScope = null;
+    };
+    list.addEventListener("focusin", enter);
+    list.addEventListener("focusout", leave);
+    if (list.contains(document.activeElement)) enter();
+    return () => {
+      list.removeEventListener("focusin", enter);
+      list.removeEventListener("focusout", leave);
+      leaveScope?.();
+    };
+  }, [list]);
+}
