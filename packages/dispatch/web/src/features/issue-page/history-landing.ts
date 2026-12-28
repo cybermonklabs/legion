@@ -118,10 +118,8 @@ export function useHistoryLandings({
       landHeading(element);
       return;
     }
-    const line =
-      addressed.kind === "handoff"
-        ? entry.querySelector(`[data-handoff-line="${CSS.escape(addressed.id)}"]`)?.parentElement
-        : undefined;
+    const selector = `[data-handoff-line="${CSS.escape(addressed.id)}"]`;
+    const line = entry.querySelector(selector)?.parentElement;
     landEntry(anchor.current, line ?? entry, entry);
   });
   return () => turnLanding.settled() && headingLanding.settled() && entryLanding.settled();

@@ -190,7 +190,7 @@ export function noRunLine(task: string): string {
 
 export function TaskSection({
   standalone = false,
-  task: { needs, planned, rows, task },
+  task: { needs, planned, rows, runsElsewhere, task },
 }: {
   standalone?: boolean;
   task: StepTaskRows;
@@ -220,7 +220,9 @@ export function TaskSection({
         </ol>
       )}
       {rows.length === 0 ? (
-        <p className={`text-xs ${textMutedOnCanvas}`}>{noRunLine(task)}</p>
+        <p className={`text-xs ${textMutedOnCanvas}`}>
+          {runsElsewhere ? `See Other task runs for the runs of ${task}.` : noRunLine(task)}
+        </p>
       ) : (
         <RunsTable rows={rows} task={task} />
       )}
@@ -254,9 +256,12 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
         </TableHead>
         <TableBody>
           {rows.map((row) => (
-            <TableRow key={row.id}>
+            <TableRow data-step-run={row.id} key={row.id}>
               <TableCell tone="primary" top weight="medium" wrap="nowrap">
                 {row.label}
+                {row.planVersion === undefined ? null : (
+                  <span className="block text-xs">Plan v{row.planVersion}</span>
+                )}
                 {row.fixOf === null ? null : (
                   <span
                     className={`mt-0.5 block w-fit rounded-sm px-1.5 py-0.5 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}

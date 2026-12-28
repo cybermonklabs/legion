@@ -4,12 +4,15 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueStepsQuery } from "../../../api/queries";
+import { PlanTasks } from "../../plan/PlanTab";
 import { standsFailed } from "../../refs/reference-target";
 import { useStepsCatchUp } from "../../steps/steps-catch-up";
 import { useAddressTarget } from "../address-target";
+import { drawnLine, firstLineOf } from "../first-line";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { issueAddress } from "../issue-address";
-import { artifactsBySlug } from "../issue-artifacts";
+import { artifactsBySlug, documentOfNode } from "../issue-artifacts";
+import { nodeWords } from "../issue-tree";
 import { NoTooltips } from "../NoTooltips";
 import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
@@ -31,15 +34,13 @@ export function ViewPlanSlot({
   const spec = primarySpec(issue);
   const address = issueAddress(route, search, hash, spec?.slug);
   const { failed: refusedLines, names, published, readsSettled, root } = useOutlineReads(issue);
-  const planId = roleDocument(issue, "plan")?.id;
+  const artifact = roleDocument(issue, "plan");
+  const planId = artifact?.id;
   const planBlocks = useQuery({ ...artifactBlocksQuery(planId ?? ""), enabled: false });
   const specId = spec?.id;
   const specBlocks = useQuery({ ...artifactBlocksQuery(specId ?? ""), enabled: false });
-  // The steps read, held as the Steps tab holds it: never enabled, so it fetches nothing on its
-  // own, and asked by `useStepsCatchUp` alone, once as the view mounts or the page is shown again
-  // where the cache holds no answer of it or an event marked it stale, and with the catch-up on
-  // each refresh that reaches it; a refused read is asked again by its Retry, not by the app's
-  // retry policy, whose retries no unmount could stop.
+  // The chart reads once when needed. An addressed or opened run shares this query and
+  // starts the catch-up. The chart owns the preview's single Retry for a refused Steps read.
   const stepsRead = useQuery({ ...issueStepsQuery(issue.key), enabled: false, retry: false });
   useStepsCatchUp(issue.key, true, "once-if-unread");
   const documentsAnswered =
@@ -105,6 +106,16 @@ export function ViewPlanSlot({
   }, [named, onAddressDrawn, tells, view.root]);
   const plan = whole.root.children;
   const artifacts = useMemo(() => artifactsBySlug(issue), [issue]);
+  const taskNames = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const task of plan) {
+      const doc = documentOfNode(task.id, artifacts);
+      if (doc && doc.artifact.id === planId && task.type === "plan_task") {
+        names.set(doc.blockId, drawnLine(firstLineOf(nodeWords(task))));
+      }
+    }
+    return names;
+  }, [artifacts, plan, planId]);
   const request = useOutlineRequest();
   const { onEditing, panels } = useOutlineEditing(issue);
   const isClosed = issue.closed_at !== null;
@@ -133,6 +144,17 @@ export function ViewPlanSlot({
           reveal={reveal}
           root={view.root}
           rootRow={view.rootRow}
+          runs={
+            <PlanTasks
+              active
+              artifact={artifact}
+              documentPending={!documentsAnswered}
+              following={acts}
+              issueKey={issue.key}
+              markEmpty={false}
+              previewNames={taskNames}
+            />
+          }
           stepsRead={stepsRead.data}
         />
       </div>
