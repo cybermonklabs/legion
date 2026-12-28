@@ -409,7 +409,7 @@ func (h *legionHandoff) settleOwed(ctx context.Context, record owedRecord, pass 
 	nStored, resolved := len(wake.Stored), wake.Resolved
 	err = pass.replayable(ctx, h, route, wake.Stored)
 	if err == nil {
-		_, err = storeWakeCopies(ctx, h.clk(), h.client, &item, route, &wake.Stored, deadline)
+		_, err = storeWakeCopies(ctx, h.clk(), h.client, &item, route, wake.Report, &wake.Stored, deadline)
 	}
 	if len(wake.Stored) > nStored {
 		// The window read before the publish cannot see a change the broker applied while the

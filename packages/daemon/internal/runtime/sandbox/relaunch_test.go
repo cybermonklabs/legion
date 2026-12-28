@@ -253,7 +253,7 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 		if writes := steps(t, g.writes(), name); len(writes) != 0 {
 			t.Fatalf("wrote %v over the Sandbox being deleted, want nothing written before it is gone", writes)
 		}
-		deleted := len(result) == 0
+		deleted := !testwait.Holds(150*time.Millisecond, testwait.Poll, func() bool { return len(result) > 0 })
 		if deleted {
 			if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, name); err != nil {
 				t.Fatal(err)
@@ -2150,10 +2150,66 @@ func TestAnOKStartAnswerNamingAnotherGenerationIsStoppedNotTakenAsARefusal(t *te
 	}
 }
 
+func TestAGenerationThatMayStillRunHoldsTheNextStart(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	first := g.spawn(spec)
+	const refusal = "generation 1 of role tester has exited, and the launcher cannot yet tell that nothing of it still runs"
+	launcher := g.scriptedStartLauncher(spec.Claim, 1, func(start shimwire.LauncherStart) *shimwire.LauncherStartResult {
+		return &shimwire.LauncherStartResult{ID: start.ID, OK: true, RunningGeneration: start.Generation}
+	})
+	launcher.stopRefusal.Store(refusal)
+	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", resumeSession
+	if _, err := g.r.Resume(g.ctx, &first, spec); err == nil || !strings.Contains(err.Error(), refusal) {
+		t.Fatalf("Resume = %v, want the launcher's refusal to call generation 1 ended", err)
+	}
+	select {
+	case start := <-launcher.starts:
+		t.Fatalf("generation %d was started while generation 1 may still run", start.Generation)
+	default:
+	}
+	launcher.stopRefusal.Store("")
+	if _, err := g.r.Resume(g.ctx, &first, spec); err != nil {
+		t.Fatalf("Resume once generation 1 has ended = %v", err)
+	}
+	launcher.start(t, 2)
+}
+
+func TestAReleaseEndsWithoutTheLaunchersProofOnlyOnceTheGenerationHasExited(t *testing.T) {
+	t.Parallel()
+	for name, exited := range map[string]bool{"exited": true, "running": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			spec := workerSpec(t)
+			first := g.spawn(spec)
+			launcher := g.scriptedStartLauncher(spec.Claim, 1, func(start shimwire.LauncherStart) *shimwire.LauncherStartResult {
+				return &shimwire.LauncherStartResult{ID: start.ID, OK: true, RunningGeneration: start.Generation}
+			})
+			launcher.stopRefusal.Store("the launcher's refusal")
+			launcher.exited.Store(exited)
+			g.eventually("the runtime to hold the scripted launcher's first state", func() bool {
+				state, connected := g.r.launchers.state(spec.Claim, first.Sandbox.PodUID)
+				return connected && state.Child != nil
+			})
+			if err := g.r.Release(g.ctx, runtime.Known{Claim: spec.Claim, Locator: &first}); (err == nil) != exited {
+				t.Fatalf("Release = %v with the generation %s, want it to end only once the generation has exited", err, name)
+			}
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", resumeSession
+			if _, err := g.r.Resume(g.ctx, &first, spec); err == nil || !strings.Contains(err.Error(), "the launcher's refusal") {
+				t.Fatalf("Resume after the Release = %v, want the launcher's refusal: generation 1 may still run", err)
+			}
+		})
+	}
+}
+
 type scriptedStartLauncher struct {
-	session *launcherSession
-	starts  chan shimwire.LauncherStart
-	stops   chan shimwire.LauncherStop
+	stopRefusal atomic.Value
+	exited      atomic.Bool
+	session     *launcherSession
+	starts      chan shimwire.LauncherStart
+	stops       chan shimwire.LauncherStop
 }
 
 func (g *rig) scriptedStartLauncher(
@@ -2210,6 +2266,16 @@ func (g *rig) scriptedStartLauncherOver(
 				}
 			case shimwire.LauncherStop:
 				scripted.stops <- command
+				if refusal, _ := scripted.stopRefusal.Load().(string); refusal != "" {
+					if scripted.exited.Load() {
+						_ = writer.WriteFrame(shimwire.LauncherState{
+							Child:    &shimwire.LauncherChild{Generation: running, PID: 42},
+							LastExit: &shimwire.LauncherExit{Generation: running, Code: -1, Signal: "killed"},
+						})
+					}
+					_ = writer.WriteFrame(shimwire.LauncherStopResult{ID: command.ID, Error: refusal})
+					continue
+				}
 				if running != command.Generation {
 					_ = writer.WriteFrame(shimwire.LauncherStopResult{ID: command.ID, Error: fmt.Sprintf("generation %d is running, not %d", running, command.Generation)})
 					continue

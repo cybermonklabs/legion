@@ -368,7 +368,7 @@ func TestAPublisherReplaysNoOwedWakeTheDuplicateWindowNoLongerCovers(t *testing.
 				t.Fatal("build the owed wake's envelope")
 			}
 			var stored []string
-			if _, err := storeWakeCopies(ctx, clock.Real(), h.client, &item, h.wakeStore().route(projectWake(wakeRowProject)), &stored, time.Time{}); err != nil {
+			if _, err := storeWakeCopies(ctx, clock.Real(), h.client, &item, h.wakeStore().route(projectWake(wakeRowProject)), report, &stored, time.Time{}); err != nil {
 				t.Fatal(err)
 			}
 			published := time.Now()
@@ -476,7 +476,7 @@ func TestAnOwedReplayReadsTheDuplicateWindowBeforeEachPublish(t *testing.T) {
 			}
 			// A publisher stores the copy and stops before deleting the record.
 			var stored []string
-			if _, err := storeWakeCopies(ctx, clock.Real(), h.client, &item, route, &stored, time.Time{}); err != nil {
+			if _, err := storeWakeCopies(ctx, clock.Real(), h.client, &item, route, record.wake.Report, &stored, time.Time{}); err != nil {
 				t.Fatal(err)
 			}
 			shrinkWakeWindow(t, h.client, time.Now())

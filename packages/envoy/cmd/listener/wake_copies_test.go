@@ -304,7 +304,7 @@ func (c wakeCopy) String() string {
 func storedWakeReports(t *testing.T, client *bus.Client) []wakeCopy {
 	t.Helper()
 	var messages []bus.StoredMessage
-	for _, filter := range []string{contracts.LegionNoticeTopicPrefix + ">", bus.PrivateLegionWakeSubjects} {
+	for _, filter := range []string{contracts.LegionNoticeTopicPrefix + ">", bus.PrivateLegionWakeSubjects()} {
 		held, err := readStored(testwait.Context(t), client, filter)
 		if err != nil {
 			t.Fatalf("read what the stream holds on %s: %v", filter, err)

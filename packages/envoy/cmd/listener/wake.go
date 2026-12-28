@@ -267,7 +267,7 @@ func agentWakeProject(ctx context.Context, clk clock.Timeouts, h *legionHandoff,
 	return read.project()
 }
 
-func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item *contracts.Envelope, route wakeRoute, stored *[]string, deadline time.Time) (held bool, err error) {
+func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, item *contracts.Envelope, route wakeRoute, report wakeReport, stored *[]string, deadline time.Time) (held bool, err error) {
 	for _, subject := range route.subjects[:route.n] {
 		if slices.Contains(*stored, subject) {
 			continue
@@ -287,6 +287,11 @@ func storeWakeCopies(ctx context.Context, clk clock.Clock, client *bus.Client, i
 		}
 		if ack.Duplicate && subject == bus.LegionWakeTopic && (!route.final || route.n > 1) {
 			readCtx, cancel := clk.WithTimeout(ctx, wakeReportAttemptBound())
+			if report.Role != "" {
+				readCtx = bus.WithStoredReadOwner(readCtx, bus.RoleWakeReadOwner, report.Role)
+			} else if report.Session != "" {
+				readCtx = bus.WithStoredReadOwner(readCtx, bus.SessionWakeReadOwner, report.Session)
+			}
 			twin, _, err := storedCopy(readCtx, client, subject, copy, ack.Sequence)
 			cancel()
 			if err != nil {
@@ -321,7 +326,7 @@ func (s wakeStore) tryWake(ctx context.Context, clk clock.Clock, client *bus.Cli
 	var held bool
 	publishErr := s.revisitCovered(ctx, client, revisit)
 	if publishErr == nil {
-		held, publishErr = storeWakeCopies(ctx, clk, client, item, route, stored, time.Time{})
+		held, publishErr = storeWakeCopies(ctx, clk, client, item, route, report, stored, time.Time{})
 	}
 	if publishErr == nil && route.final {
 		logStoredWake(logger, report, item.DedupeKey, route, attempt, held)
