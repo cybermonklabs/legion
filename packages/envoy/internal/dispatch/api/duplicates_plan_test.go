@@ -63,10 +63,31 @@ func seedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 }
 
 type reportedPlans struct {
-	statement string
-	mu        sync.Mutex
-	plans     []json.RawMessage
-	faults    []string
+	sent   sentText
+	mu     sync.Mutex
+	plans  []json.RawMessage
+	faults []string
+}
+
+var statementParameter = regexp.MustCompile(`\$[0-9]+`)
+
+// sentText is a statement's text between its parameters: the simple protocol sends each value in
+// its parameter's place.
+type sentText []string
+
+func sentAs(statement string) sentText { return statementParameter.Split(statement, -1) }
+
+func (s sentText) is(text string) bool {
+	rest, found := strings.CutPrefix(text, s[0])
+	if !found || len(s) == 1 {
+		return found && rest == ""
+	}
+	for _, part := range s[1 : len(s)-1] {
+		if _, rest, found = strings.Cut(rest, part); !found {
+			return false
+		}
+	}
+	return strings.HasSuffix(rest, s[len(s)-1])
 }
 
 func (p *reportedPlans) notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
@@ -84,7 +105,7 @@ func (p *reportedPlans) notice(_ *pgconn.PgConn, notice *pgconn.Notice) {
 		p.faults = append(p.faults, fmt.Sprintf("read the plan of a notice (%v): %.200s", err, notice.Message))
 		return
 	}
-	if explained.Text == p.statement {
+	if p.sent.is(explained.Text) {
 		p.plans = append(p.plans, explained.Plan)
 	}
 }
@@ -173,7 +194,7 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	_, database, deps := newTestServer(t, testServerOptions{})
-	seedNearCopyPlanCorpus(t, database, 40)
+	seedNearCopyPlanCorpus(t, database, 16)
 	title := nearCopyPlanWord(0) + " " + nearCopyPlanWord(1)
 	spec := nearCopyPlanWord(2) + " " + nearCopyPlanWord(3) + "."
 
@@ -239,7 +260,7 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 		{"a connection whose cached plans are generic", []string{"set plan_cache_mode = force_generic_plan"}, 2},
 	} {
 		t.Run(held.name, func(t *testing.T) {
-			plans := &reportedPlans{statement: duplicateScoreQuery}
+			plans := &reportedPlans{sent: sentAs(duplicateScoreQuery)}
 			heldDeps := deps
 			heldDeps.Store = explainedStore(t, ctx, database, plans, held.settings...)
 			gate := directServer(heldDeps)
@@ -305,7 +326,7 @@ func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 
 	picks := func(t *testing.T, runs int, settings ...string) []json.RawMessage {
 		t.Helper()
-		plans := &reportedPlans{statement: relatedTermSetSQL}
+		plans := &reportedPlans{sent: sentAs(relatedTermSetSQL)}
 		heldDeps := deps
 		heldDeps.Store = explainedStore(t, ctx, database, plans, append([]string{"set auto_explain.log_verbose = on"}, settings...)...)
 		served := directServer(heldDeps)
