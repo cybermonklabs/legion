@@ -272,7 +272,8 @@ enclosing_declaration() {
 
 # open_declaration PATH NUMBER: the name of the declaration whose statement is still open at line
 # NUMBER of PATH: the last one that starts above it, when no line from its start to the line above
-# NUMBER ends a statement with a semicolon; empty when that statement has ended.
+# NUMBER ends a statement with a semicolon, alone or before a trailing comment; empty when that
+# statement has ended.
 open_declaration() {
   sed -n "1,$(($2 - 1))p" "$sweep_root/$1" | awk '
     /^(export )?(declare )?(const|let|type|interface|function|enum) [A-Za-z_$][A-Za-z0-9_$]*/ {
@@ -282,7 +283,7 @@ open_declaration() {
       name = substr(rest, 1, RLENGTH)
       open = 1
     }
-    /;[[:space:]]*$/ { open = 0 }
+    /;[[:space:]]*(\/\/.*|\/\*.*\*\/[[:space:]]*)?$/ { open = 0 }
     END { if (open) print name }'
 }
 
@@ -573,15 +574,21 @@ plant_step() {
   planted_step_lines+=("$path:$(wc -l <"$planted")")
 }
 # A bare statement put straight after DocumentRoleSchema's statement ends is no part of it, so the
-# sweep reports it, though the schema's own line is the same text.
+# sweep reports it, though the schema's own line is the same text. The copy holds two such ends: the
+# checkout's own, and a second schema whose closing line carries a trailing comment.
 readonly schema_file=packages/contracts/src/dispatch-api-documents.ts
-schema_end="$(sed -n '/^export const DocumentRoleSchema = /,/;[[:space:]]*$/=' "$root/$schema_file" | tail -n 1)"
+readonly statement_end='/;[[:space:]]*(\/\/.*|\/\*.*\*\/[[:space:]]*)?$/'
+schema_end="$(sed -E -n "/^export const DocumentRoleSchema = /,${statement_end}=" "$root/$schema_file" | tail -n 1)"
 [[ "$schema_end" =~ ^[1-9][0-9]*$ ]] ||
   fail step "find where DocumentRoleSchema's statement ends in $schema_file" "sed found '$schema_end'"
 mkdir -p "$(dirname -- "$work/planted-step/$schema_file")"
 sed "${schema_end}a\\
   ([${dq}verification${dq}, ${dq}plan${dq}, $planted_word]);" "$root/$schema_file" >"$work/planted-step/$schema_file"
 planted_step_lines+=("$schema_file:$((schema_end + 1))")
+printf '\nexport const DocumentRoleSchema = /* @__PURE__ */ lazySchema(%s, () =>\n  z.enum([%s, %s, %s])\n); // read side\n  ([%s, %s, %s]);\n' \
+  "${dq}DocumentRoleSchema${dq}" "${dq}verification${dq}" "${dq}plan${dq}" "$planted_word" \
+  "${dq}verification${dq}" "${dq}plan${dq}" "$planted_word" >>"$work/planted-step/$schema_file"
+planted_step_lines+=("$schema_file:$(wc -l <"$work/planted-step/$schema_file")")
 for planted_step_path in "${planted_step_paths[@]}"; do
   [[ -f "$root/$planted_step_path" ]] ||
     fail step "read $planted_step_path to plant the step in" "the checkout holds no such file"
