@@ -28,8 +28,8 @@ var versionFormMigrations = []string{
 
 var versionPassMigrations = []string{
 	"20261222142144_artifact_version_text_runs.up.sql",
-	"20261222142145_artifact_version_pass.up.sql",
-	"20261222142146_artifact_version_pass_marks.up.sql",
+	"20261228150206_artifact_version_pass.up.sql",
+	"20261228150207_artifact_version_pass_marks.up.sql",
 }
 
 var heldTables = []string{"artifact_versions", "server_processes"}
