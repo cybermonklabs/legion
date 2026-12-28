@@ -271,9 +271,9 @@ check such a read decides is logged at INFO as
 with the check, the read that decided it (`at head`) and the `cause` that read carries. In legacy
 serving, each read at a head where a check CI proves selected a head logs
 `dispatch: merge gate: read the listener's CI record at a head` with `ci_heads` and the record's
-`watches` and `gets`, counted at each watch of a head's keys and each get of a key that the
-record's reader sends: one watch of the keys of each of the issue's pull requests at the head and
-one get of each key the watches find.
+`listings` and `gets`, counted at each listing of a head's keys and each get of a key that the
+record's reader sends: one listing of the keys of each of the issue's pull requests at the head and
+one get of each key the listings find.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
 branch from the issue's stored pull request heads, with no read of GitHub: a check that names

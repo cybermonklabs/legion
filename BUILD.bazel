@@ -157,7 +157,11 @@ harness_test(
     name = "ci_failed_targets_test",
     size = "small",
     src = ".github/scripts/ci-failed-targets.test.sh",
-    data = [".github/scripts/ci-failed-targets.py"],
+    data = [
+        ".github/scripts/ci-build-and-test.sh",
+        ".github/scripts/ci-failed-targets.py",
+        ".github/scripts/ci-oom-kills.sh",
+    ],
     tags = ["block-network"],
 )
 
@@ -196,6 +200,19 @@ tool_harness_test(
         "pyyaml",
         "tar",
     ],
+)
+
+# keep
+harness_test(
+    name = "remote_cache_test",
+    size = "small",
+    src = ".github/scripts/remote-cache.test.sh",
+    data = [
+        ".github/actions/setup-bazel/cache-access.py",
+        ".github/actions/setup-bazel/remote-cache.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
 )
 
 # keep
