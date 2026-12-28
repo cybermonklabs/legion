@@ -292,7 +292,7 @@ func TestTheBackfillGivesAStoredTitleAndSessionTheirProjects(t *testing.T) {
 		for _, path := range []string{knownSessionsPath(stored), "/api/v2/known-sessions?id=" + stored} {
 			response := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, reader.person)
 			requireTaken(t, "read backfilled session identities", response, http.StatusOK)
-			if !strings.Contains(response.Body.String(), stored) || strings.Contains(response.Body.String(), title) != (reader.want != "") {
+			if sees := reader.want != ""; strings.Contains(response.Body.String(), stored) != sees || strings.Contains(response.Body.String(), title) != sees {
 				t.Errorf("backfilled directory for %s: %s", reader.person, response.Body)
 			}
 		}

@@ -98,7 +98,8 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		readEvents[s.read.route]++
 		subject := s.read.route + ": " + s.sql
 		keys := calledEventKeys(t, plan)
-		if s.read.route == singleAskRoute || len(keys) > 0 {
+		// The answers read also finds a person's words by the address they were sent to, which searches no ask.
+		if s.read.route == singleAskRoute || slices.ContainsFunc(keys, func(key string) bool { return strings.HasPrefix(key, "dispatch_ask_") }) {
 			requirePresentKeys(t, plan, subject)
 		}
 		if s.read.route == singleAskRoute {

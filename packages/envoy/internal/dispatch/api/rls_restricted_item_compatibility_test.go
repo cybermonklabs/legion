@@ -44,6 +44,7 @@ var compatibilityHiddenCases = map[compatibilityHiddenTuple]compatibilityHiddenC
 	{http.MethodPut, "/api/v2/messages/{id}/deliveries/{attempt}/state", "PUT /api/v2/messages/{id}/deliveries/{attempt}/state", "restricted-member", true, false}: {"messages", http.StatusOK, ""},
 
 	{http.MethodPatch, "/api/v2/me/marks/{kind}/{id}", "PATCH /api/v2/me/marks/{kind}/{id}: message", "restricted-member", false, false}:                               {"messages", http.StatusOK, ""},
+	{http.MethodPatch, "/api/v2/me/marks/{kind}/{id}", "PATCH /api/v2/me/marks/{kind}/{id}: message", "restricted-member", false, true}:                                {"messages", http.StatusOK, ""},
 	{http.MethodPatch, "/api/v2/me/marks/{kind}/{id}", "PATCH /api/v2/me/marks/{kind}/{id}: message dismissed as the page drew it", "restricted-member", false, false}: {"messages", http.StatusOK, ""},
 	{http.MethodPatch, "/api/v2/me/marks/{kind}/{id}", "PATCH /api/v2/me/marks/{kind}/{id}: message dismissed as the page drew it", "restricted-member", false, true}:  {"messages", http.StatusOK, ""},
 }
