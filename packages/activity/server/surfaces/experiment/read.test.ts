@@ -721,6 +721,57 @@ describe("the count, the cost and both figures for each proof over a window's wh
     const experiment = read(model, window);
     expect([experiment.cost?.uncosted, experiment.cost?.usd]).toEqual([1, null]);
   });
+
+  test("the read seeks each scoped session's tool and cost hours by the session, and the other sessions' hours by the experiments' members of their hosts, read once", () => {
+    using model = edges([costRow(window.from, 10), toolRow("measured", window.from, 1)]);
+    const plans: { sql: string; plan: string }[] = [];
+    const query = model.db.query.bind(model.db);
+    const wrapped = new WeakSet<object>();
+    model.db.query = ((sql: string) => {
+      const statement = query(sql);
+      if (wrapped.has(statement)) return statement;
+      wrapped.add(statement);
+      for (const method of ["all", "get", "run", "values"] as const) {
+        const original = statement[method].bind(statement);
+        Object.assign(statement, {
+          [method]: (...args: never[]) => {
+            const explain = model.db.prepare<{ detail: string }, never[]>(
+              `EXPLAIN QUERY PLAN ${sql}`
+            );
+            const plan = explain
+              .all(...args)
+              .map(({ detail }) => detail)
+              .join("\n");
+            explain.finalize();
+            plans.push({ sql, plan });
+            return original(...args);
+          },
+        });
+      }
+      return statement;
+    }) as typeof model.db.query;
+    read(model, window);
+    const hourReads = plans.filter(({ sql }) => /experiment_(tool|cost)_hours/.test(sql));
+    const scoped = hourReads.filter(({ sql }) => /\bFROM ids i\b/.test(sql));
+    const others = hourReads.filter(({ sql }) =>
+      /experiment_memberships|experiment_read_members/.test(sql)
+    );
+    expect({
+      scoped: scoped.map(({ plan }) =>
+        /USING PRIMARY KEY \(host=\? AND session_id=\? AND hour/.test(plan)
+      ),
+      others: others.map(({ plan }) => [
+        plan.includes("experiment_memberships"),
+        /SEARCH m USING PRIMARY KEY \(host=\? AND session_id=\?\)/.test(plan),
+      ]),
+    }).toEqual({
+      scoped: [true, true, true],
+      others: [
+        [false, true],
+        [false, true],
+      ],
+    });
+  });
 });
 
 test("the experiment list says, for each experiment, whether its ID names a repository of its own for the grades", () => {

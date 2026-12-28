@@ -172,11 +172,20 @@ export function wholeHours(read: SelectionRead, window: Selection["window"]): Se
   };
 }
 
+const readTables = ["experiment_read_sessions", "experiment_read_ids", "experiment_read_members"];
+
+function dropReadTables(db: Database) {
+  for (const table of readTables) db.run(`DROP TABLE IF EXISTS temp.${table}`);
+}
+
 /**
  * The selected experiments' delivered proofs beside their agents' time. A session's role and
  * issue come from its Legion membership; a session with none keeps the role its transcript names.
  * `configuration` gives the project of the scoped merge facts read, and the experiments'
- * repository owner for the grades.
+ * repository owner for the grades. The read builds three temporary tables once and every
+ * statement of the read uses them: the scoped sessions with their role and issue, each session
+ * once with one role, and the experiments' members on the sessions' hosts. It drops them at its
+ * start and its end, so a read that failed midway leaves none in the next read's way.
  */
 export function readExperiment(
   db: Database,
@@ -193,12 +202,7 @@ export function readExperiment(
     read.from,
     read.to
   );
-  // The scoped sessions, each with its Legion role and issue, are built once into a temporary
-  // table for every statement of this read; as a CTE, each statement derived them again (about
-  // 90 ms each, ten times a read). `memberships` is keyed by issue, so one grouped pass over it
-  // gives each session its role and issue. A read that failed midway leaves the table, so the
-  // next read drops it first.
-  db.run("DROP TABLE IF EXISTS temp.experiment_read_sessions");
+  dropReadTables(db);
   db.query(
     `CREATE TEMP TABLE experiment_read_sessions AS WITH ${members}, legion AS (
       SELECT host, session_id, min(role) AS role, min(issue_key) AS issue_key FROM memberships
@@ -209,6 +213,16 @@ export function readExperiment(
       coalesce(l.role, e.role, 'unknown') AS role, l.issue_key
     FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)`
   ).run(bindings);
+  db.run(
+    `CREATE TEMP TABLE experiment_read_ids (
+      host TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL,
+      PRIMARY KEY (host, session_id)
+    ) WITHOUT ROWID`
+  );
+  db.run(
+    `INSERT INTO temp.experiment_read_ids
+     SELECT host, session_id, min(role) FROM temp.experiment_read_sessions GROUP BY host, session_id`
+  );
   const sessions = "WITH sessions AS (SELECT * FROM temp.experiment_read_sessions)";
   const counts = new Map(
     db
@@ -271,9 +285,7 @@ export function readExperiment(
       });
     }
   }
-  const ids = `${sessions}, ids AS (
-      SELECT host, session_id, min(role) AS role FROM sessions GROUP BY host, session_id
-    )`;
+  const ids = "WITH ids AS (SELECT host, session_id, role FROM temp.experiment_read_ids)";
   const preparation = surfacePreparation(db, experimentSurface);
   const unreadHosts = db
     .query<{ host: string }, Bindings>(
@@ -288,7 +300,7 @@ export function readExperiment(
       ? db
           .query<{ role: string; class: string; ms: number; calls: number }, Bindings>(
             `${ids} SELECT i.role, t.class, sum(t.ms) AS ms, sum(t.calls) AS calls
-             FROM ids i JOIN experiment_tool_hours t ON t.host = i.host AND t.session_id = i.session_id
+             FROM ids i CROSS JOIN experiment_tool_hours t ON t.host = i.host AND t.session_id = i.session_id
              WHERE t.hour >= $from AND t.hour < $to GROUP BY i.role, t.class`
           )
           .all(bindings)
@@ -306,7 +318,7 @@ export function readExperiment(
         Bindings
       >(
         `${ids} SELECT i.host, i.session_id AS sessionId, i.role, sum(c.usd) AS usd, sum(c.unpriced) AS unpriced
-         FROM ids i JOIN experiment_cost_hours c ON c.host = i.host AND c.session_id = i.session_id
+         FROM ids i CROSS JOIN experiment_cost_hours c ON c.host = i.host AND c.session_id = i.session_id
          WHERE c.hour >= $from AND c.hour < $to GROUP BY i.host, i.session_id, i.role`
       )
       .all(bindings)) {
@@ -434,11 +446,18 @@ export function readExperiment(
       .query<{ host: string }, Bindings>(`${ids} SELECT DISTINCT host FROM ids ORDER BY host`)
       .all(bindings)
       .map(({ host }) => host);
-    // A join against the members, which SQLite indexes on its own, not a row-value NOT IN.
+    db.run(
+      `CREATE TEMP TABLE experiment_read_members (
+        host TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY (host, session_id)
+      ) WITHOUT ROWID`
+    );
+    db.query(
+      `INSERT INTO temp.experiment_read_members SELECT DISTINCT host, session_id
+       FROM experiment_memberships WHERE host IN (SELECT value FROM json_each($hosts))`
+    ).run({ hosts: JSON.stringify(hosts) });
     const outside = (table: string, select: string, rest = "") =>
-      `WITH members AS (SELECT DISTINCT host, session_id FROM experiment_memberships)
-       SELECT ${select} FROM ${table} t
-       LEFT JOIN members m ON m.host = t.host AND m.session_id = t.session_id
+      `SELECT ${select} FROM ${table} t
+       LEFT JOIN temp.experiment_read_members m ON m.host = t.host AND m.session_id = t.session_id
        WHERE m.host IS NULL AND t.host IN (SELECT value FROM json_each($hosts))
          AND t.hour >= $from AND t.hour < $to ${rest}`;
     const outsideBindings = { hosts: JSON.stringify(hosts), from: read.from, to: read.to };
@@ -510,7 +529,7 @@ export function readExperiment(
       { sql: "SELECT host, session_id FROM temp.experiment_read_sessions", bindings }
     )
   );
-  db.run("DROP TABLE temp.experiment_read_sessions");
+  dropReadTables(db);
   return {
     receipt: read.receipt,
     graded,
