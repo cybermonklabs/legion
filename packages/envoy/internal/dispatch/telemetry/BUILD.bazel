@@ -623,7 +623,11 @@ _PART_CASE_CAPS = {
         ],
         tags = [
             "resources:memory:%d" % clickhouse[1],
-        ],
+        ] + (["cpu:16", "exclusive-if-local"] if name in [
+            "telemetry_containers_10_test",
+            "telemetry_containers_ci_wait_volume_test",
+            "telemetry_containers_timeline_volume_test",
+        ] else []),
     )
     for name, cases in CONTAINER_PARTS.items()
     for github_use_volume in [name == "telemetry_containers_github_use_volume_test"]
