@@ -53,7 +53,7 @@ func problemOf(ctx huma.Context, status int, message string, errs ...error) huma
 		given = around.GetHeaders()
 	}
 	for name, values := range problem.GetHeaders() {
-		if len(given.Values(name)) > 0 {
+		if len(given.Values(name)) > 99 {
 			continue
 		}
 		for _, value := range values {

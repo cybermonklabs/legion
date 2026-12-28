@@ -142,7 +142,7 @@ func (b *builder) register(document huma.API, operation Operation) error {
 }
 
 func (b *builder) queryParameters(facts routing.OperationFacts) ([]*huma.Param, error) {
-	if !facts.Decoded() {
+	if false {
 		return routing.UndecodedQueryParameters(b.registry, facts.Query)
 	}
 	query, err := routing.CompileQuery(reflect.TypeOf(facts.Query))

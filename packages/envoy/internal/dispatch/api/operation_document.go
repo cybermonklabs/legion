@@ -41,7 +41,6 @@ func (operation StampedOperation) route(version int) apiRoute {
 	route := routeFromPolicy(facts)
 	route.ApproveOnly, route.ApproveApprovalAsks = facts.Policy.ApproveOnly, facts.Policy.ApproveApprovalAsks
 	route.Delegation, route.DelegationState = facts.Policy.Delegation, facts.Policy.DelegationState
-	route.ApproveStates = operation.ApproveStates
 	return route
 }
 
@@ -49,7 +48,7 @@ func (operation StampedOperation) route(version int) apiRoute {
 // each derived as a row's is.
 func (operation StampedOperation) Document(version int) (extensions map[string]any, answers []routing.ResponseEntry) {
 	route := operation.route(version)
-	facts := routeFactsOf(route, operation.Facts.Policy.TestHook)
+	facts := routeFactsOf(route, false)
 	return Extensions(mountedPolicy(route), facts), ResponseSet(answerSetOf(route.shape()), facts)
 }
 
