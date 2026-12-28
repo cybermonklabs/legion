@@ -93,6 +93,9 @@ WHERE embedding IS NOT NULL AND model IS DISTINCT FROM :'identity'
 UPDATE public.embedder_active SET identity = :'identity';
 TRUNCATE public.search_coverage_counts, public.search_coverage_deltas,
   public.search_coverage_issues, public.search_coverage_filled;
+SELECT 'UPDATE public.search_upkeep_state SET activated_at = NULL, ages_filled_at = NULL, ages_cursor = NULL'
+WHERE to_regclass('public.search_upkeep_state') IS NOT NULL
+\gexec
 SELECT definition FROM copy_hnsw
 \gexec
 COMMIT;
