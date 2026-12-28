@@ -88,6 +88,12 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.Topology()
 		case natsgrant.KindEdgeListener:
 			grant = edge
+		case natsgrant.KindAuditRead:
+			grant = natsgrant.AuditRead()
+		case natsgrant.KindAuditDrill:
+			grant = natsgrant.AuditDrill()
+		case natsgrant.KindAuditDrillControl:
+			grant = natsgrant.AuditDrillControl()
 		case natsgrant.KindProbe:
 			grant = natsgrant.HoldProbe()
 		case natsgrant.KindConsumerAge:
@@ -645,7 +651,7 @@ func verifierRows() []verifierRow {
 		}, RuleClosedListCaptured, "notifications.envoy.deliver.>", false},
 		{"catchup-store-account-undeclared", firstHold, func(t *testing.T, in *Input) {
 			dropAccount(t, &in.Layout, natslayout.CatchupStoreAccount)
-		}, RulePlacementAccount, "catchup-store/service", false},
+		}, RulePlacementAccount, "catchup-store/catchup-store", false},
 		{"role-occupant-account-undeclared", firstHold, func(t *testing.T, in *Input) {
 			dropAccount(t, &in.Layout, natslayout.RoleAccount)
 		}, RulePlacementAccount, "role-storage/role-storage", false},
