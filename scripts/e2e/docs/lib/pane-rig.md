@@ -75,7 +75,7 @@ Each item below names a function, then what it does.
 
 - `pane_rig_reads PATH…` and `pane_rig_ignores_sigterm ISSUE`
 
-  what every pane's stub from then on reads and reports on, and the issue whose stub from then on ignores SIGTERM and the end of its input, so that claim's stop has to fall back to killing its pane.
+  what every pane's stub from then on reads and reports on, and the issue whose stub from then on ignores SIGTERM and the end of its input, so that its shim's kill of the process tree ends that claim's stub at a stop, or the daemon's `kill-pane` once the stop grace is over.
   Both reach the stub through one file every user may read, because under a pane user the stub reads it as that user
 
 - `pane_rig_spawn TREE ISSUE ROLE`
