@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -242,5 +243,84 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 			t.Fatalf("%s appended %+v, want one browser event", row.name, logged)
 		}
 		requireInvalidatedEvent(t, row.name, logged[0], row.every, row.ids...)
+	}
+}
+
+func TestGitHubAuthorityEventGrantsEndNothing(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedAuthorityGeneration(t, ctx, pool)
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	installation := map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}}
+	widgets := []any{map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets"}}
+	for _, row := range []struct {
+		name, event string
+		body        map[string]any
+	}{
+		{"an installation", "installation", map[string]any{"action": "created", "installation": installation, "repositories": widgets}},
+		{"an unsuspension", "installation", map[string]any{"action": "unsuspend", "installation": installation, "repositories": widgets}},
+		{"added repositories", "installation_repositories", map[string]any{"action": "added", "installation": installation,
+			"repositories_added": widgets, "repositories_removed": []any{}}},
+	} {
+		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: row.event, Delivery: row.name,
+			EventID: "event-" + row.name, TraceID: "trace-" + row.name, Body: row.body}, "@legion")
+		if len(items) != 1 {
+			t.Fatalf("%s: normalizer published %d authority envelopes, want one", row.name, len(items))
+		}
+		if handled, err := in.route(ctx, nil, &items[0]); handled || err != nil {
+			t.Fatalf("%s: route: handled=%t error=%v", row.name, handled, err)
+		}
+		if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 0 || effects != 0 || notices != 0 {
+			t.Fatalf("%s: generation=%d effects=%d browser events=%d, want 0, 0 and 0: a grant ends no authority", row.name, generation, effects, notices)
+		}
+	}
+}
+
+// A grant hands its installation and account to the architecture importer, and a revocation hands
+// nothing; a grant the importer refuses is handed back as an authority event that was not applied.
+func TestGitHubAuthorityEventGrantsHandTheirInstallationToTheArchitectureImporter(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedAuthorityGeneration(t, ctx, pool)
+	installation := map[string]any{"id": float64(2), "account": map[string]any{"login": "acme"}}
+	widgets := []any{map[string]any{"id": float64(3130), "name": "widgets", "full_name": "acme/widgets"}}
+	envelope := func(t *testing.T, name, event string, body map[string]any) *contracts.Envelope {
+		t.Helper()
+		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: event, Delivery: name,
+			EventID: "event-" + name, TraceID: "trace-" + name, Body: body}, "@legion")
+		if len(items) != 1 {
+			t.Fatalf("%s: normalizer published %d authority envelopes, want one", name, len(items))
+		}
+		return &items[0]
+	}
+	for _, row := range []struct {
+		name, event string
+		body        map[string]any
+		grants      []recordedGrant
+	}{
+		{"an installation", "installation", map[string]any{"action": "created", "installation": installation, "repositories": widgets},
+			[]recordedGrant{{installationID: 2, account: "acme"}}},
+		{"an unsuspension", "installation", map[string]any{"action": "unsuspend", "installation": installation, "repositories": widgets},
+			[]recordedGrant{{installationID: 2, account: "acme"}}},
+		{"added repositories", "installation_repositories", map[string]any{"action": "added", "installation": installation,
+			"repositories_added": widgets, "repositories_removed": []any{}}, []recordedGrant{{installationID: 2, account: "acme"}}},
+		{"a suspension", "installation", map[string]any{"action": "suspend", "installation": installation, "repositories": widgets}, nil},
+	} {
+		imports := &recordingPushes{}
+		in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
+		if _, err := in.route(withDeliveryID(ctx, row.name), nil, envelope(t, row.name, row.event, row.body)); err != nil {
+			t.Fatalf("%s: route: %v", row.name, err)
+		}
+		if got := imports.recordedGrants(); !slices.Equal(got, row.grants) {
+			t.Fatalf("%s: the architecture importer was handed %+v, want %+v", row.name, got, row.grants)
+		}
+	}
+
+	imports := &recordingPushes{grantError: fmt.Errorf("the test refuses the grant")}
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	_, err := in.route(ctx, nil, envelope(t, "a refused grant", "installation",
+		map[string]any{"action": "created", "installation": installation, "repositories": widgets}))
+	if !errors.Is(err, errGitHubAuthorityNotApplied) {
+		t.Fatalf("a grant the importer refused routed to %v; want errGitHubAuthorityNotApplied, which hands the envelope back", err)
 	}
 }

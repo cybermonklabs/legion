@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -334,13 +335,33 @@ func sourcePath(project, repo string) string {
 	return "/api/v1/projects/" + project + "/architecture-sources/" + repo
 }
 
+// putSource saves a source and waits for the import the save starts, so the test reads the source
+// and the GitHub fake after that import and changes neither under it. It answers the row the save
+// wrote.
 func putSource(t *testing.T, handler http.Handler, project, repo, branch string) architectureSourceResponse {
 	t.Helper()
 	saved := dispatchRequest(t, handler, http.MethodPut, sourcePath(project, repo), map[string]string{"branch": branch}, "alice")
 	if saved.Code != http.StatusOK {
 		t.Fatalf("put %s source %s: status=%d body=%s", project, repo, saved.Code, saved.Body.String())
 	}
-	return decodeStrict[architectureSourceWrite](t, saved).architectureSourceResponse
+	source := decodeStrict[architectureSourceWrite](t, saved).architectureSourceResponse
+	waitForTheSavesImport(t, handler, source.Project, source.Repo)
+	return source
+}
+
+// waitForTheSavesImport waits until the import a save of the source starts has written the
+// source's row: the save clears last_sync_at, and that import sets it whether it succeeds or fails.
+func waitForTheSavesImport(t *testing.T, handler http.Handler, project, repo string) {
+	t.Helper()
+	testwait.Until(t, "the import the save of "+repo+" in "+project+" starts to write the source's row (the rows last listed)", func() ([]string, bool) {
+		sources := listSources(t, handler, project)
+		for _, source := range sources {
+			if source.Repo == repo {
+				return sourceStrings(sources), source.LastSyncAt != nil
+			}
+		}
+		return sourceStrings(sources), false
+	})
 }
 
 func syncSource(t *testing.T, handler http.Handler, project, repo string) architectureSourceResponse {
@@ -406,7 +427,8 @@ func sourceEvents(t *testing.T, database *store.Store) []string {
 }
 
 // A project lists its sources in the order it added them; saving a repository it already has
-// changes that source's branch in place.
+// changes that source's branch in place. Each save answers the row it wrote and imports the source
+// at once, so the list after it shows that import.
 func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 	t.Parallel()
 	fake := twoSourceFake()
@@ -427,7 +449,7 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 		t.Fatalf("saved source = %s, want %s", got, want)
 	}
 	if fake.tokenMints != 1 {
-		t.Fatalf("access check minted %d tokens, want 1", fake.tokenMints)
+		t.Fatalf("the access check and the save's import minted %d tokens, want 1: the import takes the token the check minted", fake.tokenMints)
 	}
 	var installationID int64
 	if err := database.Pool.QueryRow(context.Background(),
@@ -440,8 +462,8 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 	putSource(t, handler, "APP", "acme/infra", "main")
 
 	if got, want := sourceStrings(listSources(t, handler, "CORE")), []string{
-		"CORE legion/arch@main enabled=true commit=- error=- components=0",
-		"CORE acme/infra@main enabled=true commit=- error=- components=0",
+		"CORE legion/arch@main enabled=true commit=" + shaArch + " error=- components=2",
+		"CORE acme/infra@main enabled=true commit=" + shaInfra + " error=- components=1",
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("CORE sources = %q, want %q", got, want)
 	}
@@ -450,9 +472,9 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 		t.Fatalf("list every source: status=%d body=%s", settings.Code, settings.Body.String())
 	}
 	if got, want := sourceStrings(decodeStrict[[]architectureSourceResponse](t, settings)), []string{
-		"APP acme/infra@main enabled=true commit=- error=- components=0",
-		"CORE legion/arch@main enabled=true commit=- error=- components=0",
-		"CORE acme/infra@main enabled=true commit=- error=- components=0",
+		"APP acme/infra@main enabled=true commit=" + shaInfra + " error=- components=1",
+		"CORE legion/arch@main enabled=true commit=" + shaArch + " error=- components=2",
+		"CORE acme/infra@main enabled=true commit=" + shaInfra + " error=- components=1",
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("every source = %q, want %q", got, want)
 	}
@@ -472,7 +494,7 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 		t.Fatalf("re-save moved legion/arch from id %d to %d", before, after)
 	}
 	if got, want := sourceStrings(listSources(t, handler, "CORE")), []string{
-		"CORE legion/arch@release enabled=true commit=- error=- components=2",
+		"CORE legion/arch@release enabled=true commit=" + shaArch + " error=- components=2",
 		"CORE acme/infra@main enabled=true commit=" + shaInfra + " error=- components=1",
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("CORE sources after the re-save = %q, want %q", got, want)
@@ -591,6 +613,7 @@ func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 		if saved.Code != http.StatusOK {
 			t.Fatalf("agent put %s: status=%d body=%s", repo, saved.Code, saved.Body.String())
 		}
+		waitForTheSavesImport(t, handler, "CORE", repo)
 	}
 	var authors string
 	if err := database.Pool.QueryRow(t.Context(), `
@@ -738,25 +761,34 @@ func TestArchitectureSourceInputValidation(t *testing.T) {
 	}
 }
 
+// A re-put checks GitHub's grant again before it writes: one GitHub refuses leaves the source as
+// its save's import left it and writes no event.
 func TestArchitectureSourceRePutRevalidatesBeforeWriting(t *testing.T) {
 	t.Parallel()
 	fake := &fakeGitHubApp{
 		installations: map[string]string{"legion/arch": "write"},
 		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: archFiles()}},
 	}
-	handler, _ := newArchitectureSourceServer(t, fake)
+	handler, database := newArchitectureSourceServer(t, fake)
 	createTestProject(t, handler, "CORE")
 	putSource(t, handler, "CORE", "legion/arch", "main")
+	before := listSources(t, handler, "CORE")
+	if got, want := sourceStrings(before), []string{
+		"CORE legion/arch@main enabled=true commit=" + shaOne + " error=- components=2",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("sources after the save's import = %q, want %q", got, want)
+	}
 
 	fake.installations = map[string]string{}
 	rePut := dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]string{"branch": "release"}, "alice")
 	if rePut.Code != http.StatusConflict || decodeBody[map[string]string](t, rePut)["code"] != "SOURCE_ACCESS" {
 		t.Fatalf("re-put after uninstall: status=%d body=%s", rePut.Code, rePut.Body.String())
 	}
-	if got, want := sourceStrings(listSources(t, handler, "CORE")), []string{
-		"CORE legion/arch@main enabled=true commit=- error=- components=0",
-	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("sources after the failed re-put = %q, want %q", got, want)
+	if after := listSources(t, handler, "CORE"); !reflect.DeepEqual(after, before) {
+		t.Fatalf("sources after the refused re-put = %q, want them as before it, last_sync_at included, %q", sourceStrings(after), sourceStrings(before))
+	}
+	if got, want := sourceEvents(t, database), []string{"CORE legion/arch@main deleted=false by alice"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("source events after the refused re-put = %q, want only the save's, %q", got, want)
 	}
 }
 
@@ -861,13 +893,18 @@ func TestArchitectureSourcePutRefusesACommitThatIsNoBranch(t *testing.T) {
 	}
 
 	putSource(t, handler, "CORE", "legion/arch", "main")
+	saved := listSources(t, handler, "CORE")
+	if got, want := sourceStrings(saved), []string{
+		"CORE legion/arch@main enabled=true commit=" + shaOne + " error=- components=2",
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("sources after the save's import = %q, want %q", got, want)
+	}
 	for _, branch := range commitish {
 		t.Run("re-save "+branch, func(t *testing.T) {
 			refuse(t, branch)
-			if got, want := sourceStrings(listSources(t, handler, "CORE")), []string{
-				"CORE legion/arch@main enabled=true commit=- error=- components=0",
-			}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("sources after the refused re-save of %q = %q, want %q", branch, got, want)
+			if got := listSources(t, handler, "CORE"); !reflect.DeepEqual(got, saved) {
+				t.Fatalf("sources after the refused re-save of %q = %q, want them as the save's import left them, last_sync_at included, %q",
+					branch, sourceStrings(got), sourceStrings(saved))
 			}
 			if got, want := sourceEvents(t, database), []string{"CORE legion/arch@main deleted=false by alice"}; !reflect.DeepEqual(got, want) {
 				t.Fatalf("source events after the refused re-save of %q = %q, want %q", branch, got, want)
@@ -923,8 +960,12 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 	}
 	putSource(t, handler, "CORE", "legion/arch", "main")
 	putSource(t, handler, "CORE", "acme/infra", "main")
-	if want := []string{"legion/arch@main", "acme/infra@main"}; !reflect.DeepEqual(fake.headReads, want) {
-		t.Fatalf("head reads of the saves = %q, want %q", fake.headReads, want)
+	if want := []string{"legion/arch@main", "legion/arch@main", "acme/infra@main", "acme/infra@main"}; !reflect.DeepEqual(fake.headReads, want) {
+		t.Fatalf("head reads of the saves = %q, want %q: each save's access check reads the branch and its import reads the head", fake.headReads, want)
+	}
+	infra := listSources(t, handler, "CORE")[1]
+	if got, want := infra.String(), "CORE acme/infra@main enabled=true commit="+shaInfra+" error=- components=1"; got != want {
+		t.Fatalf("acme/infra after its save's import = %s, want %s", got, want)
 	}
 	fake.headReads = nil
 	if other := dispatchRequest(t, handler, http.MethodPost, sourcePath("CORE", "other/repo")+"/sync", nil, "alice"); other.Code != http.StatusNotFound ||
@@ -949,8 +990,9 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 		}
 		return ids
 	}
-	if got := components(); got != "api,store" {
-		t.Fatalf("components = %q, want api,store", got)
+	// acme/infra's save imported its one component, deploy; the sync of legion/arch adds api and store.
+	if got := components(); got != "api,deploy,store" {
+		t.Fatalf("components = %q, want api,deploy,store", got)
 	}
 
 	arch.commit = shaBroken
@@ -962,8 +1004,8 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 	if rejected.LastCommit == nil || *rejected.LastCommit != shaOne || rejected.Components != 2 {
 		t.Fatalf("rejected import moved the source: %s", rejected)
 	}
-	if got := components(); got != "api,store" {
-		t.Fatalf("components after a rejected import = %q, want api,store", got)
+	if got := components(); got != "api,deploy,store" {
+		t.Fatalf("components after a rejected import = %q, want api,deploy,store", got)
 	}
 
 	arch.commit = shaNul
@@ -991,8 +1033,9 @@ func TestArchitectureSourceSyncRoute(t *testing.T) {
 			t.Fatalf("the one-source sync read %s; head reads %q", read, fake.headReads)
 		}
 	}
-	if got, want := listSources(t, handler, "CORE")[1].String(), "CORE acme/infra@main enabled=true commit=- error=- components=0"; got != want {
-		t.Fatalf("acme/infra after legion/arch's syncs = %s, want %s", got, want)
+	if got := listSources(t, handler, "CORE")[1]; !reflect.DeepEqual(got, infra) {
+		t.Fatalf("acme/infra after legion/arch's syncs = %s (last_sync_at %v), want it as its save's import left it, %s (last_sync_at %v)",
+			got, got.LastSyncAt, infra, infra.LastSyncAt)
 	}
 }
 
@@ -1078,7 +1121,7 @@ func TestArchitectureSourcesSyncEverySource(t *testing.T) {
 
 // Re-pointing a source at another branch whose architecture files are
 // byte-identical must still re-project: the PUT resets the subtree memory so
-// the next sync records a snapshot for the new branch's commit rather than
+// the save's import records a snapshot for the new branch's commit rather than
 // taking the unchanged-tree short-circuit against the old branch's import.
 func TestArchitectureSourceRePutReprojectsAnIdenticalTree(t *testing.T) {
 	t.Parallel()

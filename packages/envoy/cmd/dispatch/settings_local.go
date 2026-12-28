@@ -122,8 +122,6 @@ var _ = declareSettingGroup(settingGroup{
 		// kept for one release: decisions-step
 		{Name: "DISPATCH_TEST_DECISIONS_STEP_INTERVAL", Default: "`30s`", Required: "no",
 			Description: "Pause between decisions step ticks in a test process, instead of the 30 seconds a deployment waits; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
-		{Name: "DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", Required: "no",
-			Description: "Set to `1` so a test process runs the architecture import's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_MERGE_BOT_FAST", Required: "no",
 			Description: "Set to `1` so a test process's merge bot ticks every second, claims its staging step every 2 seconds and cancels a staging whose run has not started after 10 seconds, in place of a deployment's minute, 2 minutes and 10 minutes, for an end-to-end test whose holds, verdicts and recoveries need repeated polls. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_CI_RECONCILE_AT_START", Required: "no",

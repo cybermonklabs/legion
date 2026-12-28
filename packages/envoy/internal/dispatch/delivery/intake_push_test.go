@@ -23,9 +23,16 @@ type recordedPush struct {
 	holdsConnection bool
 }
 
+type recordedGrant struct {
+	installationID int64
+	account        string
+}
+
 type recordingPushes struct {
-	mu     sync.Mutex
-	pushes []recordedPush
+	mu         sync.Mutex
+	pushes     []recordedPush
+	grants     []recordedGrant
+	grantError error
 }
 
 func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string) error {
@@ -35,10 +42,23 @@ func (r *recordingPushes) Pushed(ctx context.Context, repo, branch string) error
 	return nil
 }
 
+func (r *recordingPushes) Granted(_ context.Context, installationID int64, account string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.grants = append(r.grants, recordedGrant{installationID: installationID, account: account})
+	return r.grantError
+}
+
 func (r *recordingPushes) recorded() []recordedPush {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.pushes)
+}
+
+func (r *recordingPushes) recordedGrants() []recordedGrant {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.grants)
 }
 
 type failingPushes struct {

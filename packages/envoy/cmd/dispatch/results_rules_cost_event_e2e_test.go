@@ -398,7 +398,10 @@ func (b *costBuildEvent) restart(t *testing.T) {
 	}
 	since := len(s.github.served())
 	env := maps.Clone(s.env)
-	env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
+	if b.base {
+		// The base build's import passes on a timer and makes its first pass at start only on this hook.
+		env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
+	}
 	s.process = startDispatchProcessWith(t, s.database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL: s.natsURL, SkipProvision: true, Env: env, Binary: b.dispatch, SigningKey: rulesSigningKeyEvent,
 	})

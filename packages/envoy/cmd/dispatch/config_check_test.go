@@ -242,7 +242,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_RECONCILE_AT_START":           {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_MIGRATE_WAIT_ONCE":            {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_HOLD_DECISIONS_STEP":          {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
-	"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_CI_RECONCILE_AT_START":        {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_MERGE_BOT_FAST":               {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},
 	"DISPATCH_TEST_SEARCH_INDEX_BACKGROUND":      {"hidden-hook-value", map[string]string{"DISPATCH_TEST_HOOKS": ""}},

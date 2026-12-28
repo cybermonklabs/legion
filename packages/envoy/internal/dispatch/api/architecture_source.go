@@ -144,7 +144,12 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 			last_sync_at = null,
 			last_commit = null,
 			last_tree_sha = null,
-			last_error = null
+			last_error = null,
+			succeeded_at = null,
+			failed_tree_sha = null,
+			failed_tree_kind = null,
+			failed_tree_build = null,
+			failed_tree_at = null
 		returning `+architecture.SourceColumns,
 		key, owner+"/"+name, input.Branch, installationID, actorJSON))
 	if err != nil {
@@ -163,6 +168,7 @@ func (s *server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.publish(r.Context(), event)
+	s.deps.Architecture.Saved(source.Project, source.Repo, source.Branch)
 	WriteJSON(w, http.StatusOK, source)
 }
 

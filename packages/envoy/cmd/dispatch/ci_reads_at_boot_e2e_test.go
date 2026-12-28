@@ -73,7 +73,6 @@ func bootReadsTestSettings() map[string]string {
 	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "5s"
 	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
-	settings["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	settings["DISPATCH_TEST_MERGE_BOT_FAST"] = "1"
 	return settings
 }

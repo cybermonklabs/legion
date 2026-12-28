@@ -197,10 +197,9 @@ func (startup *startupState) startGitHubLoops() func() {
 	startup.waitCancel = func() { waitForJob(cancelStopped) }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
-	appCtx.Architecture().ScheduledLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
-	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
+	appCtx.Architecture().PassLog = slog.New(slog.NewJSONHandler(os.Stderr, nil))
 	runner.startJob(jobArchitectureImport, func() {
-		architecture.Run(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.ArchitectureImportAtStart || boot.LeaseInterval > 0, cmp.Or(boot.LeaseInterval, architecture.SyncInterval))
+		architecture.Run(ctx, appCtx.Architecture(), leases.jobs[jobArchitectureImport], boot.LeaseInterval)
 	})
 
 	if runner.allows(jobGitHubRateReading) {

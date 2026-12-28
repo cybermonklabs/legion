@@ -421,7 +421,8 @@ Sign in, then open **Settings**:
   a repository.
 - **Architecture sources**: add each repository branch holding part of a project's architecture
   model. A project can have several, one per repository, and its model is all of their components
-  together. Saving checks that the GitHub App can read the repository.
+  together. Saving checks that the GitHub App can read the repository and starts the source's
+  import; after that, a push of the branch imports it again.
 - **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check
   workflows, the job whose success is a production deploy, and whose merged pull requests count.
   Three job names are optional: the deploy workflow's staging end-to-end job and staging deploy job
@@ -592,9 +593,9 @@ A check that needs the bucket or sign-in asserts `files: true` or `signin: true`
 
 - `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
   failed, every 2 minutes.
-- `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
-  server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within
-  the hour, and one whose latest sync refused the source's notes (below).
+- `architecture_import`: the import of the enabled architecture sources. No timer runs it: each
+  server makes one pass as it starts, which reads only a source no read has reached since it was
+  saved or since its last push (below).
 - `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
@@ -634,25 +635,33 @@ An attempt is one pass of a loop, on the server that holds the loop's lease. It 
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
 nothing and met no failure: for example, the sweep before NATS connects, an architecture import
 with no source to read, or a delivery reconcile with no delivery settings, no pull request to read
-again and no repository a project defaults to. While a server runs the delivery intake,
-a push of a source's branch imports that source at once, and the architecture import reads a
-source only once an hour has passed since its last successful sync,
-so while pushes keep every source synced its newest attempt can be any age on a healthy server.
+again and no repository a project defaults to.
+
+The architecture import reads a source only when an event says it may have changed:
+a push of the source's branch, a save of the source in Settings, a **Refresh**
+(`dispatch architecture-sync`), and, for a source whose last read GitHub refused the App for its
+access (no installation, a suspended one, or a repository the installation does not grant), the
+installation's creation or unsuspension or the repository's addition to an installation.
+A source synced once is read again only on such an event, however long ago that was, so its newest
+attempt can be any age on a healthy server.
 A sync refuses the notes when one does not parse or a note or the set is over its size limit;
 while the architecture folder keeps its tree, a later sync by a server of the same version records
-the same failure without reading the notes again, and the architecture import does not read such
-a source at all while the intake runs: its next push imports it. The intake hands a push to the
-import only once the import has marked each source of its repository and branch for the next pass
-in the database, and the import that covers the push clears the mark, so a push a server received
-and did not import, because the server stopped or was killed or the import failed, is imported by
-the next pass of any server. A push that never reaches the import leaves a source whose notes were
-refused as it is until its next push or a **Refresh** (`dispatch architecture-sync`): one the
-delivery durable lost, or one the intake could not hand over within its deliveries because the
-database refused each mark, as while it is out of reach for the whole redelivery window. The intake counts as running
-from its start, before it reaches NATS, so while NATS is out of reach a source whose latest sync
-succeeded is read once its hour has passed. Where no server runs the intake, as without NATS, each pass reads every enabled
-source. A pass that the server's shutdown cut short records nothing either. The same reads made
-by a route or a command record nothing.
+the same failure without reading the notes again, and only the source's next push reads it.
+A push's import that GitHub answers with a 5xx, a rate limit or a network error tries again 4
+times, 30 seconds apart, before it records the failure; this repeats one import, and no timer reads
+the source after it.
+The intake hands a push to the import only once the import has marked each source of its
+repository and branch in the database, and the import that covers the push clears the mark, so a
+push a server received and did not import, because the server stopped or was killed, is imported by
+the next server's start pass.
+GitHub's own failures to deliver a webhook are asked for again by the webhook redelivery sweep, for
+up to the 72 hours GitHub keeps a delivery; a push the intake could not hand over is handed back to
+NATS up to its delivery bound.
+A push that never reaches the import leaves its sources as they are until their next push or
+**Refresh**: one GitHub could not deliver within those 72 hours, one the delivery durable lost, or
+one the intake could not hand over within its deliveries because the database refused each mark.
+A pass that the server's shutdown cut short records nothing either. The same reads made by a route
+or a command record nothing.
 
 An attempt is `failed` when it meets a failure of one of two kinds. The first kind is an answer
 that the GitHub client counts on every request a pass sends:

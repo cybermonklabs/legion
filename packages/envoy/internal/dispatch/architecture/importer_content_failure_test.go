@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -40,7 +39,6 @@ func syncFailedEvents(events []string) int {
 func restartedImporter(t *testing.T, importer *Importer) *Importer {
 	t.Helper()
 	next := NewImporter(importer.store, importer.github, events.NewBroker()).ServesBuild(importer.build)
-	next.PushIntakeHold = importer.PushIntakeHold
 	t.Cleanup(next.Close)
 	return next
 }
@@ -185,14 +183,12 @@ func TestAFailureTheReleaseBeforeReplacedIsReadInFull(t *testing.T) {
 }
 
 // A push of a tree whose notes do not parse reads its notes once; a push of a later commit with
-// the same tree reads none; and while the delivery intake holds its durable, the five-minute pass
-// sends GitHub nothing for the source within the hour after either.
+// the same tree reads none; and a start pass sends GitHub nothing for the source after either.
 func TestAPushReadsAFailingTreeOnceAndThePassLeavesItOut(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
 	syncAll(ctx, importer)
 
 	fake.commit, fake.files = commitBroken, unparsableFiles()
@@ -273,9 +269,9 @@ func TestAnotherProcessDoesNotReadAnUnchangedFailingTree(t *testing.T) {
 }
 
 // A push that reached an importer that stopped before it imported it, as a hard kill stops one, or
-// that the release before marked, makes the next pass sync the source, and that sync of an
-// unchanged failing tree reads the head and the .dispatch listing and none of the notes; the pass
-// after it sends GitHub nothing.
+// that the release before marked, makes the next process's start pass sync the source, and that
+// sync of an unchanged failing tree reads the head and the .dispatch listing and none of the notes;
+// the pass after it sends GitHub nothing.
 func TestThePassAfterAnUncoveredPushReadsNoNoteOfAnUnchangedFailingTree(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -300,7 +296,6 @@ func TestThePassAfterAnUncoveredPushReadsNoNoteOfAnUnchangedFailingTree(t *testi
 			ctx := context.Background()
 			fake := &fakeSource{t: t, files: unparsableFiles()}
 			importer, database := newImporterFixture(t, fake)
-			holdPushIntake(t, database, false)
 			syncAll(ctx, importer)
 			requirePassSendsNothing(t, fake, importer, "the pass after the failure")
 
@@ -324,7 +319,6 @@ func handOverToAStoppedImporter(t *testing.T, database *store.Store) {
 	t.Helper()
 	stalled := &fakeSource{t: t, files: validFiles(), commit: commitOne, installationID: 11, holdInstallations: true}
 	stopped := NewImporter(database, newGitHubClient(t, stalled.handler()), events.NewBroker())
-	stopped.PushIntakeHold = delivery.PushIntakeHold()
 	t.Cleanup(stopped.Close)
 	if err := stopped.Pushed(context.Background(), archRepo, "main"); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
@@ -332,7 +326,7 @@ func handOverToAStoppedImporter(t *testing.T, database *store.Store) {
 	stalled.installations.waitHeld(t)
 }
 
-// The importer marks each source of a push for the next pass before it answers, and a mark the
+// The importer marks each source of a push for a start pass before it answers, and a mark the
 // database refuses is an error, so the delivery intake hands the push back rather than
 // acknowledging a push nothing recorded.
 func TestAPushWhoseMarkTheDatabaseRefusesIsAnError(t *testing.T) {
@@ -411,14 +405,13 @@ func requirePassSendsNothing(t *testing.T, fake *fakeSource, importer *Importer,
 }
 
 // A failure this release recorded and the release before then replaced with a GitHub failure is
-// not a recorded refusal of the notes for the pass: with the delivery intake's hold live, the pass
-// syncs the source and reads its notes in full.
-func TestThePassReadsASourceWhoseRefusalTheReleaseBeforeReplaced(t *testing.T) {
+// not a recorded refusal of the notes: no start pass reads the source, and its next push reads the
+// head once and the notes in full.
+func TestAPushReadsASourceWhoseRefusalTheReleaseBeforeReplaced(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: unparsableFiles()}
 	importer, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
 	syncAll(ctx, importer)
 	requirePassSendsNothing(t, fake, importer, "the pass after the refusal")
 	if _, err := database.Pool.Exec(ctx, `
@@ -428,25 +421,27 @@ func TestThePassReadsASourceWhoseRefusalTheReleaseBeforeReplaced(t *testing.T) {
 	`, "CORE", archRepo, "GET /repos/legion/arch/git/trees/x: status 502"); err != nil {
 		t.Fatalf("record a failure as the release before does: %v", err)
 	}
+	restarted := restartedImporter(t, importer)
+	requirePassSendsNothing(t, fake, restarted, "the pass after the release before replaced the refusal")
 
 	_, heads := fake.lookups()
 	trees, blobs := fake.reads()
-	syncAll(ctx, restartedImporter(t, importer))
+	pushImport(t, restarted)
 	if _, moreHeads := fake.lookups(); moreHeads-heads != 1 {
-		t.Fatalf("the pass after the release before replaced the refusal looked up %d heads, want 1", moreHeads-heads)
+		t.Fatalf("the push after the release before replaced the refusal looked up %d heads, want 1", moreHeads-heads)
 	}
-	requireReadsSince(t, fake, "the pass after the release before replaced the refusal", trees, blobs, 2, len(unparsableFiles()))
+	requireReadsSince(t, fake, "the push after the release before replaced the refusal", trees, blobs, 2, len(unparsableFiles()))
 }
 
 // A push whose import records a refusal of the notes is covered by that import, also when the
 // importer begins to close as the import ends: the process names no push as uncovered, and the
-// source is not due, since that import's record of the refusal clears the push's mark.
+// source is not one a start pass reads, since that import's record of the refusal clears the push's
+// mark.
 //
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
 func TestAPushWhoseImportRefusesTheNotesAsTheImporterClosesIsCovered(t *testing.T) {
 	fake := &fakeSource{t: t, files: unparsableFiles()}
 	importer, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
 	importer.afterPushSync = importer.abandon
 	logged := capturePushLogs(t)
 
@@ -454,11 +449,10 @@ func TestAPushWhoseImportRefusesTheNotesAsTheImporterClosesIsCovered(t *testing.
 	if recorded := recordedImport(t, database); !strings.Contains(recorded, "duplicate component id") {
 		t.Fatalf("after the push the source records %s; want the parse failure", recorded)
 	}
-	if uncovered := logged.Lines(pushesUncoveredMessage); uncovered != "" {
+	if uncovered := logged.Lines(eventsUncoveredMessage); uncovered != "" {
 		t.Fatalf("the log names pushes no import covered; want none, since the import that refused the notes covered the push:\n%s", uncovered)
 	}
-	sources, err := importer.scheduledSources(context.Background())
-	if err != nil || len(sources) != 1 || sources[0].due {
-		t.Fatalf("after the push the schedule is %+v (err %v); want the source not due, since its import covered the push", sources, err)
+	if sources, err := importer.unreadSources(context.Background()); err != nil || len(sources) != 0 {
+		t.Fatalf("after the push a start pass would read %+v (err %v); want none, since the push's import covered the push", sources, err)
 	}
 }

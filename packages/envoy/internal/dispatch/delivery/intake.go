@@ -15,11 +15,10 @@
 // (errMergedHeadCINotKept, ci_merged_heads.go), which nothing else keeps once the listener's record
 // expires. A failed GitHub authority transaction retries without a cap
 // (errGitHubAuthorityNotApplied). Intake.deliver explains why it keeps an in-flight slot and logs
-// at ERROR past the head-write cap. The intake also hands a push of a branch to the architecture
-// importer (PushImports), which marks each component source on the branch for the importer's next
-// pass before it answers; that pass otherwise leaves a source unread for an hour, and one whose
-// notes its last sync refused unread until a push marks it, so a hand-off that fails is handed back
-// as well, under the head write's bound (errPushNotHandedOver).
+// at ERROR past the head-write cap. The intake also hands a push of a branch and a GitHub grant of
+// the App's access to the architecture importer (ArchitectureImports). No timer reads a source, so
+// a push hand-off that fails is handed back as well, under the head write's bound
+// (errPushNotHandedOver), and a grant hand-off that fails retries as an authority event does.
 //
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package delivery
@@ -74,10 +73,8 @@ const IntakeCaller = "webhook_intake"
 // intakeMaxAckPending. Branch pushes hand matching enabled sources to architecture.Importer.Pushed
 // without changing last_event_at or writing issue.deployed. A failed hand-off
 // (errPushNotHandedOver) is handed back for redelivery, logged at WARN, until the deliveries
-// allowed are spent (headWriteMaxDeliveries); then it is logged at ERROR and acknowledged, and
-// architecture.Run's pass reads a source whose latest sync succeeded once that sync is older than
-// architecture's syncCover; a source whose latest sync refused its notes stays as it is until its
-// next push or a person's sync.
+// allowed are spent (headWriteMaxDeliveries); then it is logged at ERROR and acknowledged, and each
+// source of that push waits for its next push, save or person's sync.
 //
 // StartIntakes wires the consumer, GitHub App, database, event broker and optional importer.
 type Intake struct {
@@ -87,7 +84,7 @@ type Intake struct {
 	windowRepos       []string
 	windowCI          CIRecords
 	cancels           []cancel.Entry
-	pushes            PushImports
+	pushes            ArchitectureImports
 	settings          *SettingsCache
 	attributor        *Attributor
 	ciResults         *CIResults
@@ -139,21 +136,26 @@ func (in *Intake) recordMissedGap(missed, after, at uint64) {
 	}()
 }
 
-// PushImports is what the intake hands a push of a branch to: the architecture importer
-// (architecture.Importer.Pushed), which imports every enabled component source on that repository
-// and branch. repo is the push's payload's, `owner/name` in GitHub's case, and branch is the ref
-// without `refs/heads/`. The delivery package declares it rather than importing the importer, so
-// that it depends on no architecture package.
+// ArchitectureImports is what the intake hands a push of a branch and a grant of the App's access
+// to: the architecture importer. The delivery package declares it rather than importing the
+// importer, so that it depends on no architecture package.
 //
-// Pushed runs on the push's key's goroutine (intakeKey) under the message's deadline, and the
-// message holds one of the intake's in-flight slots (intakeMaxAckPending) until it returns, so it
-// returns without waiting for the import it starts. It marks each source of the push for the
-// importer's next pass before it returns, so a push the intake acknowledges is imported even when
-// the process stops before the import. ctx holds no connection of the pool (deliver), so Pushed
-// may write through the pool. A failure it answers is errPushNotHandedOver's, and deliver hands
-// the message back for redelivery, as it does one whose head row was not stored.
-type PushImports interface {
+// Pushed (architecture.Importer.Pushed) imports every enabled component source on repo at branch.
+// repo is the push's payload's, `owner/name` in GitHub's case, and branch is the ref without
+// `refs/heads/`. It runs on the push's key's goroutine (intakeKey) under the message's deadline,
+// and the message holds one of the intake's in-flight slots (intakeMaxAckPending) until it
+// returns, so it returns without waiting for the import it starts. It marks each source of the
+// push before it returns, so a push the intake acknowledges is imported by the next process's
+// start pass when this process stops before the import. ctx holds no connection of the pool
+// (deliver), so Pushed may write through the pool. A failure it answers is errPushNotHandedOver's,
+// and deliver hands the message back for redelivery, as it does one whose head row was not stored.
+//
+// Granted (architecture.Importer.Granted) imports each source whose last read GitHub refused the
+// App for its access, on the installation or account a grant event names, and returns without
+// waiting for the imports.
+type ArchitectureImports interface {
 	Pushed(ctx context.Context, repo, branch string) error
+	Granted(ctx context.Context, installationID int64, account string) error
 }
 
 var errPushNotHandedOver = errors.New("the push of a branch was not handed to the architecture importer")
@@ -513,7 +515,7 @@ func (in *Intake) deliver(d *intakeDelivery, message intakeMessage) {
 		return
 	case errors.Is(err, errPushNotHandedOver):
 		notStored = in.notStoredHandBack(msg, err,
-			"dispatch delivery: a push of a branch could not be handed to the architecture importer in the deliveries allowed; acknowledging the envelope, whose sources no push marked: the importer's pass reads each once an hour has passed since its last successful sync, and one whose last sync refused its notes at its next push or a person's sync",
+			"dispatch delivery: a push of a branch could not be handed to the architecture importer in the deliveries allowed; acknowledging the envelope, whose sources no push marked: the importer reads them at their next push, save or a person's sync",
 			"dispatch delivery: a push of a branch was not handed to the architecture importer; handing the envelope back")
 		return
 	case errors.Is(err, errMergedHeadCINotKept):

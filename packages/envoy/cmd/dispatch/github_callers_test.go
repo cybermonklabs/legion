@@ -456,12 +456,12 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			stopIntakeCtx()
 			stopIntakes()
 		}},
-		{"architecture_import", "the architecture import's leased pass", "architecture_import", func(t *testing.T) {
+		{"architecture_import", "the architecture import's leased start pass", "architecture_import", func(t *testing.T) {
 			importer := appCtx.Architecture()
 			architectureLeases := leases(t, "architecture import")
 			leasedPass(t, "the architecture import", func(ctx context.Context, record githubreads.Recorder) {
 				importer.GitHubReads = record
-				architecture.Run(ctx, importer, architectureLeases, true, 0)
+				architecture.Run(ctx, importer, architectureLeases, 0)
 			})
 		}},
 		{"architecture_push", "the architecture import a push of the source's branch starts (architecture.Importer.Pushed)", "architecture_import", func(t *testing.T) {

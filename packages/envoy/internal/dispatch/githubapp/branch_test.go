@@ -125,3 +125,32 @@ func TestBranchOtherFailures(t *testing.T) {
 		t.Fatalf("Branch without a client: err=%v, want ErrNoAppKey", err)
 	}
 }
+
+// A read the architecture import makes, refused with a status GitHub gives, carries that status as a
+// *StatusError, so the import can tell a 5xx it tries again from a refusal it records at once. The
+// text stays the one StatusText words.
+func TestTheImportsReadsCarryTheStatusGitHubRefusedThemWith(t *testing.T) {
+	t.Parallel()
+	client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, `{"message":"Bad Gateway"}`)
+	})
+	ctx, token := context.Background(), "ghs_installation"
+	reads := map[string]func() error{
+		"CheckSource": func() error { _, err := client.CheckSource(ctx, "legion", "arch"); return err },
+		"Branch":      func() error { _, err := client.Branch(ctx, token, "legion", "arch", "main"); return err },
+		"Ref":         func() error { _, err := client.Ref(ctx, token, "legion", "arch", "main"); return err },
+		"Dir":         func() error { _, err := client.Dir(ctx, token, "legion", "arch", mainCommit, "docs", nil); return err },
+		"blob": func() error {
+			_, err := client.blob(ctx, token, client.base+"/repos/legion/arch", "docs/a.md", mainCommit)
+			return err
+		},
+	}
+	for name, read := range reads {
+		err := read()
+		status, ok := errors.AsType[*StatusError](err)
+		if !ok || status.Status != http.StatusBadGateway || !strings.Contains(err.Error(), "status 502: ") {
+			t.Errorf("%s on a 502: err=%v; want a *StatusError of 502 worded as StatusText", name, err)
+		}
+	}
+}

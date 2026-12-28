@@ -33,7 +33,7 @@ func TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing(t *testing.T) {
 	}()
 	testwait.Receive(t, "the other caller to take the architecture-import lease", taken)
 
-	syncAllLeased(ctx, importer, leases, time.Now(), SyncInterval)
+	syncAllLeased(ctx, importer, leases, time.Now(), startPassPeriod)
 	if trees, blobs := fake.reads(); trees != 0 || blobs != 0 {
 		t.Fatalf("the pass read %d trees and %d blobs under a lease held elsewhere; want none", trees, blobs)
 	}
@@ -45,32 +45,11 @@ func TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing(t *testing.T) {
 		t.Fatal("the other caller never held the lease, so the pass was free to import")
 	}
 
-	syncAllLeased(ctx, importer, leases, time.Now(), SyncInterval)
+	syncAllLeased(ctx, importer, leases, time.Now(), startPassPeriod)
 	if trees, _ := fake.reads(); trees == 0 {
 		t.Fatal("the pass read no tree with the lease free")
 	}
 	if rows := componentRows(t, database); len(rows) == 0 {
 		t.Fatal("the pass imported no component with the lease free")
-	}
-}
-
-func TestTwoImportTicksTheShortestWaitApartBothImport(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	fake := &fakeSource{t: t, files: map[string]string{"core.md": "# Core\n"}}
-	importer, database := newImporterFixture(t, fake)
-	leases := architectureLeases(t, database)
-
-	interval := SyncInterval.Nanoseconds()
-	first := time.Unix(0, time.Now().UnixNano()/interval*interval)
-	second := first.Add(SyncInterval - SyncInterval/10 + 1)
-
-	syncAllLeased(ctx, importer, leases, first, SyncInterval)
-	if _, heads := fake.lookups(); heads != 1 {
-		t.Fatalf("the first tick looked the branch head up %d times, want once: the tick imports", heads)
-	}
-	syncAllLeased(ctx, importer, leases, second, SyncInterval)
-	if _, heads := fake.lookups(); heads != 2 {
-		t.Fatalf("two ticks %v apart looked the branch head up %d times, want twice: the second tick is due more than a lease period after the first, in a period no pass has served, and imports too", second.Sub(first), heads)
 	}
 }

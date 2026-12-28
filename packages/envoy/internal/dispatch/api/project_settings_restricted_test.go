@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
@@ -39,6 +40,22 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 		seedExec(t, f.database, "seed a controller that can be cleared", `insert into project_controllers
 			(project_key, session, written_at) values ($1, 'controller-session', now())`, project)
 	}
+	// A save imports the source in the background and that import writes the source's row and an
+	// event, so the seed waits for it: a write after the snapshot before the refusal would read as
+	// the refused caller's.
+	seedSource := func(t *testing.T, path, project string) {
+		t.Helper()
+		ownerWrite(t, path, branch)
+		testwait.Until(t, "the import the save of "+repo+" in "+project+" starts to write the source's row (whether it has)", func() (bool, bool) {
+			var imported bool
+			if err := f.database.Pool.QueryRow(t.Context(), `
+				select last_sync_at is not null from architecture_sources where project_key = $1 and repo = $2`,
+				project, repo).Scan(&imported); err != nil {
+				t.Fatalf("read the source's last sync: %v", err)
+			}
+			return imported, imported
+		})
+	}
 	writes := []settingWrite{
 		{"default-assignee", "v1", put, "/default-assignee", map[string]any{"assignee": accessFull}, ok, nil},
 		{"default-repository", "v1", put, "/default-repository", map[string]any{"repo": repo}, ok, nil},
@@ -55,7 +72,7 @@ func TestARestrictedMemberChangesNoProjectSetting(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		writes = append(writes,
 			settingWrite{"add-architecture-source", version, put, "/architecture-sources/" + repo, branch, ok, nil},
-			settingWrite{"remove-architecture-source", version, del, "/architecture-sources/" + repo, nil, gone, seedByPutting(branch)},
+			settingWrite{"remove-architecture-source", version, del, "/architecture-sources/" + repo, nil, gone, seedSource},
 			settingWrite{"set-daemon", version, put, "/legion/daemon", daemon, ok, nil},
 			settingWrite{"clear-daemon", version, del, "/legion/daemon", nil, gone, seedByPutting(daemon)},
 			settingWrite{"clear-controller", version, put, "/controller", map[string]any{"session": nil}, ok, seedController},

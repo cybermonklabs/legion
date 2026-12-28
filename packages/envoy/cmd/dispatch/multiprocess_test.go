@@ -3447,7 +3447,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		{"refs-forms-one-source", "the duty takes the lease for short passes on an empty database, so forcing two passes to overlap needs owed work"},
 		{"issue-ask-repair", "each process takes the lease for a full startup sweep, but this fixture holds no repair work to make the sweeps overlap"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
-		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},
+		{"architecture-import", "its one pass is at each process's start and reads only sources no read reached, of which this fixture holds none, so whether two passes meet is luck"},
 		{"delivery-reconcile", "its first pass is jittered over ReconcileInterval (5 min) and each process draws its own"},
 		{"edit-notices", "a woken loop whose passes take milliseconds here, so its boot passes meet by luck"},
 		{"settlement-resumption", "its period is SettlementResumeInterval (1 min), so the window holds several periods, each served once"},
@@ -6858,6 +6858,7 @@ type architectureGitHub struct {
 	head        string
 	commits     map[string]map[string]string
 	holdBlobsOf string
+	served      []string
 }
 
 func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[string]string) *architectureGitHub {
@@ -6936,7 +6937,7 @@ func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[s
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, "[]")
 	})
-	fake.server = githubtest.Serve(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	fake.server = githubtest.Serve(t, githubtest.Spec{Record: fake.record, Handle: mux.ServeHTTP})
 	t.Cleanup(fake.releaseHeld)
 	return fake
 }
@@ -6954,6 +6955,25 @@ func (f *architectureGitHub) moveHead(commit string) {
 }
 
 func (f *architectureGitHub) releaseHeld() { f.releaseOnce.Do(func() { close(f.release) }) }
+
+func (f *architectureGitHub) record(r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.served = append(f.served, r.URL.Path)
+}
+
+// readsOf counts the requests served about repo, such as GET /repos/acme/arch/commits/main.
+func (f *architectureGitHub) readsOf(repo string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	reads := 0
+	for _, path := range f.served {
+		if strings.HasPrefix(path, "/repos/"+repo+"/") || path == "/repos/"+repo {
+			reads++
+		}
+	}
+	return reads
+}
 
 func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 	t.Parallel()

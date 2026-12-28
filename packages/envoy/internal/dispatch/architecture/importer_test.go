@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -441,7 +440,6 @@ func newImporterFixture(t *testing.T, fake *fakeSource) (*Importer, *store.Store
 		t.Fatalf("seed source: %v", err)
 	}
 	importer := NewImporter(database, client, events.NewBroker())
-	importer.PushIntakeHold = delivery.PushIntakeHold()
 	t.Cleanup(importer.Close)
 	return importer, database
 }
@@ -1324,7 +1322,7 @@ func TestSyncRecordsAReResolvedInstallation(t *testing.T) {
 	}
 }
 
-func TestTheScheduleListsEnabledSourcesInProjectAndSourceOrder(t *testing.T) {
+func TestTheStartPassListsTheEnabledSourcesNoReadReachedInProjectAndSourceOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	importer, database := newImporterFixture(t, &fakeSource{t: t, files: validFiles()})
@@ -1338,15 +1336,11 @@ func TestTheScheduleListsEnabledSourcesInProjectAndSourceOrder(t *testing.T) {
 	`); err != nil {
 		t.Fatalf("seed sources: %v", err)
 	}
-	sources, err := importer.scheduledSources(ctx)
+	sources, err := importer.unreadSources(ctx)
 	if err != nil {
-		t.Fatalf("list the sources due an import: %v", err)
+		t.Fatalf("list the sources no read reached: %v", err)
 	}
-	want := []scheduledSource{
-		{EnabledSource{"CORE", archRepo}, true},
-		{EnabledSource{"CORE", "acme/infra"}, true},
-		{EnabledSource{"OPS", "legion/ops"}, true},
-	}
+	want := []EnabledSource{{"CORE", archRepo}, {"CORE", "acme/infra"}, {"OPS", "legion/ops"}}
 	if !reflect.DeepEqual(sources, want) {
 		t.Fatalf("enabled sources = %#v\nwant %#v", sources, want)
 	}

@@ -65,11 +65,9 @@ type Importer struct {
 
 	GitHubReads githubreads.Recorder
 
-	ScheduledLog *slog.Logger
+	PassLog *slog.Logger
 
 	Clock clock.Clock
-
-	PushIntakeHold string
 
 	refusedMaps sync.Map
 
@@ -83,6 +81,8 @@ type Importer struct {
 	pushMu  sync.Mutex
 	pushes  map[string]*pushedSource
 	ended   endedFlights
+
+	retryWait time.Duration
 
 	build string
 
@@ -100,7 +100,7 @@ func NewImporter(database *store.Store, github *githubapp.Client, broker *events
 	owner, abandon := context.WithCancel(context.Background())
 	return &Importer{
 		store: database, github: github, events: broker, owner: owner, abandon: abandon,
-		pushes: map[string]*pushedSource{},
+		pushes: map[string]*pushedSource{}, retryWait: pushRetryWait,
 	}
 }
 
@@ -114,10 +114,9 @@ func (i *Importer) Close() {
 
 // ServesBuild names the commit this process serves. A failure of the notes that a process of
 // another build recorded is not this build's to repeat, since its parser or limits can differ, so
-// a sync reads that tree again; the five-minute pass still leaves such a source out while the
-// delivery intake holds its durable, so the next push or a person's sync re-judges it. An
-// unstamped build names "" (or never calls it), which is one build with every other unstamped
-// process and not with a stamped one.
+// the next sync of the source, at a push or a person's sync, reads that tree again. An unstamped
+// build names "" (or never calls it), which is one build with every other unstamped process and
+// not with a stamped one.
 func (i *Importer) ServesBuild(commit string) *Importer {
 	i.build = commit
 	return i
@@ -132,41 +131,7 @@ type EnabledSource struct {
 	Repo    string
 }
 
-type scheduledSource struct {
-	EnabledSource
-	due bool
-}
-
 const currentFailure = `failed_tree_at = last_sync_at`
-
-func (i *Importer) scheduledSources(ctx context.Context) ([]scheduledSource, error) {
-	rows, err := i.store.Pool.Query(ctx, `
-		select project_key, repo, not coalesce(
-		    ((succeeded_at = last_sync_at and last_sync_at > now() - make_interval(secs => $1))
-		     or (`+currentFailure+` and succeeded_at is not null))
-		    and exists (select 1 from duty_holds where name = $2 and expires_at > now()),
-		    false) as due
-		from architecture_sources
-		where enabled
-		order by project_key, id
-	`, syncCover.Seconds(), i.PushIntakeHold)
-	if err != nil {
-		return nil, fmt.Errorf("list the enabled architecture sources: %w", err)
-	}
-	defer rows.Close()
-	var sources []scheduledSource
-	for rows.Next() {
-		var source scheduledSource
-		if err := rows.Scan(&source.Project, &source.Repo, &source.due); err != nil {
-			return nil, fmt.Errorf("scan enabled architecture source: %w", err)
-		}
-		sources = append(sources, source)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate enabled architecture sources: %w", err)
-	}
-	return sources, nil
-}
 
 type SyncResult struct {
 	Source model.ArchitectureSource
@@ -710,15 +675,18 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 
 	var failedTree, failedKind, failedBuild *string
 	var refused *contentFailure
-	if errors.As(failure, &refused) {
+	switch {
+	case errors.As(failure, &refused):
 		failedTree, failedKind, failedBuild = &refused.tree, &refused.kind, &i.build
+	case isAuthorityFailure(failure):
+		failedKind, failedBuild = new(failedAuthority), &i.build
 	}
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
 		set last_sync_at = now(), last_error = $3,
 		    failed_tree_sha = $4, failed_tree_kind = $5, failed_tree_build = $6,
 		    failed_tree_at = case when $5::text is null then null else now() end,
-		    succeeded_at = case when $5::text is null then succeeded_at else coalesce(succeeded_at, '-infinity') end
+		    succeeded_at = coalesce(succeeded_at, '-infinity')
 		where project_key = $1 and id = $2
 		returning `+SourceColumns, source.Project, source.ID, message, failedTree, failedKind, failedBuild))
 	if err != nil {

@@ -68,7 +68,7 @@ func pushWarning(t *testing.T, logged *logtest.Buffer, msg string, want map[stri
 			t.Fatalf("the WARN line %q holds %s=%v; want %v. It is %v", msg, field, got, value, found[0])
 		}
 	}
-	for _, field := range []string{"project", "repo", "branch", "pushes"} {
+	for _, field := range []string{"project", "repo", "branch", "event", "events"} {
 		if _, wanted := want[field]; !wanted {
 			if got, held := found[0][field]; held {
 				t.Fatalf("the WARN line %q holds %s=%v; want no such field. It is %v", msg, field, got, found[0])
@@ -163,7 +163,7 @@ func TestAPushAfterCloseStartsNothing(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := importer.Pushed(cancelled, archRepo, "main"); err != nil {
-		t.Fatalf("Pushed after Close answered %v; want nil, with the source marked for the next pass", err)
+		t.Fatalf("Pushed after Close answered %v; want nil, with the source marked for the next start pass", err)
 	}
 	waitForPushWorkers(t, importer)
 	if left := pendingPushes(importer); left != 0 {
@@ -180,7 +180,6 @@ func TestAPushAfterCloseLeavesItsSourceDueAtTheNextPass(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
 	syncAll(ctx, importer)
 	importer.Close()
 	if err := importer.Pushed(ctx, archRepo, "main"); err != nil {
@@ -189,7 +188,6 @@ func TestAPushAfterCloseLeavesItsSourceDueAtTheNextPass(t *testing.T) {
 
 	next := NewImporter(database, importer.github, events.NewBroker())
 	t.Cleanup(next.Close)
-	next.PushIntakeHold = delivery.PushIntakeHold()
 	installations, heads := fake.lookups()
 	syncAll(ctx, next)
 	if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != 1 || moreHeads-heads != 1 {
@@ -203,7 +201,6 @@ func TestAPushWhoseWorkerCloseRefusedLeavesItsSourceDue(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
 	next, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
 	syncAll(ctx, next)
 	closing := storetest.NewCommitBetweenReads("architecture_sources")
 	importer := NewImporter(storetest.TracedStore(t, database, closing), next.github, events.NewBroker())
@@ -236,7 +233,6 @@ func TestAPushWhoseWorkerCloseRefusedLeavesItsSourceDue(t *testing.T) {
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through capturePushLogs).
 func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 	fake, importer, database, before := movedSource(t)
-	holdPushIntake(t, database, false)
 	logged := capturePushLogs(t)
 
 	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
@@ -254,15 +250,15 @@ func TestAPushWorkerStoppedByCloseSaysWhichPushesNoImportCovered(t *testing.T) {
 	if recorded := recordedImport(t, database); recorded != commitOne {
 		t.Fatalf("after Close cut the push's import short the source records %s; want %s, the import before the push", recorded, commitOne)
 	}
-	pushWarning(t, logged, pushesUncoveredMessage,
-		map[string]any{"project": "CORE", "repo": archRepo, "branch": "main", "pushes": float64(1)})
-	if sources, err := importer.scheduledSources(context.Background()); err != nil || len(sources) != 1 || !sources[0].due {
-		t.Fatalf("after Close the schedule is %v (err %v); want the pushed source due, which its last sync does not cover", sources, err)
+	pushWarning(t, logged, eventsUncoveredMessage,
+		map[string]any{"project": "CORE", "repo": archRepo, "branch": "main", "event": "push", "events": float64(1)})
+	if sources, err := importer.unreadSources(context.Background()); err != nil || len(sources) != 1 {
+		t.Fatalf("after Close a start pass would read %v (err %v); want the pushed source, which its last sync does not cover", sources, err)
 	}
-	if imported := logged.Lines(importedAfterPushMessage); imported != "" {
+	if imported := logged.Lines(importedAfterEventMessage); imported != "" {
 		t.Fatalf("the log names an import after the push; want none, since Close cut it short:\n%s", imported)
 	}
-	if failed := logged.Lines(importAfterPushFailedMessage); failed != "" {
+	if failed := logged.Lines(importAfterEventFailedMessage); failed != "" {
 		t.Fatalf("the log names a failed import after the push; want none, since the error is the stop's own:\n%s", failed)
 	}
 }
@@ -287,9 +283,9 @@ func TestAPushWhoseImportFailsWhileTheProcessRunsSaysSo(t *testing.T) {
 	if recorded := recordedImport(t, database); !strings.HasPrefix(recorded, "never imported failed: ") {
 		t.Fatalf("after the push's import failed the source records %s; want no commit and the failure", recorded)
 	}
-	pushWarning(t, logged, importAfterPushFailedMessage,
-		map[string]any{"project": "CORE", "repo": archRepo, "branch": "main", "pushes": float64(1)})
-	if uncovered := logged.Lines(pushesUncoveredMessage); uncovered != "" {
+	pushWarning(t, logged, importAfterEventFailedMessage,
+		map[string]any{"project": "CORE", "repo": archRepo, "branch": "main", "event": "push", "events": float64(1)})
+	if uncovered := logged.Lines(eventsUncoveredMessage); uncovered != "" {
 		t.Fatalf("the log names pushes no import covered; want none, since the process did not stop:\n%s", uncovered)
 	}
 }
@@ -299,7 +295,6 @@ func TestAPushWhoseImportFailsOnTheDatabaseLeavesItsSourceDue(t *testing.T) {
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, database := newImporterFixture(t, fake)
-	holdPushIntake(t, database, false)
 	syncAll(ctx, importer)
 	if _, err := database.Pool.Exec(ctx, `
 		create function refuse_import_failures() returns trigger language plpgsql as $$
@@ -371,11 +366,11 @@ func TestARefusedBeginSaysThePushIsDropped(t *testing.T) {
 	logged := capturePushLogs(t)
 	importer.Close()
 
-	importer.recordPush(EnabledSource{Project: "CORE", Repo: archRepo}, "main")
+	importer.recordEvent(EnabledSource{Project: "CORE", Repo: archRepo}, "main", eventPush)
 	if left := pendingPushes(importer); left != 0 {
 		t.Fatalf("%d sources hold pushes after a push Close refused; want none", left)
 	}
-	pushWarning(t, logged, pushRefusedMessage, map[string]any{"project": "CORE", "repo": archRepo, "branch": "main"})
+	pushWarning(t, logged, eventRefusedMessage, map[string]any{"project": "CORE", "repo": archRepo, "branch": "main", "event": "push"})
 }
 
 func TestAPushDuringAWorkersLastLookIsNotLost(t *testing.T) {
@@ -614,7 +609,7 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 		}
 	})
 
-	t.Run("pushes while the five-minute import runs start one more import", func(t *testing.T) {
+	t.Run("pushes while a person's sync runs start one more import", func(t *testing.T) {
 		fake, importer, database, before := movedSource(t)
 		pushes := startPushBus(t, importer, database)
 
@@ -625,15 +620,15 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 		}
 		pushes.awaitHandedOver(t)
 		if _, heads := fake.lookups(); heads-before != 1 {
-			t.Fatalf("while the five-minute import is held, three pushes cost %d head lookups; want 1: the held import's", heads-before)
+			t.Fatalf("while the person's sync is held, three pushes cost %d head lookups; want 1: the held import's", heads-before)
 		}
 		fake.blobs.releaseHeld(t)
-		if answer := waitForSync(t, timed, "the five-minute import"); answer.err != nil {
-			t.Fatalf("the five-minute import answered %v; want nil", answer.err)
+		if answer := waitForSync(t, timed, "the person's sync"); answer.err != nil {
+			t.Fatalf("the person's sync answered %v; want nil", answer.err)
 		}
 		waitForPushWorkers(t, importer)
 		if _, heads := fake.lookups(); heads-before != 2 {
-			t.Fatalf("three pushes after the five-minute import looked the head up cost %d head lookups with it; want 2: that import, and one more for the three it did not cover", heads-before)
+			t.Fatalf("three pushes after the person's sync looked the head up cost %d head lookups with it; want 2: that import, and one more for the three it did not cover", heads-before)
 		}
 		if recorded := recordedImport(t, database); recorded != commitTwo {
 			t.Fatalf("after the imports the source records %s; want %s, the branch's head", recorded, commitTwo)
@@ -641,24 +636,127 @@ func TestAPushToAComponentSourceStartsItsImport(t *testing.T) {
 	})
 }
 
-func TestAPassSkipsASyncedSourceOnlyWhileTheDeliveryIntakeHoldsItsDurable(t *testing.T) {
+// A source whose last read GitHub refused the App for its access is read by no start pass, and
+// once by a grant on its installation or on an installation of its repository's owner; a grant
+// elsewhere reads it not at all.
+func TestAGrantReadsOnceASourceWhoseReadTheAppWasRefused(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		installation int64
+		account      string
+		read         bool
+	}{
+		{"a grant on the source's installation", 11, "", true},
+		{"a grant on another installation of the repository's owner", 12, "Legion", true},
+		{"a grant on another installation of another account", 12, "acme", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fake := &fakeSource{t: t, files: validFiles(), installationStatus: http.StatusNotFound}
+			importer, database := newImporterFixture(t, fake)
+			if answer := syncCore(ctx, importer); answer.err == nil {
+				t.Fatalf("the sync of a repository the App is not installed on answered %+v; want its failure", answer)
+			}
+			fake.installationStatus = 0
+			requireNoPassReads(t, fake, importer, database, "a read the App was refused")
+
+			before := countsOf(fake)
+			if err := importer.Granted(ctx, row.installation, row.account); err != nil {
+				t.Fatalf("Granted answered %v; want nil", err)
+			}
+			waitForPushWorkers(t, importer)
+			want := 0
+			if row.read {
+				want = 1
+			}
+			if made := countsOf(fake).since(before); made.heads != want {
+				t.Fatalf("the grant made %+v GitHub calls; want %d head lookups", made, want)
+			}
+			if recorded := recordedImport(t, database); row.read != strings.HasPrefix(recorded, commitOne) {
+				t.Fatalf("after the grant the source records %s; want an import of %s: %t", recorded, commitOne, row.read)
+			}
+		})
+	}
+}
+
+// A grant reads no source whose last read refused its notes: only a push can change the notes.
+func TestAGrantReadsNoSourceWhoseNotesFailed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: unparsableFiles()}
+	importer, _ := newImporterFixture(t, fake)
+	if answer := syncCore(ctx, importer); answer.err == nil {
+		t.Fatalf("the sync of notes that do not parse answered %+v; want its failure", answer)
+	}
+	before := countsOf(fake)
+	if err := importer.Granted(ctx, 11, "legion"); err != nil {
+		t.Fatalf("Granted answered %v; want nil", err)
+	}
+	waitForPushWorkers(t, importer)
+	if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
+		t.Fatalf("the grant made %+v GitHub calls; want none", made)
+	}
+}
+
+// A save of a source in Settings reads it once, at its new head, and no start pass reads it after.
+func TestASaveReadsTheSourceOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles()}
 	importer, database := newImporterFixture(t, fake)
-	passReads := func(when string, want int) {
-		t.Helper()
-		installations, heads := fake.lookups()
-		syncAll(ctx, importer)
-		if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != want || moreHeads-heads != want {
-			t.Fatalf("%s, the pass looked up %d installations and %d heads; want %d of each",
-				when, moreInstallations-installations, moreHeads-heads, want)
-		}
+	if answer := syncCore(ctx, importer); answer.err != nil {
+		t.Fatalf("import the source: %+v", answer)
 	}
-	syncAll(ctx, importer)
-	passReads("before the delivery intake took its hold", 1)
-	pushes := startPushBus(t, importer, database)
-	passReads("while the delivery intake holds its durable", 0)
-	pushes.stop()
-	passReads("once the delivery intake has stopped", 1)
+	fake.commit = commitTwo
+	reSaveSource(t, importer)
+	before := countsOf(fake)
+	importer.Saved("CORE", archRepo, "main")
+	waitForPushWorkers(t, importer)
+	if made := countsOf(fake).since(before); made.heads != 1 {
+		t.Fatalf("the save made %+v GitHub calls; want 1 head lookup", made)
+	}
+	if recorded := recordedImport(t, database); !strings.HasPrefix(recorded, commitTwo) {
+		t.Fatalf("after the save the source records %s; want an import of %s", recorded, commitTwo)
+	}
+	requireNoPassReads(t, fake, importer, database, "the save's import")
+}
+
+// A push's import that GitHub fails with a 5xx tries again, 4 times at most, before it records the
+// failure; a 4xx is recorded at once.
+func TestAPushImportThatGitHubFailsWithA5xxTriesAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		status   int
+		failures int
+		heads    int
+		imported bool
+	}{
+		{"a 502 that GitHub stops answering after 2 tries", http.StatusBadGateway, 2, 3, true},
+		{"a 502 on every try, which the import records after 4 more tries", http.StatusBadGateway, -1, 5, false},
+		{"a 422, which the import records at once", http.StatusUnprocessableEntity, -1, 1, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := &fakeSource{t: t, files: validFiles(), treeStatus: row.status}
+			importer, database := newImporterFixture(t, fake)
+			importer.retryWait = time.Millisecond
+			tries := 0
+			importer.afterPushSync = func() {
+				tries++
+				if tries == row.failures {
+					fake.treeStatus = 0
+				}
+			}
+			pushImport(t, importer)
+			if _, heads := fake.lookups(); heads != row.heads {
+				t.Fatalf("the push's import looked the head up %d times; want %d", heads, row.heads)
+			}
+			if recorded := recordedImport(t, database); row.imported != strings.HasPrefix(recorded, commitOne) {
+				t.Fatalf("after the push the source records %s; want an import of %s: %t", recorded, commitOne, row.imported)
+			}
+		})
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,20 +16,35 @@ import (
 )
 
 const (
-	pushAfterCloseMessage        = "dispatch architecture: a push reached the importer after it began to close; this process imports nothing for it, and a source on that repository and branch, if any, is imported again at its next five-minute pass"
-	pushRefusedMessage           = "dispatch architecture: a push reached the importer after it began to close; this process does not import the source for it, and the source is imported again at its next five-minute pass"
-	importedAfterPushMessage     = "dispatch architecture: imported after a push"
-	importAfterPushFailedMessage = "dispatch architecture: import after a push failed"
-	pushesUncoveredMessage       = "dispatch architecture: the process stopped before an import covered these pushes; the next process's five-minute import repairs them"
+	pushAfterCloseMessage         = "dispatch architecture: a push reached the importer after it began to close; this process imports nothing for it, and the next process's start pass imports each source the push marked"
+	eventRefusedMessage           = "dispatch architecture: an event reached the importer after it began to close; this process does not import the source for it"
+	importedAfterEventMessage     = "dispatch architecture: imported after an event"
+	importAfterEventFailedMessage = "dispatch architecture: import after an event failed"
+	importRetryMessage            = "dispatch architecture: import after an event failed on GitHub; trying it again"
+	eventsUncoveredMessage        = "dispatch architecture: the process stopped before an import covered these events; the next process's start pass imports a source whose push mark no import cleared"
+)
+
+const (
+	eventPush  = "push"
+	eventGrant = "grant"
+	eventSave  = "save"
 )
 
 const markDueTimeout = 5 * time.Second
 
+const (
+	pushRetries   = 4
+	pushRetryWait = 30 * time.Second
+)
+
 type pushedSource struct {
 	branch string
+	event  string
 	at     []time.Time
 }
 
+// Pushed marks each enabled source on repo at branch, so a start pass reads it until an import
+// covers the push, and imports each. It answers only once the marks are written.
 func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
 	if !i.HasApp() {
 		return nil
@@ -42,9 +58,49 @@ func (i *Importer) Pushed(ctx context.Context, repo, branch string) error {
 		return nil
 	}
 	for _, source := range sources {
-		i.recordPush(source, branch)
+		i.recordEvent(source, branch, eventPush)
 	}
 	return nil
+}
+
+// Granted imports each enabled source whose last read GitHub refused the App for its access (no
+// installation, a suspended one, or a repository the installation does not grant), where the
+// source's installation is installationID or its repository's owner is account. GitHub sends such
+// a grant when an installation is created or unsuspended or repositories are added to it.
+func (i *Importer) Granted(ctx context.Context, installationID int64, account string) error {
+	if !i.HasApp() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markDueTimeout)
+	defer cancel()
+	rows, err := i.store.Pool.Query(ctx, `
+		select project_key, repo, branch from architecture_sources
+		where enabled and failed_tree_kind = $1 and `+currentFailure+`
+		  and (installation_id = $2 or ($3::text <> '' and lower(split_part(repo, '/', 1)) = lower($3::text)))
+		order by project_key, id
+	`, failedAuthority, installationID, account)
+	var granted []struct{ Project, Repo, Branch string }
+	if err == nil {
+		granted, err = pgx.CollectRows(rows, pgx.RowToStructByPos[struct{ Project, Repo, Branch string }])
+	}
+	if err != nil {
+		return fmt.Errorf("list the architecture sources installation %d or account %s grants: %w",
+			installationID, githubapp.ShownBody(account), err)
+	}
+	for _, source := range granted {
+		i.recordEvent(EnabledSource{Project: source.Project, Repo: source.Repo}, source.Branch, eventGrant)
+	}
+	return nil
+}
+
+// Saved imports a source a person saved in Settings. The save leaves the source with no
+// successful read and no recorded failure, so the next process's start pass reads it if this
+// process stops first.
+func (i *Importer) Saved(project, repo, branch string) {
+	if !i.HasApp() {
+		return
+	}
+	i.recordEvent(EnabledSource{Project: project, Repo: repo}, branch, eventSave)
 }
 
 func (i *Importer) markDue(ctx context.Context, repo, branch string) ([]EnabledSource, error) {
@@ -66,37 +122,54 @@ func (i *Importer) markDue(ctx context.Context, repo, branch string) ([]EnabledS
 	return sources, nil
 }
 
-func (i *Importer) recordPush(source EnabledSource, branch string) {
+func (i *Importer) recordEvent(source EnabledSource, branch, event string) {
 	key := syncKey(source.Project, source.Repo)
 	i.pushMu.Lock()
 	defer i.pushMu.Unlock()
 	pending, running := i.pushes[key]
 	if !running {
 		if !i.running.Begin(1) {
-			pushLogger(source, branch).Warn(pushRefusedMessage)
+			eventLogger(source, branch, event).Warn(eventRefusedMessage)
 			return
 		}
 		pending = &pushedSource{}
 		i.pushes[key] = pending
-		go i.importPushes(source)
+		go i.importEvents(source)
 	}
-	pending.branch = branch
+	pending.branch, pending.event = branch, event
 	pending.at = append(pending.at, time.Now())
 }
 
-func (i *Importer) importPushes(source EnabledSource) {
+func (i *Importer) importEvents(source EnabledSource) {
 	defer i.running.Done()
 	key := syncKey(source.Project, source.Repo)
 	owner := githubrate.WithCaller(i.owner, string(githubreads.ArchitectureImport))
+	tries := 0
 	for {
 		i.pushMu.Lock()
 		pending := i.pushes[key]
-		newest, branch := pending.at[len(pending.at)-1], pending.branch
+		newest, branch, event := pending.at[len(pending.at)-1], pending.branch, pending.event
 		i.pushMu.Unlock()
-		synced, servedAt, err := i.syncAfter(owner, source.Project, source.Repo, newest)
+		after := newest
+		if tries > 0 {
+			after = time.Now()
+		}
+		synced, servedAt, err := i.syncAfter(owner, source.Project, source.Repo, after)
 		if i.afterPushSync != nil {
 			i.afterPushSync()
 		}
+		if tries < pushRetries && transientGitHubFailure(err) && i.owner.Err() == nil {
+			tries++
+			eventLogger(source, branch, event).Info(importRetryMessage, "try", tries, "wait", i.retryWait, "error", err)
+			wait := time.NewTimer(i.retryWait)
+			select {
+			case <-wait.C:
+			case <-i.owner.Done():
+				wait.Stop()
+			}
+			continue
+		}
+		tries = 0
 		var refused *contentFailure
 		read := err == nil || errors.Is(err, ErrNoSource) || errors.As(err, &refused)
 		covered, uncovered, stopping, again := i.coverPushes(key, servedAt, read)
@@ -106,13 +179,13 @@ func (i *Importer) importPushes(source EnabledSource) {
 			if synced.LastCommit != nil {
 				commit = *synced.LastCommit
 			}
-			pushLogger(source, branch).Info(importedAfterPushMessage, "commit", commit, "pushes", covered)
+			eventLogger(source, branch, event).Info(importedAfterEventMessage, "commit", commit, "events", covered)
 		case errors.Is(err, ErrNoSource), stopping:
 		default:
-			pushLogger(source, branch).Warn(importAfterPushFailedMessage, "pushes", covered, "error", err)
+			eventLogger(source, branch, event).Warn(importAfterEventFailedMessage, "events", covered, "error", err)
 		}
 		if uncovered > 0 {
-			pushLogger(source, branch).Warn(pushesUncoveredMessage, "pushes", uncovered)
+			eventLogger(source, branch, event).Warn(eventsUncoveredMessage, "events", uncovered)
 		}
 		if !again {
 			return
@@ -120,9 +193,21 @@ func (i *Importer) importPushes(source EnabledSource) {
 	}
 }
 
-func pushLogger(source EnabledSource, branch string) *slog.Logger {
+func transientGitHubFailure(err error) bool {
+	var status *githubapp.StatusError
+	var limited *githubapp.RateLimitError
+	var unread *githubapp.ResponseReadError
+	var network net.Error
+	if errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	return (errors.As(err, &status) && status.Status >= 500) || errors.As(err, &limited) ||
+		errors.As(err, &unread) || errors.As(err, &network)
+}
+
+func eventLogger(source EnabledSource, branch, event string) *slog.Logger {
 	return slog.With("project", source.Project,
-		"repo", githubapp.ShownBody(source.Repo), "branch", githubapp.ShownBody(branch))
+		"repo", githubapp.ShownBody(source.Repo), "branch", githubapp.ShownBody(branch), "event", event)
 }
 
 func (i *Importer) coverPushes(key string, servedAt time.Time, whole bool) (covered, uncovered int, stopping, again bool) {

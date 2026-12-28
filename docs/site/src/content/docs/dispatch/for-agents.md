@@ -176,7 +176,7 @@ A refused read remains in the list as a row with its error.
 `dispatch config set legion-daemon https://daemon.internal.example --project CORE` sets a daemon address, and `dispatch config unset legion-daemon --project CORE` removes it.
 For architecture and spec sources, use `architecture-sources/<owner>/<repo>` or `spec-sources/<owner>/<repo>` as the setting and the branch as the value.
 `dispatch spec-source --action list --project <KEY>` lists the spec sources.
-Adding an architecture source does not import it immediately; the server's schedule or `dispatch architecture-sync` imports it.
+Adding an architecture source starts its import; until that import ends, `dispatch architecture-sync` imports it and waits for the result.
 Every `dispatch config set` and `unset` needs the `settings` scope, which the shared token and a pod's token do not hold.
 Where the project's daemon runs under `dispatch_token_broker` with `controller_p0` on (Dispatch binds a controller for P0 and settings only from that daemon's publication), the project's registered Legion controller, on a broker credential that proves its session, sets and unsets its own project's four project settings, `default-assignee`, `proven-sessions`, `architecture-sources` and `spec-sources`, without it.
 It writes no other setting without it, and no setting of the whole deployment.
