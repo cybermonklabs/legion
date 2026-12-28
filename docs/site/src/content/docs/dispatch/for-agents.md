@@ -632,6 +632,8 @@ seconds while none of its body is going out, Dispatch answers 5xx (but `503 CHEC
 below), 408 or 429, or Dispatch is still
 running an earlier attempt
 (`409 KEY_IN_FLIGHT`): at most five attempts, the last starting within 30 seconds of the first.
+After `429 EDIT_QUEUE_FULL`, a refusal that stores nothing, the command does not stop at the fifth attempt.
+It keeps waiting 8 seconds between attempts, or the answer's `Retry-After` if that is longer, and the last attempt starts within 48 seconds of the command's start.
 Once an attempt got no answer for 20 seconds or was told `409 KEY_IN_FLIGHT`, Dispatch may still
 be running the write, and it finishes it whatever the command does, so the command keeps asking
 under the same key to collect the answer: every 3 seconds or less (longer only when Dispatch's
@@ -649,6 +651,7 @@ and the same request under that key collects the outcome once Dispatch's run end
 An upload of a megabyte or more, whose every ask sends the whole file again, keeps the five
 attempts, and so does a call that writes nothing whose request is a megabyte or more, such as the
 check an upload runs first of a text near a megabyte given inline, in `--content-file` or on stdin.
+After `429 EDIT_QUEUE_FULL` each of these is also sent past the fifth attempt, whole each time, until the same 48 seconds.
 A call that writes nothing with a request under a megabyte (`dispatch related`,
 `dispatch result --dry-run`, and the check an upload runs first of text given inline, in
 `--content-file` or on stdin) keeps only the in-flight asking once an attempt may still be

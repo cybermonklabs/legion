@@ -34,7 +34,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -2787,10 +2786,6 @@ func documentRoleOf(artifact model.Artifact) string {
 func isSpecDocument(artifact model.Artifact) bool {
 	return artifact.Primary && artifact.IssueKey != nil
 }
-
-var verificationRolePredicate = inboxsql.DocumentRolePredicate("", model.ArtifactRoleVerification)
-
-var aliasedPlanRole = inboxsql.DocumentRolePredicate("a", model.ArtifactRolePlan)
 
 func decisionsAreNodes(target artifactTarget, name string) error {
 	if target.IssueKey == nil || model.ArtifactSlug(name) != refs.RetiredDecisionsSlug {

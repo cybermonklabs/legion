@@ -180,6 +180,14 @@ func keepKeyedFailure(ctx context.Context) {
 	}
 }
 
+type dropKeyedAnswerKey struct{}
+
+func dropKeyedAnswer(ctx context.Context) {
+	if drop, ok := ctx.Value(dropKeyedAnswerKey{}).(*atomic.Bool); ok {
+		drop.Store(true)
+	}
+}
+
 type resolvedCallerKey struct{}
 
 type resolvedCaller struct {
@@ -282,6 +290,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			s.refuseKeyed(w, r, route, bodyLimitRefusal(mounted.BodyLimit), nil)
 			return
 		}
+		if err := checkCommentAfterBody(r); err != nil {
+			s.refuseKeyed(w, r, route, err, nil)
+			return
+		}
 		if err := prepared.restoreBody(r); err != nil {
 			key.echo(w)
 			s.refuseKeyed(w, r, route, err, nil)
@@ -309,9 +321,10 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 				s.releaseRequestKey(detached, claim)
 			}
 		}()
-		var keepsFailure atomic.Bool
+		var keepsFailure, dropsAnswer atomic.Bool
 		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
+		runs = context.WithValue(runs, dropKeyedAnswerKey{}, &dropsAnswer)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
 		if prepared.inspectErr != nil {
 			s.writeHandlerError(answer, r.WithContext(runs), prepared.inspectErr)
@@ -321,7 +334,11 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		stopRenewing()
 		running.Store(false)
 		s.enrichInvocationRefusal(r, answer, claim.generation)
-		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load())
+		s.settleRequestKey(detached, r, claim, answer, keepsAnswer && !dropsAnswer.Load(), keepsFailure.Load())
+		if dropsAnswer.Load() {
+			w.Header().Del(contracts.IdempotencyKeyHeader)
+			answer.Header().Del(contracts.IdempotencyKeyHeader)
+		}
 		settled = true
 		answer.deliver()
 	}
@@ -1085,7 +1102,7 @@ func (s *server) answerHeldKey(
 			}
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		route.replay(w, r, held, stored)
+		route.replay(recoveryReplayAnswer{ResponseWriter: w, version: requestAPIVersion(r)}, r, held, stored)
 	case keyAnswered:
 		s.replayAnswer(w, r, route, held)
 	case keyInFlight:
@@ -1097,6 +1114,23 @@ func (s *server) answerHeldKey(
 	}
 	return true
 }
+
+type recoveryReplayAnswer struct {
+	http.ResponseWriter
+	version apiVersion
+}
+
+func (a recoveryReplayAnswer) writeJSON(status int, body any) {
+	if refusal, ok := body.(errorBody); ok {
+		if name, _, _ := codePair(a.version, apicode.RecoveryUnreadable); refusal.Code == name {
+			a.Header().Del(contracts.IdempotencyReplayedHeader)
+		}
+	}
+	WriteJSON(a.ResponseWriter, status, body)
+}
+
+// Unwrap is the writer it wraps, for http.ResponseController and the access log's recorder.
+func (a recoveryReplayAnswer) Unwrap() http.ResponseWriter { return a.ResponseWriter }
 
 func (s *server) answerDrainedRepeat(w http.ResponseWriter, r *http.Request, mounted apiRoute, prepared *preparedKeyedRequest, route keyedRoute) {
 	if expectsContinue(r) {
@@ -1132,6 +1166,10 @@ func (s *server) answerFromKeyAlone(
 		return
 	case prepared.size > mounted.BodyLimit.Bytes:
 		s.refuseKeyed(w, r, route, bodyLimitRefusal(mounted.BodyLimit), nil)
+		return
+	}
+	if err := checkCommentAfterBody(r); err != nil {
+		s.refuseKeyed(w, r, route, err, nil)
 		return
 	}
 	key.echo(w)
