@@ -39,6 +39,7 @@ type Policy struct {
 	DeploysScope            bool
 	Judge                   *JudgeAdmission
 	PublisherReads          bool
+	SeenTarget              SeenTarget
 	CallerIntrospection     bool
 	CreatesCredential       bool
 	CreatesCredentialStates []string
@@ -78,6 +79,27 @@ type Freshness int
 // Deadline is how long a route's request may run. Its zero value is every route's today.
 type Deadline int
 
+// SeenTarget is what a route's path names that withinSeenTarget holds to what its caller sees, so
+// that one its caller does not see answers as one that does not exist. Its zero value is a route
+// the layer does not hold, but where the route's IDs name an ask (seenTarget).
+type SeenTarget int
+
+const (
+	// SeenNothing is a route withinSeenTarget does not hold.
+	SeenNothing SeenTarget = iota
+	// SeenCommentIssue is the issue a comment's create names by its {key}.
+	SeenCommentIssue
+	// SeenAsk is the ask its {id} names; a missing one gets the route's IDs answer. A route whose
+	// IDs name an ask holds it without stating it.
+	SeenAsk
+	// SeenThread is the thread its {id} names by its root, an ask's id where it names an ask; a
+	// missing one gets 204, since the route writes nothing for a thread its caller holds no row of.
+	SeenThread
+	// SeenMarkedAsk is the ask, or its thread, that a mark names by its {kind} and {id}; a missing
+	// one gets the 404 of its kind.
+	SeenMarkedAsk
+)
+
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
 // project-free credential calls only the GET routes that state one, and the limited-token gate
 // answers it 401 on every other route.
@@ -102,7 +124,7 @@ var operationOnlyFields = []string{
 	"Caller", "Sight", "AdminsReach", "AccessAccountsReach", "PrivacyStoresReach", "Read", "Scope", "CallerIntrospection", "ResultsScope",
 	"DeploysScope", "Judge", "PublisherReads",
 	"ApproveOnly", "ApproveState", "ApproveApprovalAsks", "NoRequestKey",
-	"Delegation", "DelegationState", "DelegationRead",
+	"Delegation", "DelegationState", "DelegationRead", "SeenTarget",
 }
 
 func defaultRefusals(module string, defaults Policy) []string {
@@ -137,14 +159,19 @@ func (row routeRow) policy() Policy {
 		RefusesCut: row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
 		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
 		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
+		SeenTarget:     row.SeenTarget,
 		OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 	}
 }
 
 func (declaration routeDecl) policy() Policy {
+	projectOf := declaration.ProjectOf
+	if projectOf == projectPathNone {
+		projectOf = projectPathOf(declaration.Pattern)
+	}
 	policy := Policy{
 		Caller: declaration.Caller, Sight: declaration.Sight, Read: declaration.Read,
-		Scope: declaration.WriteClass, ProjectOf: projectPathOf(declaration.Pattern),
+		Scope: declaration.WriteClass, ProjectOf: projectOf,
 		DocumentOwner: documentOwnerOf(declaration.Pattern), IDs: declaration.ID,
 		ApproveOnly: declaration.ApproveOnly, ApproveState: declaration.ApproveState,
 		ApproveApprovalAsks: declaration.ApproveApprovalAsks, ResultsScope: declaration.ResultsScope,
@@ -156,6 +183,7 @@ func (declaration routeDecl) policy() Policy {
 		AnswersLatency: declaration.AnswersLatency, RefusesClosedOwner: declaration.RefusesClosedOwner,
 		AbsentFields: declaration.AbsentFields, DelegationRead: declaration.DelegationRead,
 		Judge: declaration.Judge, DeploysScope: declaration.DeploysScope,
+		SeenTarget: declaration.SeenTarget,
 	}
 	if strings.Contains(declaration.Pattern, "{session_id}") {
 		policy.SessionPath = "session_id"
@@ -187,6 +215,7 @@ func routeFromPolicy(method, pattern string, p Policy, query any, body requestBo
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm, AnswersLatency: p.AnswersLatency,
 		RefusesCut: p.RefusesCut, AbsentFields: p.AbsentFields, DelegationRead: p.DelegationRead,
 		Judge: p.Judge, PublisherReads: p.PublisherReads, DeploysScope: p.DeploysScope,
+		SeenTarget:     p.SeenTarget,
 		OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
 	}
 	if out != nil {

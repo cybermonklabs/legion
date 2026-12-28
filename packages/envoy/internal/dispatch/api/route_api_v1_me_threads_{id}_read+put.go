@@ -5,8 +5,8 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodPut,
-	Pattern:     "/api/v1/me/threads/{id}/read",
+	Method:  http.MethodPut,
+	Pattern: "/api/v1/me/threads/{id}/read", SeenTarget: SeenThread,
 	Caller:      callerRule{Kind: callerPerson},
 	Sight:       sightUntilPrivate,
 	Description: "Move the caller's read mark on one thread forward to {read_through} (RFC3339; stored as no later than now; more than a minute ahead of the server is 400 INVALID_STATE). It only moves forward; a thread the caller never wrote in writes nothing; 204 either way. A non-uuid id is 400 THREAD_ID_INPUT.",
