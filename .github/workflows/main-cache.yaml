@@ -584,9 +584,11 @@ jobs:
           for phase in "${phases[@]}"; do
             status=0
             if [[ $phase == test-build ]]; then
-              # This build has no event file, because bazel test builds a failed part again and reports it.
               ci_bazel_phase=test-build bazel build "${bazel_flags[@]}" "$patterns" --build_tests_only --test_tag_filters=-manual \
-                --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env || status=$?
+                --test_size_filters=small --config=test-env "${sandbox_line#test }" --config=ci-test-env \
+                --build_event_json_file="$BEP_DIR/test-build.json" || status=$?
+              # bazel test repeats this build's events, except a failure that does not come back.
+              if [[ $status == 0 ]]; then rm -f -- "$BEP_DIR/test-build.json"; fi
               # An older ci-build-and-test.sh records this build as `build`. Its status must not stand for the last build's.
               rm -f -- "$RUNNER_TEMP/ci-build-and-test/build.exit"
             elif [[ $phase == build ]]; then
@@ -623,6 +625,11 @@ jobs:
         working-directory: .
         run: |
           rm -f -- "$RUNNER_TEMP/ci-report-disk-reserve"
+          # Bazel can outlive the step above, and the clean-up below can make it report false failures.
+          # So the record of a stopped command counts only the events that are in its file now.
+          for events in test-build bep build; do
+            stat -c %s "$RUNNER_TEMP/bazel-bep/$events.json" 2> /dev/null > "$RUNNER_TEMP/ci-build-and-test/$events.size" || true
+          done
           df -B1 /
 
       - name: Stop isolated test Docker
