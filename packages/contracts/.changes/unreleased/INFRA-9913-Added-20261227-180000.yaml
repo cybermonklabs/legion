@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `@legion/contracts/envoy-native` has the one reader and writer of a token's authority:
+  `encodeTokenAnswer`, `decodeTokenAnswer` for the object alone, `decodeSignInAuthority` for the object
+  inside the answer to a sign-in, whose JSON may escape a name such as `a&b@example.com`, and
+  `tokenAnswerContextId`, the context id that it gives a session. `owner` is absent where the session
+  has none; `binding_generation` and `on_behalf_of` are always there. `on_behalf_of` says who stands
+  behind the token, such as `person:<person>`: it is personal data, and no error of these functions
+  quotes it.
+time: 2026-12-27T18:00:00Z
+custom:
+  Issue: INFRA-9913
