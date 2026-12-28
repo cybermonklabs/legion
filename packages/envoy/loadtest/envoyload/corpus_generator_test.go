@@ -344,16 +344,16 @@ func TestTheReplayReadsTheGeneratorsCorpus(t *testing.T) {
 		}
 	}
 
-	received := map[string]bool{}
+	published := map[string]bool{}
 	for _, item := range sink.envelopes() {
-		received[item.SourceEventID] = true
+		published[item.SourceEventID] = true
 	}
 	for _, kind := range []deliveryKind{{"github", "push"}, {"slack", "message"}, {"slack", "mention"}} {
 		if len(plain[kind]) == 0 {
 			t.Errorf("the corpus holds no %s %s without an action", kind.route, kind.event)
 		}
 		for _, id := range plain[kind] {
-			if !received[id] {
+			if !published[id] {
 				t.Errorf("the publisher received no envelope of the %s %s %s, which the real handler answered 2xx", kind.route, kind.event, id)
 			}
 		}
