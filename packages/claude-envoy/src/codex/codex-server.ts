@@ -38,7 +38,6 @@ import {
   executeShellCommand,
   stopAllCommands as stopAllShellCommands,
   type ShellHostAdapter,
-  type ShellSessionState,
 } from "@legion/envoy-client/shell-host"
 import { shellCommandMessage } from "@legion/envoy-client/typed-shell"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
@@ -108,6 +107,7 @@ import {
   readCodexRelayDelivery,
 } from "./codex-cli"
 import { type CodexInboxHandoff, createCodexDelivery } from "./codex-delivery"
+import { createCodexShellAdapter, type CodexShellState } from "./codex-shell-adapter"
 import { followRollout } from "./codex-history"
 import {
   type CodexInboxItem,
@@ -238,6 +238,24 @@ export function codexCardNotifier(
       return deliver(item, deliveryKey)
     },
   }
+}
+
+function codexShellContextInject(
+  notifier: ChannelNotifier,
+): (sessionId: string, report: string, messageId: string) => Promise<void> {
+  return async (_sessionId, report, _messageId) => {
+    const text = shellCommandMessage(report)
+    await notifier.notification({ content: text, status: true })
+  }
+}
+
+export function createCodexShellHostAdapter(
+  state: CodexShellState,
+  notifier: ChannelNotifier,
+): ShellHostAdapter {
+  return createCodexShellAdapter(state, {
+    onContextInject: codexShellContextInject(notifier),
+  })
 }
 
 export function callingThread(meta: unknown): string | undefined {
@@ -691,7 +709,6 @@ function codexEnvoyTool(
 ) {
   if (tool.name === "envoy_whoami")
     return { ...tool, annotations: { ...tool.annotations, readOnlyHint: true } }
-  // Codex can refuse the call before this server has a chance to explain the result.
   if (tool.name === "envoy_send")
     return {
       ...tool,
@@ -1904,33 +1921,18 @@ function startCodexThreadRuntime(
       const notifier = codexCardNotifier((item, key) =>
         deliver(item, marker === undefined ? undefined : key),
       )
-      const codexShellAdapter = (): ShellHostAdapter => {
-        const shellSession: ShellSessionState = {
-          sessionId: id.id,
+      const codexShell = createCodexShellHostAdapter(
+        {
+          threadId: () => id.id,
           isShuttingDown: () => stopping.signal.aborted,
-          isSessionOpen: (sid) =>
+          isThreadOpen: (sid) =>
             !stopping.signal.aborted && session !== undefined && id.id === sid,
-          isSessionCurrent: (sid) =>
+          isThreadCurrent: (sid) =>
             !stopping.signal.aborted && record.session_id === sid,
-          getWorkingDirectory: () => bound.cwd,
-        }
-        return {
-          session: shellSession,
-          shellConfig: () => ({
-            shell: process.env.SHELL ?? "/bin/bash",
-            env: { ...process.env } as Record<string, string | undefined>,
-          }),
-          // Deliver the shell report as a status inbox item.  The Codex
-          // PostToolUse hook picks up status items without triggering a
-          // server sweep, so the model sees the output on its next turn
-          // without an extra turn being started.
-          async onContextInject(_sessionId, report, _messageId) {
-            const text = shellCommandMessage(report)
-            await notifier.notification({ content: text, status: true })
-          },
-        }
-      }
-      const codexShell = codexShellAdapter()
+          workingDirectory: () => bound.cwd,
+        },
+        notifier,
+      )
       const started = await startChannelSession({
         capabilities: () => CODEX_CAPABILITIES,
         client,

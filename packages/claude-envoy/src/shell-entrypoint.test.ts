@@ -49,6 +49,8 @@ import {
   takeInbox,
   inboxContext,
 } from "./codex/codex-inbox";
+import { codexCardNotifier, createCodexShellHostAdapter } from "./codex/codex-server";
+import { createCodexDelivery, type CodexDelivery } from "./codex/codex-delivery";
 import { codexRoleBindingPath } from "./legion/codex-role-binding";
 import { collected } from "../tests/row-deadline";
 import { NO_TRANSPILER_CACHE } from "../tests/transpiler-cache";
@@ -105,9 +107,6 @@ function makeHostAdapter(
   };
 }
 
-// ---------------------------------------------------------------------------
-// Helpers for delivery-level authorization fixtures
-// ---------------------------------------------------------------------------
 
 function deliveryFixture(overrides?: Partial<DispatchDelivery>): DispatchDelivery {
   return {
@@ -136,15 +135,8 @@ function renderedFixture(
   };
 }
 
-// ===========================================================================
-// 1. Authorization: delivery-level via isUserTurnCandidate
-// ===========================================================================
 
 describe("authorization: delivery-level via isUserTurnCandidate", () => {
-  // The person giving ! is a viewer of the session.  Authorization comes
-  // from the Dispatch delivery acceptance — isUserTurnCandidate requires
-  // dispatchActor.kind === "user".  A delivery from an agent (kind
-  // "session") is rejected before the shell detection path runs.
 
   test("authorized: actor kind 'user' passes isUserTurnCandidate", () => {
     const rendered = renderedFixture({ kind: "user", id: "user_owner" });
@@ -171,13 +163,10 @@ describe("authorization: delivery-level via isUserTurnCandidate", () => {
   });
 
   test("shell runner has no authorization gate of its own", () => {
-    // executeShellCommand takes (adapter, sessionId, command, rawInput, options?)
-    // — no senderId parameter.  Authorization is handled upstream.
     expect(executeShellCommand.length).toBeGreaterThanOrEqual(4);
   });
 
   test("delivery mode must be aside or steer — broadcast rejected", () => {
-    // broadcastId present → isUserTurnCandidate returns false
     const broadcast = renderedFixture(
       { kind: "user", id: "user_owner" },
       { delivery: { broadcastId: "bcast_123" } },
@@ -194,18 +183,12 @@ describe("authorization: delivery-level via isUserTurnCandidate", () => {
   });
 });
 
-// ===========================================================================
-// 2. Context injection: exactly one, zero model turn
-// ===========================================================================
 
 describe("context injection: zero model turn guarantee", () => {
   test("shellCommandFrom returns command string, not turn trigger", () => {
-    // The shell detection path returns acceptedKind: "command" (not "plain"),
-    // so no deliver() call (no session.message with kind "person") is made.
     const command = shellCommandFrom("!ls -la");
     expect(command).toBe("ls -la");
 
-    // Non-! input returns undefined → goes through the normal turn path.
     expect(shellCommandFrom("ls -la")).toBeUndefined();
     expect(shellCommandFrom("/help")).toBeUndefined();
     expect(shellCommandFrom("hello world")).toBeUndefined();
@@ -223,9 +206,6 @@ describe("context injection: zero model turn guarantee", () => {
   });
 });
 
-// ===========================================================================
-// 3. Claude entrypoint: runClaudeShellCommand
-// ===========================================================================
 
 describe("Claude entrypoint: runClaudeShellCommand", () => {
   let directory: string;
@@ -376,7 +356,6 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
     expect(outcome!.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.timeout(300));
   });
 
-  // --- Stop during a command -----------------------------------------------
 
   test("stop during command: stopSessionCommands kills running command", async () => {
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
@@ -397,7 +376,6 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
     expect(getRunningCommand(state.sessionId)).toBeUndefined();
   });
 
-  // --- Kill a descendant ---------------------------------------------------
 
   test("descendant killed: child processes terminated on stop", async () => {
     const pidFile = join(directory, "child-claude.pid");
@@ -420,7 +398,7 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
         childPid = parseInt(pidStr.trim(), 10);
         if (!isNaN(childPid)) break;
       } catch {}
-      await Bun.sleep(25); // real-time: waiting for child process to write its PID
+      await Bun.sleep(25);
     }
     expect(childPid).toBeDefined();
 
@@ -428,15 +406,12 @@ describe("Claude entrypoint: runClaudeShellCommand", () => {
     await running;
 
     if (childPid !== undefined && !isNaN(childPid)) {
-      await Bun.sleep(50); // real-time: kernel cleanup of killed process group
+      await Bun.sleep(50);
       expect(alive(childPid)).toBe(false);
     }
   });
 });
 
-// ===========================================================================
-// 4. Codex entrypoint: runCodexShellCommand
-// ===========================================================================
 
 describe("Codex entrypoint: runCodexShellCommand", () => {
   let directory: string;
@@ -562,7 +537,6 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
     expect(outcome!.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.timeout(300));
   });
 
-  // --- Stop during a command -----------------------------------------------
 
   test("stop during command: stopSessionCommands kills running command", async () => {
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
@@ -583,7 +557,6 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
     expect(getRunningCommand(state.sessionId)).toBeUndefined();
   });
 
-  // --- Kill a descendant ---------------------------------------------------
 
   test("descendant killed: child processes terminated on stop", async () => {
     const pidFile = join(directory, "child-codex.pid");
@@ -606,7 +579,7 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
         childPid = parseInt(pidStr.trim(), 10);
         if (!isNaN(childPid)) break;
       } catch {}
-      await Bun.sleep(25); // real-time: waiting for child process to write its PID
+      await Bun.sleep(25);
     }
     expect(childPid).toBeDefined();
 
@@ -614,33 +587,14 @@ describe("Codex entrypoint: runCodexShellCommand", () => {
     await running;
 
     if (childPid !== undefined && !isNaN(childPid)) {
-      await Bun.sleep(50); // real-time: kernel cleanup of killed process group
+      await Bun.sleep(50);
       expect(alive(childPid)).toBe(false);
     }
   });
 });
 
-// ===========================================================================
-// 5. Claude Code no-wake context path: showStatus() with kind "status"
-// ===========================================================================
 
 describe("Claude Code no-wake context path", () => {
-  // The production path in envoy-channel-server.ts wires onContextInject to
-  // claude.showStatus(), which sends a session.message with kind "status".
-  //
-  // The mod-writer (hooks/mod-writer.ts:259) handles kind "status" with an
-  // early return through appendRow, which calls engine.append but never
-  // engine.submit (submitPrompt).  This means the model sees the shell
-  // output on its next natural turn without an extra turn being triggered,
-  // regardless of whether the model is idle or busy.
-  //
-  // The viewer sees the result immediately through the Dispatch reply.
-  //
-  // These tests verify the contract that the shell runner's onContextInject
-  // callback:
-  // (a) is called exactly once per command
-  // (b) receives the formatted report with the heading
-  // (c) is NOT called when the session closes before the command finishes
 
   let directory: string;
 
@@ -678,16 +632,10 @@ describe("Claude Code no-wake context path", () => {
     );
     expect(outcome.injected).toBe(true);
     expect(injectedText).toBeDefined();
-    // The injected report contains the shell output — the host wraps it
-    // with shellCommandMessage before passing to showStatus().
     expect(injectedText).toContain("context_path_test");
   });
 
   test("transcript boundary: report is distinct from person turn input", () => {
-    // The shell report's heading contains text that identifies a shell
-    // command result, not a person turn.  The production path sends this
-    // through showStatus() (kind "status"), which the mod-writer appends
-    // as a row without calling submitPrompt — no model turn starts.
     const report = shellCommandReport("!echo test", { output: "test", status: "exit 0" });
     const message = shellCommandMessage(report);
     expect(message).toContain("A person ran this shell command");
@@ -696,48 +644,15 @@ describe("Claude Code no-wake context path", () => {
   });
 
   test("model boundary: command returns acceptedKind command, not plain", () => {
-    // In user-turn-router.ts prepare(), shellCommandFrom returns non-undefined
-    // → acceptedKind is "command", not "plain".  "command" means no deliver()
-    // call (which would trigger a model turn via session.message kind "person").
     expect(shellCommandFrom("!ls")).toBe("ls");
     expect(shellCommandFrom("ls")).toBeUndefined();
-    // Control: a person's message would go through deliver() with kind "person"
-    // which triggers a model turn.  The ! prefix is what prevents that.
   });
 
   test("mod-writer status path: kind status uses appendRow, not submitPrompt", () => {
-    // The mod-writer's writeMessage (hooks/mod-writer.ts) has an early return
-    // at line 259 for message.kind === "status":
-    //
-    //   if (message.kind === "status")
-    //     return await appendRow(engine, args.content, { wrote: "message" })
-    //
-    // This call to appendRow uses engine.append (adds a row) and never reaches
-    // submitPrompt at line 274 (which calls engine.submit and starts a turn).
-    //
-    // appendRow returns { as: "row", uuid } — never { as: "prompt" }.
-    // submitPrompt returns { as: "prompt" } — never { as: "row" }.
-    //
-    // The production path: onContextInject → showStatus() → written({kind:"status"})
-    // → writeMessage → appendRow → engine.append (row, no turn).
-    //
-    // A card (kind "card") would instead fall through to submitPrompt when
-    // idle (turn === undefined && !prompting), which calls engine.submit and
-    // starts a model turn.  This is the wake behavior that showStatus avoids.
-    //
-    // Evidence: the ModCallResults["session.message"] type distinguishes
-    // { as: "row" } (from appendRow) and { as: "prompt" } (from submitPrompt).
-    // showStatus sends kind "status" which always returns as "row".
-    //
-    // This structural proof does not require a callback unit test to show the
-    // model read context — it shows the model never starts from a shell
-    // command.  Context arrives on the next natural turn via the appended row.
 
-    // Verify the type constraint: "status" is a valid message kind
     const statusMessage = { kind: "status" as const, text: "test" };
     expect(statusMessage.kind).toBe("status");
 
-    // Control: "card" and "person" are the kinds that can trigger turns
     const cardMessage = { kind: "card" as const, text: "test" };
     expect(cardMessage.kind).toBe("card");
     const personMessage = { kind: "person" as const, text: "test", messageId: "m1" };
@@ -745,30 +660,8 @@ describe("Claude Code no-wake context path", () => {
   });
 });
 
-// ===========================================================================
-// 5a. Codex no-wake context path: production entrypoint + real inbox delivery
-// ===========================================================================
 
 describe("Codex no-wake context: production entrypoint with real inbox", () => {
-  // These tests exercise the production Codex shell path end-to-end:
-  //
-  //   createCodexShellAdapter (codex-shell-adapter.ts)
-  //     → runCodexShellCommand (production entrypoint)
-  //       → executeShellCommand (shared runner)
-  //         → onContextInject fires on natural completion
-  //           → shellCommandMessage(report)
-  //             → putInbox(directory, { content, status: true })
-  //
-  //   PostToolUse hook (simulated):
-  //     → takeInbox(directory, "hook") reads the status item
-  //       → inboxContext(items) builds the model's next-turn text
-  //
-  // The production codex-server.ts codexShellAdapter() wires
-  // onContextInject to notifier.notification({ content, status: true }),
-  // which flows through codexCardNotifier → codexDelivery.deliver →
-  // putInbox.  These tests use the same final step (putInbox) directly
-  // through createCodexShellAdapter's onContextInject callback, then
-  // exercise the real takeInbox/inboxContext from codex-inbox.ts.
 
   let directory: string;
   let inboxDir: string;
@@ -783,8 +676,6 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  // --- Helper: build a production Codex adapter with the same
-  //     onContextInject wiring as codex-server.ts codexShellAdapter ---
   function codexAdapter(
     threadId: string,
     inbox: string,
@@ -807,7 +698,6 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
   }
 
   test("shell output visible to model on next turn via hook take; no idle wake; no repeat", async () => {
-    // 1. Run a shell command through the production Codex entrypoint.
     const adapter = codexAdapter("thread_ctx", inboxDir);
     const outcome = await runCodexShellCommand(
       adapter, "thread_ctx", "!printf codex_e2e_output", { messageId: "msg_ctx" },
@@ -816,37 +706,25 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
     expect(outcome!.injected).toBe(true);
     expect(outcome!.result?.output).toBe("codex_e2e_output");
 
-    // 2. Simulate the PostToolUse hook: takeInbox("hook") reads the
-    //    status inbox item and builds the model context text.
     const hookTaken = await takeInbox(inboxDir, "hook");
     expect(hookTaken).toHaveLength(1);
     const item = hookTaken[0]!.item;
     expect(item.status).toBe(true);
 
-    // 3. Verify the model context contains the actual shell output and
-    //    the production heading from shellCommandMessage.
     const modelContext = inboxContext([item]);
     expect(modelContext).toContain("codex_e2e_output");
     expect(modelContext).toContain("A person ran this shell command");
     expect(modelContext).toContain("Nothing is asked of you");
     expect(modelContext).toContain("Messages delivered to this session");
 
-    // 4. No idle wake: the server sweep skips status items entirely.
-    //    takeInbox("server") at codex-inbox.ts:144 checks
-    //    item.status === true and continues past it.
     const serverTaken = await takeInbox(inboxDir, "server");
     expect(serverTaken).toHaveLength(0);
 
-    // 5. No repeat: the hook already moved the item from waiting/ to
-    //    taken/, so a second hook take returns nothing.
     const hookAgain = await takeInbox(inboxDir, "hook");
     expect(hookAgain).toHaveLength(0);
   });
 
   test("no early request: inbox empty while command runs", async () => {
-    // The status item must appear only after the command finishes
-    // (onContextInject fires on natural completion).  A hook take
-    // during the command's execution must return nothing.
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
     const { promise: checked, resolve: onChecked } = Promise.withResolvers<void>();
 
@@ -860,7 +738,6 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
     const adapter = createCodexShellAdapter(state, {
       onCommandStarted: () => { onStarted(); },
       async onContextInject(_tid, report, _mid) {
-        // Block until the mid-command check completes.
         await checked;
         await putInbox(inboxDir, { content: shellCommandMessage(report), status: true });
       },
@@ -871,66 +748,51 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
     );
     await started;
 
-    // Mid-command: hook take must return empty.
     const midHook = await takeInbox(inboxDir, "hook");
     expect(midHook).toHaveLength(0);
 
-    // Let onContextInject proceed.
     onChecked();
     const outcome = await running;
     expect(outcome).toBeDefined();
     expect(outcome!.injected).toBe(true);
 
-    // After completion: hook take returns exactly one item.
     const postHook = await takeInbox(inboxDir, "hook");
     expect(postHook).toHaveLength(1);
     expect(postHook[0]!.item.content).toContain("early_guard");
   });
 
   test("no duplicate after subsequent tool call", async () => {
-    // After the first hook take delivers the item, a second tool call
-    // that also runs a shell command must produce exactly one new item,
-    // not a repeat of the first.
     const adapter = codexAdapter("thread_dup", inboxDir);
 
-    // First command.
     const first = await runCodexShellCommand(
       adapter, "thread_dup", "!printf first_cmd", { messageId: "msg_dup_1" },
     );
     expect(first).toBeDefined();
     expect(first!.injected).toBe(true);
 
-    // Hook take after first command.
     const firstTake = await takeInbox(inboxDir, "hook");
     expect(firstTake).toHaveLength(1);
     expect(firstTake[0]!.item.content).toContain("first_cmd");
 
-    // Second command (simulates a subsequent tool call).
     const second = await runCodexShellCommand(
       adapter, "thread_dup", "!printf second_cmd", { messageId: "msg_dup_2" },
     );
     expect(second).toBeDefined();
     expect(second!.injected).toBe(true);
 
-    // Hook take after second command: exactly one new item, the second.
     const secondTake = await takeInbox(inboxDir, "hook");
     expect(secondTake).toHaveLength(1);
     expect(secondTake[0]!.item.content).toContain("second_cmd");
     expect(secondTake[0]!.item.content).not.toContain("first_cmd");
 
-    // No further items.
     const thirdTake = await takeInbox(inboxDir, "hook");
     expect(thirdTake).toHaveLength(0);
   });
 
   test("session rotation: new thread gets its own context", async () => {
-    // After a session switch (thread ID changes), shell output from the
-    // new thread must be delivered to the new thread's inbox, and the
-    // old thread's inbox must be unaffected.
     const inboxA = join(directory, "inbox-a");
     const inboxB = join(directory, "inbox-b");
 
-    // Run on thread A.
     const adapterA = codexAdapter("thread_a", inboxA);
     const outcomeA = await runCodexShellCommand(
       adapterA, "thread_a", "!printf output_a", { messageId: "msg_a" },
@@ -938,7 +800,6 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
     expect(outcomeA).toBeDefined();
     expect(outcomeA!.injected).toBe(true);
 
-    // Switch to thread B.
     const adapterB = codexAdapter("thread_b", inboxB);
     const outcomeB = await runCodexShellCommand(
       adapterB, "thread_b", "!printf output_b", { messageId: "msg_b" },
@@ -946,60 +807,38 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
     expect(outcomeB).toBeDefined();
     expect(outcomeB!.injected).toBe(true);
 
-    // Hook take on thread A's inbox: sees only A's output.
     const takeA = await takeInbox(inboxA, "hook");
     expect(takeA).toHaveLength(1);
     expect(takeA[0]!.item.content).toContain("output_a");
     expect(takeA[0]!.item.content).not.toContain("output_b");
 
-    // Hook take on thread B's inbox: sees only B's output.
     const takeB = await takeInbox(inboxB, "hook");
     expect(takeB).toHaveLength(1);
     expect(takeB[0]!.item.content).toContain("output_b");
     expect(takeB[0]!.item.content).not.toContain("output_a");
 
-    // Both inboxes now empty.
     expect(await takeInbox(inboxA, "hook")).toHaveLength(0);
     expect(await takeInbox(inboxB, "hook")).toHaveLength(0);
   });
 
   test("next natural turn with no tool: model context contains output from previous command", async () => {
-    // A model turn that uses no tools still picks up the hook context
-    // from the previous command.  This test simulates: (1) a tool call
-    // that runs a shell command, (2) a natural turn with no tool.
-    //
-    // The PostToolUse hook runs after every tool call.  If the model's
-    // next response uses no tools, the hook still ran after the last
-    // tool call and injected the context.  The model's next natural
-    // turn sees that context.
-    //
-    // Here we verify the context was available after the tool call
-    // (hook take succeeds) and that no second item appears without
-    // another shell command (the natural turn adds nothing).
     const adapter = codexAdapter("thread_natural", inboxDir);
 
-    // Tool call: shell command.
     await runCodexShellCommand(
       adapter, "thread_natural", "!printf natural_turn_output",
       { messageId: "msg_natural" },
     );
 
-    // PostToolUse hook fires after the tool call.
     const hookTaken = await takeInbox(inboxDir, "hook");
     expect(hookTaken).toHaveLength(1);
     const contextText = inboxContext(hookTaken.map(({ item }) => item));
     expect(contextText).toContain("natural_turn_output");
 
-    // The model's next natural turn (no tool call) would receive this
-    // context.  No new item appears because no tool ran.
     const afterNatural = await takeInbox(inboxDir, "hook");
     expect(afterNatural).toHaveLength(0);
   });
 
   test("omitted-wiring control: adapter without onContextInject leaves inbox empty", async () => {
-    // This control proves the positive tests are not vacuous.  When the
-    // adapter has no onContextInject callback, putInbox is never called
-    // and the inbox stays empty after the command finishes.
     const state: CodexShellState = {
       threadId: () => "thread_no_wire",
       isShuttingDown: () => false,
@@ -1007,7 +846,6 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
       isThreadCurrent: (tid) => tid === "thread_no_wire",
       workingDirectory: () => directory,
     };
-    // No onContextInject callback — matches the pre-fix production code.
     const adapter = createCodexShellAdapter(state);
 
     const outcome = await runCodexShellCommand(
@@ -1015,22 +853,17 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
       { messageId: "msg_no_wire" },
     );
     expect(outcome).toBeDefined();
-    // Without onContextInject, injected is false.
     expect(outcome!.injected).toBe(false);
     expect(outcome!.result?.output).toBe("no_inject_output");
 
-    // The inbox must be empty — no context was delivered.
     const hookTaken = await takeInbox(inboxDir, "hook");
     expect(hookTaken).toHaveLength(0);
 
-    // The server sweep also sees nothing.
     const serverTaken = await takeInbox(inboxDir, "server");
     expect(serverTaken).toHaveLength(0);
   });
 
   test("context withheld when thread closes before command finishes", async () => {
-    // If the thread closes (isThreadOpen → false) before the command
-    // finishes, onContextInject must NOT fire, and the inbox stays empty.
     let currentThread: string | undefined = "thread_close";
     const state: CodexShellState = {
       threadId: () => "thread_close",
@@ -1054,42 +887,17 @@ describe("Codex no-wake context: production entrypoint with real inbox", () => {
     );
     await started;
 
-    // Close the thread before the command finishes.
     currentThread = undefined;
     const outcome = await running;
     expect(outcome).toBeDefined();
     expect(outcome!.injected).toBe(false);
     expect(injected).toBe(false);
 
-    // Inbox must be empty.
     const hookTaken = await takeInbox(inboxDir, "hook");
     expect(hookTaken).toHaveLength(0);
   });
 });
 
-// ===========================================================================
-// 5a-native. Codex native app-server: shell output on a natural no-tool turn
-// ===========================================================================
-//
-// The section 5a tests above exercise the inbox and hook logic by calling
-// takeInbox("hook") directly.  That proves the hook code works, but it
-// cannot prove the NATIVE Codex app fires the right hook event when the
-// model's turn uses no tools.
-//
-// This section uses the pinned Codex app-server binary, a loopback model
-// that returns text-only (no tool calls), and the real UserPromptSubmit
-// hook wiring in codex/hooks/hooks.json.  The shell output is produced by
-// the production Codex shell entry point (runCodexShellCommand ->
-// createCodexShellAdapter -> executeShellCommand -> onContextInject ->
-// shellCommandMessage -> putInbox), not by a direct putInbox call.
-//
-// It proves:
-//   1. Shell output from an actual `!printf` reaches the model's input on
-//      a natural no-tool turn via the UserPromptSubmit hook.
-//   2. The same output does not repeat on a subsequent turn.
-//   3. A managed Dispatch message is NOT consumed by the hook (dispatch
-//      handoff guard: no turn_id at UserPromptSubmit).
-//   4. Without the UserPromptSubmit hook (control), the output is absent.
 
 
 const nativeBinary = process.env["LEGION_TEST_CODEX"];
@@ -1160,8 +968,6 @@ function nativeTextResponse(id: string, text: string): Response {
   );
 }
 
-/** Scaffolds a native Codex app-server test environment and returns
- *  the paths the test harness needs. */
 async function nativeScaffold(home: string) {
   const workspace = join(home, "checkout");
   const market = join(home, "market");
@@ -1188,8 +994,6 @@ async function nativeScaffold(home: string) {
   return { workspace, market, plugin, marketplacePath, marker, pluginData, hookStdout, hookTs };
 }
 
-/** Writes the fixture hook shell script that delegates to the real
- *  codex-tool-hook.ts. */
 async function writeHookFixture(pluginDir: string, hookTs: string, stdoutFile: string) {
   const [bunWord, hookWord, stdoutWord] = [process.execPath, hookTs, stdoutFile].map(
     (value) => `'${value.replaceAll("'", "'\\''")}'`,
@@ -1211,8 +1015,6 @@ interface NativeAppProcess {
   kill(signal?: string): void;
 }
 
-/** Builds a Codex app-server RPC harness: frame reader, stdin sender,
- *  health check, and an rpc() helper. */
 function nativeRpcHarness(app: NativeAppProcess) {
   const stderr = collected(app.stderr);
   const frames: z.output<typeof NativeFrame>[] = [];
@@ -1277,7 +1079,6 @@ test.skipIf(nativeBinary === undefined)(
     const { workspace, plugin, marketplacePath, marker, pluginData, hookStdout, hookTs } =
       await nativeScaffold(home);
 
-    // Register UserPromptSubmit hook — the production wiring under test.
     await writeFile(join(plugin, "hooks", "hooks.json"), JSON.stringify({
       hooks: {
         UserPromptSubmit: [{
@@ -1287,9 +1088,6 @@ test.skipIf(nativeBinary === undefined)(
     }));
     await writeHookFixture(plugin, hookTs, hookStdout);
 
-    // Loopback model that returns text only (no tool calls).
-    // It records every request's full input so the test can inspect
-    // what the model actually received.
     const shellTag = `SHELL_NATIVE_E2E_${Date.now()}`;
     const modelInputs: unknown[][] = [];
     let responseNumber = 0;
@@ -1347,6 +1145,7 @@ test.skipIf(nativeBinary === undefined)(
       stderr: "pipe",
     });
     const harness = nativeRpcHarness(app);
+    let delivery: CodexDelivery | undefined;
     try {
       await harness.rpc("initialize", {
         clientInfo: { name: "legion-shell-natural-fixture", version: "1" },
@@ -1382,9 +1181,15 @@ test.skipIf(nativeBinary === undefined)(
         claimToken: "fixture-natural-claim",
       }), { mode: 0o600 });
 
-      // ---- Production shell route: run !printf through the full chain ----
       const inbox = codexInboxDirectory(pluginData, thread.id);
-      const shellAdapter = createCodexShellAdapter(
+      delivery = createCodexDelivery({
+        sessionId: () => thread.id,
+        inboxDirectory: (sid) => codexInboxDirectory(pluginData, sid),
+        queue: async () => {},
+        warn: (text) => { throw new Error(`unexpected delivery warning: ${text}`); },
+      });
+      const notifier = codexCardNotifier(delivery.deliver);
+      const shellAdapter = createCodexShellHostAdapter(
         {
           threadId: () => thread.id,
           isShuttingDown: () => false,
@@ -1392,12 +1197,7 @@ test.skipIf(nativeBinary === undefined)(
           isThreadCurrent: (tid) => tid === thread.id,
           workingDirectory: () => workspace,
         },
-        {
-          async onContextInject(_threadId, report, _messageId) {
-            const text = shellCommandMessage(report);
-            await putInbox(inbox, { content: text, status: true });
-          },
-        },
+        notifier,
       );
       const outcome = await runCodexShellCommand(
         shellAdapter, thread.id, `!printf ${shellTag}`, { messageId: "msg_shell_native" },
@@ -1407,7 +1207,8 @@ test.skipIf(nativeBinary === undefined)(
       expect(outcome!.injected).toBe(true);
       stopAllCommands();
 
-      // ---- Dispatch guard: place a managed message in the inbox ----
+      expect(modelInputs).toHaveLength(0);
+
       const dispatchTag = "DISPATCH_MANAGED_MSG_42";
       await putInbox(inbox, {
         content: `dispatch message: ${dispatchTag}`,
@@ -1415,9 +1216,6 @@ test.skipIf(nativeBinary === undefined)(
         take: { sessionId: thread.id, messageId: "dmsg-guard-test-001" },
       });
 
-      // ---- Turn 1: natural turn (no tools). ---
-      // The UserPromptSubmit hook fires before the model processes, takes
-      // the shell output status item, but must NOT take the dispatch message.
       const start1 = harness.frames.length;
       const { turn: turn1 } = z.object({
         turn: z.object({ id: z.string() }),
@@ -1436,17 +1234,12 @@ test.skipIf(nativeBinary === undefined)(
         return undefined;
       });
 
-      // The model must have received exactly one request so far.
       expect(modelInputs).toHaveLength(1);
-      // The model's input on turn 1 must contain the shell output.
       const turn1Input = JSON.stringify(modelInputs[0]);
       expect(turn1Input).toContain(shellTag);
       expect(turn1Input).toContain("A person ran this shell command");
-      // The dispatch message must NOT appear in the model's input.
       expect(turn1Input).not.toContain(dispatchTag);
 
-      // ---- Dispatch message must still be in the inbox ----
-      // The hook should have skipped it (no turn_id at UserPromptSubmit).
       const remaining = await takeInbox(inbox, "hook");
       const dispatchRemaining = remaining.filter(
         ({ item }) => item.dispatchMessageId === "dmsg-guard-test-001",
@@ -1454,7 +1247,6 @@ test.skipIf(nativeBinary === undefined)(
       expect(dispatchRemaining).toHaveLength(1);
       expect(dispatchRemaining[0]!.item.content).toContain(dispatchTag);
 
-      // ---- Turn 2: second natural turn. Shell output must NOT repeat. ----
       const start2 = harness.frames.length;
       const { turn: turn2 } = z.object({
         turn: z.object({ id: z.string() }),
@@ -1473,9 +1265,7 @@ test.skipIf(nativeBinary === undefined)(
         return undefined;
       });
       expect(modelInputs).toHaveLength(2);
-      // The hook stdout file holds the second hook run's output.
-      // If it re-injected the shell tag, it would appear there.
-      const hookOutput = await readFile(hookStdout, "utf8").catch(() => "");
+      const hookOutput = await readFile(hookStdout, "utf8");
       const secondHookInjection = hookOutput.includes(shellTag);
       expect(secondHookInjection).toBe(false);
     } catch (error) {
@@ -1484,6 +1274,7 @@ test.skipIf(nativeBinary === undefined)(
         { cause: error },
       );
     } finally {
+      await delivery?.stop();
       await harness.shutdown();
       await model.stop(true);
     }
@@ -1491,9 +1282,6 @@ test.skipIf(nativeBinary === undefined)(
   60_000,
 );
 
-// Control: without UserPromptSubmit hook, shell output does NOT appear.
-// Only the UserPromptSubmit entry is removed; the plugin and hook script
-// still exist, so the control isolates exactly the hook registration.
 test.skipIf(nativeBinary === undefined)(
   "control: without UserPromptSubmit hook, real shell route output is absent on natural turn",
   async () => {
@@ -1504,8 +1292,6 @@ test.skipIf(nativeBinary === undefined)(
     const { workspace, plugin, marketplacePath, marker, pluginData, hookStdout, hookTs } =
       await nativeScaffold(home);
 
-    // No UserPromptSubmit hook -- only an empty hooks object.
-    // The fixture.sh still exists but is never invoked.
     await writeFile(join(plugin, "hooks", "hooks.json"), JSON.stringify({ hooks: {} }));
     await writeHookFixture(plugin, hookTs, hookStdout);
 
@@ -1566,6 +1352,7 @@ test.skipIf(nativeBinary === undefined)(
       stderr: "pipe",
     });
     const harness = nativeRpcHarness(app);
+    let delivery: CodexDelivery | undefined;
     try {
       await harness.rpc("initialize", {
         clientInfo: { name: "legion-shell-control-fixture", version: "1" },
@@ -1582,9 +1369,15 @@ test.skipIf(nativeBinary === undefined)(
         { mode: 0o600 },
       );
 
-      // ---- Production shell route: run !printf through the full chain ----
       const inbox = codexInboxDirectory(pluginData, thread.id);
-      const shellAdapter = createCodexShellAdapter(
+      delivery = createCodexDelivery({
+        sessionId: () => thread.id,
+        inboxDirectory: (sid) => codexInboxDirectory(pluginData, sid),
+        queue: async () => {},
+        warn: (text) => { throw new Error(`unexpected delivery warning: ${text}`); },
+      });
+      const notifier = codexCardNotifier(delivery.deliver);
+      const shellAdapter = createCodexShellHostAdapter(
         {
           threadId: () => thread.id,
           isShuttingDown: () => false,
@@ -1592,12 +1385,7 @@ test.skipIf(nativeBinary === undefined)(
           isThreadCurrent: (tid) => tid === thread.id,
           workingDirectory: () => workspace,
         },
-        {
-          async onContextInject(_threadId, report, _messageId) {
-            const text = shellCommandMessage(report);
-            await putInbox(inbox, { content: text, status: true });
-          },
-        },
+        notifier,
       );
       const outcome = await runCodexShellCommand(
         shellAdapter, thread.id, `!printf ${shellTag}`, { messageId: "msg_ctrl_native" },
@@ -1606,7 +1394,6 @@ test.skipIf(nativeBinary === undefined)(
       expect(outcome!.result?.output).toBe(shellTag);
       stopAllCommands();
 
-      // Natural turn without UserPromptSubmit hook.
       const start1 = harness.frames.length;
       const { turn: turn1 } = z.object({
         turn: z.object({ id: z.string() }),
@@ -1624,8 +1411,6 @@ test.skipIf(nativeBinary === undefined)(
         }
         return undefined;
       });
-      // Without the UserPromptSubmit hook, the model must NOT see the
-      // shell output on a natural turn (no tool call, no PostToolUse).
       expect(modelInputs).toHaveLength(1);
       const turn1Input = JSON.stringify(modelInputs[0]);
       expect(turn1Input).not.toContain(shellTag);
@@ -1635,6 +1420,7 @@ test.skipIf(nativeBinary === undefined)(
         { cause: error },
       );
     } finally {
+      await delivery?.stop();
       await harness.shutdown();
       await model.stop(true);
     }
@@ -1642,20 +1428,8 @@ test.skipIf(nativeBinary === undefined)(
   60_000,
 );
 
-// ===========================================================================
-// 5b. Shell and model turn lifetimes are independent — with Stop coverage
-// ===========================================================================
 
 describe("shell and model turn lifetimes are independent", () => {
-  // A person stopping a model turn MUST leave an active shell alive.
-  // A shell command's lifetime is controlled by the runningCommands map
-  // (stop, timeout, shutdown).  A model turn's lifetime is controlled by
-  // submitPrompt / turn state.  Neither path calls the other.
-  //
-  // These tests exercise the production handling path: executeShellCommand
-  // through makeHostAdapter, verifying that stop, shutdown, and timeout
-  // each end the command and its descendants correctly, and that context
-  // is delivered exactly once per command.
 
   let directory: string;
 
@@ -1669,9 +1443,6 @@ describe("shell and model turn lifetimes are independent", () => {
   });
 
   test("shell command survives while session remains open (no external stop)", async () => {
-    // Start a shell command, do not call stopSessionCommands or change
-    // any state — the command finishes naturally, proving no model event
-    // or turn lifecycle method terminates it.
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
     const finishMarker = join(directory, "natural-finish");
     const adapter = makeHostAdapter(
@@ -1692,12 +1463,9 @@ describe("shell and model turn lifetimes are independent", () => {
       { limitMs: 5000, messageId: "msg_indep" },
     );
     await started;
-    // The command is running — verify it is tracked
     expect(getRunningCommand("ses_independent")).toBeDefined();
-    // Let the command finish naturally
     const outcome = await running;
     expect(outcome.result?.status).toBeUndefined();
-    // The command finished and left its marker
     expect(getRunningCommand("ses_independent")).toBeUndefined();
   });
 
@@ -1724,10 +1492,8 @@ describe("shell and model turn lifetimes are independent", () => {
       "!printf once",
       { messageId: "msg_once" },
     );
-    // Context injected exactly once
     expect(injections).toHaveLength(1);
     expect(injections[0]).toBe("msg_once");
-    // Viewer report also exactly once
     expect(reports).toHaveLength(1);
     expect(reports[0]).toBe("msg_once");
   });
@@ -1754,18 +1520,10 @@ describe("shell and model turn lifetimes are independent", () => {
       "!printf order",
       { messageId: "msg_order" },
     );
-    // onReport fires before onContextInject in executeShellCommand
     expect(order).toEqual(["report", "context"]);
   });
 
-  // --- Model-turn Stop during active command: shell survives ---
 
-  // Helper: create a Unix socket server that acts as a fake Legion
-  // bridge inbox.  When it receives a stop request it replies with
-  // { ok: true, outcome: "stopped", withdrawn: [] }.  The transport
-  // is real (net.createServer + net.createConnection inside
-  // createClaudeStop); only the bridge process behind the socket is
-  // stubbed.
   function fakeInboxServer(socketPath: string): { server: Server; listening: Promise<void> } {
     const { promise: listening, resolve: onListening } = Promise.withResolvers<void>();
     const server = createServer((conn) => {
@@ -1789,17 +1547,6 @@ describe("shell and model turn lifetimes are independent", () => {
   }
 
   test("model-turn Stop leaves a running shell command alive; output delivered once", async () => {
-    // This test uses the real production createClaudeStop implementation
-    // from claude-stop.ts.  Only the transport (the Unix socket behind
-    // inboxSocket) is stubbed: a local server that answers stop requests
-    // with { outcome: "stopped" }.
-    //
-    // Proves:
-    //  1. The shell process PID is alive after the production stopTurn
-    //  2. The shell command finishes naturally with exit-0 status
-    //  3. onReport fires exactly once with the successful report
-    //  4. onContextInject fires exactly once (context for next turn)
-    //  5. The report does NOT contain "stopped"
     const inboxPath = join(directory, "inbox.sock");
     const { server, listening } = fakeInboxServer(inboxPath);
     await listening;
@@ -1823,8 +1570,6 @@ describe("shell and model turn lifetimes are independent", () => {
       },
     );
 
-    // Start a shell command that writes its PID, then sleeps briefly
-    // and writes output.
     const running = executeShellCommand(
       adapter,
       "ses_model_stop",
@@ -1835,9 +1580,6 @@ describe("shell and model turn lifetimes are independent", () => {
     await started;
     expect(getRunningCommand("ses_model_stop")).toBeDefined();
 
-    // Poll for the child subprocess to write its PID to disk.
-    // Real subprocess I/O: fake timers cannot control when a child
-    // process flushes to the filesystem.
     let childPid: number | undefined;
     for (let i = 0; i < 20; i++) {
       try {
@@ -1845,16 +1587,10 @@ describe("shell and model turn lifetimes are independent", () => {
         childPid = parseInt(pidStr.trim(), 10);
         if (!isNaN(childPid)) break;
       } catch {}
-      await Bun.sleep(25); // real: polling for subprocess disk write
+      await Bun.sleep(25);
     }
     expect(childPid).toBeDefined();
 
-    // --- Trigger the production model-turn Stop handler ---
-    // createClaudeStop is the production factory from claude-stop.ts.
-    // It connects to the inbox socket, sends the stop request, parses
-    // the bridge's answer, and returns the ClaudeStopOutcome.  Only the
-    // socket server behind inboxPath is stubbed; the production code
-    // path (connectInbox, answerFor, the in-flight map, logging) runs.
     const claudeStop: ClaudeStop = createClaudeStop({
       inboxSocket: inboxPath,
       stopSocket: inboxPath,
@@ -1867,39 +1603,28 @@ describe("shell and model turn lifetimes are independent", () => {
     const stopResult = await claudeStop.stopTurn("turn_active");
     expect(stopResult.outcome).toBe("stopped");
 
-    // The shell process MUST still be alive after the production stop.
     expect(childPid).toBeDefined();
     if (childPid !== undefined && !isNaN(childPid)) {
       expect(alive(childPid)).toBe(true);
     }
     expect(getRunningCommand("ses_model_stop")).toBeDefined();
 
-    // Let the shell command finish naturally.
     const outcome = await running;
 
-    // 1. The command exited successfully (exit 0 → status undefined)
     expect(outcome.result?.status).toBeUndefined();
     expect(outcome.result?.output).toBe("model_stop_output");
-    // 2. Viewer report delivered exactly once
     expect(reports).toHaveLength(1);
     expect(reports[0]!.mid).toBe("msg_model_stop");
-    // 3. Context injected exactly once for the model's next turn
     expect(injections).toHaveLength(1);
     expect(injections[0]!.mid).toBe("msg_model_stop");
-    // 4. The report does NOT contain "stopped" — the shell was not stopped
     expect(reports[0]!.report).not.toContain("stopped");
     expect(injections[0]!.report).not.toContain("stopped");
-    // 5. No leak in the running map
     expect(getRunningCommand("ses_model_stop")).toBeUndefined();
 
     server.close();
   });
 
   test("negative control: wiring stopTurn to stopSessionCommands would kill the shell", async () => {
-    // This test proves the positive test above is not vacuous.  If the
-    // production stop handler also called stopSessionCommands (which it
-    // must NOT), the shell would die.  Here we wire that path and verify
-    // the command is killed — the opposite of the positive test.
     const inboxPath = join(directory, "inbox-neg.sock");
     const { server, listening } = fakeInboxServer(inboxPath);
     await listening;
@@ -1925,9 +1650,6 @@ describe("shell and model turn lifetimes are independent", () => {
     await started;
     expect(getRunningCommand("ses_neg_stop")).toBeDefined();
 
-    // Create the production stop handler, then also call
-    // stopSessionCommands — this is the wiring regression the positive
-    // test guards against.
     const claudeStop: ClaudeStop = createClaudeStop({
       inboxSocket: inboxPath,
       stopSocket: inboxPath,
@@ -1938,9 +1660,6 @@ describe("shell and model turn lifetimes are independent", () => {
     const stopResult = await claudeStop.stopTurn("turn_neg");
     expect(stopResult.outcome).toBe("stopped");
 
-    // This line is what MUST NOT exist in production.  It demonstrates
-    // that if stopTurn were wired to shell cancellation, the shell would
-    // die — proving the positive test's value.
     stopSessionCommands("ses_neg_stop");
 
     const outcome = await running;
@@ -1950,12 +1669,8 @@ describe("shell and model turn lifetimes are independent", () => {
     server.close();
   });
 
-  // --- Shutdown ends descendants ---
 
   test("shutdown (stopAllCommands) kills running command and its descendant processes", async () => {
-    // In production, runEnvoyChannelServer calls stopAllShellCommands()
-    // in its finally block.  This test verifies the entire descendant
-    // tree is killed.
     const pidFile = join(directory, "child-shutdown.pid");
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
     const adapter = makeHostAdapter(
@@ -1977,9 +1692,6 @@ describe("shell and model turn lifetimes are independent", () => {
     );
     await started;
 
-    // Poll for the child subprocess to write its PID to disk.
-    // Real subprocess I/O: fake timers cannot control when a child
-    // process flushes to the filesystem.
     let childPid: number | undefined;
     for (let i = 0; i < 20; i++) {
       try {
@@ -1987,30 +1699,24 @@ describe("shell and model turn lifetimes are independent", () => {
         childPid = parseInt(pidStr.trim(), 10);
         if (!isNaN(childPid)) break;
       } catch {}
-      await Bun.sleep(25); // real: polling for subprocess disk write
+      await Bun.sleep(25);
     }
     expect(childPid).toBeDefined();
 
-    // Simulate the shutdown path: stopAllCommands
     stopAllCommands();
     const outcome = await running;
 
-    // The command itself was stopped
     expect(outcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
     expect(getRunningCommand("ses_shutdown")).toBeUndefined();
 
-    // The descendant process is dead
     if (childPid !== undefined && !isNaN(childPid)) {
-      await Bun.sleep(50); // real: kernel reaping a SIGKILL'd process group
+      await Bun.sleep(50);
       expect(alive(childPid)).toBe(false);
     }
   });
 
-  // --- Timeout ends descendants ---
 
   test("timeout kills running command and its descendant processes", async () => {
-    // The limitMs parameter is the only timer that ends a shell command
-    // from inside executeShellCommand.  Verify descendant cleanup.
     const pidFile = join(directory, "child-timeout.pid");
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
     const adapter = makeHostAdapter(
@@ -2032,9 +1738,6 @@ describe("shell and model turn lifetimes are independent", () => {
     );
     await started;
 
-    // Poll for the child subprocess to write its PID to disk.
-    // Real subprocess I/O: fake timers cannot control when a child
-    // process flushes to the filesystem.
     let childPid: number | undefined;
     for (let i = 0; i < 20; i++) {
       try {
@@ -2042,25 +1745,21 @@ describe("shell and model turn lifetimes are independent", () => {
         childPid = parseInt(pidStr.trim(), 10);
         if (!isNaN(childPid)) break;
       } catch {}
-      await Bun.sleep(25); // real: polling for subprocess disk write
+      await Bun.sleep(25);
     }
     expect(childPid).toBeDefined();
 
-    // Let the timeout fire naturally (200 ms)
     const outcome = await running;
 
-    // The command ended by timeout
     expect(outcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.timeout(200));
     expect(getRunningCommand("ses_timeout")).toBeUndefined();
 
-    // The descendant process is dead
     if (childPid !== undefined && !isNaN(childPid)) {
-      await Bun.sleep(50); // real: kernel reaping a SIGKILL'd process group
+      await Bun.sleep(50);
       expect(alive(childPid)).toBe(false);
     }
   });
 
-  // --- Negative control: stopSessionCommands is what kills, not turn state ---
 
   test("negative control: stopSessionCommands is what kills a shell, not turn state", async () => {
     const { promise: started, resolve: onStarted } = Promise.withResolvers<void>();
@@ -2083,29 +1782,14 @@ describe("shell and model turn lifetimes are independent", () => {
     );
     await started;
     expect(getRunningCommand("ses_negative")).toBeDefined();
-    // This is the ONLY way to stop a shell command — explicit stop.
-    // No model turn event, no turn-complete callback, no session event
-    // other than explicit stop, shutdown or timeout terminates the shell.
     stopSessionCommands("ses_negative");
     const outcome = await running;
     expect(outcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped);
   });
 });
 
-// ===========================================================================
-// 6. Codex production wiring evidence
-// ===========================================================================
 
 describe("Codex production wiring evidence", () => {
-  // codex-server.ts now passes shellCommand to createCodexUserTurnRouter.
-  // The shellCommand callback calls executeShellCommand with a
-  // ShellHostAdapter built from the Codex session state.
-  //
-  // codex-user-turns.ts prepare() checks shellCommandFrom(turn.body); if
-  // non-undefined, returns acceptedKind: "command" and calls shellCommand.
-  //
-  // The Codex adapter's CodexShellCallbacks interface now includes
-  // onCommandFinished.
 
   test("codex-user-turns recognizes ! prefix via shellCommandFrom", () => {
     expect(shellCommandFrom("!codex-test")).toBe("codex-test");
