@@ -1985,7 +1985,7 @@ func (p searchParameters) keywordStatement() string {
 		return searchAsOfKeywordQuery(*p.versions, p.ranksFirstAtACut(), p.kinds, true)
 	}
 	if p.versions != nil {
-		return searchAsOfQuery(*p.versions, p.ranksFirstAtACut(), p.kinds)
+		return p.statements().keyword
 	}
 	statements := p.statements()
 	switch several, until := p.projectScope() == searchSeveralProjects, p.until != nil; {
