@@ -126,6 +126,7 @@ export const ConsumerDeliverySnapshotSchema = z.object({
     .object({ stream_id: z.string().min(1), seq: z.number().int().nonnegative() })
     .optional(),
   gap_floor: z.number().int().nonnegative().optional(),
+  gap_pending: z.boolean().optional(),
   follows: z.record(z.string(), z.number()).default({}),
 });
 
@@ -145,6 +146,7 @@ export interface ConsumerDelivery {
   resumePoint(): ResumePoint | undefined;
   snapshot(): ConsumerDeliverySnapshot;
   restore(snapshot: ConsumerDeliverySnapshot): void;
+  gapDisplayed(): void;
   close(refusal?: CloseRefusal): void;
 }
 
@@ -221,6 +223,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   let gapFloor: number | undefined;
   let pendingFloor: number | undefined;
   let gapGeneration = 0;
+  let gapPending = false;
+  let gapRestored = false;
   let closed = false;
   let persisted = JSON.stringify({ follows: {} } satisfies ConsumerDeliverySnapshot);
   const entries = new Map<string, Entry>();
@@ -252,7 +256,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
   const tellGap = (
     kind: ConsumerGapNotice["kind"],
     onAccepted?: () => void,
-    onRejected?: () => void,
+    onRejected?: () => void
   ): GapAcceptance => {
     if (kind === "stream_recreated") replacedTold = true;
     try {
@@ -265,7 +269,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
               host.log("consumer delivery: async gap display failed", error);
             } catch {}
             onRejected?.();
-          },
+          }
         );
         return "pending";
       }
@@ -617,6 +621,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
     return {
       ...(resume === undefined ? {} : { resume }),
       ...(gapFloor === undefined ? {} : { gap_floor: gapFloor }),
+      ...(gapPending ? { gap_pending: true } : {}),
       follows: Object.fromEntries(follows),
     };
   };
@@ -668,33 +673,62 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
           const canSetFloor = sameStream && floor >= 0;
           const epoch = ++gapGeneration;
           if (canSetFloor) pendingFloor = floor;
+          gapRestored = false;
           const acceptance = tellGap(
             "retention_gap",
             () => {
-              if (canSetFloor && gapGeneration === epoch) {
-                gapFloor = floor;
-                pendingFloor = undefined;
+              if (gapGeneration === epoch) {
+                if (canSetFloor) {
+                  gapFloor = floor;
+                  pendingFloor = undefined;
+                }
+                gapPending = false;
+                gapRestored = false;
                 persist();
               }
             },
             () => {
               if (gapGeneration === epoch) {
                 pendingFloor = undefined;
+                gapPending = false;
+                persist();
               }
-            },
+            }
           );
-          if (acceptance === "accepted" && canSetFloor) {
-            gapFloor = floor;
-            pendingFloor = undefined;
+          if (acceptance === "accepted") {
+            if (canSetFloor) {
+              gapFloor = floor;
+              pendingFloor = undefined;
+            }
+            gapPending = false;
+          } else if (acceptance === "pending") {
+            gapPending = true;
+            persist();
           } else if (acceptance === "rejected") {
             pendingFloor = undefined;
           }
+        } else if (!replacedTold && repeated && gapRestored) {
+          const epoch = ++gapGeneration;
+          const retell = tellGap("retention_gap", () => {
+            if (gapGeneration === epoch) {
+              gapPending = false;
+              gapRestored = false;
+              persist();
+            }
+          });
+          if (retell === "accepted") {
+            gapPending = false;
+            persist();
+          }
+          gapRestored = false;
         }
         gapTold = true;
       } else {
         ++gapGeneration;
         gapFloor = undefined;
         pendingFloor = undefined;
+        gapPending = false;
+        gapRestored = false;
       }
       persist();
     },
@@ -727,13 +761,22 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       held = new Map();
       written = restored.resume?.seq;
       gapFloor = restored.gap_floor;
+      gapPending = restored.gap_pending ?? false;
+      gapRestored = gapPending;
       pendingFloor = undefined;
       ++gapGeneration;
       persisted = JSON.stringify(snapshot());
     },
+    gapDisplayed() {
+      // The host ack (promise resolution from showStatus/putInbox) is the
+      // durable-write evidence. gapDisplayed is kept on the interface but
+      // the host ack in onAccepted clears gapPending directly.
+    },
     close(refusal = "switch") {
       closed = true;
       ++gapGeneration;
+      gapPending = false;
+      gapRestored = false;
       pendingFloor = undefined;
       queue.length = 0;
       const unsettled = [...entries.values()];
