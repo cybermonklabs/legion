@@ -9,14 +9,13 @@ The vet then no longer reports what only the compiler finds in a test file, such
 test target that builds the file does. Use it where some test target builds each test file.
 """
 
-# A file without the package's own clause on a line by itself is refused too, so that no way to write an
-# external clause gets past.
+# A file without the package's own clause on a line by itself is refused too: Go allows comments around a clause.
 _CHECK = """set -eu
 out=$1 label=$2 package=$3
 shift 3
-external=$(grep -lE '^(.*[*]/)?[[:space:]]*package[[:space:]]+[A-Za-z0-9_]+_test([^A-Za-z0-9_]|$)' -- "$@" || true)
-other=$(grep -LxF "package $package" -- "$@" || true)
-for file in $external $other; do
+external=$(grep -lE '^(.*[*]/)?[[:space:]]*package[[:space:]]+[A-Za-z0-9_]+_test([^A-Za-z0-9_]|$)' -- "$@") || [ $? -eq 1 ]
+other=$(grep -LxF "package $package" -- "$@") || [ $? -eq 1 ]
+for file in $(printf '%s\\n' $external $other | sort -u); do
   echo "$file: $label does not vet a test file of another package than $package. Move an external test to a package of its own." >&2
 done
 [ -z "$external$other" ]
