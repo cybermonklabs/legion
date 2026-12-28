@@ -652,7 +652,7 @@ type resultsView struct {
 func (s *server) readIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *ciGate, trees *displayTreeReader, view resultsView) (issueCheckResults, *comparisonReader, error) {
 	body, reader, err := s.discoverIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, view)
 	if reader != nil {
-		if flushErr := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, reader.wholeReads); flushErr != nil {
+		if flushErr := delivery.RequestCIWholeReads(ctx, s.deps.Store.Pool, reader.wholeReads()); flushErr != nil {
 			return issueCheckResults{}, nil, flushErr
 		}
 	}
@@ -721,11 +721,12 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(s, at, readOnly, map[string]repositoryAnswer{issueKey: repo})
+		live := reader.live()
 		if view.closeChecks {
-			reader.closing = newCloseComparisonRead(issueKey)
+			live.trace = &factTrace{blocks: cloneCheckBlocks(checks)}
 		}
 		if gate != nil {
-			reader.gateHeads = gate.heads
+			live.gateHeads = gate.heads
 		}
 		reader.learn(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
@@ -737,20 +738,10 @@ func (s *server) discoverIssueChecksView(ctx context.Context, issueKey, at strin
 	if atCut {
 		checksAtTheCut(ctx, checks)
 	} else {
-		for {
-			generation := reader.fills.generation
-			if reader.closing != nil {
-				clear(reader.closing.checks)
+		for index := range checks {
+			if err := reader.answer(ctx, &checks[index]); err != nil {
+				return issueCheckResults{}, reader, err
 			}
-			for index := range checks {
-				if err := reader.answer(ctx, &checks[index]); err != nil {
-					return issueCheckResults{}, reader, err
-				}
-			}
-			if reader.closing == nil || generation == reader.fills.generation {
-				break
-			}
-			reader.clearHeadComparisons()
 		}
 	}
 	if view.check != "" {

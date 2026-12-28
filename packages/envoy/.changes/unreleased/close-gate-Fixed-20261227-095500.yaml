@@ -1,11 +1,15 @@
 kind: Fixed
 body: |-
-  Dispatch confirms the required heads, branch membership and merge selections that
-  each passing check used before closing its issue. It checks one database snapshot,
-  including links the close would change, without calling GitHub in the transaction.
-  A failed store or a held fetch cannot let request-only attribution permit a close.
-  An unrelated landing preserves a successful close once its ancestry can be read;
-  new inputs on every retry can still return ISSUE_CHECKS_CHANGED.
+  Dispatch closes an issue with a merged pull request only when its checks pass twice:
+  in the read the close makes, and again when the same decision runs over one database
+  snapshot of every fact it read, including links, repository and parent the close would
+  change. Check results, retractions, the document version and deploys are read by
+  statements of their own. Commit ancestry, CI runs and default branches are taken as
+  the read learned them, and those it lacks are read from GitHub before the transaction,
+  never in it. An answer held only by the request, after a failed store or another
+  request's held fetch, can refuse a close but never permit one. A check that does not
+  pass in the snapshot makes the close read again; after three attempts it returns
+  ISSUE_CHECKS_CHANGED.
 time: 2026-12-27T09:55:00Z
 custom:
   Issue: INFRA-8661

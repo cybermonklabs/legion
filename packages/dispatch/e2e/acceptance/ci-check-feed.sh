@@ -60,7 +60,7 @@ intake_bound() {
   local deadline=$((SECONDS + 60))
   while :; do
     sql setup "read the CI intake's position" <<'SQL'
-select count(*) from ci_event_positions where durable = 'dispatch-ci';
+select count(*) from ci_event_positions where durable = 'dispatch-ci-copies';
 SQL
     [[ "$(<"$work/sql")" == 0 ]] || break
     ((SECONDS < deadline)) ||

@@ -1199,7 +1199,7 @@ func answeredHeadsRelation(first int, keeps string) string {
 // GitHub and stored nowhere (ReadCommitPulls), as that request's reads of the results path take
 // them: column by column, the parameters of answeredHeadsRelation, in the order the request read
 // them, and the merges among them, each of whose merge commits is on its base branch by the yes a
-// writer's store of it would have written (mergeLearnedOnBranch). The request's reader makes one
+// writer's store of it would have written (MergedOnBranch). The request's reader makes one
 // and drops it with the request, so no answer reaches another request. Its zero value holds no
 // answer, which is what a writer's read passes, and every read over it answers as a writer's read
 // of the stored rows does.
@@ -2858,8 +2858,10 @@ func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Brok
 	return written, nil
 }
 
-func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) bool {
-	for _, head := range answers.merges {
+// MergedOnBranch reports whether a merge among the answers puts sha on branch of repoFull: the
+// branch answer a writer's store of that merge writes (UpsertPullRequestHead).
+func (a HeadAnswers) MergedOnBranch(repoFull, branch, sha string) bool {
+	for _, head := range a.merges {
 		if strings.EqualFold(head.Repo, repoFull) && head.BaseRef == branch && head.MergeCommitSHA == sha {
 			return true
 		}

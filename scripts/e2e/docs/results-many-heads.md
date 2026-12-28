@@ -23,7 +23,7 @@ Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `n
 Cases: `c1`, `c2`, `c3`, `c4`, `c5a`, `c5b`, `c5b2`, `c5c`, `c5d`, `c5e`, `c5f`, `c5g`, `c5h`, `c6`, `c7`.
 It reaches the checkout's origin for the baseline and the npm registry for the released clients.
 Run it on a Linux host, not in an issue pod: it builds two servers and makes about seventy cold reads.
-The proof holds the head's whole answer to the answer of one frozen baseline commit, and that baseline's timeout under the control delay is its negative control, which no later commit can keep, so the first intended change to the results answer would fail a run of `main` for a change that is no defect.
+The proof holds the head's whole answer to the answer of one frozen baseline commit, and that baseline's timeout under the control delay is its negative control, which no later commit can keep, so an intended change to the results answer fails a run of `main` for a change that is no defect until the proof states it as a rule of the answer a head read is held to, as it states two ([Equal to the oracle](#equal-to-the-oracle)).
 The wall times are the runner's, and the evidence records its CPU count.
 
 ## What it proves
@@ -144,6 +144,24 @@ The mapping of each id is kept beside each oracle's normalized answer.
 The printed text is compared the same way, line by line, with a printed date and time and an age (`12 minutes ago`) replaced too (`normalizeText`).
 A cell held to another cell's read (cells 2, 3 and 4) writes each difference to its `diff.txt`, path by path; cells 5d, 5e, 5f, 5h and 6 name theirs in the cell's problems alone.
 
+Where a head read is held to a read of the baseline server, the answer it is held to is the baseline's answer with the two fields `main` added to the results answer after the frozen baseline, each set by its own commit's rule (`withIssueRepositories` and `withCIJobLinks` in `results-many-heads-answers.ts`, applied by the driver's `heldReadOf`).
+It applies where cells 2 and 3 are held to cell 1, cell 4's head reads to that client's baseline reads, cell 5d to its base, cell 5e to the oracle and cell 6 to `c1-full`, and to the answer each fault cell's `base-difference-<n>.txt` is written against.
+Nothing is masked: a head answer that leaves out either field, or names another value in it, differs from the answer it is held to, and two reads of one server are held to each other as they are.
+
+- `repo` of each check, after `issue_key` (#12616, `27881922`, `CheckBlock.Repo`)
+
+  the repository of the issue that owns the check, as the results read resolves it: the issue's own repository, else the nearest one above it, else its project's default.
+  The seed sets the project's default repository to `acme/many-heads-own` (`projectRepository` in the fixture) and creates both issues with no repository of their own and no issue above them, so each check of either issue names `acme/many-heads-own`, which the manifest's `issue_repositories` holds for each issue key.
+  The rule leaves `repo` out where no repository resolves for the issue, where the resolve did not answer and in a read at a cut, and no cell reaches those cases: both issues resolve, the resolve reads the database alone, which no fault touches, and no read sends `as_of`.
+
+- `url` of each CI read, after `result`, in a check's `ci` and in the `ci` of each subject of its `pass_stands` (#11860, `f21cc71f`, `CheckCI.URL`)
+
+  the link of the GitHub job that produced the read's result, present only where the read names a result and GitHub supplies a link.
+  The link is the `html_url` of the `check_run` delivery the driver posts for that run (`ciDeliveriesOf`), which the head's CI record keeps and the baseline, whose `CheckCI` has no such field, never answers; the manifest's `ci_job_urls` holds each delivery's link by its repository and head commit.
+  Every run the fixture delivers carries a link, so no cell reaches a result with no link, and a read `--at` a commit that heads nothing names no result, so its `ci` names no link.
+
+The `--json` text a head read is held to is the baseline read's printed text with the baseline's answer, as the client prints it (`JSON.stringify` with an indent of two), replaced by the answer it is held to, printed the same way.
+
 Beside the oracle, each healthy default read is held to the manifest itself (`defaultAnswerProblems`):
 every check in the document's order, each `before_merge` check comparing with the ten open heads and the 196 merged ones and naming exactly the ten as subjects by repository, number and commit, each stated pass, each result standing where the manifest says, and the retraction.
 
@@ -176,6 +194,7 @@ Cell 8 is no case of its own: a run that reports every cell and exits 0 reached 
 - 5a–5f, including 5b2, faults, base beside head, each read in `--json` (`c5*-base` and their paired `c5*-head` cells).
   Dispatch retries a timeout, a 502 and a 504 alone, so a 502 is three requests and one fetch, and a 500 or a 403 is one request.
   Each base cell in 5a–5f is recorded, and each paired head cell keeps a file of its differences from the base (`base-difference-<n>.txt`).
+  The file's first lines name the base's answer file, which stays in the base cell as the server sent it, and the two rules of "Equal to the oracle" that the answer was held to.
 
   - Where the head reads a failed discovery as not known (`failedDiscoveryProblems`): each result at the failed commit reads `unknown` for `read_failed`, every other result of a `before_merge` check holding one that the oracle places at no basis reads the same, a result of such a check the oracle places at a basis stays there, each `before_merge` check reads its pass `unknown` for `read_failed`, from `yes` and from `no` alike, and each subject the read still names keeps the oracle's answer.
 
@@ -228,6 +247,8 @@ Cell 8 is no case of its own: a run that reports every cell and exits 0 reached 
   each planted input must be rejected for the fault it plants, or the run fails: the oracle with one open head removed (a missing basis or subject naming that head), the oracle with `c-left-behind`'s stale pass moved to `yes` (that pass), the `--at` answer in place of the default answer (a count of bases), a CI detail whose GitHub URL differs from the one it is held to in a query value and not only in its order (that detail, so the query rule moves order alone), a CI detail on one recorded fake GitHub origin whose path differs from the one it is held to on another (that detail, so the origin rule replaces the origin alone), a CI detail on a host no stack recorded, and one on `127.0.0.1` at a port no stack recorded (that detail, so only recorded origins are replaced, not any loopback port), a credential table in which the unknown bearer, refused at the base, is answered 200 at the head (that row's difference), `c5b-head`'s answer with one linked result that reads `unknown` for `read_failed` naming its linked repository, whose discoveries all answered under (b) (that result's repository, by `failedDiscoveryProblems` under (b)'s rule), `c5b-head`'s answer with `c-after`'s own result and pass put back to the oracle's, `at_basis` and `yes`, under the own repository's failed discovery (that result, by `failedDiscoveryProblems` under (b)'s rule), and `c5h-head`'s head text with `h-selectors`' words replaced by the released tally line (`h-selectors`' pass line, by `readFailedWordsProblems` under 5h's rule)
 
 The once-per-key gate holds every head cell that runs one read at a time (cells 2 to 5): a key fetched twice in that read, a page past the route's bound, or a page past three attempts fails the cell.
+The fake counts every request in a read's window, the server's own duties' too, so each server runs its delivery reconcile once a year (`DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=8760h`) and runs no pass at its start: the pass's CI-results repair reads each workflow's runs twice and lists each installation's repositories under one key, and its first tick waits a random time of up to one interval from the server's start (`duty.RunJittered`), so a 16 s delayed read meets it about once in 20 reads at the five-minute default and about once in two million at a year.
+A cell can still fail this way: its `dispatch.log` keeps the cost receipt of each GitHub call with its `caller`, so the extra requests then read `delivery_reconcile` or `ci_results_repair` beside the read's own `results`, and the fix is to count only the read's own calls.
 Cell 6's GitHub counts are recorded and not gated.
 
 ## What it keeps

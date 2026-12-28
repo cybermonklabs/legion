@@ -12,6 +12,7 @@ import (
 
 type serverWriteState struct {
 	afterIssueLoad                                         func(ctx context.Context, key string)
+	closeConfirming                                        func(ctx context.Context, key string) (done func())
 	afterControllerAdmitted                                func(ctx context.Context)
 	unguardedReplacements                                  *metrics.Counter
 	documentRepairs                                        *metrics.Counter

@@ -652,7 +652,7 @@ derived k3 "the re-run in the newer attempt decides: a fail, where the first att
   "$k3_sha" failure 301 "$ci_words"
 
 
-readonly proved_refusal='check c-fresh is proved by CI run "contracts": dispatch results reads its result from that run, and no role records one'
+readonly proved_refusal="check c-fresh uses CI job \"contracts\": Dispatch knows no current or former pull request head of $k1 at commit $plain_commit. No agent result was recorded"
 cli result --issue "$k1" --check c-fresh --verdict pass --commit "$plain_commit" \
   --negative-control "$result_control" \
   >"$work/out" 2>&1 && fail k4 "the tester's result for c-fresh is refused" "it was recorded: $(<"$work/out")"

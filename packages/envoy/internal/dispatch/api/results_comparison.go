@@ -3,13 +3,9 @@ package api
 import (
 	"cmp"
 	"context"
-	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"time"
-
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -17,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 func (s *server) resultsNow() time.Time {
@@ -29,11 +24,8 @@ func (s *server) resultsNow() time.Time {
 
 type comparisonReader struct {
 	server            *server
+	facts             checkFacts
 	words             checkWordsMemo
-	readOnly          bool
-	closing           *closeComparisonRead
-	replaying         bool
-	replayHoldsOn     queryer
 	at                string
 	repos             map[string]repositoryAnswer
 	defaults          map[string]defaultBranchAnswer
@@ -41,31 +33,21 @@ type comparisonReader struct {
 	issueHeads        map[string][]delivery.AttributedHead
 	docs              map[string]checkapply.Doc
 	applying          map[applyKey][]string
-	gateHeads         *gateOpenHeads
 	headGeneration    uint64
 	linkedBases       map[[3]string]comparison
 	linkedMerges      map[string]linkedMergesAnswer
 	mergeSets         map[[2]string]mergeSet
 	afterMerges       map[[2]string]afterMergeSelection
-	landingSets       map[[2]string]mergeSet
+	landingSets       map[[3]string]mergeSet
 	merges            map[[3]string]mergeAnswer
 	holdAnswers       map[[3]string]delivery.HoldAnswer
 	readThroughs      map[[3]string]struct{}
 	commits           map[[3]string]delivery.BranchAnswer
-	branchFetches     map[[3]string]*delivery.BranchComparison
 	headCI            map[string]map[ciHeadKey]*model.CheckCI
-	wholeReads        []delivery.CIWholeRead
 	fills             *mergeTimeFills
 	deploys           map[string]currentDeploysAnswer
-	answers           delivery.HeadAnswers
-	carried           delivery.BranchCarry
 	spellings         map[string]string
-	askedPulls        map[[2]string]bool
-	messages          delivery.CommitMessageReads
 	failedDiscoveries map[string]map[string]bool
-	completionMark    uint64
-	answeredElsewhere map[[2]string]bool
-	eventsArrive      *bool
 }
 
 type applyKey struct {
@@ -131,54 +113,50 @@ type defaultBranchAnswer struct {
 }
 
 func newComparisonReader(s *server, at string, readOnly bool, repos map[string]repositoryAnswer) *comparisonReader {
-	reader := &comparisonReader{
-		server: s, readOnly: readOnly,
-		at: at, repos: repos,
-		defaults:       map[string]defaultBranchAnswer{},
-		bases:          map[comparisonKey]comparison{},
-		issueHeads:     map[string][]delivery.AttributedHead{},
-		docs:           map[string]checkapply.Doc{},
-		applying:       map[applyKey][]string{},
-		linkedBases:    map[[3]string]comparison{},
-		linkedMerges:   map[string]linkedMergesAnswer{},
-		mergeSets:      map[[2]string]mergeSet{},
-		afterMerges:    map[[2]string]afterMergeSelection{},
-		landingSets:    map[[2]string]mergeSet{},
-		merges:         map[[3]string]mergeAnswer{},
-		holdAnswers:    map[[3]string]delivery.HoldAnswer{},
-		readThroughs:   map[[3]string]struct{}{},
-		commits:        map[[3]string]delivery.BranchAnswer{},
-		fills:          &mergeTimeFills{},
-		askedPulls:     map[[2]string]bool{},
-		spellings:      map[string]string{},
-		completionMark: s.commitPulls.Completions(),
-	}
-	reader.fills.readOnly, reader.fills.answers, reader.fills.messages = reader.readOnly, &reader.answers, &reader.messages
+	live := &liveFacts{server: s, readOnly: readOnly, askedPulls: map[[2]string]bool{}, completionMark: s.commitPulls.Completions()}
+	reader := newReader(s, at, live, repos)
+	live.reader = reader
 	return reader
 }
 
-func newCloseReplayReader(s *server, before *comparisonReader, q queryer, facts delivery.CloseFacts) *comparisonReader {
-	mergeSets := make(map[[2]string]mergeSet, 1+len(facts.Linked))
-	mergeSets[[2]string{before.closing.issue, ""}] = mergeSet{pulls: slices.Clone(facts.Merges), read: true}
-	for _, link := range facts.Linked {
-		mergeSets[[2]string{before.closing.issue, strings.ToLower(link.Repo)}] = mergeSet{pulls: slices.Clone(link.Pulls), read: true}
-	}
-	landingSets := make(map[[2]string]mergeSet, len(facts.Landings))
-	for _, landing := range facts.Landings {
-		landingSets[[2]string{strings.ToLower(landing.Repo), landing.Branch}] = mergeSet{pulls: slices.Clone(landing.Pulls), read: true}
-	}
+func newReader(s *server, at string, facts checkFacts, repos map[string]repositoryAnswer) *comparisonReader {
 	return &comparisonReader{
-		server:        s,
-		replaying:     true,
-		replayHoldsOn: q,
-		defaults:      before.defaults,
-		holdAnswers:   before.holdAnswers,
-		fills:         &mergeTimeFills{storedOnly: true, answers: &delivery.HeadAnswers{}, refreshed: map[mergeRow]refreshedMerge{}},
-		mergeSets:     mergeSets,
-		landingSets:   landingSets,
-		afterMerges:   map[[2]string]afterMergeSelection{},
-		merges:        map[[3]string]mergeAnswer{},
+		server: s, facts: facts,
+		at: at, repos: repos,
+		defaults:     map[string]defaultBranchAnswer{},
+		bases:        map[comparisonKey]comparison{},
+		issueHeads:   map[string][]delivery.AttributedHead{},
+		docs:         map[string]checkapply.Doc{},
+		applying:     map[applyKey][]string{},
+		linkedBases:  map[[3]string]comparison{},
+		linkedMerges: map[string]linkedMergesAnswer{},
+		mergeSets:    map[[2]string]mergeSet{},
+		afterMerges:  map[[2]string]afterMergeSelection{},
+		landingSets:  map[[3]string]mergeSet{},
+		merges:       map[[3]string]mergeAnswer{},
+		holdAnswers:  map[[3]string]delivery.HoldAnswer{},
+		readThroughs: map[[3]string]struct{}{},
+		commits:      map[[3]string]delivery.BranchAnswer{},
+		fills:        &mergeTimeFills{},
+		spellings:    map[string]string{},
 	}
+}
+
+func (c *comparisonReader) live() *liveFacts {
+	live, _ := c.facts.(*liveFacts)
+	return live
+}
+
+func (c *comparisonReader) wholeReads() []delivery.CIWholeRead {
+	if live := c.live(); live != nil {
+		return live.wholeReads
+	}
+	return nil
+}
+
+func (c *comparisonReader) gated() bool {
+	live := c.live()
+	return live != nil && live.gateHeads != nil
 }
 
 const noMergedBranch = ""
@@ -189,110 +167,22 @@ func (c *comparisonReader) answer(ctx context.Context, check *displaymodel.Check
 	if repo, answered := c.repositoryOf(ctx, check.IssueKey); answered && repo != nil {
 		check.Repo = *repo
 	}
-	var baseFacts *closeFacts
-	if c.closing != nil {
-		baseFacts = &closeFacts{}
-	}
-	restoreBase := c.pushCloseFacts(baseFacts)
 	compared := c.comparedWith(ctx, *check)
-	restoreBase()
 	compared.ci = c.headCI[check.BlockID]
 	check.ComparedWith = compared.served()
 	check.ComparedNothing = compared.reason
-	c.prefetchDefaultBranch(ctx, *check, compared)
+	c.facts.PrefetchDefaultBranch(ctx, *check, compared)
 	if err := c.words.annotate(ctx, c.server.deps.Store.Pool, check); err != nil {
 		return err
 	}
-	var resultFacts []*closeFacts
-	if c.closing != nil {
-		resultFacts = make([]*closeFacts, len(check.Results))
-	}
 	for index := range check.Results {
 		result := &check.Results[index]
-		var facts *closeFacts
-		if c.closing != nil {
-			facts = &closeFacts{}
-			resultFacts[index] = facts
-		}
-		restoreResult := c.pushCloseFacts(facts)
 		stands := c.commitStands(ctx, *check, compared, *result)
-		restoreResult()
 		result.CommitStands = &stands
 	}
 	markNotCounted(check, compared)
 	check.PassStands = passStandsOf(*check, compared)
-	if c.closing != nil && check.PassStands.Answer == model.PassStandsYes {
-		c.closing.checks[check.BlockID] = closeCheckEvidence(*check, compared, baseFacts, resultFacts)
-	}
 	return nil
-}
-
-func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check displaymodel.CheckBlock, compared comparison) {
-	c.branchFetches = nil
-	if c.at != noCommitNamed || check.When == docs.CheckWhenBeforeMerge || compared.reason != "" ||
-		compared.unread != "" || compared.mergeUnread != "" ||
-		len(compared.bases) != 1 || compared.branchMerge.state == mergeAbsent {
-		return
-	}
-	own := c.repos[check.IssueKey]
-	if !own.answered || own.repo == nil {
-		return
-	}
-	repo := *own.repo
-	basis := compared.bases[0]
-	if named := c.defaults[strings.ToLower(repo)]; basis.Repo != "" || named.read != delivery.RepositoryReadable || named.branch != basis.Branch {
-		return
-	}
-	var keys [][3]string
-	planned := map[[3]string]bool{}
-	for _, result := range check.Results {
-		key := [3]string{strings.ToLower(repo), basis.Branch, result.CommitSHA}
-		if result.CommitRepo != nil || compared.derivedAt(result) != nil || planned[key] {
-			continue
-		}
-		if _, answered := c.commits[key]; answered {
-			continue
-		}
-		planned[key] = true
-		keys = append(keys, key)
-	}
-	if len(keys) < 2 {
-		return
-	}
-	var carry *delivery.BranchCarry
-	if c.readOnly {
-		carry = &c.carried
-	}
-	reads := make([]*delivery.BranchComparison, len(keys))
-	fetchSideBySide(ctx, len(keys), func(fetchCtx context.Context, index int) {
-		key := keys[index]
-		reads[index] = c.server.branches.PrefetchDefaultBranchCommit(
-			fetchCtx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(),
-			c.answers, carry, repo, key[1], key[2], c.server.resultsNow())
-	})
-	c.branchFetches = make(map[[3]string]*delivery.BranchComparison, len(keys))
-	for index, key := range keys {
-		if reads[index] != nil {
-			c.branchFetches[key] = reads[index]
-		}
-	}
-}
-
-func fetchSideBySide(ctx context.Context, count int, fetch func(ctx context.Context, index int)) {
-	group, groupCtx := errgroup.WithContext(ctx)
-	group.SetLimit(resultsReadConcurrency)
-	for index := range count {
-		if groupCtx.Err() != nil {
-			break
-		}
-		group.Go(func() error {
-			if fetchCtx, err := poolguard.ForConcurrentRead(groupCtx); err == nil && fetchCtx.Err() == nil {
-				fetch(fetchCtx, index)
-			}
-			return nil
-		})
-	}
-	_ = group.Wait()
 }
 
 func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.CheckBlock) comparison {
@@ -307,41 +197,18 @@ func (c *comparisonReader) comparedWith(ctx context.Context, check displaymodel.
 		}
 		generation := c.fills.generation
 		compared, held := c.bases[key]
-		var memoFacts *closeFacts
-		if held {
-			if c.closing != nil {
-				memoFacts = c.closing.baseFacts[key]
-			}
-		} else {
-			if c.closing != nil {
-				memoFacts = &closeFacts{}
-			}
-			restore := c.pushCloseFacts(memoFacts)
+		if !held {
 			if check.When == docs.CheckWhenBeforeMerge {
 				compared = c.headBases(ctx, check, scope)
 			} else {
 				compared = c.branchBases(ctx, check)
 			}
-			restore()
 		}
-		var deployFacts *closeFacts
-		if c.closing != nil {
-			deployFacts = &closeFacts{}
-		}
-		restoreDeploy := c.pushCloseFacts(deployFacts)
 		answer := c.withLiveDeploy(ctx, check, compared)
-		restoreDeploy()
 		if generation != c.fills.generation {
 			continue
 		}
 		c.bases[key] = compared
-		if c.closing != nil {
-			if !held {
-				c.closing.baseFacts[key] = memoFacts
-			}
-			c.closing.using.add(memoFacts)
-			c.closing.using.add(deployFacts)
-		}
 		return answer
 	}
 }
@@ -355,10 +222,6 @@ func (c *comparisonReader) clearHeadComparisons() {
 	clear(c.afterMerges)
 	clear(c.landingSets)
 	clear(c.merges)
-	if c.closing != nil {
-		clear(c.closing.baseFacts)
-		clear(c.closing.linkedFacts)
-	}
 	c.headGeneration = c.fills.generation
 }
 
@@ -554,11 +417,7 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 		return
 	}
 	c.learnDocs(checks)
-	reads := c.prefetchCommitPulls(ctx, checks)
-	if c.server.resultsPrefetched != nil {
-		c.server.resultsPrefetched()
-	}
-	if len(reads) > 0 {
+	if c.facts.Prepare(ctx, checks) {
 		c.clearHeadComparisons()
 	}
 	learned := false
@@ -576,7 +435,7 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 				continue
 			}
 			c.readThroughs[key] = struct{}{}
-			if ctx.Err() == nil && c.readThroughHead(ctx, result, reads) {
+			if ctx.Err() == nil && c.readThroughHead(ctx, result) {
 				learned = true
 			}
 		}
@@ -585,7 +444,7 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 		c.clearHeadComparisons()
 	}
 	if ctx.Err() != nil {
-		c.keepFetched(ctx, reads)
+		c.facts.KeepFetched(ctx)
 	}
 }
 
@@ -610,142 +469,8 @@ func (c *comparisonReader) appliesTo(issueKey, repo, branch string) []string {
 	return checks
 }
 
-const keepFetchedBound = 30 * time.Second
-
-func (c *comparisonReader) keepFetched(ctx context.Context, reads map[[2]string]commitPullRead) {
-	if c.readOnly || len(reads) == 0 {
-		return
-	}
-	keeping, cancel := c.server.clock().WithTimeout(context.WithoutCancel(ctx), keepFetchedBound)
-	defer cancel()
-	pairs := slices.SortedFunc(maps.Keys(reads), func(a, b [2]string) int {
-		return cmp.Compare(reads[a].order, reads[b].order)
-	})
-	for _, pair := range pairs {
-		read := reads[pair]
-		if _, asked := c.askedPulls[pair]; asked || !read.whole {
-			continue
-		}
-		if keeping.Err() != nil {
-			return
-		}
-		stored, unattributed, err := c.headStoredAt(keeping, pair[0], pair[1], read.issue)
-		if err != nil || (stored && !unattributed) {
-			continue
-		}
-		claimed := c.server.resultsNow()
-		if !c.server.commitPulls.Claim(pair[0], pair[1], claimed) {
-			continue
-		}
-		if c.storeClaimed(keeping, keeping, pair[0], pair[1], read.issue, claimed, read).cancelled {
-			return
-		}
-	}
-}
-
 func (c *comparisonReader) readThroughKey(ctx context.Context, result displaymodel.CheckResult) [3]string {
 	return [3]string{result.CheckIssueKey, c.commitRepositoryName(ctx, result.CheckIssueKey, result.CommitRepo), result.CommitSHA}
-}
-
-type commitPullRead struct {
-	repo, sha, issue string
-	order            int
-	pulls            delivery.CommitPulls
-	err              error
-	fetched, whole   bool
-}
-
-func (c *comparisonReader) prefetchCommitPulls(ctx context.Context, checks []displaymodel.CheckBlock) map[[2]string]commitPullRead {
-	if c.server.deps.resultsGitHub() == nil {
-		return nil
-	}
-	c.readAnsweredElsewhere(ctx, checks)
-	var reads []commitPullRead
-	planned := map[[2]string]bool{}
-	walked := map[[3]string]bool{}
-	for _, check := range checks {
-		if check.When != docs.CheckWhenBeforeMerge {
-			continue
-		}
-		compared := c.comparedWith(ctx, check)
-		for _, result := range check.Results {
-			if c.resultBasisAt(ctx, check.IssueKey, compared.bases, result) != nil {
-				continue
-			}
-			walk := c.readThroughKey(ctx, result)
-			if walked[walk] {
-				continue
-			}
-			walked[walk] = true
-			repo, read := c.readThroughRepository(ctx, result)
-			key := [2]string{repo, result.CommitSHA}
-			if read != delivery.RepositoryReadable || planned[key] {
-				continue
-			}
-			planned[key] = true
-			if c.server.commitPulls.Refuses(repo, result.CommitSHA, c.server.resultsNow()) || c.answeredElsewhereHolds(repo, result.CommitSHA) {
-				continue
-			}
-			stored, unattributed, err := delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, result.CommitSHA),
-				c.server.deps.Store.Pool, repo, result.CommitSHA, result.CheckIssueKey, c.answers)
-			if err == nil && (!stored || unattributed) {
-				reads = append(reads, commitPullRead{repo: repo, sha: result.CommitSHA, issue: result.CheckIssueKey, order: len(reads)})
-			}
-		}
-	}
-	if len(reads) == 0 {
-		return nil
-	}
-	fetchSideBySide(ctx, len(reads), func(fetchCtx context.Context, index int) {
-		read := &reads[index]
-		read.pulls, read.err = c.server.deps.Attributor.ReadCommitPulls(
-			fetchCtx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), &c.messages, read.repo, read.sha, c.server.resultsNow())
-		read.fetched, read.whole = true, fetchCtx.Err() == nil
-	})
-	fetched := make(map[[2]string]commitPullRead, len(reads))
-	for _, read := range reads {
-		if read.fetched {
-			fetched[[2]string{read.repo, read.sha}] = read
-		}
-	}
-	return fetched
-}
-
-func (c *comparisonReader) readAnsweredElsewhere(ctx context.Context, checks []displaymodel.CheckBlock) {
-	var shas []string
-	for _, check := range checks {
-		if check.When != docs.CheckWhenBeforeMerge {
-			continue
-		}
-		for _, result := range check.Results {
-			shas = append(shas, result.CommitSHA)
-		}
-	}
-	if len(shas) == 0 {
-		return
-	}
-	slices.Sort(shas)
-	answered, err := delivery.AnsweredCommitPulls(ctx, c.server.deps.Store.Pool, slices.Compact(shas), c.server.resultsNow())
-	if err != nil {
-		slog.Warn("dispatch: read which result commits' pull requests a read of any process stored", "error", err)
-		return
-	}
-	c.answeredElsewhere = answered
-}
-
-func (c *comparisonReader) answeredElsewhereHolds(repo, sha string) bool {
-	held, answered := c.answeredElsewhere[[2]string{strings.ToLower(repo), sha}]
-	if !answered {
-		return false
-	}
-	return !held || !c.server.branches.RepositoryFacts(c.branchCarry(), repo).Renamed
-}
-
-func (c *comparisonReader) branchCarry() *delivery.BranchCarry {
-	if c.readOnly {
-		return &c.carried
-	}
-	return nil
 }
 
 func (c *comparisonReader) commitStands(
@@ -917,8 +642,8 @@ func (c *comparisonReader) onNamedBranch(
 	return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: named}
 }
 
-func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymodel.CheckResult, reads map[[2]string]commitPullRead) bool {
-	if c.server.deps.resultsGitHub() == nil {
+func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymodel.CheckResult) bool {
+	if !c.facts.Discovers() {
 		return false
 	}
 	issue, sha := result.CheckIssueKey, result.CommitSHA
@@ -930,211 +655,11 @@ func (c *comparisonReader) readThroughHead(ctx context.Context, result displaymo
 	case delivery.RepositoryUnseen:
 		return false
 	}
-	if c.server.resultsReadingThrough != nil {
-		c.server.resultsReadingThrough(ctx, repo, sha)
-	}
-	stored, unattributed, err := c.headStoredAt(ctx, repo, sha, issue)
-	switch {
-	case err != nil:
+	answer := c.facts.Predicate(ctx, repo, sha, issue)
+	if answer.failed {
 		c.discoveryFailed(issue, repo)
-		return true
-	case stored && !unattributed:
-		c.headsForClose(repo, sha, issue, stored, unattributed)
-		return true
 	}
-	pair := [2]string{repo, sha}
-	if failed, asked := c.askedPulls[pair]; asked {
-		if failed || unattributed {
-			c.discoveryFailed(issue, repo)
-			return true
-		}
-		c.headsForClose(repo, sha, issue, stored, unattributed)
-		return false
-	}
-	if c.server.resultsClaiming != nil {
-		c.server.resultsClaiming(ctx, repo, sha)
-	}
-	discovered := c.discover(ctx, repo, sha, issue, reads[pair])
-	if discovered.cancelled {
-		return false
-	}
-	c.askedPulls[pair] = discovered.failed
-	failed := discovered.failed
-	if !failed && (unattributed || discovered.recheck || c.closing != nil) {
-		stored, unattributed, err = c.headStoredAt(ctx, repo, sha, issue)
-		failed = err != nil || unattributed
-	}
-	if failed {
-		c.discoveryFailed(issue, repo)
-	} else {
-		c.headsForClose(repo, sha, issue, stored, unattributed)
-	}
-	return discovered.learned || failed
-}
-
-func (c *comparisonReader) headsForClose(repo, sha, issueKey string, stored, unattributed bool) {
-	if c.closing != nil {
-		c.closing.heads[[3]string{strings.ToLower(repo), sha, issueKey}] = closeHeadAnswer{stored: stored, unattributed: unattributed}
-	}
-}
-
-type commitDiscovery struct {
-	learned, failed, cancelled, recheck bool
-}
-
-func (c *comparisonReader) discover(ctx context.Context, repo, sha, issue string, read commitPullRead) commitDiscovery {
-	if c.answeredElsewhereHolds(repo, sha) {
-		return commitDiscovery{}
-	}
-	now := c.server.resultsNow()
-	if !c.readOnly && c.server.commitPulls.Claim(repo, sha, now) {
-		if c.server.resultsClaimed != nil {
-			c.server.resultsClaimed(ctx, repo, sha)
-		}
-		return c.storeClaimed(ctx, nil, repo, sha, issue, now, read)
-	}
-	switch c.server.commitPulls.Held(repo, sha, now) {
-	case delivery.CommitPullCompleted:
-		if !c.server.commitPulls.CompletedSince(repo, sha, now, c.completionMark) {
-			return commitDiscovery{}
-		}
-		return commitDiscovery{learned: true, recheck: true}
-	case delivery.CommitPullFailed:
-		return commitDiscovery{failed: true}
-	}
-	return c.answerAlone(ctx, repo, sha, issue, now, read)
-}
-
-func (c *comparisonReader) pullsOf(ctx context.Context, repo, sha string, now time.Time, read commitPullRead) (delivery.CommitPulls, error) {
-	if !read.fetched {
-		return c.server.deps.Attributor.ReadCommitPulls(
-			ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), &c.messages, repo, sha, now)
-	}
-	for index := range read.pulls.Heads {
-		if read.pulls.Heads[index].CheckedAt != nil {
-			read.pulls.Heads[index].CheckedAt = &now
-		}
-	}
-	return read.pulls, read.err
-}
-
-func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha, issue string, claimed time.Time, read commitPullRead) commitDiscovery {
-	claims := &c.server.commitPulls
-	pulls, readErr := c.pullsOf(ctx, repo, sha, claimed, read)
-	if ctx.Err() != nil {
-		claims.Release(repo, sha, claimed)
-		return commitDiscovery{cancelled: true}
-	}
-	written, storeErr := delivery.StoreCommitPulls(ctx, c.server.deps.Store.Pool, c.server.deps.Events, pulls)
-	if storeErr != nil && ctx.Err() != nil {
-		claims.Release(repo, sha, claimed)
-		return commitDiscovery{cancelled: true}
-	}
-	if storeErr == nil && c.server.resultsStored != nil {
-		c.server.resultsStored(ctx, repo, sha)
-	}
-	if readErr != nil {
-		logFailedDiscovery(repo, sha, readErr)
-	}
-	failed := readErr != nil || unattributedPast(pulls, sha, issue)
-	switch {
-	case storeErr != nil:
-		slog.Warn("dispatch: store the pull requests GitHub named for a result's commit",
-			"repo", repo, "commit", sha, "error", storeErr)
-		c.answers.Add(pulls)
-		if failed {
-			claims.Fail(repo, sha, claimed)
-			return commitDiscovery{learned: true, failed: true}
-		}
-		claims.Release(repo, sha, claimed)
-		return commitDiscovery{learned: true, recheck: unattributedAt(pulls, sha)}
-	case failed:
-		claims.Fail(repo, sha, claimed)
-		return commitDiscovery{learned: written > 0, failed: true}
-	case !pulls.AtHead && c.holdsUntilHeadMoves(ctx, repo, pulls):
-		if _, accepted := claims.Complete(repo, sha, claimed); accepted {
-			c.recordAnswered(ctx, recordOn, repo, sha, delivery.CommitPullHeldUntil(sha, claimed))
-		}
-	case written > 0 && !pulls.AtHead:
-		if until, accepted := claims.Settle(repo, sha, claimed); accepted {
-			c.recordAnswered(ctx, recordOn, repo, sha, until)
-		}
-	default:
-		if until, accepted := claims.Complete(repo, sha, claimed); accepted {
-			c.recordAnswered(ctx, recordOn, repo, sha, until)
-		}
-	}
-	return commitDiscovery{learned: written > 0, recheck: unattributedAt(pulls, sha)}
-}
-
-func (c *comparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string, pulls delivery.CommitPulls) bool {
-	if pulls.OtherBase {
-		return false
-	}
-	if facts := c.server.branches.RepositoryFacts(c.branchCarry(), repo); facts.Fork || facts.Renamed {
-		return false
-	}
-	if c.eventsArrive == nil {
-		arrive, err := delivery.PullRequestEventsArrive(ctx, c.server.deps.Store.Pool)
-		if err != nil {
-			slog.Warn("dispatch: read whether GitHub's pull request deliveries arrive", "error", err)
-			if ctx.Err() != nil {
-				return false
-			}
-		}
-		c.eventsArrive = &arrive
-	}
-	return *c.eventsArrive
-}
-
-const recordAnsweredBound = 5 * time.Second
-
-func (c *comparisonReader) recordAnswered(ctx, recordOn context.Context, repo, sha string, notBefore time.Time) {
-	if recordOn == nil {
-		var cancel context.CancelFunc
-		recordOn, cancel = c.server.clock().WithTimeout(context.WithoutCancel(ctx), recordAnsweredBound)
-		defer cancel()
-	}
-	renamed := c.server.branches.RepositoryFacts(c.branchCarry(), repo).Renamed
-	if err := delivery.RecordCommitPullAnswered(recordOn, c.server.deps.Store.Pool, repo, sha, notBefore, c.server.resultsNow(), renamed); err != nil {
-		slog.Warn("dispatch: record for every process that a result commit's pull requests are stored",
-			"repo", repo, "commit", sha, "error", err)
-	}
-}
-
-func (c *comparisonReader) answerAlone(ctx context.Context, repo, sha, issue string, now time.Time, read commitPullRead) commitDiscovery {
-	pulls, readErr := c.pullsOf(ctx, repo, sha, now, read)
-	if ctx.Err() != nil {
-		return commitDiscovery{cancelled: true}
-	}
-	c.answers.Add(pulls)
-	learned := len(pulls.Heads) > 0
-	if readErr != nil {
-		logFailedDiscovery(repo, sha, readErr)
-		return commitDiscovery{learned: learned, failed: true}
-	}
-	if unattributedPast(pulls, sha, issue) {
-		return commitDiscovery{learned: learned, failed: true}
-	}
-	return commitDiscovery{learned: learned, recheck: unattributedAt(pulls, sha)}
-}
-
-func unattributedAt(pulls delivery.CommitPulls, sha string) bool {
-	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
-		return (head.State == "open" || head.State == "merged") && head.HeadSHA == sha && !head.AttributionComplete
-	})
-}
-
-func unattributedPast(pulls delivery.CommitPulls, sha, issueKey string) bool {
-	return slices.ContainsFunc(pulls.Heads, func(head delivery.PullRequestHead) bool {
-		return (head.State == "open" || head.State == "merged") && head.HeadSHA != sha &&
-			!head.AttributionComplete && (head.IssueKey == nil || *head.IssueKey != issueKey)
-	})
-}
-
-func logFailedDiscovery(repo, sha string, err error) {
-	slog.Info("dispatch: GitHub did not answer the pull requests of a result's commit",
-		"repo", repo, "commit", sha, "error", err)
+	return answer.learned || answer.failed
 }
 
 func (c *comparisonReader) discoveryFailed(issueKey, repo string) {
@@ -1150,9 +675,6 @@ func (c *comparisonReader) discoveryFailed(issueKey, repo string) {
 }
 
 func (c *comparisonReader) discoveryFailedFor(issueKey, scope string) bool {
-	if c.closing != nil && issueKey == c.closing.issue {
-		c.closing.using.recordDiscovery(scope)
-	}
 	repos := c.failedDiscoveries[issueKey]
 	if scope == "" {
 		return len(repos) > 0
@@ -1172,20 +694,11 @@ func (c *comparisonReader) readThroughRepository(ctx context.Context, result dis
 	return *repo, read
 }
 
-func (c *comparisonReader) headStoredAt(ctx context.Context, repo, sha, issueKey string) (stored, unattributed bool, err error) {
-	stored, unattributed, err = delivery.HeadStoredAt(c.server.storedHeadsReadOn(ctx, repo, sha), c.server.deps.Store.Pool, repo, sha, issueKey, c.answers)
-	if err != nil {
-		slog.Warn("dispatch: read the stored pull request heads of a commit",
-			"repo", repo, "commit", sha, "error", err)
-	}
-	return stored, unattributed, err
-}
-
 func (c *comparisonReader) repositoryOf(ctx context.Context, issueKey string) (*string, bool) {
 	if memoized, held := c.repos[issueKey]; held {
 		return memoized.repo, memoized.answered
 	}
-	answer := checkIssueRepository(ctx, c.server.deps.Store.Pool, issueKey)
+	answer := c.facts.IssueRepository(ctx, issueKey)
 	c.repos[issueKey] = answer
 	return answer.repo, answer.answered
 }
@@ -1195,16 +708,7 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	if answer, memoized := c.defaults[key]; memoized {
 		return answer.branch, answer.read
 	}
-	if c.replaying {
-		return noDefaultBranchNamed, delivery.RepositoryReadFailed
-	}
-	var branch string
-	var read delivery.RepositoryRead
-	if c.readOnly {
-		branch, read = c.server.branches.ReadDefaultBranchOf(ctx, c.server.deps.resultsGitHub(), &c.carried, repo, c.server.resultsNow())
-	} else {
-		branch, read = c.server.branches.DefaultBranchOf(ctx, c.server.deps.resultsGitHub(), repo, c.server.resultsNow())
-	}
+	branch, read := c.facts.DefaultBranch(ctx, repo)
 	c.defaults[key] = defaultBranchAnswer{spelled: repo, branch: branch, read: read}
 	return branch, read
 }
@@ -1212,22 +716,9 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{strings.ToLower(repo), branch, sha}
 	if answer, memoized := c.commits[memo]; memoized {
-		if c.closing != nil {
-			c.closing.using.recordBranch(memo[0], branch, sha, answer)
-		}
 		return answer
 	}
-	var carry *delivery.BranchCarry
-	if c.readOnly {
-		carry = &c.carried
-	}
-	answer := c.server.branches.ApplyCommitOnBranch(
-		ctx, c.server.deps.Store.Pool, c.server.deps.resultsGitHub(), c.answers,
-		carry, repo, branch, sha, c.server.resultsNow(), c.branchFetches[memo])
-	delete(c.branchFetches, memo)
+	answer := c.facts.OnBranch(ctx, repo, branch, sha)
 	c.commits[memo] = answer
-	if c.closing != nil {
-		c.closing.using.recordBranch(memo[0], branch, sha, answer)
-	}
 	return answer
 }

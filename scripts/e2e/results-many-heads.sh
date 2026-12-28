@@ -290,6 +290,7 @@ start_stack() {
     DISPATCH_LISTEN_HOST=127.0.0.1
     DISPATCH_PORT="$dispatch_port"
     DISPATCH_SERVER_URL="$dispatch_url"
+    DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=8760h
     DISPATCH_TEST_HOOKS=1
     DISPATCH_WEB_DIST="$dir/web-dist"
     ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"

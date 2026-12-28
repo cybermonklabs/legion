@@ -46,10 +46,7 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 	if heads, held := c.issueHeads[issueKey]; held {
 		return heads, nil
 	}
-	heads, err := c.server.deps.Attributor.HeadsAttributedTo(ctx, c.server.deps.Store.Pool, issueKey, c.answers, nil)
-	if err == nil && c.gateHeads != nil {
-		heads, err = c.gateHeads.heads(ctx, c.server, issueKey, heads)
-	}
+	heads, err := c.facts.Heads(ctx, issueKey)
 	if err == nil {
 		c.issueHeads[issueKey] = heads
 	}
@@ -80,9 +77,6 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	}
 	hadHeads := len(heads) != 0
 	heads = c.applicableHeads(issueKey, check.BlockID, heads)
-	if c.closing != nil && issueKey == c.closing.issue {
-		c.closing.using.recordHeads(scope, heads)
-	}
 	if len(heads) == 0 && unread == "" && (len(check.Branches) != 0 || hadHeads) {
 		return noBases(model.ReasonNoPullRequestOnBranches)
 	}
@@ -131,7 +125,7 @@ func (c *comparisonReader) mergedInOrder(ctx context.Context, heads []delivery.A
 	for index, head := range heads {
 		rows[index] = head.MergeTime()
 	}
-	return c.server.fillMergeTimes(ctx, c.fills, rows)
+	return c.fillMergeTimes(ctx, rows)
 }
 
 func repositoryHeads(heads []delivery.AttributedHead, repo string) []delivery.AttributedHead {

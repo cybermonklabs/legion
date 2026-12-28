@@ -188,6 +188,7 @@ go_test(
         "ci_results_repair_test.go",
         "ci_results_test.go",
         "ci_ttl_outage_test.go",
+        "close_facts_test.go",
         "commit_held_test.go",
         "commit_pull_holds_test.go",
         "commit_pull_reads_test.go",

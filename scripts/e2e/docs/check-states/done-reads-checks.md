@@ -66,7 +66,7 @@ The listed assertion must fail; a setup failure or a failure only in another row
 - `failing-check` / `failing-check-refusal`: In `readCloseChecks`, omit the assignment of `closeChecksRefusal` to `read.refusal`.
   P's close returns 200, not 409.
 
-- `no-merge` / `no-merge-accepted`: In `readCloseCheckBasis`, skip the early return when `hasMergedCloseHead` is false.
+- `no-merge` / `no-merge-accepted`: In `closeCheckBasisOf`, skip the early return when `hasMergedCloseHead` is false.
   The issue with only an open pull request is refused despite having no merge.
 
 - `all-pass` / `all-pass-accepted`: Return the 409 `ISSUE_CHECKS_NOT_PASSING` error instead of success when the computed list of non-passing checks is empty, but keep the no-merge return.

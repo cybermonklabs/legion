@@ -148,6 +148,69 @@ export function checksOfAnswer(answer: JsonValue): JsonObject[] {
   return objectsOf(objectOf(answer).checks);
 }
 
+function withEachCheck(answer: JsonValue, map: (check: JsonObject) => JsonObject): JsonValue {
+  return Object.fromEntries(
+    Object.entries(objectOf(answer)).map(([key, value]): [string, JsonValue] => [
+      key,
+      key === "checks" || key === "items" ? objectsOf(value).map(map) : value,
+    ])
+  );
+}
+
+function withMemberAfter(
+  object: JsonObject,
+  after: string,
+  name: string,
+  member: JsonValue
+): JsonObject {
+  return Object.fromEntries(
+    Object.entries(object).flatMap(([key, value]): [string, JsonValue][] =>
+      key === after
+        ? [
+            [key, value],
+            [name, member],
+          ]
+        : [[key, value]]
+    )
+  );
+}
+
+export function withIssueRepositories(
+  answer: JsonValue,
+  repositories: Readonly<Record<string, string>>
+): JsonValue {
+  return withEachCheck(answer, (check) =>
+    withMemberAfter(check, "issue_key", "repo", repositories[textOf(check.issue_key)])
+  );
+}
+
+export function withCIJobLinks(
+  answer: JsonValue,
+  jobUrls: Readonly<Record<string, string>>
+): JsonValue {
+  const linked = (ci: JsonObject): JsonObject =>
+    textOf(ci.result) === ""
+      ? ci
+      : withMemberAfter(ci, "result", "url", jobUrls[`${textOf(ci.repo)}@${textOf(ci.commit)}`]);
+  return withEachCheck(answer, (check) => {
+    const pass = objectOf(check.pass_stands);
+    return {
+      ...check,
+      ...(isObject(check.ci) ? { ci: linked(check.ci) } : {}),
+      ...(Array.isArray(pass.subjects)
+        ? {
+            pass_stands: {
+              ...pass,
+              subjects: objectsOf(pass.subjects).map((subject) =>
+                isObject(subject.ci) ? { ...subject, ci: linked(subject.ci) } : subject
+              ),
+            },
+          }
+        : {}),
+    };
+  });
+}
+
 function basisKey(basis: JsonObject): string {
   return [basis.kind, basis.repo, basis.pull_request, basis.commit, basis.branch]
     .map(textOf)

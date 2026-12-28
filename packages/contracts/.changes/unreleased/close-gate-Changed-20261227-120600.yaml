@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
-  The issue update contract explains that ISSUE_CHECKS_CHANGED also asks callers to
-  retry when Dispatch cannot confirm a check answer because its inputs were not saved.
-  The refusal code and HTTP status stay unchanged.
+  The issue update contract, like every other surface that documents the close refusal,
+  now tells callers to retry 503 ISSUE_CHECKS_CHANGED "when Dispatch cannot confirm the
+  check answers against stored state". The refusal code and HTTP status stay unchanged.
 time: 2026-12-27T12:06:00Z
 custom:
   Issue: INFRA-8661

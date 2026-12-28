@@ -3,6 +3,7 @@ export const own = "acme/many-heads-own";
 const linkA = "acme/many-heads-linked-a";
 const linkB = "acme/many-heads-linked-b";
 export const repos = [own, linkA, linkB] as const;
+export const projectRepository = own;
 
 export const installations: Readonly<Record<string, number>> = {
   [linkA]: 802,
@@ -532,6 +533,17 @@ export function ciDeliveriesOf(
   ];
 }
 
+function ciJobUrlsOf(runs: readonly CIRun[]): Record<string, string> {
+  const urls: Record<string, string> = {};
+  for (const { event, body } of runs.flatMap(ciDeliveriesOf)) {
+    if (event !== "check_run") continue;
+    const repository = body.repository as { readonly full_name: string };
+    const checkRun = body.check_run as { readonly head_sha: string; readonly html_url: string };
+    urls[`${repository.full_name}@${checkRun.head_sha}`] = checkRun.html_url;
+  }
+  return urls;
+}
+
 export function envelopeOf(pull: Pull): Record<string, string> {
   const payload: Record<string, string> = {
     action: pull.state === "open" ? "opened" : "closed",
@@ -587,11 +599,13 @@ export interface RecordedResult extends PlannedResult {
 export interface Manifest {
   readonly issue: string;
   readonly merged_only_issue: string;
+  readonly issue_repositories: Readonly<Record<string, string>>;
   readonly own: string;
   readonly linked: readonly string[];
   readonly installations: Readonly<Record<string, number>>;
   readonly github_seed: Record<string, unknown>;
   readonly ci_runs: readonly CIRun[];
+  readonly ci_job_urls: Readonly<Record<string, string>>;
   readonly open_heads: readonly OpenHead[];
   readonly merged: number;
   readonly checks: readonly CheckPlan[];
@@ -620,15 +634,18 @@ export function manifestOf(key: string, mergedOnlyKey: string, ids: readonly str
   const planned = resultsOf(pulls);
   const open = pulls.filter((each) => each.issue === "main" && each.state === "open");
   const mergedOnly = pulls.filter((each) => each.issue === "merged_only");
+  const runs = ciRunsOf(pulls);
   return {
     at_none: pullOf(pulls, own, 1001).history[0] ?? "",
     at_open: pullOf(pulls, own, 401).head,
     cardinality: cardinalityOf(planned),
     checks: checksOf(),
-    ci_runs: ciRunsOf(pulls),
+    ci_job_urls: ciJobUrlsOf(runs),
+    ci_runs: runs,
     github_seed: githubSeedOf(pulls, "read"),
     installations,
     issue: key,
+    issue_repositories: { [key]: projectRepository, [mergedOnlyKey]: projectRepository },
     linked: [linkA, linkB],
     merged: pulls.filter((each) => each.issue === "main" && each.state === "merged").length,
     merged_only: {

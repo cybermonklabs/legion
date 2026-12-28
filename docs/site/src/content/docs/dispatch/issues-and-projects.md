@@ -80,6 +80,8 @@ set of pull requests it checks, save the links, repository, or parent separately
 
 A status-change dry run to Done accepts proposed `external_links`, `repo`, and `parent` values.
 Dispatch uses them to check the basis for the close without saving them or anything it discovers.
+A dry run checks the same stored facts as the close and adds only what its own read would save,
+so it answers as the close does when that close's own saves succeed.
 Those fields are valid only on a status-change request to Done with `dry_run: true`.
 
 A closed issue still takes comments and messages, from people and agents: a comment, a reply, a

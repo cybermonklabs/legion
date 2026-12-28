@@ -319,9 +319,6 @@ func (c *comparisonReader) rowRepository(ctx context.Context, issueKey string, c
 		heads, err := c.attributedHeads(ctx, issueKey)
 		ownRow = err == nil && parentReadThroughOwn(heads, *own, linked)
 	}
-	if c.closing != nil && issueKey == c.closing.issue {
-		c.closing.using.recordRowRepository(linked, ownRow)
-	}
 	if ownRow {
 		return ""
 	}
@@ -356,26 +353,11 @@ func (c *comparisonReader) spelledOnce(repo string) string {
 func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	key := [3]string{check.IssueKey, check.When, strings.ToLower(repo)}
 	if compared, held := c.linkedBases[key]; held {
-		if c.closing != nil {
-			c.closing.using.add(c.closing.linkedFacts[key])
-		}
 		return compared
 	}
-	var facts *closeFacts
-	if c.closing != nil {
-		facts = &closeFacts{}
-	}
-	restore := c.pushCloseFacts(facts)
 	compared, cache := c.computeLinkedBranchBases(ctx, check, repo)
-	restore()
-	if c.closing != nil {
-		c.closing.using.add(facts)
-	}
 	if cache {
 		c.linkedBases[key] = compared
-		if c.closing != nil {
-			c.closing.linkedFacts[key] = facts
-		}
 	}
 	return compared
 }
@@ -393,17 +375,12 @@ func (c *comparisonReader) computeLinkedBranchBases(ctx context.Context, check d
 	if !answered || ownRepo == nil {
 		return noBases(model.ReasonReadFailed), false
 	}
-	restore := c.pushCloseFacts(nil)
 	own := c.mergesIn(ctx, check.IssueKey, *ownRepo, false)
 	linked := c.linkedMergeCandidates(ctx, check.IssueKey)
-	restore()
 	if !own.read || len(own.pulls) == 0 && !linked.read {
 		return noBases(model.ReasonReadFailed), false
 	}
 	merged := len(own.pulls) > 0 || len(linked.repos) > 0
-	if c.closing != nil && check.IssueKey == c.closing.issue {
-		c.closing.using.recordMerged(check.IssueKey, merged)
-	}
 	missed := !merged && c.discoveryFailedFor(check.IssueKey, "")
 	compared := c.branchesIn(ctx, check, walked, true, merged)
 	for index := range compared.bases {
@@ -428,12 +405,9 @@ type linkedMergesAnswer struct {
 
 func (c *comparisonReader) linkedMergeCandidates(ctx context.Context, issueKey string) linkedMergesAnswer {
 	if answer, held := c.linkedMerges[issueKey]; held {
-		if c.closing != nil && issueKey == c.closing.issue && answer.read {
-			c.closing.using.recordLinkedRepos(issueKey, answer.repos)
-		}
 		return answer
 	}
-	links, err := c.server.linkedRepositories(ctx, c.server.deps.Store.Pool, issueKey)
+	links, err := c.facts.LinkedRepositories(ctx, issueKey)
 	answer := linkedMergesAnswer{read: err == nil}
 	if err != nil {
 		slog.Warn("dispatch: read linked repositories for merged work", "issue", issueKey, "error", err)
@@ -446,8 +420,5 @@ func (c *comparisonReader) linkedMergeCandidates(ctx context.Context, issueKey s
 		}
 	}
 	c.linkedMerges[issueKey] = answer
-	if c.closing != nil && issueKey == c.closing.issue && answer.read {
-		c.closing.using.recordLinkedRepos(issueKey, answer.repos)
-	}
 	return answer
 }

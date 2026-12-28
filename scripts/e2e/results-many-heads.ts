@@ -48,6 +48,8 @@ import {
   textDiff,
   textOf,
   unreadAttributionProblems,
+  withCIJobLinks,
+  withIssueRepositories,
 } from "./results-many-heads-answers";
 import {
   ciDeliveriesOf,
@@ -59,6 +61,7 @@ import {
   manifestOf,
   own,
   project,
+  projectRepository,
   pullsOf,
   repos,
   resultsOf,
@@ -378,7 +381,7 @@ async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
   await awaitFact("the CI intake to bind dispatch-ci", 60_000, async () =>
     (await psql(
       databaseUrl,
-      "select count(*) from ci_event_positions where durable = 'dispatch-ci'"
+      "select count(*) from ci_event_positions where durable = 'dispatch-ci-copies'"
     )) === "0"
       ? "it holds no position"
       : ""
@@ -488,7 +491,9 @@ async function seed(stack: Stack): Promise<void> {
     key: project,
     name: "Ten heads in three repositories",
   });
-  await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo: own });
+  await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, {
+    repo: projectRepository,
+  });
   await awaitDeliveryIntake(nats, 60_000, 250);
 
   const keys: string[] = [];
@@ -1064,6 +1069,33 @@ function firstReadOf(id: string): LoadedRead | undefined {
   return record === undefined ? undefined : loadRead(cellDirOf(id), record);
 }
 
+function heldReadOf(cell: Cell, id: string, manifest: Manifest, index = 0): LoadedRead | undefined {
+  const stored = loadCell(id);
+  const record = stored?.reads[index];
+  if (stored === undefined || record === undefined) return undefined;
+  const read = loadRead(cellDirOf(id), record);
+  if (cell.server !== "head" || stored.server.label !== "base") return read;
+  const answers = read.answers.map((answer) =>
+    answer === undefined
+      ? undefined
+      : withCIJobLinks(
+          withIssueRepositories(answer, manifest.issue_repositories),
+          manifest.ci_job_urls
+        )
+  );
+  const printed = answerOf(read);
+  return {
+    ...read,
+    answers,
+    stdout:
+      read.record.form === "json" && printed !== undefined
+        ? read.stdout.replace(JSON.stringify(printed, null, 2), () =>
+            JSON.stringify(answers.at(-1), null, 2)
+          )
+        : read.stdout,
+  };
+}
+
 function contentProblems(read: ReadSpec, answer: JsonValue, manifest: Manifest): string[] {
   if (read.issue === "merged_only") return mergedOnlyHealthyProblems(answer, manifest);
   if (read.form === "at-open") return atAnswerProblems(answer, manifest.at_open);
@@ -1377,7 +1409,7 @@ function judge(
       writeJson(join(dir, "answer.normalized.json"), normalizeAnswer(answer, githubOrigins()));
     }
   } else if (j.kind === "equal") {
-    const want = firstReadOf(j.to);
+    const want = heldReadOf(cell, j.to, manifest);
     if (first === undefined || want === undefined)
       problems.push(`no read, or no cell ${j.to} to compare with`);
     else {
@@ -1403,23 +1435,29 @@ function judge(
       );
     }
   } else if (j.kind === "fault") {
-    const oracleRead = firstReadOf(j.oracle);
+    const oracleRead = heldReadOf(cell, j.oracle, manifest);
     const oracle = oracleRead === undefined ? undefined : answerOf(oracleRead);
     if (oracle === undefined)
       problems.push(`${j.oracle} holds no complete answer to judge against`);
     const baseId = cell.id.replace("-head", "-base");
-    const baseCell = loadCell(baseId);
     for (const [index, read] of loaded.entries()) {
       const routes = routesOf(dir, read.record);
-      const baseRecord = baseCell?.reads[index];
-      const base =
-        baseRecord === undefined ? undefined : answerOf(loadRead(cellDirOf(baseId), baseRecord));
+      const baseRead = heldReadOf(cell, baseId, manifest, index);
+      const base = baseRead === undefined ? undefined : answerOf(baseRead);
       problems.push(...boundProblems(read, routes, true));
       problems.push(...faultProblems(j.fault, read, first ?? read, routes, oracle, base, manifest));
       const answer = answerOf(read);
-      if (answer !== undefined && base !== undefined) {
+      const rawBody = baseRead?.record.answers.at(-1)?.body_file;
+      if (answer !== undefined && base !== undefined && rawBody !== undefined) {
         const diff = answerDiff(answer, base, 60);
-        writeFileSync(join(dir, `base-difference-${index + 1}.txt`), `${diff.join("\n")}\n`);
+        const header = [
+          `# Differences from the base answer in ${join("cells", baseId, rawBody)}, kept as served,`,
+          '# with repo (#12616) and ci.url (#11860) added to it by the rules of "Equal to the oracle" in scripts/e2e/docs/results-many-heads.md.',
+        ];
+        writeFileSync(
+          join(dir, `base-difference-${index + 1}.txt`),
+          `${[...header, ...diff].join("\n")}\n`
+        );
         notes.push(
           `beside ${baseId}: ${diff.length === 0 ? "the same answer" : `${diff.length}${diff.length === 60 ? "+" : ""} differences, the first ${diff.slice(0, 2).join("; ")}`}`
         );
@@ -1449,7 +1487,7 @@ function judge(
       }
     }
   } else if (j.kind === "concurrent") {
-    const want = firstReadOf(j.to);
+    const want = heldReadOf(cell, j.to, manifest);
     const wantAnswer = want === undefined ? undefined : answerOf(want);
     if (want === undefined || wantAnswer === undefined)
       problems.push(`no answer of ${j.to} to compare with`);

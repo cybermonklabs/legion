@@ -16,8 +16,11 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name: "headsreads",
-	Doc:  "reports, in the non-test files of internal/dispatch/delivery, a type that keeps a request's answers past it, a field of a process-held type processHolds does not name, a function taking HeadAnswers that resultsHeadsReads and answeredReads do not name, a stale entry of those censuses, a heads read whose statement its one function does not reach or another exported function reaches, other than a snapshot reader snapshotReaders names for it, and a snapshotReaders entry whose function does not run its statement",
-	Run:  run,
+	Doc: "reports, in the non-test files of internal/dispatch/delivery, a type that keeps a request's answers past it, a field of a process-held type processHolds does not name, a function taking HeadAnswers that resultsHeadsReads and answeredReads do not name, a stale entry of those censuses, a heads read whose statement its one function does not reach or another exported function reaches, other than a snapshot reader snapshotReaders names for it, and a snapshotReaders entry whose function does not run its statement. " +
+		"Only an exported function is checked as a second entry point; an unexported one is reported through the exported functions that reach it. " +
+		"snapshotReaders holds the one reviewed exception, ReadCloseFacts: a close decides its checks again from one statement snapshot of every stored fact its decision reads, " +
+		"so ReadCloseFacts runs headsAttributedQuery and mergeOfIssueQuery inside that statement, where their one functions would each read a snapshot of its own",
+	Run: run,
 }
 
 const (
