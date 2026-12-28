@@ -853,7 +853,12 @@ func (s *server) readableThreadAs(w http.ResponseWriter, r *http.Request, id, se
 			s.writeHandlerError(w, r, err)
 			return messageRead{}, false
 		}
-		if !read.hasSession(named) {
+		inside, err := s.threadNamesSession(r.Context(), read, named)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return messageRead{}, false
+		}
+		if !inside {
 			caller, _, ok := s.admittedCaller(w, r)
 			if !ok {
 				return messageRead{}, false
@@ -895,16 +900,21 @@ func (s *server) threadReplacedSession(r *http.Request, read messageRead, sessio
 	return target.ID, nil
 }
 
-func (read messageRead) hasSession(session string) bool {
+func (s *server) threadNamesSession(ctx context.Context, read messageRead, session string) (bool, error) {
 	if messageTarget(read.Message.Target) == "session:"+session {
-		return true
+		return true, nil
 	}
+	var writers []model.Actor
 	for _, reply := range read.Replies {
 		if reply.Author.Kind == "session" && reply.Author.ID == session {
-			return true
+			writers = append(writers, reply.Author)
 		}
 	}
-	return false
+	hides, err := hiddenActorsOf(ctx, s.deps.Store.Pool, writers...)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(writers, func(writer model.Actor) bool { return !hides(writer) }), nil
 }
 
 func (s *server) readMessage(ctx context.Context, who model.Actor, issueKey, id string, trees bool) (messageRead, error) {

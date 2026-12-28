@@ -242,7 +242,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 
 func liveEventNeedsProjection(event model.Event) bool {
 	if contracts.IsDispatchChildEvent(event.Type) || contracts.ProjectableDispatchEvent(event.Type).Needed() ||
-		projectOwnEvents[event.Type] || followerEvents[event.Type] || event.Actor.Kind == "session" {
+		projectOwnEvents[event.Type] || followerEvents[event.Type] || event.Actor.Kind == "session" || event.Actor.Act != nil {
 		return true
 	}
 	payload, ok := event.Payload.(json.RawMessage)

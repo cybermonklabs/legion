@@ -139,6 +139,7 @@ func (reads *seenSessionReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn,
 		sessionIsStoredStatement:  "stored row",
 		sessionFillEndedStatement: "session fill",
 		everyProjectStatement:     "every project",
+		agentFactsStatement:       "agent facts",
 	}[data.SQL]
 	if name != "" {
 		reads.mu.Lock()
@@ -387,6 +388,47 @@ func TestASelfNamedSessionReadsItsStoredRowOnlyWhereItIsNotSeen(t *testing.T) {
 	require(outside, "the remove of a hidden session", seenHidden, false, false, recorded...)
 	require(outside, "the remove of an id without a row", seenNever, false, false, unrecorded...)
 	require(outside, "the remove of a live agent without a row", seenLiveOnly, false, true, unrecorded...)
+}
+
+// TestAFieldNamesAnAgentWithoutARowToFullMembersAlone holds which ids a field shows that holds an id alone, such as the
+// holder of a role, and what that costs. It never asks for the live agents, so a holder stays when its session ends.
+func TestAFieldNamesAnAgentWithoutARowToFullMembersAlone(t *testing.T) {
+	t.Parallel()
+	const own = "a-limited-members-own-session"
+	reads := &seenSessionReads{}
+	rig := newSeenSessionsRig(t, reads)
+	storetest.CompleteSessionHistory(t, rig.database)
+	seedExec(t, rig.database, "the limited member's session", `insert into agent_sessions (id, person) values ($1, $2)`, own, followerReaders[1].login)
+	ids := append(slices.Clone(everySeenSession), own, legionDaemonSessionPrefix+privateTestProject)
+	require := func(name string, caller model.Actor, want []string, cost ...string) {
+		t.Helper()
+		ctx := rig.asCaller(t, caller)
+		viewer, err := rig.served.requestViewer(ctx)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		reads.take()
+		shows, err := shownSessionsTo(ctx, rig.database.Pool, viewer, ids)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if sent := reads.take(); !slices.Equal(sent, cost) {
+			t.Errorf("%s reads %q, want %q", name, sent, cost)
+		}
+		if got := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !shows(id) }); !slices.Equal(got, want) {
+			t.Errorf("%s reads the ids %q, want %q", name, got, want)
+		}
+	}
+	full, limited := model.BrowserActor(followerReaders[0].login), model.BrowserActor(followerReaders[1].login)
+	require("a full member while nothing is private", full, ids)
+	rig.makePrivate(t)
+	outside := []string{seenPlaced, seenUnplaced, seenLiveOnly, seenNever, own}
+	require("a member of every project", model.BrowserActor(brokerTestPerson), ids, "agent facts")
+	require("a full member", full, outside, "agent facts")
+	require("a limited member", limited, []string{seenPlaced, own}, "listed sessions", "agent facts")
+	hiddenItself := model.Actor{Kind: "session", ID: seenHidden, Owner: &followerReaders[0].login,
+		Credential: &model.Credential{Session: seenHidden, Projects: []string{brokerTestProject}}}
+	require("a hidden agent", hiddenItself, []string{seenPlaced, seenUnplaced, seenLiveOnly, seenHidden, seenNever, own}, "agent facts")
 }
 
 // TestSeenSessionsFailWhileTheListenerDoesNotAnswer holds that a session with no stored row is not

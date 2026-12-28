@@ -46,7 +46,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	ctx := context.Background()
 	since := f.now.Add(-72 * time.Hour)
 
-	inventory, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
+	inventory, err := List(ctx, f.database.Pool, *model.ServerViewer, nil, answersReader, since, false)
 	if err != nil {
 		t.Fatalf("list the reader's answers: %v", err)
 	}
@@ -157,7 +157,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	} {
 		step.edit()
 		f.send()
-		listed, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
+		listed, err := List(ctx, f.database.Pool, *model.ServerViewer, nil, answersReader, since, false)
 		if err != nil {
 			t.Fatalf("list the reader's answers after %s: %v", step.name, err)
 		}
