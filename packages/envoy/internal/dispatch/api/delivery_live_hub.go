@@ -354,7 +354,7 @@ func (h *deliveryHub) moveLegionSubLocked(g *hubGeneration, sub *deliverySub, vi
 		view = &deliveryView{spec: spec, subs: map[*deliverySub]struct{}{}}
 		g.views[spec.key] = view
 	}
-	moved := &deliverySub{id: sub.id, conn: sub.conn, view: view, caller: reader, readerEpoch: sub.readerEpoch, needsSnapshot: true, needsVerdict: true}
+	moved := &deliverySub{id: sub.id, conn: sub.conn, view: view, caller: *spec.reader, readerEpoch: sub.readerEpoch, needsSnapshot: true, needsVerdict: true}
 	view.subs[moved] = struct{}{}
 	g.conns[sub.conn][sub.id] = moved
 	switch {
