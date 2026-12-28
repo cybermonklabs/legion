@@ -1,7 +1,22 @@
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index 636acc9c0c9b..b958fa8d1152 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -184,7 +184,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
+ 	holds := s.reviewRolePods.held(issue, pod)
+ 	began := waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, holds)
+ 	awaited := !began.IsZero() || len(roundPodWaiters(group, round)) > 0
+-	if open == "" && !awaited && !slices.Contains(drift.reasons.Kinds(), runtime.DriftRepository) {
++	if open == "" && !awaited && !slices.Contains(drift.reasons.Kinds(), runtime.DriftRepository) && !slices.Contains(drift.reasons.Kinds(), runtime.DriftImage) {
+ 		if !drift.recordUnread && drift.plans.err() == nil {
+ 			delete(s.podOpeningHolds, issue)
+ 		}
 diff --git a/packages/daemon/internal/runtime/drift.go b/packages/daemon/internal/runtime/drift.go
+index fb7af27a0e41..06f59795211f 100644
 --- a/packages/daemon/internal/runtime/drift.go
 +++ b/packages/daemon/internal/runtime/drift.go
-@@ -146,6 +146,6 @@
+@@ -148,7 +148,7 @@ func (rs DriftReasons) Breaks() bool {
+ 
  func (rs DriftReasons) OpensRound() bool {
  	for _, r := range rs {
 -		if !r.Kind.Drains() || r.Kind.StartWaits() {
