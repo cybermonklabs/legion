@@ -324,11 +324,13 @@ func TestADrainsFindingSurvivesAWalkThatMovedPastThePublishedState(t *testing.T)
 	}
 }
 
-// TestAPassTakesWhatADrainFoundInALaneJustBeforeItReadsThatLane holds a pass's read of lane A by
-// subject at a proxy, and while it waits a drain finds the next copy in lane B's open stretch.
-// The pass reads lane B after lane A, so the server must receive its read of lane B by subject
-// from past the drain's copy, not from the stretch's start. The control row, with no drain, shows
-// the server receives the read from before that copy.
+// TestAPassTakesWhatADrainFoundInALaneJustBeforeItReadsThatLane holds a pass's read of lane A at a
+// proxy (its first request, for lane A's newest copy), and while it waits a drain finds the next
+// copy in lane B's open stretch. The pass reads lane B after lane A, so the server must receive
+// its first read of lane B from past the drain's copy, not from the stretch's start. A read of a
+// lane by NextKeptMessage starts at the read of the kept prefix that follows the filtered stream
+// info of the lane it sends (keptLaneSearched). The control row, with no drain, shows the server
+// receives the read from before that copy.
 func TestAPassTakesWhatADrainFoundInALaneJustBeforeItReadsThatLane(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -369,15 +371,21 @@ func TestAPassTakesWhatADrainFoundInALaneJustBeforeItReadsThatLane(t *testing.T)
 			t.Cleanup(conn.Close)
 			var mu sync.Mutex
 			var startsB []uint64
-			if _, err := conn.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
+			searchingB := false
+			if _, err := conn.Subscribe("$JS.API.STREAM.>", func(msg *natsgo.Msg) {
 				var read struct {
 					Seq        uint64 `json:"seq"`
 					NextBySubj string `json:"next_by_subj"`
 				}
-				if json.Unmarshal(msg.Data, &read) == nil && read.NextBySubj == bus.KeptRoleSubject(roleB) {
-					mu.Lock()
+				lane, searched := keptLaneSearched(msg.Data)
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case msg.Subject == "$JS.API.STREAM.INFO."+bus.Stream && searched:
+					searchingB = lane == bus.KeptRoleSubject(roleB)
+				case msg.Subject == "$JS.API.STREAM.MSG.GET."+bus.Stream && searchingB && json.Unmarshal(msg.Data, &read) == nil && read.NextBySubj == bus.KeptTopicPrefix+">":
 					startsB = append(startsB, read.Seq)
-					mu.Unlock()
+					searchingB = false
 				}
 			}); err != nil {
 				t.Fatal(err)
@@ -390,14 +398,14 @@ func TestAPassTakesWhatADrainFoundInALaneJustBeforeItReadsThatLane(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			readA := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":`+string(subjectA))
+			readA := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"last_by_subj":`+string(subjectA))
 			t.Cleanup(readA.Release)
 			ended := make(chan struct{})
 			go func() {
 				defer close(ended)
 				sweepPassEnded(ctx, cfg, sweep)
 			}()
-			testwait.Receive(t, "the second pass's read of role "+roleA+"'s lane by subject", readA.Held())
+			testwait.Receive(t, "the second pass's read of role "+roleA+"'s lane", readA.Held())
 			if row.drain {
 				cfg.keptIndex.noteFound(laneB, copiesB[0]+1, found)
 			}
@@ -407,9 +415,9 @@ func TestAPassTakesWhatADrainFoundInALaneJustBeforeItReadsThatLane(t *testing.T)
 			mu.Lock()
 			got := slices.Clone(startsB)
 			mu.Unlock()
-			t.Logf("role %s's copies are %v; the server received the second pass's reads by its subject from %v", roleB, copiesB, got)
+			t.Logf("role %s's copies are %v; the server received the second pass's reads of its lane from %v", roleB, copiesB, got)
 			if len(got) == 0 {
-				t.Fatalf("the server received no read by role %s's subject in the second pass, want one for its open stretch", roleB)
+				t.Fatalf("the server received no read of role %s's lane in the second pass, want one for its open stretch", roleB)
 			}
 			readAgain := got[0] <= copiesB[1]
 			if !row.drain {

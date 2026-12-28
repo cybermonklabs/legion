@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,18 +18,37 @@ import (
 
 const sweepSlowReadLine = "listener kept role sweep ended this pass's stretch reads at a slow read"
 
+// keptLaneSearched names the kept lane whose read by bus.Client.NextKeptMessage sent body to
+// $JS.API.STREAM.INFO. Every such read whose lane holds a message past its start asks once, before
+// it searches the stream, for the filtered info of the lane's own subject at offset 0; a read
+// whose lane ends at or before its start ends at the lane's end and sends none. A stretch read and
+// a drain's read both go through it. No other request sends that body: a lane-head or cursor read
+// sends no stream info, a read of a subject's end asks at offset math.MaxInt32, and the lane
+// listings name a wildcard.
+func keptLaneSearched(body []byte) (string, bool) {
+	var info struct {
+		Filter string `json:"subjects_filter"`
+		Offset *int   `json:"offset"`
+	}
+	if json.Unmarshal(body, &info) != nil || info.Offset == nil || *info.Offset != 0 {
+		return "", false
+	}
+	if _, _, ok := bus.ParseKeptRoleSubject(info.Filter); !ok {
+		return "", false
+	}
+	return info.Filter, true
+}
+
+// laneReadStarts records when the server receives each read of role's default lane by
+// NextKeptMessage (keptLaneSearched).
 func laneReadStarts(t *testing.T, url, role string) func() []time.Time {
 	t.Helper()
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	subject, err := json.Marshal(bus.KeptRoleSubject(role))
-	if err != nil {
-		t.Fatal(err)
-	}
 	var mu sync.Mutex
 	var starts []time.Time
-	if _, err := conn.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
-		if strings.Contains(string(msg.Data), `"next_by_subj":`+string(subject)) {
+	if _, err := conn.Subscribe("$JS.API.STREAM.INFO."+bus.Stream, func(msg *natsgo.Msg) {
+		if lane, searched := keptLaneSearched(msg.Data); searched && lane == bus.KeptRoleSubject(role) {
 			mu.Lock()
 			starts = append(starts, time.Now())
 			mu.Unlock()
@@ -49,12 +67,15 @@ func laneReadStarts(t *testing.T, url, role string) func() []time.Time {
 }
 
 // TestASlowStretchReadEndsThePassesStretchReadsAndItsCopiesStillEnd keeps three copies on a lane
-// and holds a pass's first read of the lane by subject at a proxy for 1.2 s, with the listener's
-// own read pacer. That pass must name only the copy the slow read found and keep the rest of the
-// lane open, log the lane and the read's duration, and the server must receive the listener's
-// next read of the lane by subject no sooner than the pacer's hold after the slow one; later
-// passes must still end every copy. The control row, with no read held, names all three copies
-// in one pass and reads them closer together than the hold.
+// and holds the search that a pass's first stretch read of the lane sends (its read of the kept
+// prefix from the stretch's start) at a proxy for 1.2 s, with the listener's own read pacer. The
+// role's drain is held through that pass: a drain's read neither waits on the pacer nor holds it,
+// so only the sweep's own reads show the hold. That pass must name only the copy the slow read
+// found and keep the rest of the lane open, log the lane and the read's duration, and the server
+// must receive the sweep's next read of the lane no sooner than the pacer's hold after the slow
+// one; later passes must still end every copy. A read of the lane is counted by the filtered
+// stream info it sends (keptLaneSearched), which no lane-head read sends. The control row, with no
+// read held, names all three copies in one pass and reads them closer together than the hold.
 func TestASlowStretchReadEndsThePassesStretchReadsAndItsCopiesStillEnd(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -78,28 +99,36 @@ func TestASlowStretchReadEndsThePassesStretchReadsAndItsCopiesStillEnd(t *testin
 			}
 			rig.moveClock(roleKeepWindow + time.Minute)
 			starts := laneReadStarts(t, url, role)
-			subject, err := json.Marshal(bus.KeptRoleSubject(role))
+			prefix, err := json.Marshal(bus.KeptTopicPrefix + ">")
 			if err != nil {
 				t.Fatal(err)
 			}
 			cfg := rig.listeners[0].cfg
 			cfg.keptReads = newKeptReadPacer(roleKeepReadSpacing)
+			release, held := cfg.roleKeepDrains.tryHold(role)
+			if !held {
+				t.Fatalf("hold role %s's drain through the first pass", role)
+			}
+			var letGo sync.Once
+			letDrain := func() { letGo.Do(release) }
+			t.Cleanup(letDrain)
 			sweep := newKeptRoleSweep()
 			if row.slow {
-				read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":`+string(subject))
+				read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"next_by_subj":`+string(prefix))
 				t.Cleanup(read.Release)
 				ended := make(chan struct{})
 				go func() {
 					defer close(ended)
 					sweepPassEnded(rig.ctx, cfg, sweep)
 				}()
-				testwait.Receive(t, "the pass's first read of role "+role+"'s lane by subject", read.Held())
+				testwait.Receive(t, "the search of the pass's first stretch read of role "+role+"'s lane", read.Held())
 				time.Sleep(roleKeepSlowRead + 200*time.Millisecond)
 				read.Release()
 				testwait.Receive(t, "the pass to end", ended)
 			} else {
 				sweepAgain(t, cfg, sweep)
 			}
+			letDrain()
 			var named []uint64
 			for _, walked := range sweep.held.lanes[role][0] {
 				named = append(named, walked.seq)
@@ -112,7 +141,7 @@ func TestASlowStretchReadEndsThePassesStretchReadsAndItsCopiesStillEnd(t *testin
 					t.Fatalf("with no read held the pass names %v and holds the stretch %+v (open %v) and logged %v, want all %d copies named, no stretch and no line", named, open, stillOpen, lines, len(stuck))
 				}
 				if got := starts(); len(got) < 2 || got[1].Sub(got[0]) >= roleKeepReadSpacingMax {
-					t.Fatalf("with no read held the server received the lane's reads by subject at %v, want the second sooner than %v after the first", got, roleKeepReadSpacingMax)
+					t.Fatalf("with no read held the server received the lane's reads at %v, want the second sooner than %v after the first", got, roleKeepReadSpacingMax)
 				}
 				return
 			}
@@ -138,10 +167,10 @@ func TestASlowStretchReadEndsThePassesStretchReadsAndItsCopiesStillEnd(t *testin
 			}
 			got := starts()
 			if len(got) < 2 {
-				t.Fatalf("the server received %d reads of role %s's lane by subject, want the slow one and a later one", len(got), role)
+				t.Fatalf("the server received %d reads of role %s's lane, want the slow one and a later one", len(got), role)
 			}
 			if gap := got[1].Sub(got[0]); gap < roleKeepReadSpacingMax {
-				t.Errorf("the server received the listener's next read of role %s's lane by subject %v after the slow one, want at least %v", role, gap, roleKeepReadSpacingMax)
+				t.Errorf("the server received the sweep's next read of role %s's lane %v after the slow one, want at least %v", role, gap, roleKeepReadSpacingMax)
 			}
 		})
 	}
@@ -196,7 +225,9 @@ func TestASlowLaneHeadReadEndsThePassOnce(t *testing.T) {
 
 // TestAFirstPassOverManyStuckLanesSpendsItsReadBudgetAndEndsEveryCopyOverLaterPasses keeps one
 // session copy whose keep ended on each of eight lanes, with no record and a budget of six reads a
-// pass. The broker must see at most six reads by a lane's subject in any pass, and the passes
+// pass. The broker must see at most six reads of a lane by NextKeptMessage that search the stream
+// in any pass, counted by the filtered stream info each one sends (keptLaneSearched), and at least
+// one for each lane over the passes, since a stretch read names each lane's copy; the passes
 // together must end every copy with its dead letter.
 func TestAFirstPassOverManyStuckLanesSpendsItsReadBudgetAndEndsEveryCopyOverLaterPasses(t *testing.T) {
 	t.Parallel()
@@ -211,12 +242,14 @@ func TestAFirstPassOverManyStuckLanesSpendsItsReadBudgetAndEndsEveryCopyOverLate
 	cfg := rig.listeners[0].cfg
 	cfg.keptPassReadsMax = budget
 	wire := watchTakeoverWire(t, rig.uri)
-	t.Run("control: one read by a lane's subject counts one on the wire", func(t *testing.T) {
-		if _, err := cfg.client.NextStoredMessage(rig.ctx, bus.KeptRoleSubject("sweep-budget-0"), 1); err != nil {
-			t.Fatalf("read role sweep-budget-0's lane: %v", err)
+	t.Run("control: one stretch read of a lane counts one on the wire", func(t *testing.T) {
+		lane := keptLane{role: "sweep-budget-0"}
+		stored, _, _, err := readKeptLane(rig.ctx, cfg, lane, 1, bus.KeptSearch{}, keptReadSiteStretch)
+		if err != nil || stored.Sequence != stuck[0].sequence {
+			t.Fatalf("read role %s's lane as a stretch read does: the copy at %d (%v), want the copy at %d", lane.role, stored.Sequence, err, stuck[0].sequence)
 		}
 		if got := wire.count(cfg.client).laneReads; got != 1 {
-			t.Fatalf("the wire counted %d reads by a lane's subject for the one the test sent, want 1", got)
+			t.Fatalf("the wire counted %d reads of a lane for the one stretch read the test sent, want 1", got)
 		}
 	})
 	sweep := newKeptRoleSweep()
@@ -229,15 +262,20 @@ func TestAFirstPassOverManyStuckLanesSpendsItsReadBudgetAndEndsEveryCopyOverLate
 		}
 		return n
 	}
+	read := 0
 	for pass := 1; pass <= 2*lanes && ended() < lanes; pass++ {
 		before := rig.count(sweepStretchReadsSeries)
 		sweepAgain(t, cfg, sweep)
 		reads := wire.count(cfg.client)
 		spent := rig.count(sweepStretchReadsSeries) - before
-		t.Logf("pass %d: %d reads by a lane's subject on the wire, %d stretch reads counted; %d of %d copies have their dead letter", pass, reads.laneReads, spent, ended(), lanes)
+		read += reads.laneReads
+		t.Logf("pass %d: %d reads of a lane on the wire, %d stretch reads counted; %d of %d copies have their dead letter", pass, reads.laneReads, spent, ended(), lanes)
 		if reads.laneReads > budget || spent > budget {
-			t.Fatalf("pass %d sent %d reads by a lane's subject and counted %d stretch reads, want at most its budget of %d", pass, reads.laneReads, spent, budget)
+			t.Fatalf("pass %d sent %d reads of a lane and counted %d stretch reads, want at most its budget of %d", pass, reads.laneReads, spent, budget)
 		}
+	}
+	if read < lanes {
+		t.Fatalf("the wire counted %d reads of a lane over the passes, want at least one for each of the %d lanes: a stretch read names each lane's copy", read, lanes)
 	}
 	for _, held := range stuck {
 		rig.waitDeadLetter(held)

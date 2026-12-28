@@ -22,10 +22,11 @@ import (
 )
 
 const (
-	sweepWalkedSeries  = "test_role_kept_sweep_walked"
-	sweepPassesSeries  = "test_role_kept_sweep_passes"
-	sweepHoldAgeSeries = "test_role_kept_sweep_hold_age"
-	sweepHeldBackLine  = "listener kept role sweep's walk is held back at a copy two hours old or older"
+	sweepWalkedSeries    = "test_role_kept_sweep_walked"
+	sweepPassesSeries    = "test_role_kept_sweep_passes"
+	sweepHoldAgeSeries   = "test_role_kept_sweep_hold_age"
+	sweepHeldBackLine    = "listener kept role sweep's walk is held back at a copy two hours old or older"
+	sweepOtherLeaderLine = "listener kept role sweep's state rests on the reads of another leader of the stream, so it lists the kept lanes again: a leader passes over a message that is damaged on its own disk"
 )
 
 func keepEnded(t *testing.T, client *bus.Client, role string, expected uint64) uint64 {
@@ -130,6 +131,69 @@ func TestASweepPassWalksOnlyTheKeptCopiesNoPassOfItsLoopFinished(t *testing.T) {
 	}
 	if freshHeads < 2*fresh {
 		t.Fatalf("the pass after %d lanes took one more copy each read those lanes' heads and cursors %d times, want each lane's head and cursor at least once (%d)", fresh, freshHeads, 2*fresh)
+	}
+}
+
+func TestNoReadOfASweepPassCrossesAKeptMessage(t *testing.T) {
+	t.Parallel()
+	const between = 20
+	harness := newListenerDeliveryHarness(t)
+	rare := keptLane{role: "sweep-rare-lane", keepFor: 30 * time.Minute}
+	keepUnendedOn(t, harness.client, rare)
+	for i := range between {
+		keepEnded(t, harness.client, "sweep-common-lane-"+strconv.Itoa(i), 0)
+	}
+	keepUnendedOn(t, harness.client, rare)
+	kept, err := readStored(testwait.Context(t), harness.client, bus.KeptTopicPrefix+">")
+	if err != nil || len(kept) != 2*between+2 {
+		t.Fatalf("the stream holds %d kept messages (%v), want the %d copies of the common lanes with their cursors and the two copies of %s", len(kept), err, between, rare.subject())
+	}
+	wire := watchTakeoverWire(t, testnats.URL(t))
+	sweep := newKeptRoleSweep()
+	for pass := 1; pass <= 2; pass++ {
+		sweepAgain(t, harness.config, sweep)
+		reads := wire.count(harness.client).nexts
+		if len(reads) == 0 {
+			t.Fatalf("pass %d sent no read by subject, so nothing was checked", pass)
+		}
+		for _, read := range reads {
+			next := slices.IndexFunc(kept, func(stored bus.StoredMessage) bool { return stored.Sequence >= read.seq })
+			if next >= 0 && !bus.SubjectContains(read.filter, kept[next].Subject) {
+				t.Errorf("pass %d read %s from %d, across the kept message at %d on %s; want each read to end at the next kept message, since the server loads every block up to a read's match with the stream locked", pass, read.filter, read.seq, kept[next].Sequence, kept[next].Subject)
+			}
+		}
+	}
+}
+
+func TestASweepPassUnderAnotherLeaderDropsTheStateItsFormerLeadersReadsLeft(t *testing.T) {
+	t.Parallel()
+	reads, harness := unreadableHarness(t)
+	keepEnded(t, harness.client, "sweep-leader-ended", 0)
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, harness.config, sweep)
+	through := sweep.through
+	if through == 0 {
+		t.Fatal("the first pass read through nothing, so this test shows no state that goes")
+	}
+	led := sweep.leader
+	sweepAgain(t, harness.config, sweep)
+	if relisted := linesIn(harness.logs.String(), sweepOtherLeaderLine, nil); len(relisted) != 0 {
+		t.Fatalf("control: a pass under the leader the state rests on logged %v, want its state kept", relisted)
+	}
+	sweep.leader = bus.StreamLeader{Name: "another"}
+	sweepAgain(t, harness.config, sweep)
+	if relisted := linesIn(harness.logs.String(), sweepOtherLeaderLine, nil); len(relisted) != 1 {
+		t.Fatalf("a pass whose state rests on another leader's reads logged %v, want the state dropped once: a leader passes over a message that is damaged on its own disk", relisted)
+	}
+	if !sweep.leader.Is(led) || sweep.through < through {
+		t.Fatalf("the pass under another leader left the state through %d under %+v, want at least %d under %+v", sweep.through, sweep.leader, through, led)
+	}
+	held := sweep.through
+	reads.Fail(bustest.LastRead, bus.KeptTopicPrefix+">", -1)
+	sweep.leader = bus.StreamLeader{Name: "another"}
+	sweepAgain(t, harness.config, sweep)
+	if sweep.through != held || sweep.leader.Is(led) {
+		t.Errorf("a pass that could not read the newest kept message left the state through %d under %+v, want it through %d under the leader it held: it learned of no other leader", sweep.through, sweep.leader, held)
 	}
 }
 

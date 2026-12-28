@@ -297,13 +297,13 @@ func TestKeepTimeLanesDrainAndSweepEachLane(t *testing.T) {
 }
 
 // TestAStretchReadThatStartsBelowTheStreamsFirstSequenceLeavesTheStretchOpen keeps two copies on
-// a role's lane, both past their hour, and holds a fresh pass's read of the lane's open stretch by
-// subject from the first copy at a proxy. While the read waits, the stream removes every message
-// below the second copy, as age removes them, so the server answers it with the second copy. The
-// pass cannot show that the stream held the read's start, so the stretch must stay open over the
-// first copy, and the drain the pass hands the lane to must give that copy up in a notice before
-// it ends the second. The control row removes nothing: the drain ends both copies, and no notice
-// is stored.
+// a role's lane, both past their hour, and holds at a proxy the read of the kept prefix from the
+// first copy that a fresh pass's read of the lane's open stretch sends (NextKeptMessage reads from
+// one kept message to the next). While the read waits, the stream removes every message below the
+// second copy, as age removes them, so the server answers it with the second copy. The pass cannot
+// show that the stream held the read's start, so the stretch must stay open over the first copy,
+// and the drain the pass hands the lane to must give that copy up in a notice before it ends the
+// second. The control row removes nothing: the drain ends both copies, and no notice is stored.
 func TestAStretchReadThatStartsBelowTheStreamsFirstSequenceLeavesTheStretchOpen(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -323,14 +323,14 @@ func TestAStretchReadThatStartsBelowTheStreamsFirstSequenceLeavesTheStretchOpen(
 			gone := rig.keep(role, outboxCopy(role, "", "The copy the stream removes"))
 			answer := rig.keep(role, outboxCopy(role, "", "The copy the read answers"))
 			rig.holdClock(answer.stored.Add(time.Hour + time.Minute))
-			subject, err := json.Marshal(bus.KeptRoleSubject(role))
+			prefix, err := json.Marshal(bus.KeptTopicPrefix + ">")
 			if err != nil {
 				t.Fatal(err)
 			}
-			read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, fmt.Sprintf(`{"seq":%d,"next_by_subj":%s`, gone.sequence, subject))
+			read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, fmt.Sprintf(`{"seq":%d,"next_by_subj":%s`, gone.sequence, prefix))
 			t.Cleanup(read.Release)
 			ended := rig.startPass(0)
-			testwait.Receive(t, "the pass's read of role "+role+"'s open stretch from its first copy", read.Held())
+			testwait.Receive(t, "the pass's read of the kept prefix from role "+role+"'s first copy", read.Held())
 			if row.removed {
 				if err := direct.JS().PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: answer.sequence}, natsgo.Context(rig.ctx)); err != nil {
 					t.Fatalf("remove the messages below %d from the stream, as age removes them: %v", answer.sequence, err)
