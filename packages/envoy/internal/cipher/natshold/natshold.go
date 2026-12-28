@@ -21,7 +21,7 @@ type Reading struct {
 }
 
 func (s Store) selectReading() string {
-	return `select ` + rowColumns + ` from ` + s.table("nats_hold") + ` where id = 1`
+	return `select ` + rowColumns + ` from ` + s.table("nats_hold") + ` where id OPERATOR(pg_catalog.=) 1`
 }
 
 // PrepareRead prepares the statement of Read on conn, so that a read waits for one answer on it: pgx
@@ -35,7 +35,8 @@ func (s Store) PrepareRead(ctx context.Context, conn *pgx.Conn) error {
 }
 
 // Read reads the row in one statement of its own, since every login waits for it: a transaction costs
-// three answers more.
+// three answers more. So it runs under the connection's own search_path, and names the schema of its
+// operator too.
 func Read(ctx context.Context, pool *pgxpool.Pool, schema string) (Reading, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, ReadDeadline)
 	defer cancel()

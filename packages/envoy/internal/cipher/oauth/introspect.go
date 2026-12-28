@@ -109,8 +109,8 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 	unread := err
 	if elsewhere != nil {
 		elsewhere.log(1)
-		if elsewhere.malformed != "" {
-			unread = fmt.Errorf("%w: %s", ErrStoredClaimMalformed, elsewhere.malformed)
+		if elsewhere.unread {
+			unread = ErrStoredClaimMalformed
 		}
 	}
 	read(unread)
@@ -125,9 +125,11 @@ func (p *Provider) introspect(ctx context.Context, token string, reader identity
 // one, which names no reader: the reader's account, the accounts the token is bound to and
 // its session, never the token. malformed is why the binding claim did not read, empty where it
 // did: the introspectors entry of the claims error alone, which names the type the claim holds and
-// never its value, since the other claims' entries can quote a stored value.
+// never its value, since the other claims' entries can quote a stored value. unread says that a claim
+// of the token did not read, whichever it is.
 type boundElsewhere struct {
 	reader, bound, session, malformed string
+	unread                            bool
 }
 
 // log writes the one WARN line of a call that answered positions such tokens not live: the
@@ -177,7 +179,7 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	var malformed *oauthwire.ClaimsError
 	unreadBinding := errors.As(err, &malformed) && malformed.Names(oauthwire.ClaimIntrospectors)
 	if unreadBinding || claims.Introspectors != nil && !slices.Contains(claims.Introspectors, introspectorName(reader)) {
-		refused := &boundElsewhere{reader: introspectorName(reader), bound: strings.Join(claims.Introspectors, " "), session: claims.Session}
+		refused := &boundElsewhere{reader: introspectorName(reader), bound: strings.Join(claims.Introspectors, " "), session: claims.Session, unread: err != nil}
 		if unreadBinding {
 			refused.malformed = unreadBindingCause(malformed)
 		}

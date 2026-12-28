@@ -306,6 +306,9 @@ func (s *Store) hydrate(ctx context.Context, raw []byte, session oauth2.Session,
 	if err := json.Unmarshal(raw, stored); err != nil {
 		return fmt.Errorf("%w: decode stored OAuth request: %w", ErrStoredRequestMalformed, err)
 	}
+	if stored.Session == nil {
+		return fmt.Errorf("%w: its session is null", ErrStoredRequestMalformed)
+	}
 	client, err := s.GetClient(ctx, stored.ClientID)
 	if err != nil {
 		return fmt.Errorf("%w: it names client %q, which the provider does not register (%v)", ErrStoredRequestMalformed, stored.ClientID, err)

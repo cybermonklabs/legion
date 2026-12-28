@@ -130,6 +130,7 @@ func (l *loginDatabase) prepare(ctx context.Context) error {
 		unread = natscallout.BadRow
 		return err
 	}
+	l.PreparePools(reading)
 	l.label.Store(&label)
 	l.metrics.CountRead(natscallout.ReadLabelKey, natscallout.ReadOK)
 	close(l.ready)

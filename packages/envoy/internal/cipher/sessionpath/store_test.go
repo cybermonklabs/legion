@@ -762,6 +762,11 @@ func TestASuccessorReadsNoPathOfAnotherPersonsSession(t *testing.T) {
 	if told, err := s.Tell(t.Context(), offered, request); err == nil {
 		t.Fatalf("for its own person Tell = %+v, want an error", told)
 	}
+	alone := request
+	alone.Programs = []Path{Legacy}
+	if told := tell(t, s, offered, alone); told != (Told{Path: Legacy}) {
+		t.Fatalf("for a program that can run legacy alone Tell = %+v, want legacy", told)
+	}
 	stored(t, s, "example-successor", StoredNone)
 	exec(t, s, `update session_paths set path = 'native'`)
 	if told := tell(t, s, offered, request); told != (Told{Path: Native}) {

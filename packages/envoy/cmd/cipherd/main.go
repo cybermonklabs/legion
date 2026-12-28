@@ -441,9 +441,12 @@ func main() {
 	}
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
-	pathPool, err := login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, sessionpath.Store{Schema: login.Schema}.PrepareAdmit)
-	fatal(err)
-	defer pathPool.Close()
+	pathPool := login.Pool
+	if cfg.NATS.Enabled() {
+		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, sessionpath.Store{Schema: login.Schema}.PrepareAdmit)
+		fatal(err)
+		defer pathPool.Close()
+	}
 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, natsMetrics)
 	paths.log()
 	provider, err := oauth.New(oauth.Config{

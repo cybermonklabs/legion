@@ -141,7 +141,7 @@ func scanRow(row pgx.Row, extra ...any) (Row, error) {
 		return Row{}, err
 	}
 	if gen < 0 {
-		return Row{}, fmt.Errorf("natshold: the hold row's gen is %d", gen)
+		return Row{}, pgx.ScanArgError{FieldName: "gen", Err: fmt.Errorf("natshold: the hold row's gen is %d", gen)}
 	}
 	out.Gen = uint64(gen)
 	return out, nil
@@ -184,17 +184,6 @@ func (s Store) RowSnapshot(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	return snapshot, nil
-}
-
-func (s Store) Row(ctx context.Context) (Row, bool, error) {
-	var row Row
-	var found bool
-	err := s.in(ctx, pgx.ReadOnly, func(tx pgx.Tx) error {
-		var err error
-		row, found, err = s.currentRow(ctx, tx, "")
-		return err
-	})
-	return row, found, err
 }
 
 func moveRefusal(phase, currentHoldID, nextPhase, holdID string, used bool) error {

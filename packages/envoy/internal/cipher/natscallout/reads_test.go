@@ -5,10 +5,12 @@ package natscallout
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -71,6 +73,7 @@ func TestAReadCountsOnlyWhereItSaysSomethingOfTheDatabase(t *testing.T) {
 		{"an_answer_that_is_not_taken", alive, nil, BadRow, nil, map[string]string{"path bad_row": "1"}},
 		{"an_answer_as_the_caller_leaves", alive, func(leave context.CancelFunc) { leave() }, ReadOK, nil, map[string]string{"path ok": "1"}},
 		{"an_error", alive, nil, ReadOK, failed, map[string]string{"path no_answer": "1"}},
+		{"a_row_that_does_not_scan", alive, nil, ReadOK, fmt.Errorf("read the row: %w", pgx.ScanArgError{Err: failed}), map[string]string{"path bad_row": "1"}},
 		{"a_limit_of_the_reads_own", alive, nil, ReadOK, context.DeadlineExceeded, map[string]string{"path no_answer": "1"}},
 		{"the_time_used_up_in_it", func(t *testing.T) (context.Context, context.CancelFunc) {
 			runsOut.Context = t.Context()

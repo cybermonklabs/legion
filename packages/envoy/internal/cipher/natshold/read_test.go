@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
@@ -63,9 +64,6 @@ func TestEveryReadOfTheHoldRowRefusesANegativeGen(t *testing.T) {
 		values (1, 0, 'released', '', 'r', now(), 'operator', now(), 'c2ln')`); err != nil {
 		t.Fatal(err)
 	}
-	if row, found, err := store.Row(ctx); err != nil || !found || row.Gen != 0 {
-		t.Fatalf("Row of a stored row at gen 0 = %+v, found %v, %v; want that row", row, found, err)
-	}
 	if snapshot, err := store.RowSnapshot(ctx); err != nil || snapshot.Row == nil || snapshot.Row.Gen != 0 {
 		t.Fatalf("RowSnapshot of a stored row at gen 0 = %+v, %v; want that row", snapshot, err)
 	}
@@ -74,11 +72,8 @@ func TestEveryReadOfTheHoldRowRefusesANegativeGen(t *testing.T) {
 		t.Fatal(err)
 	}
 	const refusal = "the hold row's gen is -1"
-	if reading, found, err := natshold.Read(ctx, pool, schema); err == nil || !strings.Contains(err.Error(), refusal) || found || reading != (natshold.Reading{}) {
+	if reading, found, err := natshold.Read(ctx, pool, schema); err == nil || !strings.Contains(err.Error(), refusal) || !errors.As(err, new(pgx.ScanArgError)) || found || reading != (natshold.Reading{}) {
 		t.Fatalf("Read of a row at gen -1 = %+v, found %v, %v; want nothing and an error naming %q", reading, found, err, refusal)
-	}
-	if row, found, err := store.Row(ctx); err == nil || !strings.Contains(err.Error(), refusal) || found || row != (natshold.Row{}) {
-		t.Fatalf("Row of a row at gen -1 = %+v, found %v, %v; want no row and an error naming %q", row, found, err, refusal)
 	}
 	if snapshot, err := store.RowSnapshot(ctx); err == nil || !strings.Contains(err.Error(), refusal) || snapshot.Row != nil {
 		t.Fatalf("RowSnapshot of a row at gen -1 = %+v, %v; want no row and an error naming %q", snapshot, err, refusal)

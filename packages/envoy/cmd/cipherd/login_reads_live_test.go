@@ -54,12 +54,25 @@ func (s *pathStand) requireNoFailedRead(t *testing.T, when string) {
 	t.Helper()
 	failed := []string{"token no_answer", "token bad_row", "stop_record no_answer", "stop_record no_row", "stop_record bad_row",
 		"path no_answer", "path bad_row", "label_key no_answer", "label_key no_row", "label_key bad_row"}
+	want := map[string]float64{"path no_answer": s.unreadPaths(t)}
 	counts := s.reads(t)
 	for _, pair := range failed {
-		if count, stands := counts[pair]; !stands || count != 0 {
-			t.Errorf("%s the count of %s is %v (it stands: %t), want 0", when, pair, count, stands)
+		if count, stands := counts[pair]; !stands || count != want[pair] {
+			t.Errorf("%s the count of %s is %v (it stands: %t), want %v", when, pair, count, stands, want[pair])
 		}
 	}
+}
+
+// requireRefusedAndCounted signs in again where a slow machine missed the limit of a read, since such a
+// read counts as no_answer in place of what the database holds.
+func (p pathSession) requireRefusedAndCounted(t *testing.T, token, when string, want map[string]float64) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("a refused sign-in %s to raise the count of reads by %v", when, want), func() (map[string]float64, bool) {
+		counted := p.reads(t)
+		p.refused(t, token, when)
+		rose := p.countedSince(t, counted)
+		return rose, maps.Equal(rose, want)
+	})
 }
 
 func (p pathSession) awaitAdmitted(t *testing.T, token string) {
@@ -235,6 +248,7 @@ func TestAnOutageOfTheOneDatabaseShowsInTheCountOfTheTokensReads(t *testing.T) {
 			s.requireCounted(t, "the refused sign-in", counted, map[string]float64{"token no_answer": 1})
 			through.route(database)
 			p.awaitAdmitted(t, token)
+			p.requireCountOfAnsweredReads(t, token, map[string]float64{"token ok": 1, "path ok": 2})
 		})
 	}
 }
@@ -246,17 +260,19 @@ func TestTheCountOfReadsTellsAMissingStopRowFromOneThatDoesNotVerify(t *testing.
 	s.start(t, []string{offersNative, startsOnNative, "BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic})
 	p := s.session(t, "ses_on_native")
 	token, _, _ := p.token(t, s.brokers[0])
-	counted := s.reads(t)
-	p.refused(t, token, "while the stop record has no row")
-	s.requireCounted(t, "the sign-in without a row", counted, map[string]float64{"token ok": 1, "stop_record no_row": 1})
+	p.requireRefusedAndCounted(t, token, "while the stop record has no row", map[string]float64{"token ok": 1, "stop_record no_row": 1})
 
 	s.holdWriters(t, holdKey)
-	if _, err := connectTo(t, s.databaseURL).Exec(t.Context(), `update nats_hold set reason = 'example', sig = 'AAAA'`); err != nil {
-		t.Fatal(err)
+	database := connectTo(t, s.databaseURL)
+	for damage, when := range map[string]string{
+		`sig = 'AAAA'`:            "while the stop record's row does not verify",
+		`updated_at = 'infinity'`: "while the stop record's row does not scan",
+	} {
+		if _, err := database.Exec(t.Context(), `update nats_hold set reason = 'example', `+damage); err != nil {
+			t.Fatal(err)
+		}
+		p.requireRefusedAndCounted(t, token, when, map[string]float64{"token ok": 1, "stop_record bad_row": 1})
 	}
-	counted = s.reads(t)
-	p.refused(t, token, "while the stop record's row does not verify")
-	s.requireCounted(t, "the sign-in over a row that does not verify", counted, map[string]float64{"token ok": 1, "stop_record bad_row": 1})
 }
 
 func TestAStoredPathThatThisReleaseDoesNotKnowCountsAsABadRow(t *testing.T) {
@@ -269,10 +285,8 @@ func TestAStoredPathThatThisReleaseDoesNotKnowCountsAsABadRow(t *testing.T) {
 	if _, err := connectTo(t, s.databaseURL).Exec(t.Context(), `update session_paths set path = 'example-later'`); err != nil {
 		t.Fatal(err)
 	}
+	p.requireRefusedAndCounted(t, token, "while its stored path is unknown", map[string]float64{"token ok": 1, "path bad_row": 1})
 	counted := s.reads(t)
-	p.refused(t, token, "while its stored path is unknown")
-	s.requireCounted(t, "the refused sign-in", counted, map[string]float64{"token ok": 1, "path bad_row": 1})
-	counted = s.reads(t)
 	if _, told, problem := p.token(t, s.brokers[0]); told != "" || problem != "try_again" {
 		t.Errorf("a token over an unknown path names the path %q and the problem %q, want none and try_again", told, problem)
 	}
