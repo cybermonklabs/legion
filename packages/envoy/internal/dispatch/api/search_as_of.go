@@ -273,6 +273,12 @@ const searchAsOfAskDocumentSession = `(
             where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))`
 
 func searchAsOfDocumentLegs(cut string) string {
+	switch zzForm.Load() {
+	case zzMain:
+		return zzMainDocumentLegs(cut)
+	case zzHead:
+		return zzHeadDocumentLegs(cut)
+	}
 	columns := `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
@@ -281,7 +287,7 @@ func searchAsOfDocumentLegs(cut string) string {
 	return columns + `
     from document_search v
     join artifacts a on a.id = v.artifact_id
-    left join issues i on i.key = a.issue_key
+    left join lateral (` + searchAsOfIssueOf("a.issue_key", "true", cut) + `) i on true
     join projects p on p.key = a.project_key, q
    where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut +
@@ -293,7 +299,7 @@ func searchAsOfDocumentLegs(cut string) string {
     cross join lateral (select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
                          where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
                          order by n.number desc limit 1) v
-    left join lateral (select x.* from issues x where x.key = a.issue_key and v.search @@ q.tsq offset 0) i on true
+    left join lateral (` + searchAsOfIssueOf("a.issue_key", "v.search @@ q.tsq", cut) + `) i on true
     join projects p on p.key = a.project_key
    where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
      and d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") +
@@ -354,8 +360,8 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchK
 }
 
 func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, inline bool) string {
-	return searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
-		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
+	return zzText(searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
+		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam))
 }
 
 func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
@@ -367,8 +373,8 @@ func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, 
 }
 
 func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds) string {
-	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
-		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
+	return zzText(searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
+		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds()))
 }
 
 func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds) string {
@@ -467,6 +473,9 @@ func searchAsOfHiddenNode(kind string, seen int) string {
 }
 
 func searchAsOfPostWindows(kind, cut, key string, scope meaningProjectScope, windowFilter, kept, check, held, limit string) string {
+	if zzForm.Load() == zzMain {
+		return zzMainPostWindows(kind, cut, key, scope, windowFilter, kept, check, held, limit)
+	}
 	return searchAsOfWindows(kind, cut, windowItemUUID, scope, windowFilter, "true", "entry.kept", `
                   from (select (select `+kept+check+` and `+key+` = `+windowItemUUID+` limit 1) as kept offset 0) entry, q
                  where case when entry.kept is null then false else `+held+` end`, limit)
@@ -576,6 +585,15 @@ func searchAsOfIssueThen(cut string, columns ...string) string {
                   union all
                   select ` + strings.Join(then, ", ") + ` from issues x where x.key = present_issue.key and not i_unchanged.unchanged
                 ) i`
+}
+
+func searchAsOfIssueOf(key, where, cut string) string {
+	return `
+      select i.title, i.status, i.updated_at
+        from public.issues present_issue` + searchAsOfIssueThen(cut, "title", "status", "updated_at") + `
+       where present_issue.key = ` + key + ` and ` + where + `
+         and exists (select 1 from events state_event where state_event.issue_key = present_issue.key and state_event.type in ` + asof.IssueStateList() + `)
+      offset 0`
 }
 
 func searchAsOfVersionThen(kind, post, cut string) string {
