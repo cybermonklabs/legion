@@ -211,6 +211,9 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		if err := q.applyTriageRootEvent(ctx, hint); err != nil {
 			return err
 		}
+		if err := q.applyParkedRootApproval(ctx, hint); err != nil {
+			return err
+		}
 		switch {
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
 			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint)
@@ -657,6 +660,30 @@ func (q *taskIssueQueue) applyTriageRootEvent(ctx context.Context, hint intake.I
 		return err
 	}
 	_, err = intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), issue, q.lifecycleHandlers...)
+	return err
+}
+
+// applyParkedRootApproval takes a person's approval of a document of a root Dispatch lists as
+// parked and labelled through the workflow's approval door, as its own processed Dispatch event:
+// the engine queues the person's handover of the root, or refuses it, and records the gate's
+// approval. The door admits nothing, since the root is parked. An approval of any other root
+// stays with the task reconcile alone.
+func (q *taskIssueQueue) applyParkedRootApproval(ctx context.Context, hint intake.IssueHint) error {
+	if hint.Event == 0 || hint.Kind != "artifact.approved" {
+		return nil
+	}
+	fact, err := intake.ReadTaskIssueFact(ctx, q.work.dispatch.IssueEvent, hint)
+	if err != nil {
+		return err
+	}
+	approval, ok := fact.(intake.DispatchArtifact)
+	if !ok || !approval.PersonApproval() {
+		return nil
+	}
+	if approval, err = q.work.prepareArtifact(ctx, approval); err != nil || approval.Issue == nil {
+		return err
+	}
+	_, err = intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), approval, q.work.handlers...)
 	return err
 }
 
