@@ -32,7 +32,7 @@ go_test(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [
         ":hubruletest_binaries",  # keep
-        "//packages/envoy/infra/census:test_files",  # keep
+        "//packages/envoy/infra/census:files_testdata_cli_envelopes_any",  # keep
         "//packages/envoy/infra/cmd/envoy-infra",  # keep
     ],
     deadline = 60,  # keep
