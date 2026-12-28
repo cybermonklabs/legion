@@ -92,6 +92,7 @@ type overrides struct {
 	paneLegion              string
 	paneUser                *paneUserHost
 	streamListen            func(network, address string) (net.Listener, error)
+	quotaListen             func(network, address string) (net.Listener, error)
 	fleetAlerts             func(*fleetalert.Writer)
 	beforeServingLatched    func(ctx context.Context)
 	pluginRelaunchable      *bool

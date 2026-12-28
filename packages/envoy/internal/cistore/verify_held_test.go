@@ -62,6 +62,7 @@ func holdCached(t *testing.T, writer *Writer, s *Store, fake *clocktest.Fake, re
 
 // If this test fails because it is brittle, delete it.
 func TestARequestDispatchHoldsLogsNoErrorUntilItStopsHolding(t *testing.T) {
+	t.Parallel()
 	const minute = time.Minute
 	for _, tc := range []struct {
 		name         string
@@ -115,6 +116,7 @@ func TestARequestDispatchHoldsLogsNoErrorUntilItStopsHolding(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestATakeoverCountsNoHoldWrittenBeforeIt(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -153,6 +155,7 @@ func TestATakeoverCountsNoHoldWrittenBeforeIt(t *testing.T) {
 }
 
 func TestAHoldWritesOnlyANewerHoldOnARecordTheBucketHolds(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -187,6 +190,7 @@ func TestAHoldWritesOnlyANewerHoldOnARecordTheBucketHolds(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAHoldReadInABucketSinceCreatedAgainBlocksNoLaterHold(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		race bool
@@ -309,6 +313,7 @@ func (r *bucketRig) holdAcrossRecreate(t *testing.T, during func()) {
 
 // If this test fails because it is brittle, delete it.
 func TestAHoldOfAnEarlierBucketDoesNotDelayANewWaitsError(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name         string
 		stale        bool
@@ -360,6 +365,7 @@ func TestAHoldOfAnEarlierBucketDoesNotDelayANewWaitsError(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAStreamTheListenerCannotReadLeavesTheHeadAlerting(t *testing.T) {
+	t.Parallel()
 	const minute = time.Minute
 	for _, tc := range []struct {
 		name            string
