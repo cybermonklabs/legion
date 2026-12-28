@@ -351,6 +351,10 @@ type commentThreadOptions struct {
 	includeBlocks bool
 }
 
+func commentNotFoundV2(id string) error {
+	return errorf(apicode.CommentNotFound, "no comment has the id %s", id)
+}
+
 func (s *server) readCommentThread(ctx context.Context, who model.Actor, id string, opts commentThreadOptions) (commentRead, *displaymodel.ItemBlocks, error) {
 	var first pgx.Batch
 	comments := make([]model.Comment, 1)

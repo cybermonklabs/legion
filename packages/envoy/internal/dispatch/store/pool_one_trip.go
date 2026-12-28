@@ -53,6 +53,8 @@ func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pg
 	return results
 }
 
+// SendTxBatchUnnamed sends a batch in one exchange that prepares nothing, for texts a decorator bound
+// to a cut: none stays on its connection as a prepared statement.
 func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
 	tx, err := pooledTx(tx)
 	if err != nil {
