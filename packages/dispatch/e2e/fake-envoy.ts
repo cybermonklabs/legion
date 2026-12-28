@@ -3,6 +3,7 @@ import {
   NO_LIVE_SESSION,
   parseRoleToken,
   ROLE_TOPIC_PREFIX,
+  topicForms,
 } from "@legion/contracts";
 import { connect, type KV, type NatsConnection, StringCodec } from "nats";
 import type { TmuxPlace } from "../web/src/api/types";
@@ -14,6 +15,7 @@ import {
   roleHolderRefusal,
 } from "./fake-envoy-publish";
 import { harnessPorts } from "./harness-ports";
+import { subjectMatches } from "./subject-matches";
 
 interface FakeSession {
   readonly session_id: string;
@@ -185,6 +187,21 @@ function includes(url: URL, asked: "unresponsive" | "stopped"): boolean {
   return (url.searchParams.get("include") ?? "").split(",").includes(asked);
 }
 
+function askedIds(url: URL): Set<string> | undefined {
+  const selector = url.searchParams.get("ids");
+  if (selector === null) return undefined;
+  return new Set(
+    selector
+      .split(",")
+      .map((id) => id.trim())
+      .filter((id) => id !== "")
+  );
+}
+
+function matchingTopics(topics: readonly string[], subject: string): string[] {
+  return topics.filter((topic) => topicForms(topic).some((form) => subjectMatches(form, subject)));
+}
+
 function liveHolder(role: string): FakeSession | undefined {
   return state.sessions.find(
     (session) => state.liveSessions.has(session.session_id) && session.roles?.includes(role)
@@ -280,11 +297,14 @@ const server = Bun.serve({
       if (state.lists !== "ok") return listRefusal(state.lists, state.listsRetryAfterSeconds);
       const now = Date.now();
       const unresponsive = includes(url, "unresponsive");
+      const asked = askedIds(url);
       return Response.json(
         state.sessions
           .filter(
             (session) =>
-              isLive(session.session_id) && (unresponsive || stateOf(session.session_id) === "live")
+              (asked === undefined || asked.has(session.session_id)) &&
+              isLive(session.session_id) &&
+              (unresponsive || stateOf(session.session_id) === "live")
           )
           .map((session) => asAnswered(session, now))
       );
@@ -649,7 +669,14 @@ const server = Bun.serve({
     }
     if (request.method === "GET" && url.pathname === "/v1/interests/") {
       if (state.lists !== "ok") return listRefusal(state.lists, state.listsRetryAfterSeconds);
-      return Response.json(state.interests);
+      const subject = url.searchParams.get("subject");
+      if (subject === null || subject === "") return Response.json(state.interests);
+      return Response.json(
+        state.interests.flatMap((interest) => {
+          const topics = matchingTopics(interest.topics, subject);
+          return topics.length === 0 ? [] : [{ ...interest, topics }];
+        })
+      );
     }
     if (request.method === "PUT" && url.pathname === "/__fixture/interests") {
       const interests = (await request.json()) as FakeInterest[];
@@ -662,7 +689,9 @@ const server = Bun.serve({
       if (interest === undefined) {
         return new Response("not found", { status: 404 });
       }
-      return Response.json(interest);
+      const subject = url.searchParams.get("subject");
+      if (subject === null || subject === "") return Response.json(interest);
+      return Response.json({ ...interest, topics: matchingTopics(interest.topics, subject) });
     }
     if (request.method === "POST" && url.pathname === "/v1/interests/unsubscribe") {
       const body = (await request.json()) as { session_id: string; topics: string[] };
