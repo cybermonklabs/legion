@@ -490,6 +490,9 @@ func TestARerunSettlesOnceGitHubListsItsJobsAgain(t *testing.T) {
 				if listed := h.github.countPath(rerunJobsPath); listed != failures+1 {
 					t.Fatalf("GitHub was asked for the run's jobs %d times, want %d", listed, failures+1)
 				}
+				if strings.Contains(h.logs.String(), "did not read the jobs of a head's re-run") {
+					t.Fatalf("the list was passed over after %d failures in a row, want it tried %d times", failures, rerunJobsTries)
+				}
 			})
 		})
 	}
