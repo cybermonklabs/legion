@@ -1683,7 +1683,7 @@ func TestEveryKindThatPublishesToARoleEndsOnTheListenersRefusal(t *testing.T) {
 					}
 				}
 				said, _ := line["error"].(string)
-				if want := fmt.Sprintf("the listener refused the message itself (%d: %s)", answer.status, answer.refusal); !strings.Contains(said, topic) || !strings.Contains(said, want) {
+				if want := fmt.Sprintf("the message itself is refused (%d: %s)", answer.status, answer.refusal); !strings.Contains(said, topic) || !strings.Contains(said, want) {
 					t.Errorf("the refusal line's error = %q, want it to name the topic %s and %q", said, topic, want)
 				}
 				if failed := loggedLines(t, logs.String(), `"msg":"outbox row failed"`); len(failed) != 0 {
@@ -1717,6 +1717,7 @@ const (
 )
 
 type listenerStandIn struct {
+	url       string
 	publisher *notify.HTTPPublisher
 	mu        sync.Mutex
 	status    int
@@ -1724,6 +1725,7 @@ type listenerStandIn struct {
 	serve     func(http.ResponseWriter, listenerwire.PublishRequest)
 	holders   map[string]string
 	published []listenerwire.PublishRequest
+	asked     []string
 }
 
 func newListenerStandIn(t *testing.T, status int, body string) *listenerStandIn {
@@ -1731,7 +1733,7 @@ func newListenerStandIn(t *testing.T, status int, body string) *listenerStandIn 
 	listener := &listenerStandIn{status: status, body: body, holders: map[string]string{}}
 	server := httptest.NewServer(listener)
 	t.Cleanup(server.Close)
-	listener.publisher = notify.New(server.URL, "")
+	listener.url, listener.publisher = server.URL, notify.New(server.URL, "")
 	return listener
 }
 
@@ -1740,8 +1742,9 @@ func (l *listenerStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer l.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	if role, ok := strings.CutPrefix(r.URL.Path, "/v1/roles/"); ok && r.Method == http.MethodGet {
+		l.asked = append(l.asked, role)
 		if holder, held := l.holders[role]; held {
-			_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": holder, "holder_state": notify.StateLive, "capabilities": []string{}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"role": role, "holder": holder, "holder_state": notify.StateLive, "last_seen": time.Now().UnixMilli(), "capabilities": []string{}})
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -1767,6 +1770,15 @@ func (l *listenerStandIn) holds(role, session string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.holders[role] = session
+}
+
+func (l *listenerStandIn) topics() (published, asked []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, request := range l.published {
+		published = append(published, request.Topic)
+	}
+	return published, slices.Clone(l.asked)
 }
 
 func (l *listenerStandIn) publishes() []listenerwire.PublishRequest {
@@ -1940,7 +1952,7 @@ func queueConflictNotice(t *testing.T, listener *listenerStandIn) (*outbox, int6
 	return queueConflictNoticeOn(t, listener.publisher)
 }
 
-func queueConflictNoticeOn(t *testing.T, publisher outboxNotices) (*outbox, int64, string) {
+func queueConflictNoticeOn(t *testing.T, publisher notify.Roles) (*outbox, int64, string) {
 	t.Helper()
 	runner, sup, pool, _ := conflictNoticeRunner(t, publisher)
 	engine := workflow.New(runner.records, workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
@@ -3807,12 +3819,12 @@ type outboxPublish struct {
 	holder              string
 }
 
-func (p *outboxPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (string, error) {
-	return "", p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
+func (p *outboxPublisher) Publish(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return notify.Published{}, p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
 }
 
-func (p *outboxPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, string, error) {
-	return false, "", p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
+func (p *outboxPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	return notify.Published{}, p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
 }
 
 func (p *outboxPublisher) record(published outboxPublish) error {

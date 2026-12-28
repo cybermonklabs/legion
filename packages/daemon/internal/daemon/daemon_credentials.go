@@ -175,7 +175,7 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 	credential := listenerCredential{transport: cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)}
 	lookup := credential.publisher(cfg.EnvoyURL).RoleHolder
 	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
-		_, _, err := lookup(ctx, string(claim.ControllerToken(project)))
+		_, err := lookup(ctx, string(claim.ControllerToken(project)))
 		if refused := (*notify.RoleLookupRefused)(nil); errors.As(err, &refused) && fault.EnvoyBootLookup(refused.Status) == nil {
 			return nil
 		}
@@ -202,6 +202,14 @@ func listenerUnanswered(err error) bool {
 	var refused *notify.RoleLookupRefused
 	var unreadable *notify.UnreadableRoleLookup
 	return !errors.As(err, &refused) && !errors.As(err, &unreadable) && tradeTransient(err)
+}
+
+func (p plan) roles(envoyURL string) notify.Roles {
+	listener := p.listener.publisher(envoyURL)
+	if p.roleService == nil {
+		return listener
+	}
+	return notify.BySide(p.roleService, listener)
 }
 
 func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
