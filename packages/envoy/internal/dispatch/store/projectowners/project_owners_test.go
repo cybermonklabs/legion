@@ -2,6 +2,7 @@ package projectowners
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -57,6 +58,39 @@ func TestEveryProjectHasAnOwner(t *testing.T) {
 	}
 }
 
+// ownerlessAtHead is the state each setting of TestTheBootNamesEveryProjectItCannotGiveAnOwner
+// starts from: STRAY and LOST, stored before project access with default assignees who never
+// signed in, migrated to head, and a restricted member stored after. Each setting clones it, so
+// the migration runs once for the three of them.
+var ownerlessAtHead = storetest.Built{
+	Key:  "projectowners: STRAY and LOST migrated to head with no owner, beside a restricted member",
+	From: beforeProjectAccess,
+	Build: func(ctx context.Context, databaseURL string) error {
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return fmt.Errorf("open the database: %w", err)
+		}
+		storetest.WithBuildDeadline(database)
+		defer database.Pool.Close()
+		if _, err := database.Pool.Exec(ctx, `
+			insert into projects (key, name, default_assignee) values
+				('STRAY', 'Stray', 'gone@example.com'),
+				('LOST', 'Lost', 'left@example.com');
+		`); err != nil {
+			return fmt.Errorf("seed projects: %w", err)
+		}
+		if err := database.Migrate(ctx); err != nil {
+			return fmt.Errorf("migrate to head: %w", err)
+		}
+		if _, err := database.Pool.Exec(ctx, `
+			insert into people (email, member_kind) values ('outsider@other.example', 'restricted')
+		`); err != nil {
+			return fmt.Errorf("seed a restricted member: %w", err)
+		}
+		return nil
+	},
+}
+
 func TestTheBootNamesEveryProjectItCannotGiveAnOwner(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -66,22 +100,7 @@ func TestTheBootNamesEveryProjectItCannotGiveAnOwner(t *testing.T) {
 		{"a setting that names a restricted member", "outsider@other.example"},
 	} {
 		t.Run(setting.name, func(t *testing.T) {
-			database := openBeforeProjectAccess(t)
-			if _, err := database.Pool.Exec(ctx, `
-				insert into projects (key, name, default_assignee) values
-					('STRAY', 'Stray', 'gone@example.com'),
-					('LOST', 'Lost', 'left@example.com');
-			`); err != nil {
-				t.Fatalf("seed projects: %v", err)
-			}
-			if err := database.Migrate(ctx); err != nil {
-				t.Fatalf("migrate to head: %v", err)
-			}
-			if _, err := database.Pool.Exec(ctx, `
-				insert into people (email, member_kind) values ('outsider@other.example', 'restricted')
-			`); err != nil {
-				t.Fatalf("seed a restricted member: %v", err)
-			}
+			database := storetest.OpenBuilt(t, ownerlessAtHead)
 
 			err := EnsureProjectOwners(ctx, database.Pool, setting.fallback, giveByUpdate)
 			if err == nil {
