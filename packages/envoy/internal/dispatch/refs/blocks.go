@@ -1658,7 +1658,7 @@ func heldSupertags(ctx context.Context, q store.Queryer, refKey string, ids []st
 	rows, err := q.Query(ctx, `
 		select substr(n.id, length($2) + 2), n.supertag
 		from graph_nodes n
-		where n.kind = $1 and n.id = any(select $2 || '#' || id from unnest($3::text[]) as deleted (id))
+		where n.kind = $1 and n.id = any(array(select $2 || '#' || id from unnest($3::text[]) as deleted (id)))
 	`, BlockNodeKind, refKey, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the supertags of the blocks of %s a version deletes: %w", refKey, err)

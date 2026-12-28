@@ -399,11 +399,7 @@ with norm as (
     from norm n
     cross join lateral (select distinct l.issue_key
 		from public.issue_external_links l
-		cross join lateral (select regexp_match(lower(l.url), '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$') as part offset 0) link
-		where strpos(lower(l.url), '/' || (n.repo)::text) > 0
-			and link.part is not null
-			and regexp_replace(link.part[1] || '/' || link.part[2], '\.git$', '') = (n.repo)::text
-			and link.part[3] = (p_number)::text) lk
+		where ((regexp_match(lower(l.url), '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$'))[1] || '/' || regexp_replace((regexp_match(lower(l.url), '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$'))[2], '\.git$', '') || '#' || (regexp_match(lower(l.url), '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$'))[3]) = (n.repo)::text || '#' || (p_number)::text) lk
 ), decision as materialized (
     select
         exists (select from heads) as has_heads,
@@ -574,11 +570,7 @@ begin
             'own_unread', not n.own_decided and not (coalesce(h.attribution_complete, false) and h.issue_key is null
                     and not exists (select distinct l.issue_key
 		from public.issue_external_links l
-		cross join lateral (select regexp_match(lower(l.url), '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$') as part offset 0) link
-		where strpos(lower(l.url), '/' || (n.repo)::text) > 0
-			and link.part is not null
-			and regexp_replace(link.part[1] || '/' || link.part[2], '\.git$', '') = (n.repo)::text
-			and link.part[3] = (h.number)::text))
+		where ((regexp_match(lower(l.url), '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$'))[1] || '/' || regexp_replace((regexp_match(lower(l.url), '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$'))[2], '\.git$', '') || '#' || (regexp_match(lower(l.url), '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$'))[3]) = (n.repo)::text || '#' || (h.number)::text))
                 and not exists (select from public.delivery_pull_requests d
                     where regexp_replace(lower(d.repo), '\.git$', '') = n.repo and d.number = h.number and not ((attribution_title_keys is null or attribution_body_trailer_keys is null or attribution_head_repo is null or attribution_title_only_keys is null or attribution_inputs_stale) or attribution_commit_keys is null or attribution_commit_trailer_keys is null))
                 and not exists (select from public.pull_request_items s
@@ -882,11 +874,7 @@ with metadata as materialized (
 				or exists (select from public.delivery_pull_requests d where lower(d.repo) = p.repo and d.number = p.number) as observed,
 			exists (select distinct l.issue_key
 		from public.issue_external_links l
-		cross join lateral (select regexp_match(lower(l.url), '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$') as part offset 0) link
-		where strpos(lower(l.url), '/' || (p.repo)::text) > 0
-			and link.part is not null
-			and regexp_replace(link.part[1] || '/' || link.part[2], '\.git$', '') = (p.repo)::text
-			and link.part[3] = (p.number)::text) as linked
+		where ((regexp_match(lower(l.url), '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$'))[1] || '/' || regexp_replace((regexp_match(lower(l.url), '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$'))[2], '\.git$', '') || '#' || (regexp_match(lower(l.url), '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#]+)/(?:issues|pull)/([1-9][0-9]*)(?:[/?#\s].*)?$'))[3]) = (p.repo)::text || '#' || (p.number)::text) as linked
 		from public.pull_request_item_claims(p.repo, p.number) raw_claims
 	), decision as (
 		select not (v.bound) or not (m.projects <@ coalesce((v.projects)::text[], '{}'::text[]))

@@ -494,11 +494,7 @@ func TestDeliverySettingsPrivacyKeepsMissingAndInvalidHTTPAnswers(t *testing.T) 
 	if _, err := delivery.GetSettings(ctx, requests.Pool); err != nil {
 		t.Fatalf("declared configured settings read: %v", err)
 	}
-	var role string
-	var rows int
-	if err := requests.Pool.QueryRow(ctx, `select current_user::text, (select count(*) from delivery_settings)`).Scan(&role, &rows); err != nil || role != store.RequestRole || rows != 0 {
-		t.Fatalf("settings read left role=%q raw rows=%d (%v), want dispatch_app and zero rows", role, rows, err)
-	}
+	requireSettingsClosedToRequest(t, ctx, requests.Pool)
 }
 
 func TestDeliveryPipelineProjectsConfiguredJobNamesAfterComputingTheirTimings(t *testing.T) {

@@ -37,7 +37,8 @@ func unsearchedStampReads(t *testing.T, planner propagationPlanner, classes RowS
 func plantRepositoryRows(t *testing.T, database *Store) {
 	t.Helper()
 	for _, planted := range []struct{ table, rows string }{
-		{"pull_request_heads", `(repo, number, head_sha, state) select 'acme/planted', n, md5(n::text), 'open'`},
+		{"pull_request_heads", `(repo, number, head_sha, state, read_via) select 'acme/planted', n, md5(n::text), 'open',
+			case when n % 2 = 0 then 'acme/fork-' || n % 500 end`},
 		{"pull_request_former_heads", `(repo, number, head_sha) select 'acme/planted', n, md5('former ' || n)`},
 		{"pull_request_item_heads", `(repo, number, head_sha, head_ref, read_via) select 'acme/planted-' || n % 500, n, md5(n::text), '',
 			case when n % 2 = 0 then 'acme/fork-' || n % 500 else '' end`},

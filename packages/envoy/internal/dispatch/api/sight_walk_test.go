@@ -336,6 +336,38 @@ func (f *sightFixture) asEmpty(body string) string {
 	).Replace(body)
 }
 
+// withoutOwnMarkedAgents takes the session ID out of the events of login's own agent marks in an event list. Such an
+// event answers its maker with the login and the session ID that they sent, also where they may not see the session. All
+// else in the event stays, and so does the session ID where the payload holds anything more.
+func withoutOwnMarkedAgents(route apiRoute, login, body string) string {
+	if route.Method != http.MethodGet || route.Pattern != "/api/v1/events/log" && route.Pattern != "/api/v2/events" {
+		return body
+	}
+	var list any
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		return body
+	}
+	events, _ := list.([]any)
+	if page, paged := list.(map[string]any); paged {
+		events, _ = page["items"].([]any)
+	}
+	for _, item := range events {
+		event, _ := item.(map[string]any)
+		actor, _ := event["actor"].(map[string]any)
+		payload, _ := event["payload"].(map[string]any)
+		session, named := payload["session_id"].(string)
+		if named && event["type"] == agentMarkEvent && actor["kind"] == "user" && actor["id"] == login &&
+			reflect.DeepEqual(payload, map[string]any{"login": login, "session_id": session}) {
+			payload["session_id"] = ""
+		}
+	}
+	kept, err := json.Marshal(list)
+	if err != nil {
+		return body
+	}
+	return string(kept)
+}
+
 func (f *sightFixture) withoutAddressCitedInVisibleText(body string) string {
 	var decoded any
 	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
@@ -538,7 +570,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 				}
 			}
 		}
-		for _, field := range leakedFields(withoutEchoedProjects(route, scanCall, f.withoutAddressCitedInVisibleText(scanned)), markers, scanCall) {
+		for _, field := range leakedFields(withoutEchoedProjects(route, scanCall, f.withoutAddressCitedInVisibleText(withoutOwnMarkedAgents(route, login, scanned))), markers, scanCall) {
 			if !slices.Contains(sightKnownLeaks[name], field) {
 				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d %.600s", name,
 					route.Sight, call.target, login, field, response.Code, response.Body.String())

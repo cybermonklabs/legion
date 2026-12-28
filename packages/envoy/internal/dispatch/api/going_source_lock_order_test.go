@@ -144,11 +144,6 @@ func TestGoingSourceWriterOrdersBothCommentsBeforeItsRequest(t *testing.T) {
 				if _, err := change.Exec(ctx, `select 1 from `+table+` where id = $1::uuid for update`, changed); err != nil {
 					t.Fatalf("hold the post that changes: %v", err)
 				}
-				if table == "messages" {
-					if _, err := change.Exec(ctx, protect, message, privateTestProject); err != nil {
-						t.Fatalf("protect the message: %v", err)
-					}
-				}
 				written = startWriter()
 				writer := testwait.Receive(t, "the source writer's first statement", trace.began)
 				if err, early := storetest.WaitForQueuedBehind(t, change, writer, written); early {
@@ -174,6 +169,11 @@ func TestGoingSourceWriterOrdersBothCommentsBeforeItsRequest(t *testing.T) {
 						return refused, !refused
 					})
 				}
+				if table == "messages" {
+					if _, err := change.Exec(ctx, protect, message, privateTestProject); err != nil {
+						t.Fatalf("protect the message while the source writer waits on it: %v", err)
+					}
+				}
 				if err := change.Commit(ctx); err != nil {
 					t.Fatalf("commit the change of the post: %v", err)
 				}
@@ -183,6 +183,9 @@ func TestGoingSourceWriterOrdersBothCommentsBeforeItsRequest(t *testing.T) {
 			}
 			protected := first == "change_of_the_message"
 			if !protected {
+				if goingRequestHoldsPrivateProject(t, rig, question.ID) {
+					t.Error("the request carries the private project before any of its posts does")
+				}
 				seedExec(t, rig.database, "protect the message after both runs", protect, message, privateTestProject)
 			}
 			requireGoingSourceRows(t, rig, question.ID, []string{earlier, later}, message, protected)
@@ -191,8 +194,8 @@ func TestGoingSourceWriterOrdersBothCommentsBeforeItsRequest(t *testing.T) {
 }
 
 // requireGoingSourceRows: two runs over the same hits leave one source row for each hit and one post row for each hit
-// and run, all with the keys that their parents give them. Where the message was protected before the second run, that
-// run's post and the request carry the project, and the first run's post does not.
+// and run, all with the keys that their parents give them. The message is protected by now, so the request carries its
+// project. Only the post of a run that read the protected message copied it.
 func requireGoingSourceRows(t *testing.T, rig *privateProjectRig, request string, comments []string, message string, protected bool) {
 	t.Helper()
 	for _, table := range []struct {
@@ -238,12 +241,22 @@ func requireGoingSourceRows(t *testing.T, rig *privateProjectRig, request string
 	if total, copies := posts("message_id", message); total != 2 || copies != want {
 		t.Errorf("the message has %d posts, %d of them with the private project; want 2 and %d", total, copies, want)
 	}
+	if !goingRequestHoldsPrivateProject(t, rig, request) {
+		t.Error("the request does not carry the private project of the message that its posts name")
+	}
+}
+
+func goingRequestHoldsPrivateProject(t *testing.T, rig *privateProjectRig, request string) bool {
+	t.Helper()
 	var project string
 	var copied []string
-	if err := rig.database.Pool.QueryRow(t.Context(), `select project_key, copied_project_keys from going_requests where id = $1::uuid`, request).Scan(&project, &copied); err != nil ||
-		project != brokerTestProject || slices.Contains(copied, privateTestProject) != protected {
-		t.Errorf("the request stands in %q with the copied projects %v (%v); want %q, with the private project = %t", project, copied, err, brokerTestProject, protected)
+	if err := rig.database.Pool.QueryRow(t.Context(), `select project_key, copied_project_keys from going_requests where id = $1::uuid`, request).Scan(&project, &copied); err != nil {
+		t.Fatal(err)
 	}
+	if project != brokerTestProject {
+		t.Errorf("the request stands in %q, want %q", project, brokerTestProject)
+	}
+	return slices.Contains(copied, privateTestProject)
 }
 
 func goingLockRefused(t *testing.T, rig *privateProjectRig, table, strength, id string) bool {

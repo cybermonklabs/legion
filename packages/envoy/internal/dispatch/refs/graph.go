@@ -1797,7 +1797,8 @@ var _ = declareNodeKind("ask", resolvedKind(loadAskNodes))
 //
 // The edit lookup reads the events of every ask it is given through one call of
 // dispatch_ask_event_keys: their payloads name the ask in an expression that row security keeps out
-// of an index search.
+// of an index search. The type is tested outside the search's own subquery: beside the search it
+// proves the asks' partial index, which Postgres then reads whole.
 //
 // An ask a project document owns carries that document's name beside its node
 // (projectDocumentName), read from the row that gives its reference the document's slug.
@@ -1809,9 +1810,12 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 	rows, err := q.Query(ctx, `
 		with edits as materialized (
 			select distinct on (e.payload->>'id') e.payload->>'id' as ask_id, e.payload->'edited_by' as edited_by
-			from events e
-			where e.id = any(array(select found.id from public.dispatch_ask_event_keys($1::text[]) found))
-				and e.type = 'ask.edited'
+			from (
+				select e.id, e.type, e.payload from events e
+				where e.id = any(array(select found.id from public.dispatch_ask_event_keys($1::text[]) found))
+				offset 0
+			) e
+			where e.type = 'ask.edited'
 			order by e.payload->>'id', e.id desc
 		)
 		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,

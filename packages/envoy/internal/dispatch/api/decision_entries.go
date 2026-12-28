@@ -138,9 +138,10 @@ func decisionEntriesSQL(scope string) string {
 		),
 		members as (
 			select node.kind, node.id, node.state from asks q
+			cross join lateral (select q.id::text as id offset 0) address
 			cross join lateral (
 				select g.kind, g.id, g.state from graph_nodes g
-				where g.kind = '` + graphstore.KindAsk + `' and g.id = q.id::text and g.state <> '` + graphstore.StateGone + `'
+				where g.kind = '` + graphstore.KindAsk + `' and g.id = address.id and g.state <> '` + graphstore.StateGone + `'
 				  and ` + refs.VisibleRow("g", "$2") + `
 				offset 0
 			) node

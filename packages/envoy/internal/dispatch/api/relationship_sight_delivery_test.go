@@ -653,6 +653,47 @@ func TestRelationshipOwnMarkScanKeepsUnexpectedReferencesVisible(t *testing.T) {
 			}
 		}
 	})
+	t.Run("own-mark-events", func(t *testing.T) {
+		const maker = "maker@example.com"
+		mark := func(change func(event, payload map[string]any)) map[string]any {
+			payload := map[string]any{"login": maker, "session_id": hidden}
+			event := map[string]any{"type": agentMarkEvent, "actor": map[string]any{"kind": "user", "id": maker, "proven": true},
+				"project": "", "issue_key": nil, "artifact_id": nil, "payload": payload}
+			change(event, payload)
+			return event
+		}
+		for _, test := range []struct {
+			name, pattern string
+			held          bool
+			change        func(event, payload map[string]any)
+		}{
+			{"the maker's event", "/api/v1/events/log", false, func(_, _ map[string]any) {}},
+			{"the maker's event", "/api/v2/events", false, func(_, _ map[string]any) {}},
+			{"another list", "/api/v1/issues/{key}/events", true, func(_, _ map[string]any) {}},
+			{"another person's login", "/api/v2/events", true, func(_, payload map[string]any) { payload["login"] = "other@example.com" }},
+			{"another person's write", "/api/v2/events", true, func(event, _ map[string]any) {
+				event["actor"] = map[string]any{"kind": "user", "id": "other@example.com"}
+			}},
+			{"an agent's write", "/api/v2/events", true, func(event, _ map[string]any) {
+				event["actor"] = map[string]any{"kind": "session", "id": maker}
+			}},
+			{"another type", "/api/v2/events", true, func(event, _ map[string]any) { event["type"] = "user_state.updated" }},
+			{"the session's title", "/api/v2/events", true, func(_, payload map[string]any) { payload["title"] = "A title" }},
+			{"the session in another field", "/api/v2/events", true, func(event, _ map[string]any) { event["issue_key"] = hidden }},
+		} {
+			for _, list := range []any{[]any{mark(test.change)}, map[string]any{"items": []any{mark(test.change)}}} {
+				body, err := json.Marshal(list)
+				if err != nil {
+					t.Fatal(err)
+				}
+				route := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: test.pattern}}
+				kept := withoutOwnMarkedAgents(route, maker, string(body))
+				if held := len(leakedFields(kept, []string{hidden}, sightCall{target: test.pattern})) > 0; held != test.held {
+					t.Errorf("%s in %s: the scan reads the hidden session = %t, want %t: %s", test.name, test.pattern, held, test.held, kept)
+				}
+			}
+		}
+	})
 	t.Run("same-state-agent-pair", func(t *testing.T) {
 		route := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: single}, Version: apiV2}
 		call := sightCall{target: list + "/agent/" + hidden, sent: []string{hidden}}

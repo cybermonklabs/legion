@@ -251,13 +251,17 @@ func TestAnswerTokenProjectionRequiresItsDeclaredRules(t *testing.T) {
 		})
 		without.HandleFunc(route.Method+" "+route.Pattern, served.routeHandler(route))
 	}
-	for _, path := range []string{"/api/v1/me/answers", "/api/v2/me/answers", "/api/v1/me/agreements"} {
-		response := dispatchRequest(t, without, http.MethodGet, path, nil, "alice")
+	for path, rule := range map[string]store.OwnerRule{
+		"/api/v1/me/answers":    store.OwnerReadsOwnAnswerTokenScopes,
+		"/api/v2/me/answers":    store.OwnerReadsOwnAnswerTokenScopes,
+		"/api/v1/me/agreements": store.OwnerReadsOwnAgreementTokenNames,
+	} {
+		response := dispatchRequest(t, refusingRule(t, without, rule), http.MethodGet, path, nil, "alice")
 		if response.Code != http.StatusInternalServerError {
 			t.Fatalf("%s without its narrow projection rule: status=%d body=%s, want 500", path, response.Code, response.Body.String())
 		}
 	}
-	refused := agentRequest(t, without, http.MethodPut, "/api/v1/asks/"+askID+"/agreement?session=projection-rule-other",
+	refused := agentRequest(t, refusingRule(t, without, store.OwnerReadsOwnAgreementTokenNames), http.MethodPut, "/api/v1/asks/"+askID+"/agreement?session=projection-rule-other",
 		map[string]any{"answer_event_id": event, "agreed": true}, proxy.Token)
 	if refused.Code != http.StatusInternalServerError {
 		t.Fatalf("agreement upsert without its projection rule: status=%d body=%s, want 500", refused.Code, refused.Body.String())

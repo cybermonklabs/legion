@@ -395,6 +395,11 @@ func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
 }
 
 func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time) error {
+	// A link's mark leaves its pull request unread only once it is settled, and the read of an unread pull request
+	// serves its head too. Left for a later pass, the mark costs that pass a second read of the pull request.
+	if err := (&store.Store{Pool: r.pool}).SettleItemClaimMarks(ctx, ""); err != nil {
+		r.logger().Warn("dispatch delivery: settle pull request item marks before the heads are read", "error", err)
+	}
 	if err := r.reconcileObservedItemClaims(ctx, now); err != nil {
 		return fmt.Errorf("read observed pull request words: %w", err)
 	}

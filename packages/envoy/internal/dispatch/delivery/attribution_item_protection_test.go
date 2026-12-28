@@ -76,6 +76,14 @@ func (r *itemProtectionRig) link(t *testing.T, issue, url string) {
 	}
 }
 
+// settle does what the item worker does after a commit that no request settles itself.
+func (r *itemProtectionRig) settle(t *testing.T) {
+	t.Helper()
+	if err := (&store.Store{Pool: r.pool}).SettleItemClaimMarks(r.ctx, ""); err != nil {
+		t.Fatalf("settle the item claim marks: %v", err)
+	}
+}
+
 func (r *itemProtectionRig) refresh(t *testing.T, fake *fakeGitHub, number int) {
 	t.Helper()
 	if err := NewAttributor().RefreshPullRequestHead(r.ctx, r.pool, fake.newTestClient(), nil, nil, gadgetsRepo, number, time.Now()); err != nil {

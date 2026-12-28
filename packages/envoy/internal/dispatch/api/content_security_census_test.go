@@ -490,7 +490,7 @@ func walkContentAsTheOutsider(t *testing.T, owned []apiRoute) {
 				if err != nil {
 					t.Errorf("%s own-mark scan: %v: %d %s", name, err, hidden.Code, hidden.Body)
 				}
-				for _, marker := range contentHeldMarkers(f.hiddenMarkers(), route, scanCall, f.withoutAddressCitedInVisibleText(scanned)) {
+				for _, marker := range contentHeldMarkers(f.hiddenMarkers(), route, scanCall, f.withoutAddressCitedInVisibleText(withoutOwnMarkedAgents(route, sightOutsider, scanned))) {
 					t.Errorf("%s exposes hidden marker %q: %d %s", name, marker, hidden.Code, hidden.Body)
 				}
 				if contentPathHeld(route, call) {

@@ -28,7 +28,7 @@ func TestCloseChecksNeedEachNarrowCIEvidenceRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, rule := range []store.OwnerRule{store.OwnerReadsCILaneEvidence, store.OwnerReadsCIReceiptGaps} {
-		closeCheckRefusal(t, closeCheckPatch(t, operationalWithoutRule(served, rule), issue, "done"),
+		closeCheckRefusal(t, closeCheckPatch(t, operationalWithoutRule(t, served, rule), issue, "done"),
 			http.StatusServiceUnavailable, closeCheckUnreadable, "k1 (unknown, read_failed)")
 		var after string
 		if err := database.Pool.QueryRow(t.Context(), `select to_jsonb(i)::text from issues i where key = $1`, issue).Scan(&after); err != nil || after != before {

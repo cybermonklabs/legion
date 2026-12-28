@@ -346,7 +346,7 @@ func TestRelationshipDeclaredOwnerReadsRejectLaterOwnerSQL(t *testing.T) {
 	}
 	assertSnapshotSettings(t, liveTxCtx, liveTx, "PUB", "bob", "", "", true)
 	for name, q := range map[string]store.Queryer{"pool": served.deps.Store.Pool, "transaction": liveTx} {
-		if _, err := delivery.ListSessionGroups(liveTxCtx, q); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		if _, err := delivery.ListSessionGroups(expectRuleRefusal(t, liveTxCtx, delivery.OwnerManagesSessionGroups), q); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 			t.Fatalf("a group read on the %s beside the live reader's own returned %v, want ErrOwnerRuleNotDeclared", name, err)
 		}
 	}
@@ -386,7 +386,7 @@ func TestRelationshipDeclaredOwnerReadsRejectLaterOwnerSQL(t *testing.T) {
 	}
 	assertSnapshotSettings(t, ctx, filterTx, "PUB", "bob", "", "", true)
 	filterUndeclared := store.WithOwnerRules(ctx, relationshipRouteName(route), nil)
-	if _, err := seenIssueKeys(filterUndeclared, filterTx, filterInput); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+	if _, err := seenIssueKeys(expectRuleRefusal(t, filterUndeclared, store.OwnerFiltersIssueKeys), filterTx, filterInput); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 		t.Fatalf("snapshot undeclared issue-key filtering = %v, want ErrOwnerRuleNotDeclared", err)
 	}
 	assertSnapshotSettings(t, ctx, filterTx, "PUB", "bob", "", "", true)
@@ -416,13 +416,13 @@ func TestRelationshipDeclaredOwnerReadsRejectLaterOwnerSQL(t *testing.T) {
 		}
 	}
 	undeclared := store.WithOwnerRules(ctx, relationshipRouteName(route), nil)
-	if _, err := delivery.GetSettings(undeclared, served.deps.Store.Pool); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+	if _, err := delivery.GetSettings(expectRuleRefusal(t, undeclared, delivery.OwnerReadsDeliverySettings), served.deps.Store.Pool); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 		t.Fatalf("the settings read without its route declaration returned %v, want ErrOwnerRuleNotDeclared", err)
 	}
 	observation.mu.Lock()
 	beforeRefusal := len(observation.states)
 	observation.mu.Unlock()
-	if _, err := seenIssueKeys(undeclared, served.deps.Store.Pool, filterInput); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+	if _, err := seenIssueKeys(expectRuleRefusal(t, undeclared, store.OwnerFiltersIssueKeys), served.deps.Store.Pool, filterInput); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 		t.Fatalf("seenIssueKeys without its route declaration returned %v, want ErrOwnerRuleNotDeclared", err)
 	}
 	observation.mu.Lock()
@@ -431,10 +431,10 @@ func TestRelationshipDeclaredOwnerReadsRejectLaterOwnerSQL(t *testing.T) {
 	if afterRefusal != beforeRefusal {
 		t.Fatalf("undeclared issue-key filtering sent %d SQL statements, want none", afterRefusal-beforeRefusal)
 	}
-	if _, err := delivery.ListSessionGroups(undeclared, served.deps.Store.Pool); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+	if _, err := delivery.ListSessionGroups(expectRuleRefusal(t, undeclared, delivery.OwnerManagesSessionGroups), served.deps.Store.Pool); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 		t.Fatalf("the group read without its route declaration returned %v, want ErrOwnerRuleNotDeclared", err)
 	}
-	if _, err := served.readPullRequestItemUses(undeclared, served.deps.Store.Pool, model.Viewer{Open: true}, []delivery.PullRequestKey{{Repo: "example/owner-capture", Number: 1}}); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+	if _, err := served.readPullRequestItemUses(expectRuleRefusal(t, undeclared, store.OwnerReadsRepositoryReferences), served.deps.Store.Pool, model.Viewer{Open: true}, []delivery.PullRequestKey{{Repo: "example/owner-capture", Number: 1}}); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 		t.Fatalf("item metadata without its route declaration returned %v, want ErrOwnerRuleNotDeclared", err)
 	}
 }

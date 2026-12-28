@@ -608,6 +608,45 @@ func TestTheOwnerFunctionCatalogueFailsAnIdTextWholeLookup(t *testing.T) {
 	}
 }
 
+func TestAnOwnerFunctionReachesTheTablesOfItsStatementsAndNotOfItsComments(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create function public.probe_comment(wanted text) returns setof text
+		language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+		begin
+			-- The caller's handoffs are not read, and nothing here can execute.
+			return query select i.key /* nor comments */ from public.issues i where i.key = wanted;
+		end $$;
+		create function public.probe_built(wanted text) returns setof text
+		language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+		begin
+			return query execute 'select i.key -- its key
+				from public.issues i join public.handoffs h on h.issue_key = i.key where i.key = $1' using wanted;
+		end $$`)
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	bodies, err := readBodies(ctx, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := checkCatalog{bodies: bodies, protected: map[string]tableRows{"comments": {}, "handoffs": {}, "issues": {}}}
+	for _, probe := range []struct {
+		function string
+		tables   []string
+		dynamic  bool
+	}{
+		{"probe_comment", []string{"issues"}, false},
+		{"probe_built", []string{"handoffs", "issues"}, true},
+	} {
+		if tables, dynamic := catalog.reachedFrom(probe.function); !slices.Equal(tables, probe.tables) || dynamic != probe.dynamic {
+			t.Errorf("%s reaches %v, dynamic %t, want %v, %t", probe.function, tables, dynamic, probe.tables, probe.dynamic)
+		}
+	}
+}
+
 func TestTheOwnerFunctionCatalogueFailsAListedCallThatFindsNoRow(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t, `

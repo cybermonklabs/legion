@@ -362,14 +362,7 @@ func TestDeliverySettingsOwnerAccessRestoresRequestRole(t *testing.T) {
 	ctx = store.WithOwnerRules(ctx, "settings behavior", []store.OwnerRule{
 		delivery.OwnerReadsDeliverySettings, delivery.OwnerWritesDeliverySettings,
 	})
-	assertRawHidden := func(t *testing.T, ctx context.Context, q store.Queryer) {
-		t.Helper()
-		var count int
-		if err := q.QueryRow(ctx, `select count(*) from delivery_settings`).Scan(&count); err != nil || count != 0 {
-			t.Fatalf("raw settings read = %d (%v), want zero rows", count, err)
-		}
-	}
-	assertRawHidden(t, ctx, requests.Pool)
+	requireSettingsClosedToRequest(t, ctx, requests.Pool)
 	if _, err := requests.Pool.Exec(ctx, `
 		insert into delivery_settings (singleton, deploy_repo, deploy_workflow_path, production_job_names,
 			pr_checks_workflow_path, population_authors, updated_by)
@@ -390,7 +383,7 @@ func TestDeliverySettingsOwnerAccessRestoresRequestRole(t *testing.T) {
 		t.Fatalf("snapshot settings = %+v (%v), want acme/widgets", first, err)
 	}
 	assertSnapshotSettings(t, ctx, tx, "ALLOWED", "alice", "settings-reader", "ALLOWED", true)
-	assertRawHidden(t, ctx, tx)
+	requireSettingsClosedToRequest(t, ctx, tx)
 	settings.DeployRepo = "acme/gadgets"
 	if _, err := delivery.PutSettings(t.Context(), database.Pool, settings, actor); err != nil {
 		t.Fatal(err)
@@ -412,7 +405,7 @@ func TestDeliverySettingsOwnerAccessRestoresRequestRole(t *testing.T) {
 	writeCtx := store.WithBeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		checked = true
 		assertSnapshotSettings(t, ctx, tx, "ALLOWED", "alice", "settings-reader", "ALLOWED", true)
-		assertRawHidden(t, ctx, tx)
+		requireSettingsClosedToRequest(t, ctx, tx)
 		return nil
 	})
 	settings.ProductionJobNames = []string{"updated-release"}
@@ -433,7 +426,7 @@ func TestDeliverySettingsOwnerAccessRestoresRequestRole(t *testing.T) {
 		!slices.Equal(read.ProductionJobNames, []string{"updated-release"}) {
 		t.Fatalf("request settings read = %+v (%v), want the committed update", read, err)
 	}
-	assertRawHidden(t, ctx, requests.Pool)
+	requireSettingsClosedToRequest(t, ctx, requests.Pool)
 	var role string
 	if err := requests.Pool.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
 		t.Fatalf("role after settings access = %q (%v), want %s", role, err, store.RequestRole)

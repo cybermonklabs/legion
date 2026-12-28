@@ -174,12 +174,18 @@ func (rig *privateProjectRig) fileAsk(t *testing.T) string {
 	var project *string
 	if err := rig.database.Pool.QueryRow(t.Context(), `
 		with file as (
-			insert into artifacts (session_id, slug, name, kind, created_by)
-			values ($1, 'walk-' || gen_random_uuid()::text, 'walk.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
-			returning id)
-		insert into asks (artifact_id, author, question)
-		select id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?' from file
-		returning id::text, project_key`, conversationSession).Scan(&ask, &project); err != nil {
+			insert into artifacts (session_id, slug, name, kind, created_by, last_seq)
+			values ($1, 'walk-' || gen_random_uuid()::text, 'walk.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text), 1)
+			returning id, created_by
+		), opened as (
+			insert into asks (artifact_id, author, question)
+			select id, created_by, 'Which photo goes on the cover?' from file
+			returning id, artifact_id, author, question, state, created_at, project_key
+		), event as (
+			insert into events (artifact_id, seq, type, actor, payload, notify, created_at)
+			select artifact_id, 1, 'ask.opened', author, to_jsonb(opened) - 'project_key', false, created_at from opened
+		)
+		select id::text, project_key from opened`, conversationSession).Scan(&ask, &project); err != nil {
 		t.Fatalf("store an ask on a conversation's file: %v", err)
 	}
 	if project != nil {
@@ -190,8 +196,16 @@ func (rig *privateProjectRig) fileAsk(t *testing.T) string {
 
 func (rig *privateProjectRig) addFileTwin(t *testing.T, ask string) {
 	t.Helper()
-	seedExec(t, rig.database, "a second ask on the file, of the same short id", `insert into asks (id, artifact_id, author, question)
-		select $2::uuid, artifact_id, author, question from asks where id = $1::uuid`, ask, ask[:9]+"0000-4000-8000-000000000000")
+	seedExec(t, rig.database, "a second ask on the file, of the same short id", `
+		with opened as (
+			insert into asks (id, artifact_id, author, question)
+			select $2::uuid, artifact_id, author, question from asks where id = $1::uuid
+			returning id, artifact_id, author, question, state, created_at
+		), bumped as (
+			update artifacts set last_seq = last_seq + 1 where id = (select artifact_id from opened) returning id, last_seq
+		)
+		insert into events (artifact_id, seq, type, actor, payload, notify, created_at)
+		select bumped.id, bumped.last_seq, 'ask.opened', author, to_jsonb(opened), false, created_at from opened, bumped`, ask, ask[:9]+"0000-4000-8000-000000000000")
 }
 
 // requireAskCaller: a case on a conversation's file proves its point only for a person of this member kind.

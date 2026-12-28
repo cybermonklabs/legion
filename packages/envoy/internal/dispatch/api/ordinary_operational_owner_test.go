@@ -41,7 +41,8 @@ func operationalInvokerSeesNothing(t *testing.T, requests *store.Store, table st
 	}
 }
 
-func operationalWithoutRule(served *server, rule store.OwnerRule) http.Handler {
+func operationalWithoutRule(t *testing.T, served *server, rule store.OwnerRule) http.Handler {
+	t.Helper()
 	mux := http.NewServeMux()
 	for _, route := range served.routes() {
 		if !slices.Contains(route.OwnerRules, rule) {
@@ -50,7 +51,7 @@ func operationalWithoutRule(served *server, rule store.OwnerRule) http.Handler {
 		route.OwnerRules = slices.DeleteFunc(slices.Clone(route.OwnerRules), func(declared store.OwnerRule) bool { return declared == rule })
 		mux.HandleFunc(route.Method+" "+route.Pattern, served.routeHandler(route))
 	}
-	return mux
+	return refusingRule(t, mux, rule)
 }
 
 func TestOrdinaryNewIssueOwnerBoundary(t *testing.T) {
@@ -322,7 +323,7 @@ func TestOrdinaryOperationalOwnerRulesRequired(t *testing.T) {
 			{delivery.OwnerWritesDeliverySettings, http.MethodPut, prefix + "/settings/delivery", settings},
 			{store.OwnerReadsCIReconcilePasses, http.MethodGet, ciPath, nil},
 		} {
-			response := dispatchRequest(t, operationalWithoutRule(served, operation.rule), operation.method, operation.path, operation.body, "alice")
+			response := dispatchRequest(t, operationalWithoutRule(t, served, operation.rule), operation.method, operation.path, operation.body, "alice")
 			wantStatus(t, "refuse an operation without its exact owner rule", response, http.StatusInternalServerError)
 		}
 	}

@@ -243,6 +243,10 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			tx := readerTx(t, st)
 			wantUnread := append(slices.Clone(readerRunReportColumns),
 				"artifact_version_forms.task_run_starts",
+				"ask_block_refs.owner",
+				"ask_block_refs.parties",
+				"comment_block_refs.owner",
+				"comment_block_refs.parties",
 				"issue_folds.key",
 				"issue_folds.key_folded",
 				"issue_folds.project_key",

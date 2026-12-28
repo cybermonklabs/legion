@@ -413,11 +413,10 @@ func newCarryProtectionRig(t *testing.T) (*privateProjectRig, string, string, st
 	targetIssue := rig.issue(t, brokerTestProject, "Records the carried pass", map[string]any{"parent": checkIssue})
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+checkIssue, "verification.md", twoChecks)
 	setDefaultRepository(t, rig.handler, brokerTestProject, marksOwnRepo)
-	storeHead(t, rig.database, marksOwnRepo, 70, formerB, "open", checkIssue, time.Now())
-	seedExec(t, rig.database, "the source head of the shared check", `
-		insert into pull_request_former_heads (repo, number, head_sha, event_at)
-		values ($1, 70, $2, now()), ($1, 70, $3, now())
-	`, marksOwnRepo, formerA, formerC)
+	pushed := time.Now()
+	pushHead(t, rig.database, marksOwnRepo, 70, "", formerA, checkIssue, pushed.Add(-2*time.Minute))
+	pushHead(t, rig.database, marksOwnRepo, 70, formerA, formerC, checkIssue, pushed.Add(-time.Minute))
+	pushHead(t, rig.database, marksOwnRepo, 70, formerC, formerB, checkIssue, pushed)
 	source := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+sourceIssue+"/results",
 		resultBody("dispatch://"+checkIssue+"/artifact/verification-md#b-k1", "pass", formerA, map[string]any{
 			"role": "", "run": "go test source.go", "surface": "api",

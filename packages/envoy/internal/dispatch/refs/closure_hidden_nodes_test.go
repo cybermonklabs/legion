@@ -121,6 +121,7 @@ func TestTheClosureVisibilityPredicatesKeepRequestProtectionAndBackgroundAnswers
 	createReferenceProject(t, tx, "HIDE")
 	createReferenceIssue(t, tx, "HIDE-1", "HIDE")
 	for _, statement := range []string{
+		`update projects set visibility = 'private', owner = 'alice' where key = 'HIDE'`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values
 			('CORE-2', 'CORE', 2, 'Visible copy', '{"kind":"user","id":"alice"}', 'V'),
 			('CORE-3', 'CORE', 3, 'No copy', '{"kind":"user","id":"alice"}', 'W'),

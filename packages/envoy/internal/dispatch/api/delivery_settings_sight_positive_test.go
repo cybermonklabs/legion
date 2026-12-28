@@ -121,18 +121,7 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 						t.Fatal("the mounted settings read produced no observed request SQL")
 					}
 					ctx = store.WithRequestViewerObserverForTest(ctx, nil)
-					requireRawHidden := func(q store.Queryer) {
-						t.Helper()
-						var role string
-						var count int
-						if err := q.QueryRow(ctx, `select current_user::text, (select count(*) from delivery_settings)`).Scan(&role, &count); err != nil {
-							t.Fatalf("read the restored request role and raw settings: %v", err)
-						}
-						if role != store.RequestRole || count != 0 {
-							t.Fatalf("raw settings as %s: role=%q rows=%d, want %s and no rows", reader.login, role, count, store.RequestRole)
-						}
-					}
-					requireRawHidden(served.deps.Store.Pool)
+					requireSettingsClosedToRequest(t, ctx, served.deps.Store.Pool)
 					tx, err := served.deps.Store.Pool.Begin(ctx)
 					expectedProjects := "PUB"
 					if reader.full && (!private || reader.control) {
@@ -143,13 +132,13 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 					}
 					defer tx.Rollback(context.WithoutCancel(ctx))
 					assertSnapshotSettings(t, ctx, tx, expectedProjects, reader.login, "", "", reader.full)
-					requireRawHidden(tx)
-					undeclared := store.WithOwnerRules(ctx, route.Method+" "+route.Pattern, nil)
+					requireSettingsClosedToRequest(t, ctx, tx)
+					undeclared := store.WithOwnerRules(expectRuleRefusal(t, ctx, delivery.OwnerReadsDeliverySettings), route.Method+" "+route.Pattern, nil)
 					if _, err := delivery.GetSettings(undeclared, tx); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
 						t.Fatalf("undeclared settings read = %v, want ErrOwnerRuleNotDeclared", err)
 					}
 					called := false
-					if err := store.AsOwner(ctx, tx, delivery.OwnerWritesDeliverySettings, func(pgx.Tx) error {
+					if err := store.AsOwner(expectRuleRefusal(t, ctx, delivery.OwnerWritesDeliverySettings), tx, delivery.OwnerWritesDeliverySettings, func(pgx.Tx) error {
 						called = true
 						return nil
 					}); !errors.Is(err, store.ErrOwnerRuleNotDeclared) || called {
@@ -159,12 +148,12 @@ func requireDeliverySettingsSightPositive(t *testing.T, route apiRoute) {
 					if err != nil || settings.DeployRepo != "example/settings-production" {
 						t.Fatalf("declared settings read = %+v (%v), want the seeded settings", settings, err)
 					}
-					requireRawHidden(tx)
+					requireSettingsClosedToRequest(t, ctx, tx)
 					assertSnapshotSettings(t, ctx, tx, expectedProjects, reader.login, "", "", reader.full)
 					if err := tx.Rollback(ctx); err != nil {
 						t.Fatal(err)
 					}
-					requireRawHidden(served.deps.Store.Pool)
+					requireSettingsClosedToRequest(t, ctx, served.deps.Store.Pool)
 					observation.requireDeclared(t, route, ownerReads, reader.login, false)
 				})
 			}

@@ -277,12 +277,12 @@ func TestHiddenAncestorPriorityMutationMaintainsVisibleDescendants(t *testing.T)
 	var memberKey string
 	var memberOwn, memberInherited bool
 	if err := reader.QueryRow(ctx, `select issue_key, own, inherited
-		from public.dispatch_priority_members_for_viewer(array['inherited-proof'])`).
+		from priority_members where priority_id = 'inherited-proof'`).
 		Scan(&memberKey, &memberOwn, &memberInherited); err != nil {
 		t.Fatal(err)
 	}
 	if memberKey != "PCHD-1" || memberOwn || !memberInherited {
-		t.Errorf("unfilled membership = %s own=%t inherited=%t, want visible child inherited only", memberKey, memberOwn, memberInherited)
+		t.Errorf("membership below a hidden ancestor = %s own=%t inherited=%t, want visible child inherited only", memberKey, memberOwn, memberInherited)
 	}
 	if err := reader.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -326,7 +326,7 @@ func TestHiddenAncestorPriorityMutationMaintainsVisibleDescendants(t *testing.T)
 	}
 }
 
-func TestPriorityMemberHelperRequiresVisiblePriorityTarget(t *testing.T) {
+func TestPriorityMembershipRequiresAVisiblePriority(t *testing.T) {
 	ctx := context.Background()
 	database := openTestStore(t)
 	keylesstest.DropConstraints(t, database.Pool)
@@ -350,6 +350,11 @@ func TestPriorityMemberHelperRequiresVisiblePriorityTarget(t *testing.T) {
 		issue, priority string
 		own, inherited  bool
 	}
+	const membershipsOf = `select m.issue_key, m.priority_id, m.own, m.inherited
+		from priority_members m
+		join priority_nodes live on live.kind = 'priority' and live.id = m.priority_id and live.state = 'live'
+		where m.priority_id = any($1::text[])
+		order by m.issue_key, m.priority_id`
 	for _, test := range []relationshipPolicyCase{
 		{name: "visible-project/limited", project: "SURFACE", person: "reader", want: 1},
 		{name: "visible-project/full", project: "SURFACE", person: "reader", open: true, want: 1},
@@ -382,9 +387,7 @@ func TestPriorityMemberHelperRequiresVisiblePriorityTarget(t *testing.T) {
 			if role != RequestRole || visible != test.want {
 				t.Fatalf("priority target as %s read %d rows, want %d", role, visible, test.want)
 			}
-			rows, err := tx.Query(ctx, `select issue_key, priority_id, own, inherited
-				from public.dispatch_priority_members_for_viewer(array['target-boundary-proof', 'missing-boundary-priority'])
-				order by issue_key, priority_id`)
+			rows, err := tx.Query(ctx, membershipsOf, []string{"target-boundary-proof", "missing-boundary-priority"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -404,33 +407,31 @@ func TestPriorityMemberHelperRequiresVisiblePriorityTarget(t *testing.T) {
 				}
 			}
 			if !slices.Equal(got, want) {
-				t.Errorf("priority helper memberships = %+v, want %+v", got, want)
+				t.Errorf("memberships = %+v, want %+v", got, want)
 			}
 		})
 	}
-	for _, request := range []bool{false, true} {
-		name := "unset-viewer/owner"
-		if request {
-			name = "unset-viewer/request"
-		}
-		t.Run(name, func(t *testing.T) {
-			tx := relationshipProbeTransaction(t, database)
-			graphRelationshipExec(t, tx, `select set_config('dispatch.viewer_sees', '', true),
-				set_config('dispatch.viewer_open', '', true), set_config('dispatch.viewer_person', '', true),
-				set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_project', '', true)`)
-			if request {
-				graphRelationshipExec(t, tx, `set local role dispatch_app`)
-			}
+	t.Run("unset-viewer", func(t *testing.T) {
+		tx := relationshipProbeTransaction(t, database)
+		graphRelationshipExec(t, tx, `select set_config('dispatch.viewer_sees', '', true),
+			set_config('dispatch.viewer_open', '', true), set_config('dispatch.viewer_person', '', true),
+			set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_project', '', true)`)
+		read := func() int {
+			t.Helper()
 			var members int
-			if err := tx.QueryRow(ctx, `select count(*)
-				from public.dispatch_priority_members_for_viewer(array['target-boundary-proof'])`).Scan(&members); err != nil {
+			if err := tx.QueryRow(ctx, `select count(*) from (`+membershipsOf+`) held`, []string{"target-boundary-proof"}).Scan(&members); err != nil {
 				t.Fatal(err)
 			}
-			if members != 0 {
-				t.Errorf("priority helper without viewer returned %d memberships, want 0", members)
-			}
-		})
-	}
+			return members
+		}
+		if members := read(); members == 0 {
+			t.Fatal("the tables' owner reads no membership, so the request's empty answer would prove nothing")
+		}
+		graphRelationshipExec(t, tx, `set local role dispatch_app`)
+		if members := read(); members != 0 {
+			t.Errorf("a request without a viewer read %d memberships, want 0", members)
+		}
+	})
 }
 
 func graphRelationshipViewer(t *testing.T, database *Store, projects string) pgx.Tx {

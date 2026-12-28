@@ -141,6 +141,7 @@ go_test(
         "excerpts_test.go",
         "external_ref_test.go",
         "fence_cases_test.go",
+        "github_item_test.go",
         "github_repository_names_test.go",
         "gone_block_pointers_test.go",
         "grammar_reindex_xid_window_test.go",

@@ -85,7 +85,7 @@ func TestGitHubSnippetRemovingBackingRulesDefeatsAuthorityAndPublicationOutput(t
 				answer, _ := snippetAnswer(t, warm)
 				requireLines(t, answer, snippetBranchHead, 10, 12)
 			}
-			response := dispatchRequest(t, operationalWithoutRule(rig.servers[1], rule.rule), http.MethodGet, branchTarget, nil, "alice")
+			response := dispatchRequest(t, operationalWithoutRule(t, rig.servers[1], rule.rule), http.MethodGet, branchTarget, nil, "alice")
 			if response.Code != rule.wantStatus {
 				t.Fatalf("without %s: status=%d body=%s, want %d", rule.name, response.Code, response.Body.String(), rule.wantStatus)
 			}

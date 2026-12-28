@@ -115,10 +115,12 @@ func busySessionFilled(t *testing.T) storetest.Filled {
 			handler, _, _, stop := newStoppableTestServer(t, testServerOptions{store: database})
 			defer stop()
 			seedSessionProjects(t, database, brokerTestProject, busySourceProject, busySealedProject)
-			for _, issue := range []struct{ project, key string }{
-				{busySourceProject, busySource}, {busySourceProject, busyPublicNotes}, {brokerTestProject, busyPlacedNotes},
+			for _, issue := range []struct{ project, key, title string }{
+				{busySourceProject, busySource, "Generated comments"},
+				{busySourceProject, busyPublicNotes, "Open remarks"},
+				{brokerTestProject, busyPlacedNotes, "Placed remarks"},
 			} {
-				if key := createProjectIssue(t, handler, issue.project, "An issue that the busy session writes on", ""); key != issue.key {
+				if key := createProjectIssue(t, handler, issue.project, issue.title, ""); key != issue.key {
 					return fmt.Errorf("the fixture's issue is %s, want %s", key, issue.key)
 				}
 			}
@@ -139,7 +141,13 @@ func usedBusySessionFilled(t *testing.T) storetest.Filled {
 			}); err != nil || !settled {
 				return fmt.Errorf("record the busy session's first use: settled=%t error=%v", settled, err)
 			}
-			drainBusySession(t, database, goOnStepping)
+			// A pass leaves a session whose step ran out of time to the next pass.
+			for marked := true; marked; {
+				drainBusySession(t, database, goOnStepping)
+				if err := database.Pool.QueryRow(ctx, `select `+store.SessionTuplesMarkedSQL(`$1::text`), busySession).Scan(&marked); err != nil {
+					return fmt.Errorf("read whether the busy session still has its mark: %w", err)
+				}
+			}
 			if keys := busyTupleKeys(t, database); !maps.Equal(keys, map[string]int{busyOpenKeys: busySessionTuples}) {
 				return fmt.Errorf("after a use with no project the fixture holds the keys %v, want %d of %s", keys, busySessionTuples, busyOpenKeys)
 			}

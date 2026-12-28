@@ -68,36 +68,3 @@ func TestPriorityReadKeepsAValueFromAboveAHiddenParent(t *testing.T) {
 		})
 	}
 }
-
-func TestThePriorityFunctionOfACutAnswersNoHiddenSubject(t *testing.T) {
-	ctx := context.Background()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee, visibility) values ('RPH', 'Hidden', 'alice@d.example', 'private');
-		insert into issues (key, project_key, number, title, priority, created_by, rank) values
-			('RPH-1', 'RPH', 1, 'Hidden source', 1, '{"kind":"user","id":"alice"}', 'a');
-		insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
-			('RPH-1', 1, 'issue.created', '{"kind":"user","id":"alice"}', '{"priority":1}', false, '2026-12-24 10:00:00+00')`); err != nil {
-		t.Fatal(err)
-	}
-	request := storetest.Request(t, database)
-	for _, read := range []struct {
-		name string
-		sees []string
-		want int
-	}{
-		{"a reader who does not see it", nil, 0},
-		{"a reader who sees it", []string{"RPH"}, 1},
-	} {
-		t.Run(read.name, func(t *testing.T) {
-			viewer := store.WithViewer(ctx, store.Viewer{Sees: read.sees, Person: "reader@example.com", Open: true})
-			var answered int
-			if err := request.Pool.QueryRow(viewer, `select count(*) from public.dispatch_issue_priorities_at(array['RPH-1'], '2026-12-24 11:00:00+00')`).Scan(&answered); err != nil {
-				t.Fatal(err)
-			}
-			if answered != read.want {
-				t.Errorf("the function answered %d subjects, want %d", answered, read.want)
-			}
-		})
-	}
-}

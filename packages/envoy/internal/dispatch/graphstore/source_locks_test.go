@@ -155,6 +155,10 @@ func TestGraphArmsWaitForSourcesWithoutNodes(t *testing.T) {
 				t.Fatal(err)
 			}
 			conn, done := startSourceLockWrite(t, ctx, fixture.database, func(ctx context.Context, tx pgx.Tx) error {
+				// The stamp of a written tuple waits on the same rows, so it is off: only the arms' own lock can wait.
+				if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+					return err
+				}
 				_, err := tx.Exec(ctx, "with "+arms+" select $1::integer", append([]any{1}, args...)...)
 				return err
 			})
@@ -283,9 +287,11 @@ func TestDeliveredToUsesOnlyItsDeclaredReachedSessionAuthority(t *testing.T) {
 		t.Fatalf("delivery fact changed the request role: role=%q error=%v", role, err)
 	}
 	var tuples int
-	if err := tx.QueryRow(ctx, `select count(*) from graph_tuples
-		where from_kind = 'comment' and from_id = $1 and kind = 'delivered_to'
-		and to_kind = 'session' and to_id = 'source-lock-delivered' and asserted`, fixture.comment).Scan(&tuples); err != nil || tuples != 1 {
+	if err := store.AsOwner(ctx, tx, store.OwnerRecordsReachedSession, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select count(*) from graph_tuples
+			where from_kind = 'comment' and from_id = $1 and kind = 'delivered_to'
+			and to_kind = 'session' and to_id = 'source-lock-delivered' and asserted`, fixture.comment).Scan(&tuples)
+	}); err != nil || tuples != 1 {
 		t.Fatalf("delivery fact left %d tuples, error=%v", tuples, err)
 	}
 	undeclared := store.WithOwnerRules(ctx, "POST /undeclared-reached-session", nil)

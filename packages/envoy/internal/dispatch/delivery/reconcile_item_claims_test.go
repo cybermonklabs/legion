@@ -236,6 +236,7 @@ func TestRetainedItemClaimsDropRemovedLinksWithoutDroppingOwnWords(t *testing.T)
 	if _, err := rig.pool.Exec(rig.ctx, `delete from issue_external_links where issue_key = $1 and url = $2`, rig.own, firstSourceURL(number)); err != nil {
 		t.Fatal(err)
 	}
+	rig.settle(t)
 	var claims []string
 	if err := rig.pool.QueryRow(rig.ctx, `select item_claim_issue_keys from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&claims); err != nil {
 		t.Fatal(err)

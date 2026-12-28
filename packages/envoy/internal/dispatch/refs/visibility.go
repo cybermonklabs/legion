@@ -619,10 +619,17 @@ func unhiddenNode(kindExpr, idExpr, param string) string {
 		` and `+graphstore.AddressKindSQL(kindExpr, idExpr)+` in (`+registrySQL.kinds+`) and not `+staleOfKindSQL(kindExpr, idExpr))
 }
 
+// addressKey is address as a value that Postgres makes before it searches. Under a row policy Postgres searches no index
+// by a cast in the condition itself. A join to a derived key searches one too, but it can also start from a partial index
+// that it takes for empty, and then reads that index whole for each address.
+func addressKey(address string) string {
+	return `(select (` + address + `)::text offset 0)`
+}
+
 func unhiddenWhere(kindExpr, address, visible, rowPredicate, extra string) string {
 	return `(case when current_user = 'dispatch_app' then ` + visible + `
 		else not exists (select 1 from graph_nodes hidden_node
-			where hidden_node.kind = ` + kindExpr + ` and hidden_node.id = ` + address + ` and ` +
+			where hidden_node.kind = ` + kindExpr + ` and hidden_node.id = ` + addressKey(address) + ` and ` +
 		VisibilityMarker + `the row's own kind */hidden_node.visibility <> '` + graphstore.VisibilityProject + `' and not ` +
 		rowPredicate + `)` + extra + ` end)`
 }
@@ -654,9 +661,8 @@ func visibilityEvidence(kind, address string) string {
 }
 
 func reservedNode(kind, address string) string {
-	return VisibilityMarker + kind + ` */exists(select 1 from (select (` + address + `)::text as id offset 0) reserved_key
-		join graph_nodes visible_node on visible_node.kind = '` +
-		StoredKindOf(kind) + `' and visible_node.id = reserved_key.id and visible_node.visibility = '` + graphstore.VisibilityAuthor + `')`
+	return VisibilityMarker + kind + ` */exists(select 1 from graph_nodes visible_node where visible_node.kind = '` +
+		StoredKindOf(kind) + `' and visible_node.id = ` + addressKey(address) + ` and visible_node.visibility = '` + graphstore.VisibilityAuthor + `')`
 }
 
 func anyScopeNodeReserved() string {

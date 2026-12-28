@@ -7,6 +7,10 @@ import "strings"
 // item-link matcher so database triggers, old-build writers, and raw writes apply the same claim
 // ranking and repository resolution as Go attribution.
 func ItemClaimSQL() string {
+	// The functions below run as the owner, whom no policy keeps from an index on an expression.
+	const links = "issue_external_links"
+	pick := attributionOneColumns
+	pick.Links = links
 	var b strings.Builder
 	b.WriteString(`-- Pull request item-claim metadata and retained protection records.
 -- Keeps known claim issue keys and unread uncertainty on pull_request_heads and
@@ -73,7 +77,7 @@ create or replace function public.pull_request_item_pick(
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 select picked.key, picked.source
 from (
-` + attributionCandidatesQuery + `
+` + attributionCandidatesQueryOf(pick) + `
 ) picked
 where picked.held
 order by picked.n, picked.key collate "C"
@@ -83,7 +87,7 @@ $$;
 create or replace function public.pull_request_item_cited_keys(text, text[]) returns text[]
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
 with recursive ` + attributionCitedHeld(attributionColumns{
-		Repo: "$1::text", Number: "0", CitedIssues: "$2::text[]",
+		Repo: "$1::text", Number: "0", CitedIssues: "$2::text[]", Links: links,
 	}) + `
 select coalesce(array_agg(distinct k.key order by k.key), '{}'::text[])
 from cited_held h

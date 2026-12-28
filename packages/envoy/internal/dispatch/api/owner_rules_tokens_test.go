@@ -258,7 +258,7 @@ func TestPersonalTokenOwnerBoundaryRefusesAnUndeclaredRule(t *testing.T) {
 			case http.MethodDelete:
 				target += "/" + writer.ID
 			}
-			response := dispatchRequest(t, without, method, target, body, "alice")
+			response := dispatchRequest(t, refusingRule(t, without, store.OwnerManagesPersonalTokens), method, target, body, "alice")
 			if response.Code != http.StatusInternalServerError {
 				t.Fatalf("%s %s without its token rule: status=%d body=%s, want 500", method, target, response.Code, response.Body.String())
 			}
