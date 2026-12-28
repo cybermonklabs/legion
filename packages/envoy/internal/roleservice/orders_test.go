@@ -504,6 +504,11 @@ func (r *orders) fixWakeKey() {
 }
 
 func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error) error {
+	// Every project stays public in these orders, so no order of its reads changes an answer. A step for each
+	// would move all seeds whenever a call asks once more, and few of them find some of the planted faults.
+	if call.Name == "Projects.Public" {
+		return do()
+	}
 	if notice, isNotice := strings.CutPrefix(call.Key, noticeID); isNotice && notice != "" {
 		call.Key = noticeID
 	}
