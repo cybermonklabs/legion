@@ -18,6 +18,9 @@ const { scratch, run, shell, daemonTree } = moduleReaderHarness("broker-client-c
 const broker = join(repository, "scripts/e2e/broker-boot-recovery.sh");
 const brokerFunctions = functionDefinitions(broker);
 
+// Each case runs this program, and the first would build it within its own time limit.
+success(shell(`${brokerFunctions}\nbuild_client_census`));
+
 function brokerClientTree(layout: Layout, outside = false) {
   const target = daemonTree(layout, "broker-clients");
   const sourceRoot = outside ? scratch("outside-envoy-source") : target.root;
