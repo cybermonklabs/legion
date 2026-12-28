@@ -842,7 +842,7 @@ func TestACloseBeforeAnUnlinksMarkCommitsEndsOnTheIssueThatDecidesThen(t *testin
 				t.Fatal(err)
 			}
 			defer rollbackOnItsOwnContext(ctx, mark)
-			if tag, err := mark.Exec(ctx, leaveHeadsUnread, []string{gadgetsRepo}, []int64{number}); err != nil || tag.RowsAffected() != 1 {
+			if tag, err := mark.Exec(ctx, leaveHeadUnread, gadgetsRepo, number); err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("leave #%d unread, uncommitted: %v (%v)", number, err, tag)
 			}
 			pull := headReadPullJSON(number, false)

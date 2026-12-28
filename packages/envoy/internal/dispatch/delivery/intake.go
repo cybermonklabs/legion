@@ -299,22 +299,6 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	return nil
 }
 
-func (in *Intake) recordDeployed(ctx context.Context, settings DeliverySettings) {
-	written, err := RecordDeployedEvents(ctx, in.pool, settings, in.events)
-	if written > 0 {
-		in.tuning.log.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "intake")
-	}
-	if fencedOut(ctx) {
-		return
-	}
-	if err != nil {
-		in.tuning.log.Error("dispatch delivery: record issue.deployed after an envelope", "error", err)
-	}
-	if _, err := RecordProductionDeploys(ctx, in.pool, in.events, settings); err != nil && !fencedOut(ctx) {
-		in.tuning.log.Error("dispatch delivery: record production deploys after an envelope", "error", err)
-	}
-}
-
 func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (bool, error) {
 	if taken, err := in.readCIResultsRun(ctx, payload); taken {
 		return false, err
