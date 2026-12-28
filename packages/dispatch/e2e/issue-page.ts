@@ -47,7 +47,20 @@ export async function phase<T>(
   }
 }
 
+const LATE_READS =
+  /\/api\/v1\/(issues\/[^/]+\/(asks|comments|messages|decisions|results|coverage)|artifacts\/[^/]+\/blocks)(\?|$)/;
+
 export async function gotoIssue(page: Page, path: string): Promise<void> {
+  await page.unroute(LATE_READS);
+  await page.route(
+    LATE_READS,
+    async (route) => {
+      if (route.request().method() === "GET") {
+        await new Promise((resolve) => setTimeout(resolve, 3_000));
+      }
+      await route.fallback();
+    }
+  );
   await page.goto(path);
   await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1);
   await issueRead(page, path);

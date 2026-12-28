@@ -790,7 +790,7 @@ _BROWSER_GROUPS = [
         "split": "%d/%d" % (
             index + 1,
             len(BROWSER_SPLIT_SPECS[spec]["shards"]),
-        ),
+        ) if number not in [2076, 2090] else None,
         "workers": BROWSER_SPLIT_SPECS[spec].get("workers", _FULL_SHARD_WORKERS),
     }
     for spec in sorted(BROWSER_SPLIT_SPECS)
