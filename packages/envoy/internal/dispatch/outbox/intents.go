@@ -333,6 +333,7 @@ func (o *Outbox) relayDueIntents(
 	passDeps := o.deps
 	passDeps.afterIntentSend = o.afterIntentSend
 	passDeps.afterIntentSettle = o.afterIntentSettle
+	passDeps.holdDeadline = hold.Deadline
 	workers, stopWorkers := context.WithCancel(ctx)
 	defer stopWorkers()
 	queue := make(chan intentLane)

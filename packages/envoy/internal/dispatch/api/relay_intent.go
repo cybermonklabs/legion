@@ -128,7 +128,14 @@ func (s *server) tryIntent(
 			return model.IntentOutcome{}, err
 		}
 	}
+	send.deadline = fence.Deadline
 	outcome := s.sendResolvedDelivery(ctx, send)
+	if outcome.leftUnsent() {
+		if undoErr := attempt.undoStopped(ctx); undoErr != nil {
+			return model.IntentOutcome{}, undoErr
+		}
+		return model.IntentOutcome{}, model.ErrFencePassed
+	}
 	fence.Answered()
 
 	if intentMayRetry(outcome) {
@@ -452,6 +459,9 @@ func waitsForItsLimit(outcome sendOutcome) bool {
 }
 
 func intentMayRetry(outcome sendOutcome) bool {
+	if outcome.answer != nil {
+		return rolesend.DecidePost(*outcome.answer) == rolesend.TryAgain
+	}
 	return outcome.failure != "" && (outcome.roleNotKept || retryableDeliveryFailure(outcome.failure))
 }
 
@@ -542,7 +552,7 @@ func (s *server) recordIntentRetry(
 	if err := tx.Commit(ctx); err != nil {
 		return model.IntentOutcome{}, err
 	}
-	return model.IntentOutcome{Retry: true, Error: outcome.failure}, nil
+	return model.IntentOutcome{Retry: true, Error: outcome.failure, AwaitsRoleService: outcome.answer != nil}, nil
 }
 
 func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) string {
