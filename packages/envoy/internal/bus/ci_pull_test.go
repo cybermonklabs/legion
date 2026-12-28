@@ -219,9 +219,15 @@ func TestACIPullDeliversEachMessageWithItsMetadataAndItsAcknowledgementMovesTheF
 	if err := client.Connection().FlushWithContext(rowWait(t)); err != nil {
 		t.Fatalf("flush: %v", err)
 	}
-	state, err = client.CIConsumerInfo(rowWait(t), ciPullTestDurable)
-	if err != nil || state.NumPending != 0 || state.NumAckPending != 0 || state.AckFloorStreamSeq != seqs[2] || state.DeliveredStreamSeq != seqs[2] {
-		t.Fatalf("the durable after every ack = %+v, %v; want nothing pending, floor and delivered at %d", state, err, seqs[2])
+	state = testwait.Until(t, "the durable's count of every acknowledgement", func() (CIConsumerState, bool) {
+		state, err := client.CIConsumerInfo(rowWait(t), ciPullTestDurable)
+		if err != nil {
+			t.Fatalf("read the info of %s: %v", ciPullTestDurable, err)
+		}
+		return state, state.NumAckPending == 0
+	})
+	if state.NumPending != 0 || state.AckFloorStreamSeq != seqs[2] || state.DeliveredStreamSeq != seqs[2] {
+		t.Fatalf("the durable after every ack = %+v; want nothing pending, floor and delivered at %d", state, seqs[2])
 	}
 	empty, err := client.FetchCI(rowWait(t), ciPullTestDurable, 10, 200*time.Millisecond)
 	if err != nil || len(empty) != 0 {
