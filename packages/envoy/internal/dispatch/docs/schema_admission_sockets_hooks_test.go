@@ -5,7 +5,6 @@ package docs
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -15,7 +14,6 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
-	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -28,16 +26,6 @@ func rowWait(t *testing.T) time.Duration {
 		return math.MaxInt64
 	}
 	return time.Until(deadline)
-}
-
-func sendProbe(t *testing.T, connection *gws.Conn, artifactID string) {
-	t.Helper()
-	doc := crdt.New()
-	var update []byte
-	doc.OnUpdate(func(u []byte, _ any) { update = append([]byte(nil), u...) })
-	probe := doc.GetMap("admission-probe")
-	doc.Transact(func(txn *crdt.Transaction) { probe.Set(txn, "probe", "value") })
-	sendUpdate(t, connection, artifactID, update)
 }
 
 func probeWritable(t *testing.T, connection *gws.Conn, artifactID string) bool {
@@ -57,22 +45,6 @@ func admission(t *testing.T, serverURL, artifactID string, query url.Values, tok
 	authenticated = tokenWritable(t, connection, artifactID, token)
 	_ = connection.Close()
 	return socket, authenticated
-}
-
-func requireRevokedClose(t *testing.T, connection *gws.Conn, what string) {
-	t.Helper()
-	_ = connection.SetReadDeadline(rowDeadline(t))
-	for {
-		_, _, err := connection.ReadMessage()
-		if err == nil {
-			continue
-		}
-		var closed *gws.CloseError
-		if !errors.As(err, &closed) || closed.Code != contracts.DocumentAdmissionRevokedCloseCode {
-			t.Fatalf("%s ended with %v, want a close with %d", what, err, contracts.DocumentAdmissionRevokedCloseCode)
-		}
-		return
-	}
 }
 
 func paragraphMarkdown(paragraphs int) string {

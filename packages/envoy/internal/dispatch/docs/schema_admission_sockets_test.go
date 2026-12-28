@@ -447,3 +447,29 @@ func TestSchemaAdmissionRefusesAClosedSocketsUpdateWithItsCausesCloseCode(t *tes
 		})
 	}
 }
+
+func sendProbe(t *testing.T, connection *gws.Conn, artifactID string) {
+	t.Helper()
+	doc := crdt.New()
+	var update []byte
+	doc.OnUpdate(func(u []byte, _ any) { update = append([]byte(nil), u...) })
+	probe := doc.GetMap("admission-probe")
+	doc.Transact(func(txn *crdt.Transaction) { probe.Set(txn, "probe", "value") })
+	sendUpdate(t, connection, artifactID, update)
+}
+
+func requireRevokedClose(t *testing.T, connection *gws.Conn, what string) {
+	t.Helper()
+	_ = connection.SetReadDeadline(rowDeadline(t))
+	for {
+		_, _, err := connection.ReadMessage()
+		if err == nil {
+			continue
+		}
+		var closed *gws.CloseError
+		if !errors.As(err, &closed) || closed.Code != contracts.DocumentAdmissionRevokedCloseCode {
+			t.Fatalf("%s ended with %v, want a close with %d", what, err, contracts.DocumentAdmissionRevokedCloseCode)
+		}
+		return
+	}
+}
