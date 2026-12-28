@@ -368,6 +368,44 @@ registry_gazelle_cache = rule(
           "so that registry_format_test's nested Bazel compiles neither the Gazelle binary, Gazelle's own tools nor the Zig launcher. Output groups disk_cache and vendor hold one each. Its inputs are that Bazel, the tree, the repository cache and the module tree alone.",
 )
 
+def _format_report_resources(_os, _inputs):
+    return {"cpu": 4, "memory": 4096}
+
+def _registry_format_report_impl(ctx):
+    report = ctx.actions.declare_file(ctx.label.name + ".json")
+    env = {"LEGION_REGISTRY_FORMAT_REPORT_OUT": report.path}
+    inputs = [depset(ctx.files.srcs), ctx.attr.git[DefaultInfo].default_runfiles.files]
+    for target, variable in ctx.attr.programs.items() + ctx.attr.data.items():
+        files = target[DefaultInfo].files.to_list()
+        if len(files) != 1:
+            fail("registry_format_report %s: %s gives %d files, not one" % (ctx.label, target.label, len(files)))
+        env[variable] = files[0].path
+        inputs += [target[DefaultInfo].files, target[DefaultInfo].default_runfiles.files]
+    ctx.actions.run_shell(
+        command = 'root=$PWD; export TEST_SRCDIR=$root PATH=$root/$1:/usr/bin:/bin LEGION_REGISTRY_FORMAT_REPORT_OUT=$root/$LEGION_REGISTRY_FORMAT_REPORT_OUT; exec "$root/$2" -test.paniconexit0 -test.run "^TestRegistryFormatComparison$"',
+        arguments = [ctx.executable.git.dirname, ctx.executable.test.path],
+        inputs = depset(transitive = inputs),
+        tools = [ctx.attr.git[DefaultInfo].files_to_run, ctx.attr.test[DefaultInfo].files_to_run],
+        outputs = [report],
+        env = env,
+        mnemonic = "RegistryFormatComparison",
+        progress_message = "Comparing each registry map that sets bazel_format with its head for %{label}",
+        resource_set = _format_report_resources,
+    )
+    return [DefaultInfo(files = depset([report]))]
+
+registry_format_report = rule(
+    implementation = _registry_format_report_impl,
+    attrs = {
+        "data": attr.label_keyed_string_dict(mandatory = True, allow_files = True, doc = "The comparison's other inputs, each one file or directory, with the environment variable that names it."),
+        "git": attr.label(mandatory = True, executable = True, cfg = "exec"),
+        "programs": attr.label_keyed_string_dict(mandatory = True, allow_files = True, cfg = "exec", doc = "The programs the comparison runs, each with the environment variable that names it."),
+        "srcs": attr.label_list(allow_files = True, doc = "The files the comparison reads beside those of data."),
+        "test": attr.label(mandatory = True, executable = True, cfg = "exec", doc = "The Go test binary that holds TestRegistryFormatComparison."),
+    },
+    doc = "RegistryFormatComparison: TestRegistryFormatComparison run as one build action. It applies each added map that sets bazel_format to its base and writes a report: for each comparison of @registry_inputs its base, its head, the maps it compared and the problems it found. A map that does not regenerate is a problem in the report, which registry_format_test reads and fails on.",
+)
+
 def _registry_test_files_impl(ctx):
     return [DefaultInfo(files = depset(ctx.files.srcs))]
 
