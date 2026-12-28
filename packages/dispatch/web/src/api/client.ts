@@ -1959,7 +1959,7 @@ export class DispatchApiClient {
       { id, key },
       undefined,
       press,
-      signal
+      { signal }
     );
   }
 

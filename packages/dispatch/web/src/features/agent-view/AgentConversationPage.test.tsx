@@ -1779,14 +1779,16 @@ test.each(["live", "on replay", "in earlier turns"])(
     const toggle = within(row).getByRole("button");
     expect(toggle).toHaveAccessibleName(new RegExp(source));
     const summaries = within(toggle).getAllByTestId("agent-background-job-summary");
-    const [firstJob] = result.message.backgroundJobs;
     expect(summaries).toHaveLength(result.message.backgroundJobs.length);
     for (const [index, job] of result.message.backgroundJobs.entries()) {
-      const id = within(toggle).getByText(job.jobId, { exact: true });
-      expect(summaries[index]).toContainElement(id);
-      expect(id).toBeVisible();
+      const summary = summaries[index];
+      if (summary === undefined) throw new Error(`Missing summary for ${job.jobId}`);
+      const details = within(summary);
+      expect(details.getByText(job.jobId, { exact: true })).toBeVisible();
+      if ("toolName" in job) {
+        expect(details.getByText(`[${job.toolName}]`, { exact: true })).toBeVisible();
+      }
     }
-    expect(within(toggle).getByText(`[${firstJob.toolName}]`, { exact: true })).toBeVisible();
     expect(summaries[0]).toHaveTextContent("8.7s");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(row.textContent).not.toContain("printf");
