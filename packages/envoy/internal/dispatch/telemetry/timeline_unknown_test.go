@@ -20,6 +20,11 @@ const (
 	// unknownSegmentsQuery is TL-2's segments from 10:30 to 11:30 in a view of the timeline's columns.
 	unknownSegmentsQuery = "SELECT formatDateTime(from_at, '%H:%i'), formatDateTime(to_at, '%H:%i'), kind, segment, state, detail " +
 		"FROM %s WHERE project = 'TL' AND issue_key = 'TL-2' AND from_at >= '2026-12-11 10:30:00' AND to_at <= '2026-12-11 11:30:00' ORDER BY from_at"
+	unknownHoleSegments = "10:30\t10:32\tstage\timplementer\tqueued\t1\n" +
+		"10:32\t10:40\tstage\timplementer\tworking\t1\n" +
+		"10:40\t11:00\tunknown\tunknown\t\thole\n" +
+		"11:00\t11:20\tstage\timplementer\tworking\t1\n" +
+		"11:20\t11:30\tstage\timplementer\tidle\t1"
 	// unknownClaim is the text of events.issue_intervals' claim of an unknown interval, which the
 	// controls change.
 	unknownClaim = "CAST((h.1, h.2, 0, 'unknown'"
@@ -227,13 +232,6 @@ func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) 
 	if got := store.Query(t, telemetrytest.Admin, stored); got != wantBefore {
 		t.Fatalf("the stored timeline of TL-2 on the release before the migration:\n got %s\nwant %s", got, wantBefore)
 	}
-	wantSegments := strings.Join([]string{
-		"10:30\t10:32\tstage\timplementer\tqueued\t1",
-		"10:32\t10:40\tstage\timplementer\tworking\t1",
-		"10:40\t11:00\tunknown\tunknown\t\thole",
-		"11:00\t11:20\tstage\timplementer\tworking\t1",
-		"11:20\t11:30\tstage\timplementer\tidle\t1",
-	}, "\n")
 
 	// Control: the migration with no marks.
 	statements, err := telemetry.Statements(statementFile(t, unknownVersion))
@@ -253,8 +251,8 @@ func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) 
 	if marks != 1 {
 		t.Fatalf("control: the migration holds %d statements that mark issues changed, want 1", marks)
 	}
-	if got := store.Query(t, telemetrytest.Admin, live); got != wantSegments {
-		t.Fatalf("control: the live timeline of TL-2 after the copy:\n got %s\nwant %s", got, wantSegments)
+	if got := store.Query(t, telemetrytest.Admin, live); got != unknownHoleSegments {
+		t.Fatalf("control: the live timeline of TL-2 after the copy:\n got %s\nwant %s", got, unknownHoleSegments)
 	}
 	refreshTimeline(t, store)
 	if got := store.Query(t, telemetrytest.Admin, stored); got != wantBefore {
@@ -264,8 +262,8 @@ func TestTheMigrationMarksTheIssuesOfTheUnknownRowsStoredBeforeIt(t *testing.T) 
 	// The migration as the runner applies it, every statement of it again, the marks among them.
 	migrateThrough(t, store, unknownVersion)
 	refreshTimeline(t, store)
-	if got := store.Query(t, telemetrytest.Admin, stored); got != wantSegments {
-		t.Errorf("the stored timeline of TL-2 after the migration and one refresh:\n got %s\nwant %s", got, wantSegments)
+	if got := store.Query(t, telemetrytest.Admin, stored); got != unknownHoleSegments {
+		t.Errorf("the stored timeline of TL-2 after the migration and one refresh:\n got %s\nwant %s", got, unknownHoleSegments)
 	}
 }
 

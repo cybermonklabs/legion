@@ -444,28 +444,6 @@ func legionReaderReadsThePublicResultAlone(t *testing.T, store *telemetrytest.St
 	}
 }
 
-func storedRows(t *testing.T, store *telemetrytest.Store) map[string]int {
-	t.Helper()
-	const tables = "SELECT name, if(engine = 'ReplicatedMergeTree', '', ' FINAL') FROM system.tables WHERE database = 'events' AND engine LIKE '%MergeTree'"
-	rows := map[string]int{}
-	for table := range strings.Lines(store.Query(t, telemetrytest.Admin, tables)) {
-		name, final, _ := strings.Cut(strings.TrimSuffix(table, "\n"), "\t")
-		rows[name] = count(t, store, "SELECT count() FROM events."+name+final)
-	}
-	return rows
-}
-
-func requireUnknownHoleOfPUB2(t *testing.T, store *telemetrytest.Store, when string) {
-	t.Helper()
-	const segments = "SELECT formatDateTime(from_at, '%H:%i'), kind, segment FROM events.%s WHERE project = 'PUB' AND issue_key = 'PUB-2' ORDER BY from_at"
-	const want = "10:00\twait\tno stage\n10:40\tunknown\tunknown\n11:00\twait\tno stage"
-	for _, view := range []string{"issue_timeline", "issue_intervals"} {
-		if got := store.Query(t, telemetrytest.Admin, strings.Replace(segments, "events.%s", "events."+view, 1)); got != want {
-			t.Errorf("%s, PUB-2's segments in events.%s:\n got %s\nwant %s", when, view, got, want)
-		}
-	}
-}
-
 func TestAResultStoredBeforeCheckAttemptsReachesNoPublicView(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), checkAttemptsVersion); err != nil {
@@ -475,31 +453,8 @@ func TestAResultStoredBeforeCheckAttemptsReachesNoPublicView(t *testing.T) {
 	store.StartReader(t)
 	privateAndPublicResults(t, store).send(store)
 	requireTrustedPrivateAndPublicResults(t, store)
-	hole := strings.NewReplacer("'TL'", "'PUB'", "2026-12-11", "2026-12-20").Replace(unknownHole)
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), hole); err != nil {
-		t.Fatal(err)
-	}
-	insertBusIn(t, store, ciJobDelivery(t, 71, "completed"))
-	holdTimelineRefreshes(t, store)
-	backdateTimelineChanges(t, store)
-	refreshUntilStored(t, store)
-	requireUnknownHoleOfPUB2(t, store, "before the later migrations")
-	before := storedRows(t, store)
-	for _, table := range []string{"dispatch_events", "issue_facts", "state_unknown_intervals", "timeline_changes", "issue_timeline_rows", "ci_jobs"} {
-		if before[table] == 0 {
-			t.Fatalf("events.%s holds no row before the later migrations, so this test cannot see one lost", table)
-		}
-	}
 	store.MigrateSchema(t)
 	holdTimelineRefreshes(t, store)
-	after := storedRows(t, store)
-	for table, rows := range before {
-		if kept, ok := after[table]; !ok || kept < rows {
-			t.Errorf("events.%s held %d rows before the later migrations and holds %d after them (table still there: %t): "+
-				"a migration keeps the rows that the store holds; where one removes some on purpose, leave its table out here and say why", table, rows, kept, ok)
-		}
-	}
-	requireUnknownHoleOfPUB2(t, store, "after the later migrations")
 	const stored = "SELECT (SELECT uniqExact(event_id) FROM events.issue_facts WHERE type IN ('result.recorded', 'result.retracted')), (SELECT count() FROM events.check_results)"
 	if got, want := store.Query(t, telemetrytest.Admin, stored), "3\t0"; got != want {
 		t.Fatalf("the result events in events.issue_facts and the rows of events.check_results after the upgrade: got %q, want %q", got, want)

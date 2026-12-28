@@ -48,7 +48,7 @@ func Migrate(ctx context.Context, client *Client, lock Lock) ([]int, error) {
 
 // MigrateBefore applies the embedded migrations older than version, as the store of the release
 // before that migration holds them, with no key held: a test then stores rows as that release would
-// and applies the migration that it is about (migrateThrough in store_test.go).
+// and applies the rest with Migrate (timeline_stored_test.go, repository_ci_test.go).
 func MigrateBefore(ctx context.Context, client *Client, version int) ([]int, error) {
 	migrations, err := embeddedSchema()
 	if err != nil {
