@@ -33,10 +33,9 @@ func TestAStrandedChildsReentryRecordsItsOwnMoveBackToTodo(t *testing.T) {
 		name  string
 		child func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine *workflow.Engine)
 		last  int64
-		want  int64
 		moved int64
 	}{
-		{name: "a person's todo at 2, then an edit at 4", last: 4, want: 2,
+		{name: "a person's todo at 2, then an edit at 4", last: 4, moved: 2,
 			child: func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine *workflow.Engine) {
 				putIssue(t, pool, strandedChild(root, child, "done", 1))
 				confirmNeverMerged(t, pool, root, child)
@@ -92,14 +91,6 @@ func TestAStrandedChildsReentryRecordsItsOwnMoveBackToTodo(t *testing.T) {
 				Status: "todo", Title: "lingering", Rank: "A", HandedOver: handed, StatusChanged: true}, engine)
 
 			got := issue(t, pool, child)
-			if tc.want != 0 {
-				if got.Phase != phase.Admitted || got.Generation != 3 || got.ReadmittedGeneration != 3 || got.ReadmittedSeq != tc.want {
-					t.Fatalf("%s after its root's re-admission = %s at generation %d, re-admitted at generation %d, sequence %d (Dispatch's %d); want admitted at generation 3, re-admitted at 3, sequence %d",
-						child, got.Phase, got.Generation, got.ReadmittedGeneration, got.ReadmittedSeq, got.LastDispatchSeq, tc.want)
-				}
-				stopsAround(t, pool, admission, child, tc.want)
-				return
-			}
 			if got.Phase != phase.Done || got.Generation != 2 || got.ReadmittedGeneration != 0 || got.ReadmittedSeq != 0 {
 				t.Fatalf("%s after its root's re-admission = %s at generation %d, re-admitted at generation %d, sequence %d (Dispatch's %d); want it left at done, generation 2, re-admitted at no sequence: nothing proves the move that opened its todo",
 					child, got.Phase, got.Generation, got.ReadmittedGeneration, got.ReadmittedSeq, got.LastDispatchSeq)

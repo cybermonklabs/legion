@@ -3297,7 +3297,7 @@ func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root recor
 	if err := a.startMidPhaseMembers(ctx, tx, root, issues, owedRows, carriedSlot, now); err != nil {
 		return err
 	}
-	if err := a.reenterStrandedChildren(ctx, tx, root, issues); err != nil {
+	if err := a.rereadStrandedChildren(ctx, tx, root, issues); err != nil {
 		return err
 	}
 	if !root.MembersOwed {
@@ -3731,7 +3731,13 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	return finished, nil
 }
 
-func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, candidate record.Issue, issues []record.Issue) error {
+const strandedChildRereadLine = "admission: a tree's return re-enters no stranded child on the move its record stored; the issue reconcile reads its Dispatch event log for the move that opened its current todo"
+
+// rereadStrandedChildren re-enters no child the tree left at done with status todo on the move its
+// record holds: the child can have left todo and come back in events the daemon missed, and only its
+// Dispatch event log tells. Its issue reconcile reads that log, and the listing re-enters a child
+// whose record proves no move (TodoMoveSeq 0) on the move the log proves.
+func (a *Admission) rereadStrandedChildren(ctx context.Context, tx pgx.Tx, candidate record.Issue, issues []record.Issue) error {
 	for _, child := range issues {
 		if child.Key == candidate.Key || child.Tree != candidate.Tree {
 			continue
@@ -3739,9 +3745,11 @@ func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, cand
 		if child.Status != "todo" || child.Phase != phase.Done || child.StoppedBy != "" {
 			continue
 		}
-		if err := a.engine.ReenterChild(ctx, tx, child, workflow.RecordedFact(child)); err != nil {
-			return fmt.Errorf("re-enter stranded child %s: %w", child.Key, err)
+		if err := a.store.ForgetTodoMove(ctx, tx, child.Key); err != nil {
+			return fmt.Errorf("leave stranded child %s to its issue reconcile: %w", child.Key, err)
 		}
+		a.logOnCommit(ctx, strandedChildRereadLine, "issue", child.Key, "tree", candidate.Tree, "recorded", child.LastDispatchSeq, "stored", child.TodoMoveSeq)
+		a.engine.RereadOnCommit(ctx, child.Key)
 	}
 	return nil
 }
