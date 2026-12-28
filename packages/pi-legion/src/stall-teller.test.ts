@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   type LegionOwed,
@@ -1567,6 +1568,78 @@ test("an overdue notice whose call returns while it is sent again is sent no mor
         toolCallId: "toolu_stuck",
         key: "legion-stall:toolu_stuck",
         attempts: 2,
+      }),
+    },
+  ]);
+
+  // Only a token-file identity refuses to send without its credential, so its
+  // failure is the one before which beforeSend never runs; the check after the
+  // wait is then all that sees that the call returned during it.
+  const keyDir = brokerFixtures.tempDir();
+  writeFileSync(
+    path.join(keyDir, "key.pem"),
+    generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({
+      type: "pkcs8",
+      format: "pem",
+    })
+  );
+  const unwritten = brokerCredential(
+    {
+      AGENT_SECRETS_MACHINE_IDENTITY: "token-file",
+      AGENT_SECRETS_KEY_DIR: keyDir,
+      AGENT_SECRETS_SESSION: "ses_worker",
+      CIPHER_TOKEN_FILE: path.join(keyDir, "token"),
+    },
+    "ses_worker"
+  );
+  let sends = 0;
+  let fileClock = START;
+  let fileWatchdog: StallWatchdog | undefined;
+  const fileRig = tellerRig({
+    now: () => fileClock,
+    openCalls: () => fileWatchdog?.openCalls() ?? [],
+    publisher: createStallPublisher({
+      loadSettings: async () => ({
+        enabled: true,
+        url: "http://listener.test",
+        credential: unwritten,
+      }),
+      fetch: async () => {
+        sends += 1;
+        return new Response(null, { status: 500 });
+      },
+    }),
+  });
+  fileWatchdog = watchdogWith(fileRig.teller, () => fileClock);
+  fileWatchdog.callRequested({ toolName: "eval", toolCallId: "toolu_stuck", input: { code: "1" } });
+  fileWatchdog.executionStarted({
+    toolName: "eval",
+    toolCallId: "toolu_stuck",
+    args: { code: "1" },
+  });
+  fileClock += 61 * MINUTE;
+  await fileWatchdog.sweep();
+  await until(
+    "the unwritten credential's notice waits to be sent again",
+    () => fileRig.waits.length === 1
+  );
+  expect(sends).toBe(0);
+
+  fileWatchdog.executionEnded({ toolCallId: "toolu_stuck" });
+  fileRig.waits[0]?.end();
+  await until(
+    "the notice ends or is sent again",
+    () => fileRig.infos.length > 0 || fileRig.waits.length > 1
+  );
+  expect(sends).toBe(0);
+  expect(fileRig.waits).toHaveLength(1);
+  expect(fileRig.infos).toEqual([
+    {
+      message: "legion: the stall notice is not sent again, because its tool call has ended",
+      context: expect.objectContaining({
+        toolCallId: "toolu_stuck",
+        key: "legion-stall:toolu_stuck",
+        attempts: 1,
       }),
     },
   ]);
