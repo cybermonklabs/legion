@@ -148,7 +148,10 @@ func TestTheDispatchTargetFollowsTheFiltersOfTheRunningConsumer(t *testing.T) {
 	}
 }
 
-const targetFallback = "so a reconcile waits for the stream's last message"
+const (
+	targetFallback  = "so a reconcile waits for the stream's last message"
+	readBoundPassed = "the read's bound passed"
+)
 
 func TestADispatchTargetThatIsNotReadIsTheStreamsLastMessage(t *testing.T) {
 	t.Parallel()
@@ -168,8 +171,8 @@ func TestADispatchTargetThatIsNotReadIsTheStreamsLastMessage(t *testing.T) {
 	if target, err := consumers.DispatchTarget(ctx); err != nil || target != 2 {
 		t.Errorf("DispatchTarget = %d, %v with one filter's read unanswered, want the stream's last message, 2", target, err)
 	}
-	if !strings.Contains(logs.String(), targetFallback) {
-		t.Errorf("the log does not say what the reconcile waits for:\n%s", logs)
+	if !strings.Contains(logs.String(), targetFallback) || !strings.Contains(logs.String(), readBoundPassed) {
+		t.Errorf("the log does not say what the reconcile waits for, and that the read got no answer:\n%s", logs)
 	}
 	stopped, stop := context.WithCancel(ctx)
 	stop()
@@ -226,6 +229,24 @@ func TestADispatchTargetWithAMessageThatNATSCannotReadIsTheStreamsLastMessage(t 
 		if warned := strings.Count(logs.String(), targetFallback); warned != state.fallback {
 			t.Errorf("%s: the log says %d times that the reconcile waits for the stream's last message, want %d:\n%s", state.name, warned, state.fallback, logs)
 		}
+	}
+	if strings.Contains(logs.String(), readBoundPassed) {
+		t.Errorf("the log says that a read got no answer, although NATS answered each:\n%s", logs)
+	}
+}
+
+func TestADispatchTargetBeforeAWaitingEventIsTheStreamsLastMessage(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js, _ := testJetStream(t)
+	consumers := openLagConsumers(t, js, migratedPool(t), consumerSpec(&lockedBuffer{}))
+	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+	consumers.stream = filterAnswers{Stream: consumers.stream, uncounted: true, answers: map[string]func(context.Context) error{
+		"notifications.dispatch.issue.>": func(context.Context) error { return jetstream.ErrMsgNotFound },
+	}}
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target != 2 {
+		t.Errorf("DispatchTarget = %d, %v while the stream neither finds nor counts an event that the consumer has yet to deliver, want the stream's last message, 2", target, err)
 	}
 }
 
@@ -300,7 +321,16 @@ func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
 
 type filterAnswers struct {
 	jetstream.Stream
-	answers map[string]func(context.Context) error
+	answers   map[string]func(context.Context) error
+	uncounted bool
+}
+
+func (s filterAnswers) Info(ctx context.Context, opts ...jetstream.StreamInfoOpt) (*jetstream.StreamInfo, error) {
+	info, err := s.Stream.Info(ctx, opts...)
+	if err == nil && s.uncounted {
+		info.State.Subjects = nil
+	}
+	return info, err
 }
 
 func (s filterAnswers) GetLastMsgForSubject(ctx context.Context, subject string) (*jetstream.RawStreamMsg, error) {

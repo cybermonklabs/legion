@@ -329,6 +329,18 @@ func readNotificationStream(ctx context.Context, js jetstream.JetStream) (jetstr
 	return js.Stream(ctx, notificationStream)
 }
 
+func holdsNone(ctx context.Context, stream jetstream.Stream, filter string) error {
+	info, err := stream.Info(ctx, jetstream.WithSubjectFilter(filter))
+	eventline.APIError("holdsNone", "STREAM.INFO", err)
+	if err != nil {
+		return fmt.Errorf("count the messages on %s: %w", filter, err)
+	}
+	if held := len(info.State.Subjects); held > 0 {
+		return fmt.Errorf("NATS found no message on %s and counts messages on %d of its subjects", filter, held)
+	}
+	return nil
+}
+
 func (c *Consumers) Close() {
 	if c != nil && c.names != nil {
 		c.names.close()
@@ -572,8 +584,8 @@ func (spec ConsumerSpec) beforeGitHubGap(ctx context.Context, durable string) er
 // through the lane's probe, as its grant allows no stored-message read. Another daemon takes the
 // stream's last message, which can hold the reconcile longer and never shorter, where a read gets no
 // answer or cannot be right. NATS answers "no message" to a read that failed too, so the daemon has it
-// count the messages on a filter that reads as empty. And a message that the consumer still has to
-// deliver or to acknowledge lies after its position, so a last message at or before that is not the last.
+// count the messages on a filter that reads as empty. And while the consumer still has a message to
+// deliver or to acknowledge, a target at or before its position would pass that message over.
 func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
 	if !c.spec.Scoped {
 		return c.sharedDispatchTarget(ctx)
@@ -617,7 +629,11 @@ func (c *Consumers) sharedDispatchTarget(ctx context.Context) (int64, error) {
 	if ctx.Err() != nil {
 		return 0, fmt.Errorf("read the last message for %s: %w", name, err)
 	}
-	c.spec.Logger.Warn("intake: the last stored message for the Dispatch consumer could not be read, so a reconcile waits for the stream's last message, which can hold the roots longer"+c.positionReadDetail(),
+	detail := ""
+	if errors.Is(err, context.DeadlineExceeded) {
+		detail = c.positionReadDetail()
+	}
+	c.spec.Logger.Warn("intake: the last stored message for the Dispatch consumer could not be read, so a reconcile waits for the stream's last message, which can hold the roots longer"+detail,
 		"consumer", name, "error", err)
 	stream, err := readNotificationStream(ctx, c.js)
 	eventline.APIError("Consumers.sharedDispatchTarget", "STREAM.INFO", err)
@@ -634,11 +650,6 @@ func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, err
 	}
 	read, cancel := c.spec.Clock.WithTimeout(ctx, dispatchTargetBound)
 	defer cancel()
-	handle := sync.OnceValues(func() (jetstream.Stream, error) {
-		stream, err := readNotificationStream(read, c.js)
-		eventline.APIError("Consumers.lastStoredFor", "STREAM.INFO", err)
-		return stream, err
-	})
 	filters := consumerFilters(info)
 	lasts := make([]uint64, len(filters))
 	group, reading := errgroup.WithContext(read)
@@ -648,7 +659,7 @@ func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, err
 			message, err := c.stream.GetLastMsgForSubject(reading, filter)
 			eventline.APIError("Consumers.lastStoredFor", "STREAM.MSG.GET", err)
 			if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
-				return holdsNone(reading, handle, filter)
+				return holdsNone(reading, c.stream, filter)
 			}
 			if err != nil {
 				return fmt.Errorf("read the last message on %s: %w", filter, err)
@@ -669,22 +680,6 @@ func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, err
 			last, info.NumPending, info.Delivered.Stream, info.NumAckPending, info.AckFloor.Stream)
 	}
 	return last, nil
-}
-
-func holdsNone(ctx context.Context, handle func() (jetstream.Stream, error), filter string) error {
-	stream, err := handle()
-	if err != nil {
-		return fmt.Errorf("read notification stream info: %w", err)
-	}
-	info, err := stream.Info(ctx, jetstream.WithSubjectFilter(filter))
-	eventline.APIError("holdsNone", "STREAM.INFO", err)
-	if err != nil {
-		return fmt.Errorf("count the messages on %s: %w", filter, err)
-	}
-	if held := len(info.State.Subjects); held > 0 {
-		return fmt.Errorf("NATS found no message on %s and counts messages on %d of its subjects", filter, held)
-	}
-	return nil
 }
 
 func (c *Consumers) DispatchPosition(ctx context.Context) (DispatchConsumerPosition, error) {
