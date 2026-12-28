@@ -671,9 +671,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // progress row reads done. Each holds a connection for its pass and retries after a failed or
 // skipped pass; the meaning fill can pause while an operator takes a backup. Each connection goes
 // back once its pass is done, so each fill is counted like any other caller.
-// The search items worker (api.RunSearchItemsWorker) is not among them: it takes no
-// lease, since the transaction lock each of its batches and each of the counts fill's batches takes
-// serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
+// The search items worker (api.RunSearchItemsWorker) is not among them: each of its batches holds
+// the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
+// TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
+// connection here, and a process whose try finds it held ends its pass. Nor is the suggestion
+// outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
 //
@@ -2065,9 +2067,9 @@ func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
 }
 
 // WithBeforeRequestWriteCommit adds a step on every transaction a store.Pool opens under ctx or a
-// context derived from it, before ordinary steps. Steps in this slot run in installation order. An
-// independent side effect must use WithoutRequestWriteCommit to omit them without removing
-// ordinary steps.
+// context derived from it, but a ReadSnapshot, before ordinary steps. Steps in this slot run in
+// installation order. An independent side effect must use WithoutRequestWriteCommit to omit them
+// without removing ordinary steps.
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
@@ -2079,8 +2081,9 @@ func WithoutRequestWriteCommit(ctx context.Context) context.Context {
 }
 
 // WithBeforeCommit returns ctx carrying step, which every transaction this pool opens under ctx,
-// or a context derived from it, takes before it commits (BeforeCommit). A keyed write marks its
-// Idempotency-Key committed this way, in the transaction of the write itself (api/request_keys.go).
+// or a context derived from it, takes before it commits (BeforeCommit), but a ReadSnapshot, which
+// is read-only and takes none. A keyed write marks its Idempotency-Key committed this way, in the
+// transaction of the write itself (api/request_keys.go).
 // A step already on ctx stays: it runs first, then step, and the first error ends the commit, so
 // a layer that installs its step inside another's keeps both. A transaction already failed when
 // its caller commits it skips the steps: pgx answers that commit with its own rollback error, as

@@ -32,12 +32,14 @@ import (
 type Store struct {
 	Pool                           *Pool
 	TextVersionsReachMargin        time.Duration
+	SearchItemsWorkerIdle          time.Duration
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
 	inBaseline                     func(ctx context.Context) error
 	retirementHooks                retirementHooks
 	locking                        pgmigrate.Locking
 	ranking                        atomic.Pointer[SearchRanking]
+	searchItemsQueueRows           atomic.Int64
 }
 
 func (s *Store) clk() clock.Clock {
@@ -310,6 +312,7 @@ func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Durat
 	on := &Store{
 		Pool:                           s.Pool,
 		TextVersionsReachMargin:        s.TextVersionsReachMargin,
+		SearchItemsWorkerIdle:          s.SearchItemsWorkerIdle,
 		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
 		beforeBaseline:                 s.beforeBaseline,
 		inBaseline:                     s.inBaseline,
@@ -560,7 +563,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
-	return applied, nil
+	return applied, s.grantVersionTable(ctx, run)
 }
 
 func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) (rewritten []pgx.Identifier, recorded []int, err error) {
