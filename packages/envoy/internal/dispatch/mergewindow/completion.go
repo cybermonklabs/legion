@@ -553,7 +553,7 @@ func (w *window) reusableHeads(x completionIndex, raw map[string]headJudgement, 
 	return func(head string, members []int) (headJudgement, bool) {
 		j, ok := reuse[head]
 		if ok && slices.Equal(j.members, members) {
-			j.judged = slices.Clone(j.judged)
+			j.judged, j.shared = slices.Clone(j.judged), slices.Clone(j.shared)
 			return j, true
 		}
 		return headJudgement{}, false
@@ -684,7 +684,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 	if w.s.QueueCap != 0 {
 		raw = make(map[string]headJudgement, len(judged))
 		for _, h := range judged {
-			h.judged = slices.Clone(h.judged)
+			h.judged, h.shared = slices.Clone(h.judged), slices.Clone(h.shared)
 			raw[h.head] = h
 		}
 	}
@@ -715,7 +715,10 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 		if h.queued >= 0 || h.kept {
 			continue
 		}
-		trackQueueWait := passIncomplete && slices.ContainsFunc(h.judged, func(j judgement) bool { return j.kind == WaitsForCap })
+		trackQueueWait := false
+		for m := range h.members {
+			trackQueueWait = trackQueueWait || passIncomplete && h.at(m).kind == WaitsForCap
+		}
 		inputs, relevant := w.relevantFacts(x, h.members, a, trackQueueWait)
 		if len(inputs) == 0 {
 			continue
@@ -764,7 +767,9 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			if !agree {
 				unread := differingReplayFacts(inputs, worlds, classes[:len(worlds)])
 				original := h.judged[m]
-				h.judged[m] = judgement{kind: NotJudged, unread: unread, peerReadOnly: w.samePeerReads(original, unread, inputs)}
+				h.judged[m] = judgement{kind: NotJudged, unread: unread,
+					peerReadOnly:     w.samePeerReads(original, unread, inputs),
+					conflictReadOnly: original.conflictReadOnly && original.onlySameReads(unread)}
 				h.kept = false
 				if c, exists := byNumber[n]; exists && original.kind != NotJudged {
 					byNumber[n] = w.admission(i, h.head, NotJudged, c.Reason)
@@ -776,7 +781,9 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				(!exists || original.Kind == first.kind) {
 				continue
 			}
-			first.peerReadOnly = first.kind == NotJudged && w.samePeerReads(h.judged[m], first.unread, inputs)
+			original := h.judged[m]
+			first.peerReadOnly = first.kind == NotJudged && w.samePeerReads(original, first.unread, inputs)
+			first.conflictReadOnly = first.kind == NotJudged && original.conflictReadOnly && original.onlySameReads(first.unread)
 			h.judged[m] = first
 			if _, exists := byNumber[n]; first.kind == NotJudged && !exists {
 				continue
@@ -813,7 +820,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 			combined = append(combined, c)
 		}
 	}
-	return w.renderPass(judged, combined)
+	return w.renderPass(judged, w.capHeld(judged, combined))
 }
 
 func sameCompletionWait(a, b judgement) bool {

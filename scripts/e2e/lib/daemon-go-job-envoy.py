@@ -9,12 +9,35 @@ import tempfile
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(TOOLS / ".github/scripts"))
+sys.path[:0] = [str(TOOLS / "bazel/go"), str(TOOLS / "bazel")]
 import go_name_lists
 from bazel_patterns import QueryFailed, RuleGraph, flag_value
 
 CHECKER = Path("packages/envoy/scripts/database-skips.sh")
 SKIP_REASON = re.compile(r"\s*[^\n]+\.go:\d+: (.+)")
+
+
+def skip_table(text):
+    """The EXPECTED_SKIPS lines of the tested tree, in the form this tree's checker reads, and the
+    test names they allow by package.
+
+    A tree from before each line was a JSON array holds the test as a bare word. A line in neither
+    form stays as it is, and the checker refuses it by name."""
+    policy = re.search(r"(?m)^EXPECTED_SKIPS='([^']*)'", text)
+    if policy is None:
+        raise ValueError(f"{CHECKER} has no EXPECTED_SKIPS table")
+    lines, allowances = [], {}
+    for line in policy[1].splitlines():
+        fields = [] if line.startswith("[") else line.split(maxsplit=2)
+        if len(fields) == 3 and fields[1].startswith(("Test", "Fuzz", "Example")):
+            line = json.dumps(fields)
+        lines.append(line)
+        try:
+            package, name, _ = json.loads(line)
+            allowances.setdefault(package, set()).add(name)
+        except (TypeError, ValueError):
+            continue
+    return "\n".join(lines) + "\n", allowances
 
 
 def target_selection(directory, names, allowances, whole):
@@ -33,7 +56,7 @@ def target_selection(directory, names, allowances, whole):
         opt_in = "ci-excluded" in graph.values(label, "tags")
         if not opt_in:
             builds.add((test.package, test.build[0], test.race))
-        # A tagged wrapper runs just the tests its tag adds to the ordinary binary.
+
         if test.tag is not None:
             continue
         run, skip = (flag_value(test.args, f"-test.{option}") for option in ("run", "skip"))
@@ -47,7 +70,7 @@ def target_selection(directory, names, allowances, whole):
     excluded = set(opted_in)
     absent = allowances - names - excluded
     if whole and absent and builds:
-        # An allowance for an existing test of a different CI build is not stale.
+
         declared = set().union(*go_name_lists.built_tests(builds).values())
         excluded.update(absent & declared)
     return opted_in, excluded
@@ -85,17 +108,10 @@ def judge(log, module, tests, whole):
     with tempfile.TemporaryDirectory() as temp:
         directory = Path(temp)
         report = directory / "checked.jsonl"
-        # The staged checker has the machine interface even when REF predates it. The tested
-        # tree supplies the allowance rows, not executable code for the checker to source.
-        policy = re.search(r"(?m)^EXPECTED_SKIPS='([^']*)'", CHECKER.read_text())
-        if policy is None:
-            raise ValueError(f"{CHECKER} has no EXPECTED_SKIPS table")
-        (directory / "allowances").write_text(policy[1] + "\n")
-        allowances = {}
-        for line in policy[1].splitlines():
-            fields = line.split(maxsplit=2)
-            if len(fields) == 3:
-                allowances.setdefault(fields[0], set()).add(fields[1])
+
+
+        table, allowances = skip_table(CHECKER.read_text())
+        (directory / "allowances").write_text(table)
         with report.open("w") as out, log.open() as events:
             for line in events:
                 event = json.loads(line)

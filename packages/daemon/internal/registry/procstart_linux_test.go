@@ -7,7 +7,10 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestAnExitedUnreapedProcessIsNotAlive(t *testing.T) {
@@ -16,40 +19,33 @@ func TestAnExitedUnreapedProcessIsNotAlive(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
-	path := "/proc/" + strconv.Itoa(cmd.Process.Pid) + "/stat"
-	waitState := func(want string) {
+	pid := cmd.Process.Pid
+	waitFor := func(what string, options int) {
 		t.Helper()
-		deadline := time.Now().Add(10 * time.Second)
-		for {
-			stat, err := os.ReadFile(path)
-			if err == nil {
-				end := strings.LastIndexByte(string(stat), ')')
-				if end >= 0 {
-					fields := strings.Fields(string(stat[end+1:]))
-					if len(fields) > 0 && fields[0] == want {
-						return
-					}
-				}
+		var err error
+		testwait.Returns(t, what, func() {
+			var info unix.Siginfo
+			for err = unix.EINTR; err == unix.EINTR; {
+				err = unix.Waitid(unix.P_PID, pid, &info, options|unix.WNOWAIT, nil)
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("process did not reach state %s", want)
-			}
-			time.Sleep(time.Millisecond)
+		})
+		if err != nil {
+			t.Fatalf("wait for %s: %v", what, err)
 		}
 	}
-	waitState("T")
-	start, err := ProcessStart(cmd.Process.Pid)
+	waitFor("the shell to stop itself", unix.WSTOPPED)
+	start, err := ProcessStart(pid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	entry := Entry{PID: cmd.Process.Pid, ProcessStart: start}
+	entry := Entry{PID: pid, ProcessStart: start}
 	if !Alive(entry) {
 		t.Fatal("stopped process was not alive")
 	}
 	if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatal(err)
 	}
-	waitState("Z")
+	waitFor("the shell to exit, left unreaped", unix.WEXITED)
 	if Alive(entry) {
 		t.Fatal("exited but unreaped process reported alive")
 	}

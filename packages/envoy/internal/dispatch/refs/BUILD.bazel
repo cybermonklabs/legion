@@ -24,6 +24,7 @@ go_library(
         "catalogue_nodes.go",
         "closure.go",
         "comment_nodes.go",
+        "comment_scopes.go",
         "decision_nodes.go",
         "decisions_document.go",
         "documents.go",
@@ -47,6 +48,7 @@ go_library(
         "pull_request_lock.go",
         "question_blocks_cache.go",
         "question_map.go",
+        "reader_access.go",
         "reasoning_nodes.go",
         "rebuild.go",
         "refs.go",
@@ -56,6 +58,10 @@ go_library(
         "result_nodes.go",
         "retired_document.go",
         "scope.go",
+        "scope_column.go",
+        "scope_evidence.go",
+        "short_card_sources.go",
+        "source_access.go",
         "stale_lenses.go",
         "target_prefixes.go",
         "target_texts.go",
@@ -66,7 +72,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/refs",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/clock",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -103,6 +109,7 @@ go_test(
         "backlink_reasoning_test.go",
         "base_attribute_event_test.go",
         "block_changed_version_test.go",
+        "block_link_held_test.go",
         "block_parent_test.go",
         "block_ref_target_bound_test.go",
         "block_stale_links_test.go",
@@ -110,6 +117,8 @@ go_test(
         "caused_lock_steps_test.go",
         "changed_by_run_edges_test.go",
         "closure_hidden_nodes_test.go",
+        "closure_in_readers_test.go",
+        "closure_in_rows_test.go",
         "closure_link_kinds_test.go",
         "closure_moved_lens_test.go",
         "closure_test.go",
@@ -145,12 +154,14 @@ go_test(
         "kept_counts_worker_test.go",
         "lock_waits_test.go",
         "moment_seams_test.go",
+        "node_access_test.go",
         "one_hop_fixture_test.go",
         "outgoing_rows_test.go",
         "owner_lock_test.go",
         "prefix_test.go",
         "project_repositories_test.go",
         "question_blocks_cache_test.go",
+        "reader_access_test.go",
         "rebuild_race_test.go",
         "refs_decisions_forms_owed_test.go",
         "refs_forms_owed_test.go",
@@ -165,8 +176,11 @@ go_test(
         "repos_test.go",
         "resolver_test.go",
         "restated_block_state_test.go",
+        "scope_evidence_test.go",
         "scope_sources_seed_test.go",
         "scope_test.go",
+        "short_card_sources_test.go",
+        "statement_access_test.go",
         "statement_bounds_test.go",
         "statement_reads_test.go",
         "statement_timing_test.go",
@@ -177,12 +191,14 @@ go_test(
         "visibility_census_test.go",
         "visibility_comparison_test.go",
         "windows_owed_backfill_test.go",
+        "withheld_names_test.go",
     ],
     # Every test but MEASUREMENTS, which refs_measurements_test runs by hand.
     args = [
         "-test.skip",
         anchored(MEASUREMENTS),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/refs/refs_test.tsv",
     data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
@@ -201,8 +217,8 @@ go_test(
     # pg_dump and pg_restore, of the test server's major version.
     tools = ["postgresql"],  # keep
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks",
@@ -246,6 +262,7 @@ go_test_part(
         "-test.run",
         anchored(MEASUREMENTS),
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/refs/refs_measurements_test.tsv",
     env_inherit = [
         "DISPATCH_BENCH_DATABASE_URL",
         "DISPATCH_EXCERPT_REPAIR_PLANS",

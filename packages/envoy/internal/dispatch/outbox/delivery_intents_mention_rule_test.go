@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -22,10 +22,9 @@ import (
 // session whose mention was sent gets the mention alone (dispatch://INFRA-7343, D4; plan v9, W1
 // and W4's mention rule for an event that has intents). s-d4 is owed a copy of the comment five
 // ways, a row each - the five D4 names: as the follower of the ask the comment answers (it opened
-// the ask, as dispatch-claimant-delivery.sh's mention-failed-follower case has it), as the
-// session that holds the issue (its mention-failed-claimant case), as the session the issue is
-// routed to, as a session the thread's document credits on an issue another session claims, and
-// as a session that wrote in the thread and left it. The comment mentions s-d4. Where the
+// the ask), as the session that holds the issue, as the session the issue is routed to, as a
+// session the thread's document credits on an issue another session claims, and as a session that
+// wrote in the thread and left it. The comment mentions s-d4. Where the
 // stand-in refuses the mention as the listener refuses a mode the session does not advertise
 // (403), the copy reaches s-d4's subject once, after the intent settled failed - the intent's
 // state as the copy was published is written beside it (lanePublisher.note) - under the failed

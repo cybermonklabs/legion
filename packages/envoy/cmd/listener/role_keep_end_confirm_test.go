@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -45,7 +45,7 @@ func newEndConfirmListener(t *testing.T, client *bus.Client) *endConfirmListener
 func (end oneWriteEnd) keep(t *testing.T, client *bus.Client, role string) (contracts.Envelope, uint64) {
 	t.Helper()
 	item := listenerCopy(role, end.sender, "a message whose hour ended while no session held the role")
-	ack, err := client.PublishStoredAck(testwait.Context(t), bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+	ack, err := client.PublishStoredAck(testwait.Context(t), bus.KeptRoleSubject(role), item, bus.KeptMsgID(bus.MsgIDKey(item).String(), role))
 	if err != nil {
 		t.Fatalf("keep event %s on role %s's lane: %v", item.EventID, role, err)
 	}

@@ -84,5 +84,4 @@ func withLastRefusal(err, refusal error) error {
 	return fmt.Errorf("%w (last refusal of the credential: %w)", err, refusal)
 }
 
-// CredentialName names the configured credential without exposing its seed or token.
 var CredentialName = natscred.CredentialName

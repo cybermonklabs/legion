@@ -203,10 +203,13 @@ func TestACodelessBusyAnswerIsBusyWhereTheRecordOrTheAgentSaysSo(t *testing.T) {
 					t.Fatalf("pending after the answer = %+v, want it unconfirmed", p)
 				}
 				if !row.busy {
-					h.wantBudgets(Budgets{PromptFailures: 1})
+					h.wantBudgets(Budgets{})
 					h.wantState(StateReady)
+					if p.SendFailures != 1 {
+						t.Fatalf("pending after the answer read as a refusal = %+v, want it counted as one failed send", p)
+					}
 					if read := !p.DeliveredAt.IsZero(); read != path.read {
-						t.Fatalf("pending after the charged answer = %+v, read %t; want read %t", p, read, path.read)
+						t.Fatalf("pending after the answer read as a refusal = %+v, read %t; want read %t", p, read, path.read)
 					}
 					return
 				}
@@ -257,7 +260,7 @@ func TestABusyAnswerToAWaitedOutPromptHoldsTheTaskUntilTheTurnEnds(t *testing.T)
 			t.Fatalf("sends into the turn = %d (%+v), want the %d made before the busy answer", len(sent), sent, sends)
 		}
 		h.wantState(StateWorking)
-		h.wantBudgets(Budgets{PromptFailures: 1})
+		h.wantBudgets(Budgets{})
 	}
 
 	for _, tc := range []struct {

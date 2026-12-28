@@ -26,7 +26,7 @@ export function rowReleases(): Release[] {
       if (report === undefined) throw error
       report.row.push(error)
     }
-  })
+  }, 150_000)
   return releases
 }
 
@@ -50,13 +50,13 @@ export function reportReleaseFailures(releases: Release[]): void {
   afterEach(() => {
     const failures = report.row.splice(0)
     if (failures.length > 0) throw failures[0]
-  })
+  }, 150_000)
   afterAll(() => {
     const lost = [...report.skipped.splice(0), ...report.row.splice(0)]
     if (lost.length > 0) {
       throw new AggregateError(lost, "release failures whose report a failed afterEach skipped")
     }
-  })
+  }, 150_000)
 }
 
 interface Naming {

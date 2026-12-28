@@ -8,7 +8,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/comments/{id}/rejections", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/comments/{id}/rejections", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Reject a suggestion held to what the caller read {actor?, precondition}: precondition, as an " +
 			"edit's, names every block the suggestion spans at the token the caller read ({blocks: [{id, token}]}), " +

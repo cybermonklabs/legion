@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -56,7 +57,8 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 	r.LeftResolved += other.LeftResolved
 }
 
-func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry time.Duration) {
+func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry, interval time.Duration) {
+	interval = cmp.Or(interval, IssueAskRepairInterval)
 	s := &server{deps: deps}
 	var markedSince *time.Time
 	var unrepaired []string
@@ -65,7 +67,7 @@ func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases, retry
 	}
 	for ctx.Err() == nil {
 		if duty.Exclusive(ctx, nil, leases, IssueAskRepairLease, time.Time{}, 0, pass) {
-			duty.RunLeased(ctx, leases, IssueAskRepairLease, IssueAskRepairInterval, duty.TickAfterInterval, pass)
+			duty.RunLeased(ctx, leases, IssueAskRepairLease, interval, duty.TickAfterInterval, pass)
 			return
 		}
 		if clock.Real().Sleep(ctx, duty.Jittered(retry)) != nil {
@@ -278,9 +280,6 @@ type askRepairHookAnswer struct {
 }
 
 func (s *server) repairIssueAsksHook(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var opened []string
 	if _, err := s.repairIssueAsksOf(r.Context(), r.PathValue("key"), &opened); err != nil {
 		s.writeHandlerError(w, r, err)
