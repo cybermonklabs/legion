@@ -724,7 +724,7 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 	t.Helper()
 	const (
 		issue        = "LEGION-209"
-		issueRead    = "GET /api/v2/issues/LEGION-209?exclude=artifacts"
+		issueRead    = "GET /api/v2/issues/LEGION-209?exclude=artifacts&include=requirements_as_nodes"
 		approvalRead = "GET /api/v1/artifacts/" + planDoc
 		versionRead  = approvalRead + "/versions/1?blocks=true&task-identities=true"
 		listRead     = "GET /api/v1/issues?project=LEGION"

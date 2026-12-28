@@ -380,12 +380,18 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 		}
 		answer.AtMergeHead = &atHead
 	}
-	children, err := r.dispatch.IssueChildren(ctx, issue.Key)
+	family, err := r.dispatch.IssueChildren(ctx, issue.Key)
 	if err != nil {
 		return record.CheckReadAnswer{Results: results}, fmt.Errorf("read the children of %s: %w", issue.Key, err)
 	}
-	answer.Children = children
-	if results.VerificationArtifactID != "" {
+	answer.Children = family.Children
+	if family.RequirementsAsNodes {
+		approval, err := r.readNodeCheckApproval(ctx, issue.Key, family.PrimaryArtifactID)
+		if err != nil {
+			return record.CheckReadAnswer{Results: results}, fmt.Errorf("read the approved checks of %s: %w", issue.Key, err)
+		}
+		answer.Approval = &approval
+	} else if results.VerificationArtifactID != "" {
 		approval, err := r.readCheckApproval(ctx, issue.Key, results.VerificationArtifactID)
 		if err != nil {
 			return record.CheckReadAnswer{Results: results}, fmt.Errorf("read the approval of %s's Verification document: %w", issue.Key, err)
@@ -537,6 +543,33 @@ func needsReadAtHead(results dispatch.IssueResults, facts record.CloseFacts) boo
 		}
 	}
 	return false
+}
+
+func (r *outbox) readNodeCheckApproval(ctx context.Context, key, primary string) (record.CheckApproval, error) {
+	if primary == "" {
+		return record.CheckApproval{}, fmt.Errorf("marked issue %s has no primary document", key)
+	}
+	review, err := r.dispatch.Approval(ctx, primary)
+	if err != nil {
+		return record.CheckApproval{}, err
+	}
+	if !review.Primary || review.IssueKey != key || !review.ByPerson() || (review.State != "approved" && review.State != "stale") ||
+		review.QueryRevision == nil || *review.QueryRevision < 0 || review.ContentSHA256 == nil || review.CurrentSHA256 == nil ||
+		review.DigestOwed == nil || *review.DigestOwed {
+		return record.CheckApproval{}, fmt.Errorf("no reviewed specification revision for %s", key)
+	}
+	approved, err := r.dispatch.SpecificationChecks(ctx, key, review.QueryRevision)
+	if err != nil {
+		return record.CheckApproval{}, fmt.Errorf("read approved specification revision %d: %w", *review.QueryRevision, err)
+	}
+	current, err := r.dispatch.SpecificationChecks(ctx, key, nil)
+	if err != nil {
+		return record.CheckApproval{}, fmt.Errorf("read the current specification: %w", err)
+	}
+	if approved.Digest != *review.ContentSHA256 || current.Digest != *review.CurrentSHA256 || current.Revision < approved.Revision {
+		return record.CheckApproval{}, fmt.Errorf("the specification of %s differs from the approval read", key)
+	}
+	return record.CheckApproval{QueryRevision: review.QueryRevision, ApprovedNodes: approved.Checks, CurrentNodes: current.Checks}, nil
 }
 
 func (r *outbox) readCheckApproval(ctx context.Context, issue, artifactID string) (record.CheckApproval, error) {

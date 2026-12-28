@@ -38,35 +38,35 @@ type Source struct {
 }
 
 type Result struct {
-	ID              string      `json:"id"`
-	IssueKey        string      `json:"issue_key"`
-	Project         string      `json:"project"`
-	CheckIssueKey   string      `json:"check_issue_key"`
-	CheckBlockID    string      `json:"check_block_id"`
-	CheckVersion    int         `json:"check_version"`
-	CheckSHA256     string      `json:"check_sha256"`
-	Role            string      `json:"role"`
-	Surface         string      `json:"surface"`
-	Run             string      `json:"run"`
-	Observed        string      `json:"observed"`
-	CommitSHA       string      `json:"commit_sha"`
-	NegativeControl string      `json:"negative_control"`
-	Failed          int         `json:"failed"`
-	Skipped         int         `json:"skipped"`
-	Excluded        int         `json:"excluded"`
-	Verdict         string      `json:"verdict"`
-	Screenshots     []string    `json:"screenshots"`
-	Session         string      `json:"session"`
-	Actor           model.Actor `json:"actor"`
-	CreatedAt       time.Time   `json:"created_at"`
-	EventSeq        *int64      `json:"event_seq,omitempty"`
-	CarriedFrom     *string     `json:"carried_from,omitempty"`
+	ID              string                      `json:"id"`
+	IssueKey        string                      `json:"issue_key"`
+	Project         string                      `json:"project"`
+	CheckIssueKey   string                      `json:"check_issue_key"`
+	CheckBlockID    string                      `json:"check_block_id"`
+	CheckVersion    int                         `json:"check_version"`
+	CheckSHA256     string                      `json:"check_sha256"`
+	Role            string                      `json:"role"`
+	Surface         string                      `json:"surface"`
+	Run             string                      `json:"run"`
+	Observed        string                      `json:"observed"`
+	CommitSHA       string                      `json:"commit_sha"`
+	NegativeControl string                      `json:"negative_control"`
+	Failed          int                         `json:"failed"`
+	Skipped         int                         `json:"skipped"`
+	Excluded        int                         `json:"excluded"`
+	Verdict         string                      `json:"verdict"`
+	Screenshots     []string                    `json:"screenshots"`
+	Session         string                      `json:"session"`
+	Actor           model.Actor                 `json:"actor"`
+	CreatedAt       time.Time                   `json:"created_at"`
+	EventSeq        *int64                      `json:"event_seq,omitempty"`
+	CarriedFrom     *string                     `json:"carried_from,omitempty"`
 	Retracted       *model.CheckResultRetracted `json:"retracted,omitempty"`
 }
 
 // A snapshot preserves who owned each dependency. The issue's viewer can
 // lose access to an ancestor after the review, even when the issue is public.
-func (a *Answer) Restrict(sees func(string) bool) {
+func (a *Answer) Restrict(sees func(string) bool) (hiddenCheckTarget bool) {
 	hidden := func(s Source) bool { return s.Project == "" || !sees(s.Project) }
 	for _, items := range [][]Item{a.Requirements, a.Checks} {
 		for i := range items {
@@ -75,7 +75,11 @@ func (a *Answer) Restrict(sees func(string) bool) {
 				item.Parent, item.ParentKind, item.ParentID = Source{}, "", ""
 			}
 			item.Decisions = slices.DeleteFunc(item.Decisions, hidden)
+			targetCount := len(item.Targets)
 			item.Targets = slices.DeleteFunc(item.Targets, hidden)
+			if item.Kind == graphstore.KindCheck && len(item.Targets) != targetCount {
+				hiddenCheckTarget = true
+			}
 			item.Serves = nil
 			for _, target := range item.Targets {
 				item.Serves = append(item.Serves, target.Ref)
@@ -85,6 +89,7 @@ func (a *Answer) Restrict(sees func(string) bool) {
 			}
 		}
 	}
+	return hiddenCheckTarget
 }
 
 func render(ctx context.Context, tx pgx.Tx, issue string, query Query) (Answer, error) {

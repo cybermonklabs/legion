@@ -222,7 +222,7 @@ func runOutDispatch(t *testing.T, project string) string {
 			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+failed && r.URL.RawQuery == "exclude=artifacts":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+failed && r.URL.RawQuery == "exclude=artifacts&include=requirements_as_nodes":
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(map[string]any{
 				"key": failed, "project": project, "title": "held", "status": "in_progress", "rank": "U",

@@ -95,7 +95,7 @@ func TestTheClientReadsResolvedPriorityFromEachBodyDispatchServes(t *testing.T) 
 				path, query := "/api/v1/issues", ""
 				switch read {
 				case "detail":
-					path, query = "/api/v2/issues/"+served.Key, "exclude=artifacts"
+					path, query = "/api/v2/issues/"+served.Key, "exclude=artifacts&include=requirements_as_nodes"
 				case "patch":
 					path += "/" + served.Key
 				}
@@ -221,7 +221,7 @@ func decodedRead(t *testing.T, read string, body []byte) any {
 	method, path, query := http.MethodGet, "/api/v1/issues", ""
 	switch read {
 	case "detail":
-		path, query = "/api/v2/issues/"+served.Key, "exclude=artifacts"
+		path, query = "/api/v2/issues/"+served.Key, "exclude=artifacts&include=requirements_as_nodes"
 	case "patch":
 		method, path = http.MethodPatch, path+"/"+served.Key
 	}

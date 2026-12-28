@@ -189,9 +189,42 @@ func TestIssueResultsReadsEachCheckState(t *testing.T) {
 	})
 }
 
+func TestSpecificationChecksDistinguishRevisionZeroFromCurrent(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.RequestURI() {
+		case "/api/v2/issues/ACME-1/requirements?revision=0":
+			_, _ = io.WriteString(w, `{"revision":0,"digest":"first","checks":[]}`)
+		case "/api/v2/issues/ACME-1/requirements":
+			_, _ = io.WriteString(w, `{"revision":1,"digest":"next","checks":[{"id":"one","state":"settled"}]}`)
+		case "/api/v2/issues/ACME-1/requirements?revision=2":
+			_, _ = io.WriteString(w, `{"revision":1,"digest":"wrong","checks":[]}`)
+		default:
+			_, _ = io.WriteString(w, `{"revision":3,"digest":"missing checks"}`)
+		}
+	}))
+	defer server.Close()
+	client := New(server.URL, dispatchtest.Contract, http.DefaultTransport)
+	stored, err := client.SpecificationChecks(t.Context(), "ACME-1", new(int64(0)))
+	if err != nil || stored.Digest != "first" || len(stored.Checks) != 0 {
+		t.Fatalf("revision zero = %+v, %v", stored, err)
+	}
+	now, err := client.SpecificationChecks(t.Context(), "ACME-1", nil)
+	if err != nil || now.Revision != 1 || len(now.Checks) != 1 || now.Checks[0].ID != "one" {
+		t.Fatalf("current = %+v, %v", now, err)
+	}
+	for _, revision := range []int64{2, 3} {
+		if _, err := client.SpecificationChecks(t.Context(), "ACME-1", &revision); err == nil {
+			t.Fatalf("accepted an incomplete or mismatched revision %d", revision)
+		}
+	}
+}
+
 func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *testing.T) {
 	const fallback = "Dispatch does not serve the issue children read; reading the issue's whole detail"
-	withChildren := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts&include=children"}
+	withChildren := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts&include=children,requirements_as_nodes"}
+	legacyWithChildren := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "exclude=artifacts&include=children"}
 	detailV2 := madeRead{http.MethodGet, "/api/v2/issues/ACME-1", "include=children"}
 	detailV1 := madeRead{http.MethodGet, "/api/v1/issues/ACME-1", ""}
 	written := func(status int, body string) issueRowAnswer {
@@ -205,6 +238,7 @@ func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *t
 	rowWithNoChild := written(http.StatusOK, `{"key":"ACME-1","project":"ACME","title":"A parent","status":"triage","parent":null,"rank":"U",`+
 		`"labels":[],"last_seq":3,"resolved_repo":"acme/widgets","blocked_by":[],"claim":null,"external_links":[],"children":[]}`)
 	includeRefused := written(http.StatusBadRequest, `{"code":"INVALID_QUERY","error":"include names children, which this route does not answer"}`)
+	markerRefused := written(http.StatusBadRequest, `{"code":"INVALID_QUERY","error":"include takes children; \"requirements_as_nodes\" is none of them"}`)
 	detailV1Body := written(http.StatusOK, string(resultsFixture(t, "issue-with-a-backlog-child")))
 	for _, tc := range []struct {
 		name     string
@@ -216,6 +250,8 @@ func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *t
 		warns    []loggedLine
 	}{
 		{name: "a. a Dispatch with the read", answers: []issueRowAnswer{rowWithAChild}, requests: []madeRead{withChildren}, want: backlogChild},
+		{name: "old Dispatch still reads children", answers: []issueRowAnswer{markerRefused, rowWithAChild},
+			requests: []madeRead{withChildren, legacyWithChildren}, want: backlogChild},
 		{name: "b. a Dispatch with neither /api/v2 read",
 			answers:  []issueRowAnswer{issueRowFixture(t, http.StatusBadRequest, "query-key-unknown.json"), includeRefused, detailV1Body},
 			requests: []madeRead{withChildren, detailV2, detailV1}, want: backlogChild,
@@ -223,7 +259,7 @@ func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *t
 				issueFallbackWarning(fallback, detailV2, detailV1, "400 Bad Request")}},
 		{name: "c. an answer with no children member", answers: []issueRowAnswer{issueRowFixture(t, http.StatusOK, "row.json")},
 			requests: []madeRead{withChildren},
-			fails:    "Dispatch's answer of GET /api/v2/issues/ACME-1?exclude=artifacts&include=children has no children member"},
+			fails:    "Dispatch's answer of GET /api/v2/issues/ACME-1?exclude=artifacts&include=children,requirements_as_nodes has no children member"},
 		{name: "d. an issue that does not exist", answers: []issueRowAnswer{issueRowFixture(t, http.StatusNotFound, "issue-not-found.json")},
 			requests: []madeRead{withChildren}, fails: "ISSUE_NOT_FOUND: no issue ACME-1", missing: true},
 		{name: "e. an issue with no child", answers: []issueRowAnswer{rowWithNoChild}, requests: []madeRead{withChildren}, want: []IssueChild{}},
@@ -251,7 +287,8 @@ func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *t
 			records := &keptRecords{}
 			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), Logs(slog.New(records)))
 
-			got, err := client.IssueChildren(context.Background(), "ACME-1")
+			family, err := client.IssueChildren(context.Background(), "ACME-1")
+			got := family.Children
 			switch {
 			case tc.fails == "" && err != nil:
 				t.Errorf("IssueChildren = %v, want the children of ACME-1", err)
@@ -284,8 +321,8 @@ func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *t
 func TestIssueRowKeepsItsLinks(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		assertBearer(t, r)
-		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/ACME-1" || r.URL.RawQuery != "exclude=artifacts" {
-			t.Fatalf("request = %s %s?%s, want GET /api/v2/issues/ACME-1?exclude=artifacts", r.Method, r.URL.Path, r.URL.RawQuery)
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/ACME-1" || r.URL.RawQuery != "exclude=artifacts&include=requirements_as_nodes" {
+			t.Fatalf("request = %s %s?%s, want GET /api/v2/issues/ACME-1?exclude=artifacts&include=requirements_as_nodes", r.Method, r.URL.Path, r.URL.RawQuery)
 		}
 		writeJSON(t, w, map[string]any{"key": "ACME-1", "external_links": []map[string]any{{"url": "https://github.com/acme/widgets/pull/70", "kind": "github_pr"}, {"url": "https://tracker.example/ACME-1"}}})
 	}))

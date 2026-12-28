@@ -550,7 +550,10 @@ func TestHashGateSeedTakesDispatchVerdict(t *testing.T) {
 				r.client.issues[parent] = dispatch.Issue{Key: parent, Status: "in_progress", Labels: []string{"legion"}, PrimaryArtifactID: parentDoc}
 				r.client.answer(parentDoc, hashGateBody(t, "artifact.json", parent, reviewed(12, reviewedAt, tc.change)))
 				r.client.answerWith(parentDoc+"/versions/2", tc.version)
-				got, err := r.runner.reparentBasisVersion(r.ctx, parent)
+				got, revision, err := r.runner.reparentBasisVersion(r.ctx, parent)
+				if revision != nil {
+					t.Fatalf("an unmarked reparent returned query revision %d", *revision)
+				}
 				if tc.says == "" && (got != tc.want || err != nil) {
 					t.Fatalf("reparentBasisVersion = %d, %v; want %d", got, err, tc.want)
 				}
@@ -727,4 +730,73 @@ func hashGateEvent(t *testing.T, name, key string, seq int64) json.RawMessage {
 		t.Fatalf("decode the hash-gate fixture %s: %v", name, err)
 	}
 	return issueEvent(key, seq, event.Type, settler, event.Payload)
+}
+
+func TestReparentingUnderAMarkedParentReadsItsApprovedRevision(t *testing.T) {
+	t.Parallel()
+	const (
+		parent = "LEGION-760"
+		doc    = "00000000-0000-4000-8000-000000000002"
+		reqID  = "00000000-0000-4000-8000-000000000003"
+	)
+	for _, tc := range []struct {
+		name        string
+		digest      string
+		state       string
+		wantFailure bool
+	}{
+		{name: "settled at the approved revision", digest: fixtureDigest, state: "settled"},
+		{name: "only proposed at the approved revision", digest: fixtureDigest, state: "proposed"},
+		{name: "a different digest", digest: "different", state: "settled", wantFailure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSeedRig(t)
+			r.runner.handlers = []intake.Handler{r.recorded}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				var body any
+				switch req.Method + " " + req.URL.RequestURI() {
+				case "GET /api/v2/issues/" + parent + "?exclude=artifacts&include=requirements_as_nodes":
+					body = map[string]any{"key": parent, "status": "in_progress", "labels": []string{"legion"},
+						"primary_artifact_id": doc, "requirements_as_nodes": true}
+				case "GET /api/v1/artifacts/" + doc:
+					body = map[string]any{"id": doc, "issue_key": parent, "primary": true, "approval": map[string]any{
+						"state": "approved", "latest_version": 7, "version": 3, "query_revision": 0, "digest_owed": false,
+						"content_sha256": fixtureDigest, "current_sha256": fixtureDigest, "by": map[string]string{"kind": "user", "id": "alice"}}}
+				case "GET /api/v2/issues/" + parent + "/requirements?revision=0":
+					body = map[string]any{"revision": 0, "digest": tc.digest, "checks": []any{},
+						"requirements": []map[string]string{{"id": reqID, "ref": "dispatch://requirement/" + reqID, "kind": "requirement", "state": tc.state}}}
+				default:
+					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.RequestURI())
+					http.Error(w, "unexpected request", http.StatusInternalServerError)
+					return
+				}
+				if err := json.NewEncoder(w).Encode(body); err != nil {
+					t.Errorf("encode Dispatch response: %v", err)
+				}
+			}))
+			t.Cleanup(server.Close)
+			r.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-token", nil))
+			payload := record.ReparentSeed{Parent: parent, Tree: parent, Ran: "it ran as a tree of its own"}
+			err := r.runner.execute(r.ctx, mustOutboxRow(t, seedRoot, payload, r.clock))
+			facts := r.recorded.facts()
+			if tc.wantFailure {
+				if err == nil || !strings.Contains(err.Error(), "digest") || len(facts) != 0 {
+					t.Fatalf("reparent = %v with facts %#v, want a digest error and no fact", err, facts)
+				}
+				return
+			}
+			if err != nil || len(facts) != 1 {
+				t.Fatalf("reparent = %v with facts %#v, want one reparent fact", err, facts)
+			}
+			read := facts[0].(intake.ReparentRead)
+			if tc.state == "settled" {
+				if read.BasisVersion != 7 || read.BasisQueryRevision == nil || *read.BasisQueryRevision != 0 {
+					t.Fatalf("reparent fact = %+v, want document version 7 and query revision 0", read)
+				}
+			} else if read.BasisVersion != 0 || read.BasisQueryRevision != nil {
+				t.Fatalf("reparent fact = %+v, want no basis for proposed requirements alone", read)
+			}
+		})
+	}
 }

@@ -20,7 +20,7 @@ func TestListAndDetailCarryTheIssuesOwnPriority(t *testing.T) {
 				{"key": "LEGION-2", "status": "todo", "rank": "b", "priority": nil},
 				{"key": "LEGION-3", "status": "todo", "rank": "c", "priority": 3},
 			})
-		case r.URL.Path == "/api/v2/issues/LEGION-4" && r.URL.RawQuery == "exclude=artifacts":
+		case r.URL.Path == "/api/v2/issues/LEGION-4" && r.URL.RawQuery == "exclude=artifacts&include=requirements_as_nodes":
 			writeJSON(t, w, map[string]any{"key": "LEGION-4", "status": "todo", "rank": "d", "priority": 1})
 		default:
 			t.Fatalf("request = %s %s?%s", r.Method, r.URL.Path, r.URL.RawQuery)

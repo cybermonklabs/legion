@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -690,9 +691,9 @@ func checkGateRegistrationDispatchReads(t *testing.T) {
 	t.Helper()
 	const (
 		ancestor       = "ACME-1"
-		rootIssue      = "GET /api/v2/issues/LEGION-208?exclude=artifacts"
+		rootIssue      = "GET /api/v2/issues/LEGION-208?exclude=artifacts&include=requirements_as_nodes"
 		unscopedRoot   = "GET /api/v2/issues/LEGION-208"
-		ancestorIssue  = "GET /api/v2/issues/ACME-1?exclude=artifacts"
+		ancestorIssue  = "GET /api/v2/issues/ACME-1?exclude=artifacts&include=requirements_as_nodes"
 		rootApproval   = "GET /api/v1/artifacts/" + rSpec
 		basisApproval  = "GET /api/v1/artifacts/" + pSpec
 		rootReviews    = rootApproval + "/reviews"
@@ -1180,5 +1181,321 @@ func TestTheGateBasisIsReadFromDispatchsBlocks(t *testing.T) {
 				t.Fatalf("the refused registration applied %#v, want nothing recorded", got[before:])
 			}
 		})
+	}
+}
+
+const (
+	markedBasisDigest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	markedBasisNode   = "e1000000-0000-4000-8000-000000000001"
+	markedMiddleNode  = "e1000000-0000-4000-8000-000000000002"
+	markedChildNode   = "e1000000-0000-4000-8000-000000000003"
+	markedCheckNode   = "e1000000-0000-4000-8000-000000000004"
+	markedOutsideNode = "e1000000-0000-4000-8000-000000000005"
+)
+
+func markedSource(kind, id, ref string) map[string]any {
+	return map[string]any{"kind": kind, "id": id, "ref": ref, "project": "LEGION"}
+}
+
+func markedNode(kind, id, state string, parent map[string]any) map[string]any {
+	return map[string]any{"kind": kind, "id": id, "ref": "dispatch://" + kind + "/" + id, "state": state,
+		"parent_kind": parent["kind"], "parent_id": parent["id"], "parent": parent,
+		"text": "A specification node.", "rank": "U", "fields": map[string]string{}}
+}
+
+func markedAnswer(revision int, requirements, checks []map[string]any) map[string]any {
+	if requirements == nil {
+		requirements = []map[string]any{}
+	}
+	if checks == nil {
+		checks = []map[string]any{}
+	}
+	return map[string]any{"revision": revision, "digest": markedBasisDigest, "requirements": requirements, "checks": checks}
+}
+
+func markedBasisResponses(ancestor, basisDoc string, middle bool, parent, target map[string]any) map[string]any {
+	issue := func(key, doc, above string) map[string]any {
+		return map[string]any{"key": key, "status": "in_progress", "parent": above, "labels": []string{"legion"},
+			"primary_artifact_id": doc, "requirements_as_nodes": true, "last_seq": 600}
+	}
+	artifact := func(key, doc string, approval map[string]any) map[string]any {
+		return map[string]any{"id": doc, "issue_key": key, "primary": true, "approval": approval}
+	}
+	const optedIn = "?exclude=artifacts&include=requirements_as_nodes"
+	issuePath := func(key string) string { return "/api/v2/issues/" + key }
+	artifactPath := dispatch.ArtifactPath
+	approved := map[string]any{"state": "approved", "latest_version": 7, "version": 3, "query_revision": 42,
+		"digest_owed": false, "content_sha256": markedBasisDigest, "current_sha256": markedBasisDigest,
+		"by": map[string]string{"kind": "user", "id": "alice"}, "seq": 21, "at": basisApprovedAt.Format(time.RFC3339Nano)}
+	comment := markedSource("comment", markedOutsideNode, "dispatch://"+ancestor+"/comment/"+markedOutsideNode)
+	approvedNode := markedNode("requirement", markedBasisNode, "settled", comment)
+	childNode := markedNode("requirement", markedChildNode, "proposed", parent)
+	child := markedSource("requirement", markedChildNode, "dispatch://requirement/"+markedChildNode)
+	check := markedNode("check", markedCheckNode, "settled", child)
+	check["targets"], check["serves"] = []map[string]any{target}, []any{target["ref"]}
+	draft := map[string]any{"state": "draft", "latest_version": 4}
+	responses := map[string]any{
+		issuePath(ancestor) + optedIn:                             issue(ancestor, basisDoc, ""),
+		artifactPath(basisDoc):                                    artifact(ancestor, basisDoc, approved),
+		issuePath(ancestor) + "/requirements?revision=42":         markedAnswer(42, []map[string]any{approvedNode}, nil),
+		artifactPath(rSpec):                                       artifact(basisR, rSpec, draft),
+		artifactPath(rSpec) + "/reviews":                          []any{},
+		issuePath(basisR) + "/requirements?complete_targets=true": markedAnswer(50, []map[string]any{childNode}, []map[string]any{check}),
+	}
+	above := ancestor
+	if middle {
+		above = basisP
+		responses[issuePath(basisP)+optedIn] = issue(basisP, pSpec, ancestor)
+		responses[artifactPath(pSpec)] = artifact(basisP, pSpec, draft)
+		middleNode := markedNode("requirement", markedMiddleNode, "settled",
+			markedSource("requirement", markedBasisNode, "dispatch://requirement/"+markedBasisNode))
+		responses[issuePath(basisP)+"/requirements"] = markedAnswer(48, []map[string]any{middleNode}, nil)
+	}
+	responses[issuePath(basisR)+optedIn] = issue(basisR, rSpec, above)
+	return responses
+}
+
+func markedBasisHarness(t *testing.T, root string, responses map[string]any) (*harness, *factRecorder, liveClaim) {
+	t.Helper()
+	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response, ok := responses[r.URL.RequestURI()]
+		if r.Method != http.MethodGet || !ok {
+			t.Errorf("unexpected Dispatch request %s %s", r.Method, r.URL.RequestURI())
+			http.Error(w, "unexpected request", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if answer, ok := response.(versionAnswer); ok {
+			w.WriteHeader(answer.status)
+			if _, err := w.Write(answer.body); err != nil {
+				t.Errorf("write Dispatch response: %v", err)
+			}
+			return
+		}
+		if err := json.NewEncoder(w).Encode(response); err != nil {
+			t.Errorf("encode Dispatch response: %v", err)
+		}
+	}))
+	t.Cleanup(board.Close)
+	h, facts, _ := newArchitectHarnessGating(t, []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria}, nil, nil, func(opts *Options) {
+		opts.Dispatch = dispatch.New(board.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-token", nil))
+	})
+	seedTree(t, h, root)
+	return h, facts, newLiveClaim(t, h, root, claim.RoleArchitect)
+}
+
+func TestAMarkedParentAndChildRegisterWithNoVerificationDocument(t *testing.T) {
+	t.Parallel()
+	req := markedSource("requirement", markedBasisNode, "dispatch://requirement/"+markedBasisNode)
+	t.Run("parent registers both steps on its primary approval", func(t *testing.T) {
+		h, facts, architect := markedBasisHarness(t, basisP, markedBasisResponses(basisP, pSpec, false, req, req))
+		for _, step := range []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria} {
+			body := map[string]any{"grantId": architect.grant(t), "issue": basisP, "artifactId": pSpec, "version": 7, "step": step}
+			if answer := h.request(http.MethodPost, "/legion/v1/gates/register", body, nil); answer.Code != http.StatusOK {
+				t.Fatalf("register parent %s = %d: %s", step, answer.Code, answer.Body)
+			}
+		}
+		got := facts.recorded()
+		if len(got) != 2 {
+			t.Fatalf("parent registration facts = %#v, want two", got)
+		}
+		for i, step := range []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria} {
+			fact := got[i].(intake.GateRegistered)
+			if fact.Step != step || fact.ArtifactID != pSpec || fact.Verdict == nil || !*fact.Verdict || fact.Basis != nil {
+				t.Fatalf("parent %s registration = %+v, want its own standing primary approval", step, fact)
+			}
+		}
+	})
+	t.Run("child registers both steps on the parent's primary approval", func(t *testing.T) {
+		responses := markedBasisResponses(basisP, pSpec, false, req, req)
+		assertMarkedView(t, responses, basisP, pSpec, record.DesignStepSpec, record.DesignStepCriteria)
+	})
+}
+
+func TestAChildRequirementUnderAnApprovedRequirementAndItsCheckOpenTheView(t *testing.T) {
+	t.Parallel()
+	parent := markedSource("requirement", markedBasisNode, "dispatch://requirement/"+markedBasisNode)
+	child := markedSource("requirement", markedChildNode, "dispatch://requirement/"+markedChildNode)
+	assertMarkedView(t, markedBasisResponses(basisP, pSpec, false, parent, child), basisP, pSpec, record.DesignStepSpec)
+}
+
+func TestAGrandchildRequirementReachesTheBasisThroughItsParentsRequirement(t *testing.T) {
+	t.Parallel()
+	parent := markedSource("requirement", markedMiddleNode, "dispatch://requirement/"+markedMiddleNode)
+	child := markedSource("requirement", markedChildNode, "dispatch://requirement/"+markedChildNode)
+	assertMarkedView(t, markedBasisResponses(basisG, gSpec, true, parent, child), basisG, gSpec, record.DesignStepSpec)
+}
+
+func assertMarkedView(t *testing.T, responses map[string]any, ancestor, basisDoc string, steps ...record.DesignStep) {
+	t.Helper()
+	h, facts, architect := markedBasisHarness(t, basisR, responses)
+	for _, step := range steps {
+		body := basisBody(architect.grant(t))
+		body["basisArtifactId"], body["basisVersion"], body["step"] = basisDoc, 7, step
+		if answer := h.request(http.MethodPost, "/legion/v1/gates/register", body, nil); answer.Code != http.StatusOK {
+			t.Fatalf("register child %s = %d: %s", step, answer.Code, answer.Body)
+		}
+	}
+	got := facts.recorded()
+	if len(got) != len(steps) {
+		t.Fatalf("child registration facts = %#v, want %d", got, len(steps))
+	}
+	for i, step := range steps {
+		fact := got[i].(intake.GateRegistered)
+		if fact.Step != step || fact.ViewOf != ancestor || fact.Basis == nil || fact.Basis.ArtifactID != basisDoc || fact.Basis.Version != 7 ||
+			fact.Basis.Approval.Seq != 21 || !slices.Equal(fact.Basis.Serves, []string{"dispatch://requirement/" + markedBasisNode}) {
+			t.Fatalf("child %s registration = %+v, basis %+v, want the ancestor's approved requirement", step, fact, fact.Basis)
+		}
+	}
+}
+
+func TestAMarkedChildsCheckServingAnotherIssueIsRefused(t *testing.T) {
+	t.Parallel()
+	parent := markedSource("requirement", markedBasisNode, "dispatch://requirement/"+markedBasisNode)
+	unrelated := markedSource("requirement", markedOutsideNode, "dispatch://requirement/"+markedOutsideNode)
+	responses := markedBasisResponses(basisP, pSpec, false, parent, parent)
+	answer := responses["/api/v2/issues/"+basisR+"/requirements?complete_targets=true"].(map[string]any)
+	check := answer["checks"].([]map[string]any)[0]
+	check["targets"] = []map[string]any{parent, unrelated}
+	check["serves"] = []any{parent["ref"], unrelated["ref"]}
+	assertMarkedViewRefused(t, responses, "VIEW_SERVES_OUTSIDE_BASIS", http.StatusConflict)
+}
+
+func TestAChildRequirementUnderItsOwnCommentHasNoBasis(t *testing.T) {
+	t.Parallel()
+	parent := markedSource("comment", markedOutsideNode, "dispatch://"+basisR+"/comment/"+markedOutsideNode)
+	child := markedSource("requirement", markedChildNode, "dispatch://requirement/"+markedChildNode)
+	assertMarkedViewRefused(t, markedBasisResponses(basisP, pSpec, false, parent, child), "VIEW_SERVES_OUTSIDE_BASIS", http.StatusConflict)
+}
+
+func TestAMarkedBasisRefusesAMismatchedDigest(t *testing.T) {
+	t.Parallel()
+	req := markedSource("requirement", markedBasisNode, "dispatch://requirement/"+markedBasisNode)
+	responses := markedBasisResponses(basisP, pSpec, false, req, req)
+	responses["/api/v2/issues/"+basisP+"/requirements?revision=42"].(map[string]any)["digest"] = "a different digest"
+	assertMarkedViewRefused(t, responses, "DISPATCH_FAILED", http.StatusBadGateway)
+}
+
+func assertMarkedViewRefused(t *testing.T, responses map[string]any, code string, status int) {
+	t.Helper()
+	h, facts, architect := markedBasisHarness(t, basisR, responses)
+	body := basisBody(architect.grant(t))
+	body["basisVersion"], body["step"] = 7, record.DesignStepSpec
+	refused(t, h.request(http.MethodPost, "/legion/v1/gates/register", body, nil), status, code)
+	if got := facts.recorded(); len(got) != 0 {
+		t.Fatalf("refused marked registration applied %#v", got)
+	}
+}
+
+func TestAMarkedChildRegistersItsOwnDocumentAsAViewOfTheApprovedRevision(t *testing.T) {
+	t.Parallel()
+	parent := markedSource("requirement", markedBasisNode, "dispatch://requirement/"+markedBasisNode)
+	child := markedSource("requirement", markedChildNode, "dispatch://requirement/"+markedChildNode)
+	h, facts, architect := markedBasisHarness(t, basisR, markedBasisResponses(basisP, pSpec, false, parent, child))
+	body := map[string]any{"grantId": architect.grant(t), "issue": basisR, "artifactId": rSpec, "version": 4, "step": "spec"}
+	if answer := h.request(http.MethodPost, "/legion/v1/gates/register", body, nil); answer.Code != http.StatusOK {
+		t.Fatalf("register with no named basis = %d: %s", answer.Code, answer.Body)
+	}
+	if got := facts.recorded(); len(got) != 1 || got[0].(intake.GateRegistered).ViewOf != basisP {
+		t.Fatalf("registration facts = %#v, want an inferred view of %s", got, basisP)
+	}
+}
+
+func TestAMarkedChildsViewRequiresASettledCheck(t *testing.T) {
+	t.Parallel()
+	req := markedSource("requirement", markedBasisNode, "dispatch://requirement/"+markedBasisNode)
+	responses := markedBasisResponses(basisP, pSpec, false, req, req)
+	answer := responses["/api/v2/issues/"+basisR+"/requirements?complete_targets=true"].(map[string]any)
+	answer["checks"].([]map[string]any)[0]["state"] = "proposed"
+	assertMarkedViewRefused(t, responses, "VIEW_NO_CHECK", http.StatusConflict)
+}
+
+func TestAMarkedChildsViewUsesTheBasisPlanTasksServesRelation(t *testing.T) {
+	t.Parallel()
+	const planDoc = "b1500000-0000-4000-8000-000000000003"
+	const taskID = basisP + "/plan-md#work"
+	parent := markedSource("block", taskID, "dispatch://"+basisP+"/artifact/plan-md#b-work")
+	child := markedSource("requirement", markedChildNode, "dispatch://requirement/"+markedChildNode)
+	for _, tc := range []struct {
+		name, serves string
+		allowed      bool
+	}{
+		{"serves the approved requirement", markedBasisNode, true},
+		{"serves an unrelated requirement", markedOutsideNode, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			responses := markedBasisResponses(basisP, pSpec, false, parent, child)
+			responses[dispatch.IssueArtifactsPath(basisP)] = []any{
+				map[string]any{"id": planDoc, "slug": "plan-md", "kind": "doc", "versions": []map[string]int{{"number": 9}}},
+			}
+			servedRef := "dispatch://requirement/" + tc.serves
+			markdown := ":::plan_task{#work serves=\"" + servedRef + "\"}\nDo the work.\n:::"
+			responses[dispatch.ArtifactPath(planDoc)+"/versions/9?blocks=true"] = map[string]any{
+				"number": 9, "markdown": markdown,
+				"blocks": []any{map[string]any{"id": "work", "type": "plan_task", "from": 0, "to": len(markdown),
+					"attributes": []map[string]string{{"name": "serves", "value": servedRef}}}},
+			}
+			if tc.allowed {
+				assertMarkedView(t, responses, basisP, pSpec, record.DesignStepSpec)
+			} else {
+				assertMarkedViewRefused(t, responses, "VIEW_SERVES_OUTSIDE_BASIS", http.StatusConflict)
+			}
+		})
+	}
+}
+
+func TestAMarkedChildsViewRefusesUnavailableCheckTargets(t *testing.T) {
+	t.Parallel()
+	req := markedSource("requirement", markedBasisNode, "dispatch://requirement/"+markedBasisNode)
+	responses := markedBasisResponses(basisP, pSpec, false, req, req)
+	responses["/api/v2/issues/"+basisR+"/requirements?complete_targets=true"] = versionAnswer{
+		status: http.StatusNotFound, body: []byte(`{"code":"ISSUE_NOT_FOUND","error":"no issue"}`),
+	}
+	assertMarkedViewRefused(t, responses, "DISPATCH_FAILED", http.StatusBadGateway)
+}
+
+func TestAnUnmarkedIssueKeepsTheDocumentPath(t *testing.T) {
+	t.Parallel()
+	const ancestor = "ACME-1"
+	const v2Root = "/api/v2/issues/" + basisR + "?exclude=artifacts"
+	const v2Parent = "/api/v2/issues/" + ancestor + "?exclude=artifacts"
+	const marker = "&include=requirements_as_nodes"
+	refusal := versionAnswer{status: http.StatusBadRequest,
+		body: []byte(`{"code":"INVALID_QUERY","error":"include takes children; \"requirements_as_nodes\" is none of them"}`)}
+	responses := map[string]any{
+		v2Root + marker:   refusal,
+		v2Parent + marker: refusal,
+		v2Root: map[string]any{"key": basisR, "status": "in_progress", "last_seq": 700, "parent": ancestor,
+			"primary_artifact_id": rSpec, "verification_artifact_id": rVerification},
+		v2Parent: map[string]any{"key": ancestor, "status": "in_progress", "labels": []string{"legion"},
+			"primary_artifact_id": pSpec},
+		dispatch.ArtifactPath(rSpec): map[string]any{"issue_key": basisR, "primary": true,
+			"approval": map[string]any{"state": "draft", "latest_version": 4}},
+		dispatch.ArtifactPath(rSpec) + "/reviews": []any{},
+		dispatch.ArtifactPath(pSpec): map[string]any{"issue_key": ancestor, "primary": true,
+			"approval": map[string]any{"state": "approved", "latest_version": 2, "version": 2,
+				"by": map[string]string{"kind": "user", "id": "alice"}}},
+		dispatch.ArtifactPath(pSpec) + "/versions/2?blocks=true": versionAnswer{status: http.StatusOK,
+			body: dispatchtest.VersionBlocksFixture(t, "requirements-holding-lists.json")},
+		dispatch.IssueArtifactsPath(basisR): []any{
+			map[string]any{"id": rVerification, "kind": "doc", "role": "verification", "slug": "verification-md", "versions": []map[string]int{{"number": 1}}},
+		},
+		dispatch.ArtifactPath(rVerification) + "/versions/1?blocks=true": versionAnswer{status: http.StatusOK,
+			body: dispatchtest.VersionBlocksFixture(t, "checks-holding-lists.json")},
+	}
+	h, facts, architect := markedBasisHarness(t, basisR, responses)
+	body := basisBody(architect.grant(t))
+	body["basisVersion"], body["step"] = 2, record.DesignStepSpec
+	if answer := h.request(http.MethodPost, "/legion/v1/gates/register", body, nil); answer.Code != http.StatusOK {
+		t.Fatalf("register with legacy Dispatch = %d: %s", answer.Code, answer.Body)
+	}
+	got := facts.recorded()
+	if len(got) != 1 {
+		t.Fatalf("legacy registration facts = %#v, want one gate registration", got)
+	}
+	fact := got[0].(intake.GateRegistered)
+	want := []string{"dispatch://ACME-1/spec#b-p2@v2", "dispatch://ACME-1/spec#b-p%3A4@v2"}
+	if fact.ViewOf != ancestor || fact.Basis == nil || !slices.Equal(fact.Basis.Serves, want) {
+		t.Fatalf("legacy registration = %+v, basis %+v, want %s serving %q", fact, fact.Basis, ancestor, want)
 	}
 }

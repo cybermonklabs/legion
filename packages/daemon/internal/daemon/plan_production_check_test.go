@@ -910,7 +910,7 @@ func productionPrefixProxy(t *testing.T, r *ownerStepsRig, watched *watchedKey, 
 	rowRead := func(request *http.Request) bool {
 		key, ok := watched.load()
 		return ok && request.Method == http.MethodGet && request.URL.Path == "/api/v2/issues/"+key &&
-			request.URL.RawQuery == "exclude=artifacts"
+			request.URL.RawQuery == "exclude=artifacts&include=requirements_as_nodes"
 	}
 	director := proxy.Director
 	proxy.Director = func(request *http.Request) {

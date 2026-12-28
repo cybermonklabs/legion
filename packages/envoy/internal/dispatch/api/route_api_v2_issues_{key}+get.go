@@ -43,6 +43,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"started merge steps with pull requests, and current dependents with their link times. " +
 			"It lists every attributed pull request in any state and each linked GitHub pull request, even without a cached head. " +
 			"Each list is empty when it has no entries." +
+			" include=requirements_as_nodes adds the Boolean that records how the issue stores its requirements." +
 			" A plan task's needs is null if the plan did not record its dependencies." +
 			childStartWaitText +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +

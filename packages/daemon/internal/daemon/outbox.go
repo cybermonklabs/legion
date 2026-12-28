@@ -3990,45 +3990,58 @@ func (r *outbox) seedReparent(ctx context.Context, row record.OutboxRow, payload
 	if r.dispatch == nil {
 		return errors.New("re-parent seed executor has no Dispatch client")
 	}
-	version, err := r.reparentBasisVersion(ctx, payload.Parent)
+	version, revision, err := r.reparentBasisVersion(ctx, payload.Parent)
 	if err != nil {
 		return err
 	}
 	id := fmt.Sprintf("reparent-seed:%s:%d", row.Issue, row.ID)
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", id, intake.ReparentRead{Issue: row.Issue, Parent: payload.Parent, Tree: payload.Tree,
-		Ran: payload.Ran, BasisVersion: version}, r.handlers...); err != nil {
+		Ran: payload.Ran, BasisVersion: version, BasisQueryRevision: revision}, r.handlers...); err != nil {
 		return fmt.Errorf("apply the re-parent seed of %s: %w", row.Issue, err)
 	}
 	return nil
 }
 
-func (r *outbox) reparentBasisVersion(ctx context.Context, parent string) (int, error) {
+func (r *outbox) reparentBasisVersion(ctx context.Context, parent string) (int, *int64, error) {
 	issue, err := r.dispatch.IssueRow(ctx, parent)
 	if err != nil {
-		return 0, fmt.Errorf("read Dispatch issue %s, a new parent: %w", parent, err)
+		return 0, nil, fmt.Errorf("read Dispatch issue %s, a new parent: %w", parent, err)
 	}
 	if !dispatch.CarriesLegionLabel(issue.Labels) || record.AcceptedStatus(issue.Status) || issue.PrimaryArtifactID == "" {
-		return 0, nil
+		return 0, nil, nil
 	}
 	approval, err := r.dispatch.Approval(ctx, issue.PrimaryArtifactID)
 	if err != nil {
-		return 0, fmt.Errorf("read Dispatch approval %s, the primary document of %s: %w", issue.PrimaryArtifactID, parent, err)
+		return 0, nil, fmt.Errorf("read Dispatch approval %s, the primary document of %s: %w", issue.PrimaryArtifactID, parent, err)
 	}
 	if intake.LogRefusedApproval(r.log, issue.PrimaryArtifactID, approval) {
-		return 0, nil
+		return 0, nil, nil
 	}
 	if !approval.Stands() {
-		return 0, nil
+		return 0, nil, nil
 	}
 	version := approval.LatestVersion
+	if issue.RequirementsAsNodes {
+		if issue.Key != parent {
+			return 0, nil, fmt.Errorf("read new parent %s: Dispatch answered issue %s", parent, issue.Key)
+		}
+		snapshot, err := dispatch.ReadApprovedSpecification(ctx, r.dispatch, issue, approval)
+		if err != nil {
+			return 0, nil, fmt.Errorf("read the approved requirements of new parent %s: %w", parent, err)
+		}
+		if !slices.ContainsFunc(snapshot.Requirements, func(req dispatch.SpecRequirement) bool { return req.State == "settled" }) {
+			return 0, nil, nil
+		}
+		return version, approval.QueryRevision, nil
+	}
 	blocks, err := r.dispatch.VersionBlocks(ctx, issue.PrimaryArtifactID, version)
 	if err != nil {
-		return 0, fmt.Errorf("read version %d of %s, the primary document of %s: %w", version, issue.PrimaryArtifactID, parent, err)
+		return 0, nil, fmt.Errorf("read version %d of %s, the primary document of %s: %w", version, issue.PrimaryArtifactID, parent, err)
 	}
 	if len(dispatch.RequirementIDs(blocks)) == 0 {
-		return 0, nil
+		return 0, nil, nil
 	}
-	return version, nil
+	return version, nil, nil
 }
 
 func (r *outbox) linger(ctx context.Context, row record.OutboxRow, payload record.LingerClose) error {
