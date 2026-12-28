@@ -3,6 +3,7 @@
 package routes
 
 import (
+	"context"
 	"net/http"
 
 	ops "github.com/sjawhar/envoy/dispatchops/github"
@@ -26,6 +27,9 @@ type Deps struct {
 	// ReadHookBody reads a test hook's JSON body into value and refuses a member that value does not
 	// declare. The server's own hooks read theirs with the same function.
 	ReadHookBody func(r *http.Request, value any) error
+	// NamesRepository reports whether a project of sees names repository. Issues answers it, a subject
+	// that github stands below, so the composition hands it in.
+	NamesRepository func(ctx context.Context, q store.Queryer, sees []string, repository string) (bool, error)
 	// Snippets is nil outside tests.
 	Snippets *SnippetHooks
 }

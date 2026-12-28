@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -65,6 +66,11 @@ func serve(t *testing.T, deps Deps, path string, query any, change func(*routing
 	return response
 }
 
+// named answers for issues that a project does, or does not, name each repository.
+func named(names bool) func(context.Context, store.Queryer, []string, string) (bool, error) {
+	return func(context.Context, store.Queryer, []string, string) (bool, error) { return names, nil }
+}
+
 const snippetPath = "/api/v2/repositories/" + repository + "/snippet"
 
 func TestEachAnswerOfASnippetForbidsACacheToKeepIt(t *testing.T) {
@@ -79,11 +85,11 @@ func TestEachAnswerOfASnippetForbidsACacheToKeepIt(t *testing.T) {
 		change func(*routing.Request)
 		fails  bool
 	}{
-		{name: "no project names the repository", deps: Deps{Pool: database.Pool}, path: snippetPath, query: first},
-		{name: "a name GitHub does not allow", deps: Deps{Pool: database.Pool}, path: "/api/v2/repositories/acme/wid%20gets/snippet", query: first, fails: true},
-		{name: "a blob with no file", deps: Deps{Pool: database.Pool}, path: snippetPath, query: ops.SnippetQuery{Blob: "main", From: 1}, fails: true},
+		{name: "no project names the repository", deps: Deps{Pool: database.Pool, NamesRepository: named(false)}, path: snippetPath, query: first},
+		{name: "a name GitHub does not allow", deps: Deps{Pool: database.Pool, NamesRepository: named(false)}, path: "/api/v2/repositories/acme/wid%20gets/snippet", query: first, fails: true},
+		{name: "a blob with no file", deps: Deps{Pool: database.Pool, NamesRepository: named(false)}, path: snippetPath, query: ops.SnippetQuery{Blob: "main", From: 1}, fails: true},
 		{name: "no database", path: snippetPath, query: first, fails: true},
-		{name: "a viewer that cannot be read", deps: Deps{Pool: database.Pool}, path: snippetPath, query: first, fails: true, change: func(request *routing.Request) {
+		{name: "a viewer that cannot be read", deps: Deps{Pool: database.Pool, NamesRepository: named(false)}, path: snippetPath, query: first, fails: true, change: func(request *routing.Request) {
 			request.Callers.Viewer = func(context.Context) (any, error) { return nil, errors.New("the database closed the connection") }
 		}},
 	} {
@@ -119,10 +125,6 @@ func TestAPrivateSnippetsLifetimeEndsWithItsProofOrItsToken(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
-			if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, default_repo)
-				values ('VAULT', 'Vault', 'alice@example.com', $1)`, repository); err != nil {
-				t.Fatalf("seed the project: %v", err)
-			}
 			connections := github.NewConnections(database.Pool, auth.SingleSigningKey("signing-key"))
 			linked := githubtest.Link(t, connections, alice, githuboauth.User{ID: 10, Login: "alice"},
 				githuboauth.Tokens{AccessToken: "throwaway_access", RefreshToken: "throwaway_refresh", AccessExpiresIn: 8 * time.Hour, RefreshExpiresIn: 24 * time.Hour})
@@ -151,7 +153,7 @@ func TestAPrivateSnippetsLifetimeEndsWithItsProofOrItsToken(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			response := serve(t, Deps{Pool: database.Pool, Connections: connections}, snippetPath, ops.SnippetQuery{Blob: commit + "/main.go", From: 1}, nil)
+			response := serve(t, Deps{Pool: database.Pool, Connections: connections, NamesRepository: named(true)}, snippetPath, ops.SnippetQuery{Blob: commit + "/main.go", From: 1}, nil)
 			var answer wire.GitHubSnippetAnswer
 			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || answer.Snippet == nil || answer.Snippet.Lines[0] != "package main" {
 				t.Fatalf("answered %d %s (%v), want the private line", response.Code, response.Body, err)

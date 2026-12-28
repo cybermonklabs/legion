@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -17,7 +18,7 @@ func GitHub(hooks *githubroutes.SnippetHooks) Module {
 		}
 		handlers := githubroutes.New(githubroutes.Deps{
 			Pool: pool, App: deps.GitHub, Connections: deps.GitHubConnections, OAuth: deps.GitHubOAuth,
-			ReadHookBody: api.DecodeJSONTestHook, Snippets: hooks,
+			ReadHookBody: api.DecodeJSONTestHook, NamesRepository: issues.ProjectsNameRepository, Snippets: hooks,
 		})
 		return Built{
 			Operations: handlers.Bindings(),

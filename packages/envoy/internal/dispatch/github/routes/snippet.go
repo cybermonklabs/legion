@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reponame"
@@ -88,7 +87,7 @@ func (h *Handlers) snippet(ctx context.Context, in *ops.SnippetInput) (*ops.Snip
 	if err != nil {
 		return nil, err
 	}
-	named, err := issues.ProjectsNameRepository(ctx, pool, viewer.(model.Viewer).Sees, repository)
+	named, err := h.deps.NamesRepository(ctx, pool, viewer.(model.Viewer).Sees, repository)
 	if err != nil {
 		return nil, err
 	}
