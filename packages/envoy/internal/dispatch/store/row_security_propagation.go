@@ -351,8 +351,12 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 			}
 		}
 	}
+	const readStarted = "started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n"
 	changed := changedColumns(passed)
 	var inserted, updated strings.Builder
+	if l[parent].LeavesUnfilled {
+		inserted.WriteString("  " + readStarted)
+	}
 	for _, upper := range l.propagationUppers(parent, steps) {
 		if upper.step.inserted != "" {
 			taken, err := l.lockUpper("tg_op = 'INSERT'", upper.step.table, "new", upper.step.inserted, upper.table, upper.on)
@@ -373,8 +377,11 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 		if step.inserted != "" {
 			onInsert := step
 			onInsert.on = step.inserted
-			if parent == "agent_sessions" {
+			switch {
+			case parent == "agent_sessions":
 				onInsert.on = l.withoutUnfilled(step, step.inserted)
+			case l[parent].LeavesUnfilled && !step.above:
+				onInsert.on = "(" + step.inserted + ") and ('" + step.table + "' = any(started) or not (" + l.unfilledRow(step.table, "t") + "))"
 			}
 			write, err := l.propagationWrite(onInsert, "tg_op = 'INSERT'", "new", installed)
 			if err != nil {
@@ -398,7 +405,7 @@ func (l RowSecurityList) propagateSQL(parent string, installed []string) (string
 	}
 	marks := ""
 	if sessionTuples || slices.ContainsFunc(steps, func(step propagationStep) bool { return !step.above }) {
-		marks = "  if " + l.firstKeys(parent) + " then\n    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);\n  end if;\n"
+		marks = "  if " + l.firstKeys(parent) + " then\n    " + readStarted + "  end if;\n"
 	}
 	declarations := ""
 	if sessionTuples {

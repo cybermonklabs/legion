@@ -235,7 +235,8 @@
 // libpg_query's reading refuses that it lists.
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
 // it holds the migration key's session advisory lock on an owned connection through the
-// statement and separate version insert, then closes it. Both admitted statements are idempotent,
+// statement and separate version insert, then frees the key and gives the connection back, reset, or
+// closes it where the migration failed. Both admitted statements are idempotent,
 // so a successful statement whose version record failed can safely run again.
 // The broker also applies marked statements outside a transaction. It commits each contiguous
 // transactional batch before the next concurrent statement, then records that statement's version
@@ -260,6 +261,11 @@
 // with the same command, a valid index of that name on its target table that is not unique, which
 // IF NOT EXISTS would skip over as if it were the unique index. An index with a different name is
 // neither dropped nor refused.
+// A build that returns no error is then read again, before its version is recorded. Another
+// session's build of the same index can begin after the check for a leftover and end without
+// finishing: IF NOT EXISTS skips over the INVALID index it leaves, and Postgres reports no error.
+// The runner returns an error naming the index wherever it is not valid, so nothing is recorded,
+// and the next attempt drops the leftover and builds the index.
 //
 // A unique build that meets two rows sharing a key fails with Postgres's unique violation, to
 // which the runner adds Postgres's detail naming the key (uniqueBuildError). Its version is not
@@ -434,7 +440,7 @@
 // pgx's DeallocateAll then clears the local statement
 // cache to avoid SQLSTATE 26000 on the next query. This prevents a migration's session SET, such
 // as a statement_timeout override, from affecting later pool callers. A connection whose reset
-// fails is closed instead of reused. Dispatch's path that applies a non-transactional migration
-// closes its owned connection without returning it to the pool, so that path needs no session
-// reset; Dispatch's vacuum after a baseline gives its connection back through this reset.
+// fails is closed instead of reused. Dispatch's non-transactional migration that applied and its
+// vacuum after a baseline give their connections back through the same reset. A non-transactional
+// migration that failed closes its connection.
 package pgmigrate

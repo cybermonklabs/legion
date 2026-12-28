@@ -215,6 +215,16 @@ func blockRefListed(alias, target string) string {
 		else ` + alias + `.kind = 'mentions' or block_ref_listed(block_pointer_targets(` + alias + `.from_node, ` + alias + `.kind), ` + target + `) end)`
 }
 
+// deciderListed is whether the reader may be told which agent made the decision of the block_refs row alias. The row holds the
+// agent alone, and its tuple the project of the credential that the agent decided with, so the row is listed where the tuple is.
+func deciderListed(alias string) string {
+	return `(` + alias + `.kind <> '` + graphstore.TupleDecidedBy + `' or ` + alias + `.to_kind <> '` + graphstore.KindSession + `'
+		or current_user <> 'dispatch_app' or ` + viewerSeesEveryProject + ` or exists (select 1 from (` +
+		graphstore.CurrentTupleRead(`t.from_id`, `t.asserted`, `t.from_kind = `+alias+`.node_kind and t.from_id = `+alias+`.node_address
+			and t.kind = '`+graphstore.TupleDecidedBy+`' and t.to_kind = '`+graphstore.KindSession+`' and t.to_id = `+alias+`.to_id`) +
+		`) tie where tie.asserted))`
+}
+
 // documentBlockIDs is the node id of every current block of the document whose ref_key is the
 // numbered parameter param: the set an "in" read of the document reads once, and then reads the
 // links into each of its blocks by, one id at a time (keyedBlockArm), as the ask parts that cite
@@ -840,7 +850,7 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 			union all
 			select b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq, b.from_node, null::text
 			from block_refs b where b.artifact_id = ` + blocks + `::uuid and ` + blockRefListed("b", "b.to_id") +
-			` and ` + VisibleKind("block", "b.from_node", seen) + ` and ` + VisibleEnd(AnyKind, "b.to_kind", "b.to_id", true, seen)
+			` and ` + deciderListed("b") + ` and ` + VisibleKind("block", "b.from_node", seen) + ` and ` + VisibleEnd(AnyKind, "b.to_kind", "b.to_id", true, seen)
 	case query.Direction == "out" && itemBlocks:
 		tables, _ := item.tables()
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind

@@ -208,7 +208,7 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 		t.Fatalf("s1's reply under %s answered %d %s, want 201", root.ID, replied.Code, replied.Body.String())
 	}
 	held := beginGateHold(t, database, "the Agent thread's root")
-	if _, err := held.tx.Exec(ctx, `select 1 from messages where id = $1 for key share`, root.ID); err != nil {
+	if err := lockInboxAgentRoots(ctx, held.tx, []string{root.ID}); err != nil {
 		t.Fatalf("hold the root %s: %v", root.ID, err)
 	}
 	owner.release()

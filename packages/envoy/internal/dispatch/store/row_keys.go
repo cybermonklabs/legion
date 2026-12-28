@@ -156,7 +156,10 @@ func (l RowSecurityList) fillRows(name string) string {
 	for _, on := range follows {
 		compared += " or exists (select from public." + name + " p where " + on + ")"
 	}
-	return `select t.ctid as row_place, t.* from public.` + name + ` t where ` + compared
+	// The plan of a batch is made without its range, for which PostgreSQL then expects half a percent of the table. The last
+	// condition is always true and lowers that to about a batch. Without it, the plan for a large table reads other tables
+	// whole to find the sources of one batch.
+	return `select t.ctid as row_place, t.* from public.` + name + ` t where (` + compared + `) and coalesce(t.ctid, t.ctid) = t.ctid`
 }
 
 func (l RowSecurityList) ownSources(name string) (waits, follows []string) {

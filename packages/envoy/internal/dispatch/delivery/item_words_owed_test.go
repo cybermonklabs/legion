@@ -188,6 +188,66 @@ func TestALinkedPullRequestKeepsItsLastDecisionUntilItsPushedWordsAreRead(t *tes
 	p.requireHidden(t, "after the pushed words were read", true)
 }
 
+func TestAnItemHoldsWhenItWasFirstUnread(t *testing.T) {
+	t.Parallel()
+	p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}})
+	since := func(when string) *time.Time {
+		t.Helper()
+		var held *time.Time
+		if err := p.pool.QueryRow(p.ctx, `select first_unread_at from pull_request_items where repo = $1 and number = $2`, p.key.Repo, p.key.Number).Scan(&held); err != nil {
+			t.Fatalf("%s, read since when the item is unread: %v", when, err)
+		}
+		return held
+	}
+	began := func(when string) time.Time {
+		t.Helper()
+		held := since(when)
+		if held == nil {
+			t.Fatalf("%s, the item is not unread", when)
+		}
+		return *held
+	}
+	keeps := func(when string, want time.Time) {
+		t.Helper()
+		if held := began(when); !held.Equal(want) {
+			t.Errorf("%s, the item is unread since %s, want %s", when, held, want)
+		}
+	}
+	pushes := 0
+	push := func() {
+		t.Helper()
+		pushes++
+		p.sha, p.updated = fmt.Sprintf("%040x", 0x9a5000+pushes), firstSourceMerged.Add(time.Duration(pushes)*time.Hour).Format(time.RFC3339)
+		p.event(t, "synchronize")
+	}
+
+	p.link(t, p.own, firstSourceURL(unreadRemovalNumber))
+	p.event(t, "opened")
+	first := began("never read whole")
+	push()
+	keeps("after a push to words that were never read", first)
+	p.pass(t, true)
+	if held := since("read whole"); held != nil {
+		t.Errorf("read whole, the item is unread since %s", held)
+	}
+
+	push()
+	second := began("after a push to words that were read")
+	if !second.After(first) {
+		t.Errorf("a push after a whole read is unread since %s, want a time after %s", second, first)
+	}
+	push()
+	keeps("after a second push", second)
+	p.refusal = http.StatusForbidden
+	p.pass(t, true)
+	keeps("after a refused read", second)
+	p.refusal = 0
+	p.passAt(t, true, time.Now().Add(time.Hour))
+	if held := since("read whole again"); held != nil {
+		t.Errorf("read whole again, the item is unread since %s", held)
+	}
+}
+
 func TestAnEventThatReadsTheCommitsReadsThePullRequestWhole(t *testing.T) {
 	t.Parallel()
 	p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}})

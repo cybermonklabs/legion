@@ -915,6 +915,10 @@ func testPersonPagesNameNoHiddenReasoning(t *testing.T) {
 	seedSnapshotReader(t, rig.database)
 	visibleIssue := rig.issue(t, brokerTestProject, "Visible reasoning", map[string]any{"spec": "# Visible\n"})
 	hiddenIssue := rig.issue(t, privateTestProject, "Hidden reasoning", map[string]any{"spec": "# Hidden\n"})
+	// A limited member reads an entry of the lens catalogue only once the key fill has reached it.
+	if err := rig.database.FillKeys(t.Context(), testServerLogger(t)); err != nil {
+		t.Fatal(err)
+	}
 	rig.makePrivate(t)
 	for _, login := range []string{author, member} {
 		seedMember(t, rig.database, rig.deps, login, string(model.MemberFull), privateTestProject)

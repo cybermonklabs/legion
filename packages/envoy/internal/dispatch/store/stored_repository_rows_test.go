@@ -575,8 +575,7 @@ func testOpenRepositoryControls(t *testing.T, copies *storedRowCopies, world *st
 	for _, subject := range world.Subjects {
 		eachReadable[subject.Kind] = storedrowstest.NoPullRequest
 	}
-	currentHeads := pullRequestTargetsOf(headPullRequestsOf)[:1]
-	currentHeads[0].On = "lower(p.repo) = lower(t.repo) and p.head_sha = t.head_sha"
+	currentHeads := from{secondProjectOf(rowOf("pull_request_heads", "lower(p.repo) = lower(t.repo) and p.head_sha = t.head_sha"))}
 
 	controls := []storedRowControl{
 		{
@@ -670,7 +669,7 @@ func testOpenRepositoryControls(t *testing.T, copies *storedRowCopies, world *st
 	copies.run(t, "where a copied event keeps its first targets", func(t *testing.T, database *Store) {
 		claim, args, claimed := world.Claim("HUSH-2")
 		inRolledBack(t, database, func(tx pgx.Tx) {
-			for _, source := range []string{"deploys", "pull_request_heads", "delivery_pull_requests", "pull_request_items"} {
+			for _, source := range []string{"deploys", "pull_request_items"} {
 				ownerExec(t, tx, "alter table "+source+" disable trigger zz_row_security_propagate")
 			}
 			ownerExec(t, tx, claim, args...)

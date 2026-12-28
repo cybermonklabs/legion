@@ -99,6 +99,7 @@ go_test(
     size = "large",  # keep
     timeout = "long",  # keep
     srcs = [
+        "agent_links_test.go",
         "ask_anchor_artifact_test.go",
         "ask_anchor_spelling_test.go",
         "ask_answer_cases_test.go",

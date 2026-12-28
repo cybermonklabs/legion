@@ -406,6 +406,30 @@ func TestTheIndexCheckJudgesWholeReadsAndNeverPassesAnEmptyTable(t *testing.T) {
 	}
 }
 
+func TestTheIndexCheckReportsACursorOverATableReadWhole(t *testing.T) {
+	t.Parallel()
+	ctx, conn := checkConnection(t, `
+		create table cursor_probe (word text not null check (word <> 'x'), project_key text);
+		create index on cursor_probe (lower(word));
+		alter table cursor_probe enable row level security;
+		create policy viewer on cursor_probe to dispatch_app using (project_key is null and (select dispatch_viewer_open()));
+		grant select on cursor_probe to dispatch_app`)
+
+	report, err := checkStatements(ctx, conn, []requestStatement{
+		{sql: "declare listed no scroll cursor for select word from cursor_probe where lower(word) = $1", place: "the declaration"},
+		{sql: "fetch forward 500 from listed", place: "the fetch"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.ContainsFunc(report.faults, func(f IndexFault) bool {
+		return f.Table == "cursor_probe" && f.Whole && f.Place == "the declaration" && slices.Equal(f.Bitmaps, []string{"off", "on"})
+	}) {
+		t.Errorf("the check answered %v, want cursor_probe read whole at the declaration, with and without bitmap scans", report.faults)
+	}
+}
+
 const (
 	ownerRunControls = `
 		create function public.arch_good(q text) returns setof text language plpgsql stable security definer

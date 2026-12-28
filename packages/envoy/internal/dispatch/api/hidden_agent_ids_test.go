@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -300,8 +301,17 @@ func TestNoAnswerNamesAHiddenAgentsID(t *testing.T) {
 			if login != brokerTestPerson {
 				requireNoHiddenAgent(t, "the frame of "+event.Type, string(frame.Event), hiddenAgents)
 			}
-			if event.IssueKey != nil && frames[*event.IssueKey] != nil {
-				frames[*event.IssueKey].Write(frame.Event)
+			issue := event.IssueKey
+			if event.Type == model.StepRecordedEventType {
+				// No issue owns a step's event, so only its payload names one.
+				var step model.StepRecordedEventPayload
+				if err := json.Unmarshal(event.Payload, &step); err != nil {
+					t.Fatalf("decode the step of %s: %v", frame.Event, err)
+				}
+				issue = &step.Issue
+			}
+			if issue != nil && frames[*issue] != nil {
+				frames[*issue].Write(frame.Event)
 			}
 		}
 		for issue, sent := range frames {

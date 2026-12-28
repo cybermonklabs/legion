@@ -22,6 +22,7 @@ var (
 	createdObject = regexp.MustCompile(`(?m)^create (?:or replace )?(?:function public\.(\w+)\(|trigger (zz_row_security_\w+) [^;]*? on public\.(\w+)\b)`)
 	functionBody  = regexp.MustCompile(`\bas (\$\w*\$)`)
 	madeParallel  = regexp.MustCompile(`(?m)^alter (function public\.[^;]+) parallel safe;\n`)
+	droppedObject = regexp.MustCompile(`(?m)^drop (function public\.\w+_row_security_propagate\(\)|trigger zz_row_security_propagate on public\.\w+);\n`)
 )
 
 // createdObjects splits sql into the functions and row-security triggers that it creates, each with its privileges and
@@ -89,6 +90,9 @@ func installedObjects(files fs.FS, version string) (map[string]installedObject, 
 		_, names, texts := createdObjects(string(content))
 		for _, name := range names {
 			installed[name] = installedObject{text: texts[name]}
+		}
+		for _, dropped := range droppedObject.FindAllStringSubmatch(string(content), -1) {
+			delete(installed, dropped[1])
 		}
 		for _, altered := range madeParallel.FindAllStringSubmatch(string(content), -1) {
 			if held, found := installed[altered[1]]; found {

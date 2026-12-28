@@ -617,6 +617,105 @@ func TestExecNonTransactionalDropsTheLeftoverOfAKilledBuild(t *testing.T) {
 	}
 }
 
+type beforeStatement struct {
+	sql string
+	run func()
+}
+
+func (b beforeStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if data.SQL == b.sql {
+		b.run()
+	}
+	return ctx
+}
+
+func (beforeStatement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestABuildThatSkipsOverAnUnfinishedIndexFails: another session's build begins and fails after the
+// runner's check for a leftover and before the runner's own statement.
+func TestABuildThatSkipsOverAnUnfinishedIndexFails(t *testing.T) {
+	t.Parallel()
+	migration := indexMigration()
+	build := IndexBuild{Name: migration.Name, Table: "things", Index: "things_kind", Definition: "(kind)"}
+	fileless, _ := build.migration()
+	overlapped := func(t *testing.T, sql string) (conn *pgx.Conn, left *relation) {
+		t.Helper()
+		ctx, url := context.Background(), testpg.URL(t)
+		other := connect(t, ctx, url)
+		if _, err := other.Exec(ctx, "create table things (kind text); insert into things values ('same'), ('same')"); err != nil {
+			t.Fatal(err)
+		}
+		config, err := pgx.ParseConfig(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		left = &relation{}
+		config.Tracer = beforeStatement{sql: sql, run: func() {
+			if left.OID == 0 {
+				*left = leaveInvalidIndex(t, ctx, other, "things_kind", "things", "kind")
+			}
+		}}
+		conn, err = pgx.ConnectConfig(ctx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close(context.Background()) })
+		return conn, left
+	}
+	for _, row := range []struct {
+		name, sql string
+		exec      func(ctx context.Context, conn *pgx.Conn) error
+	}{
+		{"a marked migration", migration.SQL, func(ctx context.Context, conn *pgx.Conn) error {
+			return ExecNonTransactional(ctx, conn, migration, nil)
+		}},
+		{"a marked migration that waits", migration.SQL, func(ctx context.Context, conn *pgx.Conn) error {
+			return Locking{}.ExecNonTransactionalWaiting(ctx, conn, migration, nil)
+		}},
+		{"a migration whose caller ends once it is sent", migration.SQL, func(ctx context.Context, conn *pgx.Conn) error {
+			ctx, end := context.WithCancel(ctx)
+			defer end()
+			return Locking{}.ExecNonTransactionalOutlivingCancel(ctx, conn, migration, nil, end)
+		}},
+		{"a build without a file whose caller ends once it is sent", fileless.SQL, func(ctx context.Context, conn *pgx.Conn) error {
+			ctx, end := context.WithCancel(ctx)
+			defer end()
+			return Locking{}.ExecIndexBuildOutlivingCancel(ctx, conn, build, nil, end)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			conn, left := overlapped(t, row.sql)
+			err := row.exec(ctx, conn)
+			if err == nil || !strings.Contains(err.Error(), migration.Name) || !strings.Contains(err.Error(), `no valid index "things_kind" on "things"`) {
+				t.Fatalf("the build over another session's INVALID index = %v, want an error naming the migration and the index", err)
+			}
+			if got := indexState(t, ctx, conn, "things_kind"); left.OID == 0 || got != *left {
+				t.Fatalf("things_kind after the failed build = %+v, want the other session's INVALID index %+v", got, *left)
+			}
+			if err := row.exec(ctx, conn); err != nil {
+				t.Fatalf("the next attempt = %v, want nil after dropping the leftover", err)
+			}
+			got := indexState(t, ctx, conn, "things_kind")
+			if want := (relation{OID: got.OID, Index: true, Valid: true, Table: "things"}); got != want || got.OID == left.OID {
+				t.Fatalf("things_kind after the next attempt = %+v, want a valid index other than the leftover %d", got, left.OID)
+			}
+		})
+	}
+	t.Run("control: PostgreSQL reports no error for the statement alone", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		conn, left := overlapped(t, migration.SQL)
+		if _, err := conn.Exec(ctx, migration.SQL); err != nil {
+			t.Fatalf("the statement alone = %v, want nil", err)
+		}
+		if got := indexState(t, ctx, conn, "things_kind"); left.OID == 0 || got != *left {
+			t.Fatalf("things_kind after the statement alone = %+v, want the other session's INVALID index %+v", got, *left)
+		}
+	})
+}
+
 func TestExecNonTransactionalRefusesAnIndexItDidNotBuild(t *testing.T) {
 	t.Parallel()
 	refusal := func(t *testing.T, conn *pgx.Conn, remedy ...string) {
