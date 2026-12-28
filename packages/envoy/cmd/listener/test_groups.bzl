@@ -126,7 +126,7 @@ ORDER_NORACE_TESTS = [
     "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartThreeAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartFourAsTheOracleDoes",
     "TestTheRelayCountsEveryOrderOfThreeCopiesWithNaksWithheldAnswersAndFailedPublishesPartFiveAsTheOracleDoes",
-] + RESTART_WALKS
+]
 
 GROUPS = [
     [

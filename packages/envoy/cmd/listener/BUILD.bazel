@@ -1343,7 +1343,7 @@ listener_order_test_parts(
 # keep
 listener_order_norace_test_parts(
     name = "listener_order_norace_test",
-    cases = ORDER_NORACE_TESTS,
+    cases = ORDER_NORACE_TESTS + RESTART_WALKS,
 )
 
 # keep
