@@ -95,7 +95,6 @@ var undrivenSeries = map[string]string{
 	"envoy_dispatch_ci_oldest_unread_head_seconds": "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
 	"envoy_dispatch_ci_unread_undated_heads":       "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
 	"envoy_dispatch_webhook_projection_seconds":    "no GitHub message reaches the delivery intake; its event and projection labels are closed sets (TestAHeadAndACheckStatesWriteAreTimed)",
-	"envoy_dispatch_room_round_trip_seconds":       "no document socket sends an update; its outcome label is applied or refused (TestRoomRoundTripEndsWhenTheEditorIsAnswered)",
 }
 
 var schemaSeries = map[string]bool{
