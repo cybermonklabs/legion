@@ -627,7 +627,7 @@ func searchBM25Fused(addIssues bool, window searchWindow) string {
 	if addIssues {
 		added = fmt.Sprintf(`
   union all
-  select 'issue', b.issue_key, false, b.score + %g, b.document_id, b.score
+  select 'issue', b.issue_key, false, b.score + %g, b.document_id, b.score, null
     from documents_best b, q
    where not exists (select 1 from fused_lists f where f.kind = 'issue' and f.id = b.issue_key)`,
 			searchIssueAboveItsDocument) + searchIssueAddedFilters(window)
@@ -642,6 +642,16 @@ func searchBM25Fused(addIssues bool, window searchWindow) string {
             from (select kind, id, list, bool_or(own) as own, max(r) as r, max(updated_at) as updated_at
                     from legs group by kind, id, list) per_list) placed
    group by kind, id
+),
+issue_leads as (
+  select id, place
+    from (select id, row_number() over (order by sum(1.0 / ($8 + place)) * max(lift) desc, max(updated_at) desc, id) as place
+            from (select id, updated_at, lift, row_number() over (partition by list order by r desc, updated_at desc, id) as place
+                    from (select id, list, max(r) as r, max(updated_at) as updated_at,
+                                 case when any_value(issue_status) = 'done' then 1 else %[4]g end as lift
+                            from legs, q where kind = 'issue' and not (id = any(q.own_keys)) group by id, list) per_list) placed
+           group by id) ordered
+   where place <= %[5]d
 ),
 documents_best as (
   select distinct on (l.issue_key) l.issue_key, d.id as document_id, d.score,
@@ -658,11 +668,13 @@ fused as (
               then greatest(f.score, coalesce(b.score + %[2]g, 0))
               else f.score end as score,
          case when f.kind = 'issue' then b.document_id end as passage_id,
-         case when f.kind = 'issue' and b.score + %[2]g >= f.score then b.score end as passage_score
+         case when f.kind = 'issue' and b.score + %[2]g >= f.score then b.score end as passage_score,
+         case when not f.own_lead then i.place end as lead_place
     from fused_lists f
-    left join documents_best b on f.kind = 'issue' and b.issue_key = f.id%[3]s
+    left join documents_best b on f.kind = 'issue' and b.issue_key = f.id
+    left join issue_leads i on f.kind = 'issue' and i.id = f.id%[3]s
 ),
-`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument, added)
+`, searchOwnKeyScoreSQL, searchIssueAboveItsDocument, added, searchOpenIssueLift, searchIssueLeads)
 }
 
 func searchIssueAddedFilters(window searchWindow) string {
@@ -671,6 +683,11 @@ func searchIssueAddedFilters(window searchWindow) string {
 }
 
 const searchIssueAboveItsDocument = 1e-9
+
+const (
+	searchIssueLeads    = 3
+	searchOpenIssueLift = 1.15
+)
 
 func searchBM25Totals(projects searchProjectScope, kinds searchKinds, p searchBM25Params, missing store.SearchIndexSet) string {
 	count := searchParam(p.count) + `::bigint`
