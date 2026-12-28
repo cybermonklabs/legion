@@ -28,4 +28,4 @@ func holdToProjects(t *testing.T, database *store.Store, tables map[string]strin
 	}
 }
 
-func projectOfKey(column string) string { return `substring(` + column + ` from '^(.*)-[0-9]+$')` }
+func projectOfKeySQL(column string) string { return `substring(` + column + ` from '^(.*)-[0-9]+$')` }

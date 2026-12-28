@@ -62,10 +62,10 @@ func (rig ownerIssueRig) hold(t *testing.T, hidden bool) {
 	}
 	holdToProjects(t, rig.database, map[string]string{
 		"issues":                        "project_key",
-		"events":                        "coalesce(project_key, " + projectOfKey("issue_key") + ")",
-		"issue_links":                   "case when " + projectOfKey("target_key") + " = any((select dispatch_viewer_projects())::text[]) then " + projectOfKey("issue_key") + " else '__hidden__' end",
-		"issue_resolved":                projectOfKey("issue_key"),
-		"delivery_rank_issue_revisions": projectOfKey("issue_key"),
+		"events":                        "coalesce(project_key, " + projectOfKeySQL("issue_key") + ")",
+		"issue_links":                   "case when " + projectOfKeySQL("target_key") + " = any((select dispatch_viewer_projects())::text[]) then " + projectOfKeySQL("issue_key") + " else '__hidden__' end",
+		"issue_resolved":                projectOfKeySQL("issue_key"),
+		"delivery_rank_issue_revisions": projectOfKeySQL("issue_key"),
 	})
 }
 
@@ -255,8 +255,8 @@ func TestOwnerIssueReopenRepairsAHiddenAncestor(t *testing.T) {
 			previousLastSeq := issueLastSeq(t, rig.database, "PRIV-1")
 			rig.hold(t, hidden)
 			holdToProjects(t, rig.database, map[string]string{
-				"asks":     projectOfKey("issue_key"),
-				"comments": projectOfKey("issue_key"),
+				"asks":     projectOfKeySQL("issue_key"),
+				"comments": projectOfKeySQL("issue_key"),
 			})
 			response := rig.send(t, http.MethodPatch, "/api/v1/issues/PUB-1", map[string]any{"status": "in_progress"})
 			requireTaken(t, "reopen the visible child", response, http.StatusOK)
