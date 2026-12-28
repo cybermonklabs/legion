@@ -45,6 +45,9 @@ func rowSecurity(ctx context.Context, args []string, databaseURL string, stdout,
 }
 
 func turnRowSecurityOn(ctx context.Context, database *store.Store, stdout, stderr io.Writer) (refused bool, err error) {
+	if err := printUnsourcedRows(ctx, database, stdout); err != nil {
+		return false, err
+	}
 	since, missing, err := database.TurnRowSecurityOn(ctx)
 	if err != nil {
 		return false, err
@@ -95,7 +98,19 @@ func rowSecurityStatus(ctx context.Context, database *store.Store, stdout io.Wri
 	} else {
 		printReasons(stdout, "row-security: before the first private project or limited person, Dispatch finds open:", gaps)
 	}
+	if err := printUnsourcedRows(ctx, database, stdout); err != nil {
+		return err
+	}
 	printReasons(stdout, "row-security: Dispatch cannot check the rest, so a person has to:", rowSecurityByHand)
+	return nil
+}
+
+func printUnsourcedRows(ctx context.Context, database *store.Store, stdout io.Writer) error {
+	counted, err := database.UnsourcedRows(ctx)
+	if err != nil || len(counted) == 0 {
+		return err
+	}
+	printReasons(stdout, "row-security: the source of these rows is not there, so once something is hidden only a person who sees every project reads the links among them, and nobody reads the rest:", counted)
 	return nil
 }
 
