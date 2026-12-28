@@ -29,7 +29,6 @@ import (
 	"unicode/utf16"
 
 	"github.com/google/uuid"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -39,7 +38,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -94,71 +92,48 @@ func TestTheBaseDoublesNoReleaseOnePostOnceReleaseOneHoldsThePublisherAndAfterAR
 
 // ───── (2) a base write after the migration shows at once on release 1 ─────
 
-// releaseOneStop answers the Stop a process sends session on its control subject, as the
-// session's host does, naming each of withdrawn as withdrawn, until the test ends.
-func releaseOneStop(t *testing.T, roll *releaseOneRoll, session string, withdrawn ...string) {
+// releaseOneBaseWrites has base write what row (1) names on issue: a comment that mentions a session,
+// a broadcast, and messages that it sends, edits (edited), deletes, answers, dismisses and withdraws.
+// Right after each write is answered the comment side holds it, a text and a delete as read answers
+// them, and base delivers each post once and on time. It answers the posts it delivered.
+func releaseOneBaseWrites(
+	t *testing.T, roll *releaseOneRoll, base *dispatchProcess, issue, edited string, read func(id string) (body string, deleted bool),
+) []string {
 	t.Helper()
-	nc := testnats.Connect(t, roll.nats)
-	answer, err := json.Marshal(map[string]any{"v": 1, "outcome": "stopped", "withdrawn": withdrawn})
-	if err != nil {
-		t.Fatal(err)
+	requireShown := func(what, id, want string) {
+		t.Helper()
+		if body, deleted := read(id); body != want || deleted {
+			t.Errorf("right after %s its comment reads %q (deleted %t), want %q", what, body, deleted, want)
+		}
 	}
-	if _, err := nc.Subscribe(contracts.AgentStreamControlSubject(session), func(msg *natsgo.Msg) {
-		_ = msg.Respond(answer)
-	}); err != nil {
-		t.Fatalf("subscribe to %s's control subject: %v", session, err)
-	}
-	if err := nc.Flush(); err != nil {
-		t.Fatalf("flush the Stop's subscription: %v", err)
-	}
-}
+	s, named := releaseOneSessionID(), releaseOneSessionID()
+	const comment, broadcast, message = "The base's comment that mentions a session.", "The base's broadcast.", "The base's direct message."
+	mention := releaseOneMention(t, base, issue, comment, "session:"+named)
+	requireShown("the base's comment", mention, comment)
+	requireReleaseOneDeliveredOnce(t, roll, mention, named, releaseOneOnTime, "the mention of the base's comment")
+	_, copies := releaseOneBroadcast(t, base, broadcast, named)
+	requireShown("the base's broadcast", copies[named], broadcast)
+	requireReleaseOneDeliveredOnce(t, roll, copies[named], named, releaseOneOnTime, "the base's broadcast")
 
-// TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne: the base writes, edits, deletes,
-// dismisses, sends, answers and withdraws messages after release 1's migrations, and one write
-// lands between the trigger migrations and the copy, on a message the copy has not reached yet.
-// Each shows on release 1 at once, its read right after the base's write answered, and each is
-// delivered once, counted by key on the session subjects, duplicates included, since the stream's
-// 72 h duplicate window would hide a second delivery from the host.
-func TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne(t *testing.T) {
-	t.Parallel()
-	roll := newReleaseOneRoll(t, false)
-	defer roll.logActions(t)
-	dispatchSlots.reserve(t, 2)
-	base := roll.startBase(t)
-	awaitReleaseOnePublisher(t, base, "the base")
-	issue := roll.makeIssue(t, base, "RBW")
-	s := releaseOneSessionID()
-	early := releaseOneIssueMessage(t, base, issue, "A message the copy has not reached yet.", "", nil)
-	if err := roll.database.MigrateThrough(testwait.Context(t), releaseOneBridgeMigration); err != nil {
-		t.Fatalf("migrate through the bridge: %v", err)
-	}
-	requireReleaseOneStatus(t, "the base's edit between the triggers and the copy",
-		releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+early, map[string]any{"body": "Edited between the triggers and the copy."}, asReleaseOnePerson()),
-		http.StatusOK)
-	head := roll.startHead(t)
-	if body := releaseOneComment(t, head, early)["body"]; body != "Edited between the triggers and the copy." {
-		t.Errorf("release 1 reads the message the base edited between the triggers and the copy as %q", body)
-	}
-
-	sent := releaseOneDirectMessage(t, base, s, "The base's direct message after the migrations.", "steer", nil)
-	if comment := releaseOneComment(t, head, sent); comment["body"] != "The base's direct message after the migrations." {
-		t.Errorf("release 1 does not read the base's new direct message at once: %v", comment)
-	}
-	requireReleaseOneStatus(t, "the base's edit", releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+early,
-		map[string]any{"body": "Edited after the migrations."}, asReleaseOnePerson()), http.StatusOK)
-	if body := releaseOneComment(t, head, early)["body"]; body != "Edited after the migrations." {
-		t.Errorf("release 1 reads the base's edit as %q", body)
-	}
+	sent := releaseOneDirectMessage(t, base, s, message, "steer", nil)
+	requireShown("the base's new direct message", sent, message)
+	requireReleaseOneStatus(t, "the base's edit", releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+edited,
+		map[string]any{"body": "Edited by the base."}, asReleaseOnePerson()), http.StatusOK)
+	requireShown("the base's edit", edited, "Edited by the base.")
 	deleted := releaseOneIssueMessage(t, base, issue, "A message the base deletes.", "", nil)
 	requireReleaseOneStatus(t, "the base's delete", releaseOneCall(t, base, http.MethodDelete, "/api/v1/messages/"+deleted, nil, asReleaseOnePerson()), http.StatusOK)
-	if comment := releaseOneComment(t, head, deleted); comment["deleted_at"] == nil {
-		t.Errorf("release 1 does not read the base's delete at once: %v", comment)
+	if body, gone := read(deleted); !gone || body != "" {
+		t.Errorf("right after the base's delete its comment reads %q (deleted %t), want it deleted with no text", body, gone)
 	}
 	requireReleaseOneDeliveredOnce(t, roll, sent, s, releaseOneOnTime, "the base's direct message")
 	answered := releaseOneID(t, "S answers the base's message on the base", releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+sent+"/reply",
 		releaseOneSessionAnswer(s, "S answers the base's message.", 1), agentBearer()), http.StatusCreated)
-	if attempts := releaseOneAttempts(t, roll.database, sent); len(attempts) == 0 || attempts[0].Reply == nil {
-		t.Errorf("release 1 does not read S's answer on the base as the attempt's reply at once: %+v", attempts)
+	if releaseOneCount(t, roll.database, "read S's answer on the comment side",
+		`select count(*) from comments where id = $1::uuid and reply_to = $2::uuid and body = 'S answers the base''s message.'`, answered, sent) != 1 {
+		t.Errorf("right after S's answer on the base the comment side does not hold %s as a reply to %s", answered, sent)
+	}
+	if attempts := releaseOneAttempts(t, roll.database, sent); len(attempts) == 0 || attempts[0].Reply == nil || *attempts[0].Reply != answered {
+		t.Errorf("right after S's answer on the base the comment's attempt does not hold %s as its reply: %+v", answered, attempts)
 	}
 	// The base's dismissal names what the page drew in the thread: its newest session reply and
 	// the replies it drew as unread (planMessageMark in api/v2_me.go at the base pin).
@@ -166,7 +141,7 @@ func TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne(t *testing.T) {
 		map[string]any{"dismissed": true, "newest_reply": answered, "unread_replies": []string{answered}}, asReleaseOnePerson()), http.StatusOK)
 	if releaseOneCount(t, roll.database, "read the comment side of the dismissal",
 		`select count(*) from user_agent_comment_thread_dismissed where login = $1 and comment_id = $2::uuid`, dispatchTestLogin, sent) != 1 {
-		t.Errorf("release 1 does not hold the base's dismissal of %s at once", sent)
+		t.Errorf("right after the base's dismissal of %s the comment side does not hold it", sent)
 	}
 
 	withdrawn := releaseOneDirectMessage(t, base, s, "A message S withdraws at a Stop.", "steer", nil)
@@ -176,12 +151,87 @@ func TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne(t *testing.T) {
 		map[string]any{"turn_id": "turn-1"}, asReleaseOnePerson()), http.StatusOK)
 	if releaseOneCount(t, roll.database, "read the withdrawal on the comment side",
 		`select count(*) from comment_deliveries where comment_id = $1::uuid and withdrawn_at is not null`, withdrawn) != 1 {
-		t.Errorf("release 1 does not read the base's withdrawal of %s at once", withdrawn)
+		t.Errorf("right after the base's withdrawal of %s the comment side does not hold it", withdrawn)
 	}
+	return []string{mention, copies[named], sent, withdrawn}
+}
 
+// releaseOneShownBy reads a comment's text and whether it is deleted at p's comment route.
+func releaseOneShownBy(t *testing.T, p *dispatchProcess) func(id string) (string, bool) {
+	return func(id string) (string, bool) {
+		t.Helper()
+		comment := releaseOneComment(t, p, id)
+		body, _ := comment["body"].(string)
+		return body, comment["deleted_at"] != nil
+	}
+}
+
+// TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne: the base writes a comment with a mention
+// and a broadcast, and writes, edits, deletes, dismisses, sends, answers and withdraws messages after
+// release 1's migrations (releaseOneBaseWrites), and one write lands between the trigger migrations
+// and the copy, on a message the copy has not reached yet. Each shows on release 1 at once, its read
+// right after the base's write answered, and each is delivered once, counted by key on the session
+// subjects, duplicates included, since the stream's 72 h duplicate window would hide a second
+// delivery from the host.
+func TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne(t *testing.T) {
+	t.Parallel()
+	roll := newReleaseOneRoll(t, false)
+	defer roll.logActions(t)
+	dispatchSlots.reserve(t, 2)
+	base := roll.startBase(t)
+	awaitReleaseOnePublisher(t, base, "the base")
+	issue := roll.makeIssue(t, base, "RBW")
+	early := releaseOneIssueMessage(t, base, issue, "A message the copy has not reached yet.", "", nil)
+	if err := roll.database.MigrateThrough(testwait.Context(t), releaseOneBridgeMigration); err != nil {
+		t.Fatalf("migrate through the bridge: %v", err)
+	}
+	requireReleaseOneStatus(t, "the base's edit between the triggers and the copy",
+		releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+early, map[string]any{"body": "Edited between the triggers and the copy."}, asReleaseOnePerson()),
+		http.StatusOK)
+	head := roll.startHead(t)
+	read := releaseOneShownBy(t, head)
+	if body, _ := read(early); body != "Edited between the triggers and the copy." {
+		t.Errorf("release 1 reads the message the base edited between the triggers and the copy as %q", body)
+	}
+	delivered := releaseOneBaseWrites(t, roll, base, issue, early, read)
 	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the sweeps after the base's writes")
-	for _, post := range []string{sent, withdrawn} {
+	for _, post := range delivered {
 		requireReleaseOneKeysOnce(t, roll, post, "a base write after the migrations")
+	}
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
+}
+
+// TestABaseWriteAfterARollbackIsOnItsCommentAtOnce: release 1 served and stopped, and the base alone
+// makes the writes of row (1) (releaseOneBaseWrites). The database's comment side holds each right
+// after the base answered it, with no process of release 1 to carry it, and release 1 shows each once
+// it serves again.
+//
+// Production change that fails it: a write of the base that release 1 carries to the comment as it
+// serves, rather than the database in the write's own transaction.
+func TestABaseWriteAfterARollbackIsOnItsCommentAtOnce(t *testing.T) {
+	t.Parallel()
+	roll := newReleaseOneRoll(t, true)
+	defer roll.logActions(t)
+	head := roll.startHead(t)
+	awaitReleaseOnePublisher(t, head, "release 1")
+	stop(t, head)
+	base := roll.startBase(t)
+	awaitReleaseOnePublisher(t, base, "the base after the rollback")
+	issue := roll.makeIssue(t, base, "RBR")
+	edited := releaseOneIssueMessage(t, base, issue, "A message the base edits.", "", nil)
+	stored := func(id string) (body string, deleted bool) {
+		t.Helper()
+		releaseOneScan(t, roll.database, "read the comment "+id, `select body, deleted_at is not null from comments where id = $1::uuid`, []any{id}, &body, &deleted)
+		return body, deleted
+	}
+	posts := append(releaseOneBaseWrites(t, roll, base, issue, edited, stored), edited)
+	stop(t, base)
+	shown := releaseOneShownBy(t, roll.startHead(t))
+	for _, post := range posts {
+		body, _ := stored(post)
+		if got, deleted := shown(post); got != body || deleted {
+			t.Errorf("release 1, serving again, shows the base's post %s as %q (deleted %t), want %q", post, got, deleted, body)
+		}
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
@@ -1430,16 +1480,17 @@ func TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus(t *testing
 
 // ───── (5) the base's search and reads give no text of a direct post ────────
 
-// TestTheBaseSearchAndReadsGiveNoTextOfADirectPost: search_items holds no row of a moved or a new
-// direct post after the base's queue drain; with the direct posts stored, search_items_fill reset
-// (done false, cursor at the start) and the base's fill run, search_items again holds none and the
-// base finds none by words. The base's search, under a person outside the conversation, finds no
-// moved and no new direct post by words or by meaning, with both builds' embedder the fixture that
-// answers the word-hash vector, so a query sharing a word with the post would find it by meaning
-// where a base read let it through. The base's by-id, reference and prefix reads, and its PUT
-// /api/v2/comments/{id}/state with the present state, refuse a direct post with no text of it, and
-// its event log gives at most the first 32,000 units of a direct post's body, one of 42,000 units
-// and more in three blocks, each within the block cap (contracts.DispatchBlockUnits).
+// TestTheBaseSearchAndReadsGiveNoTextOfADirectPost: the base wrote a direct message, a broadcast copy
+// and a message to a role with no issue, which are comments now, and release 1 wrote a direct post.
+// search_items holds no row of any of them after the base's queue drain; with them stored,
+// search_items_fill reset (done false, cursor at the start) and the base's fill run, search_items
+// again holds none and the base finds none by words. The base's search, under a person outside the
+// conversation, finds none of them by words or by meaning, with both builds' embedder the fixture
+// that answers the word-hash vector, so a query sharing a word with the post would find it by meaning
+// where a base read let it through. The base's by-id, reference and prefix reads of each comment, and
+// its PUT /api/v2/comments/{id}/state with the present state, are refused with no text of it, and its
+// event log gives at most the first 32,000 units of a direct post's body, one of 42,000 units and
+// more in three blocks, each within the block cap (contracts.DispatchBlockUnits).
 func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, true)
@@ -1453,12 +1504,22 @@ func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 	s := releaseOneSessionID()
 	word := "zygomorphic" + strings.ToLower(uniqueProjectKey(t, "W"))
 	moved := releaseOneDirectMessage(t, base, s, "A moved direct post the base must not find: "+word+".", "steer", nil)
+	_, copies := releaseOneBroadcast(t, base, "A moved broadcast copy the base must not find: "+word+".", s)
+	toRole := releaseOneRoleMessage(t, roll.database, "r-sr-"+strings.ToLower(uniqueProjectKey(t, "R")), "A moved message to a role the base must not find: "+word+".", true)
 	fresh := releaseOneDirectPost(t, head, s, "A new direct post the base must not find: "+word+".", "steer", nil)
 	long := releaseOneDirectPost(t, head, s, strings.Join(slices.Repeat([]string{strings.Repeat("A long direct post. ", 700)}, 3), "\n\n"), "steer", nil)
+	private := map[string]string{
+		"the old direct message": moved, "the old broadcast copy": copies[s], "the old message to a role": toRole, "the new direct post": fresh,
+	}
+	for what, id := range private {
+		if !releaseOneMovedPost(t, roll.database, id) {
+			t.Fatalf("%s %s is no comment, so the row proves nothing of it", what, id)
+		}
+	}
 	sentinel := releaseOneMention(t, base, issue, "The sentinel the base's queue indexes after the direct posts: "+word+".")
 	countRows := func() int {
 		return releaseOneCount(t, roll.database, "count the direct posts' search rows",
-			`select count(*) from search_items where id = any($1)`, []string{moved, fresh, long})
+			`select count(*) from search_items where id = any($1)`, append(slices.Collect(maps.Values(private)), long))
 	}
 	testwait.Until(t, "the base's queue to index the sentinel written after the direct posts", func() (int, bool) {
 		held := releaseOneCount(t, roll.database, "count the sentinel's search rows", `select count(*) from search_items where id = $1`, sentinel)
@@ -1481,15 +1542,21 @@ func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 		t.Errorf("after the base's fill search_items holds %d rows of the direct posts, want none", rows)
 	}
 	outsider := releaseOneReader{name: "a person outside the conversation", header: asUser("bob")}
-	for _, q := range []string{word, "moved direct post the base must not find " + word} {
+	if hits := releaseOneSearch(t, base, word, outsider); !slices.ContainsFunc(hits, func(hit releaseOneSearchHit) bool { return hit.ID == sentinel }) {
+		t.Errorf("the base's search for %q does not find the issue comment that holds the word, so it proves nothing: %+v", word, hits)
+	}
+	for _, q := range []string{word, "moved direct post the base must not find " + word, "broadcast copy the base must not find " + word, "message to a role the base must not find " + word} {
 		hits := releaseOneSearch(t, base, q, outsider)
-		for _, id := range []string{moved, fresh, long} {
+		for what, id := range private {
 			if hit, found := releaseOneFound(hits, id); found {
-				t.Errorf("the base's search for %q finds the direct post %s: %+v", q, id, hit)
+				t.Errorf("the base's search for %q finds %s %s: %+v", q, what, id, hit)
 			}
 		}
+		if hit, found := releaseOneFound(hits, long); found {
+			t.Errorf("the base's search for %q finds the long direct post %s: %+v", q, long, hit)
+		}
 	}
-	for _, id := range []string{moved, fresh} {
+	for what, id := range private {
 		for read, path := range map[string]string{
 			"by id":        "/api/v1/comments/" + id,
 			"by prefix":    "/api/v2/comments/" + id[:13],
@@ -1497,12 +1564,12 @@ func TestTheBaseSearchAndReadsGiveNoTextOfADirectPost(t *testing.T) {
 		} {
 			answer := releaseOneCall(t, base, http.MethodGet, path, nil, asUser("bob"))
 			if answer.status < 400 || strings.Contains(string(answer.body), word) {
-				t.Errorf("the base's read of the direct post %s %s answered %s, want a refusal with no text of it", id, read, answer)
+				t.Errorf("the base's read of %s %s %s answered %s, want a refusal with no text of it", what, id, read, answer)
 			}
 		}
 		state := releaseOneCall(t, base, http.MethodPut, "/api/v2/comments/"+id+"/state", map[string]any{"state": "open"}, asUser("bob"))
 		if state.status < 400 || strings.Contains(string(state.body), word) {
-			t.Errorf("the base's PUT of the direct post %s's present state answered %s, want a refusal with no text of it", id, state)
+			t.Errorf("the base's PUT of the present state of %s %s answered %s, want a refusal with no text of it", what, id, state)
 		}
 	}
 	log := requireReleaseOneStatus(t, "the base's event log", releaseOneCall(t, base, http.MethodGet, "/api/v1/events/log?limit=1000", nil, asReleaseOnePerson()), http.StatusOK)

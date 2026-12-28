@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -394,6 +395,25 @@ func (r *releaseOneRoll) makeIssue(t *testing.T, p *dispatchProcess, prefix stri
 
 // releaseOneSessionID is a session id of the row's own: a uuid, as a Stop requires one.
 func releaseOneSessionID() string { return uuid.NewString() }
+
+// releaseOneStop answers the Stop a process sends session on its control subject, as the
+// session's host does, naming each of withdrawn as withdrawn, until the test ends.
+func releaseOneStop(t *testing.T, roll *releaseOneRoll, session string, withdrawn ...string) {
+	t.Helper()
+	nc := testnats.Connect(t, roll.nats)
+	answer, err := json.Marshal(map[string]any{"v": 1, "outcome": "stopped", "withdrawn": withdrawn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := nc.Subscribe(contracts.AgentStreamControlSubject(session), func(msg *natsgo.Msg) {
+		_ = msg.Respond(answer)
+	}); err != nil {
+		t.Fatalf("subscribe to %s's control subject: %v", session, err)
+	}
+	if err := nc.Flush(); err != nil {
+		t.Fatalf("flush the Stop's subscription: %v", err)
+	}
+}
 
 // ───── reads of the shared database ─────────────────────────────────────────
 

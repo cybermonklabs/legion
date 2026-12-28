@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -201,9 +203,10 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 }
 
 // TestAMessageRoutesPostMentionsItsTargetAlone: a post through the message route goes to its target,
-// or to nobody where it has none, whichever sessions and roles its text names, and an edit there
-// gives it no mention. A person's reply that names nobody and a Retry go to the target, and the text
-// still names its people.
+// or to nobody where it has none, whichever sessions and roles its text or a text that it quotes
+// names, and an edit there gives it no mention. A person's reply that quotes such a text and names no
+// target, and a Retry, go to the target. No other session and no role receives a send or a copy of
+// any of them, and the text still names its people.
 //
 // Production change that fails it: a message route that takes the parties its text names, as a
 // comment route does.
@@ -212,6 +215,28 @@ func TestAMessageRoutesPostMentionsItsTargetAlone(t *testing.T) {
 	rig := newDirectPostRig(t)
 	const target = "session:" + directSession
 	const named = "Ask [beta](dispatch://agent/" + outsideSession + ") and [the owner](dispatch://role/" + directRole + ")."
+	requireWokenOf := func(t *testing.T, post, want string) {
+		t.Helper()
+		if want != "" {
+			awaitIntentsSettled(t, rig.database, post)
+		}
+		awaitPublished(t, rig.database, post)
+		var woken []string
+		for _, request := range rig.listened.since(0) {
+			if request.path == "/v1/messages/send" && strings.HasPrefix(request.idempotencyKey, post) {
+				woken = append(woken, "session:"+request.session)
+			}
+		}
+		for _, topic := range rig.published.topicsAbout(t, post) {
+			if strings.HasPrefix(topic, contracts.AgentTopicPrefix) || strings.HasPrefix(topic, contracts.RoleTopicPrefix) {
+				woken = append(woken, topic)
+			}
+		}
+		slices.Sort(woken)
+		if woken = slices.Compact(woken); !slices.Equal(woken, strings.Fields(want)) {
+			t.Errorf("the post %s woke %q, want %q alone", post, woken, want)
+		}
+	}
 	requirePartiesOf := func(t *testing.T, post, want string) {
 		t.Helper()
 		var mentions, attempts string
@@ -243,17 +268,22 @@ func TestAMessageRoutesPostMentionsItsTargetAlone(t *testing.T) {
 			requireTaken(t, "edit the message", edited, http.StatusOK)
 			requirePartiesOf(t, post.ID, row.target)
 
-			reply := createIssueMessage(t, rig.handler, rig.issue, map[string]any{"body": "It is green now.", "in_reply_to": post.ID}, "alice")
+			reply := createIssueMessage(t, rig.handler, rig.issue, map[string]any{
+				"body": "> " + named + "\n\nIt is green now.", "in_reply_to": post.ID, "in_reply_to_block": "b1", "quote": "the owner",
+			}, "alice")
 			if got := deref(reply.Target); got != row.target {
 				t.Errorf("a reply that names nobody has target %q, want %q", got, row.target)
 			}
 			requirePartiesOf(t, reply.ID, row.target)
+			requireWokenOf(t, reply.ID, row.target)
 			if row.target == "" {
+				requireWokenOf(t, post.ID, "")
 				return
 			}
 			retried := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+post.ID+"/deliveries", map[string]any{"delivery": "btw"}, "alice")
 			requireTaken(t, "retry the message", retried, http.StatusCreated)
 			requirePartiesOf(t, post.ID, row.target)
+			requireWokenOf(t, post.ID, row.target)
 		})
 	}
 }

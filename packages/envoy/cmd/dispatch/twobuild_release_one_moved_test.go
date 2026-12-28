@@ -11,6 +11,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -337,19 +338,200 @@ type releaseOneRecordedMessage struct {
 	Deleted          bool
 }
 
-// TestTheCarriedHistoryReadsOnTheHeadAlone: the shapes c-carry-history lists are seeded as the base
-// leaves them (storetest.SeedMessageShapes) beside a keyed message write through the base's API, a
+// releaseOneRequested is what requestReleaseOneShapes had the base write: the messages by their
+// shape, those whose last attempt is pending, and each mark alice put on them as the base answers it,
+// by the mark's path.
+type releaseOneRequested struct {
+	shapes  storetest.MessageShapes
+	pending []string
+	marks   map[string]string
+}
+
+// requestReleaseOneShapes has base, which holds the publisher, write on the roll's issue each shape
+// of message that a request to it makes (storetest.SeedUnrequestedMessageShapes writes the others),
+// for alice, the sessions and role, which no session holds. The issue message holds word, and the
+// deleted one holds word and gone. The base's last three attempts stay pending, since the listener
+// turns its sends away from then on.
+func requestReleaseOneShapes(t *testing.T, roll *releaseOneRoll, base *dispatchProcess, sessions [3]string, role, word, gone string) releaseOneRequested {
+	t.Helper()
+	issue, database, shapes := roll.issue, roll.database, storetest.MessageShapes{}
+	request := func(what, method, path string, body any, header http.Header, status int) httpAnswer {
+		t.Helper()
+		return requireReleaseOneStatus(t, what, releaseOneCall(t, base, method, path, body, header), status)
+	}
+	awaitAttempt := func(message string, attempt int, state string) {
+		t.Helper()
+		testwait.Until(t, fmt.Sprintf("attempt %d of the base's message %s to be %s", attempt, message, state), func() ([]string, bool) {
+			states := releaseOneStrings(t, database, "read the attempt's state",
+				`select state from message_deliveries where message_id = $1::uuid and attempt = $2`, message, attempt)
+			return states, slices.Equal(states, []string{state})
+		})
+	}
+	targeted := func(target, body string) string {
+		t.Helper()
+		return releaseOneID(t, "alice's message to "+target, releaseOneCall(t, base, http.MethodPost, "/api/v1/issues/"+issue+"/messages",
+			map[string]any{"body": body, "target": target, "delivery": "steer", "urgency": "high"}, asReleaseOnePerson()), http.StatusCreated)
+	}
+	direct := func(session, body string) string {
+		t.Helper()
+		message := releaseOneDirectMessage(t, base, session, body, "steer", nil)
+		awaitAttempt(message, 1, "sent")
+		return message
+	}
+	reply := func(session, body string, more map[string]any) string {
+		t.Helper()
+		input := map[string]any{"actor": releaseOneSessionActor(session), "body": body}
+		maps.Copy(input, more)
+		return releaseOneID(t, "a session's reply on the issue",
+			releaseOneCall(t, base, http.MethodPost, "/api/v1/issues/"+issue+"/messages", input, agentBearer()), http.StatusCreated)
+	}
+	answer := func(session, message, query, body string, more map[string]any) string {
+		t.Helper()
+		input := releaseOneSessionAnswer(session, body, 1)
+		maps.Copy(input, more)
+		return releaseOneID(t, "a session's answer to "+message,
+			releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+message+"/reply"+query, input, agentBearer()), http.StatusCreated)
+	}
+	retry := func(message, mode string) {
+		t.Helper()
+		request("alice's Retry of "+message, http.MethodPost, "/api/v1/messages/"+message+"/deliveries", map[string]any{"delivery": mode}, asReleaseOnePerson(), http.StatusCreated)
+	}
+	mark := func(path string, body map[string]any) {
+		t.Helper()
+		request("alice's mark on "+path, http.MethodPatch, "/api/v2/me/marks/"+path, body, asReleaseOnePerson(), http.StatusOK)
+	}
+
+	shapes[storetest.ShapeIssueMessage] = []string{releaseOneIssueMessage(t, base, issue, "An issue message: "+word+".", "", nil)}
+
+	root := releaseOneIssueMessage(t, base, issue, "The thread's root.", "", nil)
+	quoting := reply(sessions[0], "A reply that quotes the root.", map[string]any{"in_reply_to": root, "in_reply_to_block": "b1", "quote": "thread's root"})
+	shapes[storetest.ShapeReplyToAReply] = []string{root, quoting, releaseOneIssueMessage(t, base, issue, "A reply that answers the reply.", "", &quoting)}
+
+	failed := targeted("session:"+sessions[0], "A message to a session on the issue.")
+	awaitAttempt(failed, 1, "sent")
+	retry(failed, "aside")
+	awaitAttempt(failed, 2, "sent")
+	request("the session's report that it could not take attempt 2", http.MethodPost, "/api/v1/messages/"+failed+"/reply",
+		map[string]any{"actor": releaseOneSessionActor(sessions[0]), "attempt": 2, "error": "the session refused it"}, agentBearer(), http.StatusOK)
+	queued := targeted("role:"+role, "A message to a role on the issue.")
+	awaitAttempt(queued, 1, "queued")
+	withdrawn := direct(sessions[2], "A message a Stop withdraws.")
+	releaseOneStop(t, roll, sessions[2], withdrawn)
+	request("alice's Stop", http.MethodPost, "/api/v2/agents/"+sessions[2]+"/interrupts", map[string]any{"turn_id": "turn-1"}, asReleaseOnePerson(), http.StatusOK)
+	shapes[storetest.ShapeTargetedAttempts] = []string{failed, queued, withdrawn}
+
+	command := direct(sessions[0], "/compact")
+	request("the session's take of the command", http.MethodPost, "/api/v1/messages/"+command+"/deliveries/1/accept",
+		map[string]any{"actor": releaseOneSessionActor(sessions[0])}, agentBearer(), http.StatusOK)
+	shapes[storetest.ShapeCommandOutcome] = []string{command, answer(sessions[0], command, "", "Compacted.", map[string]any{"command_outcome": "ran"})}
+
+	answered := direct(sessions[0], "A direct message.")
+	first := answer(sessions[0], answered, "", "The session's answer.", nil)
+	shapes[storetest.ShapeDirectFollowUp] = []string{answered, first, answer(sessions[0], answered, "?follow_up=true", "The session's follow-up.", nil)}
+
+	_, copies := releaseOneBroadcast(t, base, "A broadcast.", sessions[:]...)
+	for _, session := range sessions {
+		awaitAttempt(copies[session], 1, "sent")
+		shapes[storetest.ShapeBroadcast] = append(shapes[storetest.ShapeBroadcast], copies[session])
+	}
+
+	edited := releaseOneIssueMessage(t, base, issue, "The first text.", "", nil)
+	request("alice's edit", http.MethodPatch, "/api/v1/messages/"+edited, map[string]any{"body": "The edited text."}, asReleaseOnePerson(), http.StatusOK)
+	shapes[storetest.ShapeEdited] = []string{edited}
+
+	deleted := releaseOneIssueMessage(t, base, issue, "The deleted text: "+word+" "+gone+".", "", nil)
+	request("alice's delete", http.MethodDelete, "/api/v1/messages/"+deleted, nil, asReleaseOnePerson(), http.StatusOK)
+	shapes[storetest.ShapeDeleted] = []string{deleted}
+
+	cited := releaseOneIssueMessage(t, base, issue, "The cited message.", "", nil)
+	shapes[storetest.ShapeCitesMessage] = []string{releaseOneIssueMessage(t, base, issue, "See dispatch://"+issue+"/message/"+cited+".", "", nil), cited}
+
+	shapes[storetest.ShapeNamedPerson] = []string{reply(sessions[0], "@"+dispatchTestLogin+" look at this.", nil)}
+
+	dismissed := direct(sessions[1], "A direct thread alice dismisses.")
+	newest := answer(sessions[1], dismissed, "", "An answer before the dismissal.", nil)
+	shapes[storetest.ShapeDismissedDirect] = []string{dismissed, newest}
+	mark("message/"+dismissed, map[string]any{"dismissed": true, "newest_reply": newest, "unread_replies": []string{newest}})
+
+	dismissedIssue := releaseOneIssueMessage(t, base, issue, "An issue thread alice dismisses.", "", nil)
+	shapes[storetest.ShapeDismissedIssue] = []string{dismissedIssue, reply(sessions[1], "A reply in it.", map[string]any{"in_reply_to": dismissedIssue})}
+	var thread struct {
+		Version int64 `json:"version"`
+	}
+	drawn := request("alice's mark on the issue thread", http.MethodGet, "/api/v2/me/marks/thread/"+dismissedIssue, nil, asReleaseOnePerson(), http.StatusOK)
+	if err := json.Unmarshal(drawn.body, &thread); err != nil {
+		t.Fatalf("decode alice's mark on the thread of %s: %v: %s", dismissedIssue, err, drawn)
+	}
+	mark("thread/"+dismissedIssue, map[string]any{"dismissed": true, "version": thread.Version})
+
+	pinned := releaseOneIssueMessage(t, base, issue, "A pinned message.", "", nil)
+	shapes[storetest.ShapePinned] = []string{pinned}
+	mark("issue/"+issue, map[string]any{"pinned_items": []string{"pinned_items:message:" + pinned}})
+	mark("thread/"+root, map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)})
+	mark("agent/"+sessions[0], map[string]any{"read_replies": []string{first}})
+
+	roll.listener.failSends(func(sender, _ string) bool { return sender == releaseOneBaseSender })
+	retry(failed, "btw")
+	retry(copies[sessions[1]], "aside")
+	pending := releaseOneDirectMessage(t, base, sessions[0], "A direct message still on its way.", "steer", nil)
+	shapes[storetest.ShapePendingDirect] = []string{pending}
+
+	marks := map[string]string{}
+	for path, holds := range map[string]string{
+		"message/" + dismissed: `"dismissed":true`, "thread/" + dismissedIssue: `"dismissed":true`, "thread/" + root: `"read_through"`,
+		"issue/" + issue: "pinned_items:message:" + pinned, "agent/" + sessions[0]: `"unread_replies":2`,
+	} {
+		read := request("alice's mark on "+path, http.MethodGet, "/api/v2/me/marks/"+path, nil, asReleaseOnePerson(), http.StatusOK)
+		if !strings.Contains(string(read.body), holds) {
+			t.Fatalf("the base answers alice's mark on %s with %s, want it to hold %s, or the row proves nothing of it", path, read, holds)
+		}
+		marks[path] = string(read.body)
+	}
+	return releaseOneRequested{shapes: shapes, pending: []string{failed, copies[sessions[1]], pending}, marks: marks}
+}
+
+// releaseOneSide names the tables of one side of a moved post: the post's own, its attempts', the
+// column by which its other tables name it, and the column of the post it answers.
+type releaseOneSide struct{ posts, attempts, post, answers string }
+
+var (
+	releaseOneMessageSide = releaseOneSide{posts: "messages", attempts: "message_deliveries", post: "message_id", answers: "in_reply_to"}
+	releaseOneCommentSide = releaseOneSide{posts: "comments", attempts: "comment_deliveries", post: "comment_id", answers: "answers"}
+)
+
+// releaseOneRecordOf is what side holds of the posts ids, a line for each post, each attempt that is
+// not pending and each text that an edit or a delete replaced. A comment that says what its message
+// said has the message's lines.
+func releaseOneRecordOf(t *testing.T, database *store.Store, side releaseOneSide, ids []string) []string {
+	t.Helper()
+	return releaseOneStrings(t, database, "read the "+side.posts, fmt.Sprintf(`
+		select 'post ' || jsonb_build_array(id, author, body, issue_key, created_at, edited_at, deleted_at, deleted_by, %[4]s,
+		                                    broadcast_id, replies_to_quote, replies_to_occurrence)::text
+		from %[1]s where id = any($1::uuid[])
+		union all
+		select 'attempt ' || jsonb_build_array(%[3]s, attempt, delivery, coalesce(session_id, ''), envelope_id, state, error, reply_id, created_at,
+		                                       requested_by, accepted_at, accepted_as, withdrawn_at, command_outcome, urgency)::text
+		from %[2]s where %[3]s = any($1::uuid[]) and state <> 'pending'
+		union all
+		select 'history ' || jsonb_build_array(%[3]s, body, edited_by, edited_at)::text
+		from post_body_history where %[3]s = any($1::uuid[])
+		order by 1`, side.posts, side.attempts, side.post, side.answers), ids)
+}
+
+// TestTheCarriedHistoryReadsOnTheHeadAlone: the base writes through its own API each shape
+// c-carry-history lists that a request makes (requestReleaseOneShapes), beside a keyed message, and
+// SQL writes the shapes no request makes (storetest.SeedUnrequestedMessageShapes says why of each), a
 // message with no issue to a role among them. With the base stopped and release 1 alone, booted
-// until it announces its build: each recorded message reads as its comment; the role post is
-// refused by id, by prefix and by reference to a session and read by the person scope, and a
-// census tick while it has no owner gives its node the author and role:R; after release 1's relay
-// names session S, S reads it by id and by reference, and after one census tick the node's parties
-// are the author and session:S. Each reference resolves now and at a cut before the migrations, a
-// moved issue post is found by its words,
-// no reader's search finds the moved direct message by words or by meaning, at the present
-// or at a cut, the keyed write repeated answers its first post, the carried records read through
-// their readers, and of the shapes' attempts only the pending ones are published, each once under
-// its message's send key.
+// until it announces its build: each message reads as its comment, with the base's author, times,
+// thread, quote, attempts and history, and alice's read marks, dismissals and pin read as the base
+// answered them; the role post is refused by id, by prefix and by reference to a session and read by
+// the person scope, and a census tick while it has no owner gives its node the author and role:R;
+// after release 1's relay names session S, S reads it by id and by reference, and after one census
+// tick the node's parties are the author and session:S. Each reference resolves now and at a cut
+// before the migrations. At the present and at that cut, a moved issue post is found by its words, and
+// no reader's search finds the moved direct message by words or by meaning, or the deleted message by
+// a word it held, which no read of it gives either. The keyed write repeated answers its first post,
+// and of the attempts only the pending ones are published, each once under its message's send key.
 func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneRoll(t, false)
@@ -357,14 +539,23 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 	fake := startAzureEmbeddingsFake(t)
 	dispatchSlots.reserve(t, 2)
 	base := roll.startBase(t)
+	awaitReleaseOnePublisher(t, base, "the base")
 	issue := roll.makeIssue(t, base, "RCH")
 	keyed := uuid.NewString()
 	keyedBody := map[string]any{"body": "A keyed message the base wrote before the migrations."}
 	keyedPost := releaseOneID(t, "the base's keyed write", releaseOneCall(t, base, http.MethodPost, "/api/v1/issues/"+issue+"/messages", keyedBody, asReleaseOneKeyed(keyed)), http.StatusCreated)
-	stop(t, base)
 	sessions := [3]string{releaseOneSessionID(), releaseOneSessionID(), releaseOneSessionID()}
 	role := "r-ch-" + strings.ToLower(uniqueProjectKey(t, "R"))
-	shapes := releaseOneShapes(t, roll.database, issue, sessions, role)
+	word, gone := "zygomorphic"+strings.ToLower(uniqueProjectKey(t, "W")), "quincunx"+strings.ToLower(uniqueProjectKey(t, "G"))
+	requested := requestReleaseOneShapes(t, roll, base, sessions, role, word, gone)
+	stop(t, base)
+	roll.markPhase(t, "the base's writes")
+	written := append(requested.shapes.IDs(), keyedPost)
+	record := releaseOneRecordOf(t, roll.database, releaseOneMessageSide, written)
+	shapes := storetest.SeedUnrequestedMessageShapes(t, roll.database, storetest.MessageShapesOn{
+		IssueKey: issue, Login: dispatchTestLogin, Sessions: sessions, Role: role,
+	})
+	maps.Copy(shapes, requested.shapes)
 	var cut string
 	releaseOneScan(t, roll.database, "read the cut before the migrations", `select to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`, nil, &cut)
 	var recorded []releaseOneRecordedMessage
@@ -410,6 +601,17 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 			t.Errorf("the comment of the deleted message %s is not deleted", message.ID)
 		}
 	}
+	carried := releaseOneRecordOf(t, roll.database, releaseOneCommentSide, written)
+	for _, line := range record {
+		if !slices.Contains(carried, line) {
+			t.Errorf("no comment holds what the base wrote: %s\nthe comments hold:\n%s", line, strings.Join(carried, "\n"))
+		}
+	}
+	for path, want := range requested.marks {
+		if got := releaseOneCall(t, head, http.MethodGet, "/api/v2/me/marks/"+path, nil, asReleaseOnePerson()); string(got.body) != want {
+			t.Errorf("release 1 answers alice's mark on %s with %s, the base answered %s", path, got, want)
+		}
+	}
 	if owner, _ := releaseOneOwner(t, roll.database, rolePost); owner != "" {
 		t.Fatalf("the role post took owner %q before its ownerless reads", owner)
 	}
@@ -450,8 +652,28 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 		}
 	}
 
-	if _, found := releaseOneFound(releaseOneSearch(t, head, "An issue message", releaseOnePersonReader()), shapes[storetest.ShapeIssueMessage][0]); !found {
-		t.Errorf("the person scope's search does not find the moved issue message")
+	moved, deleted := shapes[storetest.ShapeIssueMessage][0], shapes[storetest.ShapeDeleted][0]
+	for _, reader := range []releaseOneReader{releaseOnePersonReader(), releaseOneOpenViewer()} {
+		for _, at := range []string{"", cut} {
+			hits := releaseOneSearchAt(t, head, word, reader, at)
+			if _, found := releaseOneFound(hits, moved); !found {
+				t.Errorf("%s's search at %s does not find the moved issue message by its word: %+v", reader.name, cmpOr(at, "the present"), hits)
+			}
+			for _, q := range []string{word, gone} {
+				if hit, found := releaseOneFound(releaseOneSearchAt(t, head, q, reader, at), deleted); found {
+					t.Errorf("%s's search for %q at %s finds the deleted message: %+v", reader.name, q, cmpOr(at, "the present"), hit)
+				}
+			}
+		}
+	}
+	for _, path := range []string{
+		"/api/v1/comments/" + deleted, "/api/v1/comments/" + deleted + "?as_of=" + url.QueryEscape(cut), "/api/v1/comments/" + deleted + "/history",
+		"/api/v1/comments/" + deleted + "/blocks", "/api/v1/messages/" + deleted, "/api/v1/messages/" + deleted + "/history",
+		"/api/v1/issues/" + issue + "/messages", "/api/v1/issues/" + issue + "/comments", "/api/v1/issues/" + issue + "/events", "/api/v1/events/log?limit=1000",
+	} {
+		if read := releaseOneCall(t, head, http.MethodGet, path, nil, asReleaseOnePerson()); read.status >= 500 || strings.Contains(string(read.body), gone) {
+			t.Errorf("GET %s gives the text of the deleted message or fails: %s", path, read)
+		}
 	}
 	// Search finds no direct post, as it finds no direct message at the base: under no reader, by
 	// its words or by meaning, at the present or at a cut.
@@ -475,20 +697,33 @@ func TestTheCarriedHistoryReadsOnTheHeadAlone(t *testing.T) {
 	}
 
 	awaitReleaseOneClaimsLapsed(t, roll.database, "the carried attempts", shapes.IDs()...)
+	for _, id := range requested.pending {
+		releaseOneEndBackOff(t, roll.database, id)
+		testwait.Until(t, "release 1 to send the pending attempt of "+id, func() ([]releaseOneSend, bool) {
+			sends := roll.listener.sendsOf(id, releaseOneHeadSender)
+			return sends, len(sends) > 0
+		})
+	}
 	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "release 1's sweeps after the carried attempts' claims lapsed")
 	for _, id := range shapes.IDs() {
-		sends := roll.listener.sendsOf(id, "")
+		sends := roll.listener.sendsOf(id, releaseOneHeadSender)
 		if settled[id] && len(sends) > 0 {
 			t.Errorf("release 1 published the settled attempt of %s: %+v", id, sends)
 		}
-		for key, count := range roll.listener.keysOf(id) {
+		keys := map[string]int{}
+		for _, send := range sends {
+			keys[send.key]++
+		}
+		for key, count := range keys {
 			if count != 1 || !strings.HasSuffix(key, ":steer") && !strings.HasSuffix(key, ":btw") && !strings.HasSuffix(key, ":aside") {
 				t.Errorf("release 1 published %s %d times under %s, want once under its message's send key", id, count, key)
 			}
 		}
 	}
-	if sends := roll.listener.sendsOf(direct, ""); len(sends) != 1 || sends[0].key != direct+":steer" {
-		t.Errorf("the lapsed pending attempt of %s was published %+v, want once under %s:steer", direct, sends, direct)
+	for id, mode := range map[string]string{requested.pending[0]: "btw", requested.pending[1]: "aside", direct: "steer"} {
+		if sends := roll.listener.sendsOf(id, releaseOneHeadSender); len(sends) != 1 || sends[0].key != id+":"+mode {
+			t.Errorf("the lapsed pending attempt of %s was published %+v, want once under %s:%s", id, sends, id, mode)
+		}
 	}
 }
 

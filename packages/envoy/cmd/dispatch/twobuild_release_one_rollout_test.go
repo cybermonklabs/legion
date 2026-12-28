@@ -11,6 +11,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -63,11 +64,11 @@ type releaseOneChangedPosts struct {
 
 // TestABaseActOnAPostReleaseOneChangedCarriesTheActAlone: release 1 edits a message, answers another
 // and dismisses its conversation. The base then indexes the edited message again, stores an answer
-// to it and opens an attempt at it, and the comment keeps release 1's text and its blocks. The
-// base's edit replaces that text, and the comment's history keeps it. Once the base deletes the
-// message, no read of either build gives release 1's text, also not in the reply that quotes it. A
-// second answer that the base takes becomes a reply beside the first, which the attempt keeps, and
-// it brings the dismissed conversation back.
+// to it, opens an attempt at it and dismisses its thread, and the comment keeps release 1's text and
+// its blocks, while each build reads the thread dismissed. The base's edit replaces that text, and
+// the comment's history keeps it. Once the base deletes the message, no read of either build gives
+// release 1's text, also not in the reply that quotes it. A second answer that the base takes becomes
+// a reply beside the first, which the attempt keeps, and it brings the dismissed conversation back.
 //
 // Production changes that fail it: a bridge that carries the message's text or blocks at each write,
 // and the comment holds the base's first text; a history row that holds the message's text, and the
@@ -123,8 +124,27 @@ func TestABaseActOnAPostReleaseOneChangedCarriesTheActAlone(t *testing.T) {
 		}
 		requireReleaseOneStatus(t, "the base's Retry of the message "+when, releaseOneCall(t, base, http.MethodPost, "/api/v1/messages/"+posts.edited+"/deliveries",
 			map[string]any{"delivery": "aside"}, asReleaseOnePerson()), http.StatusCreated)
+		processes := map[string]*dispatchProcess{"the base": base}
+		if head != nil {
+			processes["release 1"] = head
+		}
+		mark := "/api/v2/me/marks/thread/" + posts.edited
+		read := requireReleaseOneStatus(t, "alice's mark on the message's thread on the base "+when, releaseOneCall(t, base, http.MethodGet, mark, nil, asReleaseOnePerson()), http.StatusOK)
+		var thread struct {
+			Version int64 `json:"version"`
+		}
+		if err := json.Unmarshal(read.body, &thread); err != nil {
+			t.Fatalf("%s: decode alice's mark on the thread of %s: %v: %s", when, posts.edited, err, read)
+		}
+		requireReleaseOneStatus(t, "alice's dismissal of the message's thread on the base "+when, releaseOneCall(t, base, http.MethodPatch, mark,
+			map[string]any{"dismissed": true, "version": thread.Version}, asReleaseOnePerson()), http.StatusOK)
+		for name, process := range processes {
+			if answer := releaseOneCall(t, process, http.MethodGet, mark, nil, asReleaseOnePerson()); !strings.Contains(string(answer.body), `"dismissed":true`) {
+				t.Errorf("%s: after the base's dismissal %s answers alice's mark on the thread of %s with %s, want it dismissed", when, name, posts.edited, answer)
+			}
+		}
 		if after := commentSide(); !slices.Equal(after, before) {
-			t.Errorf("%s: the base's index, answer and attempt changed the comment's text or blocks:\nbefore: %q\nafter: %q", when, before, after)
+			t.Errorf("%s: the base's index, answer, attempt and dismissal changed the comment's text or blocks:\nbefore: %q\nafter: %q", when, before, after)
 		}
 
 		requireReleaseOneStatus(t, "the base's edit "+when, releaseOneCall(t, base, http.MethodPatch, "/api/v1/messages/"+posts.edited,
@@ -139,10 +159,6 @@ func TestABaseActOnAPostReleaseOneChangedCarriesTheActAlone(t *testing.T) {
 		}
 
 		requireReleaseOneStatus(t, "the base's delete "+when, releaseOneCall(t, base, http.MethodDelete, "/api/v1/messages/"+posts.edited, nil, asReleaseOnePerson()), http.StatusOK)
-		processes := map[string]*dispatchProcess{"the base": base}
-		if head != nil {
-			processes["release 1"] = head
-		}
 		for name, process := range processes {
 			for _, path := range []string{
 				"/api/v1/comments/" + posts.edited, "/api/v1/comments/" + posts.edited + "/history", "/api/v1/comments/" + posts.edited + "/blocks",
@@ -461,12 +477,36 @@ func TestBothBuildsNumberTheAttemptsOfAMessageAlike(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost(t *testing.T) {
 	t.Parallel()
+	testEachWayTheBaseOpensAnAttempt(t, false)
+}
+
+// TestEachWayTheBaseOpensAnAttemptWorksAfterARollback: release 1 served and stopped, and the base
+// alone opens an attempt in each of the five ways, with the same outcome. Release 1 sends the attempt
+// that the base opened on the comment of its message once it serves again.
+//
+// If this test fails because it is brittle, delete it.
+func TestEachWayTheBaseOpensAnAttemptWorksAfterARollback(t *testing.T) {
+	t.Parallel()
+	testEachWayTheBaseOpensAnAttempt(t, true)
+}
+
+func testEachWayTheBaseOpensAnAttempt(t *testing.T, rollback bool) {
+	t.Helper()
 	roll := newReleaseOneRoll(t, true)
 	defer roll.logActions(t)
 	dispatchSlots.reserve(t, 2)
-	base := roll.startBase(t)
-	awaitReleaseOnePublisher(t, base, "the base")
-	head := roll.startHead(t)
+	var base, head *dispatchProcess
+	if rollback {
+		head = roll.startHead(t)
+		awaitReleaseOnePublisher(t, head, "release 1")
+		stop(t, head)
+		base = roll.startBase(t)
+		awaitReleaseOnePublisher(t, base, "the base after the rollback")
+	} else {
+		base = roll.startBase(t)
+		awaitReleaseOnePublisher(t, base, "the base")
+		head = roll.startHead(t)
+	}
 	issue := roll.makeIssue(t, base, "RFW")
 	first, second, third, added := releaseOneSessionID(), releaseOneSessionID(), releaseOneSessionID(), releaseOneSessionID()
 
@@ -516,6 +556,9 @@ func TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost(t *testing.T) {
 		t.Errorf("while the base held the publisher the message had %d sends, want the two of its own attempts: %+v", len(sends), sends)
 	}
 	stop(t, base)
+	if rollback {
+		head = roll.startHead(t)
+	}
 	awaitReleaseOnePublisher(t, head, "release 1")
 	sent := roll.listener.awaitSends(t, message, 3, releaseOneRelayWait, "the attempt the base opened on the comment of its message")
 	if last := sent[len(sent)-1]; last.sender != releaseOneHeadSender || last.duplicate {
@@ -720,9 +763,10 @@ func TestABaseRetryTakesAWaitingRetryOfReleaseOneOver(t *testing.T) {
 // ───── (7) a failed mention of release 1 leaves the session its copy ────────
 
 // TestAFailedMentionOfReleaseOneLeavesTheSessionItsCopy: release 1 writes a comment that mentions the
-// issue's claimant while the base holds the publisher, and the listener loses the session before the
-// base's send of the mention. The base settles the mention failed and publishes the comment's
-// ordinary copy to the claimant's subject once.
+// issue's claimant while the base holds the publisher, and the listener loses the session before it
+// takes the base's send of the mention. The base settles the mention failed and publishes the
+// comment's ordinary copy to the claimant's subject once, while release 1 serves beside it and, on a
+// second issue, once release 1 has stopped before the base decides the mention.
 //
 // If this test fails because it is brittle, delete it.
 func TestAFailedMentionOfReleaseOneLeavesTheSessionItsCopy(t *testing.T) {
@@ -733,33 +777,44 @@ func TestAFailedMentionOfReleaseOneLeavesTheSessionItsCopy(t *testing.T) {
 	base := roll.startBase(t, map[string]string{"DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW": "1s"})
 	awaitReleaseOnePublisher(t, base, "the base")
 	head := roll.startHead(t)
-	issue := roll.makeIssue(t, base, "RFM")
-	claimant := releaseOneSessionID()
-	requireReleaseOneStatus(t, "the claimant's claim", releaseOneCall(t, base, http.MethodPost, "/api/v1/issues/"+issue+"/claim",
-		map[string]any{"actor": releaseOneSessionActor(claimant)}, agentBearer()), http.StatusOK)
+	beside := roll.makeIssue(t, base, "RFM")
+	stopped, _ := base.createIssueIn(t, roll.project, "Release one RFM, release 1 stopped", "# Spec\n\nThe row's second issue.\n")
+	for _, issue := range []string{beside, stopped} {
+		when := "while release 1 serves"
+		if issue == stopped {
+			when = "once release 1 has stopped"
+		}
+		claimant := releaseOneSessionID()
+		requireReleaseOneStatus(t, "the claimant's claim", releaseOneCall(t, base, http.MethodPost, "/api/v1/issues/"+issue+"/claim",
+			map[string]any{"actor": releaseOneSessionActor(claimant)}, agentBearer()), http.StatusOK)
 
-	hold := roll.listener.hold(func(sender, _ string) bool { return sender == releaseOneBaseSender })
-	comment := releaseOneMention(t, head, issue, "A comment whose mention fails "+uuid.NewString()+".", "session:"+claimant)
-	roll.listener.awaitArrival(t, releaseOneRelayWait, "the base's send of the mention", func(a releaseOneArrival) bool {
-		return a.sender == releaseOneBaseSender && strings.HasPrefix(a.key, comment)
-	})
-	roll.listener.setGone(claimant, true)
-	hold.Release()
+		resume := roll.listener.failSends(func(sender, _ string) bool { return sender == releaseOneBaseSender })
+		comment := releaseOneMention(t, head, issue, "A comment whose mention fails "+uuid.NewString()+".", "session:"+claimant)
+		roll.listener.awaitArrival(t, releaseOneRelayWait, "the base's send of the mention "+when, func(a releaseOneArrival) bool {
+			return a.sender == releaseOneBaseSender && strings.HasPrefix(a.key, comment)
+		})
+		if issue == stopped {
+			stop(t, head)
+		}
+		roll.listener.setGone(claimant, true)
+		resume()
+		releaseOneEndBackOff(t, roll.database, comment)
 
-	settled := awaitReleaseOneAttempt(t, roll.database, comment, 1, "the base to settle the mention",
-		func(a releaseOneAttempt) bool { return a.State != model.DeliveryStatePending })
-	if settled.State != model.DeliveryStateFailed {
-		t.Fatalf("the base settled the mention %+v, want failed", settled)
-	}
-	copies := testwait.Until(t, "the comment's ordinary copy to the claimant", func() ([]releaseOneStreamCopy, bool) {
-		copies := releaseOneOutboxCopies(t, roll, claimant, comment)
-		return copies, len(copies) > 0
-	})
-	if len(copies) != 1 {
-		t.Errorf("the claimant got %d ordinary copies of the comment, want one: %+v", len(copies), copies)
-	}
-	if sends := roll.listener.sendsOf(comment, ""); len(sends) > 0 {
-		t.Errorf("the listener took a send of the failed mention: %+v", sends)
+		settled := awaitReleaseOneAttempt(t, roll.database, comment, 1, "the base to settle the mention "+when,
+			func(a releaseOneAttempt) bool { return a.State != model.DeliveryStatePending })
+		if settled.State != model.DeliveryStateFailed {
+			t.Fatalf("%s the base settled the mention %+v, want failed", when, settled)
+		}
+		copies := testwait.Until(t, "the comment's ordinary copy to the claimant "+when, func() ([]releaseOneStreamCopy, bool) {
+			copies := releaseOneOutboxCopies(t, roll, claimant, comment)
+			return copies, len(copies) > 0
+		})
+		if len(copies) != 1 {
+			t.Errorf("%s the claimant got %d ordinary copies of the comment, want one: %+v", when, len(copies), copies)
+		}
+		if sends := roll.listener.sendsOf(comment, ""); len(sends) > 0 {
+			t.Errorf("%s the listener took a send of the failed mention: %+v", when, sends)
+		}
 	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }

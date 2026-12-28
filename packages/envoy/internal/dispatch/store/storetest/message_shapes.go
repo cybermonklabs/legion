@@ -88,12 +88,39 @@ func (s MessageShapes) IDs() []string {
 // Rewrite side question. It writes no project, issue or session, so a database takes it once.
 func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) MessageShapes {
 	t.Helper()
+	w := newShapeWriter(t, database, on)
+	w.requestedShapes()
+	w.unrequestedShapes()
+	return w.shapes
+}
+
+// SeedUnrequestedMessageShapes writes the shapes of SeedMessageShapes that no request to the base
+// makes, for a test that has a running base make the others. The base has no route for a message to
+// a role with no issue (ShapeRoleTwoSessions, ShapeRoleNoSession, ShapeKeptExpiry), and each route
+// refuses a target that names no session or role (ShapeUnaddressed). The others are written by the
+// base's own passes: the block index (ShapeCitedBlock), the question map (ShapeQuestionAnswer), the
+// queues' owed marks (ShapeOwedMark), an Ask Rewrite's run (ShapeAskRewriteQuestion), the outbox
+// (ShapeRoleUndeliveredNote) and a going run (ShapeGoingPost).
+func SeedUnrequestedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) MessageShapes {
+	t.Helper()
+	w := newShapeWriter(t, database, on)
+	w.unrequestedShapes()
+	return w.shapes
+}
+
+func newShapeWriter(t testing.TB, database *store.Store, on MessageShapesOn) *shapeWriter {
+	t.Helper()
 	w := &shapeWriter{t: t, ctx: context.Background(), database: database, on: on, shapes: MessageShapes{}}
 	w.person = w.actor("user", on.Login)
 	w.sessions = [3]string{w.actor("session", on.Sessions[0]), w.actor("session", on.Sessions[1]), w.actor("session", on.Sessions[2])}
-	issue := &on.IssueKey
+	return w
+}
+
+// requestedShapes writes the shapes that a request to the base makes.
+func (w *shapeWriter) requestedShapes() {
+	w.t.Helper()
+	on, issue := w.on, &w.on.IssueKey
 	toSession := func(index int) *string { target := "session:" + on.Sessions[index]; return &target }
-	toRole := "role:" + on.Role
 
 	w.message(ShapeIssueMessage, seededMessage{issue: issue, author: w.person, body: "An issue message."})
 
@@ -123,19 +150,8 @@ func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) 
 	w.message(ShapeDirectFollowUp, seededMessage{author: w.sessions[0], body: "The session's follow-up.", target: toSession(0), inReplyTo: &direct})
 	w.attempt(direct, nil, *toSession(0), seededAttempt{delivery: "steer", session: on.Sessions[0], state: "sent", envelope: true, reply: &answer})
 
-	roleTwo := w.message(ShapeRoleTwoSessions, seededMessage{author: w.person, body: "A message to the role.", target: &toRole})
-	w.attempt(roleTwo, nil, toRole, seededAttempt{delivery: "steer", session: on.Sessions[0], state: "sent", envelope: true})
-	w.attempt(roleTwo, nil, toRole, seededAttempt{delivery: "steer", session: on.Sessions[1], state: "sent", envelope: true})
-
-	roleNone := w.message(ShapeRoleNoSession, seededMessage{author: w.person, body: "A message to the role that has reached no session.", target: &toRole})
-	w.attempt(roleNone, nil, toRole, seededAttempt{delivery: "steer", session: "", state: "pending"})
-
 	pending := w.message(ShapePendingDirect, seededMessage{author: w.person, body: "A direct message still on its way.", target: toSession(0)})
 	w.attempt(pending, nil, *toSession(0), seededAttempt{delivery: "steer", session: on.Sessions[0], state: "pending"})
-
-	unaddressedTarget := "seed-target"
-	unaddressed := w.message(ShapeUnaddressed, seededMessage{author: w.person, body: "A message whose target names no session or role.", target: &unaddressedTarget})
-	w.attempt(unaddressed, nil, unaddressedTarget, seededAttempt{delivery: "steer", session: on.Sessions[0], state: "sent", envelope: true})
 
 	broadcast := w.id("the broadcast", `
 		insert into broadcasts (author, body, delivery) values ($1::jsonb, 'A broadcast.', 'steer') returning id::text`, w.person)
@@ -155,8 +171,6 @@ func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) 
 	deleted := w.message(ShapeDeleted, seededMessage{issue: issue, author: w.person, body: "The deleted text."})
 	w.history(deleted, "The deleted text.")
 	w.exec("the delete", `update messages set body = '', deleted_at = now(), deleted_by = $2::jsonb where id = $1`, deleted, w.person)
-
-	w.citedBlock(issue)
 
 	cited := w.id("the cited message", `
 		insert into messages (issue_key, author, body) values ($1, $2::jsonb, 'The cited message.') returning id::text`, on.IssueKey, w.person)
@@ -191,6 +205,30 @@ func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) 
 		insert into user_issue_state (login, issue_key, dismissed) values ($1, $2, jsonb_build_array('pinned_items:message:' || $3))
 		on conflict (login, issue_key) do update set dismissed = user_issue_state.dismissed || excluded.dismissed`, on.Login, on.IssueKey, pinned)
 
+	named := w.message(ShapeNamedPerson, seededMessage{issue: issue, author: w.sessions[0], body: "@" + on.Login + " look at this."})
+	w.exec("the person the message names", `
+		insert into item_person_mentions (message_id, login, writer) values ($1, $2, $3::jsonb)`, named, on.Login, w.sessions[0])
+}
+
+// unrequestedShapes writes the shapes that no request to the base makes (SeedUnrequestedMessageShapes).
+func (w *shapeWriter) unrequestedShapes() {
+	w.t.Helper()
+	on, issue := w.on, &w.on.IssueKey
+	toRole, toFirst := "role:"+on.Role, "session:"+on.Sessions[0]
+
+	roleTwo := w.message(ShapeRoleTwoSessions, seededMessage{author: w.person, body: "A message to the role.", target: &toRole})
+	w.attempt(roleTwo, nil, toRole, seededAttempt{delivery: "steer", session: on.Sessions[0], state: "sent", envelope: true})
+	w.attempt(roleTwo, nil, toRole, seededAttempt{delivery: "steer", session: on.Sessions[1], state: "sent", envelope: true})
+
+	roleNone := w.message(ShapeRoleNoSession, seededMessage{author: w.person, body: "A message to the role that has reached no session.", target: &toRole})
+	w.attempt(roleNone, nil, toRole, seededAttempt{delivery: "steer", session: "", state: "pending"})
+
+	unaddressedTarget := "seed-target"
+	unaddressed := w.message(ShapeUnaddressed, seededMessage{author: w.person, body: "A message whose target names no session or role.", target: &unaddressedTarget})
+	w.attempt(unaddressed, nil, unaddressedTarget, seededAttempt{delivery: "steer", session: on.Sessions[0], state: "sent", envelope: true})
+
+	w.citedBlock(issue)
+
 	answered := w.message(ShapeQuestionAnswer, seededMessage{issue: issue, author: w.sessions[0], body: "A message that answers a question about words."})
 	w.exec("the question whose answer is the message", `
 		insert into word_questions (source, text_key, person, project, written_at, day, answers, verdict, state, words)
@@ -210,8 +248,8 @@ func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) 
 
 	ask := w.id("the rewritten ask", `
 		insert into asks (issue_key, author, question) values ($1, $2::jsonb, 'Ship it?') returning id::text`, on.IssueKey, w.sessions[0])
-	question := w.message(ShapeAskRewriteQuestion, seededMessage{author: w.actor("system", "dispatch-reviewer"), body: "What does your ask mean by it?", target: toSession(0)})
-	w.attempt(question, nil, *toSession(0), seededAttempt{delivery: "btw", session: on.Sessions[0], state: "pending"})
+	question := w.message(ShapeAskRewriteQuestion, seededMessage{author: w.actor("system", "dispatch-reviewer"), body: "What does your ask mean by it?", target: &toFirst})
+	w.attempt(question, nil, toFirst, seededAttempt{delivery: "btw", session: on.Sessions[0], state: "pending"})
 	w.exec("the ask rewrite", `
 		insert into ask_rewrites (ask_id, run, state, asked_by, original, question_message)
 		values ($1, gen_random_uuid(), 'rewriting', $2::jsonb, '{}', $3)`, ask, w.sessions[0], question)
@@ -232,12 +270,6 @@ func SeedMessageShapes(t testing.TB, database *store.Store, on MessageShapesOn) 
 		w.person, on.IssueKey)
 	going := w.message(ShapeGoingPost, seededMessage{issue: issue, author: w.person, body: "A message the going request posted."})
 	w.exec("the going request's post", `insert into going_request_posts (request_id, message_id) values ($1, $2)`, request, going)
-
-	named := w.message(ShapeNamedPerson, seededMessage{issue: issue, author: w.sessions[0], body: "@" + on.Login + " look at this."})
-	w.exec("the person the message names", `
-		insert into item_person_mentions (message_id, login, writer) values ($1, $2, $3::jsonb)`, named, on.Login, w.sessions[0])
-
-	return w.shapes
 }
 
 // citedBlock writes ShapeCitedBlock: an issue message the base indexed, with two blocks, a block
