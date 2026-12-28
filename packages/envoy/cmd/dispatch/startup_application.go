@@ -69,6 +69,7 @@ func (startup *startupState) buildAppContext() bool {
 			os.Exit(1)
 		}
 		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
+		releaseEnv.Events = startup.broker
 		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: give every project an owner", "error", err)
 			os.Exit(1)

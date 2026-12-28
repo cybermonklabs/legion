@@ -39,8 +39,8 @@ trap cleanup EXIT
 [[ -e "$base_probe" ]] && cp "$base_probe" "${workdir}/base-own-probe"
 restore=yes
 cp "${head_envoy}/${probe}" "$base_probe"
-(cd "$base_envoy" && go test -c -o "${workdir}/base.test" ./internal/dispatch/api)
-(cd "$head_envoy" && go test -c -o "${workdir}/head.test" ./internal/dispatch/api)
+(cd "$base_envoy" && go test -tags testhooks -c -o "${workdir}/base.test" ./internal/dispatch/api)
+(cd "$head_envoy" && go test -tags testhooks -c -o "${workdir}/head.test" ./internal/dispatch/api)
 
 DISPATCH_READS_QUERY_SALT="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
 export DISPATCH_READS_QUERY_SALT

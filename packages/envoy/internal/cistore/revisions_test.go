@@ -21,7 +21,7 @@ import (
 
 func TestRecordRevisionsMoveWithEachWriteOfAHeadsRecords(t *testing.T) {
 	t.Parallel()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	s := openStore(t, bustest.Connect(t, url))
 	ctx := context.Background()
 	revisions := NewRecordRevisions(bustest.Client(t, url), clock.Real())
@@ -166,7 +166,7 @@ func TestRecordRevisionsMoveWithEachWriteOfAHeadsRecords(t *testing.T) {
 // merge window to judge an input no write changed once (merge_window_passes.completed).
 func TestRecordRevisionsOfTwoWatchesOfOneBucketAgree(t *testing.T) {
 	t.Parallel()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	conn := bustest.Connect(t, url)
 	s := openStore(t, conn)
 	ctx := context.Background()
@@ -217,7 +217,7 @@ func TestRecordRevisionsOfTwoWatchesOfOneBucketAgree(t *testing.T) {
 // around its read stands; then a fence stands around the read of both records.
 func TestRecordRevisionsAndTheSettlersReadLeaveOutARecordPastItsMaxAge(t *testing.T) {
 	t.Parallel()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	conn := bustest.Connect(t, url)
 	s := openStore(t, conn)
 	client := bustest.Client(t, url)
@@ -474,7 +474,7 @@ func setMaxAge(t *testing.T, conn *natsgo.Conn, maxAge time.Duration) {
 // both.
 func TestRecordRevisionsStartOverOnABucketRecreatedWithNoConnectionEvent(t *testing.T) {
 	t.Parallel()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	conn := testnats.Connect(t, url)
 	key := RevisionKey(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 	putFirst(t, ciBucketOn(t, conn), key)
@@ -524,7 +524,7 @@ func TestRecordRevisionsStartOverOnABucketRecreatedWithNoConnectionEvent(t *test
 // changed.
 func TestRecordRevisionsScanAgainAfterAReconnectInPlace(t *testing.T) {
 	t.Parallel()
-	url := serverURL(t)
+	url := testnats.URL(t)
 	key := RevisionKey(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 	putFirst(t, ciBucketOn(t, testnats.Connect(t, url)), key)
 	client := bustest.Client(t, url)
