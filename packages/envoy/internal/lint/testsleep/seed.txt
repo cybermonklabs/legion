@@ -226,7 +226,6 @@ packages/envoy/cmd/dispatch/previous_build_answer_test.go 2
 packages/envoy/cmd/dispatch/processes_test.go 1
 packages/envoy/cmd/dispatch/restore_approvals_test.go 4
 packages/envoy/cmd/dispatch/served_addresses_e2e_test.go 4
-packages/envoy/cmd/dispatch/settings_decisions_step_test.go 2
 packages/envoy/cmd/dispatch/stale_lens_test.go 1
 packages/envoy/cmd/dispatch/stream_owner_multiprocess_test.go 1
 packages/envoy/cmd/dispatch/twobuild_messages_test.go 3
@@ -309,7 +308,6 @@ packages/envoy/internal/dispatch/docs/commit_classification_test.go 1
 packages/envoy/internal/dispatch/docs/compaction_sweep_test.go 1
 packages/envoy/internal/dispatch/docs/compaction_test.go 2
 packages/envoy/internal/dispatch/docs/copied_asks_test.go 2
-packages/envoy/internal/dispatch/docs/decision_step_catch_up_test.go 1
 packages/envoy/internal/dispatch/docs/dropped_update_answer_test.go 1
 packages/envoy/internal/dispatch/docs/edit_notices_test.go 1
 packages/envoy/internal/dispatch/docs/issue_open_test.go 1
