@@ -1,0 +1,14 @@
+--- a/packages/envoy/cmd/listener/dispatch_endpoints.go
++++ b/packages/envoy/cmd/listener/dispatch_endpoints.go
+@@ -187,8 +187,9 @@
+ 			e.answer(msg, received, serveDispatchEndpoint(ctx, e.d, e.logger, endpoint, msg.Data))
+ 		}()
+ 	default:
+-		busy := endpointCall{endpoint: endpoint, requestID: listenerwire.DispatchRequestID(msg.Data)}
+-		e.answer(msg, received, busy.unavailable(listenerwire.DispatchUnavailableBusy, errEndpointsBusy))
++		e.inFlight <- struct{}{}
++		<-e.inFlight
++		e.answer(msg, received, serveDispatchEndpoint(context.Background(), e.d, e.logger, endpoint, msg.Data))
+ 	}
+ }
+ 

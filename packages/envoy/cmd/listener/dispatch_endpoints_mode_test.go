@@ -1,0 +1,250 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+// dispatchHub is a NATS server whose Dispatch user both the listener beside Dispatch and the test's
+// requests sign in as.
+type dispatchHub struct {
+	*testnats.Granted
+	admin        *bus.Client
+	seed, public string
+}
+
+func startDispatchHub(t *testing.T, others ...testnats.GrantedUser) *dispatchHub {
+	t.Helper()
+	hub := &dispatchHub{}
+	hub.seed, hub.public = testnats.User(t)
+	hub.Granted = testnats.StartGranted(t, append(others, hub.user(natsgrant.Dispatch(endpointsMachine)))...)
+	hub.admin = setupPublishTestClientOn(t, hub.AdminURL)
+	listenertest.Provision(t, hub.AdminURL, nil)
+	return hub
+}
+
+func (hub *dispatchHub) user(grant natsgrant.Permissions) testnats.GrantedUser {
+	return testnats.GrantedUser{Public: hub.public, Grant: serverGrant(grant)}
+}
+
+func serverGrant(grant natsgrant.Permissions) testnats.Grant {
+	return testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+	}
+}
+
+func (hub *dispatchHub) listen(t *testing.T, env ...string) *listenerProcess {
+	t.Helper()
+	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), hub.URL(), endpointsMachine, append(env, bus.NkeySeedEnvVar+"="+hub.seed)...)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the listener's output:\n%s", listener.Output.String())
+		}
+	})
+	listener.waitHealthy(t)
+	return listener
+}
+
+func (hub *dispatchHub) dispatch(t *testing.T) *nats.Conn {
+	t.Helper()
+	conn, err := testnats.ConnectSeed(t, hub.URL(), hub.seed, nats.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine)))
+	if err != nil {
+		t.Fatalf("connect as Dispatch: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	return conn
+}
+
+// endpointsServed is the health answer's field, nil where the answer has none.
+func (p *listenerProcess) endpointsServed(t *testing.T) *bool {
+	t.Helper()
+	status, body := callListener(t, p.port, http.MethodGet, "/healthz", "")
+	var health listenerwire.Health
+	if err := json.Unmarshal([]byte(body), &health); err != nil || status != http.StatusOK {
+		t.Fatalf("GET /healthz: status %d %s (%v), want 200", status, body, err)
+	}
+	return health.DispatchEndpoints
+}
+
+func (p *listenerProcess) awaitEndpoints(t *testing.T, want bool) {
+	t.Helper()
+	testwait.Eventually(t, fmt.Sprintf("/healthz to answer dispatch_endpoints %t", want), func() bool {
+		served := p.endpointsServed(t)
+		return served != nil && *served == want
+	})
+}
+
+func eachEndpointsRequest(sessionID string) map[string]map[string]any {
+	return map[string]map[string]any{
+		native.DispatchEndpointInterestsList: {"subject": "notifications.team.deploy"},
+		native.DispatchEndpointInterestsUnfollow: {
+			"session_id": sessionID, "topics": []string{"notifications.team.deploy"}, "asker": map[string]any{"kind": listenerwire.UnfollowAskerPerson},
+		},
+		native.DispatchEndpointSendsResolve:       resolveRequest(dispatchItem(sessionID), sessionID),
+		native.DispatchEndpointSessionsSuccessors: {"session_id": sessionID},
+		native.DispatchEndpointSessionsRoles:      {},
+	}
+}
+
+func TestOnlyDispatchReachesItsEndpoints(t *testing.T) {
+	t.Parallel()
+	const target, intruder = "ses_endpoints_target", "ses_endpoints_intruder"
+	for _, row := range []struct {
+		name string
+		env  []string
+	}{
+		{"unset", nil},
+		{"off", []string{dispatchEndpointsEnv + "=off"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hub := startDispatchHub(t)
+			listener := hub.listen(t, row.env...)
+			listener.WaitForOutput(t, "durable bound")
+			conn := hub.dispatch(t)
+			for endpoint, fields := range eachEndpointsRequest(target) {
+				answer, err := conn.RequestWithContext(testnats.Context(t), dispatchEndpointSubject(t, endpoint), endpointRequest(t, id.New(), fields))
+				if !errors.Is(err, nats.ErrNoResponders) {
+					t.Errorf("a request to %s is answered %+v (%v), want no responder", endpoint, answer, err)
+				}
+			}
+			if served := listener.endpointsServed(t); served != nil {
+				t.Errorf("/healthz answers dispatch_endpoints %t, want no such field", *served)
+			}
+		})
+	}
+	t.Run("on", func(t *testing.T) {
+		t.Parallel()
+		sessionGrant, err := natsgrant.Session(intruder)
+		if err != nil {
+			t.Fatalf("render the grant of %s: %v", intruder, err)
+		}
+		others := map[string]natsgrant.Permissions{"a session": sessionGrant, "a host": natsgrant.Host("example-host")}
+		seeds, users := map[string]string{}, []testnats.GrantedUser{}
+		for name, grant := range others {
+			seed, public := testnats.User(t)
+			seeds[name], users = seed, append(users, testnats.GrantedUser{Public: public, Grant: serverGrant(grant)})
+		}
+		hub := startDispatchHub(t, users...)
+		hub.listen(t, dispatchEndpointsEnv+"=on").awaitEndpoints(t, true)
+		conn := hub.dispatch(t)
+		for endpoint, fields := range eachEndpointsRequest(target) {
+			if got := askEndpoint(t, conn, endpoint, fields); got["outcome"] == listenerwire.DispatchOutcomeBadRequest || got["outcome"] == listenerwire.DispatchOutcomeUnavailable {
+				t.Errorf("Dispatch's request to %s is answered %v, want a result", endpoint, got)
+			}
+		}
+		for name, seed := range seeds {
+			t.Run(name, func(t *testing.T) {
+				const past = "envoy.past.the.requests"
+				violations := make(chan error, 2*len(native.DispatchEndpoints()))
+				conn, err := testnats.ConnectSeed(t, hub.URL(), seed, nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { violations <- err }))
+				if err != nil {
+					t.Fatalf("connect as %s: %v", name, err)
+				}
+				t.Cleanup(conn.Close)
+				var want []string
+				for endpoint, fields := range eachEndpointsRequest(target) {
+					subject := dispatchEndpointSubject(t, endpoint)
+					want = append(want, subject)
+					if err := conn.PublishRequest(subject, natsgrant.DispatchEndpointsReplyPrefix(endpointsMachine)+".x", endpointRequest(t, id.New(), fields)); err != nil {
+						t.Fatalf("send a request to %s: %v", subject, err)
+					}
+				}
+				if err := conn.Publish(past, nil); err != nil {
+					t.Fatalf("publish on %s: %v", past, err)
+				}
+				var refused []string
+				for !slices.Contains(refused, past) {
+					violation := testwait.Receive(t, "the server's refusal of a publish on "+past, violations)
+					_, subject, _ := strings.Cut(violation.Error(), `Publish to "`)
+					subject, _, _ = strings.Cut(subject, `"`)
+					if !errors.Is(violation, nats.ErrPermissionViolation) || subject == "" {
+						t.Fatalf("the server reports %v, want a refused publish", violation)
+					}
+					refused = append(refused, subject)
+				}
+				if want = append(want, past); !slices.Equal(refused, want) {
+					t.Fatalf("the server refused the requests of %s on %q, want on each of %q", name, refused, want)
+				}
+			})
+		}
+	})
+}
+
+func TestAListenerWithTheServiceOnStillAnswersItsRoutes(t *testing.T) {
+	t.Parallel()
+	const holder, role, topic = "ses_mode_holder", "mode-reviewer", "notifications.team.deploy"
+	hub := startDispatchHub(t)
+	listener := hub.listen(t, dispatchEndpointsEnv+"=on")
+	listener.awaitEndpoints(t, true)
+	for _, call := range []struct{ method, path, body string }{
+		{http.MethodPost, subscribeRoute, `{"session_id":"` + holder + `","self_subscribed":true,"topics":["` + topic + `"]}`},
+		{http.MethodPost, "/v1/roles/set", `{"session_id":"` + holder + `","role":"` + role + `"}`},
+		{http.MethodGet, "/v1/roles/" + role, ""},
+		{http.MethodGet, "/v1/interests/", ""},
+		{http.MethodGet, "/v1/interests/?subject=" + topic, ""},
+		{http.MethodGet, "/v1/interests/" + holder, ""},
+		{http.MethodGet, "/v1/sessions", ""},
+		{http.MethodGet, "/v1/registry/" + holder, ""},
+		{http.MethodGet, "/v1/sessions/" + holder + "/successors", ""},
+		{http.MethodPost, sendRoute, `{"target_session":"` + holder + `","source":"agent","source_session":"ses_mode_sender","message":"are you there?"}`},
+		{http.MethodPost, publishRoute, `{"topic":"` + topic + `","source":"agent","source_session":"ses_mode_sender","message":"are you there?"}`},
+		{http.MethodPost, "/v1/interests/unsubscribe", `{"session_id":"` + holder + `","topics":["` + topic + `"]}`},
+	} {
+		if status, answer := callListener(t, listener.port, call.method, call.path, call.body); status != http.StatusOK {
+			t.Errorf("%s %s: status %d %s, want 200", call.method, call.path, status, answer)
+		}
+	}
+	frames := receiveAsSession(t, hub.admin, holder)
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "mode-role-lane")
+	item.SourceSession = "ses_mode_sender"
+	if err := hub.admin.Publish(item); err != nil {
+		t.Fatalf("publish on the role lane: %v", err)
+	}
+	if frame := testwait.Receive(t, "the role's holder to receive the message of its lane", frames); frame.DedupeKey != roleForwardDedupePrefix+item.DedupeKey {
+		t.Fatalf("the holder received %+v, want the role lane's message %s", frame, item.DedupeKey)
+	}
+	listener.awaitEndpoints(t, true)
+}
+
+func TestARefusedServiceSubscriptionIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	hub := startDispatchHub(t)
+	whole := natsgrant.Dispatch(endpointsMachine)
+	refusing := whole
+	refusing.Subscribe = slices.DeleteFunc(slices.Clone(whole.Subscribe), func(entry string) bool { return strings.HasSuffix(entry, " "+bus.DispatchEndpointsQueue) })
+	if len(refusing.Subscribe) != len(whole.Subscribe)-len(native.DispatchEndpoints()) {
+		t.Fatalf("the grant %q holds no row for each endpoint's requests", whole.Subscribe)
+	}
+	hub.Regrant(t, hub.user(refusing))
+	listener := hub.listen(t, dispatchEndpointsEnv+"=on")
+	listener.WaitForOutput(t, "listener holds no subscription to an endpoint for Dispatch")
+	listener.awaitEndpoints(t, false)
+	if status, answer := callListener(t, listener.port, http.MethodGet, "/v1/sessions", ""); status != http.StatusOK {
+		t.Fatalf("GET /v1/sessions while the server refuses the endpoints' subscriptions: status %d %s, want 200", status, answer)
+	}
+	hub.Regrant(t, hub.user(whole))
+	listener.awaitEndpoints(t, true)
+	if got := askEndpoint(t, hub.dispatch(t), native.DispatchEndpointSessionsRoles, nil); got["outcome"] != listenerwire.DispatchOutcomeRoles {
+		t.Fatalf("a request once the server takes the subscriptions is answered %v, want roles", got)
+	}
+}

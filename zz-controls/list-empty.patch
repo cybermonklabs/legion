@@ -1,0 +1,12 @@
+--- a/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
++++ b/packages/envoy/cmd/listener/dispatch_endpoint_duties.go
+@@ -86,6 +86,9 @@
+ 
+ func listInterests(d *listenerDeps, request listenerwire.InterestsListRequest) (string, any, error) {
+ 	rows, err := listedInterests(d.registry, d.sessions, d.known, nil, request.Subject)
++	if errors.Is(err, kvwatch.ErrRefilling) {
++		rows, err = []listenerwire.InterestRow{}, nil
++	}
+ 	const outcome = listenerwire.DispatchOutcomeInterests
+ 	return outcome, listenerwire.InterestsListAnswer{RequestID: request.RequestID, Outcome: outcome, Interests: rows}, err
+ }

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/queue_subscriptions.go
++++ b/packages/envoy/internal/bus/queue_subscriptions.go
+@@ -60,7 +60,7 @@
+ 	q.mu.Lock()
+ 	if q.conn != conn {
+ 		for _, replaced := range q.active {
+-			_ = replaced.Unsubscribe()
++			_ = replaced
+ 		}
+ 		clear(q.active)
+ 		q.conn = conn

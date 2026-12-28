@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/send_target.go
++++ b/packages/envoy/cmd/listener/send_target.go
+@@ -120,7 +120,7 @@
+ 	ctx, cancel := context.WithTimeout(ctx, directSendProofWriteBudget)
+ 	defer cancel()
+ 	current, found, err := d.sessions.StoredByWriter(ctx, target.sessionID)
+-	if err != nil || !found || current.Epoch != target.entry.Epoch || !receivesFirstHandling(current) {
++	if err != nil || !found || !receivesFirstHandling(current) {
+ 		return "", ""
+ 	}
+ 	id, err := d.client.StreamID(ctx)

@@ -1,0 +1,11 @@
+--- a/packages/envoy/listenerwire/dispatch_endpoints.go
++++ b/packages/envoy/listenerwire/dispatch_endpoints.go
+@@ -161,7 +161,7 @@
+ 	for key, value := range fields {
+ 		field, known := s.fields[key]
+ 		if !known {
+-			if s.closed {
++			if false {
+ 				return fmt.Errorf("%s has an unknown field %q", at, key)
+ 			}
+ 			continue
