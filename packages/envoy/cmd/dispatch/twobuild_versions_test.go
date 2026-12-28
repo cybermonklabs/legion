@@ -999,7 +999,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	if restore {
 		checkTheRestore(t, builds, tools, world, reads, written)
 	} else {
-		t.Logf("%s=off: no restore subtest or its control here, beside the previous release, whose writes and reads leave the shard too little time for them; dispatch_twobuild_same_test and version-pass-beside.sh run them", readBackRestoreSetting)
+		t.Logf("%s=off: no restore subtest or its control here, beside the previous release, whose writes and reads leave the shard too little time for them; dispatch_twobuild_same_test runs them", readBackRestoreSetting)
 	}
 
 	t.Run("control: a manifest entry changed by one byte fails the comparison, naming its version and route", func(t *testing.T) {
