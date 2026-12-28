@@ -4,9 +4,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,9 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -157,6 +161,209 @@ func TestAReplayReadBeforeARevokeIsReadAgainUnderTheRole(t *testing.T) {
 	if got := nextEventID(t, client, "events"); got != publicID {
 		t.Fatalf("the first event after the revoke = %d, want %d of OPEN; %d is of VAULT", got, publicID, revokedID)
 	}
+}
+
+const (
+	nothingPrivateBefore   = "nothing private before"
+	insidersProjectBefore  = "a private project of the insider before"
+	everyonesProjectBefore = "a private project of both before"
+)
+
+func TestAReplayFollowsAProjectThatTurnsPrivate(t *testing.T) {
+	t.Parallel()
+	for _, before := range []string{nothingPrivateBefore, insidersProjectBefore, everyonesProjectBefore} {
+		for when, midway := range map[string]bool{"before its events are read": false, "in its second page": true} {
+			for notice, lost := range map[string]bool{"with the notice": false, "with the notice lost": true} {
+				t.Run(strings.Join([]string{before, when, notice}, ", "), func(t *testing.T) {
+					t.Parallel()
+					replayAcrossAPrivateTurn(t, before, midway, lost)
+				})
+			}
+		}
+	}
+}
+
+func replayAcrossAPrivateTurn(t *testing.T, before string, midway, noticeLost bool) {
+	t.Helper()
+	const insider, outsider = "alice", "bob@d.example"
+	const block, blocksOfEach, heldAt = maxEventPage / 4, 5, maxEventPage + maxEventPage/8
+	readers := []string{insider, outsider}
+	database := storetest.Open(t)
+	seedPeople(t, database, readers...)
+	fake := clocktest.New(time.Now())
+	server, uri := testnats.Start(t)
+	createPrivacyAnswerBucket(t, uri)
+	answer := privacyAnswerOn(t, server, fake)
+	gate, writes, notices := storetest.NewStatementGate(), &heldWrites{}, newNoticeHub(database)
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: tracePublicSocketStore(t, database, gate), notices: notices.hub, clock: fake, privacyAnswer: answer,
+		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, writes.listen)
+	public, turning := createPlainIssue(t, rig.handler, "OPEN"), createPlainIssue(t, rig.handler, "VAULT")
+	accessWrite(t, database, "give VAULT its owner", func(tx pgx.Tx) error {
+		_, _, err := access.SetOwner(t.Context(), tx, rig.served.deps.Events, "VAULT", insider, model.Actor{Kind: "user", ID: insider})
+		return err
+	})
+	if before != nothingPrivateBefore {
+		seedExec(t, database, "a project private from the start", `
+			insert into projects (key, name, default_assignee, owner, visibility) values ('CELLAR', 'Cellar', $1, $1, 'private')
+		`, insider)
+	}
+	if before == everyonesProjectBefore {
+		seedMember(t, database, rig.served.deps, outsider, "full", "CELLAR")
+	}
+	if err := answer.Check(t.Context(), database); err != nil || answer.HeldOpen() != (before == nothingPrivateBefore) {
+		t.Fatalf("the check with %s: held open=%t, %v", before, answer.HeldOpen(), err)
+	}
+	since := eventHead(t, database)
+	for range blocksOfEach {
+		seedEvents(t, database, public, block, 0)
+		seedEvents(t, database, turning, block, 0)
+	}
+	if !noticeLost {
+		listening := make(chan struct{}, 1)
+		notices.hub.OnConnected(func() { signalOnce(listening) })
+		notices.run(t)
+		testwait.Receive(t, "the server to hear the first connection of the notice hub", listening)
+	}
+	resumed := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(resumed) })
+	defer resume()
+	// The relay ends the kept access too, once it reads an event beside a private project. Held, it leaves that to the
+	// notice or to the refresh alone.
+	var relayHeld atomic.Bool
+	rig.served.eventRelay.aroundPage = func() func() {
+		if relayHeld.Load() {
+			<-resumed
+		}
+		return nil
+	}
+
+	clients := map[string]*socketClient{}
+	for _, login := range readers {
+		clients[login] = rig.dialBuild(t, "dev", asUser(login))
+	}
+	sockets := rig.sockets(t, len(readers))
+	if midway {
+		writes.holdAfter(t, 1+heldAt)
+		for _, client := range clients {
+			sendEventsSubscribe(t, client, "events", &since)
+		}
+		waitUntil(t, "each writer held in the second page", func() bool { return int(writes.waiting.Load()) == len(readers) })
+		for _, socket := range sockets {
+			writes.waitHeld(t, socket)
+		}
+	} else {
+		for login, client := range clients {
+			read := make(chan struct{}, 1)
+			gate.Arm(func(query pgx.TraceQueryStartData) bool {
+				return strings.Contains(query.SQL, "where e.id > $1 and e.id <= $2") && !strings.Contains(query.SQL, "$1 = 0 or exists")
+			}, func(ctx context.Context, _ *pgx.Conn) {
+				signalOnce(read)
+				select {
+				case <-resumed:
+				case <-ctx.Done():
+				}
+			})
+			sendEventsSubscribe(t, client, "events", &since)
+			testwait.Receive(t, login+"'s replay to come to the read of its events", read)
+		}
+	}
+	relayHeld.Store(true)
+	epoch, refresh := turnPrivateFromAnotherProcess(t, rig, fake, answer, privacyAnswerOn(t, server, fake), before == nothingPrivateBefore)
+	if noticeLost {
+		if epochEnded(epoch) {
+			t.Fatal("the server heard of the change, whose notice is lost, before its refresh")
+		}
+		passAccessRefreshAt(t, fake, refresh)
+	}
+	testwait.Receive(t, "the change to end the access that the sockets keep", epoch)
+	resume()
+	writes.release()
+	last := seedEvents(t, database, public, 1, 0)
+
+	type loggedEvent struct {
+		ID     int64
+		Public bool
+	}
+	rows, err := database.Pool.Query(t.Context(), `select id, issue_key is not distinct from $2 from events where id > $1 order by id`, since, public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logged, err := pgx.CollectRows(rows, pgx.RowToStructByPos[loggedEvent])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string][]int64{}
+	for index, event := range logged {
+		want[insider] = append(want[insider], event.ID)
+		if event.Public || midway && index < heldAt {
+			want[outsider] = append(want[outsider], event.ID)
+		}
+	}
+	for _, login := range readers {
+		requireReplayThenLive(t, clients[login], login, since, last, want[login])
+	}
+}
+
+// turnPrivateFromAnotherProcess makes VAULT private through the guard of another process, so that rig learns of it as
+// from a deployment's other replica. It answers the access epoch at the commit and when the next refresh is due.
+func turnPrivateFromAnotherProcess(
+	t *testing.T, rig *liveSocketRig, fake *clocktest.Fake, answer, another *privacyanswer.Guard, first bool,
+) (epoch <-chan struct{}, refresh time.Time) {
+	t.Helper()
+	refresh = fake.Now().Add(socketAccessRefreshInterval)
+	if first {
+		// Between two refreshes, so that no refresh falls together with the commit.
+		fake.Advance(socketAccessRefreshInterval / 2)
+	}
+	epoch = rig.served.socketAccess.Epoch()
+	commit := fake.Now().Add(privacyanswer.RestrictWait)
+	turned := make(chan error, 1)
+	go func() {
+		turned <- pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
+			_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, "VAULT", model.ProjectPrivate,
+				model.Actor{Kind: "user", ID: "alice"}, another.Restrict)
+			return err
+		})
+	}()
+	if first {
+		fake.AwaitArmedAt(t, "the restriction to wait for every open answer to end", commit)
+		for ; refresh.Before(commit); refresh = refresh.Add(socketAccessRefreshInterval) {
+			passAccessRefreshAt(t, fake, refresh)
+			if err := answer.Check(t.Context(), rig.database); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if answer.HeldOpen() {
+			t.Fatal("this process holds the answer open at the end of the restriction's wait")
+		}
+		epoch = rig.served.socketAccess.Epoch()
+		fake.Set(commit)
+	}
+	if err := testwait.Receive(t, "VAULT to turn private", turned); err != nil {
+		t.Fatal(err)
+	}
+	return epoch, refresh
+}
+
+func requireReplayThenLive(t *testing.T, client *socketClient, login string, since, last int64, want []int64) {
+	t.Helper()
+	if start := eventsStart(t, client, "events"); !start.ReplayComplete || start.Since != strconv.FormatInt(since, 10) {
+		t.Errorf("%s's replay starts with %+v, want it complete from %d", login, start, since)
+	}
+	var got []int64
+	for len(got) == 0 || got[len(got)-1] != last {
+		got = append(got, nextEventID(t, client, "events"))
+	}
+	if slices.Equal(got, want) {
+		return
+	}
+	without := func(events, others []int64) []int64 {
+		return slices.DeleteFunc(slices.Clone(events), func(id int64) bool { return slices.Contains(others, id) })
+	}
+	t.Errorf("%s got %d events after %d, want %d once and in order; not for this reader: %v; missing: %v",
+		login, len(got), since, len(want), without(got, want), without(want, got))
 }
 
 func TestAnOpenDocumentSocketClosesWhenItsProjectIsHidden(t *testing.T) {

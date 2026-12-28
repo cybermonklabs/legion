@@ -182,7 +182,11 @@ func requireHeldOpen(t *testing.T, answer *privacyanswer.Guard, database *store.
 
 func passAccessRefresh(t *testing.T, fake *clocktest.Fake) {
 	t.Helper()
-	due := fake.Now().Add(socketAccessRefreshInterval)
+	passAccessRefreshAt(t, fake, fake.Now().Add(socketAccessRefreshInterval))
+}
+
+func passAccessRefreshAt(t *testing.T, fake *clocktest.Fake, due time.Time) {
+	t.Helper()
 	awaitArmedAt(t, fake, "the socket access refresh", due)
 	fake.Set(due)
 	awaitArmedAt(t, fake, "the socket access refresh after this one", due.Add(socketAccessRefreshInterval))
@@ -703,5 +707,156 @@ func TestASocketFollowsAnAccessChangeWhenTheNoticeIsLost(t *testing.T) {
 			t.Fatalf("socket sent event %s under stale viewer instead of failing closed; hidden=%d", live.ID, revokedID)
 		}
 		endedReasonOf(t, frame, "events")
+	})
+}
+
+type accessChangesInReads struct {
+	match  func(pgx.TraceQueryStartData) bool
+	change func()
+	left   atomic.Int32
+	reads  atomic.Int32
+}
+
+func (c *accessChangesInReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if c.match(query) {
+		c.reads.Add(1)
+		if c.left.Add(-1) >= 0 {
+			c.change()
+		}
+	}
+	return ctx
+}
+
+func (*accessChangesInReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestASocketsReadsEndAfterTheLastOfManyAccessChanges(t *testing.T) {
+	t.Parallel()
+	const changes = 6
+	open := func(t *testing.T, options testServerOptions, match func(pgx.TraceQueryStartData) bool) (*liveSocketRig, *accessChangesInReads, string) {
+		t.Helper()
+		database := storetest.Open(t)
+		seedPeople(t, database, "alice", "bob")
+		reads := &accessChangesInReads{match: match}
+		options.store, options.clock = tracePublicSocketStore(t, database, reads), clocktest.New(time.Now())
+		options.liveSocketPingClock, options.liveSocketClock = clocktest.Held(), clocktest.Held()
+		rig := newLiveSocketRig(t, options, nil)
+		rig.served.socketCheckBound = time.Hour
+		reads.change = rig.served.socketAccess.Invalidate
+		issue := createPlainIssue(t, rig.handler, "OPEN")
+		createPlainIssue(t, rig.handler, "VAULT")
+		hideSocketProject(t, rig)
+		return rig, reads, issue
+	}
+	requireReads := func(t *testing.T, reads *accessChangesInReads, most int32) {
+		t.Helper()
+		if left := reads.left.Load(); left > 0 {
+			t.Fatalf("%d of %d changes of access fell in no read", left, changes)
+		}
+		n := reads.reads.Load()
+		t.Logf("%d reads across %d changes of access, at most %d wanted", n, changes, most)
+		if n > most {
+			t.Errorf("%d reads across %d changes of access, want at most %d", n, changes, most)
+		}
+	}
+	t.Run("events", func(t *testing.T) {
+		t.Parallel()
+		rig, reads, issue := open(t, testServerOptions{}, func(query pgx.TraceQueryStartData) bool {
+			return strings.Contains(query.SQL, "where e.id = any($1::bigint[]) and ")
+		})
+		client := rig.dialBuild(t, "dev", asUser("bob"))
+		subscribeEvents(t, client, "events", nil)
+		first := seedEvents(t, rig.database, issue, 1, 0)
+		if got := nextEventID(t, client, "events"); got != first {
+			t.Fatalf("event before the changes = %d, want %d", got, first)
+		}
+		reads.reads.Store(0)
+		reads.left.Store(changes)
+		const events = 4
+		last := seedEvents(t, rig.database, issue, events, 0)
+		for id := last - events + 1; id <= last; id++ {
+			if got := nextEventID(t, client, "events"); got != id {
+				t.Fatalf("event across the changes = %d, want %d", got, id)
+			}
+		}
+		requireReads(t, reads, changes+events)
+	})
+	t.Run("agent", func(t *testing.T) {
+		t.Parallel()
+		source := agentstream.NewMemory()
+		source.SetReplay(plannerSessionID, agentstream.Frame(`{"v":1,"kind":"replay"}`))
+		content := access.SessionContentClause("$1::text", "$2")
+		rig, reads, _ := open(t, testServerOptions{agentStream: source}, func(query pgx.TraceQueryStartData) bool {
+			return strings.Contains(query.SQL, content)
+		})
+		if _, err := store.RecordSessionUse(t.Context(), rig.database.Pool, store.SessionUse{
+			Session: plannerSessionID, Person: "bob", Project: "OPEN", Projects: []string{"OPEN"}, Broker: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		client := rig.dialBuild(t, "dev", asUser("bob"))
+		client.subscribeAgent(t, "agent", plannerSessionID)
+		client.agentFrame(t, "agent", "responder")
+		client.agentFrame(t, "agent", "replay")
+		turn := func(n int) {
+			t.Helper()
+			want := `{"v":1,"kind":"turn","text":"` + strconv.Itoa(n) + `"}`
+			source.Publish(plannerSessionID, agentstream.Frame(want))
+			if got := client.agentFrame(t, "agent", "frame"); got != want {
+				t.Fatalf("agent frame = %s, want %s", got, want)
+			}
+		}
+		turn(0)
+		reads.reads.Store(0)
+		reads.left.Store(changes)
+		turn(1)
+		turn(2)
+		requireReads(t, reads, 2*changes+4)
+		// The frame's relay and its writer each read once where no access changes.
+		settled := reads.reads.Load()
+		turn(3)
+		if n := reads.reads.Load() - settled; n != 2 {
+			t.Errorf("a frame after the last change cost %d reads, want 2", n)
+		}
+	})
+	t.Run("document", func(t *testing.T) {
+		t.Parallel()
+		rig, reads, issue := open(t, testServerOptions{documentSocket: true, credentialCheck: time.Hour}, func(query pgx.TraceQueryStartData) bool {
+			if query.SQL != socketProjectAccessSQL {
+				return false
+			}
+			credential, ok := query.Args[1].([]byte)
+			return ok && strings.Contains(string(credential), `"bob"`)
+		})
+		document := createIssueDocument(t, rig.handler, issue, "notes", "# Notes\n")
+		server := httptest.NewServer(rig.handler)
+		testcleanup.Add(t, server.Close)
+		writer := openRigRoom(t, server, document.ID, asUser("alice"), "the room's writer")
+		reader := openRigRoom(t, server, document.ID, asUser("bob"), "the room's reader")
+		testwait.Receive(t, "the writer's initial room state", writer.Answers)
+		testwait.Receive(t, "the reader's initial room state", reader.Answers)
+		paragraph := func(marker string) {
+			t.Helper()
+			(&syncedPeer{conn: writer, doc: writer.Doc}).appendParagraph(t, marker)
+			if err := reader.AwaitText(t, func(peer *docstest.Peer) string {
+				if strings.Contains(renderDocument(t, peer.Doc), marker) {
+					return marker
+				}
+				return ""
+			}, marker); err != nil {
+				t.Fatalf("the paragraph %q: %v", marker, err)
+			}
+		}
+		reads.reads.Store(0)
+		paragraph("Before the changes.")
+		paragraph("Still before the changes.")
+		both := reads.reads.Load()
+		reads.reads.Store(0)
+		reads.left.Store(changes)
+		paragraph("Across the changes.")
+		paragraph("After the changes.")
+		requireRoomOpen(t, "the reader's document socket", reader)
+		// Each change can cost one more read in the socket's writer and one in its check of the room. A frame of the
+		// paragraph before the changes can be read after them, and one paragraph costs no more than both did.
+		requireReads(t, reads, 2*both+2*changes)
 	})
 }
