@@ -89,6 +89,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
 	plan := flags.Bool("plan", false, "print searchable item counts as JSON without a database")
 	inboxReader := flags.String("inbox-reader", "", "with expert-press, give this login a heavy reader's Inbox: 150 open asks waiting on it, 600 Inbox threads (80 unread), 40 agent conversations (10 unread), 1,000 dismissed threads and 300 answered asks")
+	counts := addSizeFlags(flags)
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
 			fmt.Fprintf(stderr, "dispatch-seed: %s; the argument is not printed, since it can be a database URL and its password\n", pgdsnflag.FlagRefusal(flags.Name(), err))
@@ -99,6 +100,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if flags.NArg() > 0 {
 		fmt.Fprintf(stderr, "dispatch-seed: %d unexpected argument(s), not printed, since one can be a database URL and its password; the command takes flags alone: give the database as --database-url\n", flags.NArg())
+		return 2
+	}
+	if err := counts.refusal(flags); err != nil {
+		fmt.Fprintf(stderr, "dispatch-seed: %s\n", err)
 		return 2
 	}
 	if *plan {
@@ -124,13 +129,17 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "dispatch-seed: --profile must be omitted or set to expert-press")
 		return 2
 	}
+	if *profile == expertPressProfile && *counts != (sizeCounts{}) {
+		fmt.Fprintln(stderr, "dispatch-seed: --projects and --issues take the default measurement corpus")
+		return 2
+	}
 	login := strings.TrimSpace(*inboxReader)
 	if login != "" && (*profile != expertPressProfile || strings.ContainsAny(login, " \t\n") || !strings.Contains(login, "@")) {
 		_, _ = fmt.Fprintln(stderr, "dispatch-seed: --inbox-reader takes a login such as reader@example.com, with --profile expert-press")
 		return 2
 	}
 	if *plan {
-		sizes := seedSizes(*profile, *scale)
+		sizes := seedSizesWithCounts(*profile, *scale, *counts)
 		sizes.inboxReader = model.CanonicalLogin(login)
 		counts, err := planSearch(ctx, sizes)
 		if err == nil {
@@ -143,7 +152,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate,
-		InboxReader: login, Out: stdout}); err != nil {
+		InboxReader: login, Out: stdout, Counts: *counts}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
@@ -159,6 +168,7 @@ type Options struct {
 	Migrate     bool
 	Out         io.Writer
 	InboxReader string
+	Counts      sizeCounts
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
@@ -178,7 +188,10 @@ func Seed(ctx context.Context, options Options) error {
 	if !validProfile(options.Profile) {
 		return errors.New("profile must be empty or expert-press")
 	}
-	s := seedSizes(options.Profile, options.Scale)
+	if options.Profile == expertPressProfile && options.Counts != (sizeCounts{}) {
+		return errors.New("--projects and --issues take the default measurement corpus")
+	}
+	s := seedSizesWithCounts(options.Profile, options.Scale, options.Counts)
 	if s.expertPress {
 		s.inboxReader = model.CanonicalLogin(options.InboxReader)
 	}
@@ -210,10 +223,14 @@ func Seed(ctx context.Context, options Options) error {
 }
 
 func seedSizes(profile string, scale float64) sizes {
+	return seedSizesWithCounts(profile, scale, sizeCounts{})
+}
+
+func seedSizesWithCounts(profile string, scale float64, counts sizeCounts) sizes {
 	if profile == expertPressProfile {
 		return newExpertPressSizes(scale)
 	}
-	return newSizes(scale)
+	return newSizesWithCounts(scale, counts)
 }
 
 func seed(ctx context.Context, database *store.Store, sizes sizes, out io.Writer) (*seedRun, error) {
