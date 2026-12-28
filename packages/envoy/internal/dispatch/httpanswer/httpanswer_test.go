@@ -349,23 +349,29 @@ func (r *deadlineRecorder) SetReadDeadline(at time.Time) error {
 	return nil
 }
 
-func TestTheBoundarySetsAReadDeadlineOnlyOnABodyNothingRead(t *testing.T) {
+func TestTheBoundarySetsAReadDeadlineOnABodyNotReadToItsEnd(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	deadline := []time.Time{start.Add(time.Minute)}
 	for _, row := range []struct {
-		name string
-		body io.Reader
-		read int
-		want []time.Time
+		name  string
+		body  io.Reader
+		read  int
+		toEnd bool
+		want  []time.Time
 	}{
-		{"no body", nil, 0, nil},
-		{"body nothing read", strings.NewReader("abcde"), 0, []time.Time{start.Add(time.Minute)}},
-		{"body partly read by an inner layer", strings.NewReader("abcde"), 2, nil},
-		{"body read to its end", strings.NewReader("abcde"), 5, nil},
+		{"no body", nil, 0, false, nil},
+		{"body nothing read", strings.NewReader("abcde"), 0, false, deadline},
+		{"body partly read by an inner layer", strings.NewReader("abcde"), 2, false, deadline},
+		{"every byte read and its end not yet seen", strings.NewReader("abcde"), 5, false, deadline},
+		{"body read to its end", strings.NewReader("abcde"), 0, true, nil},
 	} {
 		recorder := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
 		handler := Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if row.read > 0 {
+			switch {
+			case row.toEnd:
+				_, _ = io.Copy(io.Discard, r.Body)
+			case row.read > 0:
 				_, _ = io.ReadFull(r.Body, make([]byte, row.read))
 			}
 			w.WriteHeader(http.StatusNoContent)

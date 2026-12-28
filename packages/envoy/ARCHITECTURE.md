@@ -88,7 +88,8 @@ The three share one module, which pins their dependency versions, and one image;
   Upgrades have no HTTP write deadline: each socket keeps its own protocol's per-write bound.
   A deadline ends with its answer and does not reach the next request on the connection.
   A write-deadline cut closes the connection, so a blocked answer cannot hold HTTP drain past its own bound.
-  An answer to a request whose body nothing read carries a read deadline equal to its own from its header on, so net/http's discard of that body ends with the answer.
+  An answer to a request whose body its handler did not read to its end carries a read deadline equal to its own from its header on, so net/http's discard of the rest of that body ends with the answer.
+  No route reads its request body after its header, so that deadline cuts no handler's own read.
   A request with no body gets none, since a passed read deadline on net/http's background read would cancel the request's context.
 
 - Recovery before transport commitment discards stale headers and returns the fixed JSON 500.
@@ -98,7 +99,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The API package starts no bare goroutine: each runs on a counted owner (`duty.Work`), and shutdown joins them before the pools close.
   Agent subscriptions and agent interrupts wait on the agent stream's NATS connection, which nothing in this process can cut, so shutdown waits for them until the exit deadline and then passes them with a WARN that names them.
-  Detached work, GitHub snippet fetches and read workers are closed only once HTTP has drained, since a request may start them until then; the exit deadline cancels the shared snippet fetches.
+  Detached work, GitHub snippet fetches and read workers are closed only once HTTP has drained, since a request may start them until then; the exit deadline cancels the shared snippet fetches, also those a request still waits on while HTTP drains.
   Shutdown runs its joins beside its database-silence probe: if the database stops answering first, one WARN names each join and each kind of work still running with its count, and the process exits without closing the pool.
   No test refuses a bare `go` statement in the package, so a reviewer checks each new goroutine for its owner.
 

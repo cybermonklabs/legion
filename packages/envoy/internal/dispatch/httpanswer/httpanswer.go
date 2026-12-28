@@ -170,12 +170,15 @@ type writer struct {
 
 type requestBody struct {
 	io.ReadCloser
-	touched bool
+	ended bool
 }
 
 func (b *requestBody) Read(p []byte) (int, error) {
-	b.touched = true
-	return b.ReadCloser.Read(p)
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.ended = true
+	}
+	return n, err
 }
 
 func (w *writer) finish(r *http.Request, recovered any, panics *metrics.Counter) {
@@ -333,7 +336,7 @@ func (w *writer) commit() error {
 	if err := w.prepare(); err != nil {
 		return err
 	}
-	if w.body.ReadCloser != nil && !w.body.touched {
+	if w.body.ReadCloser != nil && !w.body.ended {
 		_ = http.NewResponseController(w.ResponseWriter).SetReadDeadline(w.due)
 	}
 	w.ResponseWriter.WriteHeader(w.status)

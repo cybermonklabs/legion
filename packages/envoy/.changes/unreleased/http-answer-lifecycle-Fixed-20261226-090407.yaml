@@ -8,8 +8,8 @@ body: |-
   `DISPATCH_ISSUE_STREAM_BOUND` sets another. Downloads and event streams have
   no total duration bound, a download write's budget starts after its source
   read, and upgraded sockets retain their protocol's write limits. A request
-  body the handler left unread is discarded no longer than the answer's own
-  deadline. A write-deadline cut closes the connection
+  body the handler left unread, or read only in part, is discarded no longer
+  than the answer's own deadline. A write-deadline cut closes the connection
   and keeps the sent status in the existing access-log line, with
   `cut=write_deadline` and `aborted=true`. Whole answers record `write_ms` from
   header commitment to handler return. Every mount recovers handler-goroutine
@@ -23,7 +23,8 @@ body: |-
   waited for until the exit deadline; shutdown then passes those still running
   with a WARN that names them. Detached work, GitHub snippet fetches and read
   workers stop taking work only once HTTP has drained, and the exit deadline
-  cancels the shared snippet fetches. Shutdown's joins run beside its
+  cancels the shared snippet fetches, also one a request still waits on.
+  Shutdown's joins run beside its
   database-silence probe, which also covers the boot repairs and fills: if the
   database stops answering first, one WARN names each join and kind of work
   still running, and the process exits without closing the pool.

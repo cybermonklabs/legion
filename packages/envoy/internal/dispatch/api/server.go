@@ -1137,8 +1137,9 @@ type RouteMux interface {
 // until HTTP has drained. Call Wait only after lifetime has been cancelled and every agent listener
 // has been closed, and both before the database pool closes.
 // ArmExit sets the deadline for agent subscriptions, agent interrupts and queued publishes before
-// the server drains HTTP, and cancels the shared GitHub snippet fetches CloseAfterDrain still
-// joins at that deadline. Wait still joins the database work that prepares and settles delivery.
+// the server drains HTTP, and cancels every shared GitHub snippet fetch at that deadline, also one
+// a request still waits on while HTTP drains. Wait still joins the database work that prepares and
+// settles delivery.
 //
 // Register panics when lifetime is nil: the hub, the relay and the test hooks' listener would run
 // on no context that ever ends, so they would outlive the process's shutdown, or the test that
@@ -1186,8 +1187,9 @@ type Background struct {
 	Running func() map[string]int
 	// ListenAgent binds the private socket the worker supervisor uses.
 	ListenAgent func(runtime string) (*AgentListener, error)
-	// ArmExit starts the absolute deadline for any agent-stream join or queued publish, and for the
-	// GitHub snippet fetches CloseAfterDrain joins. Call it once, before draining HTTP.
+	// ArmExit starts the absolute deadline for any agent-stream join or queued publish, and for every
+	// shared GitHub snippet fetch, also one a request still waits on. Call it once, before draining
+	// HTTP.
 	ArmExit func(time.Time)
 	// SettleDeliveries is one pass of the delivery sweep (settleOwedDeliveries): it settles the
 	// owed attempts nothing can send any more and sends none, since the outbox's relay sends every
@@ -1277,8 +1279,6 @@ func (s *server) waitBackground() {
 }
 
 func (s *server) closeAfterDrain() {
-	stopFetches := context.AfterFunc(s.natsExit.ctx, s.githubSnippets.cancelFetches)
-	defer stopFetches()
 	s.detached.Close()
 	s.githubSnippets.running.Close()
 	s.readWork.Close()
@@ -1550,6 +1550,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.questionBlocksCache = refs.DefaultQuestionBlocksCache()
 	s.checkStatesSchedule = checkStatesProduction
 	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
+	context.AfterFunc(s.natsExit.ctx, s.githubSnippets.cancelFetches)
 	s.sourceMapReads = semaphore.NewWeighted(maxSourceMapReads)
 	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
 	// ends the process when the system's source fails.

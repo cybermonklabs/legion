@@ -59,7 +59,7 @@ This `cut` identifies a transport failure, not the historical-read selection rec
 For a whole answer, `write_ms` measures milliseconds from header commitment to the handler's return.
 The line is written after recovery and final flushing, so a failed final flush appears on that same line.
 The deadline does not reach the next request on a reused connection.
-When a handler leaves a request body unread, net/http reads and discards it as the header goes out; that read ends at the answer's own deadline.
+When a handler leaves all or part of a request body unread, net/http reads and discards the rest as the header goes out; that read ends at the answer's own deadline.
 A cut request still has one access-log line, its own.
 
 ## Handler panics

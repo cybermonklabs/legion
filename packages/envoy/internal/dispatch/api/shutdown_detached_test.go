@@ -58,6 +58,38 @@ func TestBackgroundCloseAfterDrainCancelsAHeldSnippetFetchAtTheExitDeadline(t *t
 	})
 }
 
+func TestARequestWaitingOnASnippetFetchIsCutAtTheExitDeadlineBeforeHTTPDrains(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		served := register(http.NewServeMux(), t.Context(), Deps{})
+		served.githubSnippets.init()
+		started := make(chan struct{})
+		type answer struct {
+			at  time.Time
+			err error
+		}
+		answered := make(chan answer, 1)
+		go func() {
+			_, err := served.githubSnippets.shared(t.Context(), "held", func() (gitHubSnippetFile, bool, error) {
+				return gitHubSnippetFile{}, false, nil
+			}, func(gitHubSnippetFile, error) {}, func(ctx context.Context) (gitHubSnippetFile, error) {
+				close(started)
+				<-ctx.Done()
+				return gitHubSnippetFile{}, ctx.Err()
+			})
+			answered <- answer{time.Now(), err}
+		}()
+		testwait.Receive(t, "the shared snippet fetch to start", started)
+		deadline := time.Now().Add(store.GitHubSnippetReadTimeout / 3)
+		served.background().ArmExit(deadline)
+		got := testwait.Receive(t, "the request's wait on the held snippet fetch to end", answered)
+		if !got.at.Equal(deadline) || !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("the request waiting on the held fetch ended at %s with %v, want at the exit deadline %s with %v, with HTTP not drained and before the fetch's own %s bound",
+				got.at, got.err, deadline, context.Canceled, store.GitHubSnippetReadTimeout)
+		}
+	})
+}
+
 func TestBackgroundWaitLeavesReadWorkersARequestStartsWhileHTTPDrainsServed(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
