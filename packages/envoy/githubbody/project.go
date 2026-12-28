@@ -166,6 +166,9 @@ func (p projection) write(out *strings.Builder, dec *jsontext.Decoder) error {
 			}
 			var ok bool
 			field, ok = p.field(key.String())
+			if key.String() == "html_url" {
+				ok = false
+			}
 			if !ok {
 				if err := dec.SkipValue(); err != nil {
 					return err
