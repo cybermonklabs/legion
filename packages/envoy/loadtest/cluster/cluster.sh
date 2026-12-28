@@ -928,7 +928,10 @@
 #       in-cluster mode (LOADTEST_CLUSTER_IN_CLUSTER=1), with LOADTEST_JOB_DEADLINE_SECONDS=N: in such
 #       a Job, tenfold, all and up give the runner's Job and the restore's Job that deadline in place
 #       of their own 12 and 24 hours, since the restore, the copy and the replay all run while the
-#       runner made by up lives. The output is plain YAML with no secret
+#       runner made by up lives. In such a Job the copy's multiply must end 3 hours before the
+#       Job's deadline, which the probe, the ranking and the replay after it need: that time is
+#       its limit in place of its own 24 hours, and its loadgen copy -end-by, so it stops after a
+#       replica once the replicas left, each as long, would end it later. The output is plain YAML with no secret
 #       value. Submit it with kubectl create -f: kubectl apply's copy of each object in an annotation
 #       passes that annotation's 256 KiB limit for a ConfigMap holding a day's mix.
 #
@@ -1448,7 +1451,7 @@ fi
 export LC_ALL=C TZ=UTC
 
 CLUSTER_ROOT=${LOADTEST_CLUSTER_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest-cluster}
-JOB_DEADLINE_SECONDS=${LOADTEST_JOB_DEADLINE_SECONDS:-} RUNNER_DEADLINE_SECONDS=43200
+JOB_DEADLINE_SECONDS=${LOADTEST_JOB_DEADLINE_SECONDS:-} RUNNER_DEADLINE_SECONDS=43200 JOB_STARTED=$EPOCHSECONDS COPY_END_RESERVE_SECONDS=10800
 job_pod_deadline() {
   if [[ " prepare derive shape calibrate tenfold all up " == *" ${CMD:-} "* ]] && [ -n "$JOB_DEADLINE_SECONDS" ]; then
     [[ $JOB_DEADLINE_SECONDS =~ ^[1-9][0-9]{0,6}$ ]] ||
@@ -3846,6 +3849,7 @@ copy_multiple_flags() {
 
 copy_run() {
   local private=$3 resume=$4 snapshot=$5 build_start=$6 rc=0 script tail write_targets="" source_flags="" key private_count=0 pg_since
+  local end_at end_by multiply_limit=86400
   COPY_MULTIPLE=$1 COPY_BASELINES=$2
   pg_since=$(utc_now)
   pg_log_follow_start "$RUN_DIR/stage-logs/postgres-copy.log" "$pg_since"
@@ -3887,7 +3891,18 @@ copy_run() {
   note "copy: multiplying the copy ($(copy_multiple_flags), private projects: $private_count)"
   tail="$(copy_multiple_flags) -private-projects $private -out $COPY_DIR -copy-id $RUN$source_flags$write_targets"
   [ -z "${COPY_TITLE_CHECK_ACCEPT:-}" ] || tail+=" -title-check-accept $COPY_TITLE_CHECK_ACCEPT"
-  copy_detached copy-multiply 86400 "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
+  if [ -n "$JOB_DEADLINE_SECONDS" ]; then
+    [[ $JOB_DEADLINE_SECONDS =~ ^[1-9][0-9]{0,6}$ ]] ||
+      die "copy: LOADTEST_JOB_DEADLINE_SECONDS '$JOB_DEADLINE_SECONDS' is not a whole number of seconds: the run-job Job's own deadline"
+    end_at=$((JOB_STARTED + JOB_DEADLINE_SECONDS - COPY_END_RESERVE_SECONDS))
+    multiply_limit=$((end_at - EPOCHSECONDS))
+    ((multiply_limit > 0)) ||
+      die "copy: this Job's deadline leaves the multiply no time: it ends at $(hold_at "$((JOB_STARTED + JOB_DEADLINE_SECONDS))"), and the steps after the multiply need $((COPY_END_RESERVE_SECONDS / 3600)) h of it"
+    end_by=$(hold_at "$end_at")
+    note "copy: the multiply must end by $end_by, $((COPY_END_RESERVE_SECONDS / 3600)) h before this Job's deadline, which the steps after it need; it stops before a replica that would end it later (loadgen copy -end-by)"
+    tail+=" -end-by $end_by"
+  fi
+  copy_detached copy-multiply "$multiply_limit" "the multiply (loadgen copy)" "$(copy_script copy-multiply dispatch "" "$tail")"
 
   github_fake_start
   dispatch_start

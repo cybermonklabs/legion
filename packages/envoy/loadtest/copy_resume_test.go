@@ -71,6 +71,38 @@ func TestCopyResumesWhereItStopped(t *testing.T) {
 	}
 }
 
+// TestACopyStopsBeforeAReplicaThatWouldEndItAfterItsEndBy copies at multiple 3 with an -end-by
+// already passed: once replica 1 is written, the one replica left would end the multiply after
+// it, so the copy stops naming -end-by, and replica 2 has no replicate step.
+func TestACopyStopsBeforeAReplicaThatWouldEndItAfterItsEndBy(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	writeResumeCopySource(t, database)
+	ctx := context.Background()
+	opts := copyOptions{CopyID: "end-by-test", Multiple: copyTestMultiple, PrivateProjects: []string{}, SkipMigrate: true,
+		RecoveryPoint: time.Now().UTC(), EndBy: time.Now().Add(-time.Minute)}
+	_, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), opts)
+	if err == nil || !strings.Contains(err.Error(), "after -end-by") {
+		t.Fatalf("a copy whose -end-by has passed ended with %v, want a stop before replica 2 naming -end-by", err)
+	}
+	steps := map[int]int{}
+	rows, err := database.Pool.Query(ctx, `select replica, count(*)::int from public.loadtest_copy_progress
+		where copy_id = 'end-by-test' and step = 'replicate' group by replica`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replica, n int
+	if _, err := pgx.ForEachRow(rows, []any{&replica, &n}, func() error {
+		steps[replica] = n
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if steps[1] == 0 || steps[2] != 0 {
+		t.Errorf("the stopped copy wrote replicate steps by replica %v, want replica 1's and none of replica 2", steps)
+	}
+}
+
 func embeddingsHNSWIndexes(t *testing.T, ctx context.Context, pool *store.Pool) map[string]string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `select i.relname::text, pg_get_indexdef(i.oid)

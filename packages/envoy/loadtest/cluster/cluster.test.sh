@@ -4555,9 +4555,16 @@ run_cluster copy --namespace "$ns" "${copy_args[@]}"
 [ "$(grep -c -- '-rank -rank-side clone' "$fake/rank-clone-runs")" = 1 ] || fail "the first copy did not rank the source once"
 [ -f "$fake/rank-clone-done" ] || fail "the first copy left no source-ranking marker in the step directory"
 [ "$(grep -c '^copy-multiply ' "$fake/runner-starts")" = 1 ] || fail "the first copy did not start the multiply once"
+! grep -q -- '-end-by' "$fake/runner-starts" || fail "a copy in no run-job Job passed the multiply -end-by: $(grep -- -end-by "$fake/runner-starts")"
 kubectl_lines=$(wc -l <"$fake/kubectl.log")
-run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume
+started=$EPOCHSECONDS
+LOADTEST_JOB_DEADLINE_SECONDS=172800 run_cluster copy --namespace "$ns" "${copy_args[@]}" --resume
+ended=$EPOCHSECONDS
 ((RC == 0)) || fail "copy --resume exited $RC: $(cat "$tmp/out")"
+end_by=$(grep -oE -- '-end-by [0-9TZ:-]+' "$fake/runner-starts" | tail -n 1 | cut -d' ' -f2) || end_by=""
+end_s=$(date -u -d "$end_by" +%s 2>/dev/null) || end_s=0
+((end_s >= started + 172800 - 10800 && end_s <= ended + 172800 - 10800)) ||
+  fail "copy in a run-job Job of 172800 s started at $started did not pass the multiply -end-by 3 hours before the Job's deadline: '$end_by'"
 first_scale=$(tail -n +"$((kubectl_lines + 1))" "$fake/kubectl.log" | grep -oE 'scale deployment dispatch --replicas [0-9]+' | head -n 1)
 [ "$first_scale" = "scale deployment dispatch --replicas 0" ] ||
   fail "copy --resume's first scale of the copy's Dispatch is '$first_scale', not to 0 before the multiply"
@@ -4568,7 +4575,7 @@ grep -qF "step 2 is skipped" "$tmp/out" || fail "copy --resume did not skip the 
 grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "copy --resume did not reach the copy's ranking (step 5)"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the resumed copy exited $RC: $(cat "$tmp/out")"
-pass "copy resumes: after a failed multiply, copy --resume skips the source's ranking (already in the step directory) and runs the multiply again, then the probe projects, seed-finish and the copy's ranking"
+pass "copy resumes: after a failed multiply, copy --resume skips the source's ranking (already in the step directory) and runs the multiply again, then the probe projects, seed-finish and the copy's ranking; in a run-job Job the multiply must end 3 hours before the Job's deadline (-end-by)"
 }
 
 pod_up() {
