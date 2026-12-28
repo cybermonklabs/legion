@@ -1,0 +1,54 @@
+{
+ "head": "2fd673682508ec19d27b0cfdf4b85dfcaa0c8264",
+ "tree": "6f3fb169b2d13d9e53ee8e83404dc4e0759a274d",
+ "positive": [
+  {
+   "label": "gold-core",
+   "pkg": "core",
+   "roots": [
+    "TestAPrivateHubCarriesTheServerTag",
+    "TestAPrivateHubsStepRenderKeepsBothTags",
+    "TestAuthCalloutRendersTheCalloutBlock",
+    "TestClickHousePermissionsAreItsGrantAndGolden",
+    "TestEachStepRendersItsGolden",
+    "TestIntakePermissionsAreTheirGrantsAndGoldens",
+    "TestTheBarrierDenyHoldsOnASnapshot",
+    "TestTheReleaseRenderRollsTheHubOnce"
+   ],
+   "args": [
+    "-timeout",
+    "900s"
+   ]
+  },
+  {
+   "label": "gold-gcp",
+   "pkg": "gcp",
+   "roots": [
+    "TestARefusedDataDiskIsNeverFormattedOnALaterBoot",
+    "TestCloudConfigParsesBackIntoTheSameDocument",
+    "TestCloudConfigRendersTheListenersBrokerCheck",
+    "TestConstructTakesAnUnknownAuthKeyAndNetworkUnderPreview",
+    "TestConstructTakesTheAuthKeyAndNetworkFromAnotherResource",
+    "TestFetchKeyFailsOnAPermissionDeniedAfterSixAttempts",
+    "TestFetchKeyRecoversFromAFailedAttempt",
+    "TestFetchKeyRefusesAnEmptyPayload",
+    "TestFetchKeyWritesTheKeyReadableByRootAlone",
+    "TestListenerSeedEnvFailsWhenTheFetchFails",
+    "TestListenerSeedEnvRefusesASeedOfMoreThanOneLine",
+    "TestListenerSeedEnvRemovesTheRawSeedWhenTerminatedDuringFetch",
+    "TestListenerSeedEnvWritesTheSeedAsOneVariableReadableByRootAlone",
+    "TestNatsHubNetworkFromAnOutputReachesTheFirewallAndTheTemplate",
+    "TestNatsHubOnTheConsumersNetworkCreatesNone",
+    "TestNatsHubRegistersEveryChildWithTheListedInputs",
+    "TestTailnetJoinedSaysSoOnAMachineWithoutJq",
+    "TestTailnetJoinedWritesNoMarkerWhenTheKeyCannotBeDropped",
+    "TestTheDataDiskIsFormattedOnlyWhenItReadsAsZerosToItsEnd"
+   ],
+   "args": [
+    "-timeout",
+    "900s"
+   ]
+  }
+ ],
+ "controls": []
+}

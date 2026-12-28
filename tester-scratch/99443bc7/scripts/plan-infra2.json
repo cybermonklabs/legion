@@ -1,0 +1,123 @@
+{
+ "head": "2fd673682508ec19d27b0cfdf4b85dfcaa0c8264",
+ "tree": "6f3fb169b2d13d9e53ee8e83404dc4e0759a274d",
+ "positive": [
+  {
+   "label": "gold-core",
+   "pkg": "core",
+   "roots": [
+    "TestAPrivateHubCarriesTheServerTag",
+    "TestAPrivateHubsStepRenderKeepsBothTags",
+    "TestAuthCalloutRendersTheCalloutBlock",
+    "TestClickHousePermissionsAreItsGrantAndGolden",
+    "TestEachStepRendersItsGolden",
+    "TestIntakePermissionsAreTheirGrantsAndGoldens",
+    "TestTheBarrierDenyHoldsOnASnapshot",
+    "TestTheReleaseRenderRollsTheHubOnce"
+   ],
+   "args": [
+    "-timeout",
+    "900s"
+   ],
+   "sub": "infra"
+  },
+  {
+   "label": "gold-gcp",
+   "pkg": "gcp",
+   "roots": [
+    "TestARefusedDataDiskIsNeverFormattedOnALaterBoot",
+    "TestCloudConfigParsesBackIntoTheSameDocument",
+    "TestCloudConfigRendersTheListenersBrokerCheck",
+    "TestConstructTakesAnUnknownAuthKeyAndNetworkUnderPreview",
+    "TestConstructTakesTheAuthKeyAndNetworkFromAnotherResource",
+    "TestFetchKeyFailsOnAPermissionDeniedAfterSixAttempts",
+    "TestFetchKeyRecoversFromAFailedAttempt",
+    "TestFetchKeyRefusesAnEmptyPayload",
+    "TestFetchKeyWritesTheKeyReadableByRootAlone",
+    "TestListenerSeedEnvFailsWhenTheFetchFails",
+    "TestListenerSeedEnvRefusesASeedOfMoreThanOneLine",
+    "TestListenerSeedEnvRemovesTheRawSeedWhenTerminatedDuringFetch",
+    "TestListenerSeedEnvWritesTheSeedAsOneVariableReadableByRootAlone",
+    "TestNatsHubNetworkFromAnOutputReachesTheFirewallAndTheTemplate",
+    "TestNatsHubOnTheConsumersNetworkCreatesNone",
+    "TestNatsHubRegistersEveryChildWithTheListedInputs",
+    "TestTailnetJoinedSaysSoOnAMachineWithoutJq",
+    "TestTailnetJoinedWritesNoMarkerWhenTheKeyCannotBeDropped",
+    "TestTheDataDiskIsFormattedOnlyWhenItReadsAsZerosToItsEnd"
+   ],
+   "args": [
+    "-timeout",
+    "900s"
+   ],
+   "sub": "infra"
+  },
+  {
+   "label": "meet-core",
+   "pkg": "core",
+   "roots": [
+    "TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads",
+    "TestFinalGeneratedHubTextIsAcceptedOnEveryRenderPath",
+    "TestEveryHubRenderRefusesAnUnsafeClosedLimit",
+    "TestClosedLimitNormalizesKeysAsNATSServerDoes",
+    "TestHubConfigAllowanceDoesNotShareVariableBindings",
+    "TestTheClosedLimitCheckReadsNoFileAndNoVariable",
+    "TestClosedLimitIncludesAndRouteVariablesStayInMemory",
+    "TestOnlyServingsLiveFramesReachASession",
+    "TestCalloutTimeoutIsReloadableWithoutPodRoll",
+    "TestStepAnnotationDoesNotChangeANoneRender",
+    "TestRenderedHubKeepsTenThousandClosedClients"
+   ],
+   "args": [
+    "-timeout",
+    "900s"
+   ],
+   "sub": "infra"
+  },
+  {
+   "label": "meet-aws",
+   "pkg": "aws",
+   "roots": [
+    "TestDispatchBootstrapNamesEachConnectRoleByItsIndex",
+    "TestTheDatabaseClientTasksWaitForTheCredentialsTheyRead",
+    "TestNatsServiceRendersTheCallout"
+   ],
+   "args": [
+    "-timeout",
+    "900s"
+   ],
+   "sub": "infra"
+  },
+  {
+   "label": "meet-gcp",
+   "pkg": "gcp",
+   "roots": [
+    "TestFinalConfigTransformResolvesDataAndPreservesOtherProperties",
+    "TestTheClusteredHubRendersTheLayoutStep",
+    "TestAClusteredHubsTokenListenerHasNoStaticUser",
+    "TestTheHubsRenderTheCalloutBlock",
+    "TestAHubBehindTheAuthServiceKeepsItsSeededListener",
+    "TestTailnetServiceRecoversAStuckAdvertisement"
+   ],
+   "args": [
+    "-timeout",
+    "900s"
+   ],
+   "sub": "infra"
+  },
+  {
+   "label": "changed-core",
+   "pkg": "core",
+   "sub": "infra",
+   "roots": [
+    "TestTheDefaultRenderIsMainsButTheBarrierDenyAndDispatchsControlReads"
+   ],
+   "args": [
+    "-race",
+    "-timeout",
+    "900s",
+    "-count=10"
+   ]
+  }
+ ],
+ "controls": []
+}

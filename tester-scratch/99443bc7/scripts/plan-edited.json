@@ -1,0 +1,97 @@
+{
+ "head": "2fd673682508ec19d27b0cfdf4b85dfcaa0c8264",
+ "tree": "6f3fb169b2d13d9e53ee8e83404dc4e0759a274d",
+ "positive": [
+  {
+   "label": "edited-cmd-dispatch",
+   "pkg": "cmd/dispatch",
+   "roots": [
+    "TestHealthzReportsAnUnstampedCommitAsNull",
+    "TestAServerWhoseBusHandshakeHangsServesAfterTheBound"
+   ],
+   "args": [
+    "-timeout",
+    "900s"
+   ]
+  },
+  {
+   "label": "edited-infra-gcp",
+   "pkg": "gcp",
+   "roots": [
+    "TestDispatchAppAndListenerAgreeOnNats"
+   ],
+   "args": [
+    "-timeout",
+    "900s"
+   ],
+   "sub": "infra"
+  },
+  {
+   "label": "edited-infra-provider",
+   "pkg": "provider",
+   "roots": [
+    "TestSchemaServesTheDispatchComponentWithItsSecrets",
+    "TestSchemaServesTheAWSDispatchComponent"
+   ],
+   "args": [
+    "-timeout",
+    "900s"
+   ],
+   "sub": "infra"
+  },
+  {
+   "label": "edited-internal-bus",
+   "pkg": "internal/bus",
+   "roots": [
+    "TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend",
+    "TestTheConnectedFlagFollowsTheInstalledConnectionsLastEventInAnyOrder",
+    "TestALateEventOfAReplacedConnectionLeavesTheFlagToItsReplacement",
+    "TestAFlapRunsTheSecondDisconnectHookAtOnce",
+    "TestAnUpdateRefusedAsOverlappingItsOwnStreamIsSettledFromTheStream",
+    "TestAnUpdateTheServerNeverAnswersIsSentAgainUntilTheWaitEnds",
+    "TestAnUpdateStreamWhoseAckTheDropLostWaitsForReconnectBeforeReadingBack"
+   ],
+   "args": [
+    "-timeout",
+    "900s"
+   ]
+  },
+  {
+   "label": "edited-natsgrant",
+   "pkg": "natsgrant",
+   "roots": [
+    "TestEveryReplyPrefixIsUnderTheReplyRoot"
+   ],
+   "args": [
+    "-timeout",
+    "900s"
+   ]
+  },
+  {
+   "label": "removed-model",
+   "pkg": "internal/dispatch/model",
+   "roots": [
+    "TestAnIntentPastItsBoundGivesUpWhetherTriedOrNot"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ],
+   "laid": "m0"
+  }
+ ],
+ "controls": [
+  {
+   "label": "removed-model-control",
+   "mutant": "m0c",
+   "pkg": "internal/dispatch/model",
+   "roots": [
+    "TestAnIntentPastItsBoundGivesUpWhetherTriedOrNot"
+   ],
+   "args": [
+    "-timeout",
+    "300s"
+   ]
+  }
+ ]
+}

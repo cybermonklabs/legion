@@ -1,0 +1,22 @@
+For the head 99443bc7849963798abc8e4252f52faa71ef8ede (tree ad784087), against Verification v50 and spec v38, 2026-12-28. The head is one commit past 2fd67368: it restores one of main's tests in internal/dispatch/model/delivery_intent_test.go and adds a paragraph to internal/dispatch/outbox/THROUGHPUT.md, which no Go file, build file or script names. It changes no product code and no other test, so what ran at 2fd67368 is carried. 2fd67368 merges main fd17fb18 into 0fcddb6c, where this check passed. Main's part changes no file of internal/dispatch/outbox, internal/bus, internal/dispatch/duty, natsgrant or internal/testnats; it changes files that its tests are built from (natslayout, natsversion, pgmigrate, holdrecordtest, clocktest and the secrets broker's packages). One conflict was settled by hand, in infra/core/accounts_test.go, which keeps what both sides assert. An independent reader (List2fd6) challenged what is carried and named one group to add, which ran. Everything below ran at 2fd67368, by the tester.
+
+Generations: the head's streamConfigGeneration is 10; main's is 9 at fd17fb18, the main that this head merges.
+
+With the real listener binaries, issue pod: main fd17fb18's listener made the stream (generation 9, limits retention) and allow_batched was set on. The setting stayed on after 2fd67368's listener took over (generation 10), after its restart and after a restart of natsd; the listener's /readyz was 200 after each.
+
+In process, on a real NATS (nats-server 2.15.4), go test -race by name in internal/bus, each PASS, none skipped:
+- TestAKeeperOfALowerGenerationLeavesTheStreamAlone
+- TestAReconnectsEnsureKeepsAllowBatched
+- TestAServerVersionBelow214LeavesTheStreamAsTheListenerFindsIt
+- TestAStreamOfTheGenerationBeforeKeepsAllowBatched
+- TestAnOwningStartsUpdateCarryingAllowBatchedUsesItsRequestWait
+- TestAnUpdateCarryingAllowBatchedTheServerLeavesUnansweredIsSentAgainUntilTheWaitEnds
+- TestAnUpdateOfTheStreamKeepsAllowBatched
+- TestTheKeeperKeepsAllowBatched
+- TestTheListenerSetsNoAllowBatchedOfItsOwn
+- TestTheSwitchOfRetentionKeepsAllowBatched
+They cover: the setting kept after the head listener's start, after its update, after its keeper's pass and after a reconnect; kept through the switch of retention; a stream of generation 9 on limits and on interest retention; a keeper of a lower generation leaves the stream alone; no allow_batched of the listener's own; a server below 2.14 leaves the stream as found and the listener running.
+Archive: gs://theorem-build-io/out/legion/20261228T035853Z-2fd673682508-b0ac/artifacts.tar.gz, sha256 53da53156390f52bc82f9bef4a3cd60897ca8d071e8d2c617860d263d0f1fce1.
+
+On nats-server 2.10.29, through its Bazel label with --config=ci (the route of decision 30b5198d): //packages/envoy/internal/bus/legacycap:legacycap_test PASSED, TestTheListenerServesTheStreamOnA210ServerAsAtTheBase PASS.
+Archive: gs://theorem-build-io/out/legion/20261228T040246Z-2fd673682508-8117/artifacts.tar.gz, sha256 db562d759b5c36aff2d809aa9a18bd5210df7bb276e4f297d223e88c5ecf4cb6.
