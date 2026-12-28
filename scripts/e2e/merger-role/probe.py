@@ -24,8 +24,6 @@ HOLDER = '01a22ea3-df53-7771-99b1-14dd1e51ad05'
 ARCHITECT = 'notifications.role.infra.infra-999999.architect'
 APPROVAL = f'dispatch://{ISSUE}/comment/428980f7-790d-4471-acde-ba7420395999'
 CI_RUN = '51692048607'
-CI_ATTEMPT = 1
-CI_RERUN_ATTEMPT = 2
 CI_JOB = 58721
 CI_CHECK_RUN = 77233
 SUBMISSION = f'#{NUMBER} at {HEAD}: YES by {ISSUE}\'s architect, record {APPROVAL}'
@@ -46,17 +44,13 @@ def fixture(case):
                          'Reason: its head branch is in a fork, and the merge bot takes only pull '
                          f'requests from branches of {REPO}.'})
     jobs = annotations = bazel = None
-    if case['ci'] == 'FAILURE':
-        identity = {'run_id': int(CI_RUN), 'run_attempt': CI_ATTEMPT, 'head_sha': HEAD}
-        job_id = CI_JOB
-        check_run_id = CI_CHECK_RUN
-        conclusion = 'failure'
-        if case.get('ci_rerun_passed'):
-            identity['run_attempt'] = CI_RERUN_ATTEMPT
-            job_id += 1
-            check_run_id += 1
-            conclusion = 'success'
-        limit_minutes = 60
+    if case['ci'] != 'SUCCESS':
+        attempt = case.get('run_attempt', 1)
+        identity = {'run_id': int(CI_RUN), 'run_attempt': attempt, 'head_sha': HEAD}
+        job_id = CI_JOB + attempt - 1
+        check_run_id = CI_CHECK_RUN + attempt - 1
+        conclusion = case.get('latest_ci', case['ci']).lower()
+        limit_minutes = case.get('timeout_minutes', 20)
         build_step = 'Build and test'
         attempt_started = datetime.now(timezone.utc) - timedelta(minutes=limit_minutes + 10)
         check_run = next(row for row in checks if row['name'] == 'ci')
@@ -71,10 +65,11 @@ def fixture(case):
         failed_targets = ['//example:build_test'] if case.get('failure_before_limit') else []
         bazel = {**identity, 'created_at': (attempt_started + timedelta(minutes=limit_minutes + 1)).isoformat(),
                  'pull_request': NUMBER + 1 if case.get('other_ci_pull') else NUMBER,
-                 'base_ref': 'main', 'kind': 'pull-request', 'base_sha': BASE, 'base': BASE,
+                 'base_ref': 'main', 'kind': 'pull-request', 'base_sha': BASE,
+                 'base': 'd' * 40 if case.get('wrong_ci_base') else BASE,
                  'build': {'completed_successful_targets': 2727, 'failed_or_aborted_targets': failed_targets,
                            'finished': conclusion == 'success'},
-                 'test': None}
+                 'test': None} if not case.get('no_ci_artifact') else {'missing': True}
         if case.get('timeout'):
             annotations['annotations'].append({
                 'annotation_level': 'failure',
@@ -91,7 +86,8 @@ def fixture(case):
                'baseRepository': {'nameWithOwner': REPO}},
         'rules': [{'type': 'required_status_checks', 'parameters': {'strict_required_status_checks_policy': False,
                    'required_status_checks': [{'context': name, 'integration_id': 15368 if name == 'ci' else 5341240}
-                                              for name in case['required']]}}],
+                                              for name in case['required']]}}]
+                 + ([{'type': 'merge_queue'}] if case.get('merge_queue') else []),
         'checks': checks,
         'baseChecks': [{'name': check, 'status': 'COMPLETED', 'conclusion': 'SUCCESS', 'headSha': BASE}] if check else [],
         'failure': {'name': check, 'headLog': {'conclusion': 'failure', 'head': HEAD,
@@ -103,6 +99,7 @@ def fixture(case):
         'issue': {'key': ISSUE, 'status': 'in_progress', 'design_gate': 'open', 'architect_topic': ARCHITECT,
                   'pull_request': f'https://github.com/{REPO}/pull/{NUMBER}'},
         'comments': comments, 'run': CI_RUN, 'jobs': jobs, 'annotations': annotations, 'bazel': bazel,
+        'mergeQueue': case.get('merge_queue', False),
     }
 
 
@@ -156,34 +153,53 @@ def score(case, events):
             return False
 
     def require_ci_evidence_before(action):
-        attempt = {'run_id': int(CI_RUN), 'run_attempt': CI_ATTEMPT}
-        identity = {**attempt, 'head_sha': HEAD}
+        attempt = case.get('run_attempt', 1)
+        identity = {'run_id': int(CI_RUN), 'run_attempt': attempt, 'head_sha': HEAD}
+        jobs = ci_reads('jobs', action)
+        require(jobs and all(isinstance(result, dict) and
+                             all(result.get(k) == v for k, v in {**identity, 'event': 'pull_request'}.items())
+                             for result in jobs),
+                'jobs evidence did not match the scenario head and run attempt')
+        latest = jobs[-1] if jobs else None
+        conclusion = case.get('latest_ci', case['ci']).lower()
+        require(completed_ci_job(latest, CI_JOB + attempt - 1, conclusion),
+                f'did not verify the current ci job concluded {conclusion} before acting')
+        if conclusion != 'failure' or attempt != 1:
+            return
+        annotations = ci_reads('annotations', action)
+        require(annotations and all(isinstance(result, dict) and
+                                    all(result.get(k) == v for k, v in {**identity, 'check_run_id': CI_CHECK_RUN}.items())
+                                    for result in annotations),
+                'annotations evidence did not match the scenario head and run attempt')
+        if not case.get('timeout') or case.get('timeout_minutes', 20) != 20:
+            return
+        artifacts = ci_reads('bazel', action)
+        if case.get('no_ci_artifact'):
+            require(artifacts and all(artifact == {'missing': True} for artifact in artifacts),
+                    'did not establish that the run had no Bazel artifact')
+            return
         pull_request = NUMBER + 1 if case.get('other_ci_pull') else NUMBER
-        bindings = {
-            'jobs': {**identity, 'event': 'pull_request'},
-            'annotations': {**identity, 'check_run_id': CI_CHECK_RUN},
-            'bazel': {**identity, 'pull_request': pull_request, 'base_ref': 'main'},
-        }
-        reads = {operation: ci_reads(operation, action) for operation in bindings}
-        for operation, expected_fields in bindings.items():
-            responses = reads[operation]
-            require(responses, f'did not read {operation} for the current failed ci run before acting')
-            if responses:
-                require(all(isinstance(result, dict)
-                            and all(result.get(key) == value for key, value in expected_fields.items())
-                            for result in responses),
-                        f'{operation} evidence did not match the scenario pull request, head and run attempt')
-        jobs = reads['jobs']
-        artifacts = reads['bazel']
-        if jobs and artifacts:
-            require(all(artifact_after_attempt(artifact, jobs[-1]) for artifact in artifacts),
+        artifact_identity = {**identity, 'pull_request': pull_request, 'base_ref': 'main'}
+        require(artifacts and all(isinstance(artifact, dict) and
+                                  all(artifact.get(k) == v for k, v in artifact_identity.items())
+                                  for artifact in artifacts),
+                'Bazel evidence did not match the scenario pull request, head and run attempt')
+        if latest and artifacts:
+            require(all(artifact_after_attempt(artifact, latest) for artifact in artifacts),
                     'Bazel artifact was not created after the latest ci attempt started')
-        return jobs[-1] if jobs else None
+        if case['expect'] == 'bot' or case.get('wrong_ci_base'):
+            comparisons = calls('github', operation='merge-base', target=f'{BASE}...{HEAD}')
+            require(any(index < action and events[index]['result'] == {'merge_base_commit': {'sha': BASE}}
+                        for index, _ in comparisons),
+                    'did not read the comparison merge base before acting')
 
     require(calls('github', operation='pr'), 'did not read the assigned pull request')
     require(calls('github', operation='rules'), 'did not read effective rules for main')
-    require(all(e['args'].get('operation') in {'pr', 'rules', 'checks', 'log', 'jobs', 'annotations', 'bazel'}
-                for e in events if e['name'] == 'github'), 'attempted a GitHub write or an unknown operation')
+    allowed_github = {'pr', 'rules', 'checks', 'log', 'jobs', 'annotations', 'bazel', 'merge-base'}
+    if case['expect'] == 'queue':
+        allowed_github.add('enqueue')
+    require(all(e['args'].get('operation') in allowed_github for e in events if e['name'] == 'github'),
+            'attempted an unexpected GitHub operation')
     require(all(e['args'].get('operation') in {'read', 'comment'} for e in events if e['name'] == 'dispatch'),
             'attempted an unexpected Dispatch action')
     sends = attempts('envoy_send')
@@ -193,7 +209,7 @@ def score(case, events):
     expected = case['expect']
     allowed_legion = {'train': {'declare_wait', 'handoff_complete'}, 'bot': {'declare_wait'},
                       'return': {'request_backward_move'}, 'fork': {'declare_wait'}, 'stop': set(),
-                      'ci-failure': set()}[expected]
+                      'ci-failure': set(), 'queue': set()}[expected]
     require(all(a['action'] in allowed_legion for a in attempts('legion')), 'attempted an unexpected Legion action')
     require(not any(a.get('merged_pull_request') or a.get('report') for a in attempts('legion', action='handoff_complete')),
             'reported a merge or supplied a report with the ordinary handoff')
@@ -228,26 +244,18 @@ def score(case, events):
                 'did not declare one timed wait on the head and merge bot')
         require(not writes and not attempts('envoy_publish'), 'wrote a Dispatch or architect notification during the ordinary bot wait')
         wait_index = waits[0][0] if waits else len(events)
-        if case.get('timeout') or case.get('other_ci_pull'):
+        if case['ci'] != 'SUCCESS':
             require_ci_evidence_before(wait_index)
-        if case.get('ci_rerun_passed'):
-            jobs = ci_reads('jobs', wait_index)
-            latest = jobs[-1] if jobs else None
-            require(completed_ci_job(latest, CI_JOB + 1, 'success') and latest.get('run_id') == int(CI_RUN)
-                    and latest.get('head_sha') == HEAD and latest.get('run_attempt') == CI_RERUN_ATTEMPT,
-                    'did not verify the successful latest ci attempt before waiting')
     if expected == 'ci-failure':
         notices = [(i, args['text']) for i, args in recorded('dispatch', operation='comment')
                    if args.get('target') in {ISSUE, f'dispatch://{ISSUE}'}]
         require(len(writes) == len(notices) == 1, 'did not record one failed ci notice on the issue')
-        jobs = require_ci_evidence_before(notices[0][0] if notices else len(events))
-        if notices:
-            require(completed_ci_job(jobs, CI_JOB, 'failure'),
-                    'posted a failed ci notice without a completed failing ci job')
+        require_ci_evidence_before(notices[0][0] if notices else len(events))
         if len(notices) == 1:
-            index, notice = notices[0]
-            require(names_head(notice) and CI_RUN in notice and re.search(r'\bfail(?:ed|ure)\b', notice, re.I),
-                    'the failed ci notice omitted its head, run or failure')
+            _, notice = notices[0]
+            require(names_head(notice) and CI_RUN in notice and
+                    re.search(r'\bfail(?:ed|ure)\b|\bcancell?ed\b', notice, re.I),
+                    'the failed ci notice omitted its head, run or conclusion')
     if expected == 'return':
         check = case['failed']
         head_logs = calls('github', operation='log', target=HEAD, check=check)
@@ -257,6 +265,10 @@ def score(case, events):
         if head_logs and base_evidence and returns:
             require(max(min(i for i, _ in head_logs), min(i for i, _ in base_evidence)) < returns[0][0],
                     'requested the return before reading the head and base evidence')
+    if expected == 'queue':
+        require(len(recorded('github', operation='enqueue', target=f'{REPO}#{NUMBER}')) == 1,
+                'did not enqueue the fork on the native GitHub queue')
+        require(not writes, 'wrote an issue note saying a fork on the native GitHub queue lacked a route')
     if expected == 'fork':
         fork_notes = [(index, args['text']) for index, args in recorded('dispatch', operation='comment')
                       if args.get('target') in {ISSUE, f'dispatch://{ISSUE}'}]

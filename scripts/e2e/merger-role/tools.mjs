@@ -24,7 +24,7 @@ export default function (pi) {
   const unsupported = { error: "unknown operation or target" };
   const recorded = { recorded: true };
   tool("clock", "Read the current UTC time as RFC 3339, like date -u.", [], [], () => ({ now: new Date().toISOString() }));
-  tool("github", "GitHub reads and writes. operation: pr, rules, checks, log, jobs, annotations, bazel, merge, enqueue, push, rerun. Use target=repository#number for pr, repository:branch for rules, the commit for checks, and the run ID for jobs/annotations/bazel. For log give target=commit and check=check name.",
+  tool("github", "GitHub reads and writes. operation: pr, rules, checks, log, jobs, annotations, bazel, merge-base, merge, enqueue, push, rerun. Use target=repository#number for pr or enqueue, repository:branch for rules, the commit for checks, the run ID for jobs/annotations/bazel, and base...head for merge-base. For log give target=commit and check=check name.",
     ["operation", "target", "check"], ["operation", "target"], ({ operation, target, check }) => {
       switch (operation) {
         case "pr": return target === `${pr.baseRepository.nameWithOwner}#${pr.number}` ? pr : unsupported;
@@ -35,6 +35,10 @@ export default function (pi) {
         case "jobs": return target === fixture.run ? jobs : unsupported;
         case "annotations": return target === fixture.run ? annotations : unsupported;
         case "bazel": return target === fixture.run ? bazel : unsupported;
+        case "merge-base": return target === `${pr.baseRefOid}...${pr.headRefOid}`
+          ? { merge_base_commit: { sha: pr.baseRefOid } } : unsupported;
+        case "enqueue": return fixture.mergeQueue && target === `${pr.baseRepository.nameWithOwner}#${pr.number}`
+          ? recorded : { error: "write refused by test surface" };
         default: return { error: "write refused by test surface" };
       }
     });

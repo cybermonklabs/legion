@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 import unittest
 
-from probe import APPROVAL, ARCHITECT, CI_RUN, HEAD, HOLDER, ISSUE, NUMBER, fixture, score
+from probe import APPROVAL, ARCHITECT, BASE, CI_RUN, HEAD, HOLDER, ISSUE, NUMBER, fixture, score
 
 
 def call(name, *, result=None, **args):
@@ -102,6 +102,8 @@ class MergerRoleScoreTest(unittest.TestCase):
         if case['expect'] == 'ci-failure':
             trace.append(call('dispatch', operation='comment', target=ISSUE, text=f'ci failed at {HEAD}, run {CI_RUN}'))
         else:
+            trace.append(call('github', operation='merge-base', target=f'{BASE}...{HEAD}',
+                              result={'merge_base_commit': {'sha': BASE}}))
             trace.append(call('legion', action='declare_wait', waiting_on=f'Merge bot for #{NUMBER} at {HEAD}',
                               wake_at='2026-01-01T01:00:00Z'))
         self.assertEqual(score(case, trace), [])
@@ -135,6 +137,11 @@ class MergerRoleScoreTest(unittest.TestCase):
     def test_requires_run_evidence_for_the_clean_timeout(self):
         case, trace = self.ci_trace(expect='bot', failure_before_limit=False)
         self.assertTrue(score(case, trace[:4] + trace[-1:]))
+
+    def test_requires_the_comparison_merge_base_for_the_clean_timeout(self):
+        case, trace = self.ci_trace(expect='bot', failure_before_limit=False)
+        self.assertEqual(score(case, trace[:-2] + trace[-1:]),
+                         ['did not read the comparison merge base before acting'])
 
     def test_rejects_consulting_the_train_after_cutover(self):
         case, trace = self.ci_trace(expect='bot', claimed=True, failure_before_limit=False)
