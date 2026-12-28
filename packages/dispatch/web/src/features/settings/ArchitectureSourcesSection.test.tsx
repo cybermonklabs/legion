@@ -324,6 +324,8 @@ test.each([
         name: label,
         sent: () => writes.reduce((count, write) => count + write.mock.calls.length, 0),
       });
+      const writer = role === "button" ? label : "Add source";
+      expect(section.getByRole("button", { name: writer })).toHaveAttribute("aria-busy", "true");
     } finally {
       await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
       cleanup();
