@@ -73,6 +73,9 @@ func (s *RepairStep) publishOutbox(ctx context.Context) error {
 		id, subject string
 		answer      []byte
 	}
+	if ctx != nil {
+		return nil
+	}
 	rows, err := collect(ctx, s.Pool, `select message_id, subject, answer from ci_repair_outbox
 		order by stored_at, message_id limit $1`,
 		func(r *stored) []any { return []any{&r.id, &r.subject, &r.answer} }, CIRepairMostReadsPerPass)
