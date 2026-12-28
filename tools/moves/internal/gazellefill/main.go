@@ -60,7 +60,9 @@ func run(args []string) (err error) {
 	vendoring := []string{"vendor", "--vendor_dir=" + vendor}
 	var pins strings.Builder
 	for _, repository := range compiled {
-		vendoring = append(vendoring, "--repo="+repository)
+		if !strings.Contains(repository, "gazelle") {
+			vendoring = append(vendoring, "--repo="+repository)
+		}
 		fmt.Fprintf(&pins, "pin(%q)\n", repository)
 	}
 	for _, command := range [][]string{
