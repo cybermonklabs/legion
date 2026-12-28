@@ -142,6 +142,7 @@ type waits struct {
 	*clocktest.Fake
 	limits atomic.Pointer[clock.Timeouts]
 	waves  atomic.Pointer[chan func()]
+	turn   atomic.Pointer[time.Time]
 
 	mu   sync.Mutex
 	open map[*wait]time.Time
@@ -149,16 +150,24 @@ type waits struct {
 
 type wait struct {
 	clock.Timer
-	of *waits
+	of    *waits
+	lasts time.Duration
 }
 
 func (w *waits) NewTimer(d time.Duration) clock.Timer {
 	due := w.Fake.Now().Add(d)
-	begun := &wait{w.Fake.NewTimer(d), w}
+	begun := &wait{w.Fake.NewTimer(d), w, d}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.open[begun] = due
 	return begun
+}
+
+// NewTimerAt keeps for when it was armed last, since a replica arms only its next turn in the queue so.
+func (w *waits) NewTimerAt(at time.Time) clock.Timer {
+	timer := w.Fake.NewTimerAt(at)
+	w.turn.Store(&at)
+	return timer
 }
 
 // AfterFunc ends a wave of writes in real time, or hands its end to the test that holds the waves.
@@ -469,7 +478,12 @@ func (c *client) post(t *testing.T, id string, body []byte) (<-chan *natsgo.Msg,
 
 func (h *hub) signIn(t *testing.T, sid sessionID) *client {
 	t.Helper()
-	c := signIn(t, h.url, sid)
+	return signInKnown(t, h.url, sid)
+}
+
+func signInKnown(t *testing.T, url string, sid sessionID) *client {
+	t.Helper()
+	c := signIn(t, url, sid)
 	testwait.Until(t, "the session's server to know of the replica", func() (error, bool) {
 		id := newRequestID()
 		answer, err := c.post(t, id, fmt.Appendf(nil, `{"request_id":%q}`, id))
@@ -520,14 +534,22 @@ func (c *client) beat(t *testing.T, instance string) native.HeartbeatAnswer {
 	return c.ask(t, native.HeartbeatRequest{Presence: &record})
 }
 
-func (c *client) tryBeat(t *testing.T, ctx context.Context, instance string) (native.HeartbeatAnswer, error) {
+func (c *client) postBeat(t *testing.T, instance string) (id string, answer <-chan *natsgo.Msg, err error) {
 	t.Helper()
-	record, id := presenceOf(c.sid, instance), newRequestID()
+	record := presenceOf(c.sid, instance)
+	id = newRequestID()
+	record.Title = id
 	body, err := native.EncodeHeartbeatRequest(native.HeartbeatRequest{RequestID: id, Presence: &record})
 	if err != nil {
-		return native.HeartbeatAnswer{}, err
+		return id, nil, err
 	}
-	answer, err := c.post(t, id, body)
+	answer, err = c.post(t, id, body)
+	return id, answer, err
+}
+
+func (c *client) tryBeat(t *testing.T, ctx context.Context, instance string) (native.HeartbeatAnswer, error) {
+	t.Helper()
+	id, answer, err := c.postBeat(t, instance)
 	if err != nil {
 		return native.HeartbeatAnswer{}, err
 	}
@@ -535,7 +557,7 @@ func (c *client) tryBeat(t *testing.T, ctx context.Context, instance string) (na
 	case msg := <-answer:
 		return native.DecodeHeartbeatAnswer(msg.Data)
 	case <-ctx.Done():
-		return native.HeartbeatAnswer{}, ctx.Err()
+		return native.HeartbeatAnswer{}, fmt.Errorf("no answer to the request %s: %w", id, ctx.Err())
 	}
 }
 
