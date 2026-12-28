@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -411,6 +413,14 @@ func (s *server) recordUnsubscribeRequest(
 	column, value, err := subscriptionOwnerColumn(own)
 	if err != nil {
 		return model.Event{}, err
+	}
+	if own.IssueKey != nil {
+		if err := s.refuseMissingIssueOnPool(ctx, *own.IssueKey); err != nil {
+			if refusal != nil && errors.Is(err, pgx.ErrNoRows) {
+				return model.Event{}, refusal
+			}
+			return model.Event{}, err
+		}
 	}
 	tx, err := s.begin(ctx)
 	if err != nil {
