@@ -38,7 +38,10 @@ var dispatchReaderNeverRead = []string{
 
 var withheldAfterTheCutover = []string{"passkey_links.token_sha256", "workflow_run_launches.binding_id"}
 
-const readerColumnBeforeTheCutover = "pull_request_heads.ci_read_whole_sha"
+const (
+	readerColumnBeforeTheCutover = "pull_request_heads.ci_read_whole_sha"
+	readerEventHourColumn        = "priority_members.newest_event_hour"
+)
 
 var readerRunReportColumns = []string{
 	"duty_lease_generations.generation",
@@ -208,7 +211,8 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	}
 	tx := readerTx(t, st)
 	columns := readColumnCensus(t, tx)
-	if unread, want := unreadColumns(columns), append(slices.Clone(readerIssueListColumns), readerColumnBeforeTheCutover); !slices.Equal(unread, want) {
+	want := append(slices.Clone(readerIssueListColumns), readerEventHourColumn, readerColumnBeforeTheCutover)
+	if unread := unreadColumns(columns); !slices.Equal(unread, want) {
 		t.Errorf("reader cannot read %v at the cutover, want %v alone; name non-secret columns in the grant migration", unread, want)
 	}
 	if !columns["schema_migrations.version"] {
@@ -258,6 +262,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				"issue_folds.project_key",
 				"issue_folds.title_folded",
 				"issues_never_appended.key",
+				readerEventHourColumn,
 				"pull_request_heads.commit_keys",
 				"pull_request_heads.commit_keys_base",
 				"pull_request_heads.commit_keys_head",
