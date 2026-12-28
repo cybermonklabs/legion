@@ -64,8 +64,8 @@
   Find and read git objects and commits with `git cat-file` in the clone after one `git fetch`, never through GitHub's API.
   Before a batch of more than 200 GitHub calls, write its count and reason in the task's Dispatch thread, and run at most 3 of its REST calls in parallel; a subagent reports them to its caller before it starts.
   Count the batch's pages and its subagents' calls, and each aliased field or `nodes(ids:)` ID in a GraphQL query, as one call each.
-  When GitHub answers 403 or 429 with a `Retry-After` header or the words `secondary rate limit`, make no GitHub call until the wait passes.
-  The wait is the `Retry-After` seconds, or 60 s if the answer has none.
+  When a GitHub answer has a `Retry-After` header, `x-ratelimit-remaining: 0` or an error with the words `rate limit`, make no GitHub call until the wait passes.
+  The wait is the `Retry-After` seconds, else the time until `x-ratelimit-reset` if remaining is 0, else 60 s.
   Tell GitHub-reading subagents these rules and the GitHub App budget.
 - **Human partner.** Reach the person behind the issue through Dispatch, where your role permits it.
 - **Skills.** Keep specs and plans in Dispatch, not in the repository. When a skill says to finish the branch, complete the Legion handoff your task calls for.
