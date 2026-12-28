@@ -38,8 +38,8 @@
 # Google account through the metadata server.
 #
 # Sizing (references/sizing.md): no run of this kind (theorem.dev/kind dispatch-lists-load) has
-# been measured, so every size is [placeholder]. loadtest/README.md gives the figures that the
-# deadline and the storage claim were estimated from. A timed comparison of two builds: CPU
+# been measured, so every size is [placeholder]. loadtest/README.md gives the basis of the
+# deadline and of the storage claim. A timed comparison of two builds: CPU
 # request = limit and theorem.dev/cpu-qos "guaranteed", so the CPU-burst policy keeps the request
 # (references/timing.md). No runtimeClassName: Postgres and Dispatch are timed without gVisor's
 # syscall cost, on the on-demand class, which admits none.
@@ -58,9 +58,6 @@ spec:
   backoffLimit: 2                # a lost node starts the run again from nothing; two more tries bound the cost
   podReplacementPolicy: Failed   # the next pod starts only once this one has ended
   ttlSecondsAfterFinished: 86400 # [measured] the admission maximum; the Job object then deletes itself
-  # 24 h, the most the class admits: cmd/dispatch-seed --scale 1 takes hours on this Job's 12 CPUs,
-  # and so can the base build's first boot on the corpus, up to LISTS_CORPUS_BOOT_SECONDS.
-  # The pod cannot resume, so the run is on the on-demand class with no runtimeClassName.
   activeDeadlineSeconds: 86400
   # A verdict (3: a route failed the read limits, which the base run's agents lists must) and a
   # harness failure lists-run.sh read from its tools' text (4) end the Job: neither changes on a

@@ -52,7 +52,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
   An early fetch answers an expired reader only while its send-based expiry is still in the future on that reader's database clock; a newer send alone does not make the answer fresh.
   A missing `route_roster` row is a cache miss even in a warm process, unless a successful publication after that read began supersedes its observation.
   `GET /api/v2/agents` takes only the time and the state of the `route_roster` row and none of its sessions, so what it read must never become the process's copy of the row, which the other lists read.
-  Where the listener answered and the database refused to store that answer, `GET /api/v1/agents` still lists the accepted roster, while `GET /api/v2/agents` answers `503 DATABASE_UNAVAILABLE` rather than paging an older `agent_roster`.
+  Where the listener answered and the database refused to store that answer, `GET /api/v1/agents` still lists it, and `GET /api/v2/agents` does not.
   A heartbeat moves a session toward the first page of `GET /api/v2/agents`: a forward `after` walk repeats no session and can miss one until the next walk from the first page, and a reverse `before` walk can repeat one.
   Session cookies, the sign-in state and the merge-group cancel worker's claims are judged by each host's own clock, so keep the hosts' clocks synchronized.
 

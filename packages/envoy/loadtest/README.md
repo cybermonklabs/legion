@@ -4835,9 +4835,10 @@ a 4 GiB memory-backed `/dev/shm`, since a container's own 64 MB is too little fo
 24-hour deadline, the most the on-demand class admits. Its comments
 give the basis of the CPU, memory and ephemeral storage sizes, which are estimates too.
 
-The deadline and the claim are estimates:
+The basis of the deadline and of the claim:
 
 - **The deadline.** A run that seeds its corpus passes the 4 hours the Spot class gives a pod that cannot resume.
+  The on-demand class admits up to 24 hours (cluster-grants `jobLimits`, `onDemandRuncMaxRunSeconds`).
   `cmd/dispatch-seed --scale 1` took 3 h 24 min on this Job's 12 CPUs, where
   [A large test database](../../../docs/site/src/content/docs/dispatch/server/large-test-database.md) gives about 80 minutes.
   The base build's first boot on the corpus can take hours too, up to `LISTS_CORPUS_BOOT_SECONDS`.
