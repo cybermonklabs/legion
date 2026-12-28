@@ -65,8 +65,12 @@ func LogicalNaming() Naming {
 	}, CheckKey: CheckKey}
 }
 
+<<<<<<< 12de77c8958298e3fb36b9cab3d87f1ecd582090
 // DaemonConsumerKind identifies a durable named for the full Dispatch project key.
 type DaemonConsumerKind uint8
+=======
+var daemonKinds = []string{"dispatch", "github", "wake", "kept", "ready"}
+>>>>>>> refs/up/9239now
 
 // Keep the longer kinds first when one kind ends with another. The first
 // matching suffix determines the owner of a logical name.

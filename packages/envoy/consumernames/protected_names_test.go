@@ -11,10 +11,17 @@ func TestDaemonDurablesCarryEachFamilyKey(t *testing.T) {
 		project string
 		handoff []string
 	}{
+<<<<<<< 12de77c8958298e3fb36b9cab3d87f1ecd582090
 		{"INFRA", []string{"legion-go-infra-answers"}},
 		{"AB2", []string{"legion-go-ab2-answers"}},
 		{"example-project", []string{"legion-go-exampleproject-answers"}},
 		{"---", nil},
+=======
+		{"INFRA", []string{"legion-go-INFRA-dispatch", "legion-go-INFRA-github", "legion-go-INFRA-wake", "legion-go-INFRA-kept", "legion-go-INFRA-ready", "legion-go-infra-answers"}, "legion-go-INFRA-wake-project"},
+		{"AB2", []string{"legion-go-AB2-dispatch", "legion-go-AB2-github", "legion-go-AB2-wake", "legion-go-AB2-kept", "legion-go-AB2-ready", "legion-go-ab2-answers"}, "legion-go-AB2-wake-project"},
+		{"example-project", []string{"legion-go-example-project-dispatch", "legion-go-example-project-github", "legion-go-example-project-wake", "legion-go-example-project-kept", "legion-go-example-project-ready", "legion-go-exampleproject-answers"}, "legion-go-example-project-wake-project"},
+		{"---", []string{"legion-go-----dispatch", "legion-go-----github", "legion-go-----wake", "legion-go-----kept", "legion-go-----ready"}, "legion-go-----wake-project"},
+>>>>>>> refs/up/9239now
 	} {
 		t.Run(row.project, func(t *testing.T) {
 			var want []string

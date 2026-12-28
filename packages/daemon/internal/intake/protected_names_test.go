@@ -21,8 +21,12 @@ func TestProtectedConsumerNamesHoldEachDaemonDurable(t *testing.T) {
 			}
 			names := consumernames.DaemonDurables(project)
 			grant := pc.Deny(natsgrant.Listener("m"), natsgrant.SessionListenerOwner("m"))
+<<<<<<< 12de77c8958298e3fb36b9cab3d87f1ecd582090
 			for _, consumer := range consumers {
 				name := consumer.Name
+=======
+			for _, name := range []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project), keptConsumerName(project), handoffConsumerName(token)} {
+>>>>>>> refs/up/9239now
 				if !slices.Contains(names, name) {
 					t.Errorf("daemon durable %s absent from its family: %v", name, names)
 				}

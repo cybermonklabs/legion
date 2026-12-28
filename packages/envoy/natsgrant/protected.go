@@ -210,7 +210,11 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc := &ProtectedConsumers{
 		projects:           slices.Clone(projects),
 		listenerMachineIDs: slices.Clone(listenerMachineIDs),
+<<<<<<< 12de77c8958298e3fb36b9cab3d87f1ecd582090
 		names:              make([]protectedConsumer, 0, 48+2*len(listenerMachineIDs)+23*len(projects)),
+=======
+		names:              make([]protectedConsumer, 0, 48+2*len(listenerMachineIDs)+15*len(projects)),
+>>>>>>> refs/up/9239now
 	}
 	for _, name := range DispatchDurables() {
 		pc.addPair(name, consumerDispatch, "")

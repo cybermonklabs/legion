@@ -451,11 +451,17 @@ type sweptPass struct {
 }
 
 func (c *Consumers) failureSweep() *failureSweep {
+<<<<<<< 12de77c8958298e3fb36b9cab3d87f1ecd582090
 	names := make([]string, len(c.lanes))
 	for i := range c.lanes {
 		names[i] = c.lanes[i].progress.name
 	}
 	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo, names: names}
+=======
+	project := c.spec.Project
+	return &failureSweep{spec: c.spec, pool: c.pool, info: c.consumerInfo,
+		names: []string{dispatchConsumerName(project), githubConsumerName(project), WakeConsumerName(project), keptConsumerName(project)}}
+>>>>>>> refs/up/9239now
 }
 
 func (c *Consumers) sweepFailures(ctx context.Context) error {

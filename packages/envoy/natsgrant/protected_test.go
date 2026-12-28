@@ -54,7 +54,11 @@ func protectedTestNames() []protectedTestName {
 		pair("listener-"+machine.spelling, "listener", machine.id)
 	}
 	for _, project := range []struct{ key, token string }{{"INFRA", "infra"}, {"AB2", "ab2"}} {
+<<<<<<< 12de77c8958298e3fb36b9cab3d87f1ecd582090
 		for _, kind := range []string{"private-dispatch", "private-project", "private-wake", "wake-project", "project-access", "dispatch", "github", "wake", "ready", "project"} {
+=======
+		for _, kind := range []string{"dispatch", "github", "wake", "kept", "ready"} {
+>>>>>>> refs/up/9239now
 			pair("legion-go-"+project.key+"-"+kind, "daemon", project.key)
 		}
 		pair("legion-go-"+project.token+"-answers", "daemon", project.key)

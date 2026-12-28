@@ -138,6 +138,7 @@ revision:
   `Config.Metadata` and `Config.CheckKey` from it.
   `FamilyNaming(family, logical)` takes only the family's own keys: Dispatch's store only
   `delivery-events` and `delivery-jobs` (`DispatchDeliveryDurable`, `DispatchJobDurable`), a
+<<<<<<< 12de77c8958298e3fb36b9cab3d87f1ecd582090
   daemon's store only the names `DaemonDurables` gives for its own project, and the session store a key `CheckKey` passes or the `DurableKey` of
   a listener's durable (`ListenerDurablePrefix`, the prefix `bus.ListenerDurable` names it by). Any
   other key is `ErrInvalidKey`, naming it, and the `Naming` it gives carries the family's rule
@@ -145,6 +146,18 @@ revision:
   record. The fence judges a record's names by its key's own prefix, so without the key rule a
   record of a daemon's store keyed by the listener's durable, or a session-store record keyed by
   `DurableKey` of a daemon's durable, would name that durable as its own.
+=======
+  daemon's store only `legion-go-<project>-<kind>` of its own project for the kinds `dispatch`,
+  `github`, `wake`, `kept` and `ready`, and its hand-off consumer's `legion-go-<token>-answers`,
+  token the project's lowercase letters and digits, and the session store a key `CheckKey` passes
+  or the `DurableKey` of a listener's durable (`ListenerDurablePrefix`, the prefix
+  `bus.ListenerDurable` names it by). Any other key is `ErrInvalidKey`, naming it, and the
+  `Naming` it gives carries the family's rule (`Naming.CheckKey`), so a `Names` built from it
+  refuses another family's key before it reads the record. The fence judges a record's names by
+  its key's own prefix, so without the key rule a record of a daemon's store keyed by the
+  listener's durable, or a session-store record keyed by `DurableKey` of a daemon's durable,
+  would name that durable as its own.
+>>>>>>> refs/up/9239now
   `CheckFamily(family, logical, record)` is the fence by that table, the one a reader of the store
   uses (an operator's status, census or cleanup, in a module that cannot import the creators'),
   and it answers what the family's creator answers. Its nil says only that the key is of the
