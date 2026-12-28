@@ -225,7 +225,9 @@ func TestTheMigrationsApplyBeforeTheCIStreamExists(t *testing.T) {
 // Two runners that start at once each apply a version once between them while they hold the key:
 // the server finished one insert into events.legion_schema_versions for each version
 // (system.query_log). The count is of inserts, not of rows, since a Replicated table keeps one of
-// two inserts identical byte for byte and a merge keeps one row of two for a version.
+// two inserts identical byte for byte and a merge keeps one row of two for a version. So the test
+// ends with two identical inserts of one version, which must count as two and leave one row: a count
+// of rows would miss a version applied twice.
 func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	var key sync.Mutex
@@ -238,6 +240,16 @@ func TestTwoRunnersApplyEachVersionOnceUnderTheKey(t *testing.T) {
 	versions := runTwo(t, store.Client(telemetrytest.Schema), held)
 	if inserts := versionInserts(t, store, since); inserts != versions {
 		t.Errorf("two runners under the key made %d inserts of a version for %d versions, want one each", inserts, versions)
+	}
+	again := store.Query(t, telemetrytest.Admin, "SELECT now64(6)")
+	for range 2 {
+		if err := store.Client(telemetrytest.Schema).Exec(t.Context(), "INSERT INTO events.legion_schema_versions (version, name, checksum, applied_checksum, applied_at) VALUES (1, 'twice', '', '', '"+again+"')"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inserts, rows := versionInserts(t, store, again), count(t, store, "SELECT count() FROM events.legion_schema_versions WHERE version = 1")
+	if inserts != 2 || rows != 1 {
+		t.Errorf("two identical inserts of one version count as %d inserts and leave %d rows, want two inserts and one row", inserts, rows)
 	}
 }
 
