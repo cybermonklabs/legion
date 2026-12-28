@@ -211,7 +211,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/priorities/{id}/history":             "/api/v1/priorities/" + c.priority + "/history",
 		"/api/v1/projects":                            "/api/v1/projects",
 		"/api/v1/projects/{key}/architecture-sources": "/api/v1/projects/" + c.project + "/architecture-sources",
-		"/api/v1/projects/{key}/artifacts":            "/api/v1/projects/" + c.project + "/artifacts",
 		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
 		"/api/v1/projects/{key}/asks/waiting-count":   "/api/v1/projects/" + c.project + "/asks/waiting-count",
 		"/api/v1/projects/{key}/legion/daemon":        "/api/v1/projects/" + c.project + "/legion/daemon",
@@ -225,6 +224,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/whoami":                              "/api/v1/whoami",
 		"/api/v2/me":                                  "/api/v2/me",
 		"/api/v2/me/push":                             "/api/v2/me/push",
+		"/api/v2/projects/{key}/artifacts":            "/api/v2/projects/" + c.project + "/artifacts?issue=none&limit=200&offset=0",
 	}
 }
 
