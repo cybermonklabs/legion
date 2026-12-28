@@ -108,7 +108,7 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 		log = slog.Default()
 	}
 	cfg.SlotRule = cfg.SlotRule.OrMain()
-	e := &Engine{store: store, cfg: cfg, log: log,
+	e := &Engine{store: store, cfg: cfg, log: log, taskSynchronize: true,
 		droppedSettlements: intake.NewRecentKeys[intake.SettlementIdentity](intake.DroppedSettlementsKept)}
 	e.coreEvents = core(store, e)
 	return e
