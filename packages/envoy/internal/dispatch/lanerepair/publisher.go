@@ -151,7 +151,7 @@ func mintStatus(err error) (int, bool) {
 	if errors.As(err, &status) {
 		return status.Status, true
 	}
-	if limited, ok := githubapp.AsRateLimit(err); ok && !limited.Held && !limited.Incomplete && limited.Status != 0 {
+	if limited, ok := githubapp.AsRateLimit(err); ok && !limited.Held && limited.Status != 0 {
 		return limited.Status, true
 	}
 	if errors.Is(err, githubapp.ErrNoInstallation) {
