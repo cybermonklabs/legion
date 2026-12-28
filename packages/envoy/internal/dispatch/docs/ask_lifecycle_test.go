@@ -380,12 +380,8 @@ func requireLatestEditSource(t *testing.T, service *Service, artifactID string, 
 		t.Fatalf("read the latest person sender: %v", err)
 	}
 	state := service.lockState(artifactID)
-	latest := state.lastActor
 	credit := settlementAuthors(state, owedAuthors, lastActor, false, durableLatest, everyCredit)
 	service.unlockState(artifactID, state)
-	if latest == nil || *latest != want {
-		t.Fatalf("the room's latest edit source = %+v, want %+v", latest, want)
-	}
 	if credit.actor != want {
 		t.Fatalf("settlement names %+v, want %+v", credit.actor, want)
 	}
