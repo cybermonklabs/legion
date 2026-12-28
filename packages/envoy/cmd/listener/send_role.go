@@ -31,10 +31,10 @@ func refuseRoleMark(w http.ResponseWriter, r *http.Request, d *listenerDeps, rec
 	return false
 }
 
-func answerRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder string, keep bus.Keep) {
+func answerRoleSend(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, holder string, keep bus.Keep) *keyedRepeat {
 	if request.ConnectedOnly {
 		refuseConnectedRoleMiss(w, record, item.Role)
-		return
+		return nil
 	}
 	var result roles.Resolution
 	if holder == "" {
@@ -44,31 +44,31 @@ func answerRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps,
 		result, err = resolveRoleHolderFromLeaders(ctx, d, item.Role)
 		if err != nil {
 			refuseRoleClaimRead(w, record, item.Role, err)
-			return
+			return nil
 		}
 	}
-	handOffOrKeepRoleSend(ctx, w, d, record, charge, item, sender, request, target, keep, result)
+	return handOffOrKeepRoleSend(ctx, r, w, d, record, charge, item, sender, request, target, keep, result)
 }
 
-func resolveMarkedKeepSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep) (roles.Resolution, bool) {
+func resolveMarkedKeepSend(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep) (roles.Resolution, *keyedRepeat, bool) {
 	result, err := resolveRoleHolderFromLeaders(ctx, d, item.Role)
 	if err != nil {
 		refuseRoleClaimRead(w, record, item.Role, err)
-		return roles.Resolution{}, false
+		return roles.Resolution{}, nil, false
 	}
 	targetHoldsRole := result.Holder == target
 	switch {
 	case targetHoldsRole && result.State == roles.Live:
 		item.HolderEpoch = envelopeHolderEpoch(result.HolderEpoch)
-		return result, true
+		return result, nil, true
 	case request.ConnectedOnly && targetHoldsRole:
 		refuseConnectedRoleStopped(w, record, item.Role)
 	case request.ConnectedOnly:
 		refuseConnectedRoleMiss(w, record, item.Role)
 	default:
-		handOffOrKeepRoleSend(ctx, w, d, record, charge, item, sender, request, target, keep, result)
+		return roles.Resolution{}, handOffOrKeepRoleSend(ctx, r, w, d, record, charge, item, sender, request, target, keep, result), false
 	}
-	return roles.Resolution{}, false
+	return roles.Resolution{}, nil, false
 }
 
 const connectedRoleSendRefusalSuffix = ", and a send that asks for a running session keeps nothing"
@@ -140,33 +140,37 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 	return keepFor, false
 }
 
-func handOffOrKeepRoleSend(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep, result roles.Resolution) {
+func handOffOrKeepRoleSend(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target string, keep bus.Keep, result roles.Resolution) *keyedRepeat {
 	if result.State != roles.Live {
-		handed, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
+		handed, repeat, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 			roleToken: item.Role, stampSender: true,
-			optedOut: optedOutOfHandoff(request.MessageBody),
+			optedOut: optedOutOfHandoff(request.MessageBody), msgID: keyedSendMsgID(*item, request.IdempotencyKey),
 		}, record, sender, item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
-			return
+			return nil
+		}
+		if repeat != nil {
+			return repeat
 		}
 		if handed != nil {
-			record.accept(w, handedOffSendResponse(*item, request.ExpectsReply, handed, duplicate))
-			return
+			record.accept(w, handedOffSendResponse(ctx, r, d, *item, request.ExpectsReply, handed, duplicate))
+			return nil
 		}
 		if bus.ClassifyKeptCopyFor(*item, keep.For) == bus.KeptCopyUnanswered {
 			reportRoleWake(d, d.delivery.logger, item.Role, false)
 			charge.woke()
 			record.refuseRoleSendNoSourceSession(w, item.Role, result)
-			return
+			return nil
 		}
 	}
 	if refusal := keptLaneRefusal(ctx, *d.delivery, item.Role, keep.For); refusal != nil {
 		record.refuseBusUnavailable(w, refusal)
-		return
+		return nil
 	}
 	charge.woke()
 	keepRoleSend(w, d, record, charge, item, sender, target, result.Holder, request.ExpectsReply, keep)
+	return nil
 }
 
 func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, target, holder string, expectsReply json.RawMessage, keep bus.Keep) {
