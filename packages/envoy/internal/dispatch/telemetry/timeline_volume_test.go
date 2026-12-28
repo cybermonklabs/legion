@@ -1,8 +1,11 @@
 package telemetry_test
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -32,19 +35,13 @@ func TestTimelineRefreshKeepsFullBatchMemoryBounded(t *testing.T) {
 	}
 }
 
-func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
-	store := seedTimelineVolume(t)
-	admin := store.Client(telemetrytest.Admin)
-
-	waitForMerges := func(what string) {
-		started := time.Now()
-		testwait.Until(t, what, func() (int, bool) {
-			merges := count(t, store, "SELECT count() FROM system.merges")
-			return merges, merges == 0
-		})
-		t.Logf("waiting for %s took %s", what, time.Since(started))
-	}
-	waitForMerges("the fill's merges to end")
+// TestTheTimelineReadsOneIssueInUnderASecond's store is filled in a build action
+// (//bazel/clickhouse:state_volume_timeline, cmd/timelinevolumestate), which runs the case's real
+// fill and writes its receipt. Each part restores that store behind its gate
+// (restoreTimelineVolume) and runs live checks: the first the tree's reads, the refreshes and TL's
+// stored rows; the second replays the first's writes that the reads depend on, then reads.
+func TestTheTimelineReadsOneIssueInUnderASecondRefreshes(t *testing.T) {
+	store, receipt := restoreTimelineVolume(t)
 	t.Run("IssueRoots", func(t *testing.T) {
 		const at = "2026-12-19 09:00:00"
 		const issues = "P1-%"
@@ -59,7 +56,7 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 		if rows != "1251" {
 			t.Fatalf("issue_roots(%s) returned %s rows, want 1251", issues, rows)
 		}
-		dispatchRow(t, store, liveEvents, 9899999, "project.created", "P1", "", "2026-12-15 09:00:00", `{"visibility":"public"}`)
+		volumeProjectCreated(t, store)
 		const (
 			treeFactRowsGranule  = 256
 			treeFactRowsPerIssue = 2
@@ -91,10 +88,9 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 			}
 		}
 	})
-	// Move the fill's marks an hour back, so they are past the refresh's 10-second margin without a
-	// wait. TestTimelineRefreshKeepsFullBatchMemoryBounded keeps the wait on the server's clock.
-	backdateTimelineChanges(t, store)
-	fill := measureTimelineVolumeRefreshes(t, store).ReadRows
+	// The fill's refreshes ran in the build: read the live refreshes from a fresh mark.
+	refreshReads(t, store)
+	fill := receipt.ReadRows
 
 	quietBound := func() int {
 		t.Helper()
@@ -142,12 +138,32 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	if stored, live := storedAndLiveAfter(t, store, func() { refreshTimeline(t, store) }); stored != live {
 		t.Errorf("TL's stored visits and segments differ from the live views' after the refresh:\nstored %s\n  live %s", stored, live)
 	}
+}
+
+func TestTheTimelineReadsOneIssueInUnderASecondReads(t *testing.T) {
+	store, _ := restoreTimelineVolume(t)
+	admin := store.Client(telemetrytest.Admin)
+	// Replay the writes of the refreshes part that the reads read: IssueRoots' project.created, and
+	// the new event of TL-1 and the new visit of TL-2, each with its refresh. That part's other
+	// refreshes (the quiet one, the whole-input control and the tree's) store no row these reads read.
+	volumeProjectCreated(t, store)
+	f := newTimelineFixture(t)
+	f.Event = 95000
+	f.comment("TL-1", "2026-12-10T14:25:00Z", farm, "A note.")
+	f.send(store)
+	refreshTimeline(t, store)
+	f.comment("TL-2", "2026-12-11T09:20:00Z", farm, "Stage started: writer tl-2-writer\nSession: ses_w2\nModel: model-a")
+	f.send(store)
+	refreshTimeline(t, store)
+	if stored, live := storedAndLive(t, store); stored != live {
+		t.Errorf("TL's stored visits and segments differ from the live views' after the replayed writes:\nstored %s\n  live %s", stored, live)
+	}
 
 	// Add unrelated scan input only after checking the real refreshes and TL's stored rows.
 	noiseStarted := time.Now()
 	fillTimelineVolume(t, admin, timelineReadNoise...)
 	t.Logf("inserting the read controls' extra rows took %s", time.Since(noiseStarted))
-	waitForMerges("the read controls' merges to end")
+	waitForVolumeMerges(t, store, "the read controls' merges to end")
 	readStarted := time.Now()
 
 	views := []string{"issue_timeline", "issue_lives", "issue_state_spans", "person_waits", "stage_visits", "issue_intervals", "issue_events"}
@@ -248,7 +264,7 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	for offset := 0; offset < 262144; offset += deliveryBlock {
 		fillTimelineVolume(t, admin, fmt.Sprintf(timelineRawDeliveryNoise, offset, deliveryBlock))
 	}
-	waitForMerges("the raw delivery controls' merges to end")
+	waitForVolumeMerges(t, store, "the raw delivery controls' merges to end")
 	pruned := readIssue("issue_pull_requests", "TL-1")
 	checkIssueRead("issue_pull_requests", "TL-2")
 	checkIssueRead("issue_pull_requests", "TL-9000")
@@ -260,6 +276,54 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 	}
 	logSlowestReaderRead(t, store, readsBegan)
 	t.Logf("checking reads and scan controls took %s", time.Since(readStarted))
+}
+
+// restoreTimelineVolume restores the filled volume store (TELEMETRY_TIMELINE_VOLUME_STATE_RUNFILE)
+// in place of the server's store, runs its gate (timelinefixture.CheckRestoredVolume) before
+// anything else, and then readies the store as the fill's own setup did (seedTimelineVolume): the
+// migrations, the reader and its logins, and the held refresh schedules. It answers the store and
+// the fill's receipt.
+func restoreTimelineVolume(t *testing.T) (*telemetrytest.Store, timelinefixture.Receipt) {
+	t.Helper()
+	setupStarted := time.Now()
+	dir := os.Getenv("TELEMETRY_TIMELINE_VOLUME_STATE_RUNFILE")
+	if dir == "" {
+		t.Fatal("TELEMETRY_TIMELINE_VOLUME_STATE_RUNFILE names no filled volume store; the case's service is //bazel/clickhouse:server_volume_timeline_filled")
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR")), filepath.FromSlash(dir))
+	}
+	options := telemetrytest.EnvOptions()
+	options.Restore = dir
+	began, err := telemetry.NewClient(options.ClickHouseURL, telemetrytest.Admin).Query(t.Context(), "SELECT toString(now64(6, 'UTC')) FORMAT TabSeparated")
+	if err != nil {
+		t.Fatalf("read the server's clock before the restore: %v", err)
+	}
+	store := telemetrytest.Start(t, options)
+	receipt := timelinefixture.CheckRestoredVolume(t, store, dir, strings.TrimSpace(began))
+	store.Migrate(t)
+	store.GrantReaders(t)
+	t.Logf("restoring the filled volume store and setting up the reader took %s", time.Since(setupStarted))
+	holdTimelineRefreshes(t, store)
+	needViews(t, store, timelineRefresh)
+	waitForVolumeMerges(t, store, "the restored store's merges to end")
+	return store, receipt
+}
+
+// volumeProjectCreated is IssueRoots' project.created of P1, public; the reads part replays it.
+func volumeProjectCreated(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	dispatchRow(t, store, liveEvents, 9899999, "project.created", "P1", "", "2026-12-15 09:00:00", `{"visibility":"public"}`)
+}
+
+func waitForVolumeMerges(t *testing.T, store *telemetrytest.Store, what string) {
+	t.Helper()
+	started := time.Now()
+	testwait.Until(t, what, func() (int, bool) {
+		merges := count(t, store, "SELECT count() FROM system.merges")
+		return merges, merges == 0
+	})
+	t.Logf("waiting for %s took %s", what, time.Since(started))
 }
 
 // logSlowestReaderRead logs the slowest read by the reader logins (legion_dispatch and
@@ -283,13 +347,12 @@ func logSlowestReaderRead(t *testing.T, store *telemetrytest.Store, began string
 
 // The volume fill is timelinefixture's, which the volume state's build tool also runs.
 var (
-	seedTimelineVolume             = timelinefixture.SeedTimelineVolume
-	firstTimelineVolumeRefresh     = timelinefixture.FirstTimelineVolumeRefresh
-	measureTimelineVolumeRefreshes = timelinefixture.MeasureTimelineVolumeRefreshes
-	logMemoryAtFailure             = timelinefixture.LogMemoryAtFailure
-	refreshReads                   = timelinefixture.RefreshReads
-	refreshPeak                    = timelinefixture.RefreshPeak
-	fillTimelineVolume             = timelinefixture.FillTimelineVolume
+	seedTimelineVolume         = timelinefixture.SeedTimelineVolume
+	firstTimelineVolumeRefresh = timelinefixture.FirstTimelineVolumeRefresh
+	logMemoryAtFailure         = timelinefixture.LogMemoryAtFailure
+	refreshReads               = timelinefixture.RefreshReads
+	refreshPeak                = timelinefixture.RefreshPeak
+	fillTimelineVolume         = timelinefixture.FillTimelineVolume
 )
 
 const (
