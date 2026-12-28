@@ -177,6 +177,23 @@ type ImageReport struct {
 	ModelFallback  string
 	CapacityWaits  int
 	CapacityReason string
+	DispatchPlugin bool
+}
+
+const dispatchPluginPrefix = "probe-image: pi-dispatch-plugin="
+
+// DispatchPluginLine is the line the image probe prints when it loaded pi-dispatch from dir.
+func DispatchPluginLine(dir string) string { return dispatchPluginPrefix + dir }
+
+var dispatchPluginLine = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(dispatchPluginPrefix) + `(\S+)$`)
+
+// DispatchPlugin returns the pi-dispatch directory the image probe loaded, or "" when it loaded none.
+func DispatchPlugin(output string) string {
+	match := dispatchPluginLine.FindStringSubmatch(output)
+	if match == nil {
+		return ""
+	}
+	return match[1]
 }
 
 const markThenContract = `(?: .*)? daemon-api-version=[0-9]+$`

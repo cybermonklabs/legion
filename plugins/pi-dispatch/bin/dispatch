@@ -1,5 +1,24 @@
 #!/bin/sh
-here=$(CDPATH='' cd "$(dirname "$0")" && pwd)
+# dispatch — Dispatch CLI wrapper for @sjawhar/pi-dispatch.
+#
+# Resolves its own path through symlinks before computing the dist/
+# location, so a symlink from a user bin directory (or anywhere else)
+# reaches the right dist/dispatch.js without a shim script in between.
+#
+# Portable: uses only POSIX readlink (no -f), handles relative links
+# and paths with spaces. Works on supported Linux and macOS.
+set -eu
+
+# Resolve $0 through any chain of symlinks.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink -- "$self") || break
+  case $link in
+    /*) self=$link ;;
+    *)  self="$(dirname -- "$self")/$link" ;;
+  esac
+done
+here=$(CDPATH='' cd -- "$(dirname -- "$self")" && pwd)
 cli="$here/../dist/dispatch.js"
 [ -f "$cli" ] || { echo "dispatch: $cli is missing; build the plugin (bun run build)" >&2; exit 2; }
 exec bun "$cli" "$@"

@@ -1387,3 +1387,30 @@ func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 		}
 	})
 }
+
+func TestThePodLaneLoadsPiDispatchBesideTheEnvoyRootOnlyWhenItHoldsAManifest(t *testing.T) {
+	dir := t.TempDir()
+	envoy := filepath.Join(dir, "pi-envoy")
+	dispatch := filepath.Join(dir, "pi-dispatch")
+	if err := os.MkdirAll(envoy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := DispatchPluginBeside(envoy); got != "" {
+		t.Fatalf("with no pi-dispatch directory, DispatchPluginBeside = %q, want none", got)
+	}
+	if err := os.MkdirAll(filepath.Join(dispatch, "package.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := DispatchPluginBeside(envoy); got != "" {
+		t.Fatalf("with a directory named package.json, DispatchPluginBeside = %q, want none", got)
+	}
+	if err := os.Remove(filepath.Join(dispatch, "package.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dispatch, "package.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := DispatchPluginBeside(envoy); got != dispatch {
+		t.Fatalf("DispatchPluginBeside = %q, want %q", got, dispatch)
+	}
+}

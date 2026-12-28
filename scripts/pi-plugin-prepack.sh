@@ -79,8 +79,7 @@ for dir in "${bundled[@]}"; do notice_inputs+=(--input "$dir/package.json"); don
 case "$name" in
 @sjawhar/pi-envoy)
   bun build extensions/envoy.ts --outdir dist --target bun --format esm --minify-whitespace --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils --metafile="$metafiles/envoy.json"
-  "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" dist "$metafiles/dispatch.json"
-  bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/envoy.json" "$metafiles/dispatch.json" dist/THIRD_PARTY_NOTICES
+  bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/envoy.json" dist/THIRD_PARTY_NOTICES
   ;;
 @sjawhar/pi-dispatch)
   bun build src/extension.ts --outfile dist/extension.js --target bun --format esm --metafile="$metafiles/extension.json"

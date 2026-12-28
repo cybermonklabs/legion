@@ -1114,3 +1114,63 @@ func TestAnInstallRemakesAPoisonedCacheAndSparesARealOne(t *testing.T) {
 }
 
 func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'" }
+
+func TestAPodLoadsPiDispatchOnlyWhereItsLaunchCarriesOne(t *testing.T) {
+	t.Parallel()
+	withDispatch := testPlugins()
+	withDispatch.PiDispatch = "9.5.0"
+	for _, tc := range []struct {
+		name         string
+		plugins      *runtime.PluginInstall
+		imageCarries bool
+		installed    bool
+	}{
+		{name: "an image whose probe found no pi-dispatch"},
+		{name: "an image whose probe found pi-dispatch", imageCarries: true},
+		{name: "an installed pair that names no pi-dispatch", plugins: testPlugins(), imageCarries: true},
+		{name: "an install that names pi-dispatch", plugins: withDispatch, installed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, err := configure(goldenOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.SetImageDispatchPlugin(tc.imageCarries)
+			spec := workerSpec(t)
+			spec.Plugins = tc.plugins
+			l, err := r.prepare(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			argv := launcherCommand(l, r).Argv
+			var extensions, dispatch []string
+			for i := 0; i+1 < len(argv); i++ {
+				if argv[i] == "--extension" {
+					extensions = append(extensions, argv[i+1])
+					if strings.HasSuffix(argv[i+1], "/pi-dispatch") {
+						dispatch = append(dispatch, argv[i+1])
+					}
+				}
+			}
+			want := []string(nil)
+			switch {
+			case tc.installed:
+				envoy, _ := pluginRoots(pluginGenDir(roleStateHome(claim.Agent(claim.RoleTester)), spec.Generation))
+				want = []string{dispatchBeside(envoy)}
+			case tc.plugins == nil && tc.imageCarries:
+				want = []string{dispatchPlugin}
+			}
+			if !slices.Equal(dispatch, want) {
+				t.Fatalf("pi-dispatch extensions %q, want %q (every extension: %q)", dispatch, want, extensions)
+			}
+			if want != nil && extensions[len(extensions)-1] != want[0] {
+				t.Fatalf("extensions %q, want pi-dispatch after pi-envoy and pi-legion", extensions)
+			}
+			dispatchSpec := "@sjawhar/pi-dispatch@9.5.0"
+			if got := strings.Contains(strings.Join(argv, " "), dispatchSpec); got != tc.installed {
+				t.Fatalf("the start names %s: %v, want %v", dispatchSpec, got, tc.installed)
+			}
+		})
+	}
+}

@@ -3,8 +3,8 @@
 `@sjawhar/pi-dispatch` is the Oh My Pi plugin for Dispatch.
 It ships the `dispatch` command and the Dispatch skills.
 It is not on npm, and no installer installs it.
-The worker image carries it at `/opt/legion/pi-dispatch`, and no pod loads it.
-`@sjawhar/pi-envoy` ships its own `dispatch` command and the same skills.
+The worker image carries it at `/opt/legion/pi-dispatch`, and a pod loads it there beside pi-envoy and pi-legion.
+`@sjawhar/pi-envoy` ships neither: its `bin/dispatch` forwards to this plugin's until a later release removes it.
 
 ## What it ships
 

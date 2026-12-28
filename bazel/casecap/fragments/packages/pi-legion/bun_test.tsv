@@ -134,6 +134,7 @@
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T5 env inventory: Go-checked client reads are protected and never match the raw harness"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T5 env inventory: harness matches both captured rows and no extra names"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T5 env inventory: raw harness entries exclude identity names and namespaces"]	300
+["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T5 fail-closed Bash: /opt/legion/pi-dispatch/dist/dispatch.js login --help"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T5 fail-closed Bash: /opt/legion/pi-envoy/dist/dispatch.js login --help"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T5 fail-closed Bash: /usr/local/bin/bun /opt/legion/pi-envoy/dist/dispatch.js login --device --scope person,p0"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T5 fail-closed Bash: DISPATCH_TOKEN_BROKER=1 dispatch proxy -- agent-secrets whoami"]	300
@@ -146,6 +147,7 @@
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T5 fail-closed Bash: XDG_STATE_HOME=/x agent-secrets whoami"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T5 fail-closed Bash: a long program word with a backslash scores at once"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T5 fail-closed Bash: agent-secrets whoami --json | jq ."]	300
+["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T5 fail-closed Bash: bun /opt/legion/pi-dispatch/dist/dispatch.js login --help"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T5 fail-closed Bash: bun /opt/legion/pi-envoy/dist/dispatch.js login --help"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T5 fail-closed Bash: command -V agent-secrets; type agent-secrets"]	300
 ["packages/pi-legion/scripts/skill-scenarios/controller-p0.test.ts","controller-p0 T5 fail-closed Bash: command -v agent-secrets"]	300

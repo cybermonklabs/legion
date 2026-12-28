@@ -1,0 +1,144 @@
+import { afterAll, expect, test } from "bun:test";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+const forwarder = readFileSync(path.resolve(import.meta.dir, "..", "bin", "dispatch"), "utf8");
+const roots: string[] = [];
+afterAll(() => {
+  for (const root of roots) rmSync(root, { recursive: true, force: true });
+});
+
+const fake = (name: string) =>
+  `#!/bin/sh\necho "ran ${name}"\nfor arg do printf '<%s>\\n' "$arg"; done\ncat\necho "to stderr" >&2\nexit 7\n`;
+
+function tree(files: Record<string, string>): string {
+  const root = mkdtempSync(path.join(tmpdir(), "dispatch-forwarder-"));
+  roots.push(root);
+  for (const [name, body] of Object.entries(files)) {
+    const file = path.join(root, name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, body);
+    chmodSync(file, 0o755);
+  }
+  return root;
+}
+
+function run(file: string, args: string[] = [], stdin = "") {
+  const result = Bun.spawnSync(["/bin/sh", "-c", 'exec "$0" "$@"', file, ...args], {
+    stdin: Buffer.from(stdin),
+    env: { PATH: process.env.PATH ?? "" },
+  });
+  return {
+    exit: result.exitCode,
+    stdout: result.stdout.toString(),
+    stderr: result.stderr.toString(),
+  };
+}
+
+const passedThrough = (name: string) => ({
+  exit: 7,
+  stdout: `ran ${name}\n<--help>\n<two words>\n<>\ninput line\n`,
+  stderr: "to stderr\n",
+});
+
+test.each([
+  ["an npm install", "node_modules/@sjawhar"],
+  ["the worker image", "opt/legion"],
+])(
+  "in %s, a sibling pi-dispatch runs with the same arguments, input, output and exit status",
+  (_, dir) => {
+    const root = tree({
+      [`${dir}/pi-envoy/bin/dispatch`]: forwarder,
+      [`${dir}/pi-dispatch/bin/dispatch`]: fake("sibling"),
+    });
+    expect(
+      run(
+        path.join(root, dir, "pi-envoy/bin/dispatch"),
+        ["--help", "two words", ""],
+        "input line\n"
+      )
+    ).toEqual(passedThrough("sibling"));
+  }
+);
+
+test("in a repository checkout, plugins/pi-dispatch runs", () => {
+  const root = tree({
+    "repo/packages/pi-envoy/bin/dispatch": forwarder,
+    "repo/plugins/pi-dispatch/bin/dispatch": fake("checkout"),
+  });
+  expect(
+    run(
+      path.join(root, "repo/packages/pi-envoy/bin/dispatch"),
+      ["--help", "two words", ""],
+      "input line\n"
+    )
+  ).toEqual(passedThrough("checkout"));
+});
+
+test("through an omp plugin link, the linked tree's pi-dispatch runs, not the one beside the link", () => {
+  const root = tree({
+    "repo/packages/pi-envoy/bin/dispatch": forwarder,
+    "repo/plugins/pi-dispatch/bin/dispatch": fake("checkout"),
+    "plugins/node_modules/@sjawhar/pi-dispatch/bin/dispatch": fake("beside the link"),
+  });
+  symlinkSync(
+    path.join(root, "repo/packages/pi-envoy"),
+    path.join(root, "plugins/node_modules/@sjawhar/pi-envoy"),
+    "dir"
+  );
+  expect(run(path.join(root, "plugins/node_modules/@sjawhar/pi-envoy/bin/dispatch")).stdout).toBe(
+    "ran checkout\n"
+  );
+});
+
+test("through a plugins directory that links pi-envoy and pi-dispatch from unrelated directories, the pi-dispatch beside the link runs", () => {
+  const root = tree({
+    "a/pi-envoy/bin/dispatch": forwarder,
+    "b/pi-dispatch/bin/dispatch": fake("linked"),
+  });
+  const plugins = path.join(root, "plugins/node_modules/@sjawhar");
+  mkdirSync(plugins, { recursive: true });
+  symlinkSync(path.join(root, "a/pi-envoy"), path.join(plugins, "pi-envoy"), "dir");
+  symlinkSync(path.join(root, "b/pi-dispatch"), path.join(plugins, "pi-dispatch"), "dir");
+  expect(run(path.join(plugins, "pi-envoy/bin/dispatch")).stdout).toBe("ran linked\n");
+});
+
+test("through a relative symlink to the script, the plugin's sibling runs", () => {
+  const root = tree({
+    "node_modules/@sjawhar/pi-envoy/bin/dispatch": forwarder,
+    "node_modules/@sjawhar/pi-dispatch/bin/dispatch": fake("sibling"),
+  });
+  mkdirSync(path.join(root, "shims"));
+  symlinkSync("../node_modules/@sjawhar/pi-envoy/bin/dispatch", path.join(root, "shims/dispatch"));
+  expect(run(path.join(root, "shims/dispatch")).stdout).toBe("ran sibling\n");
+});
+
+test.each([
+  ["no pi-dispatch", {}],
+  ["a pi-dispatch whose bin/dispatch is not executable", { "x/pi-dispatch/bin/dispatch": "" }],
+])("with %s beside it, it exits 127 with one line naming @sjawhar/pi-dispatch", (_, extra) => {
+  const root = tree({ "x/pi-envoy/bin/dispatch": forwarder, ...extra });
+  if ("x/pi-dispatch/bin/dispatch" in extra)
+    chmodSync(path.join(root, "x/pi-dispatch/bin/dispatch"), 0o644);
+  const result = run(path.join(root, "x/pi-envoy/bin/dispatch"), ["--help"]);
+  expect({
+    exit: result.exit,
+    stdout: result.stdout,
+    lines: result.stderr.trimEnd().split("\n").length,
+  }).toEqual({
+    exit: 127,
+    stdout: "",
+    lines: 1,
+  });
+  expect(result.stderr).toContain("@sjawhar/pi-dispatch");
+  expect(result.stderr).toContain("omp plugin install @sjawhar/pi-dispatch");
+});

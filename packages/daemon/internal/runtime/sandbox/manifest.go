@@ -655,6 +655,26 @@ func SessionFromVolume(file, root string) (string, error) {
 	return filepath.Join(ompSessionsDir, relative), nil
 }
 
+func (l launch) ompPluginRoots() (envoy, legion string) {
+	if l.spec.Plugins != nil {
+		return pluginRoots(pluginGenDir(roleStateHome(l.slot()), l.spec.Generation))
+	}
+	return envoyPlugin, legionPlugin
+}
+
+func (l launch) dispatchExtension(imageCarriesDispatch bool) string {
+	switch {
+	case !l.runsOMP():
+		return ""
+	case l.spec.Plugins != nil && l.spec.Plugins.PiDispatch != "":
+		envoy, _ := l.ompPluginRoots()
+		return dispatchBeside(envoy)
+	case l.spec.Plugins == nil && imageCarriesDispatch:
+		return dispatchPlugin
+	}
+	return ""
+}
+
 func (l launch) agentArgv(agent []string) []string {
 	if l.runsClaude() {
 		return l.claudeArgv()
@@ -662,11 +682,7 @@ func (l launch) agentArgv(agent []string) []string {
 	if l.runsCodex() {
 		return codexInstall.Argv(l.codex.legion, l.codex.base, l.codex.model, systemPromptPath(l.spec.Generation), runtime.CodexPodTokenFile, l.codex.writableRoots...)
 	}
-	envoy, legion := envoyPlugin, legionPlugin
-	if l.spec.Plugins != nil {
-		slot := l.slot()
-		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(slot), l.spec.Generation))
-	}
+	envoy, legion := l.ompPluginRoots()
 	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
 	resumed := true
 	switch {

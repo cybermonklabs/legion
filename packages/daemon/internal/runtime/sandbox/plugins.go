@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,10 @@ func pluginGenDir(stateHome string, generation uint64) string {
 
 func pluginRoots(genDir string) (envoy, legion string) {
 	return genDir + "/node_modules/@sjawhar/pi-envoy", genDir + "/node_modules/@sjawhar/pi-legion"
+}
+
+func dispatchBeside(envoy string) string {
+	return path.Dir(envoy) + "/pi-dispatch"
 }
 
 func bunSpec(pkg, source string) string {
@@ -66,7 +71,13 @@ func installBlock(stateHome string, generation uint64, plugins *runtime.PluginIn
 	root, genDir := pluginsRoot(stateHome), pluginGenDir(stateHome, generation)
 	legionSpec := bunSpec(runtime.PiLegionPackage, plugins.PiLegion)
 	envoySpec := bunSpec(runtime.PiEnvoyPackage, plugins.PiEnvoy)
+	specs := shellprefix.Literal(legionSpec) + " " + shellprefix.Literal(envoySpec)
 	failMsg := fmt.Sprintf("legion plugins: installing %s and %s failed", legionSpec, envoySpec)
+	if plugins.PiDispatch != "" {
+		dispatchSpec := bunSpec(runtime.PiDispatchPackage, plugins.PiDispatch)
+		specs += " " + shellprefix.Literal(dispatchSpec)
+		failMsg = fmt.Sprintf("legion plugins: installing %s, %s and %s failed", legionSpec, envoySpec, dispatchSpec)
+	}
 	return fmt.Sprintf(`(
   rm -rf -- %s/g*
   mkdir -p -- %s && cd -- %s
@@ -74,7 +85,7 @@ func installBlock(stateHome string, generation uint64, plugins *runtime.PluginIn
   legion_install() {
     [ -d "$cache" ] || rm -f -- "$cache"
     mkdir -p -- "$cache"
-    /usr/bin/flock -w %d -- "$cache" /usr/local/bin/bun add --backend=copyfile --exact %s %s
+    /usr/bin/flock -w %d -- "$cache" /usr/local/bin/bun add --backend=copyfile --exact %s
   }
   legion_install || legion_install \
     || { echo %s; exit 1; }
@@ -84,7 +95,7 @@ func installBlock(stateHome string, generation uint64, plugins *runtime.PluginIn
 		shellprefix.Literal(root),
 		shellprefix.Literal(genDir), shellprefix.Literal(genDir),
 		lockWait,
-		shellprefix.Literal(legionSpec), shellprefix.Literal(envoySpec),
+		specs,
 		shellprefix.Literal(failMsg),
 		shellprefix.Literal(pluginCheckScript),
 		shellprefix.Literal(genDir),

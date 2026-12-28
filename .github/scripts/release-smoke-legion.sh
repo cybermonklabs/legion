@@ -12,7 +12,8 @@
 #
 # No arguments. It reads five variables of the step's environment: $VERSION, the version this run
 # releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair the binary links (carried
-# from plan_and_reserve's plan output), $LEGION_CONTRACT_ORDER, the stamp of this commit's
+# from plan_and_reserve's plan output), with $PI_DISPATCH_VERSION when the binary links a pi-dispatch
+# beside them, $LEGION_CONTRACT_ORDER, the stamp of this commit's
 # contract entries in main's merge order (scripts/daemon-contract-order.sh --stamp, carried from
 # the contract_order step), and $GITHUB_SHA, which the runner sets. It runs
 # out/legion-linux-amd64/legion and out/legion-linux-amd64/legiond, which release-build-legion.sh
@@ -30,7 +31,9 @@ echo "$version"
 lines=$(printf '%s\n' "$version" | wc -l)
 test "$lines" -eq 2
 test "$(printf '%s\n' "$version" | sed -n '1p')" = "legion v$VERSION commit $GITHUB_SHA"
-test "$(printf '%s\n' "$version" | sed -n '2p')" = "plugins @sjawhar/pi-legion $PI_LEGION_VERSION @sjawhar/pi-envoy $PI_ENVOY_VERSION"
+plugins="plugins @sjawhar/pi-legion $PI_LEGION_VERSION @sjawhar/pi-envoy $PI_ENVOY_VERSION"
+[ -z "${PI_DISPATCH_VERSION:-}" ] || plugins="$plugins @sjawhar/pi-dispatch $PI_DISPATCH_VERSION"
+test "$(printf '%s\n' "$version" | sed -n '2p')" = "$plugins"
 daemon_version=$(out/legion-linux-amd64/legiond version)
 echo "$daemon_version"
 test "$daemon_version" = "legiond${version#legion}"

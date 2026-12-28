@@ -80,6 +80,7 @@ const (
 	claudePluginDir = "/opt/legion/claude-envoy"
 	claudeCodePin   = "/opt/legion/claude-code"
 	envoyPlugin     = "/opt/legion/pi-envoy"
+	dispatchPlugin  = "/opt/legion/pi-dispatch"
 	legionPlugin    = launcher.PiLegionRoot
 	initTempDir     = "/tmp"
 )

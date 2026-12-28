@@ -10,7 +10,7 @@ import (
 )
 
 // Version prints the binary's linked build and plugin versions.
-func Version(w io.Writer, name, release, revision, piLegion, piEnvoy string) {
+func Version(w io.Writer, name, release, revision, piLegion, piEnvoy, piDispatch string) {
 	version := "(devel)"
 	if release != "" {
 		version = release
@@ -23,7 +23,11 @@ func Version(w io.Writer, name, release, revision, piLegion, piEnvoy string) {
 		_, _ = fmt.Fprintf(w, "%s %s\n", name, version)
 	}
 	if piLegion != "" && piEnvoy != "" {
-		_, _ = fmt.Fprintf(w, "plugins @sjawhar/pi-legion %s @sjawhar/pi-envoy %s\n", piLegion, piEnvoy)
+		line := fmt.Sprintf("plugins @sjawhar/pi-legion %s @sjawhar/pi-envoy %s", piLegion, piEnvoy)
+		if piDispatch != "" {
+			line += " @sjawhar/pi-dispatch " + piDispatch
+		}
+		_, _ = fmt.Fprintln(w, line)
 	}
 }
 

@@ -458,3 +458,15 @@ func TestNoVerdictReadsOnlyALineOfItsOwn(t *testing.T) {
 		})
 	}
 }
+
+func TestDispatchPluginReadsOnlyTheLineTheImageProbePrints(t *testing.T) {
+	for _, tc := range []struct{ output, want string }{
+		{"probe-image: nats-user=x\n" + DispatchPluginLine("/opt/legion/pi-dispatch") + "\nOK\n", "/opt/legion/pi-dispatch"},
+		{"probe-image: nats-user=x\nOK\n", ""},
+		{"a log that quotes " + DispatchPluginLine("/opt/legion/pi-dispatch") + "\n", ""},
+	} {
+		if got := DispatchPlugin(tc.output); got != tc.want {
+			t.Errorf("DispatchPlugin(%q) = %q, want %q", tc.output, got, tc.want)
+		}
+	}
+}

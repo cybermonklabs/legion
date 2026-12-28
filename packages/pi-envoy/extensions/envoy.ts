@@ -94,10 +94,6 @@ import {
 } from "@legion/envoy-client/dispatch-config";
 import { defaultExec } from "@legion/envoy-client/dispatch-cwd";
 import {
-  dispatchFirstSkillFile,
-  readDispatchFirstContext,
-} from "@legion/envoy-client/dispatch-first";
-import {
   DispatchServiceError,
   DispatchWriteLandedError,
   stillRunningText,
@@ -315,7 +311,7 @@ import {
   readLateCommandReceipt,
   recordLateCommandReceipt,
 } from "../src/dispatch-command-receipts";
-import { withDispatchFirst } from "../src/dispatch-first";
+import { DISPATCH_FIRST_CONTEXT, withDispatchFirst } from "../src/dispatch-first";
 import { sessionDispatchClient } from "../src/dispatch-session";
 import {
   createWorkerDirectReplyLink,
@@ -797,8 +793,6 @@ function envoySkillsDirectory(): string {
   checkoutEnvoySkills = directory;
   return directory;
 }
-
-const DISPATCH_FIRST_CONTEXT = readDispatchFirstContext(dispatchFirstSkillFile(SKILLS_DIRECTORY));
 
 const PLUGIN_BIN = resolve(dirname(fileURLToPath(import.meta.url)), "..", "bin");
 const pluginBinOnPath = (process.env.PATH ?? "").split(delimiter).some((entry) => {

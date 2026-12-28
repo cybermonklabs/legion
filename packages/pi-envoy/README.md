@@ -1,6 +1,6 @@
 # Pi Envoy Extension
 
-`@sjawhar/pi-envoy` is the Oh My Pi extension for Envoy messaging and the `dispatch` command,
+`@sjawhar/pi-envoy` is the Oh My Pi extension for Envoy messaging,
 the plugin every session loads. It shares the Envoy HTTP client, tool contract, envelope parsing,
 and subject helpers with the other Legion adapters while keeping OMP's direct NATS subscriptions
 and Pi delivery local (an inbound message reaches an in-flight turn at its next step instead of
@@ -589,23 +589,18 @@ pane that still loads the pre-split package beside the new ones.
 
 The tarball is self-contained: it ships `dist/envoy.js` — bundling every dependency except the OMP
 host packages (`@legion/pi-shared`, `@legion/contracts` and `@legion/envoy-client` are inlined) —
-`dist/THIRD_PARTY_NOTICES`, and twelve skills staged from the repository's `skills/` at `dist/skills`.
-`using-dispatch` explains the work record, `asking-well` covers questions for a person, and
-`dispatch-writing-specs` covers specs and plans.
-`dispatch-decision-support` finds linked earlier answers and repository principles for the caller's ask, without choosing for the person.
-The injected `dispatch-first` routes sessions to those skills.
+`dist/THIRD_PARTY_NOTICES`, and six skills staged from the repository's `skills/` at `dist/skills`.
 `envoy`, `agent-secrets`, `asd-ste100` and `plain-words` cover messaging, credentials and writing.
-`spec-statement-review` is read only by a reviewer of a change request of The Spec, before its
-approval request.
 The reviewer's pair, `thermonuclear-code-quality` and `thermonuclear-deep-review`, ships here so
 one copy of each rubric reaches both harnesses.
+The Dispatch skills (`asking-well`, `dispatch-decision-support`, `dispatch-first`,
+`dispatch-writing-specs`, `spec-statement-review` and `using-dispatch`) ship in `@sjawhar/pi-dispatch`.
 The manifest declares `omp.skills: ["dist/skills"]` alongside `omp.extensions`:
 OMP's own plugin discovery only reads `skill://`-resolvable skills from `<plugin root>/skills` or
 from directories a manifest's `omp.skills` array names, and this package ships skills at
 `dist/skills` (not the plugin root itself), so the field is required for every session to see them
-at all. `extensions/envoy.ts` reads `dist/skills/dispatch-first/SKILL.md` at load (in a repository
-checkout, the same file under `skills/`) for the `dispatch-first` context it injects, so a package
-without it fails to load naming the file. The Legion skills and the task agents Legion's prompts
+at all. `extensions/envoy.ts` builds the repository's `skills/dispatch-first/SKILL.md` into its
+bundle for the `dispatch-first` context it injects, so it reads no skill file at load. The Legion skills and the task agents Legion's prompts
 dispatch ship in `@sjawhar/pi-legion`.
 Links between plugins use names such as `skill://using-dispatch`, which resolve once both are installed.
 
@@ -660,15 +655,21 @@ binary they came from.
 The prepack and `bun run build` build `extensions/envoy.ts` with the same flags, its whitespace
 minified (`--minify-whitespace`) and no source map: every identifier, function name and literal
 stays, so a stack trace from the plugin still names each function, but its line and column point
-into the minified `dist/envoy.js`. The Dispatch CLI's `dist/dispatch.js` is built unminified.
+into the minified `dist/envoy.js`.
 
 ## The `dispatch` command
 
 The extension registers no Dispatch tool. Agents reach Dispatch through the `dispatch` command in
 their shell: `dispatch --help` lists its commands, `dispatch <command> --help` each one's flags and
-an example, and the `using-dispatch` skill teaches when to use each. The package ships `bin/dispatch`, a
-shim that runs the bundled `dist/dispatch.js` (built from `@legion/envoy-client`'s
-`bin/dispatch.ts`) with `bun`. The manifest's `omp.bin` names that `bin/`, so an Oh My Pi that
+an example, and the `using-dispatch` skill teaches when to use each. The command ships in
+`@sjawhar/pi-dispatch`. This package's `bin/dispatch` is a forwarder: it runs the `bin/dispatch` of the
+`@sjawhar/pi-dispatch` beside it, with the same arguments, streams and exit status, and does nothing
+else. It first resolves symlinks to its own file and to the plugin directory, then looks for
+`../pi-dispatch` (an npm install, `omp plugin install <dir>`, the worker image's `/opt/legion`), then
+`../../plugins/pi-dispatch` (a repository checkout, or `omp plugin link` of one). With neither, it
+exits 127 with one line that names `@sjawhar/pi-dispatch` and how to install it. A pi-envoy linked
+from one directory with its pi-dispatch in an unrelated one is not found. A later release removes
+the forwarder. The manifest's `omp.bin` names that `bin/`, so an Oh My Pi that
 supports the field puts it on `PATH` under the plugin's installed path, which keeps working when a
 symlinked plugins root is re-pointed and its old target removed; under an older Oh My Pi the
 extension puts `bin/` first on `PATH` itself at load. The extension also sets `DISPATCH_HOST=omp`

@@ -35,10 +35,15 @@ beforeAll(() => {
 }, 210_000);
 
 test("the packages ship their own skills, not the personal sdd skill", () => {
-  expect(envoySkills).toContain("using-dispatch");
+  expect(envoySkills).toContain("envoy");
   expect(dispatchSkills).toContain("using-dispatch");
   expect(legionSkills).toContain("legion-fast-feedback");
   expect([...envoySkills, ...dispatchSkills, ...legionSkills]).not.toContain("sdd");
+});
+
+test("no skill ships in two of the three plugins, so a session that loads them lists each once", () => {
+  const all = [...envoySkills, ...dispatchSkills, ...legionSkills];
+  expect(all.filter((skill, index) => all.indexOf(skill) !== index)).toEqual([]);
 });
 
 test("the three plugins' skills together are every skill directory", () => {

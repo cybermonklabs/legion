@@ -1,6 +1,6 @@
 # Pi Envoy architecture
 
-`@sjawhar/pi-envoy` is the Oh My Pi plugin every session loads: the Envoy tools, delivery of the session's messages from the Envoy listener, the `dispatch` command, and the Dispatch context it adds to model requests.
+`@sjawhar/pi-envoy` is the Oh My Pi plugin every session loads: the Envoy tools, delivery of the session's messages from the Envoy listener, a `dispatch` command that forwards to `@sjawhar/pi-dispatch`'s, and the Dispatch context it adds to model requests.
 A Legion pane also loads `@sjawhar/pi-legion`, which reaches this plugin only through the interface `packages/pi-shared/ARCHITECTURE.md` describes, with the rules both plugins follow.
 claude-envoy is the same design for Claude Code.
 `AGENTS.md` has the rules for working here, and `README.md` how each part behaves.
@@ -10,7 +10,7 @@ claude-envoy is the same design for Claude Code.
 - The extension: the session's registration and role state at the listener, inbound delivery, a person's turns from Dispatch, and the model-request context.
   It publishes the plugin interface from its factory.
 
-- The `dispatch` command: a second bundle of `@legion/envoy-client`'s CLI, on the session's `PATH`.
+- `bin/dispatch`, on the session's `PATH`: a forwarder that runs the `bin/dispatch` of the `@sjawhar/pi-dispatch` beside this plugin, until a later release removes it. The Dispatch skills ship in `@sjawhar/pi-dispatch`; the `dispatch-first` text the extension injects is built into `dist/envoy.js`.
   The extension registers no Dispatch tool, so every host reaches Dispatch through one executor.
 
 ## Invariants

@@ -47,7 +47,7 @@ var revision string
 
 var release string
 
-var piLegionVersion, piEnvoyVersion string
+var piLegionVersion, piEnvoyVersion, piDispatchVersion string
 
 func helpRequested(arg string) bool {
 	return arg == "-h" || arg == "-help" || arg == "--help"
@@ -64,7 +64,7 @@ func newVersionCommand(stdout io.Writer) *cobra.Command {
 		if *contracts {
 			versioninfo.Contracts(stdout)
 		} else {
-			versioninfo.Version(stdout, "legion", release, revision, piLegionVersion, piEnvoyVersion)
+			versioninfo.Version(stdout, "legion", release, revision, piLegionVersion, piEnvoyVersion, piDispatchVersion)
 		}
 		return 0
 	})

@@ -11,12 +11,13 @@
 #   .github/scripts/release-build-legion.sh link <os>/<arch>
 #   .github/scripts/release-build-legion.sh linkd <os>/<arch>
 #
-# build: it reads six variables of the step's environment: $VERSION, the version this run
-# releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair this binary links (carried
-# from plan_and_reserve's plan output), $LEGION_CONTRACT_ORDER, the stamp of this commit's
-# contract entries in main's merge order (scripts/daemon-contract-order.sh --stamp, carried from
-# the contract_order step), and $GITHUB_SHA and $GITHUB_WORKSPACE, which the runner sets. It
-# writes out/ and assets/ of the checkout, and refuses a target that is not listed.
+# No argument: the build. It reads six variables of the step's environment: $VERSION, the
+# version this run releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair this
+# binary links (carried from plan_and_reserve's plan output), with $PI_DISPATCH_VERSION, the
+# pi-dispatch it links beside them when that is set (the plan's pi_dispatch_embed), $LEGION_CONTRACT_ORDER, the stamp
+# of this commit's contract entries in main's merge order (scripts/daemon-contract-order.sh
+# --stamp, carried from the contract_order step), and $GITHUB_SHA and $GITHUB_WORKSPACE, which
+# the runner sets. It reads the targets and writes out/ and assets/ of the checkout.
 #
 # The stamp is linked in as api.contractOrder, from which the daemon numbers each entry by its
 # rank, so a released daemon gives each entry the number every older build of main gave it. The
@@ -50,11 +51,13 @@ release_commands=(./cmd/legion ./cmd/legion-harness ./cmd/legion-toolwrap)
 
 release_ldflags() {
   printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
+  [ -z "${6:-}" ] || printf ' %s' "-X main.piDispatchVersion=$6"
 }
 
 daemon_ldflags() {
   local app=github.com/sjawhar/legion/daemon/internal/app
   printf '%s' "-X $app.revision=$1 -X $app.release=$2 -X $app.piLegionVersion=$3 -X $app.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
+  [ -z "${6:-}" ] || printf ' %s' "-X $app.piDispatchVersion=$6"
 }
 
 go_build() {
@@ -75,8 +78,8 @@ build() {
   if [[ $target == *$'\n'* ]] || ! grep -Fxq -- "$target" <<<"$list"; then
     refuse ".github/go-release-targets.json does not list the legion target ${target@Q}"
   fi
-  flags=$(release_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")
-  daemon_flags=$(daemon_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")
+  flags=$(release_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER" "${PI_DISPATCH_VERSION:-}")
+  daemon_flags=$(daemon_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER" "${PI_DISPATCH_VERSION:-}")
   dir="legion-${target%/*}-${target#*/}"
   mkdir -p "out/$dir" assets
   for command in "${release_commands[@]}"; do

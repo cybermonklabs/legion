@@ -774,6 +774,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		files[claudeMCPFile] = l.claude.mcp
 	}
 	agent := l.agentArgv(r.agent)
+	if dispatch := l.dispatchExtension(r.imageDispatchPlugin.Load()); dispatch != "" {
+		agent = append(agent, "--extension", dispatch)
+	}
 	agentArgv := startArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
 		agent, installLockWait(r.bootTimeout, r.registrationIntervals))
 	command := shimwire.LauncherStart{

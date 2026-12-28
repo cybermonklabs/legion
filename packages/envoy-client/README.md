@@ -2423,8 +2423,8 @@ It sends every method in every session, under a host and with none.
 
 A GitHub Actions job runs it with no host plugin. The command is the `bin/dispatch` of
 `@sjawhar/codex-envoy`, which is that package's npm `bin`
-(`npx --package @sjawhar/codex-envoy dispatch api …`), or of `@sjawhar/pi-envoy`, which declares
-no npm `bin` (`node_modules/@sjawhar/pi-envoy/bin/dispatch` once the package is installed). Each
+(`npx --package @sjawhar/codex-envoy dispatch api …`), or of `@sjawhar/pi-dispatch`, which declares
+no npm `bin` (`node_modules/@sjawhar/pi-dispatch/bin/dispatch` once the package is installed). Each
 runs the bundled `dist/dispatch.js` with `bun`, so the job puts bun on its `PATH` first. The job
 holds `id-token: write`, the broker lists its workflow (`BROKER_EXCHANGE_JOB_WORKFLOWS` for a job
 that writes for no person), and the job's environment names the identity `github-actions`
