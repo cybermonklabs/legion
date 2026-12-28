@@ -95,6 +95,14 @@ func issuesTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues", Name: "include=steps", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.writeStep(t, issue, uuid.NewString(), tourStepStart())
+				return tourRequest{Query: url.Values{"project": {tour.projectOf(t, issue)}, "include": {"steps"}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/issues", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				return tourRequest{Body: map[string]any{"project": tour.project(t), "title": "An issue the tour creates"}, As: alice}
@@ -119,6 +127,14 @@ func issuesTourSteps() []tourStep {
 				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, tour.issue(t))}, As: alice}
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/issues", Name: "include=steps", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				tour.writeStep(t, issue, uuid.NewString(), tourStepStart())
+				return tourRequest{Path: map[string]string{"key": tour.projectOf(t, issue)}, Query: url.Values{"include": {"steps"}}, As: alice}
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/labels", Status: http.StatusOK,
@@ -442,7 +458,10 @@ func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 				t.Fatalf("the project's list answered %s, and the list filtered by project %s", ofProject, byFilter)
 			}
 			listed := map[string]bool{}
-			for _, issue := range decodeAnswer[page[displaymodel.IssueSummary]](t, ofProject).Items {
+			for _, issue := range decodeAnswer[issueListPageV2](t, ofProject).Items {
+				if issue.LastEventID == nil {
+					t.Errorf("the project's list item %s has null last_event_id, want its newest event id", issue.Key)
+				}
 				listed[issue.Key] = true
 			}
 			if listed[elsewhere.Key] {

@@ -191,7 +191,7 @@ func TestProjectsForAccountAnswersWhatTheTokenWouldCarry(t *testing.T) {
 		{"an unlisted Google account", strangerAccount, nil, false},
 		{"a workflow's repository, which is no account", repository, nil, false},
 	} {
-		got, ok := set.registry.ProjectsForAccount(c.account)
+		got, ok := set.registry.ProjectsForAccount(c.account, "")
 		if !slices.Equal(got, c.projects) || ok != c.ok {
 			t.Errorf("Registry.ProjectsForAccount(%s, %q) = %v, %v; want %v, %v", c.name, c.account, got, ok, c.projects, c.ok)
 		}
@@ -206,6 +206,18 @@ func TestProjectsForAccountAnswersWhatTheTokenWouldCarry(t *testing.T) {
 			if err != nil || !slices.Equal(minted.Projects, got) {
 				t.Errorf("the token minted for %s carries %v (%v), and ProjectsForAccount answers %v: the two must agree", c.account, minted.Projects, err, got)
 			}
+		}
+	}
+}
+
+func TestProjectsForAccountHoldsAnAccountToItsEntrysIssuers(t *testing.T) {
+	set, err := build([]kubernetes.AccountEntry{{Account: workerAccount, Project: project, Person: person, Issuers: []string{"first"}}}, nil, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for issuer, want := range map[string][]string{"first": {project}, "second": nil, "": nil} {
+		if got, ok := set.registry.ProjectsForAccount(workerAccount, issuer); !slices.Equal(got, want) || ok != (want != nil) {
+			t.Errorf("the projects of %s with a token of the issuer %q = %v, %v; want %v", workerAccount, issuer, got, ok, want)
 		}
 	}
 }
