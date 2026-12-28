@@ -81,11 +81,11 @@ func TestARoleDispatchIsBoundToItsMachineID(t *testing.T) {
 	}
 }
 
-func TestOnlyARoleSessionsGrantPublishesAHoldersCall(t *testing.T) {
+func TestOnlyASessionUnderItsContextPublishesAHoldersCall(t *testing.T) {
 	calls := []string{"envoy.roles.v1.claim.>", "envoy.roles.v1.read.>", "envoy.roles.v1.catchup.>", "envoy.roles.v1.receipt.>", "envoy.roles.v1.refuse.>", "envoy.roles.v1.release.>"}
 	for name, grant := range grantTable(t) {
 		want := 0
-		if strings.HasPrefix(name, "RoleSession(") {
+		if strings.HasPrefix(name, "RoleSession(") || strings.HasPrefix(name, "NativeSession(") {
 			want = len(calls)
 		}
 		require.Len(t, collisions(grant, calls), want, "the holder's calls that %s publishes", name)
@@ -93,7 +93,7 @@ func TestOnlyARoleSessionsGrantPublishesAHoldersCall(t *testing.T) {
 }
 
 func TestOnlyACallersOwnGrantPublishesItsSend(t *testing.T) {
-	kinds := map[string]string{"RoleSession": "session", "RoleDispatch": "dispatch"}
+	kinds := map[string]string{"RoleSession": "session", "NativeSession": "session", "RoleDispatch": "dispatch"}
 	callers := map[string]bool{}
 	for name, grant := range grantTable(t) {
 		for _, entry := range grant.Publish {

@@ -673,6 +673,7 @@ exports_files(
 # keep
 exports_files(
     [
+        "fixtures/native-session-grant.json",
         "fixtures/session-grant.json",
     ],
     visibility = [

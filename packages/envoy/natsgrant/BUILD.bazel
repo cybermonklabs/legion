@@ -15,6 +15,7 @@ go_library(
         "kinds.go",
         "lanes.go",
         "login.go",
+        "native_session.go",
         "natsgrant.go",
         "privatehub.go",
         "protected.go",
@@ -62,6 +63,8 @@ go_test(
         "kv_read_test.go",
         "lanes_test.go",
         "move_rows_test.go",
+        "native_session_live_test.go",
+        "native_session_test.go",
         "natsgrant_jsapi_live_test.go",
         "natsgrant_live_test.go",
         "natsgrant_test.go",
@@ -88,6 +91,7 @@ go_test(
         ],
         exclude = ["*_test.go"],
     ) + [
+        "//packages/contracts:fixtures/native-session-grant.json",  # keep
         "//packages/contracts:fixtures/session-grant.json",  # keep
     ],
     embed = [":natsgrant"],

@@ -269,6 +269,14 @@ func TestIsHoldCensusRefusesAnAddedSubject(t *testing.T) {
 	}
 }
 
+func ownCatchupCalls(name string) []string {
+	caller, native := strings.CutPrefix(strings.TrimSuffix(name, ")"), "NativeSession(")
+	if !native {
+		return nil
+	}
+	return []string{"envoy.catchup.v1.heartbeat.session." + strings.ReplaceAll(caller, ", ", ".")}
+}
+
 func catchupPublishers(step natslayout.Layout, later []natslayout.Layout, grants map[string]natsgrant.Permissions, identities map[string]natslayout.Occupant) []string {
 	elsewhereLater := func(name string) bool {
 		o, named := identities[name]
@@ -285,9 +293,13 @@ func catchupPublishers(step natslayout.Layout, later []natslayout.Layout, grants
 	}
 	var publishers []string
 	for name, grant := range grants {
+		var own []string
+		if step.Step == "" {
+			own = ownCatchupCalls(name)
+		}
 		if !elsewhereLater(name) && slices.ContainsFunc(grant.Publish, func(entry string) bool {
 			meet, ok := natsgrant.SubjectsMeet(entry, "envoy.catchup.v1.*.session.>")
-			return ok && !serverDenies(grant.PublishDeny, meet)
+			return ok && !serverDenies(grant.PublishDeny, meet) && !slices.Contains(own, entry)
 		}) {
 			publishers = append(publishers, name)
 		}
@@ -299,7 +311,8 @@ func catchupPublishers(step natslayout.Layout, later []natslayout.Layout, grants
 // deny counts only if it covers the whole meeting: the auth service puts an identity that a step does
 // not place in CLIENTS, so each grant is judged as one of CLIENTS. At the first hold and at the
 // containment cut the one exception is an identity that the step does not place and that later steps
-// place outside CLIENTS alone, as the fixture's native session.
+// place outside CLIENTS alone, as the fixture's native session. With no step there is no CLIENTS to keep
+// clean, and NativeSession alone publishes there, on its own subjects.
 func TestNoClientsGrantPublishesACatchupSession(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "envoy.catchup.v1.*.session.>", bus.CatchupSessionSubjects)
@@ -311,6 +324,33 @@ func TestNoClientsGrantPublishesACatchupSession(t *testing.T) {
 		return []natslayout.Layout{{CalloutAccount: "CLIENTS", Placements: []natslayout.Placement{{Occupant: o, Account: account}}}}
 	}
 	require.Empty(t, catchupPublishers(natslayout.Layout{}, nil, grantTable(t), nil))
+	contextID, otherContext := strings.Repeat("0", 64), strings.Repeat("1", 64)
+	alone := "NativeSession(ses_a, " + contextID + ")"
+	for _, row := range []struct {
+		name, holder, subject string
+		refused               bool
+	}{
+		{"its own heartbeat", alone, "heartbeat.session.ses_a." + contextID, false},
+		{"any verb", alone, "*.session.ses_a." + contextID, true},
+		{"a verb that it has not yet", alone, "mail.session.ses_a." + contextID, true},
+		{"another session", alone, "heartbeat.session.ses_b." + contextID, true},
+		{"any session", alone, "heartbeat.session.*." + contextID, true},
+		{"its own id under another context", alone, "heartbeat.session.ses_a." + otherContext, true},
+		{"its own id under any context", alone, "heartbeat.session.ses_a.*", true},
+		{"a session of the old path", "Session(ses_a)", "heartbeat.session.ses_a." + contextID, true},
+		{"the additions to a session of the old path", "RoleSession(ses_a, " + contextID + ")", "heartbeat.session.ses_a." + contextID, true},
+	} {
+		grants := grantTable(t)
+		held := grants[row.holder]
+		require.NotEmpty(t, held.Publish, row.holder)
+		held.Publish = append(slices.Clone(held.Publish), "envoy.catchup.v1."+row.subject)
+		grants[row.holder] = held
+		var want []string
+		if row.refused {
+			want = []string{row.holder}
+		}
+		require.Equal(t, want, catchupPublishers(natslayout.Layout{}, nil, grants, nil), row.name)
+	}
 	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
@@ -330,6 +370,7 @@ func TestNoClientsGrantPublishesACatchupSession(t *testing.T) {
 			} {
 				require.Equal(t, row.want, catchupPublishers(l, row.later, grant, row.identities), row.name)
 			}
+			require.Equal(t, []string{alone}, catchupPublishers(l, nil, grantTable(t), nil), "a step that does not place the native session")
 		})
 	}
 }

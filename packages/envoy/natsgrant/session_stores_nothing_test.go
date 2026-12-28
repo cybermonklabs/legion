@@ -73,7 +73,7 @@ func TestASessionsGrantPublishesNothingThatIsStored(t *testing.T) {
 		builders = append(builders, builder)
 		require.Empty(t, storedBy(grant, stored), name)
 	}
-	require.ElementsMatch(t, []string{"Session", "SessionPattern", "HeldSession", "RoleSession"}, builders)
+	require.ElementsMatch(t, []string{"Session", "SessionPattern", "HeldSession", "RoleSession", "NativeSession"}, builders)
 
 	presence, err := native.PresenceKeySubject("ses_a", "client-1")
 	require.NoError(t, err)
