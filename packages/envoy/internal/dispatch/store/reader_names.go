@@ -10,13 +10,17 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// readerOpenJSON says what the JSON columns hold that the read login keeps. ReadLoginNamesSQL closes every other one, so
-// a JSON column that a migration adds is closed until somebody has found that no actor, no stored event, no stored frame
-// and no key of another project stands in it.
-var readerOpenJSON = map[string]string{
+// readerOpenValues says what the JSON and binary columns hold that the read login keeps. ReadLoginNamesSQL closes every
+// other one, so such a column that a migration adds is closed until somebody has found that no actor, no stored event, no
+// stored frame and no key of another project stands in it. The bytes of a live document are closed: a mark in them says
+// who made a comment or a suggestion.
+var readerOpenValues = map[string]string{
+	"agent_tokens.projects":                            "the projects of a person's token; the login reads no row of it",
 	"architecture_snapshots.files":                     "the paths of a repository's architecture notes",
 	"artifact_version_forms.delta":                     "a document's changed text",
 	"artifact_version_forms.task_run_starts":           "where a document's tasks start",
+	"artifact_version_forms.text_sha256":               "a hash",
+	"artifact_versions.content":                        "a file that somebody uploaded",
 	"ask_rewrites.calls":                               "a model's calls and their cost",
 	"ask_rewrites.original":                            "a question's words before its rewrite",
 	"asks.anchor":                                      "a place in a document, which graph_edges reads",
@@ -27,9 +31,12 @@ var readerOpenJSON = map[string]string{
 	"ci_lane_controls.control":                         "a setting of the CI intake",
 	"comments.anchor":                                  "a place in a document, which graph_edges reads",
 	"comments.suggestion":                              "a proposed text and whether it was taken",
+	"dashboard_assets.content":                         "a file of the dashboard",
+	"dashboard_assets.sha256":                          "a hash",
 	"definitions.calls":                                "a model's calls and their cost",
 	"definitions.definitions":                          "words and what they mean",
 	"definitions.draft":                                "an unfinished definition",
+	"delivery_runs.jobs_final_digest":                  "a hash",
 	"graph_nodes.attributes":                           "a node's own words and settings; the login reads no node of a hidden agent",
 	"issue_facts.bars":                                 "an issue's hours by phase",
 	"issue_facts.growth":                               "counts of an issue's tree",
@@ -57,12 +64,41 @@ const readerAgentName = `(^|_)sessions?(_id)?$|^actor_id$|^target$`
 // with its project's.
 const readerKeyName = `(^|_)(projects?|issues?)(_keys?)?$|(^|_)(parent|root|target|from|to)_key$|(^|_)(branch|commit|only|title|trailer)_keys$`
 
-// readerKeyColumns are the plain columns under other names in which the key of another issue can stand.
+// readerKeyColumns are the plain columns under other names in which the key of another issue can stand. The role of an
+// issue's agent has the issue's key in its name, and anybody can write to a role.
 var readerKeyColumns = []string{
 	"core_outage_effects.last_error",
 	"core_outage_effects.subject",
 	"embedding_issue_sources.source",
 	"issue_resolved.component_owner",
+	"issue_role_session_holders.claim",
+	"kept_delivery_expiries.role",
+	"messages.undelivered_role",
+	"outbox_role_copy_expiries.role",
+	"outbox_role_undelivered_notes.role",
+}
+
+// readerWordColumns are the columns that hold words of a comment or a message and do not say of which one, so that no rule
+// can leave out the words of a post that the read login does not see.
+var readerWordColumns = []string{
+	"comments.replies_to_quote",
+	"meaning_vectors.embedding",
+	"meaning_vectors.embedding_prefix",
+	"messages.replies_to_quote",
+	"search_term_stats.lexeme",
+}
+
+// readerPostWords lists the columns by which a row that keeps words of a comment or a message names it: by its id, or by a
+// kind and an address with the id in it.
+var readerPostWords = map[string][][2]string{
+	"comment_block_texts":  {{"", "comment_id"}},
+	"comment_blocks":       {{"", "comment_id"}},
+	"embeddings":           {{"kind", "id"}},
+	"message_blocks":       {{"", "message_id"}},
+	"post_body_history":    {{"", "comment_id"}, {"", "message_id"}},
+	"refs":                 {{"from_kind", "from_id"}},
+	"search_term_queue":    {{"kind", "item_id"}},
+	"search_text_versions": {{"kind", "id"}},
 }
 
 // readerAgentColumns are the plain columns under other names in which an agent can stand: by its id, by an address or a
@@ -181,7 +217,7 @@ func (t RowSecurityTable) keyedColumns() []string {
 			continue
 		}
 		for _, column := range columnNamed.FindAllStringSubmatch(edge.On, -1) {
-			if readerKey.MatchString(column[1]) {
+			if readerKey.MatchString(column[1]) && column[1] != t.secondProject() {
 				columns = append(columns, column[1])
 			}
 		}
@@ -228,32 +264,63 @@ func readerKeyPredicate(table RowSecurityTable, name, projects string, column fu
 	return predicate.String()
 }
 
-// readerPublicAgents are the agents of the public projects. The daemon of a project has the project's key in its id, so
-// it is one of them also where nothing is stored for it.
-const readerPublicAgents = `select agent.id from public.agent_sessions agent join public.projects home on home.key = agent.project_key where home.visibility = 'public'` +
-	` union all select '` + contracts.LegionDaemonSessionPrefix + `' || home.key from public.projects home where home.visibility = 'public'`
+// readerPublicAgent asks whether an agent is in a public project, and so says no of one of which nothing is known. The
+// daemon of a project has the project's key in its id, and is judged by it.
+func readerPublicAgent(agent, projects string) string {
+	return fmt.Sprintf("coalesce(substring(%[1]s from '^%[3]s(.*)$') = any(%[2]s), exists (select from public.agent_sessions agent"+
+		" join public.projects home on home.key = agent.project_key where agent.id = %[1]s and home.visibility = 'public'))", agent, projects, contracts.LegionDaemonSessionPrefix)
+}
 
-// readerAgentPredicate leaves out each row that names an agent of no public project, and so one of which nothing is
-// known. A policy is copied onto a partition as text, and a column of its own table inside a sub-select does not survive
-// that, so the agent stands outside.
-func readerAgentPredicate(name string, column func(string) string) string {
-	ofAddress := func(address string) string {
-		return "case when " + address + " like 'agent/%' then split_part(" + address + ", '/', 2) end"
+// readerRoleProject is the key of the project that the role of an issue's agent, or of a project's controller, names.
+const readerRoleProject = "'^(?:role/)?legion-([a-z][a-z0-9]{1,9})-.'"
+
+// readerAgentPredicate leaves out each row that names an agent of no public project, or a role of a project that is not
+// public. The page of an agent or of a role has its id in its own.
+func readerAgentPredicate(name, projects string, column func(string) string) string {
+	var predicate strings.Builder
+	public := func(agent string) {
+		fmt.Fprintf(&predicate, " and (%s is null or %s)", agent, readerPublicAgent(agent, projects))
 	}
-	var agents []string
 	for _, node := range readerNamedNodes[name] {
 		kind, id := column(node[0]), column(node[1])
-		agents = append(agents, "case when "+kind+" = 'session' then "+id+" when "+id+" like 'agent/%' then split_part("+id+", '/', 2) end")
+		public("case when " + kind + " = 'session' then " + id + " when " + id + " like 'agent/%' or " + kind + " = 'page' and " + id + " like 'session/%' then split_part(" + id + ", '/', 2) end")
+		fmt.Fprintf(&predicate, " and coalesce(upper(substring(case when %s in ('role', 'page') then %s end from %s)) = any(%s), true)", kind, id, readerRoleProject, projects)
 	}
 	if agent := readerNamedAgents[name]; agent != "" {
-		agents = append(agents, column(agent))
+		public(column(agent))
 	}
 	if address := readerNamedAddresses[name]; address != "" {
-		agents = append(agents, ofAddress(column(address)))
+		public("case when " + column(address) + " like 'agent/%' then split_part(" + column(address) + ", '/', 2) end")
+	}
+	return predicate.String()
+}
+
+// readerServerWords finds what a text of Dispatch's own can name: the project of an issue's agent by its role, the project
+// of an issue by the issue's key, and an agent by the address of a document that it keeps.
+const readerServerWords = `'\mlegion-([a-z][a-z0-9]{1,9})-|\m([A-Z][A-Z0-9]{1,9})-[0-9]+\M|dispatch://agent/([^/\s]+)'`
+
+// readerPostPredicate leaves out each comment and message that Dispatch itself wrote and that names an agent or a project
+// that is not public: nobody chose to show such a name to the readers of the issue. The merge bot writes for all of them,
+// and its comments stay. A row that keeps words of a comment or a message goes with it. It asks for the post, and not who
+// wrote it: a sub-select reads with the login's own rights, and the login reads no author.
+func readerPostPredicate(name, projects string, column func(string) string) string {
+	if name == "comments" || name == "messages" {
+		return fmt.Sprintf(" and (%[1]s->>'kind' is distinct from 'system' or %[1]s->>'id' = 'merge-bot' or not exists (select from regexp_matches(%[2]s, %[3]s, 'g') named(words)"+
+			" where case when words[3] is null then upper(coalesce(words[1], words[2])) <> all(%[4]s) else not %[5]s end))",
+			column("author"), column("body"), readerServerWords, projects, readerPublicAgent("words[3]", projects))
 	}
 	var predicate strings.Builder
-	for _, agent := range agents {
-		predicate.WriteString(" and (" + agent + " is null or " + agent + " in (" + readerPublicAgents + "))")
+	for _, named := range readerPostWords[name] {
+		for _, post := range []string{"comment", "message"} {
+			id := column(named[1])
+			switch {
+			case named[0] != "":
+				id = fmt.Sprintf("case when %s in ('%[2]s', '%[2]s_block') then substring(%[3]s::text from '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')::uuid end", column(named[0]), post, id)
+			case named[1] != post+"_id":
+				continue
+			}
+			fmt.Fprintf(&predicate, " and (%s is null or exists (select from public.%ss post where post.id = %s))", id, post, id)
+		}
 	}
 	return predicate.String()
 }
@@ -265,14 +332,15 @@ func readerClosedColumns(classes RowSecurityList) string {
 	among := func(names []string) string {
 		return "root.relname || '.' || a.attname = any (array['" + strings.Join(names, "', '") + "'])"
 	}
-	return fmt.Sprintf(`case when a.atttypid in ('json'::regtype, 'jsonb'::regtype) then not %s
+	return fmt.Sprintf(`case when %s then true
+			when a.atttypid in ('json'::regtype, 'jsonb'::regtype, 'bytea'::regtype) then not %s
 			when a.atttypid in ('text'::regtype, 'text[]'::regtype, 'varchar'::regtype) then
 				(a.attname ~ '%s' or %s) and not %s
 				or (a.attname ~ '%s' or %s) and not %s and not exists (select from pg_catalog.pg_constraint own
 					where own.contype = 'f' and own.conrelid = root.oid and own.confrelid = 'public.issues'::regclass
 					and pg_catalog.cardinality(own.conkey) = 2 and a.attnum = any (own.conkey))
 			else false end`,
-		among(slices.Sorted(maps.Keys(readerOpenJSON))), readerAgentName, among(readerAgentColumns), among(readerAgentRows(classes)),
+		among(readerWordColumns), among(slices.Sorted(maps.Keys(readerOpenValues))), readerAgentName, among(readerAgentColumns), among(readerAgentRows(classes)),
 		readerKeyName, among(readerKeyColumns), among(readerKeyRows(classes)))
 }
 

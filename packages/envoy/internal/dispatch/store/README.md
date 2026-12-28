@@ -296,14 +296,24 @@ Grant the role nothing else: no table privilege, no write, no sequence, no defau
 A row of a public issue can name an agent of a private project, or an issue of one.
 `ReadLoginNamesSQL` (`reader_names.go`) takes each column in which such a name can stand from the role, and a read of one answers SQLSTATE `42501`.
 It finds the columns in the catalog.
-A JSON column is closed unless `readerOpenJSON` names it and says what it holds, so a new one is closed until somebody has looked into it.
+A JSON or binary column is closed unless `readerOpenValues` names it and says what it holds, so a new one is closed until somebody has looked into it.
+The bytes of a live document are closed: a mark in them says who made a comment or a suggestion.
 A plain column is closed where its name says that it holds a session (`readerAgentName`) or the key of a project or an issue (`readerKeyName`), and where `readerAgentColumns` or `readerKeyColumns` names it.
+The role of an issue's agent has the issue's key in its name (`legion-<project>-<key>-<role>`), so a column that can hold the role of another issue is closed too.
 Such a column stays open only where the role's rule for the table leaves out each row that names a hidden one.
 The rule asks for the row's own project and its targets, for the parent of an issue and the other issues of `readerNamedIssues`, and for the agent that a node, a link, a question's follower or a document's address names.
 An agent of which nothing is stored counts as hidden.
+
+What a person or an agent typed stays readable, whatever it names.
+A comment or a message that Dispatch itself wrote (its author is of the kind `system`) goes where its text names a project or an agent that is not public, but for the merge bot's, which are written for every reader of the issue.
+Each row that keeps words of a post goes with the post: `readerPostWords` lists those tables.
+A column with such words that does not say of which post they are is closed (`readerWordColumns`).
+Name a new table or column that keeps words of posts in one of the two.
+
 Who wrote an event stays readable in the view `events_reader`, which leaves an agent's id empty unless a project of that agent is known and none of them is private.
 `TestTheReadLoginReadsNoHiddenAgent` writes the words of a private project and of its agent into each of these columns, on rows of a public project, and reads as the login every column that the login may read.
 It names each column that it did not reach, and `TestEveryColumnOfTheReadLoginIsJudged` names each new text column that nobody has judged: close a column that can hold such a name, and add any other to `readerOtherText` in the test.
+`TestTheReadLoginReadsNoHiddenNameInATextOfDispatch` does the same with the texts that Dispatch writes: add one there when the server gets a new writer.
 
 `schema_migrations` is the runner's table, so the runner grants the role its named columns after each run's migrations (`read_role.go`).
 The message-ID companion grants its seven nonsecret columns only when `dispatch_reader` exists.

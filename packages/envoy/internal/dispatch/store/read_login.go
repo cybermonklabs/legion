@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -123,12 +124,8 @@ func readerPredicate(classes RowSecurityList, name, alias string) (string, error
 	if commandBarTable(name) {
 		return "false", nil
 	}
-	column := func(name string) string {
-		if alias == "" {
-			return pgx.Identifier{name}.Sanitize()
-		}
-		return pgx.Identifier{alias, name}.Sanitize()
-	}
+	relation := cmp.Or(alias, name)
+	column := func(name string) string { return pgx.Identifier{relation, name}.Sanitize() }
 	if name == "projects" {
 		return column("visibility") + " = 'public'", nil
 	}
@@ -142,7 +139,8 @@ func readerPredicate(classes RowSecurityList, name, alias string) (string, error
 	if err != nil {
 		return "", fmt.Errorf("read login: public.%s: %w", name, err)
 	}
-	return predicate + readerKeyPredicate(table, name, projects, column) + readerKeptPredicate(name, column) + readerAgentPredicate(name, column), nil
+	return predicate + readerKeyPredicate(table, name, projects, column) + readerKeptPredicate(name, column) +
+		readerAgentPredicate(name, projects, column) + readerPostPredicate(name, projects, column), nil
 }
 
 // CheckPolicyRole refuses attributes, memberships, owned objects and explicit privileges on the policy-only role.
