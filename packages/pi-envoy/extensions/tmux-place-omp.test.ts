@@ -86,6 +86,7 @@ function paneEnvironment(home: string, linkDirectory: string): Record<string, st
   return {
     ...bunCacheOff,
     HOME: home,
+    SHELL: "/bin/sh",
     PATH: [linkDirectory, "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
     ...(named === undefined ? {} : { LD_LIBRARY_PATH: named }),
   };

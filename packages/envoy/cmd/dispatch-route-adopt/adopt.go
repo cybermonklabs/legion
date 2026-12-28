@@ -20,7 +20,7 @@ import (
 
 const routesFixture = "testdata/routes.txt"
 
-var oldNames = regexp.MustCompile(`\b(writeClasses|idRoutes|routeScopes|readScopeRoutes|approveScopeRoutes|readClasses|routeShapes|withIDRoute|scopedRoutesNotMounted|shapedRoutesNotMounted|readRoutesNotMountedAsGET|routesNotMounted|routeIndexGolden)\b`)
+var oldNames = regexp.MustCompile(`\b(writeClasses|idRoutes|routeScopes|readScopeRoutes|approveScopeRoutes|readClasses|routeShapes|withIDRoute|scopedRoutesNotMounted|shapedRoutesNotMounted|readRoutesNotMountedAsGET|routesNotMounted|routeIndexGolden|routeAuth|authPublic|authAny|authBearer|gateRouteScopes|OAuthScopes|OAuthAlternative)\b`)
 
 type adoptReport struct {
 	newSide, oldSide, base string
