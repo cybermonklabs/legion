@@ -14313,7 +14313,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAGroupDeletedWhileItIsTakenOffAListDeadlocksNothing"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAGroupsDeleteReadsEachProjectAfterItsLock"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestAProjectWriteTakesTheOwnerLockBeforeTheRow"]	900	-
-//packages/envoy/internal/dispatch/access:access_test	go	["TestARestrictedMemberIsNeverAdmittedByAGroup"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestATokensTieAndListedReachAnnounceThemselves"]	900	-
@@ -14328,7 +14327,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/access:access_test	go	["TestEveryClauseAnswersTrueOrFalseNeverNull"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestEveryProjectClauseReadsPresentProjects"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestEverySQLFragmentStartsWithTheMarker"]	900	-
-//packages/envoy/internal/dispatch/access:access_test	go	["TestListedAgreesWithTheReadRule"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestListedComparesTheEmailInLowerCase"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestListedIsFalseForAGroupNamedLikeTheEmail"]	900	-
 //packages/envoy/internal/dispatch/access:access_test	go	["TestListedIsFalseForAMemberOfAListedGroup"]	900	-
