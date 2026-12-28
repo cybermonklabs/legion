@@ -560,6 +560,7 @@ func (s *server) horizon() *events.Horizon {
 		}
 		s.eventHorizon.PersistProven()
 		s.eventHorizon.SetStallWarning(s.deps.HorizonStallAfter, s.deps.HorizonWarnEvery)
+		s.eventHorizon.SetClock(s.deps.HorizonClock)
 	})
 	return s.eventHorizon
 }
