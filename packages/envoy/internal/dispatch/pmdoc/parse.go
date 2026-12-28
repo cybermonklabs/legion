@@ -704,7 +704,7 @@ func textOutside(paragraph ast.Node, source []byte) string {
 	return rest
 }
 
-func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, bool, error) {
+func parseTableRows(markdown string, width int, labels []string, budget *WriteBudget) ([]*Node, bool, error) {
 	if width == 0 {
 		return nil, false, nil
 	}
@@ -731,12 +731,23 @@ func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, b
 
 	header := syntheticTableHeader(width)
 	firstLine := 1 + strings.Count(markdown[:start], "\n") - strings.Count(header, "\n")
-	parsed, err := parseStampedAt(header+markdown[start:end]+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, mintBlockID)
+	parse := func(rows string, budget *WriteBudget) (*Node, error) {
+		return parseStampedAt(header+rows+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, mintBlockID)
+	}
+	before := *budget
+	parsed, err := parse(markdown[start:end], budget)
 	if wide := (wideRow{}); errors.As(err, &wide) && wide.firstBlock {
 		return nil, true, fmt.Errorf("%w: got %d cells, table has %d", ErrTableWidth, wide.cells, wide.width)
 	}
 	if err != nil {
 		return nil, false, err
+	}
+	if referred := referredLabels(markdown[start:end], labels); len(referred) > 0 {
+		if doc, err := parse(WithStandInDefinitions(markdown[start:end], referred), &before); err == nil {
+			if kept, ok := withoutStandIns(doc, referred); ok && sameButReferences(parsed.Children, kept.Children) {
+				parsed, *budget = kept, before
+			}
+		}
 	}
 	if len(parsed.Children) != 1 || parsed.Children[0].Type != "table" {
 		return nil, false, nil
