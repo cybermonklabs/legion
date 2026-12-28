@@ -385,7 +385,10 @@ func startClickHouse(t *testing.T, work, name string) server {
 		}
 		select {
 		case err := <-ended:
-			if err != nil {
+			// The launcher restored -base, so it traps SIGTERM, kills the server and exits 143
+			// (run-clickhouse.sh); the backup was complete before the stop.
+			var exit *exec.ExitError
+			if err != nil && !(errors.As(err, &exit) && exit.ExitCode() == 143) {
 				t.Fatalf("stop ClickHouse: %v%s", err, logTail(log.Name()))
 			}
 		case <-time.After(2 * time.Minute):
