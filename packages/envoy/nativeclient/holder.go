@@ -66,6 +66,7 @@ type holder struct {
 	pending   bool
 
 	releasing   uint64
+	releasesOut int
 	releaseMode string
 	releaseBy   time.Time
 
@@ -392,10 +393,11 @@ func (h *holder) giveUp(epoch uint64, now time.Time) {
 		h.release(epoch, now)
 		return
 	}
+	by := h.releaseBy
 	if h.releasing == 0 {
-		h.release(epoch, now.Add(h.s.times.End))
+		by = now.Add(h.s.times.End)
 	}
-	h.releasing = epoch
+	h.release(epoch, by)
 	if !h.held {
 		h.held, h.heldSince = true, now
 	}
@@ -488,7 +490,17 @@ func (h *holder) tellForbidden() {
 }
 
 func (h *holder) release(epoch uint64, by time.Time) {
+	if h.releasing != epoch {
+		h.releasesOut = 0
+	}
 	h.releasing, h.releaseBy = epoch, by
+}
+
+func (h *holder) keep() {
+	h.releasing, h.releaseMode = 0, native.RoleReleaseModeRelease
+	if h.hasLease() {
+		h.flow()
+	}
 }
 
 func (h *holder) superseded(now time.Time) {
@@ -632,7 +644,7 @@ func (h *holder) claimed(byForce bool) {
 	if !h.wanted {
 		h.wantedAt = now
 	}
-	h.wanted, h.pends, h.releaseMode = true, 0, native.RoleReleaseModeRelease
+	h.wanted, h.pends = true, 0
 	if h.told != WordHeld {
 		h.told = ""
 	}
@@ -640,11 +652,11 @@ func (h *holder) claimed(byForce bool) {
 		h.tellForbidden()
 		return
 	}
-	if h.releasing != 0 && (h.asking == nil || h.asking.verb != native.RoleCallVerbRelease) {
-		h.releasing = 0
-		if h.hasLease() {
-			h.flow()
-		}
+	if h.releasing != 0 && h.releasesOut == 0 && (h.asking == nil || h.asking.verb != native.RoleCallVerbRelease) {
+		h.keep()
+	}
+	if h.releasing == 0 {
+		h.releaseMode = native.RoleReleaseModeRelease
 	}
 	h.asked = true
 	if byForce || h.forced {

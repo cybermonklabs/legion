@@ -146,6 +146,9 @@ func (h *holder) send(c *call, now time.Time) {
 	ctx, cancel := h.s.clock.WithTimeout(h.s.ctx, wait)
 	h.tries++
 	c.open, c.cancel = h.tries, cancel
+	if c.verb == native.RoleCallVerbRelease {
+		h.releasesOut++
+	}
 	mine := c.open
 	h.s.work.Go(func() {
 		defer cancel()
@@ -163,7 +166,7 @@ func (h *holder) needless(c *call) bool {
 	case native.RoleCallVerbRead:
 		return h.releasing != 0 || h.outlived(c) || c.why != beforeForce && h.force || c.why != afterLoss && c.why != beforeForce && h.claimIsDue()
 	case native.RoleCallVerbRelease:
-		return h.releasing == 0 || h.wanted && !h.forbidden && !h.ending
+		return h.releasing == 0 || h.held && h.wanted && !h.forbidden && !h.ending && h.releasesOut == 0
 	}
 	return false
 }
@@ -185,9 +188,8 @@ func (h *holder) forget(c *call) {
 	case h.asking:
 		h.asking = nil
 		if c.verb == native.RoleCallVerbRelease && h.releasing != 0 {
-			h.releasing = 0
 			delete(h.silent, c.key)
-			h.suspend()
+			h.keep()
 		}
 	}
 	h.wake()
@@ -218,6 +220,9 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	now := h.now()
 	if v.do == repeat {
 		h.lastCall.answer = "unavailable"
+		if c.verb == native.RoleCallVerbRelease {
+			h.releasesOut--
+		}
 		if c.stale {
 			c.stop()
 			h.forget(c)
@@ -361,6 +366,9 @@ func (h *holder) newRelease() *call {
 		react: func(verdict) {
 			h.asking = nil
 			h.releasing = 0
+			if h.wanted {
+				h.releaseMode = native.RoleReleaseModeRelease
+			}
 			if h.held && h.epoch == epoch {
 				h.drop()
 			}

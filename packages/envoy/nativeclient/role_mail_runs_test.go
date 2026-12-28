@@ -234,8 +234,18 @@ func (l *runsClient) Crash() { go l.session.Close() }
 
 var everyCall = flag.Bool("every", false, "play each fault at every call that goes out, and not only at those that the file names")
 
-func TestEveryFaultRunHoldsOnTheLibrary(t *testing.T) {
+func TestEveryFaultRunHoldsOnTheLibraryEvenScripts(t *testing.T) {
 	t.Parallel()
+	playEverySecondScript(t, 0)
+}
+
+func TestEveryFaultRunHoldsOnTheLibraryOddScripts(t *testing.T) {
+	t.Parallel()
+	playEverySecondScript(t, 1)
+}
+
+func playEverySecondScript(t *testing.T, first int) {
+	t.Helper()
 	raw, err := os.ReadFile("../../contracts/fixtures/envoy-native/role-mail-runs.json")
 	if err != nil {
 		t.Fatal(err)
@@ -243,6 +253,10 @@ func TestEveryFaultRunHoldsOnTheLibrary(t *testing.T) {
 	runs, err := rolemailruns.Read(raw)
 	if err != nil {
 		t.Fatal(err)
+	}
+	mine := map[string]bool{}
+	for i := first; i < len(runs.Scripts); i += 2 {
+		mine[runs.Scripts[i].Name] = true
 	}
 	base := func(s rolemailruns.Script) rolemailruns.Outcome {
 		return rolemailruns.Play(t, runs, rolemailruns.Run{Script: s}, 10*time.Second, startRunsClient)
@@ -256,6 +270,9 @@ func TestEveryFaultRunHoldsOnTheLibrary(t *testing.T) {
 	} {
 		t.Run(kind, func(t *testing.T) {
 			for _, run := range list {
+				if !mine[run.Script.Name] {
+					continue
+				}
 				t.Run(run.String(), func(t *testing.T) {
 					t.Parallel()
 					out := rolemailruns.Play(t, runs, run, 10*time.Second, startRunsClient)

@@ -262,6 +262,7 @@ func TestCase_P4(t *testing.T) {
 		{"under new rights", func(t *testing.T, r *rig, verb string) {
 			r.SetRights(rights("other"))
 			if verb == native.RoleCallVerbRead {
+				after(time.Second)
 				if err := r.Claim(reviewer, true); err != nil {
 					t.Fatal(err)
 				}

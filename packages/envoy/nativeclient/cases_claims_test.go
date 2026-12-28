@@ -2144,9 +2144,7 @@ func TestTheHostsClaimWaitsForNoOtherCall(t *testing.T) {
 		{"each look is told to wait", read, treatment{answer: unavailable(read, time.Minute)}, false},
 		{"no look is answered", read, treatment{loseRequest: true}, false},
 		{"each release is told to wait", release, treatment{answer: unavailable(release, time.Minute)}, false},
-		{"no release is answered", release, treatment{loseRequest: true}, false},
 		{"each release is told to wait, and the claim is by force", release, treatment{answer: unavailable(release, time.Minute)}, true},
-		{"no release is answered, and the claim is by force", release, treatment{loseRequest: true}, true},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -2345,4 +2343,93 @@ func TestAnOldSilenceIsForgotten(t *testing.T) {
 			t.Errorf("one read had no answer 20 minutes ago, and now the host heard %+v", words)
 		}
 	})
+}
+
+func TestAClaimWaitsForAReleaseThatIsOut(t *testing.T) {
+	t.Parallel()
+	const verb = native.RoleCallVerbRelease
+	for _, run := range []struct {
+		name    string
+		late    time.Duration
+		second  *treatment
+		breaks  bool
+		byForce bool
+	}{
+		{name: "its answer comes with the second try", late: 6 * time.Second},
+		{name: "its answer comes with the second try, and the claim is by force", late: 6 * time.Second, byForce: true},
+		{name: "the connection breaks", late: 6 * time.Second, breaks: true},
+		{name: "the second try is told to wait", late: 9 * time.Second, second: &treatment{answer: unavailable(verb, time.Minute)}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.svc.treat = func(q request, n int) *treatment {
+					switch {
+					case q.Verb == verb && n == 1:
+						return &treatment{delay: run.late}
+					case q.Verb == verb && n == 2:
+						return run.second
+					}
+					return nil
+				}
+				r.start(t)
+				after(5 * time.Second)
+				old := r.svc.leaseOf(reviewer).epoch
+				r.Release(reviewer)
+				r.svc.await(verb, reviewer, 1, 10*time.Millisecond)
+				after(time.Second)
+				if run.breaks {
+					pushReconnect(r)
+				}
+				tenureClaim(t, r, reviewer, run.byForce)
+				after(5 * time.Minute)
+				l := r.svc.leaseOf(reviewer)
+				if !tenureMine(l) || l.epoch <= old {
+					t.Errorf("the lease is %+v, want this process with an epoch above %d", l, old)
+				}
+				wantHeld(t, r, reviewer, l.epoch)
+				wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordHeld)
+			})
+		})
+	}
+}
+
+func TestASecondReleaseLeavesNoLease(t *testing.T) {
+	t.Parallel()
+	for _, how := range []treatment{
+		{loseRequest: true}, {loseAnswer: true}, {delay: 6 * time.Second}, {answer: unavailable(native.RoleCallVerbRelease, 20*time.Second)},
+	} {
+		for i, pause := range []time.Duration{0, time.Second, 8 * time.Second, 0, time.Second, 8 * time.Second} {
+			claimWaits := i > 2
+			t.Run(fmt.Sprintf("%+v, %s apart, the claim is told to wait %t", how, pause, claimWaits), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					r.svc.treat = func(q request, n int) *treatment {
+						switch {
+						case q.Verb == native.RoleCallVerbRelease && n == 1:
+							return &how
+						case q.Verb == native.RoleCallVerbClaim && n > 1 && claimWaits:
+							return &treatment{answer: unavailable(q.Verb, 10*time.Minute)}
+						}
+						return nil
+					}
+					r.start(t)
+					after(15 * time.Minute)
+					if claimWaits {
+						pushReconnect(r)
+						after(5 * time.Second)
+					}
+					r.Release(reviewer)
+					after(pause)
+					tenureClaim(t, r, reviewer, false)
+					after(pause)
+					r.Release(reviewer)
+					after(time.Minute)
+					if l := r.svc.leaseOf(reviewer); !l.free {
+						t.Errorf("a minute after the host's last word, which gave the role up, the lease is %+v, want a free one", l)
+					}
+				})
+			})
+		}
+	}
 }

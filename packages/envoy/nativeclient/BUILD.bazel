@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
 
@@ -31,6 +31,18 @@ go_library(
     ],
 )
 
+# keep
+EVEN_FAULT_RUNS = ["TestEveryFaultRunHoldsOnTheLibraryEvenScripts"]
+
+# keep
+ODD_FAULT_RUNS = ["TestEveryFaultRunHoldsOnTheLibraryOddScripts"]
+
+# keep
+HOST_WORDS = [
+    "TestEverySequenceOfTheHostsWords",
+    "TestEverySequenceOfTheHostsWordsAndEvents",
+]
+
 go_test(
     name = "nativeclient_test",
     size = "small",
@@ -54,10 +66,16 @@ go_test(
         "wire_live_test.go",
         "words_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(EVEN_FAULT_RUNS + ODD_FAULT_RUNS + HOST_WORDS),
+    ],
     data = [
         "//packages/contracts:fixtures/envoy-native/role-mail-runs.json",  # keep
     ],
+    deadline = 60,
     embed = [":nativeclient"],
+    shared_inner = True,
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -71,6 +89,47 @@ go_test(
         "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_even_runs_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(EVEN_FAULT_RUNS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_odd_runs_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(ODD_FAULT_RUNS),
+    ],
+    deadline = 60,
+    env = {"GOGC": "800"},
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "nativeclient_words_test",
+    size = "small",
+    of = "nativeclient_test",
+    args = [
+        "-test.run",
+        anchored(HOST_WORDS),
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # keep
