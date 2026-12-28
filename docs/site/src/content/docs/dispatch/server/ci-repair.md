@@ -39,13 +39,21 @@ An answer with a server error, or one that proves neither the read's boundary no
 Before its reads, each pass looks on the notification stream for the stored answer of each claim whose lease has lapsed: a receipt repair answer of the object, with the claim's boundary and epoch, that is not a server error.
 Where the stream holds it, as when the process stopped after the broker stored the answer, the lease ends and the object is not read again.
 Where it holds none, as when the process stopped after the claim committed or GitHub's answer was lost, the pass releases the claim under the object's lock, moves back each loss range cursor that passed a released receipt, and gives that range the first turn, so the object can be read again in that pass.
-A range that has finished is not opened again, so a claim whose answer was lost in the last 30 minutes of its range's coverage window is not read again.
+A loss range does not finish while one of its receipts holds a claim whose lease has not ended, so a claim whose answer was lost late in the range's coverage window is still read again once its lease lapses.
 The search starts 5 minutes before the earliest time the claim's answer can have been stored (`answer_after`), or at the subject's first message where that time is unknown.
 For a claim, a pass reads at most 1,000 messages for at most 10 seconds, and the next pass of the same process goes on from where it stopped; a pass starts no search once a quarter of the time it had left when its searches began has passed.
 A claim an older release took has no time of its own, so the next pass gives it the pass's time and no `answer_after`, and it lapses like any other.
 The claim lease migration gives each unanswered claim it finds the migration's time and no `answer_after`.
 A receipt that arrives while its object's claim is released takes the object's lock and copies the claim from the object's other receipts, so it does not keep a released claim.
 An answer through a boundary settles each receipt of its object at or before that boundary, whatever claim the receipt holds when the CI intake applies it.
+A receipt that another intake inserts while the answer applies can miss it and keep the claim's ended lease with no answer, which would leave its commit's CI evidence incomplete.
+So each pass, before its reads, settles each claimed receipt for which a receipt of the same object holds an answer at or after its sequence.
+
+While the release before this one still runs beside it during a rolling deploy, that release's receipt intake copies a claim's boundary to each new receipt of the object without the claim's time and without the object's lock, even where the new receipt's own sequence is above the boundary.
+This release gives such a receipt a lease of its own at its next pass.
+If an earlier receipt of the object is released from the claim while the new receipt still holds it, the loss scan counts the earlier receipt as covered by that claim and does not read it again.
+That receipt then stays unread, and its commit's CI evidence stays incomplete, until a later answer for its object covers it.
+Only receipts that the older release adds before its last process stops can cause this, and only within about 30 minutes, one lease, after that.
 
 Denied, rate-limited or unusable answers leave the receipt unread.
 The receipt of a copy on `ENVOY_CI_COPIES` is covered only by a matching answer or by its own delivery, applied by the CI intake; a full backfill does not cover it.
